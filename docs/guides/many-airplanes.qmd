@@ -121,10 +121,11 @@ In single precision, as here, the results agree with those of double precision t
 `torch.vmap()` runs each step once for all airplanes. So the steps must be the same for all of them:
 
 - **One layout.** The same number of wings, fuselages, cross-sections, and control surfaces, the same airfoil family (a `KulfanAirfoil` with 8 weights per side, whose weights can differ), and the same options of the analysis, such as `spanwise_resolution`. Only numbers differ.
-- **No `if` on a number that differs** between the airplanes. In your own function, write `np.where(span > 3, a, b)` instead of `if span > 3:`. AeroSandbox does this, too. Where it needs to know something, such as whether a wing crosses the plane of symmetry, it decides once if all airplanes of the batch agree, and otherwise uses a formula that is right for each.
+- **The same answer to the questions that decide the model.** For each wing with `symmetric=False`, all airplanes must agree whether it crosses y = 0, from one side of the airplane to the other. For each section of a wing, all must agree whether it has a span, or is a step with two cross-sections at the same place. For each airfoil given by coordinates, the leading edge must be the same point. AeroSandbox raises a `NotImplementedError` if the airplanes of a batch disagree: put them in separate batches, or use a loop.
+- **No `if` on a number that differs** between the airplanes. In your own function, write `np.where(span > 3, a, b)` instead of `if span > 3:`.
 - **Functions from `aerosandbox.numpy`**, not from NumPy itself, as for [gradients](aerosandbox-numpy.qmd).
 
-If a step cannot run in a batch, you get an error, not a wrong number. Here is what we checked against a loop:
+Where we know that a step cannot run in a batch, it raises an error. Here is what we checked against a loop:
 
 | What | `torch.vmap()` | `jax.vmap()` |
 |---|---|---|
@@ -158,13 +159,13 @@ results = {name: torch.vmap(f)(p[:200]) for name, f in batches.items()}
 print({name: tuple(r[-1].shape) for name, r in results.items()})
 ```
 
-A choice between layouts can also be a number, if the formulas allow it: a tail with a span of zero has no area and no lift.
+A wing must keep its span in every airplane: a tail with a span of zero raises an error, in a loop as in a batch. Leave it out in a layout of its own instead.
 
 ## On a graphics card {#sec-many-gpu}
 
 Make the inputs on the card, with `device="cuda"`, and everything runs there. A batch takes about as long for 100 airplanes as for one, since the time of a small batch is that of Python. So make batches large, until the memory of the card is full:
 
-- `AeroBuildup` needs little memory: on a laptop's card, 4,000 airplanes took about as long as 100.
+- `AeroBuildup` needs little memory. On a laptop's card (an RTX 4090), in single precision, it analyzed 4,000 different airplanes in 3.2 s, with 0.86 GB, and 100 took about as long.
 - `VortexLatticeMethod` needs memory for a matrix of all panels with all panels, for each airplane. Its size grows with the square of the number of panels.
 
 Measure the memory of a small batch, with `torch.cuda.max_memory_allocated()`, and divide. Or let PyTorch split a large batch: `torch.vmap(f, chunk_size=500)` runs 500 airplanes at a time, and returns all results together.
@@ -194,7 +195,7 @@ if __name__ == "__main__":
         alphas = list(executor.map(trim, p.numpy().astype(float), chunksize=50))
 ```
 
-With JAX, `jax.vmap()` also goes through the solvers: it solves for one airplane after the other, when the function runs. JAX needs `pip install jax`, and support for it is an experiment. Its first call takes long, since JAX compiles each step: in our tests, minutes for `AeroBuildup`. So it pays only with `jax.jit()`, for many calls of the same function. Within `jax.jit()`, `AeroBuildup` does not know whether a wing with `symmetric=False`, such as a fin, crosses the plane of symmetry, and models it as in an optimization: in our tests, its rolling and yawing moments then differed by up to 0.2%.
+With JAX, `jax.vmap()` also goes through the solvers: it solves for one airplane after the other, when the function runs. JAX needs `pip install jax`, and support for it is an experiment. Its first call takes long, since JAX compiles each step: in our tests, minutes for `AeroBuildup`. So it pays only with `jax.jit()`, for many calls of the same function. Within `jax.jit()`, AeroSandbox knows no values, so it cannot tell whether a wing with `symmetric=False`, such as a fin, crosses y = 0. `AeroBuildup` then uses formulas for both cases, as in an optimization, whose moments can differ by up to about 1% from those of a loop. Within `jax.jit()`, check a few airplanes against a loop.
 
 ## Related pages
 
