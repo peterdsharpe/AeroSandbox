@@ -101,20 +101,20 @@ td code { font-size: 0.75em; white-space: normal; overflow-wrap: anywhere; }
 </style>
 ```
 
-`aerosandbox.numpy` has everything that NumPy has, and some functions of its own: trigonometry in degrees (`cosd`, `sind`, `tand`, `arctan2d`, ...), spacings (`cosspace`, `sinspace`), smooth switches (`softmax`, `softmin`, `softplus`, `blend`, `sigmoid`), rotation matrices (`rotation_matrix_3D`), and integrals of sampled data (`cumulative_trapezoid`, `integrate_discrete_intervals`).
+`aerosandbox.numpy` has [everything that NumPy has](aerosandbox-numpy.qmd), and some functions of its own: trigonometry in degrees (`cosd`, `sind`, `tand`, `arctan2d`, ...), spacings (`cosspace`, `sinspace`), smooth switches (`softmax`, `softmin`, `softplus`, `blend`, `sigmoid`), rotation matrices (`rotation_matrix_3D`), and integrals of sampled data (`cumulative_trapezoid`, `integrate_discrete_intervals`).
 
 ## Units and type hints {#sec-api-reference-conventions}
 
 Inputs and results are in SI units. Angles are in degrees or radians, depending on what they are: [Units, axes, and names](../get-started/02-units-and-axes.qmd) has the rules.
 
-The type hints in the documentation say whether you can use a function in an optimization:
+The type hints in the documentation say whether you can use a function in an optimization. An array can also be a variable of an `Opti`, unless the hint begins with `Concrete`:
 
 | Type hint | You can pass |
 |:---|:---|
-| `Scalar` | a number or an optimization variable |
-| `Vectorizable` | a number, an array, or an optimization variable |
-| `Array`, `ArrayLike` | an array or an optimization variable (`ArrayLike`: also a list) |
-| `ConcreteScalar`, `ConcreteArray`, ... | only numbers, for files, plots, and external programs such as `asb.XFoil` |
+| `Scalar` | a number, or an array without dimensions, such as an optimization variable |
+| `Vectorizable` | a number or an array |
+| `Array`, `ArrayLike` | an array (`ArrayLike`: also a list) |
+| `ConcreteScalar`, `ConcreteArray`, ... | only numbers and arrays of NumPy, for files, plots, and external programs such as `asb.XFoil` |
 
 : Type hints, defined in `aerosandbox.numpy.typing`. {#tbl-api-reference-types}
 
@@ -130,10 +130,10 @@ print(asb.Atmosphere(altitude=np.array([0, 10000, 20000])).pressure())
 opti = asb.Opti()
 altitude = opti.variable(init_guess=10000)  # m
 pressure = asb.Atmosphere(altitude=altitude).pressure()
-print(type(pressure))  # an expression for the optimizer
+print(pressure)  # a formula for the optimizer
 ```
 
-`help()` and error messages can show such a hint written out, as a long list of types. If the list contains `casadi.MX`, the function takes optimization variables. If it does not, [wrap the function as a black box](black-box-functions.qmd).
+`help()` and error messages can show such a hint written out, as a long list of types. If the list contains `Unsolved`, the function takes optimization variables. If it does not, [wrap the function as a black box](black-box-functions.qmd).
 
 ## Related pages
 

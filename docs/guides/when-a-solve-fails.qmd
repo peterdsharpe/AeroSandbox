@@ -17,7 +17,7 @@ import _common  # The look of the figures
 
 []{#sec-robust-checklist}
 
-If `opti.solve()` fails, look near the end of the error message for the status, for example `return_status is 'Infeasible_Problem_Detected'`. It comes from IPOPT, the solver that AeroSandbox uses. Find yours in the table. Then let `opti.explain_infeasibility()` or `opti.check()` find the lines of your code that cause it.
+If `opti.solve()` fails, look in the error message for the status, for example `return_status is 'Infeasible_Problem_Detected'`. It comes from IPOPT, the solver that AeroSandbox uses. Find yours in the table. Then let `opti.explain_infeasibility()` or `opti.check()` find the lines of your code that cause it.
 
 ## What the message means {#sec-faq-return-codes}
 
@@ -83,7 +83,7 @@ opti.minimize(wing_area)
 try:
     sol = opti.solve(verbose=False)
 except RuntimeError as error:
-    print(str(error).split(". ")[-1])
+    print(str(error).split(". ")[0])
 ```
 
 `opti.explain_infeasibility()` names the constraints that conflict, and a small change that lets all of them hold. It needs no earlier solve.

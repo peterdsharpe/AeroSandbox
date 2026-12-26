@@ -216,7 +216,7 @@ At 4°, the two agree. At 16°, the lift of the VLM still climbs, while the lift
 - **Don't let an optimizer search for the maximum lift** with this method. One strip after another stalls, so the lift goes up and down in small steps, and the optimizer gets stuck in them. Take the maximum of a sweep like the one above, or use [`high_lift_wing()`](high-lift-and-post-stall.qmd).
 - **One operating point at a time.** Use a loop, as above.
 
-`asb.NonlinearLiftingLine` solves the same balance in another way: as constraints of an optimization problem. It leaves out fuselages, takes seconds rather than a fraction of a second, and near the stall it sometimes finds no solution. Start with `LiftingLine`. Use the nonlinear one as a check, or pass it your own `opti=`, so that the design and the flow are solved together.
+`asb.NonlinearLiftingLine` solves the same balance in another way: as constraints of an optimization problem. It leaves out fuselages, takes seconds rather than a fraction of a second, and near the stall it sometimes finds no solution. Start with `LiftingLine`. Use the nonlinear one as a check, or give it the variables of your own problem, so that the design and the flow are solved together.
 
 ```{python}
 for method in (asb.LiftingLine, asb.NonlinearLiftingLine):

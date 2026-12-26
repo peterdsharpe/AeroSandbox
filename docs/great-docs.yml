@@ -562,7 +562,7 @@ reference:
     - title: aerosandbox.numpy
       desc: >-
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
-        below. They take numbers and arrays as well as the variables of an optimization.
+        below. All take numbers and arrays as well as the variables of an optimization.
     - subtitle: What NumPy does not have
       desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
       package: aerosandbox.numpy
@@ -596,11 +596,27 @@ reference:
         - kind: page
           path: numpy.interpolate
           summary: {name: Interpolation on a grid, desc: "Interpolation of a table in any number of dimensions."}
-          contents: [interpn, is_data_structured]
+          contents: [interpn, interpolate_cubic, is_data_structured]
         - kind: page
           path: numpy.helpers
-          summary: {name: Small helpers, desc: "Length, type and shape of arrays that may contain variables, and more."}
-          contents: [length, is_casadi_type, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
+          summary: {name: Small helpers, desc: "Length and shape of arrays, and more."}
+          contents: [length, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
+        - kind: page
+          path: numpy.values
+          summary: {name: Numbers or variables, desc: "Ask what an array is, and take its value or its derivatives, for code of your own that needs to know."}
+          contents:
+            - is_number
+            - is_symbolic
+            - is_casadi_type
+            - library_of
+            - get_value
+            - known_value
+            - stop_derivatives
+            - differentiate_root
+            - gradient_of
+            - needs_derivatives
+            - change_precision
+            - adopt
         - kind: page
           path: numpy.typing
           summary: {name: Type hints, desc: "The names of types in the signatures of AeroSandbox. Those with `Concrete` do not include variables."}
@@ -619,143 +635,25 @@ reference:
             - typing.ConcreteArrayLike
             - typing.ConcreteVectorLike
             - typing.ConcretePointLike
-    - subtitle: What differs from NumPy
-      desc: With numbers, these do what NumPy does. With the variables of an optimization, they also work.
+    - subtitle: With more arguments than in NumPy
+      desc: Without these arguments, they do what NumPy does.
       package: aerosandbox.numpy
       contents:
         - kind: page
-          path: numpy.array
-          summary: {name: Make and join arrays, desc: "New arrays, and arrays made from other arrays."}
-          contents:
-            - array
-            - asarray
-            - zeros_like
-            - ones_like
-            - empty_like
-            - full_like
-            - linspace
-            - logspace
-            - geomspace
-            - concatenate
-            - stack
-            - hstack
-            - vstack
-            - dstack
-            - tile
-            - roll
-            - reshape
-            - ravel
-            - transpose
-            - diag
-        - kind: page
-          path: numpy.arithmetic
-          summary: {name: Arithmetic, desc: "Sums, products, extremes, rounding, remainders and angles."}
-          contents:
-            - sum
-            - cumsum
-            - prod
-            - mean
-            - max
-            - min
-            - maximum
-            - minimum
-            - abs
-            - round
-            - add
-            - multiply
-            - mod
-            - remainder
-            - hypot
-            - degrees
-            - radians
-            - rad2deg
-            - deg2rad
-        - kind: page
-          path: numpy.logicals
-          summary: {name: Conditions, desc: "Choices between values, limits, and logical operations."}
-          contents: [where, clip, logical_and, logical_or, logical_not, all, any]
-        - kind: page
           path: numpy.calculus
-          summary: {name: Calculus and interpolation, desc: "Differences, derivatives, integrals and interpolation of sampled data, and polynomials."}
-          contents: [diff, gradient, trapezoid, interp, polyval]
+          summary: {name: Differences and derivatives, desc: "For data that repeat, such as angles, and second derivatives."}
+          contents: [diff, gradient]
         - kind: page
-          path: numpy.linalg
-          summary: {name: Linear algebra, desc: "Products of vectors, norms, inverses and systems of equations."}
-          contents:
-            - dot
-            - cross
-            - outer
-            - linalg.inner
-            - linalg.outer
-            - linalg.norm
-            - linalg.solve
-            - linalg.inv
-            - linalg.pinv
-            - linalg.det
-
+          path: numpy.products
+          summary: {name: Products of vectors, desc: "For vectors whose components are arrays, in lists such as `[x, y, z]`."}
+          contents: [cross, dot, inner, outer]
     - subtitle: The rest of NumPy
       desc: |
-        These are NumPy's own functions: see [its documentation](https://numpy.org/doc/stable/reference/).
-        Of these, the ones that work element by element also take the variables of an optimization:
-        `absolute`, `acos`, `acosh`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctan2`,
-        `arctanh`, `asin`, `asinh`, `atan`, `atan2`, `atanh`, `cbrt`, `ceil`, `copysign`, `cos`, `cosh`,
-        `divide`, `equal`{.gd-no-link}, `exp`, `exp2`, `expm1`, `fabs`, `float_power`, `floor`, `floor_divide`,
-        `fmax`, `fmin`, `greater`, `greater_equal`, `heaviside`, `less`, `less_equal`, `log`, `log10`,
-        `log1p`, `log2`, `logaddexp`, `logaddexp2`, `logical_xor`, `negative`, `not_equal`, `positive`,
-        `pow`, `power`, `reciprocal`, `sign`, `signbit`, `sin`, `sinh`, `sqrt`, `square`, `subtract`,
-        `tan`, `tanh`, `true_divide`, `trunc`.
+        All others are NumPy's own functions: see [its documentation](https://numpy.org/doc/stable/reference/).
+        They also take the variables of an optimization, with these exceptions:
 
-        Expect the others to need numbers:
-        `allclose`{.gd-no-link}, `amax`, `amin`, `angle`, `append`,
-        `apply_along_axis`, `apply_over_axes`, `arange`, `argmax`, `argmin`, `argpartition`, `argsort`,
-        `argwhere`, `around`, `array2string`, `array_equal`, `array_equiv`, `array_repr`, `array_split`,
-        `array_str`, `asanyarray`, `asarray_chkfinite`, `ascontiguousarray`, `asfortranarray`,
-        `asmatrix`, `astype`, `atleast_1d`, `atleast_2d`, `atleast_3d`, `average`, `bartlett`,
-        `base_repr`, `binary_repr`, `bincount`, `bitwise_and`, `bitwise_count`, `bitwise_invert`,
-        `bitwise_left_shift`, `bitwise_not`, `bitwise_or`, `bitwise_right_shift`, `bitwise_xor`,
-        `blackman`, `block`, `bmat`, `bool`, `bool_`, `broadcast`, `broadcast_arrays`,
-        `broadcast_shapes`, `broadcast_to`, `busday_count`, `busday_offset`, `busdaycalendar`, `byte`,
-        `bytes_`, `c_`, `can_cast`, `cdouble`, `char`, `character`, `choose`, `clongdouble`,
-        `column_stack`, `common_type`, `complex128`, `complex256`, `complex64`, `complexfloating`,
-        `compress`, `concat`, `conj`, `conjugate`, `convolve`, `copy`, `copyto`, `core`, `corrcoef`,
-        `correlate`, `count_nonzero`, `cov`, `csingle`, `ctypeslib`, `cumprod`, `cumulative_prod`,
-        `cumulative_sum`, `datetime64`, `datetime_as_string`, `datetime_data`, `delete`, `diag_indices`,
-        `diag_indices_from`, `diagflat`, `diagonal`, `digitize`, `divmod`, `double`, `dsplit`, `dtype`,
-        `dtypes`, `e`, `ediff1d`, `einsum`, `einsum_path`, `emath`, `empty`, `errstate`, `euler_gamma`,
-        `exceptions`, `expand_dims`, `extract`, `eye`, `f2py`, `False_`, `fft`, `fill_diagonal`, `finfo`,
-        `fix`, `flatiter`, `flatnonzero`, `flexible`, `flip`, `fliplr`, `flipud`, `float128`, `float16`,
-        `float32`, `float64`, `floating`, `fmod`, `format_float_positional`, `format_float_scientific`,
-        `frexp`, `from_dlpack`, `frombuffer`, `fromfile`, `fromfunction`, `fromiter`, `frompyfunc`,
-        `fromregex`, `fromstring`, `full`, `gcd`, `generic`, `genfromtxt`, `get_include`,
-        `get_printoptions`, `getbufsize`, `geterr`, `geterrcall`, `half`, `hamming`, `hanning`,
-        `histogram`, `histogram2d`, `histogram_bin_edges`, `histogramdd`, `hsplit`, `i0`, `identity`,
-        `iinfo`, `imag`, `index_exp`, `indices`, `inexact`, `inf`, `info`, `inner`{.gd-no-link}, `insert`, `int16`,
-        `int32`, `int64`, `int8`, `int_`, `intc`, `integer`, `intersect1d`, `intp`, `invert`,
-        `is_busday`, `isclose`, `iscomplex`, `iscomplexobj`, `isdtype`, `isfinite`, `isfortran`, `isin`,
-        `isinf`, `isnan`, `isnat`, `isneginf`, `isposinf`, `isreal`, `isrealobj`, `isscalar`,
-        `issubdtype`, `iterable`, `ix_`, `kaiser`, `kron`, `lcm`, `ldexp`, `left_shift`, `lexsort`,
-        `lib`, `little_endian`, `load`{.gd-no-link}, `loadtxt`, `long`, `longdouble`, `longlong`, `ma`,
-        `mask_indices`, `matmul`, `matrix`, `matrix_transpose`, `matvec`, `may_share_memory`, `median`,
-        `memmap`, `meshgrid`, `mgrid`, `min_scalar_type`, `mintypecode`, `modf`, `moveaxis`, `nan`,
-        `nan_to_num`, `nanargmax`, `nanargmin`, `nancumprod`, `nancumsum`, `nanmax`, `nanmean`,
-        `nanmedian`, `nanmin`, `nanpercentile`, `nanprod`, `nanquantile`, `nanstd`, `nansum`, `nanvar`,
-        `ndarray`, `ndenumerate`, `ndim`, `ndindex`, `nditer`, `nested_iters`, `newaxis`, `nextafter`,
-        `nonzero`, `number`, `object_`, `ogrid`, `ones`, `packbits`, `pad`, `partition`, `percentile`,
-        `permute_dims`, `pi`, `piecewise`, `place`, `poly`, `poly1d`, `polyadd`, `polyder`, `polydiv`,
-        `polyfit`, `polyint`, `polymul`, `polynomial`, `polysub`, `printoptions`, `promote_types`, `ptp`,
-        `put`, `put_along_axis`, `putmask`, `quantile`, `r_`, `random`, `ravel_multi_index`, `real`,
-        `real_if_close`, `rec`, `recarray`, `record`, `repeat`, `require`, `resize`, `result_type`,
-        `right_shift`, `rint`, `rollaxis`, `roots`, `rot90`, `s_`, `save`, `savetxt`, `savez`,
-        `savez_compressed`, `ScalarType`, `sctypeDict`, `searchsorted`, `select`, `set_printoptions`,
-        `setbufsize`, `setdiff1d`, `seterr`, `seterrcall`, `setxor1d`, `shape`, `shares_memory`, `short`,
-        `show_config`, `show_runtime`, `signedinteger`, `sinc`, `single`, `size`, `sort`, `sort_complex`,
-        `split`, `squeeze`, `std`, `str_`, `strings`, `swapaxes`, `take`, `take_along_axis`, `tensordot`,
-        `test`, `testing`, `timedelta64`, `trace`, `tri`, `tril`, `tril_indices`, `tril_indices_from`,
-        `trim_zeros`, `triu`, `triu_indices`, `triu_indices_from`, `True_`, `typecodes`, `typename`,
-        `ubyte`, `ufunc`, `uint`, `uint16`, `uint32`, `uint64`, `uint8`, `uintc`, `uintp`, `ulong`,
-        `ulonglong`, `union1d`, `unique`, `unique_all`, `unique_counts`, `unique_inverse`,
-        `unique_values`, `unpackbits`, `unravel_index`, `unsignedinteger`, `unstack`, `unwrap`, `ushort`,
-        `vander`, `var`, `vdot`, `vecdot`, `vecmat`, `vectorize`, `void`, `vsplit`, `zeros`.
+        - Functions that return positions, such as `argmax`, `argsort`, `nonzero`, and `unique`, raise a `TypeError`.
+        - A few others, such as `polyfit`, `lstsq`, `histogram`, and `fft`, raise a `NotImplementedError` when you solve.
 
     - title: Tools
       desc: Units, plots and helpers for scripts.
