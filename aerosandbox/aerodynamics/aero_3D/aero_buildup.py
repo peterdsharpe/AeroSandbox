@@ -398,8 +398,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         """
 
         ### Compute the forces on each component, with an atmosphere whose properties are known already
-        analysis = self.copy()
-        analysis.op_point = self.op_point.copy()
+        analysis = copy.copy(self)
+        analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
         wing_aero_components = analysis._wings_aerodynamics(
             self.airplane.wings, strips=self._wing_strips
@@ -499,7 +499,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self, incremented_op_points: dict[str, OperatingPoint]
     ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         """See `_StabilityDerivatives`."""
-        analysis = self.copy()
+        analysis = copy.copy(self)
         analysis._wing_strips = self._get_wing_strips(self.airplane.wings)
         results = analysis.run()
 
@@ -558,11 +558,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 return values
             return np.concatenate([values] * len(op_points))
 
-        # `copy()` is shallow, so nothing here may change an attribute in-place.
-        analysis = self.copy()
+        # These copies are shallow, so nothing here may change an attribute in-place.
+        analysis = copy.copy(self)
         analysis.xyz_ref = [repeat(self.xyz_ref[i]) for i in range(3)]
-        analysis.op_point = self.op_point.copy()
-        analysis.op_point.atmosphere = self.op_point.atmosphere.copy()
+        analysis.op_point = copy.copy(self.op_point)
+        analysis.op_point.atmosphere = copy.copy(self.op_point.atmosphere)
         for name in self.op_point.atmosphere._vectorized_attributes:
             setattr(
                 analysis.op_point.atmosphere,

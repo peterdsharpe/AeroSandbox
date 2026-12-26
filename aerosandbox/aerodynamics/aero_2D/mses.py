@@ -62,6 +62,9 @@ class MSES(ExplicitAnalysis):
     will not be included in the results.
     """
 
+    # Counts, which the other program needs as integers
+    _decides_the_model = ("max_iter", "verbosity", "mset_n", "mset_io")
+
     def __init__(
         self,
         airfoil: Airfoil,

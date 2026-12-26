@@ -3,7 +3,6 @@ from aerosandbox.geometry.fuselage import _compute_frame_from_normal
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
-import copy
 
 
 class Propulsor(AeroSandboxObject):
@@ -228,7 +227,7 @@ class Propulsor(AeroSandboxObject):
         Propulsor
             A copy of this propulsor, translated by `xyz`.
         """
-        new_propulsor = copy.deepcopy(self)
+        new_propulsor = self.copy()
         new_propulsor.xyz_c = new_propulsor.xyz_c + np.array(xyz)
         return new_propulsor
 

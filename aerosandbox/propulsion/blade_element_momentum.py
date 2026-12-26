@@ -104,6 +104,9 @@ class BladeElementMomentum(ImplicitAnalysis):
     Otherwise, the optimizer can get lost at twists that make no sense.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("radial_resolution",)
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,

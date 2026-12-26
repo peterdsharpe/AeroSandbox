@@ -213,6 +213,10 @@ class KulfanAirfoil(Airfoil):
     # are numbers. NeuralFoil then needs the derivatives by the fraction only, which is much faster.
     _blend: tuple | None = None
 
+    # The exponents of the class function choose the family of shapes. Formulas such as `area()` and NeuralFoil need them as
+    # plain numbers, so they stay so in the trees of JAX and PyTorch.
+    _decides_the_model = ("N1", "N2")
+
     def __init__(
         self,
         name: str = "Untitled",
@@ -453,10 +457,10 @@ class KulfanAirfoil(Airfoil):
         # (This method serves to overwrite the Airfoil.normalize() method, which is not applicable to KulfanAirfoils.)
 
         if not return_dict:
-            return self
+            return self.copy()
         else:
             return {
-                "airfoil": self,
+                "airfoil": self.copy(),
                 "x_translation": 0,
                 "y_translation": 0,
                 "scale_factor": 1,
@@ -1156,7 +1160,7 @@ class KulfanAirfoil(Airfoil):
             TE_thickness=thickness,
             N1=self.N1,
             N2=self.N2,
-        )
+        ).copy()  # So that it shares no weights with this one
 
     def scale(
         self,

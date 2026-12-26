@@ -60,6 +60,9 @@ class Propeller(Propulsor):
     ... )
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("n_blades",)
+
     def __init__(
         self,
         name: str | None = "Untitled",

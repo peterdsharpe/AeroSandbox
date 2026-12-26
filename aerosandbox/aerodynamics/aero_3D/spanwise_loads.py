@@ -188,6 +188,16 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = (
+        "spanwise_resolution",
+        "n_panels",
+        "_strips",
+        "_joints",
+        "_panels_per_strip",
+        "_wing_indices",
+    )
+
     model_size = "small"  # Of NeuralFoil
     _panels_per_strip = 1
 

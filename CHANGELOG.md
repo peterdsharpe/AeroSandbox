@@ -59,6 +59,7 @@ It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple p
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
+- **Objects are trees of numbers for PyTorch and JAX:** `torch.func.grad(f)(airplane)` and `jax.grad(f)(airplane)` give an airplane of the derivatives of `f` by each number in it, `torch.vmap(f)` takes a batch of airplanes as one airplane whose numbers have an axis more, and `jax.jit(f)` compiles a function of an airplane once for all airplanes of the same layout. Numbers and arrays are the leaves, integers too, as in JAX; objects store integers as floats, also in lists, tuples, dictionaries, and files from before, except booleans and counts. Names, flags, functions, counts such as `spanwise_resolution`, options, and the exponents `N1` and `N2` of a `KulfanAirfoil` stay fixed. This holds for all AeroSandbox objects. AeroSandbox imports neither library: import it before you make the objects that you pass to it. See the guide "Thousands of different airplanes at once".
 - **One closed surface of the airplane:** `airplane.closed_surface()` joins the wings and fuselages into one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate, and writes it as STL, OBJ, PLY, GLB, or VTP. Its points have derivatives by the airplane's dimensions in PyTorch, JAX, and `Opti`. It needs `manifold3d`, now in `aerosandbox[full]`.
 
 ### What can change a model without an error
@@ -76,6 +77,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - **The dual variable of `opti.bounded(a, x, b)`** is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
 - **`NonlinearLiftingLine.run()` with `opti=`** adds its equations to that problem. It used to solve the problem.
 - `a += x`, for an array of numbers `a` and a variable `x`, makes a new array. Other names of the old one then contain NaN, or, if it contains integers, the old values.
+- **Copies share nothing that can change.** `copy()` was shallow, so changing the chord of a cross-section of a copied wing changed the original, too. The objects that `translate()`, `subdivide_sections()`, and `deform()` of wings and fuselages, `normalize()` and `set_TE_thickness()` of a `KulfanAirfoil`, and `2 * mass_props` return shared airfoils, arrays, or options with the original. Now their lists, dictionaries, NumPy arrays, and AeroSandbox objects are copies, too. Variables of an `Opti`, tensors of PyTorch (with their gradients), and arrays of JAX stay the same, so a copy is part of the same problem. `deepcopy()` is now the same as `copy()`, with a `DeprecationWarning`, and will go.
 - `sol(x)` gives the initial guess of a variable that the problem does not use. It was NaN or an error. `opti.check()` lists such variables.
 
 ### What gives an error now

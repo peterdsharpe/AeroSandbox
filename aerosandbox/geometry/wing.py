@@ -170,8 +170,9 @@ class Wing(AeroSandboxObject):
         Wing
             The new wing object.
         """
-        new_wing = copy.copy(self)
-        new_wing.xsecs = [xsec.translate(xyz) for xsec in new_wing.xsecs]
+        new_wing = self.copy()
+        for xsec in new_wing.xsecs:
+            xsec.xyz_le = xsec.xyz_le + np.array(xyz)
         return new_wing
 
     def deform(
@@ -249,7 +250,7 @@ class Wing(AeroSandboxObject):
             - get_vectors_to_leading_edge(points, np.zeros(n))
         )
 
-        new_wing = self.translate([0, 0, 0])  # Copies the control surfaces, too
+        new_wing = self.copy()
         for i, xsec in enumerate(new_wing.xsecs):
             xsec.xyz_le = xsec.xyz_le + shifts[i]
             xsec.twist = xsec.twist + twist[i]
@@ -1421,7 +1422,7 @@ class Wing(AeroSandboxObject):
 
             for s in span_fractions_along_section:
                 if s == 0:
-                    new_xsecs.append(copy.copy(xsec_a))
+                    new_xsecs.append(xsec_a)
                     continue
 
                 a_weight = 1 - s
@@ -1445,14 +1446,15 @@ class Wing(AeroSandboxObject):
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist=np.arctan2d(chord_z, chord_x),
                         airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
-                        control_surfaces=xsec_a.control_surfaces,
+                        # Copies, so that each can be deflected on its own
+                        control_surfaces=[
+                            surf.copy() for surf in xsec_a.control_surfaces
+                        ],
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
 
-        new_xsecs.append(copy.copy(self.xsecs[-1]))
-        for xsec in new_xsecs:  # So that each can be deflected on its own
-            xsec.control_surfaces = [surf.copy() for surf in xsec.control_surfaces]
+        new_xsecs.append(self.xsecs[-1])
 
         return Wing(
             name=self.name,
@@ -1460,7 +1462,7 @@ class Wing(AeroSandboxObject):
             symmetric=self.symmetric,
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
-        )
+        ).copy()  # So that it shares nothing with this one
 
     def _with_deflected_shape(self) -> list["Wing"]:
         """
@@ -2175,10 +2177,8 @@ class WingXSec(AeroSandboxObject):
         WingXSec
             A new WingXSec object.
         """
-        new_xsec = copy.copy(self)
+        new_xsec = self.copy()
         new_xsec.xyz_le = new_xsec.xyz_le + np.array(xyz)
-        # Copies, so that deflecting the control surfaces of one wing leaves the other one as it is
-        new_xsec.control_surfaces = [surf.copy() for surf in self.control_surfaces]
         return new_xsec
 
     def xsec_area(self):

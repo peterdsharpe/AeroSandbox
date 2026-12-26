@@ -29,6 +29,9 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         The velocity of the aircraft.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("timesteps",)
+
     @ImplicitAnalysis.initialize
     def __init__(
         self, reduced_time: np.ndarray, gust_profile: np.ndarray, velocity: float

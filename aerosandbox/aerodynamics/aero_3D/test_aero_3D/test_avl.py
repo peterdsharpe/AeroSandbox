@@ -502,7 +502,7 @@ def test_run_with_emulated_avl(tmp_path):
     mach = [float(k.removeprefix("mn ")) for k in keystrokes if k.startswith("mn ")]
     assert mach == pytest.approx([10 / 340.3], rel=1e-4)
     assert keystrokes.index("d2 pm 0") == keystrokes.index("x") - 1
-    assert "0.3 0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
+    assert "0.3 0.0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
 
     assert [aero[key] for key in ("alpha", "beta", "mach")] == [3, 4, 0.029]
     assert [aero[key] for key in "pqr"] == pytest.approx([0.1, 0.2, -0.3])

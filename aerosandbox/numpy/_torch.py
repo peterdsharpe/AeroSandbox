@@ -218,7 +218,17 @@ def change_precision(x, dtype=None):
 
 
 def adopt(x) -> Array:
-    return x if isinstance(x, Array) else x.as_subclass(Array)
+    if isinstance(x, Array):
+        return x
+    # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
+    # They are in PyTorch 2.16, and probably since about 2.1 (not checked). Without them, this raises an AttributeError.
+    level = torch._C._functorch.maybe_current_level()
+    if level is None or torch._C._functorch.maybe_get_level(x) >= level:
+        return x.as_subclass(Array)
+    # A tensor from outside of a transform, such as one that `torch.func.grad()` gives back in an object, as it ends. The
+    # transform would make the new tensor one of its own, which is no longer valid once it ends, so this leaves it out.
+    with torch._functorch.pyfunctorch.temporarily_pop_interpreter_stack():
+        return adopt(x)
 
 
 def stop_derivatives(x):

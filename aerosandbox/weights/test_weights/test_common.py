@@ -17,12 +17,13 @@ import random
 import re
 import subprocess
 import sys
+import types
 import warnings
 from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox import _data_format
+from aerosandbox import _data_format, common
 import casadi as cas
 import dill
 import pytest
@@ -163,7 +164,7 @@ def test_save_and_load(tmp_path):
     a warning.
     """
     wing = asb.Wing(name="Wing")
-    copy_of_wing = wing.deepcopy()
+    copy_of_wing = wing.copy()
     wing.save(tmp_path / "wing.asb", verbose=False)
     assert wing == copy_of_wing
     assert asb.load(tmp_path / "wing.asb", verbose=False) == wing
@@ -225,12 +226,13 @@ def test_load_warns_about_other_versions(tmp_path):
 
 def _save_and_load(x, tmp_path):
     """
-    Return a copy of `x`, by way of an attribute of a Wing in a file.
+    Return a copy of `x`, by way of a Wing in a file. (In its options, since elsewhere, it would store integers as
+    floats.)
     """
     wing = asb.Wing()
-    wing.x = x
+    wing.analysis_specific_options = {"x": x}
     wing.save(tmp_path / "x.asb", verbose=False)
-    return asb.load(tmp_path / "x.asb", verbose=False).x
+    return asb.load(tmp_path / "x.asb", verbose=False).analysis_specific_options["x"]
 
 
 @pytest.mark.parametrize(
@@ -659,6 +661,10 @@ def test_save_every_class(name, tmp_path):
     """
     x = _EXAMPLES[name]()
     assert type(x).__qualname__ == name
+    copy = x.copy()  # It shares nothing that can change
+    assert not _parts_that_can_change(copy).keys() & _parts_that_can_change(x).keys()
+    if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
+        assert copy == x
     x.save(tmp_path / "x.asb", verbose=False)
     y = asb.load(tmp_path / "x.asb", verbose=False)
     assert type(y) is type(x)
@@ -671,6 +677,219 @@ def test_save_every_class(name, tmp_path):
             y.__dict__.pop(key, None)
     if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
         assert x == y
+
+
+def _parts_that_can_change(x, found: dict | None = None) -> dict:
+    """Return the objects, lists, dictionaries, and NumPy arrays in `x`, by their `id()`."""
+    found = {} if found is None else found
+    if id(x) in found:
+        return found
+    if isinstance(x, asb.AeroSandboxObject):
+        found[id(x)] = x
+        _parts_that_can_change(vars(x), found)
+    elif isinstance(x, (dict, list, np.ndarray)):
+        found[id(x)] = x
+    if isinstance(x, dict):
+        x = x.values()
+    if isinstance(x, (list, tuple, type({}.values()))):
+        for item in x:
+            _parts_that_can_change(item, found)
+    return found
+
+
+def _make_wing():
+    return asb.Wing(
+        name="Wing",
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0.0, 0, 0],
+                chord=1.0,
+                airfoil=asb.Airfoil("naca2412"),
+                control_surfaces=[asb.ControlSurface("Flap")],
+            ),
+            asb.WingXSec(
+                xyz_le=[0.0, 3, 0], chord=1.0, airfoil=asb.KulfanAirfoil("naca0010")
+            ),
+        ],
+        analysis_specific_options={asb.AeroBuildup: {"include_wave_drag": False}},
+    )
+
+
+def _make_fuselage():
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0.0, 0], radius=r)
+            for x, r in ((0.0, 0.1), (1.0, 0.2))
+        ]
+    )
+
+
+def _make_mass_properties():
+    return asb.MassProperties(mass=np.array([1.0, 2]), x_cg=np.array([0.0, 1]))
+
+
+# Each method that returns a new object: a function that makes an object, and one that calls the method
+_NEW_OBJECTS = {
+    "Airplane.with_control_deflections": (
+        _make_airplane,
+        lambda x: x.with_control_deflections({"Elevator": 5}),
+    ),
+    "Wing.translate": (_make_wing, lambda x: x.translate([1, 0, 0])),
+    "Wing.subdivide_sections": (_make_wing, lambda x: x.subdivide_sections(2)),
+    "Wing.deform": (_make_wing, lambda x: x.deform([0, 0, 0.1])),
+    "WingXSec.translate": (
+        lambda: _make_wing().xsecs[0],
+        lambda x: x.translate([1, 0, 0]),
+    ),
+    "Fuselage.translate": (_make_fuselage, lambda x: x.translate([1, 0, 0])),
+    "Fuselage.subdivide_sections": (_make_fuselage, lambda x: x.subdivide_sections(2)),
+    "FuselageXSec.translate": (
+        lambda: _make_fuselage().xsecs[0],
+        lambda x: x.translate([1, 0, 0]),
+    ),
+    "Propulsor.translate": (
+        lambda: asb.Propulsor(xyz_c=np.zeros(3)),
+        lambda x: x.translate([1, 0, 0]),
+    ),
+    "KulfanAirfoil.normalize": (
+        lambda: asb.KulfanAirfoil("naca0010"),
+        lambda x: x.normalize(),
+    ),
+    "KulfanAirfoil.set_TE_thickness": (
+        lambda: asb.KulfanAirfoil("naca0010"),
+        lambda x: x.set_TE_thickness(0.01),
+    ),
+    "OperatingPoint.get_new_instance_with_state": (
+        lambda: asb.OperatingPoint(asb.Atmosphere(altitude=np.zeros(2)), velocity=10.0),
+        lambda x: x.get_new_instance_with_state({"velocity": 30.0}),
+    ),
+    "Dynamics.get_new_instance_with_state": (
+        lambda: asb.DynamicsPointMass1DHorizontal(
+            mass_props=asb.MassProperties(mass=1), x_e=np.zeros(2), u_e=np.ones(2)
+        ),
+        lambda x: x.get_new_instance_with_state({"x_e": np.ones(2)}),
+    ),
+    "MassProperties * 2": (_make_mass_properties, lambda x: x * 2),
+    "-MassProperties": (_make_mass_properties, lambda x: -x),
+    "MassProperties / 2": (_make_mass_properties, lambda x: x / 2),
+}
+
+
+@pytest.mark.parametrize("name", _NEW_OBJECTS)
+def test_new_objects_share_nothing_that_can_change(name):
+    """
+    Changing an object that a method returns, such as deflecting a control surface of a translated wing, never changes the
+    object that it came from. (Before AeroSandbox 5, they shared parts.)
+    """
+    make, method = _NEW_OBJECTS[name]
+    x = make()
+    assert (
+        not _parts_that_can_change(method(x)).keys() & _parts_that_can_change(x).keys()
+    )
+
+
+def test_copies_stay_in_the_same_problem():
+    """
+    Copies keep the variables of an `Opti`, so a solve goes through them, and tensors of PyTorch, with their gradients.
+    `deepcopy()` is the same as `copy()`, and will go.
+    """
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=1.0, lower_bound=0.1)
+
+    def make_airplane(chord):
+        wing = _make_wing()
+        for xsec in wing.xsecs:
+            xsec.chord = chord
+        return asb.Airplane(wings=[wing])
+
+    airplane = make_airplane(chord)
+    copies = [
+        airplane.copy(),
+        airplane.with_control_deflections({"Flap": 5}),
+        asb.Airplane(wings=[airplane.wings[0].translate([1, 0, 0])]),
+        asb.Airplane(wings=[airplane.wings[0].subdivide_sections(2)]),
+    ]
+    opti.minimize(chord)
+    opti.subject_to([x.wings[0].area() >= 9 for x in copies])  # Each is 6 * chord
+    assert opti.solve(verbose=False)(chord) == pytest.approx(1.5)
+
+    torch = pytest.importorskip("torch")
+    chord = torch.tensor(1.0, requires_grad=True)
+    airplane = make_airplane(chord)
+    copy = airplane.copy()
+    assert copy.wings[0].xsecs[0].chord is airplane.wings[0].xsecs[0].chord
+    copy.wings[0].area().backward()
+    assert float(chord.grad) == pytest.approx(6)
+
+    with pytest.warns(DeprecationWarning, match="copy"):
+        assert airplane.deepcopy() == airplane
+
+
+def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
+    """
+    AeroSandbox imports neither JAX nor PyTorch. When one of them was imported since, the next object that is made, also
+    by `load()`, registers all classes with it, and classes that are made after that register themselves.
+    """
+    asb.Wing().save(tmp_path / "wing.asb", verbose=False)
+    registered = []
+    monkeypatch.setitem(common._REGISTER, "asb_tree_library", registered.append)
+    monkeypatch.setitem(common._registered, "asb_tree_library", set())
+    monkeypatch.setattr(common, "_not_loaded", ["asb_tree_library"])
+    asb.Wing()
+    assert registered == []
+
+    monkeypatch.setitem(
+        sys.modules, "asb_tree_library", types.ModuleType("asb_tree_library")
+    )
+    asb.load(tmp_path / "wing.asb", verbose=False)
+    assert {asb.Airplane, asb.Wing, asb.KulfanAirfoil, asb.AeroBuildup} <= set(
+        registered
+    )
+    assert common._not_loaded == []
+
+    class MyObject(asb.AeroSandboxObject):
+        def __init__(self):
+            pass
+
+    assert registered[-1] is MyObject
+
+
+def test_integers_become_floats(tmp_path):
+    """
+    Objects store integers as floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts
+    and indices that a class names in `_decides_the_model`.
+    """
+    xsec = asb.WingXSec(xyz_le=[0, 1, 0], chord=1, twist=np.int64(0))
+    assert type(xsec.chord) is float and type(xsec.twist) is float
+    assert xsec.xyz_le.dtype == float
+    wing = asb.Wing(
+        color=(1, 0, 0), xsecs=[xsec]
+    )  # Also in lists, tuples and dictionaries
+    assert wing.color == (1.0, 0.0, 0.0) and type(wing.color[0]) is float
+    assert wing.xsecs[0] is xsec  # A list without integers stays the same
+
+    # Also in files from before
+    wing.__dict__["number"] = 2
+    wing.save(tmp_path / "wing.asb", verbose=False)
+    assert type(asb.load(tmp_path / "wing.asb", verbose=False).number) is float
+    surface = asb.ControlSurface(symmetric=True)
+    assert surface.symmetric is True
+    analysis = asb.VortexLatticeMethod(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=10),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    assert type(analysis.spanwise_resolution) is int
+
+
+def test_copies_of_trees_with_other_values():
+    """JAX puts other things than numbers into a tree, such as None. A copy of it is still the same tree."""
+    jax = pytest.importorskip("jax")
+    nothing = jax.tree.map(lambda x: None, _make_wing())
+    assert nothing.copy() == nothing
+    assert jax.tree.structure(nothing.copy()) == jax.tree.structure(nothing)
 
 
 @pytest.mark.parametrize(
@@ -1291,7 +1510,10 @@ def test_save_what_is_not_data(tmp_path):
         MyExplicitAnalysis().save(file)
     with pytest.raises(TypeError, match="runs another program"):
         asb.XFoil(asb.Airfoil("naca0012")).save(file)
-    with pytest.raises(TypeError, match=r"`Wing\.x\['a'\]` has the NumPy data type"):
+    with pytest.raises(
+        TypeError,
+        match=r"`Wing\.analysis_specific_options\['x'\]\['a'\]` has the NumPy data type",
+    ):
         _save_and_load({"a": np.array([None])}, tmp_path)
 
 
@@ -1363,7 +1585,7 @@ def test_substitute_solution():
         xsecs=[asb.WingXSec(chord=chord, airfoil=asb.Airfoil("naca0012"))],
         analysis_specific_options={"a": {"b": (chord, None)}},
     )
-    solved = wing.deepcopy().substitute_solution(sol, inplace=False)
+    solved = wing.copy().substitute_solution(sol, inplace=False)
     assert np.is_symbolic(wing.xsecs[0].chord)
     assert wing.substitute_solution(sol) is None
     for result in (solved, wing):

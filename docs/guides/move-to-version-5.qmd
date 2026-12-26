@@ -132,6 +132,17 @@ To change a value for good, use `opti.set_value(payload, 200)`. This works in bo
 
 **The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
 
+**Copies share no parts.** `copy()` copied only the object itself, so a copied wing had the same cross-sections as the original. The objects that methods such as `translate()` and `subdivide_sections()` return shared airfoils, arrays, and options with the original. Now, changing a copy never changes the original:
+
+```python
+tail = wing.copy()
+tail.xsecs[0].chord = 0.5
+
+# Version 4: the root chord of the wing is 0.5, too. Version 5: only that of the tail
+```
+
+If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, and will go.
+
 **Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components, and so were `.F_g`, `.M_g`, `.F_w`, and the others of each wing and fuselage in `aero["wing_aero_components"]`. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. But for a batch, such as `alpha=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
 
 ```python

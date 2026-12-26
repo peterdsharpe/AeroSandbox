@@ -74,13 +74,18 @@ def _takes_batches(method):
 
 
 @functools.lru_cache(maxsize=256)
-def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
+def _normalize_and_fit_numbers(coordinates: bytes) -> dict[str, Any]:
     """
-    Normalize an airfoil and fit Kulfan parameters to it, or return the results from before.
+    Do `_normalize_and_fit()`, or return the results from before.
 
     The coordinates (an Nx2 array of float64) are given as bytes, since those can be compared.
     """
-    airfoil = Airfoil(coordinates=np.frombuffer(coordinates).reshape(-1, 2))
+    return _normalize_and_fit(np.frombuffer(coordinates).reshape(-1, 2))
+
+
+def _normalize_and_fit(coordinates) -> dict[str, Any]:
+    """Normalize an airfoil and fit Kulfan parameters to it."""
+    airfoil = Airfoil(coordinates=coordinates)
     normalization = _add_leading_edge(airfoil).normalize(return_dict=True)
     normalization["airfoil"] = normalization["airfoil"].to_kulfan_airfoil(
         n_weights_per_side=8,
@@ -352,7 +357,13 @@ class Airfoil(Polygon):
         This is fast if it was done before for the same coordinates. Do not change the result.
         """
         self.x()  # Raises an error if there are no coordinates
-        return _normalize_and_fit(np.asarray(self.coordinates, dtype=float).tobytes())
+        if not np.is_number(
+            self.coordinates
+        ):  # Such as tensors, whose derivatives a cache would lose
+            return _normalize_and_fit(self.coordinates)
+        return _normalize_and_fit_numbers(
+            np.asarray(self.coordinates, dtype=float).tobytes()
+        )
 
     def generate_polars(
         self,
@@ -1899,7 +1910,10 @@ class Airfoil(Polygon):
         a_fraction = 1 - blend_fraction
         b_fraction = blend_fraction
 
-        name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
+        if np.is_number(blend_fraction):
+            name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
+        else:  # A tensor, whose value a name must not need
+            name = f"Blend of {self.name} and {airfoil.name}"
 
         coordinates = a_fraction * foil_a.coordinates + b_fraction * foil_b.coordinates
 
