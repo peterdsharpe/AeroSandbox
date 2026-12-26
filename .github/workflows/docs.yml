@@ -11,7 +11,7 @@ on:
     types: [ completed ]
   workflow_dispatch:
   push:
-    branches: [ main, docs-site ]
+    branches: [ main ]
     paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
   pull_request:
     paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]

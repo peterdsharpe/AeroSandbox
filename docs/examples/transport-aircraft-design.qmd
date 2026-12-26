@@ -363,7 +363,7 @@ opti.set_value(mission_range, 7500 * u.naut_mile)  # back to our mission
 opti.set_value(n_passengers, 400)
 ```
 
-The three masses agree within `{python} f"{max(abs(check(q) / 1e3 / m - 1) for q, m in [(takeoff_mass, 351.5), (empty_mass, 167.8), (fuel_mass, 145.5)]):.0%}"`, because we chose the two factors for that:
+The three masses agree within `{python} f"{np.ceil(100 * max(abs(check(q) / 1e3 / m - 1) for q, m in [(takeoff_mass, 351.5), (empty_mass, 167.8), (fuel_mass, 145.5)])):.0f}"`%, because we chose the two factors for that:
 
 - **Empty mass: 1.21.** Raymer's formulas give [only 78% to 93%](../guides/weights-and-mass-properties.qmd) of the published empty mass of four other airliners, and `{python} f"{check(empty_mass / empty_mass_factor) / 167.8e3:.0%}"` here.
 - **Drag: 1.30.** With this factor, the airplane needs about as much fuel as the 777. That is much more than the usual 5% for missing parts, so the factor also hides other errors, such as those of the fuel consumption and the reserves.
