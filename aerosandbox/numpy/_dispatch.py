@@ -12,6 +12,7 @@ So AeroSandbox writes each formula once, with the functions from here, and it do
 import functools
 import importlib
 import types
+from typing import Any
 
 import numpy as _numpy
 
@@ -98,8 +99,8 @@ def _dispatch(function, path: str):
 LAZY_NAMES = {"f2py", "testing"} & set(_numpy.__all__)
 
 
-def _namespace(module: types.ModuleType, path: str = "") -> types.ModuleType:
-    result = types.ModuleType(module.__name__, module.__doc__)
+def _namespace(module: types.ModuleType, path: str = "") -> Any:  # Its names are made here
+    result: Any = types.ModuleType(module.__name__, module.__doc__)
     result.__all__ = [name for name in module.__all__ if name not in LAZY_NAMES]
     for name in result.__all__:
         value = getattr(module, name)

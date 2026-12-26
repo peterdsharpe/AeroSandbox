@@ -197,7 +197,7 @@ def test_stub_has_every_name():
     named = set()
     for node in ast.parse(stub).body:
         if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
-            module = importlib.import_module(node.module)
+            module = importlib.import_module(str(node.module))
             named |= set(getattr(module, "__all__", vars(module)))
         elif isinstance(node, ast.ImportFrom):
             named |= {alias.asname for alias in node.names}

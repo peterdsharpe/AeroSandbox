@@ -1,4 +1,5 @@
 import math
+from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -156,6 +157,7 @@ def test_solve_ivp_that_starts_late(kind):
 
 def test_solve_ivp_errors():
     rate = asb.Opti().parameter(-1)
+    option: dict[str, Any]
     for option in ({"dense_output": True}, {"events": lambda t, y: y[0]}):
         with pytest.raises(NotImplementedError):
             np.solve_ivp(lambda t, y: rate * y, (0, 1), [1.0], **option)

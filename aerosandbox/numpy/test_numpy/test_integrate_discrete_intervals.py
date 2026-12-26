@@ -1,5 +1,7 @@
 """The gradients, and CasADi types, are in `test_matches_numpy.py`."""
 
+from typing import Any
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy.integrate_discrete import (
     integrate_discrete_intervals,
@@ -195,11 +197,12 @@ def test_squared_curvature_with_few_points():
 
 
 def test_invalid_options():
+    kwargs: dict[str, Any]
     for kwargs in ({"method": "nope"}, {"method": "cubic", "method_endpoints": "nope"}):
         with pytest.raises(ValueError, match="nope"):
             integrate_discrete_intervals(X**2, X, **kwargs)
     with pytest.raises(ValueError):
-        integrate_discrete_squared_curvature(X**2, X, method="nope")
+        integrate_discrete_squared_curvature(X**2, X, method="nope")  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_available_in_np_namespace():
