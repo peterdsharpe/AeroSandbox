@@ -44,8 +44,26 @@ def _modules():
             yield ".".join(parts).removesuffix(".__init__"), path
 
 
-def _imports(path: Path, in_functions: bool):
+_IMPORT_FUNCTIONS = ("importlib.import_module", "import_module", "__import__")
+
+
+def _imports(source: str, in_functions: bool):
     """Yield the line and the module of each import that runs when the module is imported, or else in a function."""
+
+    def calls(node):
+        """Yield the imports by `importlib.import_module("...")` or `__import__("...")` in the expressions of a statement."""
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.stmt, ast.match_case, ast.excepthandler)):
+                continue  # These are visited on their own
+            for call in ast.walk(child):
+                if (
+                    isinstance(call, ast.Call)
+                    and ast.unparse(call.func) in _IMPORT_FUNCTIONS
+                    and call.args
+                    and isinstance(call.args[0], ast.Constant)
+                    and isinstance(call.args[0].value, str)
+                ):
+                    yield call.lineno, call.args[0].value
 
     def visit(statements):
         for node in statements:
@@ -54,12 +72,11 @@ def _imports(path: Path, in_functions: bool):
                 and not in_functions
             ):
                 continue
-            if isinstance(node, ast.If) and ast.unparse(node.test) in (
-                "TYPE_CHECKING",
-                "__name__ == '__main__'",
-            ):
+            test = ast.unparse(node.test) if isinstance(node, ast.If) else ""
+            if test.endswith("TYPE_CHECKING") or test == "__name__ == '__main__'":
                 yield from visit(node.orelse)
                 continue
+            yield from calls(node)
             if isinstance(node, ast.Import):
                 yield from ((node.lineno, alias.name) for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.level == 0:
@@ -75,10 +92,10 @@ def _imports(path: Path, in_functions: bool):
                     )
                 else:
                     yield node.lineno, node.module
-            for field in ("body", "orelse", "handlers", "finalbody"):
+            for field in ("body", "orelse", "handlers", "finalbody", "cases"):
                 yield from visit(getattr(node, field, []))
 
-    yield from visit(ast.parse(path.read_text(encoding="utf-8")).body)
+    yield from visit(ast.parse(source).body)
 
 
 def _get_origins() -> dict[str, str]:
@@ -103,21 +120,60 @@ def test_imports_point_down():
     wrong = [
         f"{path.relative_to(ROOT.parent)}:{line} imports {imported}"
         for module, path in _modules()
-        for line, imported in _imports(path, in_functions=_layer(module) == 0)
+        for line, imported in _imports(
+            path.read_text(encoding="utf-8"), in_functions=_layer(module) == 0
+        )
         if imported.partition(".")[0] == "aerosandbox"
         and _layer(imported) > _layer(module)
     ]
     assert not wrong, (
-        "These imports point up (see the docstring of this file):\n"
-        + "\n".join(wrong)
+        "These imports point up (see the docstring of this file):\n" + "\n".join(wrong)
     )
 
 
-def test_import_loads_no_optional_libraries():
-    """CasADi loads with the first optimization, and NeuralFoil, PyTorch and JAX when they are used."""
-    code = "import sys, aerosandbox.numpy; print(*sorted({'casadi', 'neuralfoil', 'torch', 'jax'} & set(sys.modules)))"
+def test_imports_are_found():
+    source = """
+import typing
+from typing import TYPE_CHECKING
+import aerosandbox.weights
+if TYPE_CHECKING:
+    import aerosandbox.unseen
+if typing.TYPE_CHECKING:
+    import aerosandbox.unseen
+if __name__ == "__main__":
+    import aerosandbox.unseen
+match 1:
+    case 1:
+        import aerosandbox.geometry
+importlib.import_module("aerosandbox.library")
+x = [__import__("aerosandbox.dynamics")]
+def f():
+    import aerosandbox.in_function
+    importlib.import_module("aerosandbox.in_function")
+"""
+    found = {module for _, module in _imports(source, in_functions=False)}
+    assert {m for m in found if m.startswith("aerosandbox")} == {
+        "aerosandbox.weights",
+        "aerosandbox.geometry",
+        "aerosandbox.library",
+        "aerosandbox.dynamics",
+    }
+    found = {module for _, module in _imports(source, in_functions=True)}
+    assert "aerosandbox.in_function" in found and "aerosandbox.unseen" not in found
+
+
+def test_import_aerosandbox_loads_no_optional_libraries():
+    """
+    `import aerosandbox` loads no CasADi, NeuralFoil, PyTorch or JAX: CasADi loads with the first optimization, the others
+    when they are used. (`import aerosandbox.numpy` runs `aerosandbox/__init__.py` first, so this holds for it, too.)
+    """
+    code = "import sys, aerosandbox; print(*sorted({'casadi', 'neuralfoil', 'torch', 'jax'} & set(sys.modules)))"
     loaded = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        [sys.executable, "-c", code],
+        cwd=ROOT.parent,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.split()
     assert loaded == []
 
