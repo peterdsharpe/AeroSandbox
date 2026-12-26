@@ -96,17 +96,19 @@ def apply(model, inputs: list) -> cas.MX:
     n = max(
         x.numel() if isinstance(x, (cas.MX, cas.DM)) else np.size(x) for x in inputs
     )
-    # (`cas.MX.binary()` makes the same step as `*`, without the time that CasADi needs to find its version for `MX`.)
-    X = cas.horzcat(
-        *[
-            cas.MX.binary(
+
+    def column(x):
+        """Return an input for each point. Constants are made with NumPy."""
+        if type(x) is cas.MX:
+            # The step of `*`, without the time that CasADi needs to find its version for `MX`
+            return cas.MX.binary(
                 cas.OP_MUL, cas.vec(x) if x.size2() > 1 else x, cas.DM.ones(n)
             )
-            if type(x) is cas.MX
-            else cas.vec(x) * cas.DM.ones(n)
-            for x in inputs
-        ]
-    )
+        if isinstance(x, cas.DM):
+            return cas.vec(x) * cas.DM.ones(n)
+        return cas.DM(np.broadcast_to(np.ravel(x, "F"), n).astype(float).tolist())
+
+    X = cas.horzcat(*map(column, inputs))
     active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
     return cas.vertcat(
         *[
