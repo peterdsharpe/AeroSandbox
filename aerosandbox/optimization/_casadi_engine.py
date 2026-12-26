@@ -633,9 +633,9 @@ def make_interpolant(
         )
     from aerosandbox.numpy.interpolate import _get_spline
 
-    knots, coefficients = _get_spline(axes, values, degree)
+    spline = _get_spline(axes, values, degree)
     return cas.Function.bspline(
-        "interpolant", knots, coefficients.ravel("F"), [degree] * len(knots), 1
+        "interpolant", spline.t, spline.c.ravel("F"), [degree] * len(spline.t), 1
     )
 
 

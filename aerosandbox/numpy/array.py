@@ -131,4 +131,12 @@ def cross(
         cross_y = a[2] * b[0] - a[0] * b[2]
         cross_z = a[0] * b[1] - a[1] * b[0]
         return cross_x, cross_y, cross_z
+    if (
+        not axes
+        and not kwargs
+        and type(a) is type(b) is _onp.ndarray
+        and a.dtype == b.dtype == float
+        and a.shape == b.shape == (3,)
+    ):  # For two single vectors, NumPy takes several times longer than this
+        return _onp.array(cross(a, b, manual=True))
     return _onp.cross(a, b, *axes, **kwargs)
