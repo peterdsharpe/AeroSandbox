@@ -247,7 +247,7 @@ class Trim(ImplicitAnalysis):
 
         def get_jacobian(x, errors):
             nonlocal has_warned
-            if not isinstance(analysis, AVL):
+            if not isinstance(analysis, (AVL, NonlinearLiftingLine)):
                 try:
                     return self._get_jacobian(airplane, op_point, unknowns, x)
                 except Exception:  # Such as `_dual.NoValue`, for code that needs plain numbers
