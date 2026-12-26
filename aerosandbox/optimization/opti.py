@@ -91,6 +91,9 @@ class _Input:
     # The next ones are for variables: x = scale * symbol, or x = exp(scale * symbol)
     scale: Unsolved | np.ndarray | float = 1
     is_log: bool = False
+    array: Unsolved | None = None  # x
+    # The initial guess of the symbol, if JAX knows it only later
+    traced_value: Any = None
 
 
 @dataclass(eq=False)
@@ -126,6 +129,11 @@ def _get_sides(comparison: Unsolved) -> tuple[str, Any, Any]:
         )
         if name.startswith("greater"):
             left, right = right, left
+        if any(type(x) is Unsolved and x.dtype == bool for x in (left, right)):
+            raise TypeError(
+                "One side of this constraint is a comparison itself. For limits on both sides, write "
+                "`opti.bounded(lower, x, upper)`."
+            )
         return "==" if name == "equal" else "<=", left, right
     advice = "Compare the elements that you want, such as `x[0] >= 1`, and pass several constraints in a list."
     if comparison.dtype != bool:
@@ -390,8 +398,8 @@ class Opti:
     * `Opti.parameter()`
     * `Opti.solve()`
 
-    The formulas and bounds can contain tensors of PyTorch and arrays of JAX. The solution then has first and second
-    derivatives by these.
+    The formulas and bounds can contain tensors of PyTorch and arrays of JAX. `Opti.solve()` uses their present values, and
+    the solution has first and second derivatives by them.
 
     Examples
     --------
@@ -687,8 +695,17 @@ class Opti:
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`.)
         """
+        is_manually_frozen = freeze
+        categories = self.variable_categories_to_freeze
+        freeze = freeze or category in categories or categories in (category, "all")
+
         ### The solution does not depend on the initial guess and the scale. (If JAX traces them, they are unknown now.)
+        traced_guess = None
         if _is_tensor(init_guess):
+            if freeze:
+                self._refuse_tensors(init_guess)
+            if np.is_symbolic(init_guess):
+                traced_guess = init_guess
             unknown = 1 if log_transform else 0
             init_guess = np.nan_to_num(np.get_value(np.array(init_guess)), nan=unknown)
         if _is_tensor(scale):
@@ -744,16 +761,17 @@ class Opti:
         if np.size(scale) == 1:
             scale = as_array(np.reshape(scale, ()))[()]
 
-        is_manually_frozen = freeze
-        categories = self.variable_categories_to_freeze
-        freeze = freeze or category in categories or categories in (category, "all")
-
         ### Make the variable
         declaration = self._get_declaration(_stacklevel + 1)
         if not freeze:
             var, log_var, log_scale = self._add_variable(
                 init_guess, scale, log_transform, declaration
             )
+            if traced_guess is not None:
+                _, to_symbol = self._stores[var.node]
+                self._variables[-1].traced_value = to_symbol(
+                    _spread(traced_guess, shape), self
+                )
         elif self.freeze_style == "parameter":
             var = self._add_parameter(init_guess, declaration)
         elif self.freeze_style == "float":
@@ -788,8 +806,10 @@ class Opti:
                         "satisfied.)\n"
                         "Either change the `upper_bound`, or don't log-transform this variable."
                     )
-                with np.errstate(divide="ignore"):  # The logarithm of zero
-                    x, limit, unit, log_bound = log_var, np.log(bound), log_scale, bound
+                # A bound of zero is no limit. Its logarithm would have an infinite derivative
+                limit = np.log(np.where(bound > 0, bound, 1))
+                limit = np.where(bound > 0, limit, -np.inf)
+                x, unit, log_bound = log_var, log_scale, bound
 
             n, n_parametric = len(self._constraints), len(self._parametric_constraints)
             if role == "lower bound":
@@ -839,7 +859,14 @@ class Opti:
         var.node.name = "variable"
 
         self._variables.append(
-            _Input(symbol, value, declaration, scale=scale, is_log=log_transform)
+            _Input(
+                symbol,
+                value,
+                declaration,
+                scale=scale,
+                is_log=log_transform,
+                array=Unsolved(var.node),
+            )
         )
         self._stores[symbol.node] = value, lambda x, _: x
         self._stores[var.node] = value, to_symbol
@@ -918,6 +945,20 @@ class Opti:
             if np.is_symbolic(constraint):
                 return None  # JAX traces it, so nobody can check it now
             constraint = np.get_value(constraint)
+        if _depends_on_variables(constraint) and _has_two_parts(constraint):
+            parts = [Unsolved(part) for part in constraint.node.args]
+            sides = [_get_sides(part)[1:] for part in parts]
+            if parts[0].shape != parts[1].shape or any(
+                all(map(_depends_on_variables, pair)) for pair in sides
+            ):
+                # As from `bounded(-h, x, h)` with a variable `h`: these are two constraints
+                (left, _), (_, right) = sides
+                if getattr(left, "node", None) is getattr(right, "node", self):
+                    parts.reverse()  # So that the lower limit is the first one
+                lower, upper = [
+                    self.subject_to(part, _stacklevel=_stacklevel + 1) for part in parts
+                ]
+                return upper - lower
         if _depends_on_variables(constraint):
             new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
             self._constraints.append(new)
@@ -1154,7 +1195,7 @@ class Opti:
         _owners[symbol.node] = weakref.ref(self)
         self._parameters.append(_Input(symbol, value, declaration, name))
         self._stores[symbol.node] = value, lambda x, _: x
-        return symbol
+        return Unsolved(symbol.node)  # The user can change this one, as in `p[0] = 5`
 
     ### The values of variables and parameters
 
@@ -1195,6 +1236,9 @@ class Opti:
             stored[is_selected] = np.asarray(to_stored(values[own_numbers], self))[
                 is_selected
             ]
+            for variable in self._variables:
+                if variable.value is stored:
+                    variable.traced_value = None
         self._is_solved = False
 
     @staticmethod
@@ -1258,6 +1302,12 @@ class Opti:
             if c.comparison is as_array(constraint).node:
                 return -c.dual if c.is_flipped else c.dual
         raise ValueError(f"{constraint!r} is not a constraint of this problem.")
+
+    def __copy__(self) -> None:
+        raise TypeError(
+            "A copy of an `Opti` would share its constraints with the original. Make the problem again, for example in a "
+            "function that returns it."
+        )
 
     @staticmethod
     def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> Unsolved:
@@ -1437,6 +1487,9 @@ class Opti:
             An `OptiSol` object that contains the solved optimization problem. To extract
             values, use `my_optisol(variable)`.
 
+            If the problem contains tensors of PyTorch or arrays of JAX, the values have derivatives
+            by them. The first and second ones are exact. Third and higher ones are wrong.
+
             Example:
 
             >>> sol = opti.solve()
@@ -1543,6 +1596,11 @@ class Opti:
             "options": dict(options or {}),
         }
         start = self.initial().values
+        for p in self._problem.parameters:
+            if (
+                p.node.library
+            ):  # As the values of parameters, those of tensors can change until now
+                start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
         def on_iteration(iteration: int, values: Values) -> None:
             self._newest_values = {**start, **values}
@@ -1561,9 +1619,18 @@ class Opti:
             self._engine = None
 
         run = functools.partial(self._run, engine, behavior_on_failure)
-        if _is_traced(self._problem.parameters):
+        used = {x.node for x in self._problem.variables}
+        traced = {
+            i.symbol.node: i.traced_value
+            for i in self._variables
+            if i.traced_value is not None and i.symbol.node in used
+        }
+        if traced or _is_traced(self._problem.parameters):
             # `jax.jit()` or `jax.vmap()` traces a function now. This solves when that function runs.
-            return OptiSol(self, start, has_derivatives=True, run_later=run)
+            run = functools.partial(run, has_derivatives=False)
+            return OptiSol(
+                self, {**start, **traced}, has_derivatives=True, run_later=run
+            )
         return run(start)
 
     def _run(
@@ -1571,12 +1638,13 @@ class Opti:
         engine: Engine,
         behavior_on_failure: Literal["raise", "return_last"],
         start: Values,
+        has_derivatives: bool = True,
     ) -> "OptiSol":
         """Solve the problem from a point."""
         values, stats = engine.solve(start)
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
-        sol = OptiSol(self, values, stats, has_derivatives=stats["success"])
+        sol = OptiSol(self, values, stats, has_derivatives)
 
         if not stats["success"]:
             advice = (
@@ -2558,16 +2626,22 @@ class Opti:
             Modifies this Opti instance in-place.
         """
         own, other = self._problem, sol.problem
-        pairs = []
+        # The scales can differ, as they come from the initial guesses by default. So this uses the user's units.
         if initialize_primals:
-            pairs += zip(own.variables, other.variables, strict=True)
-        if initialize_duals:
-            pairs += [
-                (new.dual, old.dual)
-                for new, old in zip(own.constraints, other.constraints, strict=True)
+            new_ones, old_ones = [
+                [
+                    i.array
+                    for i in opti._variables
+                    if i.symbol.node in {x.node for x in problem.variables}
+                ]
+                for opti, problem in ((self, own), (sol.opti, other))
             ]
-        for new, old in pairs:
-            self.set_initial(new, sol.values[old.node])
+            for new, old in zip(new_ones, old_ones, strict=True):
+                self.set_initial(new, sol._get_numbers(old))
+        if initialize_duals:
+            for new, old in zip(own.constraints, other.constraints, strict=True):
+                units = self.value(new.unit) / sol._get_numbers(old.unit)
+                self.set_initial(new.dual, sol.values[old.dual.node] * units)
         self._warm_start_duals = initialize_duals
 
     def save_solution(self):
@@ -2972,8 +3046,8 @@ class OptiSol:
         stats : dict | None
             The statistics of the solver, if this is where it stopped.
         has_derivatives : bool
-            Whether this is a solution, so that it has derivatives by the tensors of PyTorch and the
-            arrays of JAX in the problem. Otherwise, all values are numbers.
+            Whether this comes from a solver, so that values have derivatives by the tensors of PyTorch
+            and the arrays of JAX in the problem. Otherwise, all values are numbers.
         run_later : Callable | None
             Solves the problem from a point, if this is still to do: while JAX traces a function, its
             arrays have no values.
@@ -2985,6 +3059,10 @@ class OptiSol:
         self._maximize = opti._maximize
         self._has_derivatives = has_derivatives
         self._run_later = run_later
+        self._values_with_derivatives = self._differentiate() if has_derivatives else {}
+
+    def __deepcopy__(self, memo: dict) -> "OptiSol":
+        return copy.copy(self)  # The keys of the values are the user's arrays
 
     def __call__(
         self, x: Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any
@@ -3037,10 +3115,12 @@ class OptiSol:
 
     def _evaluate(self, arrays: list) -> list:
         """Return the values of some arrays. If they depend on tensors, so do their values, unless this is only a point."""
-        if self._has_derivatives and (
-            _get_tensors(self.problem.parameters) or _get_tensors(arrays)
+        if self._values_with_derivatives or (
+            self._has_derivatives and _get_tensors(arrays)
         ):
-            values = _unsolved.evaluate(arrays, self._values_with_derivatives)
+            values = _unsolved.evaluate(
+                arrays, {**self.values, **self._values_with_derivatives}
+            )
         else:
             values = CasadiEngine.evaluate(arrays, self.values)
         return [float(x) if np.is_number(x) and np.ndim(x) == 0 else x for x in values]
@@ -3220,42 +3300,70 @@ class OptiSol:
         """The problem as it was at this point, even if it has been modified since then."""
         return self._problem or self.opti._problem
 
-    @functools.cached_property
-    def _values_with_derivatives(self) -> Values:
+    def _differentiate(self) -> Values:
         """
-        The values of this point, where those of the variables have derivatives by the tensors in the problem.
+        Return the values of the tensors in the problem, and those of the variables and dual variables, with derivatives by
+        these tensors, all as arrays of their library. This is empty if there are no tensors.
 
         The solver only sees numbers. By the implicit function theorem, the derivatives of its solution follow from the
         equations that hold there. If there is an objective, these are that the gradient of the Lagrangian is zero, and that
-        each constraint is active or has a multiplier of zero. Two Newton steps with these equations, in the arrays of the
+        the multiplier of each inequality times the distance to its limit is the tiny number at which the solver stopped. So
+        nothing has to decide which limits are active, which would depend on the units. Two Newton steps with these equations, in the arrays of the
         library, and with the Jacobian in numbers, give the first and the second derivatives. The values stay those of the
         solver.
         """
         problem = self.problem
-        tensors = _get_tensors(problem.parameters)
-        if not tensors:
-            return self.values
+        # The user can change the tensors in place later
+        tensors = {
+            p.node: np.array(p.node.args[0])
+            for p in problem.parameters
+            if p.node.library
+        }
+        traced = {
+            k: x for k, x in {**self.values, **tensors}.items() if np.is_symbolic(x)
+        }
+        like = [*tensors.values(), *traced.values()]
+        if not like:
+            return {}
 
         ### Write the equations as formulas, and find out where their Jacobian has entries
         variables, constraints = problem.variables, problem.constraints
-        has_objective = _depends_on_variables(problem.f)
-        if not has_objective:
-            constraints = [c for c in constraints if c.lower is c.upper]
+        equalities = [c for c in constraints if c.lower is c.upper]
+        n = sum(x.size for x in variables)
+        # Without an objective, the equations alone determine the solution, if there are as many as variables
+        is_optimum = (
+            _depends_on_variables(problem.f) or sum(c.g.size for c in equalities) != n
+        )
+        if not is_optimum:
+            constraints = equalities
+        unknowns = (
+            [*variables, *(c.dual for c in constraints)] if is_optimum else variables
+        )
+        if not traced and not any(map(np.needs_derivatives, like)):
+            return tensors | {
+                x.node: convert_like(self.values[x.node], like) for x in unknowns
+            }
+
         g, lower, upper, dual = (
             _flatten([getattr(c, name) for c in constraints])
             for name in ("g", "lower", "upper", "dual")
         )
-        n, m = sum(x.size for x in variables), np.size(g)
-        if not has_objective and m != n:
-            raise ValueError(
-                f"The problem has {n} variables, but {m} equations, so its solution has no unique derivatives. Add "
-                "equations, or an objective."
-            )
+        m = np.size(g)
         g_rows, g_columns, slopes = CasadiEngine.jacobian(g, variables)
-        if has_objective:
-            unknowns = [*variables, *(c.dual for c in constraints)]
+        if is_optimum:
             lagrangian = problem.f + np.sum(dual * g)
-            violations = np.where(dual > 0, g - upper, g - lower)
+            is_equality = np.array(
+                [c.lower is c.upper for c in constraints for _ in range(c.g.size)], bool
+            )
+            limit = np.where((dual > 0) | (lower == -np.inf), upper, lower)
+            has_limit = np.abs(limit) < np.inf
+            limit = np.where(has_limit, limit, 0)
+            # IPOPT moves each limit outwards by this much
+            limit = limit + 1e-8 * np.maximum(1, np.abs(limit)) * np.sign(dual)
+            distance = np.where(has_limit, g - limit, 1)
+            pull = np.where(is_equality, 1, np.where(has_limit, dual, 0))
+            # `dual * distance`, or `distance` for an equation, or `dual` if there is no limit
+            conditions = np.where(is_equality | has_limit, pull, dual) * distance
             _, x_rows, gradient = CasadiEngine.jacobian(
                 np.reshape(lagrangian, 1), variables
             )
@@ -3263,36 +3371,35 @@ class OptiSol:
             diagonal = n + np.arange(m)
             rows = np.concatenate([x_rows[i], g_columns, n + g_rows, diagonal])
             columns = np.concatenate([x_columns, n + g_rows, g_columns, diagonal])
+            diagonal_entries = np.where(is_equality, 0, distance)
+            entries = np.concatenate(
+                [curvatures, slopes, pull[g_rows] * slopes, diagonal_entries]
+            )
         else:
-            unknowns, violations, curvatures = variables, g - lower, np.zeros(0)
+            conditions, entries = g - lower, slopes
             rows, columns = g_rows, g_columns
 
         ### Solve, if this is still to do, and evaluate the Jacobian
-        def linearize(values: Values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Return the solution, the entries of the Jacobian, and which constraints are active."""
-            solution, second, first, *limits = CasadiEngine.evaluate(
-                [_flatten(unknowns), curvatures, slopes, g - lower, upper - g], values
+        def linearize(sol: OptiSol) -> tuple[np.ndarray, np.ndarray]:
+            """Return the solution, and the entries of the Jacobian."""
+            solution, entries_there = CasadiEngine.evaluate(
+                [_flatten(unknowns), entries], sol.values
             )
-            if not has_objective:
-                return solution, first, np.ones(m)
-            is_active = np.where(np.abs(solution[n:]) >= np.minimum(*limits), 1.0, 0.0)
-            solution[n:] *= is_active
-            entries = [second, first, is_active[g_rows] * first, 1 - is_active]
-            return solution, np.concatenate(entries), is_active
+            if not sol.stats()["success"]:  # There are no derivatives
+                entries_there = entries_there * np.nan
+            return solution, entries_there
 
         if self._run_later is None:
-            solution, entries, is_active = linearize(self.values)
+            solution, entries_there = linearize(self)
         else:
-            traced = [p for p in problem.parameters if p.node.library and _is_traced(p)]
 
             def solve(*values):
-                given = {p.node: value for p, value in zip(traced, values)}
-                return linearize(self._run_later({**self.values, **given}).values)
+                return linearize(
+                    self._run_later({**self.values, **dict(zip(traced, values))})
+                )
 
-            shapes = (sum(x.size for x in unknowns),), (len(rows),), (m,)
-            solution, entries, is_active = call_later(
-                solve, shapes, [p.node.args[0] for p in traced]
-            )
+            shapes = (sum(x.size for x in unknowns),), (len(rows),)
+            solution, entries_there = call_later(solve, shapes, list(traced.values()))
 
         ### Take the Newton steps
         def split(arrays: list[Unsolved], vector) -> Values:
@@ -3304,27 +3411,24 @@ class OptiSol:
             }
 
         def get_residuals(solution):
-            values = {**self.values, **split(unknowns, solution)}
-            residuals = _unsolved.evaluate(violations, values)
-            if not has_objective:
+            values = {**self.values, **tensors, **split(unknowns, solution)}
+            residuals = _unsolved.evaluate(conditions, values)
+            if not is_optimum:
                 return residuals
 
             def get_lagrangian(x):
                 return _unsolved.evaluate(lagrangian, {**values, **split(variables, x)})
 
             return np.concatenate(
-                [
-                    gradient_of(get_lagrangian, solution[:n], like=tensors),
-                    np.where(is_active == 1, residuals, solution[n:]),
-                ]
+                [gradient_of(get_lagrangian, solution[:n], like=like), residuals]
             )
 
-        solution = convert_like(solution, tensors)
+        solution = convert_like(solution, like)
         for _ in range(2):
             residuals = get_residuals(solution)
             changes = residuals - np.stop_derivatives(residuals)
-            solution = solution - solve_sparse(rows, columns, entries, changes)
-        return {**self.values, **split(unknowns, solution)}
+            solution = solution - solve_sparse(rows, columns, entries_there, changes)
+        return {**tensors, **split(unknowns, solution)}
 
     @functools.cached_property
     def _solved_problem(self) -> Problem:

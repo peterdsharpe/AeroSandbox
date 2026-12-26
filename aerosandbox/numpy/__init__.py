@@ -76,12 +76,15 @@ from aerosandbox.numpy.typing import (
 ### Add functions that NumPy does not have, or that take more arguments than NumPy's
 from aerosandbox.numpy._dispatch import (
     adopt,
+    change_precision,
     get_value,
+    gradient_of,
     is_casadi_type,
     is_number,
     is_symbolic,
     known_value,
     library_of,
+    needs_derivatives,
     stop_derivatives,
 )
 from aerosandbox.numpy.array import *

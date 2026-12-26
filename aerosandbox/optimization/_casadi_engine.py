@@ -696,7 +696,9 @@ def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
 
 
 def _get_value(node: u.Node, values: Values) -> np.ndarray:
-    return node.value if node.library and node not in values else values[node]
+    if node.library and node not in values:
+        return u.value_of_tensor(node.args[0])
+    return values[node]
 
 
 def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:

@@ -4,6 +4,8 @@ The solution of an `Opti` problem has derivatives by the tensors of PyTorch and 
 So do the results of all analyses that contain a solver, see also `test_pytorch.py`.
 """
 
+import warnings
+
 import numpy as onp
 import pytest
 
@@ -153,23 +155,113 @@ def test_ode_in_a_problem():
     assert gradients[0] == pytest.approx(gradients[1], rel=1e-4)
 
 
+@pytest.mark.parametrize("unit", [1e-3, 1, 250e6])
+def test_limit_in_any_unit(unit):
+    """The thinnest rod that carries a force: its diameter is (force / strength) ** 0.5. A gradient was zero for pascals."""
+    torch = pytest.importorskip("torch")
+    force = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+    opti = asb.Opti()
+    diameter = opti.variable(init_guess=2, lower_bound=0.5)
+    slack = opti.variable(init_guess=1, upper_bound=2)
+    dual = opti.subject_to(unit * force / diameter**2 <= unit)
+    # The same limit twice has the same derivative
+    opti.subject_to([unit * force / diameter**2 <= unit, unit * slack <= 3 * unit])
+    opti.minimize(diameter + (slack - force / 2) ** 2)
+    sol = opti.solve(verbose=False)
+    size = sol(diameter)
+    gradients = [
+        torch.autograd.grad(sol(x), force, retain_graph=True)[0]
+        for x in (diameter, slack)
+    ]
+    assert gradients[0].item() == pytest.approx(size.item() / 4, rel=1e-4)
+    assert gradients[1].item() == pytest.approx(0.5, rel=1e-4)
+    assert 2 * sol(dual).item() == pytest.approx(size.item() / 2 / unit, rel=1e-3)
+
+
+def test_tensors_that_change():
+    """`solve()` reads their values, as a training loop needs it. Then, the solution keeps these."""
+    torch = pytest.importorskip("torch")
+    p = torch.tensor(3.0, requires_grad=True)  # In single precision
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize((x - p) ** 2)
+    old = opti.solve(verbose=False)
+    with torch.no_grad():
+        assert float(old(x)) == pytest.approx(3)
+        p += 1
+        without_derivatives = opti.solve(verbose=False)
+    new = opti.solve(verbose=False)
+    for sol, value in [(old, 3), (new, 4)]:
+        result = sol(x * p)
+        assert result.item() == pytest.approx(value**2)
+        assert torch.autograd.grad(result, p)[0].item() == pytest.approx(2 * value)
+    assert not without_derivatives(x).requires_grad
+
+
+def test_initial_guess_that_jax_traces():
+    """It decides which one of two optima the solver finds."""
+    jax = pytest.importorskip("jax")
+
+    def solve(guess):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=guess)
+        opti.minimize((x**2 - 1) ** 2 + 0.1 * x)
+        return opti.solve(verbose=False)(x)
+
+    assert solve(0.8) == pytest.approx(0.987, abs=1e-3)
+    guesses = jax.numpy.array([0.8, -0.8])
+    results = jax.jit(jax.vmap(solve))(guesses)
+    assert results == pytest.approx(onp.array([0.987, -1.012]), abs=1e-3)
+
+
+def test_integers_and_a_bound_of_zero():
+    """An array of integers gives floats. The logarithm of a bound of zero must not make derivatives NaN."""
+    jax = pytest.importorskip("jax")
+
+    def solve(p):
+        opti = asb.Opti()
+        bounds = np.stack([0 * p, p])
+        x = opti.variable(init_guess=[1, 5], log_transform=True, lower_bound=bounds)
+        opti.minimize(np.sum((x - 0.5) ** 2))
+        return np.sum(opti.solve(verbose=False)(x))
+
+    assert solve(jax.numpy.array(3)) == pytest.approx(3.5, rel=1e-5)
+    assert jax.grad(solve)(3.0) == pytest.approx(1, rel=1e-4)
+
+
 def test_parameters_are_numbers():
     torch = pytest.importorskip("torch")
     opti = asb.Opti()
     p = opti.parameter(1)
-    for set_parameter in (opti.parameter, lambda value: opti.set_value(p, value)):
+    for set_parameter in (
+        opti.parameter,
+        lambda value: opti.set_value(p, value),
+        lambda value: opti.variable(init_guess=value, freeze=True),
+    ):
         with pytest.raises(TypeError, match="Use the tensor itself"):
             set_parameter(torch.tensor(2.0))
 
 
-def test_not_enough_equations():
+def test_solutions_without_derivatives():
+    """They have values. The error comes if somebody asks for derivatives."""
     torch = pytest.importorskip("torch")
-    opti = asb.Opti()
-    x = opti.variable(init_guess=[1, 2])
-    opti.subject_to(x[0] == torch.tensor(1.0))
-    sol = opti.solve(verbose=False)
-    with pytest.raises(ValueError, match="2 variables, but 1 equations"):
-        sol(x)
+    p = torch.tensor(1.0, requires_grad=True)
+    for equations, options, message in [
+        (lambda x: x[0] == p, {}, "no unique derivatives"),
+        (
+            lambda x: x**2 == p + 3,
+            {"max_iter": 1, "behavior_on_failure": "return_last"},
+            "the solver failed",
+        ),
+    ]:
+        opti = asb.Opti()
+        x = opti.variable(init_guess=[1, 5])
+        opti.subject_to(equations(x))
+        with warnings.catch_warnings(action="ignore"):
+            result = opti.solve(verbose=False, **options)(x)
+        assert result.isfinite().all()
+        with pytest.raises(ValueError, match=message):
+            torch.autograd.grad(result[0], p)
 
 
 def test_analysis_joins_the_problem_of_its_inputs():

@@ -354,10 +354,19 @@ def record_tensor(x):
     """Return an array of PyTorch or JAX as an input that knows its value. Anything else stays."""
     if _libraries[type(x)] not in ("torch", "jax"):
         return x
-    # (JAX knows the values later if it traces a function. They are NaN until then.)
-    node = Node(np.asarray(_dispatch.get_value(x), float)[()], args=(x,), name="tensor")
-    node.library = _libraries[type(x)]
+    # The same tensor always gets the same node, which keeps it alive, so that no other one can get its id
+    key = "tensor", id(x)
+    node = _steps.get(key)
+    if node is None:
+        node = Node(value_of_tensor(x), args=(x,), name="tensor")
+        node.library = _libraries[type(x)]
+        _steps[key] = node
     return Unsolved(node)
+
+
+def value_of_tensor(x) -> np.ndarray:
+    """Return the present value of a tensor. (JAX knows it later if it traces a function. Until then, it is NaN.)"""
+    return np.array(_dispatch.get_value(x), float)[()]
 
 
 def record(fn, *args, **kwargs):

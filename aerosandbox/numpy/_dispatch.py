@@ -207,6 +207,11 @@ def stop_derivatives(x):
     return x if library is None else _module(library).stop_derivatives(x)
 
 
+def needs_derivatives(x) -> bool:
+    """Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX."""
+    return _module(library_of(x)).needs_derivatives(x)
+
+
 def gradient_of(f, x, like):
     """Return the derivatives of the number `f(x)` by `x`, in the library of the array `like`. They have derivatives, too."""
     return _module(library_of(like)).gradient(f, convert_like(x, like))
@@ -215,6 +220,11 @@ def gradient_of(f, x, like):
 def vectorize(f, like):
     """Return a function that does `f` for each row of its arguments, with the `vmap()` of the library of `like`."""
     return _module(library_of(like)).vectorize(f)
+
+
+def change_precision(x, dtype=None):
+    """Return an array of PyTorch or JAX with floats of this type, by default of double precision, if JAX allows them."""
+    return _module(library_of(x)).change_precision(x, dtype)
 
 
 def convert_like(x, like):
@@ -239,6 +249,10 @@ def factorize(rows, columns, entries):
     """Return the factors of a sparse matrix of numbers from SciPy."""
     from scipy import sparse
 
+    if not _numpy.all(_numpy.isfinite(entries)):
+        raise ValueError(
+            "The solution has no derivatives: the solver failed, or the formulas have none there."
+        )
     matrix = sparse.csc_matrix((_numpy.asarray(entries, float), (rows, columns)))
     try:
         return sparse.linalg.splu(matrix)

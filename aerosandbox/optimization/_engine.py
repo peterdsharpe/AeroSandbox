@@ -33,7 +33,7 @@ class Problem:
     # Inputs that `f` and the constraints depend on, already scaled to be of order 1
     variables: list[Unsolved]
     # All other inputs that they depend on. Arrays of PyTorch and JAX are among them (those with `x.node.library`). For the
-    # engine, they are numbers: `x.node.value`, unless the `Values` have others.
+    # engine, they are numbers: those in the `Values`, or else the present ones, from `_unsolved.value_of_tensor()`.
     parameters: list[Unsolved]
     f: Unsolved | float
     constraints: list[Constraint] = field(default_factory=list)
