@@ -87,7 +87,7 @@ Markdown(f"""
 ```
 
 ::: {.more}
-[All 19 tutorials](tutorials/index.html)
+[All 20 tutorials](tutorials/index.html)
 :::
 :::
 
