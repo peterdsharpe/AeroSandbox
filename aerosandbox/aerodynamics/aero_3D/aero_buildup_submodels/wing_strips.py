@@ -270,11 +270,7 @@ class WingStrips:
         wing_MAC = wing.mean_aerodynamic_chord()
         has_two_halves = wing._has_two_halves()
         end_chords = [wing.xsecs[0].chord, wing.xsecs[-1].chord]
-        if (
-            wing.symmetric
-            or has_two_halves is not False
-            or np.is_symbolic(end_chords)
-        ):
+        if wing.symmetric or has_two_halves is not False or np.is_symbolic(end_chords):
             wing_taper = wing.taper_ratio()
         else:
             # No end of this wing is the root, so take the wider one: its mirror image, which starts at the other end, has
