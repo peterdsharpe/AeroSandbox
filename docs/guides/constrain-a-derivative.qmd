@@ -132,11 +132,11 @@ As an example, how far behind the wing must the tail of a glider be, to make it 
 
 ```{python}
 foil = asb.Airfoil("naca0012")
-flight = asb.OperatingPoint(velocity=15, alpha=3)  # m/s, degrees
+flight = asb.OperatingPoint(velocity=15, alpha_deg=3)  # m/s, degrees
 
 
 def make_glider(tail_position=1, deflection=0):  # m, degrees
-    elevator = asb.ControlSurface("Elevator", deflection=deflection)
+    elevator = asb.ControlSurface("Elevator", deflection_deg=deflection)
     wing_sections = [  # position of the leading edge [m], chord [m]
         asb.WingXSec([0, 0, 0], 0.25, airfoil=foil),
         asb.WingXSec([0, 1.5, 0], 0.25, airfoil=foil),

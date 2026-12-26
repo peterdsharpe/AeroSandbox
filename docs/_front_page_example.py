@@ -13,7 +13,7 @@ wing = asb.Wing(symmetric=True, xsecs=[
 ])
 aero = asb.VortexLatticeMethod(
     asb.Airplane(wings=[wing]),
-    asb.OperatingPoint(velocity=10, alpha=alpha),
+    asb.OperatingPoint(velocity=10, alpha_deg=alpha),
     spanwise_resolution=2, chordwise_resolution=1,
 ).run()
 

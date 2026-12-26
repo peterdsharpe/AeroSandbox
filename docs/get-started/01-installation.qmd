@@ -19,7 +19,7 @@ To see whether it works, run:
 import aerosandbox as asb
 
 print(asb.__version__)
-print(asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=5, Re=1e6)["CL"])
+print(asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=5, Re=1e6)["CL"])
 ```
 
 The code on this site ran with version `{python} asb.__version__`. To get the newest one, type `pip install --upgrade aerosandbox`.

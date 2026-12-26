@@ -359,14 +359,14 @@ def wing_with_vortex_lattice(panels):
         asb.WingXSec(
             xyz_le=[0, y[i], 0],
             chord=1 - 0.1 * y[i],
-            twist=twist[i],
+            twist_deg=twist[i],
             airfoil=asb.Airfoil("naca2412"),
         )
         for i in range(6)
     ]
     aero = asb.VortexLatticeMethod(
         airplane=asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=sections)]),
-        op_point=asb.OperatingPoint(velocity=20, alpha=alpha),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=alpha),
         spanwise_resolution=panels // 40,  # for each of 10 parts of the span
         chordwise_resolution=4,
     ).run()

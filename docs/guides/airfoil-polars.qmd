@@ -25,7 +25,7 @@ import aerosandbox.numpy as np
 airfoil = asb.Airfoil("naca4412")
 
 aero = airfoil.get_aero_from_neuralfoil(
-    alpha=5,  # Angle of attack [degrees]
+    alpha_deg=5,  # Angle of attack [degrees]
     Re=500e3,  # Reynolds number [-]
     mach=0.0,  # Mach number [-]
 )
@@ -57,7 +57,7 @@ Re = np.geomspace(1e4, 1e8, 5)  # 10,000 to 100 million
 alpha_grid, Re_grid = np.meshgrid(alpha, Re)
 
 polars = airfoil.get_aero_from_neuralfoil(
-    alpha=alpha_grid.flatten(),
+    alpha_deg=alpha_grid.flatten(),
     Re=Re_grid.flatten(),
     model_size="xlarge",  # The most accurate network
 )
@@ -120,7 +120,7 @@ At a Reynolds number of 10,000, the results of XFoil itself are doubtful. So use
 The same function computes plain flaps, which are hinged and have no gap. It also has the settings that you may know from XFoil:
 
 ```{python}
-flap = asb.ControlSurface(deflection=10, hinge_point=0.75)  # 10 degrees down
+flap = asb.ControlSurface(deflection_deg=10, hinge_point=0.75)  # 10 degrees down
 cases = {
     "clean airfoil": {},
     "10 degrees of flap": dict(control_surfaces=[flap]),
@@ -129,7 +129,7 @@ cases = {
 }
 print("                       CL      CD      CM   confidence")
 for case, settings in cases.items():
-    result = airfoil.get_aero_from_neuralfoil(alpha=5, Re=500e3, **settings)
+    result = airfoil.get_aero_from_neuralfoil(alpha_deg=5, Re=500e3, **settings)
     print(f"{case:20}{result['CL']:6.2f}{result['CD']:8.4f}"
           f"{result['CM']:8.3f}{result['analysis_confidence']:8.2f}")
 ```
@@ -137,7 +137,7 @@ for case, settings in cases.items():
 ```{python}
 #| echo: false
 dirty = airfoil.get_aero_from_neuralfoil(
-    alpha=5, Re=500e3, xtr_upper=0.05, xtr_lower=0.05
+    alpha_deg=5, Re=500e3, xtr_upper=0.05, xtr_lower=0.05
 )
 ```
 

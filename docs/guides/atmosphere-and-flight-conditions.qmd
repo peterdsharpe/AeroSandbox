@@ -97,7 +97,7 @@ The *density altitude* is the altitude at which the standard atmosphere has this
 cruise = asb.OperatingPoint(
     atmosphere=air,
     velocity=230,  # True airspeed [m/s]
-    alpha=2,  # Angle of attack [degrees]
+    alpha_deg=2,  # Angle of attack [degrees]
 )
 mean_chord = 4.2  # m
 
@@ -108,7 +108,7 @@ print(f"Equivalent airspeed: {cruise.equivalent_airspeed():.0f} m/s")
 print(f"Indicated airspeed:  {cruise.indicated_airspeed():.0f} m/s")
 ```
 
-An `OperatingPoint` also has the sideslip angle `beta` [degrees], and the rotation rates `p`, `q`, and `r` [rad/s] in roll, pitch, and yaw. All of them are zero unless you set them.
+An `OperatingPoint` also has the sideslip angle `beta_deg` [degrees], and the rotation rates `p`, `q`, and `r` [rad/s] in roll, pitch, and yaw. All of them are zero unless you set them.
 
 The three airspeeds are easy to mix up:
 
@@ -186,11 +186,11 @@ water = asb.UniformFluid(  # Sea water at 15 °C, 1 m below the surface
     pressure=101325 + 1026 * 9.81 * 1,  # Pa
 )
 speeds = np.array([10, 15])  # m/s
-foil = asb.OperatingPoint(water, velocity=speeds, alpha=3)
+foil = asb.OperatingPoint(water, velocity=speeds, alpha_deg=3)
 Cp_boiling = (1700 - water.pressure()) / foil.dynamic_pressure()
 
 Cp_lowest = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
-    alpha=3, Re=foil.reynolds(0.2), mach=0  # For a chord of 0.2 m
+    alpha_deg=3, Re=foil.reynolds(0.2), mach=0  # For a chord of 0.2 m
 )["Cpmin"]
 for i in range(2):
     print(
