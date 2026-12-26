@@ -68,10 +68,14 @@ def has_callbacks(expression: cas.MX) -> bool:
 
 
 def _get_block(*args) -> "_Block":
-    """Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them."""
-    if args not in _blocks:
-        _blocks.setdefault(args, _Block(*args))
-    return _blocks[args]
+    """
+    Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them. A model with a
+    dictionary `blocks` keeps its own there, so they go when the model goes. Others are kept for good.
+    """
+    blocks = getattr(args[4], "blocks", _blocks)
+    if args not in blocks:
+        blocks.setdefault(args, _Block(*args))
+    return blocks[args]
 
 
 def apply(model, inputs: list) -> cas.MX:

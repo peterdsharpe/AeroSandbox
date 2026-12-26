@@ -1531,7 +1531,6 @@ class Opti:
         max_runtime: float = 1e20,
         tolerance: float = 1e-8,
         exact_hessian: bool = True,
-        barrier_strategy: Literal["adaptive", "monotone"] = "adaptive",
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
@@ -1570,16 +1569,15 @@ class Opti:
             looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
             counted.)
         tolerance : float
-            [Optional] How close to optimal and feasible a solution must be, relative to the
-            sizes of the problem's derivatives. Smaller values take more iterations.
+            [Optional] The relative tolerance of the solver: IPOPT's `tol`, which applies to the
+            largest error of the optimality conditions of the scaled problem. Smaller values take
+            more iterations. Constraints can still be violated by about 1e-8 relative to their
+            limits, which IPOPT relaxes by that much.
         exact_hessian : bool
             [Optional] If False, the solver approximates the second derivatives from the change of
             the first ones (limited-memory BFGS). This usually takes more iterations, but each is
             faster: worth it if second derivatives are slow, such as those of a black box with
             finite differences, or not needed, as for solving equations.
-        barrier_strategy : Literal["adaptive", "monotone"]
-            [Optional] How the solver approaches the limits of the inequality constraints. "monotone"
-            is slower, but worth a try if a solve fails, or if you optimize the shape of an airfoil.
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1595,9 +1593,10 @@ class Opti:
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
             speedups, but may also lead to unexpected behavior, and may not work on all
-            platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
-            NumPy code that cannot be compiled to C++. (For the same reason, such a problem fails
-            with a compiler error if you pass `options={"jit": True}` instead.)
+            platforms. This has no effect, with a warning, if the problem contains a function of
+            Python: a `black_box()`, or NeuralFoil, which runs in fast NumPy code. These cannot be
+            compiled to C++. (For the same reason, such a problem fails with a compiler error if
+            you pass `options={"jit": True}` instead.)
         detect_simple_bounds : bool
             Passed through to the CasADi solver interface as the `detect_simple_bounds`
             option.
@@ -1606,8 +1605,8 @@ class Opti:
         options : dict | None
             [Optional] Options that go to the engine unchanged, and override the arguments above.
             The engine is CasADi's `nlpsol()` with IPOPT, whose own options begin with `ipopt.`,
-            such as `{"ipopt.start_with_resto": "yes"}`. See the IPOPT documentation for a list of
-            them.
+            such as `{"ipopt.mu_strategy": "monotone"}`, which is worth a try if a solve fails, or if
+            you optimize the shape of an airfoil. See the IPOPT documentation for a list of them.
         behavior_on_failure : Literal["raise", "return_last"]
             [Optional] What should we do if the optimization fails? Options are:
 
@@ -1646,7 +1645,6 @@ class Opti:
             "max_runtime": max_runtime,
             "tolerance": tolerance,
             "exact_hessian": exact_hessian,
-            "barrier_strategy": barrier_strategy,
             "callback": callback,
             "verbose": verbose,
             "warm_start_duals": self._warm_start_duals,

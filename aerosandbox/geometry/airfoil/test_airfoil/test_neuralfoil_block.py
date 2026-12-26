@@ -1,5 +1,6 @@
 """Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
 
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import casadi as cas
@@ -220,7 +221,10 @@ def test_optimization(monkeypatch):
     opti, alpha, Re, aero = make_problem()
     assert _neuralfoil_block.is_in_graph(opti.f)
     for options in ({}, {"expand": True}, {"jit": True}):
-        sol = opti.solve(verbose=False, **options)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False, **options)
+        assert any("`jit=True` has no effect" in str(w.message) for w in caught) == ("jit" in options)
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-7)
         assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-7)
     assert opti.check()["problems"] == []

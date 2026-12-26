@@ -218,8 +218,7 @@ def best_airfoil(min_thickness):
     opti.maximize(result["CL"] / result["CD"])
     sol = opti.solve(
         verbose=False,
-        barrier_strategy="monotone",
-        options={"ipopt.start_with_resto": "yes"},
+        options={"ipopt.mu_strategy": "monotone", "ipopt.start_with_resto": "yes"},
     )
     return sol(shape), sol(result)
 

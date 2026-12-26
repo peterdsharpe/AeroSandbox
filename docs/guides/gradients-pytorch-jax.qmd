@@ -296,9 +296,11 @@ print("Best second: ", sol(second)[[0, 50, 99]].round(3))
 
 The best second input is about half the first one, as it should be, within the error of the network.
 
-The function gets one point at a time, with an argument of `n_in` numbers each, and returns one number (or `n_out`). Called with more axes in front, as here, it is applied to each point, and the solver sees derivatives that connect each point only with itself: 100 points of 2 inputs give 100 small blocks, not a matrix of 200 by 200. So thousands of points stay fast.
+The function is written for one point: it gets an argument of `n_in` numbers, and returns one number (or `n_out`). Called with more axes in front, as here, it is applied to each point, and the solver sees derivatives that connect each point only with itself: 100 points of 2 inputs give 100 small blocks, not a matrix of 200 by 200. So thousands of points stay fast.
 
-The solver works in double precision. A network, that is, a `torch.nn.Module`, runs with its weights in double precision there, so you can pass one that you trained in single precision, and its weights may still need gradients. A function that calls a network inside gets tensors in double precision, so convert them for the network, as in `lambda x: network(x.float())`. Functions of JAX work the same way with `library="jax"`, and run with double precision enabled.
+It runs under `torch.func.vmap()`, for all points at once. So it must not decide with a Python `if` on its inputs (use `torch.where()`), nor call `.item()`. Call `network.eval()` if the network has dropout, and wrap one with batch normalization as `lambda x: network(x[None])[0]`.
+
+The solver works in double precision. A network, that is, a `torch.nn.Module`, runs with its weights in double precision there, so you can pass one that you trained in single precision, and its weights may still need gradients. A function that calls a network inside, such as that `lambda`, gets tensors in double precision, so convert the network: `network.double()`. (Converting the inputs to single precision would work, but then the solver gets the rounding errors of single precision, and needs more iterations.) Functions of JAX work the same way with `library="jax"`, and run with double precision enabled.
 
 ## When to use this, and when `Opti` {#sec-gradients-when}
 

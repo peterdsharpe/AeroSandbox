@@ -351,6 +351,30 @@ def test_black_box_of_a_pytorch_network():
     np.testing.assert_allclose(tensor.grad, [[0.0, 8.0]])
 
 
+def test_black_box_of_pytorch_errors_and_memory():
+    """A misspelled library, and a function that `vmap()` cannot run, give clear errors. Blocks go with their problems."""
+    torch = pytest.importorskip("torch")
+    import gc
+    import weakref
+
+    with pytest.raises(ValueError, match='"torch", "jax"'):
+        black_box(lambda x: x, library="pytorch")
+    wrapped = black_box(lambda x: x if x > 0 else -x, library="torch")
+    with pytest.raises(Exception) as error:
+        wrapped(np.ones(3))
+    assert "torch.where()" in "".join(getattr(error.value, "__notes__", []))
+
+    network = torch.nn.Linear(2, 1)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.zeros((3, 2)))
+    opti.minimize(np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2))
+    opti.solve(verbose=False)
+    network = weakref.ref(network)
+    del opti, x
+    gc.collect()
+    assert network() is None
+
+
 def test_black_box_of_jax():
     jax = pytest.importorskip("jax")
     wrapped = black_box(

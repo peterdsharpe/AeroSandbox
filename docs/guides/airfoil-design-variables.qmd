@@ -189,11 +189,9 @@ def design_airfoil(CL, importance=1):
         np.diff(alpha) > 0,  # More lift must need a larger angle
     ])
     opti.minimize(np.mean(importance * aero["CD"]))
-    sol = opti.solve(
-        verbose=False,
-        barrier_strategy="monotone",
-        options={"ipopt.start_with_resto": "yes"},
-    )
+    sol = opti.solve(verbose=False, options={
+        "ipopt.mu_strategy": "monotone", "ipopt.start_with_resto": "yes"
+    })
     return sol(airfoil), sol(aero)
 ```
 

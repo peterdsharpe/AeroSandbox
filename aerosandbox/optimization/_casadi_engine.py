@@ -16,6 +16,7 @@ import functools
 import itertools
 import math
 import operator
+import warnings
 import weakref
 
 import casadi as cas
@@ -870,7 +871,6 @@ class CasadiEngine(Engine):
         max_runtime: float = 1e20,
         tolerance: float = 1e-8,
         exact_hessian: bool = True,
-        barrier_strategy: str = "adaptive",
         callback=None,
         verbose: bool = False,
         warm_start_duals: bool = False,
@@ -895,7 +895,7 @@ class CasadiEngine(Engine):
             "ipopt.max_iter": max_iter,
             "ipopt.max_wall_time": max_runtime,
             "ipopt.tol": tolerance,
-            "ipopt.mu_strategy": barrier_strategy,
+            "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
@@ -909,7 +909,13 @@ class CasadiEngine(Engine):
             all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
-        if jit and not _block.has_callbacks(cas.veccat(f, g)):
+        if jit and _block.has_callbacks(cas.veccat(f, g)):
+            warnings.warn(
+                "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "
+                "which cannot be compiled.",
+                stacklevel=3,
+            )
+        elif jit:
             all_options["jit"] = True
             # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
             all_options["jit_options"] = {"flags": ["-O3"]}

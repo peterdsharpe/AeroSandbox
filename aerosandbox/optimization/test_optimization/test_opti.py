@@ -482,7 +482,10 @@ def test_solver_limits_and_options():
     assert approximate(x) == pytest.approx(tight(x), abs=1e-2)
 
     opti.subject_to(x >= 2)  # The barrier strategy matters only with inequalities
-    adaptive, monotone = [opti.solve(verbose=False, barrier_strategy=s) for s in ("adaptive", "monotone")]
+    adaptive, monotone = [
+        opti.solve(verbose=False, options={"ipopt.mu_strategy": s})
+        for s in ("adaptive", "monotone")
+    ]
     assert adaptive(x) == pytest.approx(monotone(x)) == pytest.approx(2)
     assert adaptive.stats()["iter_count"] != monotone.stats()["iter_count"]
 

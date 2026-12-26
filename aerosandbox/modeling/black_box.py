@@ -1,3 +1,4 @@
+import contextlib
 import functools
 import inspect
 from typing import Callable, Literal, Sequence
@@ -97,8 +98,11 @@ def black_box(
         The library that the function is written in, from which its first and second derivatives
         come, exactly. None for a function without derivatives.
 
-        Then the function gets one point at a time: each argument as a tensor (of shape `()` for
-        a length of 1, else `(length,)`), and returns `n_out` numbers. The arguments of the
+        Then the function is written for one point: it gets each argument as a tensor (of shape
+        `()` for a length of 1, else `(length,)`), and returns `n_out` numbers. It runs under
+        `vmap()`, for all points at once, so it must not decide with a Python `if` on its inputs
+        (use `torch.where()`), nor call `.item()`. Call `.eval()` on a network with dropout, and
+        wrap one with batch normalization as `lambda x: network(x[None])[0]`. The arguments of the
         wrapped function can have more axes in front, for several points, which broadcast against
         each other as in NumPy. The result has these axes in front, too. In an optimization, all
         points are one step, and the derivatives that the solver sees connect each point with
@@ -108,7 +112,7 @@ def black_box(
         The solver works in float64. A `torch.nn.Module`, such as a network trained in float32,
         runs with its weights in float64 there, so that its values are smooth to the last digit.
         Its weights may need gradients: their values are used, not changed. Other functions get
-        tensors in float64. Functions of JAX run with float64 enabled. With tensors or arrays of
+        tensors in float64, so a network inside one must be in float64, too: `network.double()`. Functions of JAX run with float64 enabled. With tensors or arrays of
         JAX as inputs, outside of an optimization, the wrapped function calls the function itself,
         so its derivatives pass through.
 
@@ -161,6 +165,8 @@ def black_box(
     if n_out is None:
         n_out = 1
 
+    if library not in (None, "torch", "jax"):
+        raise ValueError(f'`library` must be "torch", "jax" or None, not {library!r}.')
     if library is not None:
         operation = _differentiable_operation(function, lengths, n_out, library)
 
@@ -431,6 +437,7 @@ class _Model:
 
     def __init__(self, function, lengths: list[int], n_outputs: int, library: str):
         self.function, self.library = function, library
+        self.blocks = {}  # Of `_block`, which this keeps alive as long as the problems that contain it
         self.starts = _numpy.cumsum([0, *lengths]).tolist()
         self.n_inputs, self.n_outputs = self.starts[-1], n_outputs
 
@@ -475,14 +482,14 @@ class _Run:
             self.item = functools.partial(model.item, function)
             self.x = torch.tensor(X, dtype=torch.float64, device=device)
             both = lambda x: (self.item(x),) * 2  # noqa: E731
-            with torch.no_grad():
+            with torch.no_grad(), _explain_errors():
                 J, Y = torch.func.vmap(torch.func.jacrev(both, has_aux=True))(self.x)
             Y, J = Y.cpu(), J.cpu()
         else:
             import jax
 
             self.x = X
-            with jax.enable_x64(True):
+            with jax.enable_x64(True), _explain_errors():
                 J, Y = _jax_functions(model)[0](X)
         J = _numpy.asarray(J, float)[:, :, active]  # [point, output, active input]
         self.Y, self.J = _numpy.asarray(Y, float), J.transpose(0, 2, 1)
@@ -511,15 +518,32 @@ class _Run:
         return _numpy.asarray(H, float)[:, self.active][:, :, self.active]
 
 
-@functools.cache
+@contextlib.contextmanager
+def _explain_errors():
+    """Say how a function must be written for `vmap()`, if it raises an error."""
+    try:
+        yield
+    except Exception as error:
+        error.add_note(
+            "`black_box(..., library=...)` runs the function under `vmap()`, for all points at once, and differentiates "
+            "it. So it must not decide with a Python `if` on its inputs (use `torch.where()` or `jax.numpy.where()`), nor "
+            "call `.item()`. Call `.eval()` on a network with dropout, and wrap one with batch normalization as "
+            "`lambda x: network(x[None])[0]`."
+        )
+        raise
+
+
 def _jax_functions(model: _Model) -> tuple:
     """Return compiled functions of JAX for the values and slopes, and for the Hessians, of a model."""
+    if hasattr(model, "jax_functions"):
+        return model.jax_functions
     import jax
 
     item = functools.partial(model.item, model.function)
     both = jax.jit(jax.vmap(jax.jacrev(lambda x: (item(x),) * 2, has_aux=True)))
     hessian = jax.jit(jax.vmap(jax.hessian(lambda x, g: g @ item(x))))
-    return both, hessian
+    model.jax_functions = both, hessian
+    return model.jax_functions
 
 
 if __name__ == "__main__":
