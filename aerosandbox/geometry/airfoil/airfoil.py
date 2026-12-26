@@ -1836,6 +1836,8 @@ class Airfoil(Polygon):
 
             * A blend fraction of 1 will return an identical airfoil to the other one (`airfoil`
               parameter).
+
+            * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
             The number of points per side to use when blending the coordinates of the two
             airfoils.
@@ -1845,6 +1847,11 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        if np.is_casadi_type(blend_fraction):  # Coordinates can't be variables
+            from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
+
+            return _VariableBlend(self, airfoil, blend_fraction)
+
         foil_a = self.repanel(n_points_per_side=n_points_per_side)
         foil_b = airfoil.repanel(n_points_per_side=n_points_per_side)
         a_fraction = 1 - blend_fraction

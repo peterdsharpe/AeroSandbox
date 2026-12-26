@@ -1647,13 +1647,6 @@ class Wing(AeroSandboxObject):
                 a_weight = 1 - s
                 b_weight = s
 
-                if xsec_a.airfoil == xsec_b.airfoil:
-                    blended_airfoil = xsec_a.airfoil
-                else:
-                    blended_airfoil = xsec_a.airfoil.blend_with_another_airfoil(
-                        airfoil=xsec_b.airfoil, blend_fraction=b_weight
-                    )
-
                 # The surface between two cross-sections is ruled, so the vector from the leading to
                 # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                 chord_x, chord_z = [
@@ -1671,7 +1664,7 @@ class Wing(AeroSandboxObject):
                         xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist=np.arctan2d(chord_z, chord_x),
-                        airfoil=blended_airfoil,
+                        airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
                         control_surfaces=xsec_a.control_surfaces,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
@@ -2013,6 +2006,27 @@ def _simplify(expressions: list) -> list:
     except RuntimeError:
         # They contain something that has no such expression, such as an interpolation
         return expressions
+
+
+def _get_airfoil_of_loft(
+    xsec_a: "WingXSec", xsec_b: "WingXSec", span_fraction: float
+) -> Airfoil:
+    """
+    Return the airfoil of the surface between two cross-sections, at a fraction of the span between them.
+
+    The surface is ruled: its points vary linearly along the span. Airfoils are these points divided by the chord,
+    so each of the two counts in proportion to its chord.
+    """
+    airfoil_a, airfoil_b = xsec_a.airfoil, xsec_b.airfoil
+    if airfoil_a is airfoil_b or airfoil_a == airfoil_b:
+        return airfoil_a
+
+    weight_a = (1 - span_fraction) * xsec_a.chord
+    weight_b = span_fraction * xsec_b.chord
+    return airfoil_a.blend_with_another_airfoil(
+        airfoil=airfoil_b,
+        blend_fraction=weight_b / (weight_a + weight_b + 1e-100),
+    )
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

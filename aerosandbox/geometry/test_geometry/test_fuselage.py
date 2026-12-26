@@ -314,6 +314,26 @@ def test_subdivide_sections_keeps_normals_and_color():
     assert subdivided.volume() == pytest.approx(fuselage.volume())
 
 
+def test_subdivide_sections_keeps_the_shape():
+    """
+    The surface between two cross-sections is ruled, also if they have different `shape`s. Before, these were
+    interpolated, which gave 4% more volume here, and 17% more in extreme cases.
+    """
+    round_xsec = asb.FuselageXSec(radius=0.5)
+    boxy_xsec = asb.FuselageXSec(xyz_c=[3, 0, 0], width=1, height=0.7, shape=8)
+    ends = [asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0) for x in (0, 3)]
+    fuselage = asb.Fuselage(xsecs=[ends[0], round_xsec, boxy_xsec, ends[1]])
+
+    volumes = []
+    for fuse in (fuselage, fuselage.subdivide_sections(4)):
+        points, faces = fuse.mesh_body(method="tri", tangential_resolution=80)
+        a, b, c = (points[faces[:, i]] for i in range(3))
+        volumes.append(np.sum(a * np.cross(b, c)) / 6)  # By the divergence theorem
+    assert volumes[1] == pytest.approx(volumes[0], rel=0.005)
+    ### The pointed end is a cone of the boxy shape
+    assert fuselage.subdivide_sections(4).xsecs[10].shape == pytest.approx(8)
+
+
 def test_wetted_area_of_closed_forms():
     """
     Compares the wetted area with exact values: a sphere, and a cylinder and a box with flat ends.

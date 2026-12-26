@@ -2,7 +2,8 @@ import copy
 import warnings
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
+from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
+from aerosandbox.geometry.wing import _get_airfoil_of_loft
 
 
 def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
@@ -21,11 +22,10 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
     )
 
 
-def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
+def _get_airfoil_between(xsec_a: WingXSec, xsec_b: WingXSec) -> Airfoil:
     """Return the airfoil halfway between two cross-sections of a wing."""
-    if a is b or a == b:
-        return a
-    airfoil = a.blend_with_another_airfoil(b, blend_fraction=0.5)
+    a, b = xsec_a.airfoil, xsec_b.airfoil
+    airfoil = _get_airfoil_of_loft(xsec_a, xsec_b, 0.5)
     if (
         _has_own_aerodynamics(a) or _has_own_aerodynamics(b)
     ) and not _has_own_aerodynamics(airfoil):

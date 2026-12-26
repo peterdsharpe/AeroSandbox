@@ -876,7 +876,7 @@ class _SpanwiseLoads:
             ]
             for side in ["right", "left"] if wing.symmetric else ["right"]:
                 for a, b in sections:
-                    airfoils.append(_get_airfoil_between(a.airfoil, b.airfoil))
+                    airfoils.append(_get_airfoil_between(a, b))
                     control_surfaces.append([])
                     for surf in a.control_surfaces:
                         if side == "left" and not surf.symmetric:

@@ -650,6 +650,54 @@ def test_subdivided_wing_keeps_its_shape():
     assert aero["CL"] == pytest.approx(0.691, rel=0.03)
 
 
+def test_lift_of_a_tapered_wing_with_changing_airfoils():
+    """
+    The surface between two cross-sections is ruled, so their airfoils count in proportion to their chords. Subdividing
+    keeps this shape. Before, they counted only by their distance, which gave this wing 26% less lift with any number of
+    sections.
+    """
+    chords = np.array([1, 0.3])
+    airfoils = [Airfoil("ag35"), Airfoil("naca0012")]
+
+    def make_wing(chords):
+        return Wing(
+            symmetric=True,
+            xsecs=[
+                WingXSec(xyz_le=[x, y, 0], chord=c, airfoil=airfoil)
+                for x, y, c, airfoil in zip(
+                    (0, 0.2), (0, 4), (chords[0], chords[1]), airfoils
+                )
+            ],
+        )
+
+    wing = make_wing(chords)
+    middle = wing.subdivide_sections(2).xsecs[1]
+    x = np.linspace(0.05, 0.95, 5)
+    camber = sum(c * af.local_camber(x) for c, af in zip(chords, airfoils)) / 1.3
+    assert middle.airfoil.local_camber(x) == pytest.approx(camber, abs=2e-4)
+    assert wing.subdivide_sections(4).volume() == pytest.approx(wing.volume(), rel=0.01)
+
+    def get_lift(airplane_wing, n):
+        return asb.LiftingLine(
+            asb.Airplane(wings=[airplane_wing], s_ref=1, c_ref=1, b_ref=1),
+            asb.OperatingPoint(velocity=20),
+            spanwise_resolution=n,
+        ).run()["L"]
+
+    lift = get_lift(wing, 4)
+    assert get_lift(wing, 1) == pytest.approx(lift, rel=0.12)
+
+    ### If the chords are variables, so are the airfoils in between
+    opti = asb.Opti()
+    symbolic_wing = make_wing(opti.variable(init_guess=chords))
+    symbolic_lift = get_lift(symbolic_wing, 4)
+    assert opti.value(symbolic_lift, opti.initial()) == pytest.approx(lift, rel=5e-3)
+    symbolic_volume = symbolic_wing.subdivide_sections(4).volume()
+    assert opti.value(symbolic_volume, opti.initial()) == pytest.approx(
+        wing.volume(), rel=0.01
+    )
+
+
 def test_control_surface_area():
     """The part of the area of a section that is behind the hinge, or in front of it for a slat, on both sides."""
     wing = make_simple_wing(

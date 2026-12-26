@@ -1225,6 +1225,9 @@ class KulfanAirfoil(Airfoil):
         KulfanAirfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        if np.is_casadi_type(blend_fraction):
+            return _VariableBlend(self, airfoil, blend_fraction)
+
         if not isinstance(airfoil, KulfanAirfoil):
             try:
                 airfoil = airfoil.to_kulfan_airfoil()
@@ -1255,3 +1258,48 @@ class KulfanAirfoil(Airfoil):
             N1=a_fraction * foil_a.N1 + b_fraction * foil_b.N1,
             N2=a_fraction * foil_a.N2 + b_fraction * foil_b.N2,
         )
+
+
+class _VariableBlend(KulfanAirfoil):
+    """
+    A blend of two airfoils, by a fraction that depends on optimization variables.
+
+    Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
+    of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
+    """
+
+    def __init__(self, a: Airfoil, b: Airfoil, blend_fraction: Scalar):
+        self._airfoils = (a, b)
+        self._blend_fraction = blend_fraction
+        kulfan_a, kulfan_b = (
+            airfoil._normalize_to_kulfan_airfoil()["airfoil"] for airfoil in (a, b)
+        )
+        super().__init__(
+            name=f"Blend of {a.name} and {b.name}",
+            **{
+                key: self._blend(getattr(kulfan_a, key), getattr(kulfan_b, key))
+                for key in kulfan_a.kulfan_parameters
+            },
+            # Almost always, both are the same. Then, they must stay numbers.
+            N1=kulfan_a.N1
+            if kulfan_a.N1 == kulfan_b.N1
+            else self._blend(kulfan_a.N1, kulfan_b.N1),
+            N2=kulfan_a.N2
+            if kulfan_a.N2 == kulfan_b.N2
+            else self._blend(kulfan_a.N2, kulfan_b.N2),
+        )
+
+    def _blend(self, a, b):
+        return a + self._blend_fraction * (b - a)
+
+    def local_camber(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend(*(af.local_camber(x_over_c) for af in self._airfoils))
+
+    def local_thickness(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend(*(af.local_thickness(x_over_c) for af in self._airfoils))
+
+    def _normalize_to_kulfan_airfoil(self) -> dict:
+        a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)
+        return {
+            key: self if key == "airfoil" else self._blend(a[key], b[key]) for key in a
+        }

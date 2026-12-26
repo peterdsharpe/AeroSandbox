@@ -491,9 +491,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 if not wing._section_has_span(j):
                     continue  # As in `Wing.mesh_thin_surface()`
 
-                wing_airfoils.append(
-                    _get_airfoil_between(xsec_a.airfoil, xsec_b.airfoil)
-                )
+                wing_airfoils.append(_get_airfoil_between(xsec_a, xsec_b))
                 wing_control_surfaces.append(xsec_a.control_surfaces)
 
             airfoils.extend(wing_airfoils)

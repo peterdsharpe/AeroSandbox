@@ -771,21 +771,39 @@ class Fuselage(AeroSandboxObject):
             normal_b = xsec_b.compute_frame()[0]
 
             for s in length_fractions_along_section:
+                if s == 0:
+                    new_xsecs.append(copy.copy(xsec_a))
+                    continue
+
                 a_weight = 1 - s
                 b_weight = s
+                width = xsec_a.width * a_weight + xsec_b.width * b_weight
+                height = xsec_a.height * a_weight + xsec_b.height * b_weight
+
+                # The points of the surface vary linearly, not the shape. So, find the superellipse through its corners,
+                # which are at 2^(-1/shape) of the half width and height. Each end counts in proportion to its size.
+                b_share = (
+                    xsec_b.width * b_weight / (width + 1e-100)
+                    + xsec_b.height * b_weight / (height + 1e-100)
+                ) / 2
+                corner_ratio = 2 ** (1 / xsec_a.shape - 1 / xsec_b.shape)
+                shape = 1 / (
+                    1 / xsec_a.shape
+                    - np.log(1 + b_share * (corner_ratio - 1)) / np.log(2)
+                )
 
                 new_xsecs.append(
                     FuselageXSec(
                         xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
                         xyz_normal=normal_a * a_weight + normal_b * b_weight,
-                        width=xsec_a.width * a_weight + xsec_b.width * b_weight,
-                        height=xsec_a.height * a_weight + xsec_b.height * b_weight,
-                        shape=xsec_a.shape * a_weight + xsec_b.shape * b_weight,
+                        width=width,
+                        height=height,
+                        shape=shape,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
 
-        new_xsecs.append(self.xsecs[-1])
+        new_xsecs.append(copy.copy(self.xsecs[-1]))
 
         return Fuselage(
             name=self.name,
