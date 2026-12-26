@@ -1,5 +1,6 @@
 import functools
 import re
+import warnings
 from typing import Any, Callable
 
 import aerosandbox.numpy as np
@@ -12,7 +13,30 @@ from aerosandbox.common import (
     map_arrays,
     map_tensors,
 )
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.performance import OperatingPoint
+
+
+def _get_own_airfoil_method(error: Exception) -> str | None:
+    """Return the name of an airfoil's own `get_aero_from_neuralfoil()`, if it raised this error since it needs numbers."""
+    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+
+    ours = {
+        cls.get_aero_from_neuralfoil.__wrapped__.__code__
+        for cls in (Airfoil, KulfanAirfoil)
+    }
+    traceback, method = error.__traceback__, None
+    while traceback is not None:  # To the innermost one
+        frame = traceback.tb_frame
+        airfoil = frame.f_locals.get("self")
+        if (
+            frame.f_code.co_name == "get_aero_from_neuralfoil"
+            and frame.f_code not in ours
+            and isinstance(airfoil, Airfoil)
+        ):
+            method = f"{type(airfoil).__name__}.get_aero_from_neuralfoil()"
+        traceback = traceback.tb_next
+    return method
 
 
 def _get_single_precision(x):
@@ -147,7 +171,8 @@ class _StabilityDerivatives:
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
         """
-        dtype = find_in(self, _get_single_precision)
+        is_exact = self._has_exact_derivatives()
+        dtype = None if is_exact else find_in(self, _get_single_precision)
         if dtype is not None:  # It has too few digits for the finite differences below
             analysis = map_tensors(np.change_precision, self)
             if find_in(analysis, _get_single_precision) is None:
@@ -172,27 +197,23 @@ class _StabilityDerivatives:
         radians = {name: radian for name, radian in radians.items() if is_needed[name]}
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
-        if find_in(self, np.library_of) is None and self._has_exact_derivatives():
-            results, derivatives = self._run_with_derivatives(coefficients, radians)
-        else:
-            # Of the finite differences. JAX has only single precision by default.
-            step = np.radians(0.001 if dtype is None else 0.03)
-
-            incremented_op_points = {}
-            for name, radian in radians.items():
-                op_point = self.op_point.copy()
-                # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
-                setattr(op_point, name, getattr(op_point, name) + step * radian)
-                incremented_op_points[name] = op_point
-
-            results, incremented_results = self._run_at(incremented_op_points)
-            derivatives = {
-                name: {
-                    coefficient: (incremented_results[name][coefficient] - results[coefficient]) / step
-                    for coefficient in coefficients
-                }
-                for name in radians
-            }
+        results = derivatives = None
+        if is_exact and radians:
+            try:
+                results, derivatives = self._run_with_derivatives(coefficients, radians)
+            except NoValueYet as error:
+                method = _get_own_airfoil_method(error)
+                if method is None:
+                    raise
+                # Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own
+                # method that needs numbers, and may run another program. These are finite differences.
+                warnings.warn(
+                    f"{method} needs numbers, so its stability derivatives come from finite differences; write it with "
+                    "np.where() for exact ones.",
+                    stacklevel=4,
+                )
+        if derivatives is None:
+            results, derivatives = self._get_differences(coefficients, radians, dtype)
 
         for name in radians:
             for coefficient in coefficients:
@@ -210,15 +231,16 @@ class _StabilityDerivatives:
         return _Results(_float_results(results))
 
     def _has_exact_derivatives(self) -> bool:
-        """Whether `run()` works on numbers with derivatives, see `_run_with_derivatives()`."""
+        """Whether `run()` gives exact derivatives, see `_run_with_derivatives()`. Otherwise, these are differences."""
         return True
 
     def _run_with_derivatives(
         self, coefficients: list[str], radians: dict
     ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         """
-        Run the analysis once, on numbers that carry their derivatives by changes of the operating point (automatic
-        differentiation in forward mode, see `aerosandbox.numpy._dual`). These are exact.
+        Run the analysis, and get the derivatives of its results by changes of the operating point, exact: by automatic
+        differentiation in forward mode, in the library of the inputs. For numbers, a single run on numbers that carry their
+        derivatives (see `aerosandbox.numpy._dual`) gives both. Variables of an `Opti` get CasADi's derivatives.
 
         Parameters
         ----------
@@ -232,6 +254,10 @@ class _StabilityDerivatives:
         tuple[dict[str, Any], dict[str, dict[str, Any]]]
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
+        tensor = find_in(self, lambda x: x if np.library_of(x) else None)
+        if tensor is not None:
+            return self.run(), self._get_derivatives(coefficients, radians, tensor)
+
         from aerosandbox.numpy import _dual
 
         k = len(radians)
@@ -257,6 +283,57 @@ class _StabilityDerivatives:
             {k: v for k, v in attributes.items() if k not in ("op_point", "airplane")}
         )
         return map_arrays(_dual.get_value, results, ("dual",)), derivatives
+
+    def _get_derivatives(
+        self, coefficients: list[str], radians: dict, tensor
+    ) -> dict[str, dict[str, Any]]:
+        """The derivatives of `_run_with_derivatives()`, for inputs of a library, such as `tensor`."""
+        from aerosandbox.numpy._dispatch import convert_like, jacobian_of
+
+        def get_coefficients(changes):
+            analysis = self.copy()
+            analysis.op_point = self.op_point.copy()
+            for i, (name, radian) in enumerate(radians.items()):
+                change = getattr(self.op_point, name) + changes[i] * radian
+                setattr(analysis.op_point, name, change)
+            results = analysis.run()
+            return np.stack([results[key] for key in coefficients])
+
+        if np.library_of(tensor) == "dual":
+            raise NotImplementedError(
+                "Stability derivatives have no derivatives by numbers yet. Make these inputs variables of an `Opti`, or "
+                "tensors of PyTorch or JAX."
+            )
+        if np.library_of(tensor) in ("torch", "jax"):  # In their precision
+            radians = {k: convert_like(v, tensor) for k, v in radians.items()}
+        jacobian = jacobian_of(get_coefficients, np.zeros(len(radians)), like=tensor)
+        return {
+            name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
+            for i, name in enumerate(radians)
+        }
+
+    def _get_differences(
+        self, coefficients: list[str], radians: dict, dtype
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """The results of `run()`, and the derivatives of `_run_with_derivatives()`, but by differences, for black boxes."""
+        # Of the finite differences. JAX has only single precision by default.
+        step = np.radians(0.001 if dtype is None else 0.03)
+        incremented_op_points = {}
+        for name, radian in radians.items():
+            for sign in (1, -1):
+                op_point = self.op_point.copy()
+                # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
+                setattr(op_point, name, getattr(op_point, name) + sign * step * radian)
+                incremented_op_points[name, sign] = op_point
+
+        results, incremented_results = self._run_at(incremented_op_points)
+        return results, {
+            name: {
+                key: (incremented_results[name, 1][key] - incremented_results[name, -1][key]) / (2 * step)
+                for key in coefficients
+            }
+            for name in radians
+        }
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

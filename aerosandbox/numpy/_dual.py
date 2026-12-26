@@ -25,6 +25,7 @@ from aerosandbox.numpy._unsolved import (
     COMPOSITES,
     INDICES,
     ONLY_SHAPE,
+    NoValueYet,
     REDUCTIONS,
     WRITERS,
     tree,
@@ -81,13 +82,13 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
         )
 
     def __array__(self, *_, **__):
-        raise TypeError(
+        raise NoValueYet(
             "NumPy cannot put an array with derivatives into one of its own. Use `import aerosandbox.numpy as np`, where "
             "`np.array([x, y])` works, or `np.stack([x, y])`."
         )
 
     def _no_number(self, *_, **__):
-        raise TypeError(
+        raise NoValueYet(
             "This needs a plain number, which would lose the derivatives. In formulas, use `np.where()` instead of `if`, "
             "and `np.sin()` instead of `math.sin()`."
         )
@@ -769,6 +770,14 @@ def adopt(x):
 
 def convert_like(x, like):
     return x
+
+
+def jacobian(f, x):
+    """Return the derivatives of `f(x)` by numbers `x`, in the shape of `f(x)` and then that of `x`: one run of `f`."""
+    x = np.asarray(x, dtype=float)
+    directions = np.eye(x.size).reshape((x.size,) + x.shape)
+    y = as_array(f(Dual(x, directions)))
+    return np.moveaxis(tangent_of(y, x.size), 0, -1).reshape(np.shape(values(y)) + x.shape)
 
 
 def make(value, tangent) -> Dual:

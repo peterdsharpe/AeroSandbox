@@ -229,6 +229,21 @@ def gradient(f, x: torch.Tensor) -> Array:
     return torch.func.grad(lambda x: f(adopt(x)))(x)
 
 
+def jacobian(f, x: torch.Tensor) -> Array:
+    if torch._C._functorch.maybe_current_level() is not None:  # As in `torch.vmap()`, which `forward_ad` can't go through
+        return torch.func.jacfwd(lambda x: f(adopt(x)))(x)
+    # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
+    from torch.autograd import forward_ad
+
+    columns = []
+    for direction in torch.eye(x.numel(), dtype=x.dtype, device=x.device):
+        with forward_ad.dual_level():
+            y = f(adopt(forward_ad.make_dual(x, direction.reshape(x.shape))))
+            value, derivative = forward_ad.unpack_dual(y)
+            columns.append(torch.zeros_like(value) if derivative is None else derivative)
+    return adopt(torch.stack(columns, -1))
+
+
 vectorize = torch.vmap
 
 
