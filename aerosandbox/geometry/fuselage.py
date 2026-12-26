@@ -3,8 +3,14 @@ from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
 import copy
-from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
-from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.geometry.common import (
+    intersect_signed_distances,
+    locate_between_xsecs,
+    nonzero,
+    square_root,
+    stack_attribute,
+)
+from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 from aerosandbox.weights.mass_properties import MassProperties
 from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
@@ -469,6 +475,84 @@ class Fuselage(AeroSandboxObject):
             linear_density=linear_density,
             name=f"Fuselage '{self.name}'",
         )
+
+    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the fuselage, and negative inside.
+
+        See `Airplane.signed_distance()` for how to use it, and how accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+        rounding : float
+            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
+            See `Airplane.signed_distance()`.
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+
+        def dot(a, b):
+            return np.sum(a * b, axis=-1)
+
+        points = np.asarray(points)
+        xsecs = self._stack_xsecs()
+        normals, yg, zg = xsecs.compute_frame()
+        steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
+        known_steps = [np.known_value(step) for step in steps]
+        t, to_ends = locate_between_xsecs(
+            points,
+            origins=xsecs.xyz_c,
+            normals=normals,
+            steps=steps,
+            has_length=np.array([k is None or np.any(k != 0) for k in known_steps]),
+        )
+
+        def interpolate(values):
+            fractions = t[..., None] if np.ndim(values) == 2 else t
+            return values[:-1] + fractions * (values[1:] - values[:-1])
+
+        ### The superellipse at this place, with a point as fractions of its half width and half height
+        vectors = points[..., None, :] - interpolate(xsecs.xyz_c)
+        y, z = dot(vectors, interpolate(yg)), dot(vectors, interpolate(zg))
+        half_width = np.maximum(interpolate(xsecs.width) / 2, 1e-6)
+        half_height = np.maximum(interpolate(xsecs.height) / 2, 1e-6)
+        shape = interpolate(xsecs.shape * np.ones(len(self.xsecs)))
+        u, v = np.abs(y) / half_width, np.abs(z) / half_height
+
+        ### `level` is 1 on the superellipse, and grows like the distance from its center
+        larger = np.maximum(u, v) + 1e-12
+        level = larger * (
+            (u / larger + 1e-12) ** shape + (v / larger + 1e-12) ** shape
+        ) ** (1 / shape)
+        u, v = u / level, v / level  # The point on the superellipse in this direction
+        slope_y = (u + 1e-12) ** (shape - 1) / half_width
+        slope_z = (v + 1e-12) ** (shape - 1) / half_height
+        slope = np.maximum((slope_y**2 + slope_z**2) ** 0.5, 1e-9)
+
+        ### The surface is inclined, so its closest point is on another cross-section
+        lengths = nonzero(dot(steps, (normals[1:] + normals[:-1]) / 2))
+        moves_y = (
+            dot(steps, yg[:-1]) * np.where(y > 0, 1, -1)
+            + u * (xsecs.width[1:] - xsecs.width[:-1]) / 2
+        )
+        moves_z = (
+            dot(steps, zg[:-1]) * np.where(z > 0, 1, -1)
+            + v * (xsecs.height[1:] - xsecs.height[:-1]) / 2
+        )
+        inclination = (moves_y * slope_y + moves_z * slope_z) / lengths / slope
+        to_side = (level - 1) / slope / (1 + inclination**2) ** 0.5
+
+        ### Inside, no point is farther from the surface than from the box around the superellipse
+        to_box = np.maximum(np.abs(y) - half_width, np.abs(z) - half_height)
+        to_side = np.where(to_side < 0, np.maximum(to_side, to_box), to_side)
+
+        distances = intersect_signed_distances(to_side, to_ends, rounding)
+        return np.min(distances, axis=-1)
 
     def x_centroid_projected(
         self,

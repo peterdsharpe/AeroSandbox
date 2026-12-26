@@ -7,7 +7,13 @@ from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
-from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
+from aerosandbox.geometry.common import (
+    intersect_signed_distances,
+    locate_between_xsecs,
+    nonzero,
+    square_root,
+    stack_attribute,
+)
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.weights.mass_properties import MassProperties
@@ -820,6 +826,144 @@ class Wing(AeroSandboxObject):
             mass_props = mass_props + mirrored
 
         return mass_props
+
+    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the wing, and negative inside.
+
+        This is for the shape without control deflections. See `Airplane.signed_distance()` for how to use it, and how
+        accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+        rounding : float
+            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
+            See `Airplane.signed_distance()`.
+        rounding : float
+            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
+            See `Airplane.signed_distance()`.
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+
+        def dot(a, b):
+            return np.sum(a * b, axis=-1)
+
+        points = np.asarray(points)
+        if self.symmetric:  # The other half is the mirror image
+            points = np.stack(
+                [points[..., 0], np.abs(points[..., 1]), points[..., 2]], axis=-1
+            )
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        chords = stack_attribute(self.xsecs, "chord")
+        yg, has_span = self._get_span_directions()  # Of the sections
+        zg = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
+        spans = np.where(has_span, dot(xyz_le[1:] - xyz_le[:-1], yg), 1)
+        chord_vectors, normals, thickness_vectors = self._compute_frames()
+        chord_vectors = chord_vectors * chords[:, None]
+        thickness_vectors = thickness_vectors * chords[:, None]
+
+        t, to_ends = locate_between_xsecs(
+            points,
+            origins=xyz_le,
+            normals=normals,
+            steps=yg * has_span[:, None],
+            has_length=has_span,
+            is_open=self.symmetric and np.known_value(xyz_le[0, 1]) == 0,
+        )
+
+        def at_ends(vectors, axes):
+            """Components of vectors at the cross-sections, as an array of shape (section, end)."""
+            return np.stack([dot(vectors[:-1], axes), dot(vectors[1:], axes)], axis=-1)
+
+        def interpolate(values):
+            return values[..., 0] + t * (values[..., 1] - values[..., 0])
+
+        ### The chord line at this place along the span, and a point as distances along it and normal to it
+        xg = np.array([1.0, 0.0, 0.0])
+        le_x, le_z = at_ends(xyz_le, xg), at_ends(xyz_le, zg)
+        chord_x, chord_z = at_ends(chord_vectors, xg), at_ends(chord_vectors, zg)
+        chord_y, thickness_y = (
+            at_ends(chord_vectors, yg),
+            at_ends(thickness_vectors, yg),
+        )
+        y = dot(points[..., None, :] - xyz_le[:-1], yg)
+        for _ in range(3):
+            cos, sin = interpolate(chord_x), interpolate(chord_z)
+            chord = (cos**2 + sin**2) ** 0.5
+            cos, sin = cos / chord, sin / chord
+            x = points[..., None, 0] - interpolate(le_x)
+            z = dot(points[..., None, :], zg) - interpolate(le_z)
+            x, z = x * cos + z * sin, z * cos - x * sin
+            ### Where the dihedral changes, the cross-sections lean, so `t` depends on `x` and `z`
+            lean = (x / chord)[..., None] * chord_y + (z / chord)[
+                ..., None
+            ] * thickness_y
+            t = np.clip(
+                (y - lean[..., 0]) / nonzero(spans + lean[..., 1] - lean[..., 0]), 0, 1
+            )
+
+        ### The airfoil at this place and close to it: a line inside of it, and its extent above and below that line.
+        ### (The camber has an infinite slope at the leading edge, but this line does not.)
+        x_over_c = np.clip(x / chord, 1e-9, 1 - 1e-9)
+        x1 = np.maximum(x_over_c - 0.004, 1e-9)
+        x2 = np.minimum(x_over_c + 0.004, 1 - 1e-9)
+        stations = np.stack([x_over_c, x1, x2])
+        starts, ends = [], []
+        for i, xsec in enumerate(self.xsecs):
+            sections = slice(max(i - 1, 0), i + 1)  # Which end or begin here
+            s = np.reshape(stations[..., sections], (-1,))
+            camber = xsec.airfoil.local_camber(s)
+            half_thickness = xsec.airfoil.local_thickness(s) / 2
+            line = camber * s**0.5
+            values = chords[i] * np.stack(
+                [line, camber + half_thickness - line, line - camber + half_thickness]
+            )
+            values = np.reshape(values, (3, *np.shape(stations[..., sections])))
+            starts.append(values[..., -1:])
+            ends.append(values[..., :1])
+        starts = np.concatenate(starts[:-1], axis=-1)
+        ends = np.concatenate(ends[1:], axis=-1)
+        airfoils = starts + t * (ends - starts)
+        lines, extents = airfoils[0], airfoils[1:]
+        spanwise_slopes = (ends - starts)[:, 0] / spans
+
+        ### How the surface moves along the chord and the span
+        dx = (x2 - x1) * chord
+        line_slope = (lines[2] - lines[1]) / dx
+        sweep = (
+            le_x[:, 1] - le_x[:, 0] + x_over_c * (chord_x[:, 1] - chord_x[:, 0])
+        ) / spans
+        washout = x_over_c * (chord_z[:, 1] - chord_z[:, 0]) / spans
+
+        to_surfaces = []  # The upper and the lower one
+        for sign, extent, growth in zip((1, -1), extents, spanwise_slopes[1:]):
+            ### Near the leading edge, the surface is a parabola with this radius
+            radius = (extent[2] ** 2 - extent[1] ** 2) / dx / 2
+            height = sign * (z - lines[0])
+            above, ahead = np.maximum(height, 0), np.maximum(-x, 0)
+            run = radius + ahead + sign * line_slope * above
+            slant = square_root(above**2 + run**2)
+            to_surface = (
+                slant
+                - square_root(np.maximum(extent[0] ** 2 + (run - ahead) ** 2, 1e-30))
+                + np.minimum(height, 0)
+            )
+            ### The surface is inclined along the span, so its closest point is on another cross-section
+            rise = sign * (spanwise_slopes[0] + washout) + growth
+            inclination = (rise * above - sweep * run) / nonzero(slant)
+            to_surfaces.append(to_surface / (1 + inclination**2) ** 0.5)
+
+        distances = intersect_signed_distances(  # The trailing edge can be blunt
+            np.maximum(*to_surfaces), x - chord, rounding
+        )
+        distances = intersect_signed_distances(distances, to_ends, rounding)
+        return np.min(distances, axis=-1)
 
     def get_control_surface_names(self) -> list[str]:
         """

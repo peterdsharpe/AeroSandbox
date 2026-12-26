@@ -1,6 +1,7 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.geometry.common import intersect_signed_distances, square_root
+from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
 import copy
@@ -133,6 +134,37 @@ class Propulsor(AeroSandboxObject):
             The volume of the propulsor. [m^3]
         """
         return self.xsec_area() * self.length
+
+    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the propulsor, and negative inside.
+
+        Nothing is inside of a propulsor without a length. Then, this is the distance to its disk. See
+        `Airplane.signed_distance()` for how to use it, and how accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+        rounding : float
+            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
+            See `Airplane.signed_distance()`.
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+        vectors = np.asarray(points) - self.xyz_c
+        axis = self.xyz_normal / np.linalg.norm(self.xyz_normal)
+        x = np.sum(vectors * axis, axis=-1)
+        r = square_root(np.maximum(np.sum(vectors**2, axis=-1) - x**2, 0))
+        half_length = self.length / 2
+        return intersect_signed_distances(
+            r - self.radius,
+            np.abs(x - half_length) - half_length,
+            rounding,
+        )
 
     def compute_frame(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
