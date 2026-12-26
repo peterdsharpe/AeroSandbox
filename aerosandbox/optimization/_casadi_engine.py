@@ -228,7 +228,9 @@ def _move(fn, args, kwargs):
 def _matmul(a, b):
     (*_, n), (m, *_) = _shape(a), _shape(b)
     b, a = cas.reshape(_broadcast(b), -1, m), cas.reshape(_broadcast(a), n, -1)
-    return cas.vec(b @ a)  # The transpose of the product, as CasADi stores columns
+    # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
+    # matrices if the first one has few rows.
+    return cas.vec(b @ a if b.shape[0] <= a.shape[1] else (a.T @ b.T).T)
 
 
 def _each_matrix(f):

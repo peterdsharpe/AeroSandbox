@@ -42,7 +42,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 ### Migration
 
-**Can change a model without an error.** To find these, print `opti.ng` (the number of constraints) and the objective, with the old version and with this one.
+**Can change a model without an error.** To find these, print `opti.ng` (the number of constraints) and the objective, with the old version and with this one. (The new `opti.ng` also counts constraints whose variables cancel out, such as `0 * x <= 1`.)
 
 - Shapes follow NumPy. For a vector `x`, `x @ x.T` is a number (it was a matrix), and `len(x.shape)` is 1 (it was 2). For a matrix `A`, `A[0]` is a row (it was one element), and so are `A[-1]` and the items of `A[:2]`. A vector combined with a square matrix, as in `A * x`, is a row (it was a column).
 - `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array. If `a` contains floats, all its other names contain NaN afterwards, since NumPy would have changed them, too. If it contains integers, they keep the old values.
