@@ -378,6 +378,7 @@ _NOT_OBJECTS = {
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
+    "Dual",
     "Engine",
     "Figure3D",
     "GFG",
@@ -1094,10 +1095,13 @@ def observe_loading(file):
     actions = []
 
     def observe(cls, init):
+        @functools.wraps(init)
         def observed(self, *args, **kwargs):
             actions.append(("constructor", cls.__name__))
             return init(self, *args, **kwargs)
 
+        # The arguments that AeroSandbox reads from the signature, and keeps, are still those of the class
+        observed.__signature__ = inspect.signature(init, follow_wrapped=False)
         return observed
 
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -1750,7 +1754,7 @@ def test_each_new_name_of_an_angle_is_in_the_library():
     for path in Path(asb.__file__).parent.rglob("*.py"):
         if "test" in path.name or path.name == "_renamed.py":
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.arg):
                 names.add(node.arg)
             elif isinstance(node, ast.Attribute):

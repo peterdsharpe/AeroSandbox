@@ -251,18 +251,23 @@ class Operation:
     A function that NumPy lacks, and that is a single step for an optimizer.
 
     `compute` gives its value for NumPy arrays, `to_casadi` its graph for matrices of CasADi, and `formula` does the same
-    as `compute` with the functions of `aerosandbox.numpy` only, for PyTorch and JAX.
+    as `compute` with the functions of `aerosandbox.numpy` only, for PyTorch and JAX. `forward`, if given, does it for
+    numbers with derivatives (see `_dual.py`), faster than `formula`.
     """
 
-    def __init__(self, name: str, compute, to_casadi, formula=None):
+    def __init__(self, name: str, compute, to_casadi, formula=None, forward=None):
         self.__name__, self.compute, self.to_casadi = name, compute, to_casadi
-        self.formula = formula or compute
+        self.formula, self.forward = formula or compute, forward
 
     def __call__(self, *args):
         library = library_of(args)
         if library == "unsolved":
             return record(self, *args)
-        return self.compute(*args) if library is None else self.formula(*args)
+        if library is None:
+            return self.compute(*args)
+        if library == "dual" and self.forward is not None:
+            return self.forward(*args)
+        return self.formula(*args)
 
 
 def put(x, i, new):
@@ -444,6 +449,24 @@ def _record_new(fn, args, kwargs):
 def make_input(value, name: str) -> Unsolved:
     """Return an array that depends on nothing else."""
     return Unsolved(Node(np.array(value, float)[()], name=name))
+
+
+_fixed = weakref.WeakSet()
+
+
+def make_fixed(value, name: str) -> Unsolved:
+    """
+    Return an input that stands for its value everywhere, like a parameter that keeps it, but by which an engine can
+    differentiate. So one record gives a formula and its derivatives by this input, see `jacobian()`.
+    """
+    x = make_input(value, name)
+    _fixed.add(x.node)
+    return x
+
+
+def is_fixed(node: Node) -> bool:
+    """Return whether this is an input of `make_fixed()`."""
+    return node in _fixed
 
 
 ONLY_SHAPE = {
@@ -1033,6 +1056,43 @@ def gradient(f, x):
     return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
 
 
+_differentiating = []  # The inputs by which the calls of `jacobian()` that are running differentiate
+
+
+def jacobian(f, x, has_aux: bool = False):
+    """
+    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`.
+
+    With `has_aux=True`, `f` returns a pair, of which only the first is differentiated, and this returns the derivatives and
+    the second one. For numbers `x`, both come from a single run of `f`, on an input that stands for them (`make_fixed()`).
+    """
+    x = as_array(x)
+    is_number = type(x) is not Unsolved
+    x = np.asarray(x, float) if is_number else x
+    symbol = make_fixed(x, "x") if is_number else make_input(value_of(x), "x")
+    _differentiating.append(symbol.node)
+    try:
+        y, aux = f(symbol) if has_aux else (f(symbol), None)
+    finally:
+        _differentiating.pop()
+    y = as_array(y)
+    shape = np.shape(y) + np.shape(x)
+    if type(y) is not Unsolved:  # It does not depend on `x`
+        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
+    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
+    # The derivatives at `x`, and at the values of inputs that stand for theirs, unless a `jacobian()` outside of this one
+    # differentiates by them. Without others, these are numbers.
+    values = {i.node: i for i in get_inputs(entries)}
+    for node in values:
+        if is_fixed(node) and node not in _differentiating:
+            values[node] = node.value
+    entries = evaluate(entries, {**values, symbol.node: x})
+    numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
+    numbers[rows, columns] = np.arange(len(rows))
+    result = np.append(entries, 0)[np.reshape(numbers, shape)]
+    return (result, aux) if has_aux else result
+
+
 def _get_function(fn):
     """Return a function that does the same as `fn`, for arrays of all libraries."""
     if fn is put:
@@ -1059,6 +1119,9 @@ def evaluate(outputs, values: dict):
     with np.errstate(all="ignore"):
         for node in in_order(outputs, is_done=done.__contains__):
             if node.fn is None:
+                if is_fixed(node):
+                    done[node] = node.value
+                    continue
                 if node.library is None:
                     raise NoValueYet(NO_VALUE_HERE.format(node.name))
                 done[node] = node.args[0]

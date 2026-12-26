@@ -5,11 +5,29 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
 from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
+
+
+def _get_jacobian_of_points(f: Callable, x: _onp.ndarray) -> _onp.ndarray:
+    """
+    Return the Jacobian [point, error, unknown] of the errors `f(x)` [point, error] by the unknowns `x` [point, unknown], of
+    which each point depends only on its own row: exact, in one run on numbers that carry their derivatives (see
+    `aerosandbox.numpy._dual`), along each unknown of all points at once.
+    """
+    from aerosandbox.numpy import _dual
+
+    n, m = x.shape
+    tangent = _onp.zeros((m, n, m))
+    for j in range(m):
+        tangent[j, :, j] = 1
+    errors = f(_dual.make(x, tangent))
+    return _onp.moveaxis(_dual.tangent_of(errors, m), 0, -1)
 
 
 class Trim(ImplicitAnalysis):
@@ -242,8 +260,23 @@ class Trim(ImplicitAnalysis):
             return
 
         get_errors = functools.partial(self._get_errors_at, airplane, op_point)
+        # Exact derivatives, except for analyses that are black boxes (AVL) or that have a solver of their own
+        example = analysis(airplane=airplane, op_point=op_point)
+        is_exact = getattr(example, "_has_exact_derivatives", lambda: False)()
 
-        def get_jacobian(x, errors):
+        def get_exact_jacobian(get_errors, x):
+            """The exact Jacobian, or None if an airfoil's own method needs numbers. Then, differences, with a warning."""
+            nonlocal is_exact
+            try:
+                return _get_jacobian_of_points(get_errors, x)
+            except NoValueYet as error:
+                _warn_of_differences(error, "Jacobian in `Trim`", stacklevel=6)
+                is_exact = False
+                return None
+
+        def get_jacobian(x, errors, get_errors=get_errors):
+            if is_exact and (jacobian := get_exact_jacobian(get_errors, x)) is not None:
+                return jacobian
             step = 0.01  # [deg]; large enough for AVL, whose output is rounded
             return _onp.stack(
                 [
@@ -277,14 +310,19 @@ class Trim(ImplicitAnalysis):
                 **trim.deflections_deg,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
-            # The plan: an exact Jacobian, once it costs no more than these differences (commit 36c4a51a has one).
-            step = 0.01  # [deg]
-            differences = [
-                trim._get_errors_at(*inputs, x + step * direction)
-                - trim._get_errors_at(*inputs, x - step * direction)
-                for direction in _onp.eye(len(unknowns))
-            ]
-            jacobian = _onp.stack(differences, axis=2) / (2 * step)
+            jacobian = None
+            if is_exact:
+                jacobian = get_exact_jacobian(
+                    functools.partial(trim._get_errors_at, *inputs), x
+                )
+            if jacobian is None:
+                step = 0.01  # [deg]
+                differences = [
+                    trim._get_errors_at(*inputs, x + step * direction)
+                    - trim._get_errors_at(*inputs, x - step * direction)
+                    for direction in _onp.eye(len(unknowns))
+                ]
+                jacobian = _onp.stack(differences, axis=2) / (2 * step)
             get_errors(np.differentiate_root(get_errors, x, jacobian))
             return
 
@@ -483,7 +521,8 @@ class Trim(ImplicitAnalysis):
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
-                np.is_symbolic(value) or _onp.asarray(value).dtype.kind in "fi"
+                np.is_symbolic(value)
+                or _onp.asarray(np.get_value(value)).dtype.kind in "fi"
             ) and np.length(value) in (1, 3)
 
         def stack(values):

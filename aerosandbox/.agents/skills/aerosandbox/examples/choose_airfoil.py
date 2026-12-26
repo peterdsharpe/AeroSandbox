@@ -118,7 +118,7 @@ for i in range(2):
     opti = asb.Opti()
     panel_method = asb.AirfoilInviscid(
         airfoil.repanel(n_points_per_side=60),
-        asb.OperatingPoint(velocity=1, alpha_deg=best[f"alpha_{i}"]),
+        asb.OperatingPoint(velocity=1, alpha_deg=best[f"alpha_deg_{i}"]),
         opti=opti,
     )
     sol = opti.solve(verbose=False)

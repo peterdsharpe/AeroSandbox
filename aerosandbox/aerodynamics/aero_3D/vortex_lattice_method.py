@@ -1,4 +1,3 @@
-import copy
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
@@ -1060,29 +1059,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 deflections.append(strip_deflections)
 
         return np.concatenate(deflections)
-
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """
-        Solve for all operating points together, since they share one influence matrix. (If the trailing
-        vortices follow the wind, they don't.) See `_StabilityDerivatives`.
-        """
-        uses_run_of_subclass = type(self).run is not VortexLatticeMethod.run
-        if uses_run_of_subclass or self.align_trailing_vortices_with_wind:
-            return super()._run_at(incremented_op_points)
-
-        self._make_lattice()
-        solutions = self._solve([self.op_point, *incremented_op_points.values()])
-
-        incremented_results = {}
-        for (name, op_point), solution in zip(
-            incremented_op_points.items(), solutions[1:]
-        ):
-            analysis = copy.copy(self)
-            analysis.op_point = op_point
-            incremented_results[name] = analysis._save_solution(solution)
-        return self._save_solution(solutions[0]), incremented_results
 
     def get_induced_velocity_at_points(
         self,

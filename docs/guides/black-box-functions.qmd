@@ -176,7 +176,7 @@ A function can also take and return arrays. `n_in` lists the length of each inpu
 
 ## A function of PyTorch or JAX {#sec-black-box-torch}
 
-A function written with PyTorch or JAX, such as a neural network, has exact derivatives: `asb.black_box(network, n_in=[8], library="torch")` gets them from PyTorch, the first and the second ones, without finite differences. It also takes many points at once. See [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd#sec-gradients-network) for an example.
+A function written with PyTorch or JAX, such as a neural network, has exact derivatives: `asb.black_box(network, n_in=[8], library="torch")` gets them from PyTorch, up to the third ones, without finite differences. (The third ones are for a limit on a slope of the network.) It also takes many points at once. See [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd#sec-gradients-network) for an example.
 
 ## Use an external program {#sec-external-patterns}
 

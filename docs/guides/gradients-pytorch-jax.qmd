@@ -261,7 +261,7 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 
 ## Your own network inside an optimization {#sec-gradients-network}
 
-The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its first and second derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
+The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
 
 ```{python}
 import torch

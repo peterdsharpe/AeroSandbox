@@ -453,8 +453,13 @@ class _Model:
 
     def formulas(self, columns):
         raise NotImplementedError(
-            f"A black box with `library={self.library!r}` has first and second derivatives, but no higher ones."
+            f"A black box with `library={self.library!r}` has derivatives up to the third order, but no higher ones."
         )
+
+    def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
+        """The outputs [point, output], and their derivatives [point, input, ..., input, output] up to the third order."""
+        run = _Run(self, _numpy.frombuffer(X).reshape(self.n_inputs, n).T, list(active))
+        return run.Y, *run.tensors()
 
 
 class _Run:
@@ -501,6 +506,29 @@ class _Run:
     def __iter__(self):
         return iter((self.Y, self.J))
 
+    def tensors(self) -> list:
+        """Return the derivatives [point, active input, ..., active input, output] of order 1 to 3, by nested forward modes."""
+        if self.model.library == "torch":
+            import torch
+
+            f, results = self.item, []
+            with torch.no_grad():
+                for _ in range(3):
+                    f = torch.func.jacfwd(f)
+                    results.append(torch.func.vmap(f)(self.x).cpu())
+        else:
+            import jax
+
+            with jax.enable_x64(True):
+                results = [_numpy.asarray(D) for D in _jax_functions(self.model)[2](self.x)]
+        tensors = []
+        for D in results:  # [point, output, input, ...]
+            D = _numpy.asarray(D, float)
+            for axis in range(2, D.ndim):
+                D = _numpy.take(D, self.active, axis=axis)
+            tensors.append(_numpy.moveaxis(D, 1, -1))
+        return tensors
+
     def hessian(self, g: np.ndarray) -> np.ndarray:
         """Return the Hessian [point, active input, active input] of the sum of g * Y."""
         if self.model.library == "torch":
@@ -534,7 +562,8 @@ def _explain_errors():
 
 
 def _jax_functions(model: _Model) -> tuple:
-    """Return compiled functions of JAX for the values and slopes, and for the Hessians, of a model."""
+    """Return compiled functions of JAX for the values and slopes, for the Hessians, and for the derivatives up to the third
+    order, of a model."""
     if hasattr(model, "jax_functions"):
         return model.jax_functions
     import jax
@@ -542,7 +571,10 @@ def _jax_functions(model: _Model) -> tuple:
     item = functools.partial(model.item, model.function)
     both = jax.jit(jax.vmap(jax.jacrev(lambda x: (item(x),) * 2, has_aux=True)))
     hessian = jax.jit(jax.vmap(jax.hessian(lambda x, g: g @ item(x))))
-    model.jax_functions = both, hessian
+    first = jax.jacfwd(item)
+    second = jax.jacfwd(first)
+    tensors = jax.jit(jax.vmap(lambda x: (first(x), second(x), jax.jacfwd(second)(x))))
+    model.jax_functions = both, hessian, tensors
     return model.jax_functions
 
 

@@ -152,38 +152,61 @@ def test_mirrored_airplane(AnalysisClass):
         (asb.VortexLatticeMethod, {}),
         (asb.VortexLatticeMethod, {"align_trailing_vortices_with_wind": True}),
         (asb.LiftingLine, {}),
+        (asb.NonlinearLiftingLine, {}),
     ],
-    ids=["VortexLatticeMethod", "with a wake along the wind", "LiftingLine"],
+    ids=[
+        "VortexLatticeMethod",
+        "with a wake along the wind",
+        "LiftingLine",
+        "NonlinearLiftingLine",
+    ],
 )
 def test_stability_derivatives_against_differences_of_run(AnalysisClass, options):
     """
-    All derivatives are per radian, where those by the rates are per radian of p b / (2 V), q c / (2 V) and
-    r b / (2 V). About the neutral points, there is (almost) no moment due to angle of attack or sideslip.
+    The derivatives are exact: in sideslip, with rates and deflected control surfaces, they equal the closest of central
+    differences with several steps, within the error of these. All are per radian, where those by the rates are per radian
+    of p b / (2 V), q c / (2 V) and r b / (2 V). About the neutral points, there is (almost) no moment due to angle of
+    attack or sideslip.
     """
-    airplane, state = make_airplane(), {"alpha_deg": 3, "beta_deg": 2}
+    airplane = make_airplane()
+    state = {"alpha_deg": 3, "beta_deg": 2, "p": 0.1, "q": 0.2, "r": -0.1}
     aero = analyze(
         AnalysisClass, airplane, **state, **options
     ).run_with_stability_derivatives()
 
     radians = {"alpha_deg": 180 / np.pi, "beta_deg": 180 / np.pi}
     radians |= {"p": 2 * 20 / 8, "q": 2 * 20 / 0.8, "r": 2 * 20 / 8}
-    step = 1e-4
     for name, radian in radians.items():
-        ahead, behind = [
-            analyze(
-                AnalysisClass,
-                airplane,
-                **{**state, name: state.get(name, 0) + sign * step * radian},
-                **options,
-            ).run()
-            for sign in (1, -1)
-        ]
+        differences = []
+        for step in (1e-3, 1e-4, 1e-5, 1e-6):
+            ahead, behind = [
+                analyze(
+                    AnalysisClass,
+                    airplane,
+                    **{**state, name: state[name] + sign * step * radian},
+                    **options,
+                ).run()
+                for sign in (1, -1)
+            ]
+            differences.append(
+                {
+                    c: (ahead[c] - behind[c]) / (2 * step)
+                    for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+                }
+            )
         for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
-            difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
-            assert aero[coefficient + name[0]] == pytest.approx(
-                difference, rel=0.002, abs=0.002
-            ), coefficient + name[0]
+            exact = aero[coefficient + name[0]]
+            closest = min(
+                (d[coefficient] for d in differences), key=lambda d: abs(d - exact)
+            )
+            assert exact == pytest.approx(closest, rel=1e-6, abs=1e-8), (
+                coefficient + name[0]
+            )
 
+    state = {"alpha_deg": 3, "beta_deg": 2}
+    aero = analyze(
+        AnalysisClass, airplane, **state, **options
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
     about_neutral_point, about_lateral_neutral_point = [
         analyze(
             AnalysisClass, airplane, xyz_ref=[aero[x_np], 0, 0.1], **state, **options

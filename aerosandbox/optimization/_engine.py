@@ -63,12 +63,13 @@ class Engine:
         """Do all work that does not depend on `Values`, such as derivatives. `settings` are those of `Opti.solve()`."""
         raise NotImplementedError
 
-    def solve(self, start: Values) -> tuple[Values, dict]:
+    def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         """
         Return the values of the variables and of the dual variables where the solver stopped, and its statistics.
 
         The statistics have at least the keys "success", "return_status", and "iter_count". To fail to find a solution is
-        not an error. If the settings contain a function `callback`, call `callback(iteration, values)` in each iteration.
+        not an error. If the settings have `callback=True`, call `callback(iteration, values)` in each iteration, if given.
+        The engine keeps no reference to it afterwards.
         """
         raise NotImplementedError
 
