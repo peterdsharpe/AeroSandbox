@@ -58,7 +58,8 @@ _PythonScalar = int | float
 """Python's native scalar types."""
 
 # Not `integer | floating`: with that, ty 1.5.0 rejects `/` between two NumPy integers
-# (`np.int64(1) / np.int64(2)`), and so every `Vectorizable / Vectorizable`.
+# (`np.int64(1) / np.int64(2)`), and so every `Vectorizable / Vectorizable`. Go back to
+# `integer | floating` once https://github.com/astral-sh/ty/issues/5402 is fixed.
 _NumPyScalar = _onp.number
 """NumPy's scalar types (e.g., np.int64, np.float64)."""
 
