@@ -94,19 +94,20 @@ class ClosedSurface:
             message = f"These parts have no volume, so the surface leaves them out: {', '.join(flat)}."
             warnings.warn(message, stacklevel=4)
         if not solids:
-            raise ValueError(
-                "The airplane has no wing or fuselage with a volume, so it has no surface."
-            )
+            raise ValueError("The airplane has no wing or fuselage with a volume.")
         solid = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add)
         pieces = sorted(solid.decompose(), key=lambda piece: -piece.num_tri())
-        apart = [
-            self.part_names[ids[i]]
-            for p in pieces[1:]
-            for i in p.to_mesh64().run_original_id
-        ]
+        apart = set()
+        for piece in pieces[1:]:  # Which have empty runs for all parts
+            mesh = piece.to_mesh64()
+            has_triangles = np.diff(np.asarray(mesh.run_index, dtype=int)) > 0
+            apart.update(
+                ids[i] for i in np.asarray(mesh.run_original_id)[has_triangles]
+            )
         if apart:
             message = f"The surface has {len(pieces)} pieces that don't touch. These parts are not in the largest one: "
-            warnings.warn(message + ", ".join(sorted(set(apart))), stacklevel=4)
+            names = ", ".join(self.part_names[i] for i in sorted(apart))
+            warnings.warn(message + names, stacklevel=4)
         mesh = solid.to_mesh64()
         points = np.asarray(mesh.vert_properties)[:, :3]
         self.faces = np.asarray(mesh.tri_verts, dtype=int)

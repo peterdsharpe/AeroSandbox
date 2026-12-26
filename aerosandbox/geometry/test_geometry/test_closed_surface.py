@@ -322,18 +322,30 @@ def test_warnings_and_errors():
         surface = airplane.closed_surface(triangles=2000)
     messages = " ".join(str(record.message) for record in records)
     assert "no volume" in messages and "Plate" in messages
-    assert "2 pieces" in messages and "Canopy" in messages
+    assert (
+        "not in the largest one: Canopy" in messages
+    )  # Only the parts of loose pieces
     assert_closed_and_free_of_cuts(surface)
-    # Halves of a wing that are almost touching are one piece
-    wing = asb.Wing(
-        symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1, 0, plate) for y in (1e-6, 3)]
-    )
-    for xsec in wing.xsecs:
-        xsec.airfoil = asb.Airfoil("naca0012")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        surface = asb.Airplane(wings=[wing]).closed_surface(triangles=1000)
-    assert_closed_and_free_of_cuts(surface)
+    # Halves of a wing 2 µm apart are one piece; 0.2 m apart, two. Twin fins stay two.
+    airfoil = asb.Airfoil("naca0012")
+    for gap, pieces in ((2e-6, 1), (0.2, 2)):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec([0, y, 0], 1, 0, airfoil) for y in (gap / 2, 3)],
+        )
+        fins = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec([0.5, 0.15, z], 0.5, 0, airfoil) for z in (0, 0.8)],
+        )
+        with warnings.catch_warnings(record=True) as records:
+            warnings.simplefilter("always")
+            surface = asb.Airplane(wings=[wing, fins]).closed_surface(triangles=1000)
+        assert_closed_and_free_of_cuts(surface)
+        assert [str(r.message)[:24] for r in records] == ["The surface has 2 pieces"][
+            : pieces - 1
+        ]
+        fin_points = np.get_value(surface.points)[surface.faces[surface.parts == 1]]
+        assert fin_points[..., 1].min() < -0.1 and fin_points[..., 1].max() > 0.1
     with pytest.raises(ValueError, match="no wings or fuselages"):
         asb.Airplane().closed_surface()
     with pytest.raises(ValueError, match="with a volume"), pytest.warns(UserWarning):

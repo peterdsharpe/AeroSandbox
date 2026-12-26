@@ -259,9 +259,7 @@ class Airplane(AeroSandboxObject):
 
         parts = [*self.wings, *self.fuselages]
         if not parts:
-            raise ValueError(
-                "The airplane has no wings or fuselages, so it has no surface."
-            )
+            raise ValueError("The airplane has no wings or fuselages to cover.")
         points = np.concatenate([part.mesh_body()[0] for part in parts])
         size = np.max(np.ptp(np.get_value(points), axis=0)) / 50
         # The number of triangles is about proportional to 1 / size^2
