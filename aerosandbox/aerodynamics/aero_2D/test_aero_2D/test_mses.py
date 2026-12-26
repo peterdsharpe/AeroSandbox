@@ -67,7 +67,9 @@ def test_sweep_with_an_unconverged_point(run_mses, capsys):
     `verbosity=0`, nothing is printed.
     """
     programs = FakePrograms(diverges_at_mach=[0.7])
-    result = run_mses(programs, alpha=[1, 2, 3, 4], Re=1e6, mach=[0.6, 0.7, 0.5, 0.4])
+    result = run_mses(
+        programs, alpha_deg=[1, 2, 3, 4], Re=1e6, mach=[0.6, 0.7, 0.5, 0.4]
+    )
 
     assert programs.cases == [
         (0.6, 1, 1e6),
@@ -78,7 +80,7 @@ def test_sweep_with_an_unconverged_point(run_mses, capsys):
     assert programs.mesh_alphas == [1, 3]
     assert capsys.readouterr().out == ""
     assert list(result["mach"]) == [0.6, 0.5, 0.4]
-    assert list(result["alfa"]) == [1, 3, 4]
+    assert list(result["alpha_deg"]) == [1, 3, 4]
     assert list(result["xtr_top"]) == [0.3] * 3
     assert list(result["xtr_bot"]) == [0.9] * 3
 
@@ -100,7 +102,7 @@ def test_terminate_after_an_unconverged_point(run_mses):
     result = run_mses(
         programs,
         options={"behavior_after_unconverged_run": "terminate"},
-        alpha=2,
+        alpha_deg=2,
         mach=[0.6, 0.7, 0.8],
     )
     assert len(programs.cases) == 2
@@ -122,12 +124,12 @@ def test_no_converged_runs_returns_empty_dict(run_mses):
 )
 def test_mset_failure(run_mses, stderr, error, message):
     with pytest.raises(error, match=message):
-        run_mses(FakePrograms(mset_error=stderr), alpha=3)
+        run_mses(FakePrograms(mset_error=stderr), alpha_deg=3)
 
 
 @pytest.mark.parametrize("mset_alpha, expected", [(None, 7.0), (4.0, 4.0)])
 def test_mset_alpha(run_mses, mset_alpha, expected):
     """The first mesh is for `mset_alpha`, or, if that is None, for the first angle of attack."""
     programs = FakePrograms()
-    run_mses(programs, options={"mset_alpha": mset_alpha}, alpha=[7.0, 8.0])
+    run_mses(programs, options={"mset_alpha_deg": mset_alpha}, alpha_deg=[7.0, 8.0])
     assert programs.mesh_alphas == [expected]

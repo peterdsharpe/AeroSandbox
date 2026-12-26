@@ -1,3 +1,4 @@
+from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
     _one_at_rest,
@@ -29,8 +30,8 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
 
     Indirect control variables:
 
-    * `alpha`: Angle of attack. [degrees]
-    * `beta`: Sideslip angle. [degrees]
+    * `alpha_deg`: Angle of attack. [degrees]
+    * `beta_deg`: Sideslip angle. [degrees]
     * `bank`: Bank angle. [radians]
 
     Control variables:
@@ -49,8 +50,9 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         u_e: Vectorizable = 0,
         v_e: Vectorizable = 0,
         w_e: Vectorizable = 0,
-        alpha: Vectorizable = 0,
-        beta: Vectorizable = 0,
+        *,
+        alpha_deg: Vectorizable = 0,
+        beta_deg: Vectorizable = 0,
         bank: Vectorizable = 0,
     ):
         # Initialize state variables
@@ -63,8 +65,8 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         self.w_e = w_e
 
         # Initialize indirect control variables
-        self.alpha = alpha
-        self.beta = beta
+        self.alpha_deg = alpha_deg
+        self.beta_deg = beta_deg
         self.bank = bank
 
         # Initialize control variables
@@ -85,14 +87,16 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
 
     @property
     def control_variables(self) -> dict[str, Vectorizable]:
-        return {
-            "alpha": self.alpha,
-            "beta": self.beta,
-            "bank": self.bank,
-            "Fx_e": self.Fx_e,
-            "Fy_e": self.Fy_e,
-            "Fz_e": self.Fz_e,
-        }
+        return _Results(
+            {
+                "alpha_deg": self.alpha_deg,
+                "beta_deg": self.beta_deg,
+                "bank": self.bank,
+                "Fx_e": self.Fx_e,
+                "Fy_e": self.Fy_e,
+                "Fz_e": self.Fz_e,
+            }
+        )
 
     def state_derivatives(self) -> dict[str, Vectorizable]:
         return {

@@ -19,13 +19,13 @@ def operating_points(opti, x):
     airfoil = asb.KulfanAirfoil("naca2412")
     airfoil._only_forces = True
     return airfoil.get_aero_from_neuralfoil(
-        alpha=x[:n], Re=1e6 * x[n : 2 * n], mach=x[2 * n :], model_size="xsmall"
+        alpha_deg=x[:n], Re=1e6 * x[n : 2 * n], mach=x[2 * n :], model_size="xsmall"
     )
 
 
 def one_point_with_all_outputs(opti, x):
     aero = asb.Airfoil("e387").get_aero_from_neuralfoil(
-        alpha=x[0], Re=1e6 * x[1], mach=x[2], model_size="small"
+        alpha_deg=x[0], Re=1e6 * x[1], mach=x[2], model_size="small"
     )
     return {k: aero[k] for k in (*FORCES, "Cpmin", "Top_Xtr", "Bot_Xtr", "mach_dd")}
 
@@ -34,7 +34,7 @@ def known_low_mach_without_360_deg_effects(opti, x):
     airfoil = asb.KulfanAirfoil("e387")
     airfoil._only_forces = True
     return airfoil.get_aero_from_neuralfoil(
-        alpha=x[:3],
+        alpha_deg=x[:3],
         Re=np.array([1e5, 1e6, 1e7]),
         mach=0.1,
         model_size="xsmall",
@@ -44,7 +44,7 @@ def known_low_mach_without_360_deg_effects(opti, x):
 
 def transition(opti, x):
     return asb.KulfanAirfoil("naca2412").get_aero_from_neuralfoil(
-        alpha=np.array([-3.0, 1.0, 6.0]),
+        alpha_deg=np.array([-3.0, 1.0, 6.0]),
         Re=1e6,
         n_crit=x[0],
         xtr_upper=x[1],
@@ -58,7 +58,7 @@ def beyond_the_limits(opti, x):
     airfoil = asb.KulfanAirfoil("naca2412")
     airfoil.TE_thickness = x[0]
     return airfoil.get_aero_from_neuralfoil(
-        alpha=x[1],
+        alpha_deg=x[1],
         Re=1e6,
         n_crit=x[2],
         xtr_upper=x[3],
@@ -75,11 +75,11 @@ def shape_and_flap(opti, x):
         TE_thickness=x[17],
     )
     return airfoil.get_aero_from_neuralfoil(
-        alpha=np.array([-2.0, 4.0]),
+        alpha_deg=np.array([-2.0, 4.0]),
         Re=1e6,
         mach=0.5,
         model_size="xsmall",
-        control_surfaces=[asb.ControlSurface(deflection=x[18], hinge_point=x[19])],
+        control_surfaces=[asb.ControlSurface(deflection_deg=x[18], hinge_point=x[19])],
     )
 
 
@@ -91,13 +91,15 @@ def airplane(opti, x):
             xyz_le=[0.1 * i, i, 0],
             chord=x[2],
             airfoil=airfoil,
-            control_surfaces=[asb.ControlSurface(deflection=x[3])],
+            control_surfaces=[asb.ControlSurface(deflection_deg=x[3])],
         )
         for i, airfoil in enumerate(airfoils)
     ]
     aero = asb.AeroBuildup(
         airplane=asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
-        op_point=asb.OperatingPoint(velocity=x[0], alpha=x[1] * np.array([1.0, 2.0])),
+        op_point=asb.OperatingPoint(
+            velocity=x[0], alpha_deg=x[1] * np.array([1.0, 2.0])
+        ),
         model_size="xsmall",
     ).run()
     return {k: aero[k] for k in ("CL", "CD", "Cm")}
@@ -117,7 +119,7 @@ def blended_airfoils(opti, x):
         airplane=asb.Airplane(
             wings=[asb.Wing(symmetric=True, xsecs=xsecs).subdivide_sections(2)]
         ),
-        op_point=asb.OperatingPoint(velocity=30, alpha=x[0]),
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=x[0]),
         model_size="xsmall",
     ).run()
     return {k: aero[k] for k in ("CL", "CD", "Cm")}
@@ -127,7 +129,7 @@ def derivatives_in_the_model(opti, x):
     """If a constraint contains a derivative, then the optimizer needs third derivatives."""
     alpha, Re = x[0] * np.ones(2), 1e6 * x[1]
     aero = asb.KulfanAirfoil("e387").get_aero_from_neuralfoil(
-        alpha=alpha, Re=Re, model_size="xsmall"
+        alpha_deg=alpha, Re=Re, model_size="xsmall"
     )
     return {
         "forward": cas.jtimes(aero["CL"], x, np.array([1.0, 0.0])),
@@ -235,7 +237,7 @@ def make_problem():
     chord = opti.variable(init_guess=1, lower_bound=0.1)
     Re = opti.parameter(1e6)
     aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
-        alpha=alpha, Re=Re * chord, model_size="xsmall"
+        alpha_deg=alpha, Re=Re * chord, model_size="xsmall"
     )
     aero["Re"] = Re * chord
     opti.minimize(aero["CD"] / aero["CL"] + 0.01 * chord + 0.001 / chord)
@@ -286,7 +288,7 @@ def test_later_version_of_neuralfoil(monkeypatch, change):
         assert not _neuralfoil_block.is_in_graph(opti.f)
         sol = opti.solve(verbose=False)
         analysis = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
-            alpha=sol(alpha), Re=sol(aero["Re"]), model_size="xsmall"
+            alpha_deg=sol(alpha), Re=sol(aero["Re"]), model_size="xsmall"
         )
         assert sol(aero["CL"]) == pytest.approx(analysis["CL"], rel=1e-9)
     finally:
@@ -319,7 +321,7 @@ def test_memory():
 def test_functions_of_users():
     """Outside of an optimization, graphs stay graphs, so CasADi can save them and expand them to SX."""
     alpha = cas.MX.sym("alpha")
-    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
+    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e6)
     function = cas.Function("CL", [alpha], [aero["CL"]])
     copies = [
         cas.Function.deserialize(function.serialize()),

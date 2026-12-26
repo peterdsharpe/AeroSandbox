@@ -23,7 +23,7 @@ def test_uniform_load():
     exact = q * y**2 * (6 * L**2 - 4 * L * y + y**2) / (24 * EI)
     assert beam.heave == pytest.approx(exact, abs=2e-3 * exact[-1])
     assert beam.slope[-1] == pytest.approx(q * L**3 / (6 * EI), rel=2e-3)
-    assert np.all(beam.twist == 0)
+    assert np.all(beam.twist_deg == 0)
 
 
 def test_triangular_load_and_chordwise_bending():
@@ -97,11 +97,11 @@ def test_torsion():
     """
     y = np.linspace(0, L, 21)
     beam = CantileverBeam(y=y, EI=EI, GJ=GJ, torque_per_length=30.0)
-    assert np.radians(beam.twist[-1]) == pytest.approx(30 * L**2 / (2 * GJ))
+    assert np.radians(beam.twist_deg[-1]) == pytest.approx(30 * L**2 / (2 * GJ))
 
     for a in [y[10], y[10] + 0.07]:
         beam = CantileverBeam(y=y, EI=EI, GJ=GJ, point_torques={a: 100.0})
-        assert np.radians(beam.twist) == pytest.approx(100 * np.minimum(y, a) / GJ)
+        assert np.radians(beam.twist_deg) == pytest.approx(100 * np.minimum(y, a) / GJ)
         assert beam.torque[0] == pytest.approx(100)
 
 
@@ -170,7 +170,7 @@ def test_in_optimization():
             mass_per_length=x[2],
             load_factor=x[4],
         )
-        return beam.heave[-1] + beam.twist[-1]
+        return beam.heave[-1] + beam.twist_deg[-1]
 
     x0 = np.array([6.0, 2.0, 1.5, 2.9, 3.0])
     x = cas.MX.sym("x", 5)

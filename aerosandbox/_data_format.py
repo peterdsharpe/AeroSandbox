@@ -154,7 +154,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     ValueError
         If the object contains CasADi expressions, which have no value yet.
     """
-    from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis
+    from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis, _Results
     from aerosandbox.optimization import Opti, OptiSol
 
     classes = _get_classes()
@@ -216,6 +216,9 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
         if type(x) is tuple:
             return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
+
+        if type(x) is _Results:  # As a dictionary, as before AeroSandbox 4.6
+            x = dict(x)
 
         if type(x) is dict:
             if all(type(k) is str and not k.startswith("$") for k in x):
@@ -352,6 +355,8 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
+    from aerosandbox.common import _get_renamed
+
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
 
@@ -425,7 +430,10 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             check(type(id_) is int and id_ not in objects, "a `$id` is wrong")
             objects[id_] = obj
 
+        # Files of before AeroSandbox 4.6 name angles in degrees without `_deg`
+        renamed = _get_renamed(cls)
         for k, v in attributes.items():
+            k = renamed.get(k, k)
             check(
                 _is_attribute_name(k, cls),
                 f"{k!r} is not a valid attribute of `{name}`",

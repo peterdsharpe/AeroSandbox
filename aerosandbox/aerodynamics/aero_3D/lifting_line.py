@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, _Results
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -107,8 +107,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -191,7 +191,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             )
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -356,6 +356,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
+            - 'wing_aero_components' and 'fuselage_aero_components', lists with the forces and
+              moments of each wing and fuselage. (Before AeroSandbox 4.6, 'wing_aero' had those of
+              all wings together.)
 
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
@@ -427,7 +430,20 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         output["Cn"] = output["n_b"] / qS / b
 
         ##### Add the component aerodynamics, for reference
-        output["wing_aero"] = wing_aero
+        output["wing_aero_components"] = [
+            self.AeroComponentResults(
+                s_ref=self.airplane.s_ref,
+                c_ref=self.airplane.c_ref,
+                b_ref=self.airplane.b_ref,
+                op_point=self.op_point,
+                F_g=np.sum(self.forces_geometry[panels, :], axis=0),
+                M_g=np.sum(self.moments_geometry[panels, :], axis=0),
+            )
+            for panels in (
+                np.flatnonzero(self._wing_indices == i)
+                for i in range(len(self.airplane.wings))
+            )
+        ]
         output["fuselage_aero_components"] = fuselage_aero_components
 
         # ##### Add the drag breakdown
@@ -436,7 +452,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         # ])
         # output["D_induced"] = D_induced
 
-        return _float_results(output)
+        return _float_results(
+            _Results(  # Before AeroSandbox 4.6, 'wing_aero' had all wings together
+                output,
+                renamed={"wing_aero": "wing_aero_components"},
+                old_values={"wing_aero": wing_aero},
+            )
+        )
 
     def wing_aerodynamics(self) -> AeroComponentResults:
         """
@@ -512,7 +534,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -574,6 +596,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
 
         ### Save things to the instance for later access
+        self._wing_indices = wing_indices
         self.front_left_vertices = front_left_vertices
         self.back_left_vertices = back_left_vertices
         self.back_right_vertices = back_right_vertices
@@ -753,8 +776,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        self.alphas, _ = get_alphas(vortex_strengths)
-        section_aero = get_section_aerodynamics(self.alphas)
+        self.alphas_deg, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
@@ -1315,8 +1338,8 @@ if __name__ == "__main__":
         airplane=airplane,
         op_point=OperatingPoint(
             velocity=100,
-            alpha=5,
-            beta=0,
+            alpha_deg=5,
+            beta_deg=0,
         ),
         xyz_ref=[0.25, 0, 0],
         spanwise_resolution=5,
@@ -1333,8 +1356,8 @@ if __name__ == "__main__":
             airplane=airplane,
             op_point=OperatingPoint(
                 velocity=100,
-                alpha=5,
-                beta=0,
+                alpha_deg=5,
+                beta_deg=0,
             ),
             xyz_ref=[0.25, 0, 0],
             spanwise_resolution=resolution,

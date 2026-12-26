@@ -573,8 +573,8 @@ if __name__ == "__main__":
         op_point=asb.OperatingPoint(
             atmosphere=asb.Atmosphere(altitude=0),
             velocity=10,
-            alpha=0,
-            beta=0,
+            alpha_deg=0,
+            beta_deg=0,
             p=0,
             q=0,
             r=0,

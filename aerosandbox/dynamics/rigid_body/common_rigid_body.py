@@ -55,23 +55,23 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
         return OperatingPoint(
             atmosphere=Atmosphere(altitude=self.altitude),
             velocity=self.speed,
-            alpha=self.alpha,
-            beta=self.beta,
+            alpha_deg=self.alpha_deg,
+            beta_deg=self.beta_deg,
             p=self.p,
             q=self.q,
             r=self.r,
         )
 
     @property
-    def alpha(self):
-        """Return the angle of attack, in degrees."""
+    def alpha_deg(self):
+        """Return the angle of attack [deg]."""
         return np.arctan2d(
             self.w_b,
             self.u_b + _one_at_rest(self.u_b**2 + self.w_b**2),
         )
 
     @property
-    def beta(self):
+    def beta_deg(self):
         """Return the sideslip angle, in degrees."""
         return np.arctan2d(
             self.v_b,

@@ -108,9 +108,11 @@ def test_Cl_flat_plate():
     """Thin-airfoil theory. Only the deprecated `Re_c` gives a warning, which points at the caller."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert viscous.Cl_flat_plate(5) == pytest.approx(2 * np.pi * np.radians(5))
+        assert viscous.Cl_flat_plate(alpha_deg=5) == pytest.approx(
+            2 * np.pi * np.radians(5)
+        )
     with pytest.warns(DeprecationWarning, match="Re_c") as record:
-        viscous.Cl_flat_plate(5, Re_c=1e6)
+        viscous.Cl_flat_plate(alpha_deg=5, Re_c=1e6)
     assert record[0].filename == __file__
 
 
@@ -160,8 +162,8 @@ def test_deprecated_airfoil_fits_against_xfoil(airfoil, Cl, Cd):
     """XFoil 6.99, at 4 degrees, a Reynolds number of 1e6, Mach 0, and n_crit = 9."""
     Cl_fit = getattr(viscous, f"Cl_{airfoil}")
     Cd_fit = getattr(viscous, f"Cd_profile_{airfoil}")
-    assert Cl_fit(4.0, 1e6) == pytest.approx(Cl, rel=0.03)
-    assert Cd_fit(4.0, 1e6) == pytest.approx(Cd, rel=0.06)
+    assert Cl_fit(alpha_deg=4.0, Re_c=1e6) == pytest.approx(Cl, rel=0.03)
+    assert Cd_fit(alpha_deg=4.0, Re_c=1e6) == pytest.approx(Cd, rel=0.06)
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -175,12 +177,12 @@ def test_deprecated_fits_stay_the_same():
         ("rae2822", -3, 3e4, -0.213927, 0.0248686),
         ("rae2822", 9, 3e5, 1.042937, 0.0419786),
     ]:
-        assert getattr(viscous, f"Cl_{airfoil}")(alpha, Re) == pytest.approx(
-            Cl, rel=1e-5
-        )
-        assert getattr(viscous, f"Cd_profile_{airfoil}")(alpha, Re) == pytest.approx(
-            Cd, rel=1e-5
-        )
+        assert getattr(viscous, f"Cl_{airfoil}")(
+            alpha_deg=alpha, Re_c=Re
+        ) == pytest.approx(Cl, rel=1e-5)
+        assert getattr(viscous, f"Cd_profile_{airfoil}")(
+            alpha_deg=alpha, Re_c=Re
+        ) == pytest.approx(Cd, rel=1e-5)
     assert viscous.Cd_wave_e216(0.3, 0.75) == pytest.approx(0.0452862, rel=1e-5)
     assert viscous.Cd_wave_rae2822(0.7, 0.78) == pytest.approx(0.0194933, rel=1e-5)
 
@@ -201,6 +203,6 @@ def test_deprecated_wave_drag_fits():
 
     # Simple sweep theory: at 30 degrees, Mach and Cl normal to the wing count.
     cos = np.cosd(30)
-    assert viscous.Cd_wave_rae2822(0.5, 0.9, sweep=30) == pytest.approx(
+    assert viscous.Cd_wave_rae2822(0.5, 0.9, sweep_deg=30) == pytest.approx(
         viscous.Cd_wave_rae2822(0.5 / cos**2, 0.9 * cos)
     )

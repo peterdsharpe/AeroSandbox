@@ -38,13 +38,13 @@ def test_objects_store_numbers_of_casadi_as_numpy():
     With CasADi 3.8, NumPy's functions convert a `cas.DM` to an array with one column, which breaks calculations with 1D
     arrays. So objects store it as a float or a 1D array.
     """
-    op_point = asb.OperatingPoint(velocity=cas.DM(40), alpha=cas.DM([1, 2, 3]))
+    op_point = asb.OperatingPoint(velocity=cas.DM(40), alpha_deg=cas.DM([1, 2, 3]))
     assert isinstance(op_point.velocity, float)
-    assert op_point.alpha.tolist() == [1, 2, 3]
+    assert op_point.alpha_deg.tolist() == [1, 2, 3]
 
     airfoil = asb.Airfoil("naca2412")
-    CL = airfoil.get_aero_from_neuralfoil(alpha=op_point.alpha, Re=1e6)["CL"]
-    aero = airfoil.get_aero_from_neuralfoil(alpha=cas.DM([1, 2, 3]), Re=cas.DM(1e6))
+    CL = airfoil.get_aero_from_neuralfoil(alpha_deg=op_point.alpha_deg, Re=1e6)["CL"]
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=cas.DM([1, 2, 3]), Re=cas.DM(1e6))
     assert aero["CL"].tolist() == CL.tolist()
 
 
@@ -97,7 +97,7 @@ def test_implicit_analysis_initialize_preserves_signature_and_docstring():
         @asb.ImplicitAnalysis.initialize
         def __init__(self, alpha: float = 5.0):
             """MyImplicitAnalysis docstring."""
-            self.alpha = alpha
+            self.alpha_deg = alpha
 
     parameters = inspect.signature(MyImplicitAnalysis.__init__).parameters
     assert "alpha" in parameters
@@ -105,12 +105,12 @@ def test_implicit_analysis_initialize_preserves_signature_and_docstring():
 
     ### The decorator's injected behavior should be unchanged:
     analysis = MyImplicitAnalysis(alpha=2.0)
-    assert analysis.alpha == 2.0
+    assert analysis.alpha_deg == 2.0
     assert analysis.opti_provided is False
 
     opti = asb.Opti()
     analysis = MyImplicitAnalysis(alpha=3.0, opti=opti)
-    assert analysis.alpha == 3.0
+    assert analysis.alpha_deg == 3.0
     assert analysis.opti_provided is True
     assert analysis.opti is opti
 
@@ -276,7 +276,7 @@ def test_save_airplane_and_analysis(tmp_path):
                     asb.WingXSec(
                         xyz_le=[0, y, 0],
                         airfoil=airfoil,
-                        control_surfaces=[asb.ControlSurface(deflection=5)],
+                        control_surfaces=[asb.ControlSurface(deflection_deg=5)],
                     )
                     for y in (0, 3)
                 ],
@@ -293,7 +293,7 @@ def test_save_airplane_and_analysis(tmp_path):
     )
     vlm = asb.VortexLatticeMethod(
         airplane,
-        asb.OperatingPoint(velocity=10, alpha=5),
+        asb.OperatingPoint(velocity=10, alpha_deg=5),
         spanwise_resolution=2,
         chordwise_resolution=2,
     )
@@ -359,6 +359,7 @@ _NOT_OBJECTS = {
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",
+    "Version5Warning",
     "Opti",
     "OptiSol",
     "OptimizationState",
@@ -446,7 +447,7 @@ def _make_propeller():
     airfoil = asb.Airfoil("naca4412")
     return asb.Propeller(
         xsecs=[
-            asb.PropellerXSec(radius=r, chord=0.02, twist=t, airfoil=airfoil)
+            asb.PropellerXSec(radius=r, chord=0.02, twist_deg=t, airfoil=airfoil)
             for r, t in ((0.02, 40), (0.12, 10))
         ]
     )
@@ -468,7 +469,7 @@ def _run(analysis_class, op_point=None, **kwargs):
     Return an analysis that has its own results as an attribute.
     """
     if op_point is None:
-        op_point = asb.OperatingPoint(velocity=12, alpha=4)
+        op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     analysis = analysis_class(_make_airplane(), op_point, **kwargs)
     analysis.results = analysis.run()
     return analysis
@@ -526,7 +527,7 @@ def _get_class(name):
 _EXAMPLES = {
     "AeroBuildup": lambda: _run(asb.AeroBuildup),
     "AeroBuildup.AeroComponentResults": lambda: _run(
-        asb.AeroBuildup, asb.OperatingPoint(velocity=12, alpha=np.linspace(0, 5, 3))
+        asb.AeroBuildup, asb.OperatingPoint(velocity=12, alpha_deg=np.linspace(0, 5, 3))
     ).results["wing_aero_components"][0],
     "AeroelasticAnalysis": lambda: _run(
         asb.AeroelasticAnalysis,
@@ -538,7 +539,7 @@ _EXAMPLES = {
     ),
     "Airfoil": lambda: asb.Airfoil("sd7037"),
     "AirfoilInviscid": lambda: asb.AirfoilInviscid(
-        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
+        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha_deg=3)
     ),
     "Airplane": _make_airplane,
     "Atmosphere": lambda: asb.Atmosphere(altitude=np.linspace(0, 1e4, 3)),
@@ -547,7 +548,7 @@ _EXAMPLES = {
     "CantileverBeam": lambda: asb.structures.CantileverBeam(
         y=np.linspace(0, 1, 5), EI=1e3, GJ=1e3, point_masses={0.5: 1.0}
     ),
-    "ControlSurface": lambda: asb.ControlSurface(deflection=5),
+    "ControlSurface": lambda: asb.ControlSurface(deflection_deg=5),
     **{
         name: functools.partial(_solve_dynamics, getattr(asb, name))
         for name in vars(asb)
@@ -562,7 +563,7 @@ _EXAMPLES = {
     "KulfanAirfoil": lambda: asb.KulfanAirfoil("sd7037"),
     "LiftingLine": lambda: _run(asb.LiftingLine),
     "LiftingLine.AeroComponentResults": lambda: asb.LiftingLine(
-        _make_airplane(), asb.OperatingPoint(velocity=12, alpha=4)
+        _make_airplane(), asb.OperatingPoint(velocity=12, alpha_deg=4)
     ).wing_aerodynamics(),
     "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
     "Material": _material,
@@ -712,7 +713,7 @@ def test_save_results_in_airplane(tmp_path):
     An airplane can carry the results of several analyses, whose components keep their own class.
     """
     airplane = _make_airplane()
-    op_point = asb.OperatingPoint(velocity=12, alpha=4)
+    op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     airplane.buildup = asb.AeroBuildup(airplane, op_point).run()
     airplane.lifting_line = asb.LiftingLine(airplane, op_point).run()
     airplane.save(tmp_path / "airplane.asb", verbose=False)
@@ -720,7 +721,7 @@ def test_save_results_in_airplane(tmp_path):
     assert loaded == airplane
     for component, cls in [
         (loaded.buildup["wing_aero_components"][0], asb.AeroBuildup),
-        (loaded.lifting_line["wing_aero"], asb.LiftingLine),
+        (loaded.lifting_line["wing_aero_components"][0], asb.LiftingLine),
     ]:
         assert type(component) is cls.AeroComponentResults
         assert component.L > 0
@@ -1302,7 +1303,7 @@ def test_save_implicit_analysis(tmp_path):
     A solved ImplicitAnalysis can be saved, and keeps its results. It can still be used.
     """
     analysis = asb.AirfoilInviscid(
-        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
+        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha_deg=3)
     )
     opti = analysis.opti
     analysis.save(tmp_path / "analysis.asb", verbose=False)
@@ -1371,8 +1372,12 @@ def test_docs_opens_hosted_documentation(monkeypatch):
     "cls, options, valid",
     [
         (asb.Airplane, {"S_ref": 1.0}, "s_ref"),
-        (asb.WingXSec, {"tw_dihedral": 1.0, "airfoil": asb.Airfoil("sd7037")}, "twist"),
-        (asb.ControlSurface, {"angle": 1.0}, "deflection"),
+        (
+            asb.WingXSec,
+            {"tw_dihedral": 1.0, "airfoil": asb.Airfoil("sd7037")},
+            "twist_deg",
+        ),
+        (asb.ControlSurface, {"angle": 1.0}, "deflection_deg"),
         (asb.Fuselage, {"length": 1.0}, "xsecs"),
         (asb.FuselageXSec, {"x_c": 1.0}, "xyz_c"),
         (asb.Propulsor, {"diameter": 1.0}, "radius"),
@@ -1418,3 +1423,216 @@ def test_subclass_with_more_arguments():
     assert MyFuselage(my_argument=1, name="Mine").copy().my_argument == 1
     with pytest.raises(TypeError, match="Its arguments are: name, xsecs"):
         MyFuselage(my_argument=1, nam="Mine")
+
+
+def test_old_names_of_angles_work_with_a_warning():
+    """
+    AeroSandbox 5.0 names each angle in degrees with `_deg`, and raises an error for the old names. Since 4.6, these work
+    with a warning that names the new one. One case for each kind of name; the values are those of AeroSandbox 4.5.0.
+    """
+    from aerosandbox._version5 import Version5Warning
+    from aerosandbox.library import power_solar
+
+    def warns(old, new):
+        return pytest.warns(Version5Warning, match=f"`{old}` is now `{new}`")
+
+    airfoil = asb.Airfoil("naca0012")
+    # Arguments
+    with warns("alpha", "alpha_deg"):
+        op_point = asb.OperatingPoint(velocity=10, alpha=5)
+    assert op_point.alpha_deg == 5
+    with warns("twist_angle", "twist_deg"):
+        assert asb.WingXSec(twist_angle=2).twist_deg == 2
+    with warns("alpha", "alpha_deg"):
+        aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6)
+    assert aero["CL"] == 0.5529078740637869
+    # Attributes and methods
+    with warns("alpha", "alpha_deg"):
+        assert op_point.alpha == 5
+    xsec = asb.WingXSec(chord=1, twist_deg=2)
+    with warns("twist", "twist_deg"):
+        xsec.twist = 3
+    assert xsec.twist_deg == 3 and "twist" not in vars(xsec)
+    with warns("TE_angle", "TE_angle_deg"):
+        assert airfoil.TE_angle() == 15.973451470660269
+    with warns("solar_elevation_angle", "solar_elevation_angle_deg"):
+        from aerosandbox.library.power_solar import solar_elevation_angle
+    with pytest.warns(Version5Warning, match="give latitude_deg, day_of_year, time"):
+        assert solar_elevation_angle(40, 1, 43200) == -73.02139941002869
+
+    # Degrees given by position, except the one angle of a method of a program, such as `XFoil.alpha(5)`
+    with pytest.warns(Version5Warning, match="give alpha_deg, beta_deg by name"):
+        op_point = asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5, 1)
+    assert (op_point.alpha_deg, op_point.beta_deg) == (5, 1)
+    with pytest.warns(Version5Warning, match="give alpha_deg, Re by name"):
+        assert airfoil.get_aero_from_neuralfoil(5, 1e6)["CL"] == aero["CL"]
+    kind = inspect.signature(asb.XFoil.alpha).parameters["alpha_deg"].kind
+    assert kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+
+    # A property that fails inside shows its own error, not that it does not exist
+    class Failing(asb.Airfoil):
+        @property
+        def area_ratio(self):
+            return self.no_such_attribute
+
+    with pytest.raises(AttributeError, match="no_such_attribute"):
+        Failing("naca0012").area_ratio
+
+
+def test_old_keys_of_results_can_be_read_with_a_warning():
+    """
+    As in AeroSandbox 5.0, results have only the new keys; an old one can still be read, with a warning. The values are
+    those of AeroSandbox 4.5.0.
+    """
+    from aerosandbox._version5 import Version5Warning
+
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, twist_deg=2) for y in (0, 4)],
+    )
+    tail = wing.translate([4, 0, 0])
+    tail.name = "Tail"
+    aero = asb.LiftingLine(
+        asb.Airplane(wings=[wing, tail]), asb.OperatingPoint(velocity=20, alpha_deg=3)
+    ).run()
+    assert "wing_aero" not in aero and "wing_aero" not in list(aero)
+    with pytest.warns(Version5Warning, match="`wing_aero` is now `wing_aero_components`"):
+        assert aero["wing_aero"].L == 1375.8957476582427
+    assert sum(c.L for c in aero["wing_aero_components"]) == pytest.approx(aero["L"])
+
+    state = asb.OperatingPoint(alpha_deg=5).state
+    assert "alpha" not in state
+    with pytest.warns(Version5Warning, match="`alpha` is now `alpha_deg`"):
+        assert state["alpha"] == 5
+    with pytest.warns(Version5Warning, match="`alpha` is now `alpha_deg`"):
+        assert state.get("alpha") == 5
+    with warnings.catch_warnings():  # No warning for the new keys, as for a DataFrame
+        warnings.simplefilter("error")
+        table = pytest.importorskip("pandas").DataFrame(state, index=[0])
+        assert state.get("no such key", 1) == 1
+    with pytest.raises(KeyError):  # The only break: an old key in a table of the results
+        table["alpha"]
+
+
+def test_overriding_methods_with_old_names_work_with_a_warning():
+    """A method that overrides one of AeroSandbox's, by an old name or with old names of its arguments, still works."""
+    from aerosandbox._version5 import Version5Warning
+
+    with pytest.warns(
+        Version5Warning,
+        match="MyAirfoil.get_aero_from_neuralfoil.*`alpha` is now `alpha_deg`",
+    ):
+
+        class MyAirfoil(asb.Airfoil):
+            def get_aero_from_neuralfoil(self, alpha=0, **kwargs):
+                return {"CL": 2 * np.pi * np.radians(alpha), **kwargs}
+
+    assert MyAirfoil("naca0012").get_aero_from_neuralfoil(alpha_deg=5, Re=1e6) == {
+        "CL": 2 * np.pi * np.radians(5),
+        "Re": 1e6,
+    }
+    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+
+        class MyWing(asb.Wing):
+            def mean_sweep_angle(self, x_nondim=0.25):
+                return 10.0
+
+    assert MyWing().mean_sweep_angle_deg() == 10
+
+
+def test_each_new_name_of_an_angle_is_in_the_library():
+    """Each new name in the table of old names is an argument, attribute, field, function, or key in AeroSandbox."""
+    from aerosandbox._renamed import RENAMED
+
+    names = set()
+    for path in Path(asb.__file__).parent.rglob("*.py"):
+        if "test" in path.name or path.name == "_renamed.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.arg):
+                names.add(node.arg)
+            elif isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, ast.AnnAssign):  # Fields of data classes
+                names.add(ast.unparse(node.target))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                names.add(node.value)
+    assert set(RENAMED.values()) <= names
+    assert set(RENAMED.values()).isdisjoint(RENAMED)
+
+
+def test_files_and_pickles_of_version_4_have_the_new_names(tmp_path):
+    """Files and pickles of AeroSandbox 4 (here, 4.5.0) name angles in degrees without `_deg`."""
+    file = tmp_path / "v4.5.0.asb"
+    file.write_text(
+        """{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.3.1",
+ "python_version": "3.13.18",
+ "object": {
+  "$object": "AeroBuildup",
+  "airplane": {
+   "$object": "Airplane",
+   "name": "Old",
+   "wings": [
+    {
+     "$object": "Wing",
+     "name": "Tail",
+     "xsecs": [
+      {
+       "$object": "WingXSec",
+       "xyz_le": {"$array": [0, 0, 0], "dtype": "int64", "shape": [3]},
+       "chord": 0.5,
+       "twist": 3,
+       "airfoil": {"$object": "KulfanAirfoil", "name": "naca0010", "N1": 0.5, "N2": 1.0},
+       "control_surfaces": [
+        {
+         "$object": "ControlSurface",
+         "name": "Elevator",
+         "symmetric": true,
+         "deflection": 5,
+         "hinge_point": 0.75,
+         "trailing_edge": true,
+         "analysis_specific_options": {}
+        }
+       ],
+       "analysis_specific_options": {}
+      }
+     ],
+     "symmetric": true
+    }
+   ]
+  },
+  "op_point": {
+   "$object": "OperatingPoint",
+   "velocity": 20,
+   "alpha": 4,
+   "beta": 1,
+   "p": 0.0,
+   "q": 0.0,
+   "r": 0.0
+  },
+  "model_size": "xsmall"
+ }
+}
+"""
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # The version of AeroSandbox differs
+        analysis = asb.load(file, verbose=False)
+    xsec = analysis.airplane.wings[0].xsecs[0]
+    assert xsec.twist_deg == 3 and xsec.control_surfaces[0].deflection_deg == 5
+    assert (analysis.op_point.alpha_deg, analysis.op_point.beta_deg) == (4, 1)
+    assert "twist" not in vars(xsec) and "alpha" not in vars(analysis.op_point)
+
+    # `pickle.dumps(asb.ControlSurface(name="Elevator", deflection=5.0), protocol=4)` in AeroSandbox 4.5.0
+    surface = pickle.loads(
+        b"\x80\x04\x95\xb3\x00\x00\x00\x00\x00\x00\x00\x8c\x19aerosandbox.geometry.wing\x94\x8c\x0eControlSurface"
+        b"\x94\x93\x94)\x81\x94}\x94(\x8c\x04name\x94\x8c\x08Elevator\x94\x8c\tsymmetric\x94\x88\x8c\ndeflection\x94"
+        b"G@\x14\x00\x00\x00\x00\x00\x00\x8c\x0bhinge_point\x94G?\xe8\x00\x00\x00\x00\x00\x00\x8c\rtrailing_edge\x94"
+        b"\x88\x8c\x19analysis_specific_options\x94}\x94ub."
+    )
+    assert surface.deflection_deg == 5 and "deflection" not in vars(surface)

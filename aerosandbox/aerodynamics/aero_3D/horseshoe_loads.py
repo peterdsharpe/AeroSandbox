@@ -31,8 +31,8 @@ def _is_vectorized(op_point: OperatingPoint) -> bool:
     """Return whether an operating point has arrays. For these, results are arrays, too."""
     quantities = [
         op_point.velocity,
-        op_point.alpha,
-        op_point.beta,
+        op_point.alpha_deg,
+        op_point.beta_deg,
         op_point.p,
         op_point.q,
         op_point.r,

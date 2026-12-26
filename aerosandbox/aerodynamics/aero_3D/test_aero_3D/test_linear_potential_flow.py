@@ -6,7 +6,7 @@ from aerosandbox.aerodynamics.aero_3D.linear_potential_flow import LinearPotenti
 
 pytestmark = pytest.mark.filterwarnings("ignore:LinearPotentialFlow is under active")
 
-op_point = asb.OperatingPoint(velocity=10, alpha=4, beta=5)
+op_point = asb.OperatingPoint(velocity=10, alpha_deg=4, beta_deg=5)
 
 
 @pytest.fixture

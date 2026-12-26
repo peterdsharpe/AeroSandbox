@@ -1,6 +1,7 @@
 import functools
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results
+from aerosandbox._renamed import renamed_arguments
+from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil._neuralfoil_block import (
     agrees_with_neuralfoil,
     evaluate_neuralfoil_fast,
@@ -44,7 +45,7 @@ def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
         A 9xN array: 8 weights to add to both the `lower_weights` and the `upper_weights`, and 1 to
         add to the `leading_edge_weight`.
     """
-    d = np.reshape(surf.deflection, (1, -1))
+    d = np.reshape(surf.deflection_deg, (1, -1))
     h = np.reshape(surf.hinge_point, (1, -1))
     moving_length = 1 - h if surf.trailing_edge else h
 
@@ -435,7 +436,7 @@ class KulfanAirfoil(Airfoil):
                 - "scale_factor": the amount by which the airfoil was scaled (if >1, the airfoil
                   had to get bigger)
 
-                - "rotation_angle": the angle (in degrees) by which the airfoil was rotated about
+                - "rotation_angle_deg": the angle (in degrees) by which the airfoil was rotated about
                   the LE. Sign convention is that positive angles rotate the airfoil
                   counter-clockwise.
 
@@ -444,7 +445,7 @@ class KulfanAirfoil(Airfoil):
                 - "x_translation" is the amount by which the airfoil's LE had to be translated
                   in the x-direction to get it to the origin.
 
-                - "rotation_angle" is the angle (in degrees) by which the airfoil had to be
+                - "rotation_angle_deg" is the angle (in degrees) by which the airfoil had to be
                   rotated (CCW).
 
         Returns
@@ -455,7 +456,7 @@ class KulfanAirfoil(Airfoil):
             - A copy of the airfoil with the new coordinates (default), or
 
             - A dictionary with keys "airfoil", "x_translation", "y_translation",
-              "scale_factor", and "rotation_angle". See the documentation for the `return_dict`
+              "scale_factor", and "rotation_angle_deg". See the documentation for the `return_dict`
               parameter for more information.
         """
         ### A KulfanAirfoil is already normalized by definition, so we essentially just return the same airfoil.
@@ -464,13 +465,15 @@ class KulfanAirfoil(Airfoil):
         if not return_dict:
             return self
         else:
-            return {
-                "airfoil": self,
-                "x_translation": 0,
-                "y_translation": 0,
-                "scale_factor": 1,
-                "rotation_angle": 0,
-            }
+            return _Results(
+                {
+                    "airfoil": self,
+                    "x_translation": 0,
+                    "y_translation": 0,
+                    "scale_factor": 1,
+                    "rotation_angle_deg": 0,
+                }
+            )
 
     def _normalize_to_kulfan_airfoil(self) -> dict:
         return self.normalize(return_dict=True)
@@ -481,9 +484,11 @@ class KulfanAirfoil(Airfoil):
         """
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
 
+    @renamed_arguments
     def get_aero_from_neuralfoil(
         self,
-        alpha: Vectorizable,
+        *,
+        alpha_deg: Vectorizable,
         Re: Vectorizable,
         mach: Vectorizable = 0.0,
         n_crit: Vectorizable = 9.0,
@@ -498,7 +503,7 @@ class KulfanAirfoil(Airfoil):
 
         Parameters
         ----------
-        alpha : Vectorizable
+        alpha_deg : Vectorizable
             Angle of attack [degrees].
         Re : Vectorizable
             Reynolds number [dimensionless].
@@ -548,8 +553,10 @@ class KulfanAirfoil(Airfoil):
             )
 
         ### Set up inputs
-        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
-            alpha, Re, mach, n_crit, xtr_upper, xtr_lower
+        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = (
+            _as_vectors(  # `alpha` in degrees
+                alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower
+            )
         )
 
         if control_surfaces is None:
@@ -567,7 +574,7 @@ class KulfanAirfoil(Airfoil):
         camber_weights = np.zeros((9, 1))
 
         for surf in control_surfaces:
-            sin_d, cos_d = np.sind(surf.deflection), np.cosd(surf.deflection)
+            sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
             moving_length = (
                 1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
             )
@@ -639,7 +646,7 @@ class KulfanAirfoil(Airfoil):
             )
 
             CL_if_separated, CD_if_separated, CM_if_separated = (
-                airfoil_coefficients_post_stall(airfoil=self, alpha=alpha)
+                airfoil_coefficients_post_stall(airfoil=self, alpha_deg=alpha)
             )
             import aerosandbox.library.aerodynamics as lib_aero
 
@@ -1100,7 +1107,7 @@ class KulfanAirfoil(Airfoil):
         """
         return ((self.upper_weights[0] - self.lower_weights[0]) / 2) ** 2 / 2
 
-    def TE_angle(self):
+    def TE_angle_deg(self):
         """
         Return the trailing edge angle of the airfoil, in degrees.
         """

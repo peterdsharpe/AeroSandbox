@@ -180,7 +180,7 @@ class _AirfoilStack(Airfoil):
             "x_translation": stack("x_translation"),
             "y_translation": stack("y_translation"),
             "scale_factor": stack("scale_factor"),
-            "rotation_angle": stack("rotation_angle"),
+            "rotation_angle_deg": stack("rotation_angle_deg"),
         }
 
     @staticmethod
@@ -211,7 +211,7 @@ class _AirfoilStack(Airfoil):
         return new
 
     def get_aero_from_neuralfoil(
-        self, alpha, Re, mach=0.0, control_surfaces=None, **kwargs
+        self, *, alpha_deg, Re, mach=0.0, control_surfaces=None, **kwargs
     ) -> dict[str, np.ndarray]:
         """
         See `Airfoil.get_aero_from_neuralfoil()`.
@@ -220,7 +220,11 @@ class _AirfoilStack(Airfoil):
         If some airfoils have their own method, this returns only the results that all of them have.
         """
         aero = super().get_aero_from_neuralfoil(
-            alpha=alpha, Re=Re, mach=mach, control_surfaces=control_surfaces, **kwargs
+            alpha_deg=alpha_deg,
+            Re=Re,
+            mach=mach,
+            control_surfaces=control_surfaces,
+            **kwargs,
         )
         if len(self._own_aerodynamics) == 0:
             return aero
@@ -239,21 +243,21 @@ class _AirfoilStack(Airfoil):
 
             surfaces = [
                 ControlSurface(
-                    deflection=take(surf.deflection),
+                    deflection_deg=take(surf.deflection_deg),
                     hinge_point=take(surf.hinge_point),
                     trailing_edge=surf.trailing_edge,
                 )
                 for surf in control_surfaces or []
             ]
             return airfoil.get_aero_from_neuralfoil(
-                alpha=take(alpha),
+                alpha_deg=take(alpha_deg),
                 Re=take(Re),
                 mach=take(mach),
                 control_surfaces=[
                     surf
                     for surf in surfaces
-                    if np.is_casadi_type(surf.deflection)
-                    or np.any(surf.deflection != 0)
+                    if np.is_casadi_type(surf.deflection_deg)
+                    or np.any(surf.deflection_deg != 0)
                 ],
                 **kwargs,
             )
@@ -268,9 +272,9 @@ class _AirfoilStack(Airfoil):
             try:
                 own_aero = evaluate(airfoil, cases)
             except (TypeError, ValueError):
-                if len(cases) == 1 or np.is_casadi_type([alpha, Re, mach]):
+                if len(cases) == 1 or np.is_casadi_type([alpha_deg, Re, mach]):
                     raise
-                # The method may take only numbers, as in `if alpha > 10`. Then call it for one case at a time.
+                # The method may take only numbers, as in `if alpha_deg > 10`. Then call it for one case at a time.
                 results = [evaluate(airfoil, cases[[k]]) for k in range(len(cases))]
                 own_aero = {
                     key: np.concatenate([np.atleast_1d(r[key]) for r in results])
@@ -287,7 +291,7 @@ class _AirfoilStack(Airfoil):
                     raise ValueError(
                         f"The `get_aero_from_neuralfoil()` of the airfoil {airfoil.name!r} returned "
                         f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s). For several "
-                        f"values, give as many operating points, such as `alpha=np.full({np.length(value)}, 3.0)`."
+                        f"values, give as many operating points, such as `alpha_deg=np.full({np.length(value)}, 3.0)`."
                     )
             own_results.append(
                 (cases, {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero})
@@ -340,7 +344,7 @@ def _stack_control_surfaces(
 
     stacked = []
     for trailing_edge in (True, False):
-        none = ControlSurface(deflection=0)
+        none = ControlSurface(deflection_deg=0)
         surfaces = [
             [s for s in surfs if s.trailing_edge == trailing_edge]
             for surfs in control_surfaces
@@ -349,7 +353,7 @@ def _stack_control_surfaces(
             slot = [surfs[i] if i < len(surfs) else none for surfs in surfaces]
             stacked.append(
                 ControlSurface(
-                    deflection=stack([surf.deflection for surf in slot]),
+                    deflection_deg=stack([surf.deflection_deg for surf in slot]),
                     hinge_point=stack([surf.hinge_point for surf in slot]),
                     trailing_edge=trailing_edge,
                 )

@@ -34,7 +34,7 @@ def test_mach_crit_Korn():
     """
     kwargs = {"CL": 0.5, "t_over_c": 0.12, "kappa_A": 0.95}
     assert transonic.mach_crit_Korn(**kwargs) == pytest.approx(0.6723, abs=1e-4)
-    assert transonic.mach_crit_Korn(**kwargs, sweep=30) == pytest.approx(
+    assert transonic.mach_crit_Korn(**kwargs, sweep_deg=30) == pytest.approx(
         0.7523, abs=1e-4
     )
     # Lift in either direction costs the same
@@ -70,13 +70,13 @@ def test_wave_drag():
     1.22 times this at Mach 1.1, and 0.8 times this at high Mach numbers (Raymer).
     """
     M_crit = 0.95 - 0.12 - 0.05 - (0.1 / 80) ** (1 / 3)
-    kwargs = {"Cl": 0.5, "t_over_c": 0.12, "sweep": 0, "kappa_A": 0.95}
+    kwargs = {"Cl": 0.5, "t_over_c": 0.12, "sweep_deg": 0, "kappa_A": 0.95}
     assert transonic.Cd_wave_Korn(mach=0.6, **kwargs) == 0
     assert transonic.Cd_wave_Korn(mach=0.8, **kwargs) == pytest.approx(
         20 * (0.8 - M_crit) ** 4, rel=0.01
     )
     # With 30 degrees of sweep, the critical Mach number is 0.7523 (see above)
-    kwargs["sweep"] = 30
+    kwargs["sweep_deg"] = 30
     assert transonic.Cd_wave_Korn(mach=0.85, **kwargs) == pytest.approx(
         20 * (0.85 - 0.7523) ** 4, rel=0.01
     )

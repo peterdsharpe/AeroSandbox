@@ -566,7 +566,11 @@ def codegen(
 
         lines = []
         lines.append(x.__class__.__name__ + "(")
-        for arg_name in inspect.getfullargspec(x.__init__).args[1:]:
+        init = type(x).__init__
+        if getattr(init, "_takes_old_names", False):  # See `aerosandbox._renamed`
+            init = init.__wrapped__
+        spec = inspect.getfullargspec(init)  # With those given by name only
+        for arg_name in spec.args[1:] + spec.kwonlyargs:
             if hasattr(x, arg_name):
                 arg_value = getattr(x, arg_name)
 

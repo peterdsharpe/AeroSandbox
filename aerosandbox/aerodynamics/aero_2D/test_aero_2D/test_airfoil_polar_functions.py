@@ -14,8 +14,8 @@ def test_post_stall_model():
     """
     alpha = np.array([0, 45, 90, 135, 180])
     airfoil = asb.Airfoil("naca0012")
-    CL, CD, CM = airfoil_coefficients_post_stall(airfoil, alpha)
-    CL_down, CD_down, _ = airfoil_coefficients_post_stall(airfoil, -alpha)
+    CL, CD, CM = airfoil_coefficients_post_stall(airfoil, alpha_deg=alpha)
+    CL_down, CD_down, _ = airfoil_coefficients_post_stall(airfoil, alpha_deg=-alpha)
 
     # Like a flat plate: no lift at 90 degrees, but a drag coefficient of about 2
     assert CD[2] == pytest.approx(2.08)

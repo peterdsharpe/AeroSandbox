@@ -28,7 +28,7 @@ def test_unknown_airfoil_name():
     assert airfoil.coordinates is None
     assert airfoil.n_points() == 0
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
-        airfoil.get_aero_from_neuralfoil(alpha=3, Re=1e6)
+        airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
 
     wing = asb.Wing(
         xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 1)]

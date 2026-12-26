@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -75,8 +75,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -160,7 +160,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             raise NotImplementedError("LL with symmetry detection not yet implemented!")
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -216,10 +216,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'CL', the lift coefficient [-]. Definitionally, this is in wind axes.
             - 'CY', the sideforce coefficient [-]. This is in wind axes.
             - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'CDi' the induced drag coefficient
-            - 'CDp' the profile drag coefficient. In the results of
-              `run_with_stability_derivatives()`, 'CDp' is the derivative of 'CD' by the roll
-              rate instead, as in the other analyses.
+            - 'CD_induced' the induced drag coefficient (before AeroSandbox 4.6, 'CDi')
+            - 'CD_profile' the profile drag coefficient (before AeroSandbox 4.6, 'CDp'; in the
+              results of `run_with_stability_derivatives()`, 'CDp' is the derivative of 'CD' by
+              the roll rate instead, as in the other analyses)
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
@@ -302,7 +302,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -466,7 +466,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.CLs = CLs
         self.CDs = CDs
         self.CMs = CMs
-        self.alphas = alphas
+        self.alphas_deg = alphas
 
         residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
@@ -490,7 +490,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)
             self.CMs = self.sol(CMs)
-            self.alphas = self.sol(alphas)
+            self.alphas_deg = self.sol(alphas)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -721,15 +721,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             "n_b": n_b,
             "CL": self.CL,
             "CD": self.CD,
-            "CDi": CDi,
-            "CDp": CDp,
+            "CD_induced": CDi,
+            "CD_profile": CDp,
             "CY": self.CY,
             "CL_over_CD": self.CL_over_CD,
             "Cl": self.Cl,
             "Cm": self.Cm,
             "Cn": self.Cn,
         }
-        return _float_results(results)
+        return _float_results(
+            _Results(results, renamed={"CDi": "CD_induced", "CDp": "CD_profile"})
+        )
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

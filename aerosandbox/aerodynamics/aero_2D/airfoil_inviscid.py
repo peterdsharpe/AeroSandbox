@@ -46,15 +46,15 @@ class AirfoilInviscid(ImplicitAnalysis):
         ground_effect : bool
             Whether to model ground effect by adding a mirror image of the singularity
             elements, mirrored about the y=0 line. The air must flow along the ground, so use
-            `alpha=0`, and turn the airfoils with `Airfoil.rotate()` instead.
+            `alpha_deg=0`, and turn the airfoils with `Airfoil.rotate()` instead.
         """
         if (
             ground_effect
-            and not np.is_casadi_type(op_point.alpha)
-            and np.any(op_point.alpha != 0)
+            and not np.is_casadi_type(op_point.alpha_deg)
+            and np.any(op_point.alpha_deg != 0)
         ):
             warnings.warn(
-                "With an angle of attack, the air flows through the ground. Use `alpha=0`, and turn the airfoils "
+                "With an angle of attack, the air flows through the ground. Use `alpha_deg=0`, and turn the airfoils "
                 "with `Airfoil.rotate()` instead.",
                 stacklevel=2,
             )
@@ -176,8 +176,8 @@ class AirfoilInviscid(ImplicitAnalysis):
 
     def _calculate_velocity(self, x_field, y_field, without: Airfoil | None = None):
         """Like `calculate_velocity()`, but if desired, without the influence of one of the airfoils on itself."""
-        u_field = self.op_point.velocity * np.cosd(self.op_point.alpha)
-        v_field = self.op_point.velocity * np.sind(self.op_point.alpha)
+        u_field = self.op_point.velocity * np.cosd(self.op_point.alpha_deg)
+        v_field = self.op_point.velocity * np.sind(self.op_point.alpha_deg)
 
         for airfoil in self.airfoils:
             ### The vortices and sources on the surface, and across an open trailing edge
@@ -257,7 +257,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         Compute the lift by the Kutta-Joukowski theorem, for each panel in the flow that its airfoil does not cause
         itself: the freestream, and the influence of the other airfoils and of the ground.
         """
-        alpha, chords = self.op_point.alpha, []
+        alpha, chords = self.op_point.alpha_deg, []
         for airfoil in self.airfoils:
             x, y = airfoil.x(), airfoil.y()
             length = (np.diff(x) ** 2 + np.diff(y) ** 2) ** 0.5
@@ -394,7 +394,7 @@ if __name__ == "__main__":
         ],
         op_point=OperatingPoint(
             velocity=1,
-            alpha=5,
+            alpha_deg=5,
         ),
     )
     a.draw_streamlines()
@@ -405,6 +405,6 @@ if __name__ == "__main__":
     opti2 = Opti()
     b = AirfoilInviscid(
         airfoil=Airfoil("naca4408"),
-        op_point=OperatingPoint(velocity=1, alpha=5),
+        op_point=OperatingPoint(velocity=1, alpha_deg=5),
         opti=opti2,
     )

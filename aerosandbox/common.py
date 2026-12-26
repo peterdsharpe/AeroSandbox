@@ -8,6 +8,7 @@ these objects.
 
 import casadi as cas
 import aerosandbox.numpy as np
+from aerosandbox import _renamed
 from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
 import copy
@@ -51,7 +52,7 @@ def _as_numpy(x: Any) -> Any:
     return float(x) if x.is_scalar() else np.squeeze(x.full())
 
 
-def _float_results(results: dict[str, Any]) -> dict[str, Any]:
+def _float_results(results: dict[str, Any]) -> "_Results":
     """Convert the scalars in a dictionary of results, and in its lists, to `_FloatResult`."""
 
     def convert(x):
@@ -61,19 +62,105 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
             return _FloatResult(x)
         return x
 
-    return {k: convert(v) for k, v in results.items()}
+    converted = {k: convert(v) for k, v in results.items()}
+    if isinstance(results, _Results):  # Keep the old keys
+        return _Results(
+            converted, renamed=results._old_keys, old_values=results._old_values
+        )
+    return _Results(converted)
+
+
+# The old keys of results that are angles in degrees, by default: one for each new name
+_RENAMED_RESULT_KEYS = {
+    old: new
+    for old, new in _renamed.RENAMED.items()
+    if old not in ("alfa", "twist_angle", "control_surface_mappings", "deflections")
+}
+
+
+class _Results(dict):
+    """
+    The results of an analysis. A key of AeroSandbox 4.5 and earlier can still be read, with a warning that names the new
+    one; as in AeroSandbox 5.0, it is not among the keys (so not in `keys()`, iteration, `in`, or a DataFrame).
+
+    Parameters
+    ----------
+    results : dict
+        The results, by their new keys.
+    renamed : dict[str, str] | None
+        The old keys, each with its new key. By default, the names of angles in degrees before AeroSandbox 4.6. Other keys
+        of before 4.6, which analyses give here: 'wing_aero' (now 'wing_aero_components', a list with the results of each
+        wing), 'CDi' ('CD_induced'), 'Xnp' ('x_np'), and the 'CDp' of `NonlinearLiftingLine` ('CD_profile'; in
+        `run_with_stability_derivatives()`, 'CDp' is the derivative of 'CD' by the roll rate, as in the other analyses).
+    old_values : dict[str, Any] | None
+        The values of old keys that are not those of their new key, such as 'wing_aero'.
+    """
+
+    def __init__(
+        self,
+        results=(),
+        /,
+        renamed: dict[str, str] | None = None,
+        old_values: dict[str, Any] | None = None,
+    ):
+        super().__init__(results)
+        self._old_values = {} if old_values is None else dict(old_values)
+        self._old_keys = {
+            old: new
+            for old, new in (
+                _RENAMED_RESULT_KEYS if renamed is None else renamed
+            ).items()
+            if old not in self and (new in self or old in self._old_values)
+        }
+
+    def _warn(self, key) -> None:
+        if key in self._old_keys and not super().__contains__(key):
+            new = self._old_keys[key]
+            _renamed.warn(
+                _renamed.message("results", key, new, "key")
+                if _renamed.RENAMED.get(key) == new
+                else f"results: the key `{key}` is now `{new}`. AeroSandbox 5.0 raises an error for the old key."
+            )
+
+    def __getitem__(self, key):
+        self._warn(key)
+        return super().__getitem__(key)
+
+    def __missing__(self, key):
+        if key in self._old_values:
+            return self._old_values[key]
+        if key in self._old_keys:
+            return super().__getitem__(self._old_keys[key])
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        if key in self._old_keys and key not in self:
+            self._warn(key)
+            return self.__missing__(key)
+        return super().get(key, default)
 
 
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
-    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
-    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside, inside the wrapper for
+    # the names of before AeroSandbox 4.6.
+    init = cls.__init__
+    if getattr(init, "_takes_old_names", False):
+        init = init.__wrapped__
+    signature = inspect.signature(init, follow_wrapped=False)
     parameters = list(signature.parameters.values())[1:]  # Without `self`
     names = [
         p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
     ]
     return names, any(p.kind == p.VAR_KEYWORD for p in parameters)
+
+
+@functools.cache
+def _get_renamed(cls: type) -> dict[str, str]:
+    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    names = set(inspect.signature(cls.__init__).parameters)
+    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
@@ -115,11 +202,51 @@ class AeroSandboxObject(ABC):
 
     _asb_metadata: dict[str, str] | None = None
 
+    def __init_subclass__(cls, **kwargs):
+        """
+        Let the constructors of AeroSandbox take the names of angles of before 4.6, and the methods of other classes that
+        override those of AeroSandbox by such names work, with a warning. (See `aerosandbox._renamed`.)
+        """
+        super().__init_subclass__(**kwargs)
+        if cls.__module__.split(".")[0] == "aerosandbox":
+            init = vars(cls).get("__init__")
+            if inspect.isfunction(init) and _renamed.get_rules(init)[2]:
+                cls.__init__ = _renamed.renamed_arguments(init)
+                cls.__init__._takes_old_names = True  # For `_get_argument_names()`
+            return
+        for name, method in list(vars(cls).items()):
+            if not inspect.isfunction(method):
+                continue
+            new = _renamed.RENAMED.get(name)
+            if (
+                new is not None
+                and new not in vars(cls)
+                and any(new in vars(b) for b in cls.__mro__[1:])
+            ):  # Else, AeroSandbox would not call it
+                _renamed.warn(_renamed.message(cls.__name__, name, new, "method"))
+                setattr(cls, new, method)
+                continue
+            base = next(
+                (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
+            )
+            old_names = _renamed.old_names_of_override(method, base)
+            if old_names:  # Else, the method would get the new names in its `**kwargs`
+                _renamed.warn(
+                    " ".join(
+                        _renamed.message(f"{cls.__name__}.{name}()", old, new)
+                        for old, new in old_names.items()
+                    )
+                )
+                setattr(cls, name, _renamed.with_old_names(method, old_names))
+
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments."""
         if kwargs:
             names, takes_others = _get_argument_names(cls)
-            unexpected = [name for name in kwargs if name not in names]
+            renamed = _get_renamed(cls)
+            unexpected = [
+                name for name in kwargs if name not in names and name not in renamed
+            ]
             if unexpected and not takes_others:
                 raise _unexpected_arguments_error(cls, unexpected)
         return super().__new__(cls)
@@ -131,7 +258,41 @@ class AeroSandboxObject(ABC):
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, but store numbers of CasADi as NumPy arrays or floats."""
+        if name in _renamed.RENAMED and self._is_renamed(name):
+            # Else, `xsec.twist = 3` would add an attribute that nothing reads
+            name = self._warn_renamed(name)
         super().__setattr__(name, _as_numpy(value))
+
+    def __getattr__(self, name: str) -> Any:
+        """Get an angle in degrees by its name of before AeroSandbox 4.6; Python calls this only for names it didn't find."""
+        if name in _renamed.RENAMED and self._is_renamed(name):
+            return getattr(self, self._warn_renamed(name))
+        attribute = inspect.getattr_static(type(self), name, None)
+        if hasattr(type(attribute), "__get__"):
+            # A property that raised an `AttributeError` inside: show its own error
+            return attribute.__get__(self, type(self))
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}",
+            name=name,
+            obj=self,
+        )
+
+    def _is_renamed(self, name: str) -> bool:
+        """Return whether this is the old name of an angle in degrees of this object."""
+        return name in _get_renamed(type(self)) or (
+            _renamed.RENAMED[name] in vars(self) and name not in vars(self)
+        )
+
+    def _warn_renamed(self, name: str) -> str:
+        """Warn about the old name of an angle in degrees, and return the new one."""
+        new = _renamed.RENAMED[name]
+        _renamed.warn(_renamed.message(type(self).__name__, name, new, "attribute"))
+        return new
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore an object from a pickle or a copy, also one of before AeroSandbox 4.6, with other names of angles."""
+        renamed = _get_renamed(type(self))
+        self.__dict__.update({renamed.get(k, k): v for k, v in state.items()})
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.
@@ -162,7 +323,9 @@ class AeroSandboxObject(ABC):
 
         def are_equal(a, b) -> bool:
             # Containers are compared item by item, since they may contain arrays.
-            if type(a) is type(b) and isinstance(a, dict):
+            if isinstance(a, dict) and isinstance(
+                b, dict
+            ):  # Also results, and these loaded from a file
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
             if type(a) is type(b) and isinstance(a, (list, tuple)):
                 return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))

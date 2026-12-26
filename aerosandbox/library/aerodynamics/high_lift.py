@@ -4,6 +4,7 @@ import casadi as cas
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
@@ -528,7 +529,7 @@ def Cl_max_airfoil(
 
     def get_Cl_max_from_neuralfoil(Re, mach):
         CLs = airfoil.get_aero_from_neuralfoil(
-            alpha=np.tile(alphas, n),
+            alpha_deg=np.tile(alphas, n),
             Re=np.reshape(np.ones((1, 26)) * np.reshape(Re * np.ones(n), (-1, 1)), -1),
             mach=np.reshape(
                 np.ones((1, 26)) * np.reshape(mach * np.ones(n), (-1, 1)), -1
@@ -544,10 +545,12 @@ def Cl_max_airfoil(
     return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
 
 
+@renamed_arguments
 def high_lift_airfoil(
     airfoil: "Airfoil",
     device: HighLiftDevice,
-    deflection: Vectorizable,
+    *,
+    deflection_deg: Vectorizable,
     chord_fraction: Vectorizable,
     chord_extension: Vectorizable = 0.0,
     Re: Vectorizable = 9e6,
@@ -577,7 +580,7 @@ def high_lift_airfoil(
         - "fowler": a slotted flap that moves aft by most of its chord.
         - "leading-edge flap": a hinged nose, without a gap.
         - "slat": a slotted leading edge.
-    deflection : Vectorizable
+    deflection_deg : Vectorizable
         The deflection of the device [degrees]. Positive turns the trailing edge down, or the leading
         edge down. (This differs from the sign of a `ControlSurface` at the leading edge.) The charts
         end at 60 degrees for flaps (50 for the drag of slotted ones), and at about 40 degrees at the
@@ -609,7 +612,7 @@ def high_lift_airfoil(
     Examples
     --------
     >>> flap = high_lift_airfoil(
-    >>>     asb.Airfoil("naca23012"), "slotted", deflection=40, chord_fraction=0.25
+    >>>     asb.Airfoil("naca23012"), "slotted", deflection_deg=40, chord_fraction=0.25
     >>> )
     >>> flap["delta_Cl_max"]
     """
@@ -630,7 +633,7 @@ def high_lift_airfoil(
         delta_Cl_max = (
             2
             * np.sin(hinge)
-            * np.radians(deflection)
+            * np.radians(deflection_deg)
             * extended_chord
             * _look_up_curve(
                 shape["LE_radius"] / shape["max_thickness"],
@@ -638,17 +641,19 @@ def high_lift_airfoil(
                 _NOSE[device],
             )
             * _look_up_curve(
-                deflection, _NOSE_DEFLECTION_POINTS[device], _NOSE_DEFLECTION[device]
+                deflection_deg,
+                _NOSE_DEFLECTION_POINTS[device],
+                _NOSE_DEFLECTION[device],
             )
         )
         return {
             "delta_Cl_max": delta_Cl_max,
-            "delta_Cl_0": -2 * (hinge - np.sin(hinge)) * np.radians(deflection),
+            "delta_Cl_0": -2 * (hinge - np.sin(hinge)) * np.radians(deflection_deg),
             "delta_Cd": np.nan * delta_Cl_max,
             "delta_Cm": -np.sin(hinge)
             * (1 - np.cos(hinge))
             / 2
-            * np.radians(deflection),
+            * np.radians(deflection_deg),
         }
 
     ### Lift at zero angle of attack
@@ -664,40 +669,43 @@ def high_lift_airfoil(
                 _PLAIN_FLAP_POINTS, _PLAIN_FLAP, lift_slope_ratio, chord_fraction
             )
             * _look_up(
-                _PLAIN_FLAP_LARGE_POINTS, _PLAIN_FLAP_LARGE, chord_fraction, deflection
+                _PLAIN_FLAP_LARGE_POINTS,
+                _PLAIN_FLAP_LARGE,
+                chord_fraction,
+                deflection_deg,
             )
-            * np.radians(deflection)
+            * np.radians(deflection_deg)
         )
     elif device == "split":
         delta_Cl_0 = (
             2
             * np.pi
-            * _look_up(_SPLIT_FLAP_POINTS, _SPLIT_FLAP, chord_fraction, deflection)
-            * np.radians(deflection)
+            * _look_up(_SPLIT_FLAP_POINTS, _SPLIT_FLAP, chord_fraction, deflection_deg)
+            * np.radians(deflection_deg)
         )
     else:
 
-        def lift_of_slotted_flap(chord_fraction, deflection):
+        def lift_of_slotted_flap(chord_fraction, deflection_deg):
             return (
                 _lift_of_thin_airfoil(chord_fraction)
                 * _look_up(
                     _SLOTTED_FLAP_POINTS,
                     _SLOTTED_FLAP,
                     chord_fraction,
-                    deflection + shape["TE_angle_upper"],
+                    deflection_deg + shape["TE_angle_upper"],
                 )
-                * np.radians(deflection)
+                * np.radians(deflection_deg)
             )
 
         if device == "double-slotted":
             # The vane and the main flap overlap a little
             vane, main = 0.24 * chord_fraction, 0.8 * chord_fraction
             delta_Cl_0 = (
-                lift_of_slotted_flap(vane, deflection / 2) * (1 + vane)
-                + lift_of_slotted_flap(main, deflection) * extended_chord
+                lift_of_slotted_flap(vane, deflection_deg / 2) * (1 + vane)
+                + lift_of_slotted_flap(main, deflection_deg) * extended_chord
             )
         else:
-            delta_Cl_0 = lift_of_slotted_flap(chord_fraction, deflection)
+            delta_Cl_0 = lift_of_slotted_flap(chord_fraction, deflection_deg)
             delta_Cl_0 = delta_Cl_0 * extended_chord
 
     ### Maximum lift
@@ -713,14 +721,14 @@ def high_lift_airfoil(
         effect_of_chord
         * _look_up_curve(shape["max_thickness"], _THICKNESSES, _FLAP_BASE[base])
         * _look_up_curve(
-            deflection,
+            deflection_deg,
             _DEFLECTIONS,
             _FLAP_DEFLECTION["plain" if device == "split" else device],
         )
     )
     if device in _REFERENCE_DEFLECTIONS:
         delta_Cl_max = delta_Cl_max * _look_up_curve(
-            deflection / _REFERENCE_DEFLECTIONS[device],
+            deflection_deg / _REFERENCE_DEFLECTIONS[device],
             _FLAP_MOTION_POINTS,
             _FLAP_MOTION["slotted" if device == "fowler" else device],
         )
@@ -729,11 +737,14 @@ def high_lift_airfoil(
     has_slot = device in ("slotted", "double-slotted", "fowler")
     delta_Cd = (
         _look_up(
-            _SLOTTED_FLAP_DRAG_POINTS, _SLOTTED_FLAP_DRAG, deflection, chord_fraction
+            _SLOTTED_FLAP_DRAG_POINTS,
+            _SLOTTED_FLAP_DRAG,
+            deflection_deg,
+            chord_fraction,
         )
         if has_slot
         else _look_up(
-            _PLAIN_FLAP_DRAG_POINTS, _PLAIN_FLAP_DRAG, deflection, chord_fraction
+            _PLAIN_FLAP_DRAG_POINTS, _PLAIN_FLAP_DRAG, deflection_deg, chord_fraction
         )
     )
 
@@ -828,7 +839,7 @@ def high_lift_wing(
     Examples
     --------
     >>> airfoil = asb.Airfoil("naca2415")
-    >>> flap = asb.ControlSurface(name="Flap", hinge_point=0.7, deflection=35)
+    >>> flap = asb.ControlSurface(name="Flap", hinge_point=0.7, deflection_deg=35)
     >>> wing = asb.Wing(
     >>>     symmetric=True,
     >>>     xsecs=[
@@ -870,7 +881,7 @@ def high_lift_wing(
             wings=[flat_wing], s_ref=area, c_ref=chord, b_ref=flat_wing.span()
         ),
         op_point=asb.OperatingPoint(
-            atmosphere=op_point.atmosphere, velocity=op_point.velocity, alpha=alphas
+            atmosphere=op_point.atmosphere, velocity=op_point.velocity, alpha_deg=alphas
         ),
         spanwise_resolution=int(np.ceil(24 / (len(flat_wing.xsecs) - 1))),
         chordwise_resolution=4,
@@ -936,13 +947,13 @@ def high_lift_wing(
             )
             # The Datcom takes angles parallel to the plane of symmetry, not perpendicular to the hinge line
             deflection = np.arctan2d(
-                np.sind(surf.deflection) * get_cos_sweep(a, b, surf.hinge_point),
-                np.cosd(surf.deflection),
+                np.sind(surf.deflection_deg) * get_cos_sweep(a, b, surf.hinge_point),
+                np.cosd(surf.deflection_deg),
             )
             section = high_lift_airfoil(
                 a.airfoil,
                 device,
-                deflection=deflection if surf.trailing_edge else -deflection,
+                deflection_deg=deflection if surf.trailing_edge else -deflection,
                 chord_fraction=chord_fraction,
                 chord_extension=chord_extensions.get(surf.name, 0.0),
                 Re=op_point.reynolds(section_chord),

@@ -72,7 +72,7 @@ def make_wing(*xsecs, **kwargs) -> asb.Wing:
     """
     return asb.Wing(
         xsecs=[
-            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist_deg=twist, airfoil=airfoil)
             for xyz_le, chord, twist, airfoil in xsecs
         ],
         **kwargs,

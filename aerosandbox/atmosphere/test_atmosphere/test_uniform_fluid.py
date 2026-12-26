@@ -45,7 +45,7 @@ def test_same_as_atmosphere(airplane):
     """With the properties of the air, everything is the same as with an `Atmosphere`."""
     air = asb.Atmosphere(altitude=np.array([0.0, 11e3]), temperature_deviation=10)
     op_points = [
-        asb.OperatingPoint(atmosphere=atmosphere, velocity=100, alpha=3)
+        asb.OperatingPoint(atmosphere=atmosphere, velocity=100, alpha_deg=3)
         for atmosphere in [air, fluid_like(air)]
     ]
     for method in [
@@ -126,7 +126,10 @@ def test_optimization():
 
     def drag(op_point):
         aero = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
-            alpha=2, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
+            alpha_deg=2,
+            Re=op_point.reynolds(1),
+            mach=op_point.mach(),
+            model_size="small",
         )
         return aero["CD"] * op_point.dynamic_pressure()
 

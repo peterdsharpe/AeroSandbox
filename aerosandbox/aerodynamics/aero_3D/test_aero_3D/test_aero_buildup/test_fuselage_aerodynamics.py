@@ -95,7 +95,7 @@ def test_moment_of_a_closed_body(incidence, alpha, beta):
         fuselages=[fuselage], xyz_ref=0.5 * end, s_ref=np.pi, c_ref=1, b_ref=0.5
     )
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=100, alpha=alpha, beta=beta)
+        airplane, asb.OperatingPoint(velocity=100, alpha_deg=alpha, beta_deg=beta)
     ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     Cma, Cnb = slope / np.pi, -slope / np.pi / 0.5  # Unstable in both
@@ -152,7 +152,7 @@ def test_against_measured_body_of_revolution():
     volume = airplane.fuselages[0].volume()
     airplane.s_ref, airplane.c_ref = volume ** (2 / 3), volume ** (1 / 3)
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=60, alpha=np.array([4, 8, 12]))
+        airplane, asb.OperatingPoint(velocity=60, alpha_deg=np.array([4, 8, 12]))
     ).run()
 
     assert aero["Cm"] == pytest.approx(np.array([0.09, 0.163, 0.21]), rel=0.2)
@@ -165,7 +165,7 @@ def test_cylinder_in_crossflow(alpha, beta):
     airplane = make_airplane(
         [(0, diameter / 2), (length, diameter / 2)], xyz_ref=[length / 2, 0, 0]
     )
-    op_point = asb.OperatingPoint(velocity=50, alpha=alpha, beta=beta)
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=alpha, beta_deg=beta)
     aero = asb.AeroBuildup(airplane, op_point).run()
 
     CD = Cd_cylinder(Re_D=op_point.reynolds(diameter), mach=op_point.mach())
@@ -181,7 +181,7 @@ def test_step_in_the_radius():
         airplane = make_airplane(
             [(0, 0), (2, 0.5), (4, 0.5), (4 + length, 0.3), (8, 0.3)]
         )
-        op_point = asb.OperatingPoint(velocity=60, alpha=5, beta=3)
+        op_point = asb.OperatingPoint(velocity=60, alpha_deg=5, beta_deg=3)
         aero = asb.AeroBuildup(airplane, op_point).run()
         return [aero[key] for key in ("CL", "CY", "CD", "Cm", "Cn")]
 
@@ -200,7 +200,7 @@ def test_lift_and_drag_in_optimization():
         ]
     )
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=10, alpha=alpha, beta=beta)
+        airplane, asb.OperatingPoint(velocity=10, alpha_deg=alpha, beta_deg=beta)
     ).run()
 
     opti.minimize(-aero["L"] / aero["D"])
@@ -218,7 +218,7 @@ def test_second_derivatives_without_crossflow():
     x = cas.MX.sym("x", 3)
     aero = asb.AeroBuildup(
         make_airplane([(0, 0), (x[0], x[1]), (3, 0.2), (4, 0)]),
-        asb.OperatingPoint(velocity=x[2], alpha=np.array([0, 1])),
+        asb.OperatingPoint(velocity=x[2], alpha_deg=np.array([0, 1])),
     ).run()
     hessian = cas.Function("hessian", [x], [cas.hessian(np.sum(aero["D"]), x)[0]])
     assert np.all(np.isfinite(hessian([1, 0.2, 50]).full()))
@@ -238,7 +238,9 @@ def test_shape_optimization_that_starts_from_a_cylinder():
         airplane = make_airplane(
             [(x, radii[i]) for i, x in enumerate((0, 1, 3, 4))], xyz_ref=[2, 0, 0]
         )
-        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha=5)).run()
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=30, alpha_deg=5)
+        ).run()
         opti.subject_to([airplane.fuselages[0].volume() >= 2, aero["m_b"] <= 60])
         opti.minimize(aero["D"])
         return opti.solve(verbose=False, max_iter=100)(radii)
@@ -319,7 +321,7 @@ def make_fuselage_away_from_the_reference_point():
     airplane = make_airplane(
         [(0, 0), (1, 0.3), (3, 0.3), (5, 0.05)], xyz_ref=[1, 0, -2]
     )
-    op_point = asb.OperatingPoint(velocity=50, alpha=8, beta=5)
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=8, beta_deg=5)
     return airplane, asb.AeroBuildup(airplane, op_point)
 
 

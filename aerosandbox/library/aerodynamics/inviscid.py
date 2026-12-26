@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 from typing import Literal
 
 
@@ -33,7 +34,7 @@ def induced_drag(
 def _inviscid_span_efficiency(
     taper_ratio: float,
     aspect_ratio: float,
-    sweep: float = 0.0,
+    sweep_deg: float = 0.0,
 ) -> float:
     """
     Compute the inviscid span efficiency of a planar, tapered, swept, untwisted wing [-].
@@ -42,7 +43,7 @@ def _inviscid_span_efficiency(
     lifting-line theory. It leaves out their factor `k_e_D0`, which accounts for the growth of the viscous drag with
     lift. Use it when the profile drag is computed at the actual lift coefficient, as with NeuralFoil or XFoil.
     """
-    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
+    sweep_deg = np.clip(sweep_deg, 0, 90)  # TODO input proper analytic continuation
 
     def f(
         taper,
@@ -55,7 +56,7 @@ def _inviscid_span_efficiency(
             + 0.0119
         )
 
-    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep)
+    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep_deg)
     # Eq. 37 in Nita & Scholz.
     # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
     # A bit of thinking about this reveals that this omission must be erroneous.
@@ -134,10 +135,12 @@ def _relative_aspect_ratios_of_a_vee(
     )
 
 
+@renamed_arguments
 def oswalds_efficiency(
     taper_ratio: float,
     aspect_ratio: float,
-    sweep: float = 0.0,
+    *,
+    sweep_deg: float = 0.0,
     fuselage_diameter_to_span_ratio: float = 0.0,
     method: Literal["nita_scholz", "kroo"] = "nita_scholz",
     CD0: float = 0.02,
@@ -151,7 +154,7 @@ def oswalds_efficiency(
 
     Implementation of Section 5 from the above paper.
 
-    Only valid for backwards-swept wings; i.e. 0 <= sweep < 90.
+    Only valid for backwards-swept wings; i.e. 0 <= sweep_deg < 90.
 
     Parameters
     ----------
@@ -159,7 +162,7 @@ def oswalds_efficiency(
         Taper ratio of the wing (tip_chord / root_chord) [-]
     aspect_ratio : float
         Aspect ratio of the wing (b^2 / S) [-]
-    sweep : float
+    sweep_deg : float
         Wing quarter-chord sweep angle [deg]
     fuselage_diameter_to_span_ratio : float
         Ratio of the fuselage diameter to the wingspan; used for a fuselage-interference
@@ -176,7 +179,7 @@ def oswalds_efficiency(
     float
         Oswald's efficiency factor [-]
     """
-    e_theo = _inviscid_span_efficiency(taper_ratio, aspect_ratio, sweep)
+    e_theo = _inviscid_span_efficiency(taper_ratio, aspect_ratio, sweep_deg)
 
     ### Correction factors, with nomenclature from Nita & Scholz
     k_e_F = 1 - 2 * (fuselage_diameter_to_span_ratio) ** 2
@@ -211,8 +214,10 @@ def oswalds_efficiency(
     return e
 
 
+@renamed_arguments
 def optimal_taper_ratio(
-    sweep=0.0,
+    *,
+    sweep_deg=0.0,
 ) -> float:
     """
     Compute the optimal (minimum-induced-drag) taper ratio for a given quarter-chord sweep angle.
@@ -220,11 +225,11 @@ def optimal_taper_ratio(
     Based on "Estimating the Oswald Factor from Basic Aircraft Geometrical Parameters"
     by M. Nita, D. Scholz; Hamburg Univ. of Applied Sciences, 2012.
 
-    Only valid for backwards-swept wings; i.e. 0 <= sweep < 90.
+    Only valid for backwards-swept wings; i.e. 0 <= sweep_deg < 90.
 
     Parameters
     ----------
-    sweep
+    sweep_deg
         Wing quarter-chord sweep angle [deg]
 
     Returns
@@ -232,14 +237,16 @@ def optimal_taper_ratio(
     float
         Optimal taper ratio
     """
-    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
-    return 0.45 * np.exp(-0.0375 * sweep)
+    sweep_deg = np.clip(sweep_deg, 0, 90)  # TODO input proper analytic continuation
+    return 0.45 * np.exp(-0.0375 * sweep_deg)
 
 
+@renamed_arguments
 def CL_over_Cl(
     aspect_ratio: float,
     mach: float = 0.0,
-    sweep: float = 0.0,
+    *,
+    sweep_deg: float = 0.0,
     Cl_is_compressible: bool = True,
 ) -> float:
     """
@@ -253,7 +260,7 @@ def CL_over_Cl(
         The aspect ratio of the wing.
     mach : float
         The freestream Mach number.
-    sweep : float
+    sweep_deg : float
         The sweep of the wing, in degrees. To be most accurate, this should be the sweep at the
         locus of thickest points along the wing.
     Cl_is_compressible : bool
@@ -298,7 +305,7 @@ def CL_over_Cl(
         + (
             4
             + (aspect_ratio**2 * beta_squared / eta**2)
-            + (np.tand(sweep) * aspect_ratio / eta) ** 2
+            + (np.tand(sweep_deg) * aspect_ratio / eta) ** 2
         )
         ** 0.5
     )
@@ -343,5 +350,5 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots()
     machs = np.linspace(0, 2, 500)
-    plt.plot(machs, CL_over_Cl(5, machs, 0))
+    plt.plot(machs, CL_over_Cl(5, machs, sweep_deg=0))
     p.show_plot()

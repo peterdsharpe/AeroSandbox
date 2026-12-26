@@ -48,7 +48,7 @@ def aerodynamics_and_thrust(altitude, speed, alpha):
 
 def add_forces(dyn):
     """Add all forces. Both the optimization and the simulation use this function."""
-    lift, drag, thrust = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha)
+    lift, drag, thrust = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha_deg)
     dyn.add_force(Fx=-drag, Fz=-lift, axes="wind")  # wind axes: x forward, z down
     dyn.add_force(Fx=thrust, axes="body")
     dyn.add_gravity_force(g=g)
@@ -67,7 +67,7 @@ def fastest_climb(N):
         speed=opti.variable(init_guess=150, n_vars=N, lower_bound=10, upper_bound=300),
         # Gamma, the climb angle, is in radians; alpha, the angle of attack, in degrees.
         gamma=opti.variable(init_guess=0.1, n_vars=N, lower_bound=-1, upper_bound=1),
-        alpha=opti.variable(
+        alpha_deg=opti.variable(
             init_guess=2,
             n_vars=N,
             lower_bound=alpha_min,
@@ -78,7 +78,7 @@ def fastest_climb(N):
     dyn.constrain_derivatives(opti, time)
 
     mach = dyn.speed / asb.Atmosphere(altitude=dyn.altitude).speed_of_sound()
-    lift, _, _ = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha)
+    lift, _, _ = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha_deg)
     max_lift, _, _ = aerodynamics_and_thrust(dyn.altitude, dyn.speed, alpha_max)
     load_factor = lift / (mass * g)
     opti.subject_to(
@@ -131,7 +131,7 @@ print("  [s]       [m]  [m/s]              [deg]            [deg]")
 for t in np.arange(60, climb_time, 60):
     h, V, M, gamma, alpha = (
         np.interp(t, time, x)
-        for x in (dyn.altitude, dyn.speed, mach, dyn.gamma, dyn.alpha)
+        for x in (dyn.altitude, dyn.speed, mach, dyn.gamma, dyn.alpha_deg)
     )
     print(f"{t:5.0f}{h:10.0f}{V:7.1f}{M:6.2f}{np.degrees(gamma):13.1f}{alpha:17.2f}")
 print(
