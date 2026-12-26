@@ -283,8 +283,8 @@ class _TangentSweep(_Sweep):
     from the third derivatives of the outputs, but only along V. This is what the derivatives of a block with directions
     need, such as in the Hessian of a problem that constrains a stability derivative.
 
-    The curvatures of its steps are terms c * dx * dy, where dx and dy are pairs of slopes by X and by V (or None, for
-    zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X.
+    The curvatures of its steps are terms c * (dx * dy + dy * dx), where dx and dy are pairs of slopes by X and by V (or
+    None, for zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X.
     """
 
     def __init__(self, tangent_input: np.ndarray):
@@ -347,11 +347,11 @@ class _TangentSweep(_Sweep):
             y,
             x.slopes * dy[:, None],
             lambda g: [(i, g * dy)],
-            [(ddy, P, P)],
+            [(0.5 * ddy, P, P)],
             dy * t,
             dy[:, None] * x.t_slopes + (ddy * t)[:, None] * x.slopes,
             lambda g: [(i, g * ddy * t), (ti, g * dy)],
-            [(dddy * t, P, P), (ddy, T, P), (ddy, P, T)],
+            [(0.5 * dddy * t, P, P), (ddy, T, P)],
         )
 
     def multiply(self, x: _Pair, y: _Pair) -> _Pair:
@@ -361,7 +361,7 @@ class _TangentSweep(_Sweep):
             xv * yv,
             x.slopes * yv[:, None] + y.slopes * xv[:, None],
             lambda g: [(x.index, g * yv), (y.index, g * xv)],
-            [(1.0, Px, Py), (1.0, Py, Px)],
+            [(1.0, Px, Py)],
             xt * yv + xv * yt,
             x.t_slopes * yv[:, None]
             + y.slopes * xt[:, None]
@@ -373,7 +373,7 @@ class _TangentSweep(_Sweep):
                 (x.index, g * yt),
                 (y.t_index, g * xv),
             ],
-            [(1.0, Tx, Py), (1.0, Py, Tx), (1.0, Px, Ty), (1.0, Ty, Px)],
+            [(1.0, Tx, Py), (1.0, Px, Ty)],
         )
 
     def add(self, *terms: _Pair) -> _Pair:
@@ -390,30 +390,32 @@ class _TangentSweep(_Sweep):
         )
 
     def hessian(self, g: np.ndarray) -> np.ndarray:
-        """Return the Hessian [point, input, input] of the sum of g times the last variable, by X and then by V."""
+        """
+        Return the Hessian [point, input, input] of the sum of g times the last variable, by X and then by V. It is linear
+        in V, so its part by V and V is zero, and that by V and X is the transpose of that by X and V.
+        """
         sensitivities = [0.0] * (len(self.steps) - 1) + [g]
-        H = None
+        by_X = by_X_and_V = 0.0
         for pull_back, curvatures in reversed(self.steps):
             g = sensitivities.pop()
             if type(g) is float:  # Nothing depends on this step
                 continue
             for i, g_i in pull_back(g):
                 sensitivities[i] = sensitivities[i] + g_i
-            for c, dx, dy in curvatures:
-                if H is None:
-                    n, a = dx[0].shape[:2]
-                    H = np.zeros((n, 2 * a, 2 * a))
-                weighted = (g * c)[:, None]
-                for row, dx_part in enumerate(dx):
-                    if dx_part is None:
-                        continue
-                    wdx = (weighted * dx_part)[:, :, None]
-                    for column, dy_part in enumerate(dy):
-                        if dy_part is None:
-                            continue
-                        H[
-                            :, row * a : (row + 1) * a, column * a : (column + 1) * a
-                        ] += np.vecdot(wdx, dy_part[:, None])
+            for c, (dx, dx_V), (dy, dy_V) in curvatures:
+                wdx = (g * c)[:, None] * dx
+                term = np.vecdot(wdx[:, :, None], dy[:, None])
+                by_X = by_X + term + term.transpose(0, 2, 1)
+                if dy_V is not None:
+                    by_X_and_V = by_X_and_V + np.vecdot(wdx[:, :, None], dy_V[:, None])
+                if dx_V is not None:
+                    wdy = (g * c)[:, None] * dy
+                    by_X_and_V = by_X_and_V + np.vecdot(wdy[:, :, None], dx_V[:, None])
+        n, a = by_X.shape[:2]
+        H = np.zeros((n, 2 * a, 2 * a))
+        H[:, :a, :a] = by_X
+        H[:, :a, a:] = by_X_and_V
+        H[:, a:, :a] = np.transpose(by_X_and_V, (0, 2, 1))
         return H
 
 
