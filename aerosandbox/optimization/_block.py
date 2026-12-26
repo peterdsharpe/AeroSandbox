@@ -11,8 +11,10 @@ A model is hashable, and has:
 - `run(X: bytes, n: int, active: tuple) -> ((Y, J, ...), sweep)`: for n points, Y [point, output] and its slopes J [point,
   active input, output] along the `active` inputs; `sweep.hessian(g)` [point, active input, active input] is the Hessian of
   the sum of g * Y, for g [point, output], and `sweep.nbytes` the memory that the sweep keeps;
-- `formulas(columns: list[cas.MX]) -> cas.MX`: the outputs as a graph of CasADi, from one column per input, for the rare
-  third derivatives. It may raise an error instead.
+- `tensors(X: bytes, n: int, active: tuple) -> (Y, D1, D2, D3)`, optionally: the outputs, and their derivatives
+  [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
+- `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than `MAX_ACTIVE`, the outputs as a graph
+  of CasADi, from one column per input. It may raise an error instead.
 """
 
 import functools
@@ -54,6 +56,9 @@ class _NewestRuns(threading.local):
 
 
 newest_runs = _NewestRuns()
+_newest_tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
+# With more active inputs, the tensors of third derivatives get too large, and a model's own formulas do better
+MAX_ACTIVE = 6
 _blocks = {}
 _live = weakref.WeakValueDictionary()  # All blocks, by the hash of their function of CasADi
 _kept = set()  # Blocks in expressions that users got, which do not keep them alive
@@ -77,15 +82,17 @@ def has_callbacks(expression: cas.MX) -> bool:
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
 
 
-def _get_block(*args) -> "_Block":
+def _get_block(*args, kind: type | None = None) -> "_Block":
     """
     Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them. A model with a
     dictionary `blocks` keeps its own there, so they go when the model goes. Others are kept for good.
     """
+    kind = kind or _Block
     blocks = getattr(args[4], "blocks", _blocks)
-    if args not in blocks:
-        blocks.setdefault(args, _Block(*args))
-    return blocks[args]
+    key = kind, *args
+    if key not in blocks:
+        blocks.setdefault(key, kind(*args))
+    return blocks[key]
 
 
 def apply(model, inputs: list) -> cas.MX:
@@ -181,15 +188,19 @@ class _Block(cas.Callback):
         """
         The same function as a graph of CasADi, for the still higher derivatives.
 
-        These are rare: they occur if the objective or a constraint contains a derivative.
+        These are rare: they occur if the objective or a constraint contains a derivative. Up to the third, the model's
+        tensors give them (see `_Tensor`), or else its own formulas.
         """
         n, model, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [cas.MX.sym("x", n) for _ in range(model.n_inputs)]
-        Y = model.formulas(columns)
-        is_active = [i in active for i in range(model.n_inputs)]
-        f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
-        f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
+        if hasattr(model, "tensors") and len(active) <= MAX_ACTIVE:
+            f = cas.Function("values", inputs[:1], [_get_tensor(0, n, model, active)(inputs[0])])
+        else:
+            columns = [cas.MX.sym("x", n) for _ in range(model.n_inputs)]
+            Y = model.formulas(columns)
+            is_active = [i in active for i in range(model.n_inputs)]
+            f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
+            f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
         f = f.reverse(1) if self.is_gradient else f
         result = f.forward(self.n_directions)(*inputs)
         return cas.Function(self.name(), inputs, [cas.densify(result)])
@@ -220,4 +231,88 @@ class _Block(cas.Callback):
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()
+        return 0
+
+
+def _get_tensor(order: int, n: int, model, active: tuple) -> "_Tensor":
+    """Return a `_Tensor`, a new one if necessary. Like the blocks, they stay alive."""
+    return _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor)
+
+
+class _Tensor(cas.Callback):
+    """
+    The derivatives of order k of a model, along its active inputs: [point, active input, ..., active input, output], for
+    inputs X [point, input], as a matrix [point, entry] of CasADi. Their own derivatives are those of order k + 1, multiplied
+    with the changes of the inputs (forward) or with the sensitivities to the derivatives (reverse), so that CasADi gets
+    third derivatives from the model, too.
+    """
+
+    def __init__(self, name, order: int, _, n, model, active):
+        super().__init__()
+        self.order, self.key = order, (n, model, active)
+        self.width = len(active) ** order * model.n_outputs
+        self.construct(name)
+        _live[hash(self)] = self
+
+    has_eval_buffer = has_jac_sparsity = lambda self, *args: True
+
+    def has_forward(self, nfwd):
+        return self.order < 3
+
+    def has_reverse(self, nadj):
+        return self.order < 3
+
+    def get_sparsity_in(self, i):
+        n, model, _ = self.key
+        return cas.Sparsity.dense(n, model.n_inputs)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self.key[0], self.width)
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        n, model, active = self.key
+        X = cas.DM(1, model.n_inputs)
+        X[0, list(active)] = 1
+        return cas.kron(cas.sparsify(cas.DM.ones(self.width, 1) @ X), cas.DM.eye(n)).sparsity()
+
+    def _parts(self, X):
+        """Return the next order at X, as one matrix [point, entry] for each active input along its first axis."""
+        n, model, active = self.key
+        higher = _get_tensor(self.order + 1, n, model, active)(X)
+        return [higher[:, i * self.width : (i + 1) * self.width] for i in range(len(active))]
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        n, model, active = self.key
+        X, dX = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("dx", n, model.n_inputs * nfwd)
+        parts, changes = self._parts(X), []
+        for j in range(nfwd):
+            dX_j = dX[:, j * model.n_inputs : (j + 1) * model.n_inputs]
+            changes.append(
+                sum(part * cas.repmat(dX_j[:, i], 1, self.width) for part, i in zip(parts, active))
+            )
+        Y = cas.MX.sym("y", cas.Sparsity(n, self.width))
+        return cas.Function(name, [X, Y, dX], [cas.densify(cas.horzcat(*changes))])
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        n, model, active = self.key
+        X, adjoint = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("g", n, self.width * nadj)
+        parts, sensitivities = self._parts(X), []
+        for j in range(nadj):
+            g = adjoint[:, j * self.width : (j + 1) * self.width]
+            columns = dict(zip(active, (cas.sum2(part * g) for part in parts)))
+            zero = cas.MX(n, 1)
+            sensitivities += [columns.get(i, zero) for i in range(model.n_inputs)]
+        Y = cas.MX.sym("y", cas.Sparsity(n, self.width))
+        return cas.Function(name, [X, Y, adjoint], [cas.densify(cas.horzcat(*sensitivities))])
+
+    def eval_buffer(self, arg, res):
+        n, model, active = self.key
+        key = bytes(arg[0]), n, model, active
+        if key not in _newest_tensors:
+            if len(_newest_tensors) >= 8:
+                del _newest_tensors[next(iter(_newest_tensors))]
+            with np.errstate(all="ignore"):
+                _newest_tensors[key] = model.tensors(*key[:2], active)
+        D = _newest_tensors[key][self.order]
+        np.frombuffer(res[0])[:] = np.reshape(D, (n, self.width)).T.ravel()
         return 0
