@@ -99,6 +99,19 @@ def _flatten(arrays: Sequence) -> Unsolved | np.ndarray:
     return np.concatenate([np.zeros(0), *map(np.ravel, arrays)])
 
 
+def _get_axis(axis: int | None, *arrays) -> int:
+    """Return the axis that belongs to `with_respect_to`: for arrays with two or more axes, the caller must name it."""
+    if axis is not None:
+        return axis
+    ndim = max(np.ndim(x) for x in arrays)
+    if ndim >= 2:
+        raise ValueError(
+            f"This array has {ndim} axes, so give the one that belongs to `with_respect_to` as `axis=`. Batch axes come "
+            "first, and those of each item last: a trajectory of n vectors has the shape (n, 3), and needs `axis=0`."
+        )
+    return -1
+
+
 def _spread(x, shape: tuple) -> Unsolved | np.ndarray:
     """Return an array of this shape. (A list with one number also stands for that number.)"""
     x = as_array(x) if is_unsolved(x) else np.array(x, dtype=float)
@@ -2768,7 +2781,7 @@ class Opti:
         derivative_scale: Vectorizable | None = None,
         method: str = "trapezoidal",
         explicit: bool = False,  # TODO implement explicit
-        axis: int = -1,
+        axis: int | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | float | np.ndarray:
         """
@@ -2842,9 +2855,9 @@ class Opti:
             many states.
 
             (Explicit derivatives are not implemented yet.)
-        axis : int
-            The axis of `variable` that belongs to `with_respect_to`, if it has several. By
-            default, this is the last one, as in `np.diff()` and `np.trapezoid()`.
+        axis : int | None
+            The axis of `variable` that belongs to `with_respect_to`. Needed if `variable` has
+            two or more axes: for a trajectory of n vectors, of shape (n, 3), this is 0.
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing
@@ -2878,6 +2891,7 @@ class Opti:
 
         ### Check inputs
         shape = np.shape(np.atleast_1d(variable))
+        axis = _get_axis(axis, variable)
         if np.length(with_respect_to) != shape[axis]:
             raise ValueError(
                 f"The inputs `variable` and `with_respect_to` must have the same length, but `variable` has the shape {shape}, "
@@ -2930,7 +2944,7 @@ class Opti:
         variable: ArrayLike,
         with_respect_to: ArrayLike,
         method: str = "trapezoidal",
-        axis: int = -1,
+        axis: int | None = None,
         _scale: Vectorizable = 1,
         _stacklevel: int = 1,
     ) -> Unsolved | None | list[Unsolved]:
@@ -2996,10 +3010,10 @@ class Opti:
             this prevents singularities from forming in the limit of timestep approaching
             zero. (For those coming from the PDE world, this is analogous to using finite
             volume methods rather than finite difference methods to allow shock capturing.)
-        axis : int
-            The axis of `variable` and `derivative` that belongs to `with_respect_to`, if they
-            have several. By default, this is the last one, as in `np.diff()` and
-            `np.trapezoid()`.
+        axis : int | None
+            The axis of `variable` and `derivative` that belongs to `with_respect_to`. Needed if
+            one of them has two or more axes: for a trajectory of n vectors, of shape (n, 3),
+            this is 0.
         _scale : Vectorizable
             Optional and advanced. Both sides of the constraint are divided by this. Either a
             scalar, or one value per interval between two points.
@@ -3027,6 +3041,7 @@ class Opti:
                 "out with the argument `which` of `dyn.constrain_derivatives()`."
             )
 
+        axis = _get_axis(axis, variable, derivative)
         if np.size(derivative) == 1 and np.size(variable) == 1:
             # Both are the same at all points, so one constraint says it all.
             return self.subject_to(
