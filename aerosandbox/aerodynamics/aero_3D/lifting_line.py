@@ -123,6 +123,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
+    # The symbolic run at changes takes its Newton steps from the solution of `run()`, see `_StabilityDerivatives`
+    _results_at_changes = False
+
     def __init__(
         self,
         airplane: Airplane,

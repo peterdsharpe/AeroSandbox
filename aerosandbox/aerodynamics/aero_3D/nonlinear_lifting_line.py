@@ -830,7 +830,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 for j, key in enumerate(coefficients)
             }
             for i, name in enumerate(radians)
-        }
+        }, None  # Numbers only, no results of their own
 
     def _get_initial_guess(self) -> np.ndarray:
         """

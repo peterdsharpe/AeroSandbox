@@ -20,6 +20,10 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
+    # Whether the run at changes that stand for zeros, for symbolic derivatives, gives the results of `run()`. Not for an
+    # iterative solver, which starts there from the solution of `run()`.
+    _results_at_changes = True
+
     def run_with_stability_derivatives(
         self,
         alpha: bool = True,
@@ -97,7 +101,12 @@ class _StabilityDerivatives:
                 pass
             try:
                 if derivatives is None:
-                    derivatives = analysis._get_derivatives(coefficients, radians)
+                    derivatives, symbolic_results = analysis._get_derivatives(
+                        coefficients, radians
+                    )
+                    if symbolic_results is not None:
+                        # The same values, from the same graph as the derivatives, which share its nodes
+                        results = symbolic_results
             except Exception as error:
                 method = _get_own_airfoil_method(error)
                 if method is None:
@@ -203,7 +212,11 @@ class _StabilityDerivatives:
         changes = cas.MX.sym("changes", len(radians))
         results = self._changed_by(radians, changes).run()
         return _differentiate(
-            [results[key] for key in coefficients], coefficients, radians, changes
+            [results[key] for key in coefficients],
+            coefficients,
+            radians,
+            changes,
+            results if self._results_at_changes else None,
         )
 
     def _get_differences(
@@ -230,12 +243,19 @@ class _StabilityDerivatives:
 
 
 def _differentiate(
-    values: list, coefficients: list[str], radians: dict, changes: cas.MX
-) -> dict[str, dict[str, Any]]:
+    values: list,
+    coefficients: list[str],
+    radians: dict,
+    changes: cas.MX,
+    results: dict | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict | None]:
     """
     Differentiate `values`, which depend on `changes`, by these, at `changes = 0`: in forward mode, since CasADi's
     reverse mode with several directions loses derivatives (casadi#4542). This gives numbers if nothing else is
     symbolic, or else CasADi expressions.
+
+    For CasADi expressions, also return `results` (of the run at `changes`), if given, at `changes = 0`: these have the
+    values of `run()`, from the same graph as the derivatives. Else, None.
     """
     columns = [
         cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
@@ -245,9 +265,31 @@ def _differentiate(
     zeros = cas.DM.zeros(len(radians))
     if all(cas.is_equal(symbol, changes) for symbol in cas.symvar(jacobian)):
         jacobian = _onp.array(cas.Function("jacobian", [changes], [jacobian])(zeros))
+        results = None
     else:
-        # Not `cas.substitute()`, which would make a copy of the graph, not shared with that of the results
-        jacobian = cas.graph_substitute(jacobian, [changes], [zeros])
+        # The expressions of the results, as such or in lists, substituted together with the derivatives, so that they
+        # share the nodes of the graph. (`cas.substitute()` would make a copy of the graph, not shared with others.)
+        places = []
+        for key, value in (results or {}).items():
+            if isinstance(value, cas.MX):
+                places.append((key, None, value))
+            elif isinstance(value, (list, tuple)):
+                places += [
+                    (key, i, x) for i, x in enumerate(value) if isinstance(x, cas.MX)
+                ]
+        jacobian, *substituted = cas.graph_substitute(
+            [jacobian, *[x for _, _, x in places]], [changes], [zeros]
+        )
+        if results is not None:
+            results = results.copy()
+            lists = {key: list(results[key]) for key, i, _ in places if i is not None}
+            for (key, i, _), x in zip(places, substituted):
+                if i is None:
+                    results[key] = x
+                else:
+                    lists[key][i] = x
+            for key, value in lists.items():
+                results[key] = type(results[key])(value)
     sizes = _onp.cumsum([0] + [column.numel() for column in columns])
     return {
         name: {
@@ -255,7 +297,7 @@ def _differentiate(
             for j, key in enumerate(coefficients)
         }
         for i, name in enumerate(radians)
-    }
+    }, results
 
 
 def _get_own_airfoil_method(error: Exception) -> str | None:

@@ -392,6 +392,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             coefficients,
             radians,
             plan["changes"],
+            results,
         )
 
     def _changed_by(self, radians: dict, changes) -> "VortexLatticeMethod":

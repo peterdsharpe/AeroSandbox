@@ -248,7 +248,7 @@ def test_derivatives_of_numbers_with_derivatives_and_of_casadi_agree(AnalysisCla
             )._sharing_geometry()
             analysis.run()
             dual = analysis._get_dual_derivatives(coefficients, radians)
-            exact = analysis._get_derivatives(coefficients, radians)
+            exact, _ = analysis._get_derivatives(coefficients, radians)
             for name in radians:
                 for key in coefficients:
                     assert np.ravel(dual[name][key]) == pytest.approx(

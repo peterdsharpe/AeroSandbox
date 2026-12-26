@@ -1205,3 +1205,11 @@ def test_symbolic_stability_derivatives_in_one_solve():
         assert f(value).full() == pytest.approx(g(value).full(), rel=1e-12, abs=1e-14)
     solves = Counter(f.instruction_id(i) for i in range(f.n_instructions()))
     assert solves[cas.OP_SOLVE] == 1
+
+    # The results come from the same graph as the derivatives, with the values of `run()`
+    run = analyze().run()
+    keys = ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L", "D"]
+    f = cas.Function("f", [x], [cas.vertcat(*[one_solve[k] for k in keys])])
+    g = cas.Function("g", [x], [cas.vertcat(*[run[k] for k in keys])])
+    for value in ([1.0, 3.0], [0.6, -2.0]):
+        assert np.all(f(value).full() == g(value).full())
