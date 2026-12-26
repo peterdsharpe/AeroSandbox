@@ -189,6 +189,10 @@ class _SpanwiseLoads:
     """
 
     model_size = "small"  # Of NeuralFoil
+    # The transition of NeuralFoil; also for analyses that were saved before AeroSandbox 4.6, which do not have these
+    n_crit = 9.0
+    xtr_upper = 1.0
+    xtr_lower = 1.0
     _panels_per_strip = 1
 
     def _start_lattice(self) -> None:
@@ -847,6 +851,9 @@ class _SpanwiseLoads:
                 mach=np.reshape(mach, -1) * cos_sweeps,
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
             return (
                 np.reshape(aero["CL"] * cos_sweeps, (n_cases, n)),
@@ -1027,7 +1034,7 @@ class _SpanwiseLoads:
             + np.degrees(CLs / cos_sweeps * prandtl_glauert_factor / (2 * np.pi))
         )
 
-        if not np.is_symbolic(CLs):
+        if not np.is_symbolic([CLs, section_CLs]):
             worst = np.argmax(np.abs(CLs - section_CLs))
             CL, section_CL = CLs.flat[worst], section_CLs.flat[worst]
             if np.abs(CL - section_CL) > 0.2:

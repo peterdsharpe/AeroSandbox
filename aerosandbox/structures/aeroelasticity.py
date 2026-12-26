@@ -170,6 +170,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     >>> )
     """
 
+    # For analyses that were saved before AeroSandbox 4.6, which do not have these
+    n_crit = 9.0
+    xtr_upper = 1.0
+    xtr_lower = 1.0
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
@@ -190,6 +195,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
         g: float = 9.81,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize an AeroelasticAnalysis.
@@ -248,6 +256,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             If True, adds the friction and pressure drag of the wings; see `VortexLatticeMethod`.
         g : float
             Gravitational acceleration [m/s^2].
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for the profile drag; see
+            `VortexLatticeMethod`.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         opti
             An asb.Opti environment.
 
@@ -277,6 +294,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
         self.g = g
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         self._beam = self._make_beam()
         self._undeformed_vlm = None
@@ -486,6 +506,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             spanwise_resolution=1,  # The strips are the elements of the beam
             chordwise_resolution=self.chordwise_resolution,
             include_profile_drag=self.include_profile_drag,
+            n_crit=self.n_crit,
+            xtr_upper=self.xtr_upper,
+            xtr_lower=self.xtr_lower,
         )
 
     def _compute_internal_loads(
