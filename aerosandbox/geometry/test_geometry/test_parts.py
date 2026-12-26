@@ -796,3 +796,29 @@ def test_rolled_bodies_in_openvsp_files_and_wireframes(tmp_path):
     ].get_data_3d()  # The bay: its 12 edges, without the diagonals of its faces
     assert onp.sum(onp.isnan(box[0])) == 12
     plt.close(ax.figure)
+
+
+def test_placing_never_changes_the_parts_of_another_airplane():
+    """A part made of the read-only sections of an analysis's airplane is placed from copies of them."""
+    wing = W(xsecs=[X([1, y, 0], 1.0, airfoil=N12) for y in (0, 3)])
+    body = F(xsecs=[FX([x, 0, 0], radius=0.2) for x in (0, 2)])
+    vlm = asb.VortexLatticeMethod(
+        asb.Airplane(wings=[wing], fuselages=[body]),
+        asb.OperatingPoint(velocity=30, alpha_deg=3),
+    )
+    placed = vlm.airplane
+    new = asb.Airplane(
+        parts=[
+            W(xsecs=placed.wings[0].xsecs, frame=Frame([5, 0, 0])),
+            F(xsecs=placed.fuselages[0].xsecs, frame=Frame([0, 0, 1])),
+        ]
+    )
+    for _ in range(2):
+        assert new.wings[0].xsecs[0].xyz_le == pytest.approx([6, 0, 0])
+        assert new.fuselages[0].xsecs[0].xyz_c == pytest.approx([0, 0, 1])
+    assert placed.wings[0].xsecs[0].xyz_le == pytest.approx([1, 0, 0])
+    assert placed.fuselages[0].xsecs[0].xyz_c == pytest.approx([0, 0, 0])
+    from aerosandbox.geometry.parts import _put
+
+    with pytest.raises(RuntimeError, match="only change the copies that it made"):
+        _put(placed.wings[0].xsecs[0], "xyz_le", onp.zeros(3))

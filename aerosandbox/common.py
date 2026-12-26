@@ -569,6 +569,7 @@ def _copy(
         if how is _LIST:
             if (
                 kind is _ReadOnlyList
+                and not freeze  # A placement writes into its copy
                 and not is_read_only
                 and all(_is_read_only(item) for item in x)
             ):

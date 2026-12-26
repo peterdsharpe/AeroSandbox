@@ -287,22 +287,42 @@ def _add_objects(x, pending: list) -> None:
             _add_objects(item, pending)
 
 
+# The ids of the objects and arrays that the placement under way made (see `_place()`): the only ones that `_put()` may
+# change. None: no placement is under way.
+_made: set | None = None
+
+
 def _copy_without_tree(part):
     """A read-only copy of a part that shares nothing with it, without its frame and its children; see `_put()`."""
     shallow = _make(type(part))
     shallow.__dict__.update(
         {k: v for k, v in vars(part).items() if k not in ("frame", "parts")}
     )
-    return _copy(shallow, {}, freeze=True)
+    return _made_copy(shallow)
 
 
 def _frozen_copy(part):
     """A read-only copy of a placed part, such as for its mirror image; see `_put()`."""
-    return _copy(part, {}, freeze=True)
+    return _made_copy(part)
+
+
+def _made_copy(part):
+    copies = {}
+    new = _copy(part, copies, freeze=True)
+    if _made is not None:
+        _made.update(id(x) for x in copies.values())
+    return new
 
 
 def _put(obj, name: str, value) -> None:
-    """Set an attribute of a new read-only copy, while it is placed. The value must be new, too: it is frozen."""
+    """
+    Set an attribute of a new read-only copy, while it is placed. The value must be new, too: it is frozen. Only what
+    this placement made can be set: any other read-only part may be shared by others, such as an analysis.
+    """
+    if _made is None or id(obj) not in _made:
+        raise RuntimeError(
+            f"A placement may only change the copies that it made, but not this {type(obj).__name__}."
+        )
     value = np.adopt(value)
     if type(value) is onp.ndarray:
         value.flags.writeable = False
@@ -372,7 +392,13 @@ class _PlacedParts(tuple):
 
 def _placed_parts(parts, kind=None) -> list:
     """The parts of a tree (of a kind) in airplane axes, as read-only copies that share nothing with it."""
-    return _place(parts, kind)
+    global _made
+    outer = _made
+    _made = set() if outer is None else outer
+    try:
+        return _place(parts, kind)
+    finally:
+        _made = outer
 
 
 def _as_placed(new, old):
