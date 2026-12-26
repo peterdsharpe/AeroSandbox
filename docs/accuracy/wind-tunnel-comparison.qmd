@@ -81,13 +81,13 @@ def sweep(method, alpha, **settings):
     """Run a method at each angle of attack [degrees]."""
     runs = []
     for angle in alpha:
-        op_point = asb.OperatingPoint(velocity=airspeed, alpha=angle)
+        op_point = asb.OperatingPoint(velocity=airspeed, alpha_deg=angle)
         runs.append(method(flying_wing, op_point, **settings).run())
     return {key: np.array([run[key] for run in runs]) for key in runs[0]}
 
 
 alpha = np.linspace(-7, 14, 43)  # degrees
-all_angles = asb.OperatingPoint(velocity=airspeed, alpha=alpha)
+all_angles = asb.OperatingPoint(velocity=airspeed, alpha_deg=alpha)
 buildup = asb.AeroBuildup(flying_wing, all_angles).run()
 lattice = asb.VortexLatticeMethod(
     flying_wing, all_angles, spanwise_resolution=5
@@ -232,7 +232,7 @@ avl_drag = drag_error(avl, attached)
 # Friction drag of the airfoil, with smooth and with rough air
 smooth, rough = (
     airfoil.get_aero_from_neuralfoil(
-        alpha=np.linspace(-3, 3, 61), Re=reynolds, n_crit=n_crit, model_size="large"
+        alpha_deg=np.linspace(-3, 3, 61), Re=reynolds, n_crit=n_crit, model_size="large"
     )
     for n_crit in (9, 4)
 )

@@ -152,7 +152,7 @@ alpha = np.linspace(-5, 10, 50)  # degrees
 
 
 def lift_coefficient(alpha):
-    op_point = asb.OperatingPoint(velocity=20, alpha=alpha)  # m/s, degrees
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)  # m/s, degrees
     return asb.AeroBuildup(airplane, op_point).run()["CL"]
 
 

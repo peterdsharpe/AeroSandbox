@@ -26,13 +26,13 @@ import aerosandbox.numpy as np
 sd7037, naca0008 = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
 elevator = asb.ControlSurface(name="Elevator", hinge_point=0.7)
 wing = asb.Wing(name="Wing", symmetric=True, xsecs=[  # Root to tip
-    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist=2, airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist=1,
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist_deg=2, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist_deg=1,
                  airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist=0, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist_deg=0, airfoil=sd7037),
 ])
 tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
-    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist=-1, airfoil=naca0008,
+    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist_deg=-1, airfoil=naca0008,
                  control_surfaces=[elevator])
     for x, y, chord in [(0.65, 0, 0.12), (0.67, 0.22, 0.09)]
 ])
@@ -60,12 +60,12 @@ glider.draw_three_view();
 
 ## One flight condition
 
-An `asb.OperatingPoint` holds the airspeed, the angle of attack `alpha`, the sideslip angle `beta`, the rates of rotation, and the [atmosphere](atmosphere-and-flight-conditions.qmd). By default, this is air at sea level.
+An `asb.OperatingPoint` holds the airspeed, the angle of attack `alpha_deg`, the sideslip angle `beta_deg`, the rates of rotation, and the [atmosphere](atmosphere-and-flight-conditions.qmd). By default, this is air at sea level.
 
 ```{python}
 aero = asb.AeroBuildup(
     airplane=glider,
-    op_point=asb.OperatingPoint(velocity=10, alpha=4),  # m/s, degrees
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=4),  # m/s, degrees
     model_size="medium",
 ).run()
 
@@ -102,7 +102,7 @@ So the lift is `-F_w[2]`, and the drag is `-F_w[0]`. The moments `l_b`, `m_b`, a
 
 ## A whole polar in one call
 
-Give `alpha` an array, and you get arrays back. You need no loop:
+Give `alpha_deg` an array, and you get arrays back. You need no loop:
 
 ```{python}
 import time
@@ -112,7 +112,7 @@ alpha = np.linspace(-10, 14, 300)  # degrees
 start = time.perf_counter()
 polar = asb.AeroBuildup(
     airplane=glider,
-    op_point=asb.OperatingPoint(velocity=10, alpha=alpha),
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=alpha),
     model_size="medium",
 ).run()
 duration = time.perf_counter() - start  # seconds
@@ -177,8 +177,10 @@ deflections = [-4, -2, 0, 2]  # degrees
 
 moments = [
     asb.AeroBuildup(
-        airplane=glider.with_control_deflections({"Elevator": deflection}),
-        op_point=asb.OperatingPoint(velocity=10, alpha=angles),
+        airplane=glider.with_control_deflections(
+            deflections_deg={"Elevator": deflection}
+        ),
+        op_point=asb.OperatingPoint(velocity=10, alpha_deg=angles),
         model_size="medium",
     ).run()["Cm"]
     for deflection in deflections
@@ -221,7 +223,7 @@ You can ask for any angle of attack and any sideslip angle, for any rates of rot
 all_angles = np.linspace(-180, 180, 721)  # degrees
 all_around = asb.AeroBuildup(
     airplane=glider,
-    op_point=asb.OperatingPoint(velocity=10, alpha=all_angles),
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=all_angles),
     model_size="medium",
 ).run()
 
@@ -254,8 +256,8 @@ def _rudder_effect(method, **options):
     """How much 5° of rudder change the yawing moment."""
     Cn = [
         method(
-            airplane=_with_rudder.with_control_deflections({"Rudder": deflection}),
-            op_point=asb.OperatingPoint(velocity=10, alpha=4),
+            airplane=_with_rudder.with_control_deflections(deflections_deg={"Rudder": deflection}),
+            op_point=asb.OperatingPoint(velocity=10, alpha_deg=4),
             **options,
         ).run()["Cn"]
         for deflection in [0, 5]

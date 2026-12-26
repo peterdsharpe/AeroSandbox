@@ -24,7 +24,7 @@ else:
 
 def drag_in_cruise(**transition):
     return asb.Airfoil(best["name"]).get_aero_from_neuralfoil(
-        alpha=best["alpha_0"], Re=ex.Re[0], mach=ex.mach[0], n_crit=ex.n_crit, **transition
+        alpha_deg=best["alpha_deg_0"], Re=ex.Re[0], mach=ex.mach[0], n_crit=ex.n_crit, **transition
     )["CD"]
 
 dirty = drag_in_cruise(xtr_upper=0.05, xtr_lower=0.05) / drag_in_cruise()
@@ -39,7 +39,7 @@ The best airfoil depends on the size, the weight, and the speed of your airplane
 shown = ex.airfoils[ex.extra_drag < 0.4]
 CL_max = np.array([
     np.max(asb.Airfoil(name).get_aero_from_neuralfoil(
-        alpha=np.arange(4, 20, 0.5), Re=ex.Re[2], mach=ex.mach[2], n_crit=ex.n_crit
+        alpha_deg=np.arange(4, 20, 0.5), Re=ex.Re[2], mach=ex.mach[2], n_crit=ex.n_crit
     )["CL"])
     for name in shown["name"]
 ])
