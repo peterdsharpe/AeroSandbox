@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results, find_in, get_numbers
+from aerosandbox.common import _float_results, find_in, get_numbers, runs_on_batches
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -15,7 +15,6 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
-    _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
@@ -318,6 +317,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
+    @runs_on_batches(one_at_a_time=True)
     @_prepares_airplane
     def run(self) -> dict:
         """
@@ -350,9 +350,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            The operating point must be a single one. For arrays of them, make a loop.
+            For a batch of operating points, each result has the shape of the batch. The analysis
+            runs once for each of them.
         """
-        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
 
         aerobuildup = AeroBuildup(
             airplane=self.airplane,

@@ -123,6 +123,89 @@ def are_known_to_be_equal(a, b) -> bool:
     return bool(np.all(a == b))
 
 
+def _stack(trees: list):
+    """Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects."""
+    first = trees[0]
+    if isinstance(first, AeroSandboxObject):
+        result = copy.copy(first)
+        result.__dict__ = _stack([vars(tree) for tree in trees])
+        return result
+    if isinstance(first, dict):
+        return type(first)({k: _stack([tree[k] for tree in trees]) for k in first})
+    if isinstance(first, (list, tuple)):
+        return type(first)(_stack(list(items)) for items in zip(*trees))
+    if _is_array(first):
+        return np.stack(trees)
+    return first  # Such as a string, which is the same for all
+
+
+def _is_array(x) -> bool:
+    return isinstance(x, (int, float, np.ndarray, np.generic)) or (
+        np.library_of(x) is not None and not isinstance(x, (list, tuple, dict))
+    )
+
+
+def _unflatten(tree, n: int, shape: tuple):
+    """Give the arrays in a data structure whose first axis has `n` elements this shape of the batch instead."""
+    if isinstance(tree, AeroSandboxObject):
+        result = copy.copy(tree)
+        result.__dict__ = _unflatten(vars(tree), n, shape)
+        return result
+    if isinstance(tree, dict):
+        return type(tree)({k: _unflatten(v, n, shape) for k, v in tree.items()})
+    if isinstance(tree, (list, tuple)):
+        return type(tree)(_unflatten(x, n, shape) for x in tree)
+    if _is_array(tree) and np.ndim(tree) > 0 and np.shape(tree)[0] == n:
+        return np.reshape(tree, shape + np.shape(tree)[1:])
+    return tree
+
+
+def runs_on_batches(one_at_a_time: bool = False) -> Callable:
+    """
+    Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
+
+    The rule: the inputs of `op_point` broadcast as in NumPy, to the shape of the batch. Each result has the shape of the
+    batch, followed by its own axes: a force has the shape `(..., 3)`. A single operating point (only scalars) gives results
+    without batch axes, and a batch of one keeps its axis.
+
+    The method itself takes a vector of operating points, or with `one_at_a_time=True`, a single one, and a loop does the
+    rest. Its results for the whole batch go only into what it returns, not into the attributes of the analysis.
+    """
+
+    def decorate(method: Callable) -> Callable:
+        @functools.wraps(method)
+        def wrapped(self, *args, **kwargs):
+            shape = self.op_point._batch_shape()
+            if len(shape) <= (0 if one_at_a_time else 1):
+                return method(self, *args, **kwargs)
+            n = int(np.prod(shape))
+            op_point = self.op_point._map_inputs(
+                lambda x: np.reshape(np.broadcast_to(x, shape), n)
+            )
+
+            def run(op_point):
+                analysis = self.copy()
+                analysis.op_point = op_point
+                return method(analysis, *args, **kwargs)
+
+            if one_at_a_time:
+                results = _stack([run(op_point[i]) for i in range(n)])
+            else:
+                results = run(op_point)
+            results = _unflatten(results, n, shape)
+            # Results that are the same for all points, such as a drag of zero, get the shape of the batch, too.
+            return type(results)(
+                {
+                    k: np.ones(shape) * v if _is_array(v) and np.ndim(v) == 0 else v
+                    for k, v in results.items()
+                }
+            )
+
+        return wrapped
+
+    return decorate
+
+
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""

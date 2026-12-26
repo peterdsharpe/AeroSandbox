@@ -1709,15 +1709,6 @@ def test_many_operating_points(monkeypatch):
         assert many[key][few] == pytest.approx(aero[key], rel=1e-6, abs=1e-6), key
 
 
-def test_grid_of_operating_points():
-    alpha, beta = np.meshgrid(np.linspace(0, 4, 3), np.linspace(0, 2, 2))
-    analysis = asb.AeroBuildup(
-        make_wing_airplane(), asb.OperatingPoint(velocity=30, alpha=alpha, beta=beta)
-    )
-    with pytest.raises(ValueError, match="give flattened arrays"):
-        analysis.run()
-
-
 class TrippedAirfoil(asb.Airfoil):
     def get_aero_from_neuralfoil(self, *args, **kwargs):
         kwargs.update(xtr_upper=0.05, xtr_lower=0.05)

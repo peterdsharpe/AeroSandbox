@@ -3,7 +3,13 @@ import re
 from typing import Any, Callable
 
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results, check_options, find_in, map_tensors
+from aerosandbox.common import (
+    _float_results,
+    check_options,
+    find_in,
+    map_tensors,
+    runs_on_batches,
+)
 from aerosandbox.performance import OperatingPoint
 
 
@@ -14,6 +20,22 @@ def _get_single_precision(x):
     ):
         return x.dtype
     return None
+
+
+def _refuse_batches_of_geometry(subject: str, xsecs: list, surfaces: list) -> None:
+    """Raise an error for an airplane with arrays where a part has a single number, such as a batch of deflections."""
+    for name, part in [("chord", x) for x in xsecs] + [("twist", x) for x in xsecs] + [
+        (attribute, surface)
+        for surface in surfaces
+        for attribute in ("deflection", "hinge_point")
+    ]:
+        shape = np.shape(getattr(part, name, 0.0))
+        if shape != ():
+            raise ValueError(
+                f"{subject} can't take a batch of airplanes, but here a {type(part).__name__} has a `{name}` of shape "
+                f"{shape}. Make a loop over the airplanes, or use `torch.vmap()` or `jax.vmap()`. (`AeroBuildup` can "
+                "take arrays of deflections.)"
+            )
 
 
 def _prepares_airplane(method: Callable) -> Callable:
@@ -35,6 +57,8 @@ def _prepares_airplane(method: Callable) -> Callable:
         ]
         for part in (airplane, *bodies, *xsecs, *surfaces, *airplane.propulsors):
             check_options(self, part)
+        if not getattr(self, "_takes_batches_of_geometry", False):
+            _refuse_batches_of_geometry(type(self).__name__, xsecs, surfaces)
         self.airplane = airplane._with_fixed_references()
         try:
             return method(self, *args, **kwargs)
@@ -51,10 +75,14 @@ class _StabilityDerivatives:
     Analyses that can share work between similar operating points override `_run_at()`.
     """
 
+    # Whether arrays in the airplane, such as the deflections of control surfaces, can stand for a batch of airplanes
+    _takes_batches_of_geometry = False
+
     _initial_vortex_strengths = (
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
+    @runs_on_batches()
     @_prepares_airplane
     def run_with_stability_derivatives(
         self,

@@ -2,6 +2,7 @@ import copy
 from itertools import product
 
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import runs_on_batches
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, _float_results
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
@@ -188,6 +189,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> aero = analysis.run_with_stability_derivatives()
     >>> neutral_point = aero["x_np"]  # [m]
     """
+
+    _takes_batches_of_geometry = True
 
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
     _wing_strips: WingStrips | None = None
@@ -425,6 +428,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
+    @runs_on_batches()
     @_prepares_airplane
     def run(
         self,

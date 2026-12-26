@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import runs_on_batches
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
@@ -266,6 +267,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             + "\n)"
         )
 
+    @runs_on_batches()
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """

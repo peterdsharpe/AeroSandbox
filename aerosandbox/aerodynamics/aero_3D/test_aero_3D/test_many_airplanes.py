@@ -203,3 +203,48 @@ def test_jax_vmap_against_a_loop():
     f = CASES["geometry"]
     batch = jax.jit(jax.vmap(f))(jax.numpy.asarray(P, "float32"))
     assert batch == pytest.approx(run_in_a_loop(f), rel=1e-5, abs=1e-5)
+
+
+@pytest.mark.parametrize("library", ["numbers", "Opti", "torch"])
+@pytest.mark.parametrize(
+    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+)
+def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
+    """
+    The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too.
+
+    Analyses with a solver, and those that can't take arrays in the airplane, say so.
+    """
+    if Analysis is asb.LiftingLine and library != "numbers":
+        pytest.skip("Its batch is a loop already")
+    airplane = make_airplane(P[0])
+    alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
+    if library == "Opti":
+        alpha = asb.Opti().variable(alpha)
+    elif library == "torch":
+        alpha = pytest.importorskip("torch").tensor(alpha)
+
+    def run(**state):
+        return Analysis(airplane, asb.OperatingPoint(beta=1.0, **state)).run()
+
+    batch = run(alpha=alpha, velocity=velocity)
+    assert np.shape(batch["CL"]) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        point = run(alpha=alpha[i, 0], velocity=velocity[j])
+        for key in ("CL", "CY", "Cm"):
+            assert np.get_value(batch[key][i, j]) == pytest.approx(
+                np.get_value(point[key]), rel=1e-10, abs=1e-12
+            )
+
+    if Analysis is not asb.AeroBuildup:
+        airplane.wings[0].xsecs[0].twist = onp.zeros(2)  # A batch of airplanes
+        with pytest.raises(ValueError, match="batch of airplanes"):
+            run(alpha=1.0, velocity=10.0)
+
+
+def test_solvers_refuse_batches_of_operating_points():
+    op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
+    with pytest.raises(ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"):
+        asb.NonlinearLiftingLine(make_airplane(P[0]), op_point).run()
+    with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
+        asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

@@ -181,6 +181,12 @@ class Trim(ImplicitAnalysis):
             if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
+        if len(op_point._batch_shape()) > 1:
+            raise ValueError(
+                f"Trim takes a single operating point, or a vector of them, but here the batch has the shape "
+                f"{op_point._batch_shape()}. Flatten it, such as `op_point[i]` in a loop, or arrays with `np.ravel()`."
+            )
+
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
