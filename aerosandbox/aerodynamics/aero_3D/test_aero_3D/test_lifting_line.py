@@ -265,8 +265,9 @@ def test_forces_of_wings_and_fuselage_add_up():
     without_fuselage = asb.LiftingLine(airplane, op_point).run()
     airplane.fuselages = [make_fuselage()]
     aero = asb.LiftingLine(airplane, op_point).run()
-    airplane.wings = []
-    fuselage_alone = asb.AeroBuildup(airplane, op_point).run()
+    # The fuselage's own loads depend on the wings on it (its side force rises with a high or low wing, USAF DATCOM
+    # Sec. 5.2.1.1, K_i), so they are compared with those that AeroBuildup gives it in the same airplane.
+    [fuselage_alone] = asb.AeroBuildup(airplane, op_point).run()["fuselage_aero_components"]
 
     wings, [fuselage] = aero["wing_aero_components"], aero["fuselage_aero_components"]
     assert len(wings) == 2
@@ -281,7 +282,7 @@ def test_forces_of_wings_and_fuselage_add_up():
         assert np.array(aero[key]) == pytest.approx(of_wings + of_fuselage, abs=1e-9)
         # Its induced drag is that of another span efficiency, 1 instead of 0.95.
         assert of_fuselage == pytest.approx(
-            np.array(fuselage_alone[key]), rel=0.06, abs=1e-3
+            np.array(getattr(fuselage_alone, key)), rel=0.06, abs=1e-3
         )
     assert fuselage.L > 0.1
 

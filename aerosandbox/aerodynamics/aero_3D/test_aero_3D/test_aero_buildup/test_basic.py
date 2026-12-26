@@ -1400,21 +1400,25 @@ def get_side_force_of_fin(airplane):
 
 def test_fuselage_as_end_plate_of_a_fin():
     """
-    The end-plate factor is known exactly in three limits of slender-body theory: no fuselage (1); a wall (8 = 2 for
-    twice the span, * 2 for the reflected force, * 2 for the speed of the flow around the cylinder); and a cylinder
-    whose radius is 20% of the height of the fin's tip above its axis, for which a numerical solution of the flow around
-    the cross-section (by boundary elements) gives 2.241.
+    A fin on a fuselage gets the aspect ratio A_eff = (A_v(B) / A_v) A_v of USAF DATCOM (1978), Eq. 5.3.1.1-a, with A_v
+    that of its panel extended to the axis of the fuselage, and Fig. 5.3.1.1-22a for the ratio. Without a fuselage, and
+    one radius away from it, nothing changes. For this fin (taper 1, b_v / 2 r_1 = 2.5) the chart gives 1.42, read to
+    +-0.02; A_v / A_exposed = 6.25 / 2.5 / 2 = 1.25. On a fuselage much larger than the fin, the fuselage is a wall: the
+    fin's side force is then about that of a fin of twice the span in a reflection plane, CLa(2 A) / CLa(A), 1.33 to 1.5
+    times that of the fin alone, never more than twice.
     """
 
     def factor(airplane):
-        return asb.AeroBuildup(
-            airplane, asb.OperatingPoint()
-        )._end_plate_factor_of_fuselages(airplane.wings[0])
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint())
+        fuselage_xsecs = [fuselage._stack_xsecs() for fuselage in airplane.fuselages]
+        return aero._fins_on_fuselages(airplane.wings[0], fuselage_xsecs)[0]
 
     assert factor(make_fin_on_fuselage(radius=1e-6)) == pytest.approx(1, abs=1e-4)
-    assert factor(make_fin_on_fuselage(radius=1e6)) == pytest.approx(8, rel=1e-4)
-    assert factor(make_fin_on_fuselage()) == pytest.approx(2.241, rel=1e-3)
+    assert factor(make_fin_on_fuselage()) / 1.25 == pytest.approx(1.42, abs=0.02)
     assert factor(make_fin_on_fuselage(gap=0.5)) == pytest.approx(1)  # One radius away
+
+    alone = get_side_force_of_fin(make_fin_on_fuselage(gap=10))
+    assert 1.3 < get_side_force_of_fin(make_fin_on_fuselage(radius=20)) / alone < 2
 
     # If a fuselage bends and tapers, its cross-section at the middle of the fin's root counts. At x = 9.5, it has its
     # center at z = 0.5, and a radius of 0.4, which is 20% again.
@@ -1427,18 +1431,18 @@ def test_fuselage_as_end_plate_of_a_fin():
             ((12, 0, 4 / 3), 0),
         ]
     ]
-    assert factor(tapered) == pytest.approx(2.241, rel=1e-3)
+    assert factor(tapered) == pytest.approx(factor(make_fin_on_fuselage()), rel=1e-3)
 
     # The size of the fuselage in the direction of the fin counts: its height here, and its width for a fin on its side
     tall = make_fin_on_fuselage()
     for xsec in tall.fuselages[0].xsecs:
         xsec.width, xsec.height = 0.4, 1
-    assert factor(tall) == pytest.approx(2.241, rel=1e-3)
+    assert factor(tall) == pytest.approx(factor(make_fin_on_fuselage()), rel=1e-3)
     for xsec in tall.fuselages[0].xsecs:
         xsec.width, xsec.height = 1, 0.4
     for xsec in tall.wings[0].xsecs:
         xsec.xyz_le = np.array([xsec.xyz_le[0], xsec.xyz_le[2], 0])
-    assert factor(tall) == pytest.approx(2.241, rel=1e-3)
+    assert factor(tall) == pytest.approx(factor(make_fin_on_fuselage()), rel=1e-3)
 
     on_fuselage = get_side_force_of_fin(make_fin_on_fuselage())
     alone = get_side_force_of_fin(make_fin_on_fuselage(gap=10))
@@ -1507,16 +1511,17 @@ def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     """The end-plate effect must fade out behind the end of the fuselage, and ahead of its nose, within one radius."""
     op_point = asb.OperatingPoint(velocity=50, beta=3)
     factors = [
-        asb.AeroBuildup(airplane, op_point)._end_plate_factor_of_fuselages(
-            airplane.wings[0]
-        )
+        asb.AeroBuildup(airplane, op_point)._fins_on_fuselages(
+            airplane.wings[0], [fuselage._stack_xsecs() for fuselage in airplane.fuselages]
+        )[0]
         for airplane in (
             make_fin_on_fuselage(x=x - 0.5)  # The middle of the root is at x
             for x in (11, 12, 12.25, 12.5, 19, 0, -0.25, -0.5, -7)
         )
     ]
-    assert factors[0] == factors[1] == pytest.approx(2.24, rel=1e-2)
-    assert 1.5 < factors[2] < 2
+    # USAF DATCOM (1978), Fig. 5.3.1.1-22a: 1.42 +- 0.02 for this fin, times A_v / A_exposed = 1.25
+    assert factors[0] == factors[1] == pytest.approx(1.42 * 1.25, abs=0.03)
+    assert 1 < factors[2] < factors[1]
     assert factors[3:5] == [1, 1]
     assert factors[5:] == pytest.approx(factors[1:5])
 
