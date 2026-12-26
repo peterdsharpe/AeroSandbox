@@ -153,10 +153,11 @@ class BladeElementMomentum(ImplicitAnalysis):
             Number of stations in each section of the blade, that is, between two adjacent
             cross-sections. By default, as many as it takes for at least 20 stations in total.
         n_crit : Scalar
-            Critical amplification factor for boundary-layer transition (e^N method). The default
-            of 9 stands for smooth blades in air with little turbulence. Rough blades or turbulent
-            air have a lower value, such as 5: laminar separation bubbles are then shorter, which gives
-            more thrust at Reynolds numbers below about 100,000.
+            Critical amplification factor for boundary-layer transition (e^N method). 9 is the
+            default of XFoil and NeuralFoil; XFoil's manual suggests 12 to 14 for a sailplane, 9 for
+            an average wind tunnel, and 4 to 8 for a dirty one. Lower values give earlier transition:
+            at Reynolds numbers below about 100,000, laminar separation bubbles are then shorter,
+            which gives more thrust.
         model_size : str
             The size of the NeuralFoil model to use for the airfoils. See
             `Airfoil.get_aero_from_neuralfoil()`. Larger ones are no closer to the wind tunnel data
