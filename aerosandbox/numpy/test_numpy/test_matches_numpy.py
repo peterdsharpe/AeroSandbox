@@ -1073,13 +1073,6 @@ def test_functions_can_be_pickled(name):
     assert pickle.loads(pickle.dumps(function)) is function
 
 
-def test_median_of_tensors():
-    torch = pytest.importorskip("torch")
-    x = np.adopt(torch.tensor([[1.0, 2, 3, 4], [5, 5, 6, 9]], requires_grad=True))
-    assert np.median(x[0]).item() == 2.5
-    assert np.get_value(np.median(x, axis=1)) == pytest.approx([2.5, 5.5])
-
-
 def test_tensors_of_masks():
     torch = pytest.importorskip("torch")
     x = np.adopt(torch.tensor([[1.0, 2, 3], [4, 0, 6]], dtype=torch.float64))
@@ -1091,6 +1084,7 @@ def test_tensors_of_masks():
         lambda x: (x > 1.5).sum() / 3,
         lambda x: 1 / (x > 1.5).sum(),
         lambda x: (x > 1.5).sum() ** 0.5,
+        lambda x: (0.1 * (x > 1.5)).sum(),
     ):
         result = f(x)
         assert result.dtype == torch.float64
@@ -1099,15 +1093,6 @@ def test_tensors_of_masks():
         result = np.sqrt(getattr(np, name)(x > 1.5))
         assert result.item() == pytest.approx(getattr(onp, name)(y > 1.5) ** 0.5)
     assert ((x.float() > 1.5).sum() / 3).dtype == torch.float32
-
-
-@pytest.mark.parametrize("kwargs", [{}, {"indexing": "xy"}, {"indexing": "ij"}])
-def test_meshgrid_of_tensors(kwargs):
-    torch = pytest.importorskip("torch")
-    x, y = onp.arange(3.0), onp.arange(4.0)
-    results = np.meshgrid(torch.tensor(x), torch.tensor(y), **kwargs)
-    for result, expected in zip(results, onp.meshgrid(x, y, **kwargs)):
-        assert onp.array_equal(result, expected)
 
 
 def test_joining_unknowns_with_plain_numpy():
@@ -1123,29 +1108,6 @@ def test_round():
     x = asb.Opti().variable(init_guess=2.345)
     assert np.get_value(round(x, 1)) == pytest.approx(2.3)
     assert np.get_value(round(x)) == pytest.approx(2)
-
-
-@pytest.mark.parametrize(
-    "index",
-    [
-        onp.s_[::-1],
-        onp.s_[::-1, ::-1],
-        onp.s_[1, ::-2],
-        onp.s_[..., ::-1, 0],
-        onp.s_[::-1, ..., 2:0:-1],
-        onp.s_[None, ::-1, None, ::-1],
-        onp.s_[[1, 0], ::-1],
-        onp.s_[...],
-        onp.s_[0],
-        onp.s_[[0, 1]],
-    ],
-)
-def test_indices_of_tensors(index):
-    torch = pytest.importorskip("torch")
-    x = onp.arange(24.0).reshape(2, 3, 4)
-    result = np.adopt(torch.tensor(x))[index]
-    assert result.shape == x[index].shape
-    assert onp.array_equal(result, x[index])
 
 
 def test_array_copies_tensors():

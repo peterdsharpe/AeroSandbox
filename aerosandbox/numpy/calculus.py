@@ -3,7 +3,7 @@
 This module provides numerical differentiation and integration functions.
 """
 
-from typing import Any, Callable
+from typing import Callable
 
 from aerosandbox.numpy._dispatch import (
     gradient_of,
@@ -14,8 +14,7 @@ from aerosandbox.numpy._dispatch import (
 from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
 
-array, asarray = _onp.array, _onp.asarray
-concatenate, reshape = _onp.concatenate, _onp.reshape
+asarray = _onp.asarray
 
 
 def diff(
@@ -62,7 +61,7 @@ def diff(
 def gradient(
     f: ArrayLike,
     *varargs: Scalar | ArrayLike,
-    axis: int | None = None,
+    axis: int | tuple[int, ...] | None = None,
     edge_order: int = 1,
     n: int = 1,
     period: float | None = None,
@@ -78,12 +77,12 @@ def gradient(
     f : ArrayLike
         The array-like object to take the gradient of.
     *varargs : Scalar | ArrayLike
-        The spacing between the points of ``f``. If a scalar, spacing is
-        assumed to be uniform in all dimensions. If an array, it must have
-        the same shape as ``f``.
-    axis : int, optional
-        The axis along which the gradient is taken. If None, the gradient
-        is computed for all axes.
+        The spacing between the points of ``f``, as a scalar, or the
+        coordinates of the points, as a 1D array. Give one for all axes, or
+        one for each axis.
+    axis : int or tuple of int, optional
+        The axis or axes along which the gradient is taken. If None, the
+        gradient is computed for all axes.
     edge_order : {1, 2}, optional
         The order of accuracy at the boundaries. 1 means first order
         (forward/backward difference), 2 means second order. Default is 1.
@@ -97,157 +96,46 @@ def gradient(
     Returns
     -------
     Array | list[Array]
-        The gradient of ``f``. If ``axis`` is None and ``f`` is N-dimensional,
-        returns a list of N arrays. Otherwise, returns a single array.
+        The gradient of ``f``. If there are several axes, a list with an
+        array for each.
 
     See Also
     --------
     numpy.gradient : https://numpy.org/doc/stable/reference/generated/numpy.gradient.html
     """
-    if (
-        n == 1
-        and period is None
-        and library_of([f, *varargs]) is None  # Others lack some of the arguments
-    ):
+    if n == 1 and period is None and library_of([f, *varargs]) is None:
         return _onp.gradient(f, *varargs, axis=axis, edge_order=edge_order)
-    else:
-        f = array(f)
-        shape = f.shape
+    if n not in (1, 2) or edge_order not in (1, 2):
+        raise ValueError("`n` and `edge_order` must be 1 or 2.")
+    f = asarray(f)
+    axes = range(f.ndim) if axis is None else _onp.atleast_1d(axis) % f.ndim
+    spacings = varargs or (1.0,)
+    if len(spacings) == 1:
+        spacings = spacings * len(axes)
+    if len(spacings) != len(axes):
+        raise ValueError("Give no spacing, one for all axes, or one for each axis.")
 
-        # Handle the varargs argument - use a separate list variable
-        varargs_list: list[Any]
-        if len(varargs) == 0:
-            varargs_list = [1.0 for _ in range(len(shape))]
-        elif len(varargs) == 1:
-            varargs_list = [varargs[0] for _ in range(len(shape))]
+    results = []
+    for i, h in zip(axes, spacings):
+        n_points = max(n, edge_order) + 1
+        if f.shape[i] < n_points:
+            raise ValueError(f"This gradient needs at least {n_points} points.")
+        df = _onp.diff(_onp.moveaxis(f, int(i), -1))
+        if period is not None:
+            df = _centered_mod(df, period)
+        h = _onp.diff(h) if _onp.size(h) > 1 else h * _onp.ones(df.shape[-1])
+        slopes = df / h  # Between the points
+        curvatures = 2 * (slopes[..., 1:] - slopes[..., :-1]) / (h[1:] + h[:-1])
+        if n == 2:
+            parts = [curvatures[..., :1], curvatures, curvatures[..., -1:]]
         else:
-            varargs_list = list(varargs)
-
-        if len(varargs_list) != len(shape):
-            raise ValueError(
-                "You must specify either 0, 1, or N varargs, where N is the number of dimensions of f."
-            )
-
-        dxes: list[Any] = []
-        for i, vararg in enumerate(varargs_list):
-            if (
-                _onp.prod(array(vararg).shape) == 1
-            ):  # If it's a scalar, you have dx values
-                dxes.append(vararg * _onp.ones(shape[i] - 1))
-            else:
-                dxes.append(
-                    diff(
-                        vararg,
-                    )
-                )
-
-        # Handle the axis argument - use a separate variable for processed axis
-        axis_processed: int | tuple[int, ...]
-        if axis is None:
-            if len(shape) <= 1:
-                axis_processed = 0
-            else:
-                axis_processed = tuple(int(i) for i in _onp.arange(len(shape)))
-        else:
-            axis_processed = axis
-
-        # Use isinstance check instead of try/except
-        if isinstance(axis_processed, tuple):
-            return [
-                gradient(
-                    f,
-                    varargs_list[axis_i],
-                    axis=axis_i,
-                    edge_order=edge_order,
-                    n=n,
-                    period=period,
-                )
-                for axis_i in axis_processed
-            ]
-
-        else:
-            # axis_processed is an int
-            axis_int: int = axis_processed
-            # Check validity of axis
-            if axis_int < 0:
-                axis_int = len(shape) + axis_int
-
-            dx = dxes[axis_int]
-            dx_shape: list[int] = [1] * len(shape)
-            dx_shape[axis_int] = shape[axis_int] - 1
-            dx = reshape(dx, tuple(dx_shape))
-
-            def get_slice(slice_obj: slice) -> tuple[slice, ...]:
-                slices: list[slice] = [slice(None)] * len(shape)
-                slices[axis_int] = slice_obj
-                return tuple(slices)
-
-            hm = dx[get_slice(slice(None, -1))]
-            hp = dx[get_slice(slice(1, None))]
-
-            df = f[get_slice(slice(1, None))] - f[get_slice(slice(None, -1))]
-            if period is not None:
-                df = _centered_mod(df, period)
-
-            dfm = df[get_slice(slice(None, -1))]
-            dfp = df[get_slice(slice(1, None))]
-
-            if n == 1:
-                grad_f = (hm**2 * dfp + hp**2 * dfm) / (hm * hp * (hm + hp))
-
-                if edge_order == 1:
-                    # First point
-                    df_f = df[get_slice(slice(0, 1))]
-                    h_f = dx[get_slice(slice(0, 1))]
-                    grad_f_first = df_f / h_f
-
-                    # Last point
-                    df_l = df[get_slice(slice(-1, None))]
-                    h_l = dx[get_slice(slice(-1, None))]
-                    grad_f_last = df_l / h_l
-
-                elif edge_order == 2:
-                    # First point
-                    dfm_f = dfm[get_slice(slice(0, 1))]
-                    dfp_f = dfp[get_slice(slice(0, 1))]
-                    hm_f = hm[get_slice(slice(0, 1))]
-                    hp_f = hp[get_slice(slice(0, 1))]
-                    grad_f_first = (
-                        2 * dfm_f * hm_f * hp_f + dfm_f * hp_f**2 - dfp_f * hm_f**2
-                    ) / (hm_f * hp_f * (hm_f + hp_f))
-
-                    # Last point
-                    dfm_l = dfm[get_slice(slice(-1, None))]
-                    dfp_l = dfp[get_slice(slice(-1, None))]
-                    hm_l = hm[get_slice(slice(-1, None))]
-                    hp_l = hp[get_slice(slice(-1, None))]
-                    grad_f_last = (
-                        -dfm_l * hp_l**2 + dfp_l * hm_l**2 + 2 * dfp_l * hm_l * hp_l
-                    ) / (hm_l * hp_l * (hm_l + hp_l))
-
-                else:
-                    raise ValueError("Invalid edge_order.")
-
-                grad_f = concatenate((grad_f_first, grad_f, grad_f_last), axis=axis_int)
-
-                return grad_f
-
-            elif n == 2:
-                grad_grad_f = 2 / (hm + hp) * (dfp / hp - dfm / hm)
-
-                grad_grad_f_first = grad_grad_f[get_slice(slice(0, 1))]
-                grad_grad_f_last = grad_grad_f[get_slice(slice(-1, None))]
-
-                grad_grad_f = concatenate(
-                    (grad_grad_f_first, grad_grad_f, grad_grad_f_last), axis=axis_int
-                )
-
-                return grad_grad_f
-
-            else:
-                raise ValueError(
-                    "A second-order reconstructor only supports first derivatives (n=1) and second derivatives (n=2)."
-                )
+            first, last = slopes[..., :1], slopes[..., -1:]
+            if edge_order == 2:
+                first = first - h[0] / 2 * curvatures[..., :1]
+                last = last + h[-1] / 2 * curvatures[..., -1:]
+            parts = [first, slopes[..., :-1] + h[:-1] / 2 * curvatures, last]
+        results.append(_onp.moveaxis(_onp.concatenate(parts, axis=-1), -1, int(i)))
+    return results if len(results) > 1 else results[0]
 
 
 def trapz(
