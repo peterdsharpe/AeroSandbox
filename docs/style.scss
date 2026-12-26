@@ -53,8 +53,8 @@ section:target::before { display: none !important; }
 
 .navbar-title { border: 0 !important; }
 
-/* Between phones and laptops, the bar has room for the bird, but not for the name and GitHub's numbers */
-@media (min-width: 992px) and (max-width: 1279.98px) {
+/* On small phones, and between phones and laptops, the bar has room for the bird, but not for the name and GitHub's numbers */
+@media (max-width: 379.98px), (min-width: 992px) and (max-width: 1279.98px) {
   .navbar-title, .repo-stats { display: none !important; }
 }
 
@@ -75,6 +75,8 @@ main p:has(> span[id^="sec-"]:empty) { margin: 0; }
 .btn-primary, .btn-dark { color: white !important; }
 
 .btn-light { color: #10242e !important; }
+
+.panel-tabset .nav-link { color: var(--accent) !important; }
 
 /* Dark mode: calm boxes around code, and readable captions */
 body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
@@ -282,6 +284,8 @@ main a.section-card {
   height: clamp(600px, 78vh, 820px);
   margin-top: -14px;
 
+  @media (max-width: 767.98px) { height: max(700px, 80vh); }
+
   img {
     width: 100%;
     height: 100%;
@@ -314,11 +318,16 @@ main a.section-card {
     font-weight: 600;
   }
 
-  .btn-dark { background: #10242e; }
+  .btn-dark {
+    padding: 0.6rem 1rem;
+    background: #10242e;
+    white-space: nowrap;
+  }
 
   code {
     background: none !important;
     color: inherit !important;
+    font-size: min(0.9rem, 3.6vw);
   }
 }
 
