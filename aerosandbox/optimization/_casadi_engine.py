@@ -836,8 +836,12 @@ class CasadiEngine(Engine):
                 lbg=lower,
                 ubg=upper,
             )
-        except SystemError as error:  # What CasADi makes of Ctrl-C
-            if isinstance(error.__cause__, KeyboardInterrupt):
+        except SystemError as error:
+            # CasADi makes this of Ctrl-C, sometimes several times
+            cause = error
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            if isinstance(cause, KeyboardInterrupt):
                 raise KeyboardInterrupt from None
             raise
         finally:

@@ -40,7 +40,7 @@ class Node:
     """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
 
     __slots__ = (
-        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "name", "translation", "value",
+        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "matrix", "name", "translation", "value",
     )  # fmt: skip
 
     def __init__(
@@ -140,7 +140,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
         from aerosandbox.optimization._casadi_engine import to_casadi
 
-        return to_casadi(self)
+        # CasADi 3.7 takes no reference to the result, so it must stay alive, or Python crashes
+        self.node.matrix = to_casadi(self)
+        return self.node.matrix
 
     def __getitem__(self, i):
         if is_unsolved(i):
