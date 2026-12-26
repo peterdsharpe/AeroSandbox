@@ -1124,12 +1124,35 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     assert np.shape(one["Cma"]) == (1,) and one["Cma"][0] == pytest.approx(aero["Cma"])
 
 
-def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
-    analysis = asb.NonlinearLiftingLine(
-        make_wing_and_tail_airplane(), make_op_point(), opti=asb.Opti()
-    )
-    with pytest.raises(ValueError, match="Use `LiftingLine`"):
-        analysis.run_with_stability_derivatives()
+def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
+    """
+    With `opti=`, the vortex strengths are variables of the user's problem, and the stability derivatives are exact
+    formulas there, by the implicit function theorem. With two equations for the angle of attack and the chord of the
+    tail, one on a stability derivative, the solution is the one that numbers give.
+    """
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=4.0)
+    tail_chord = opti.variable(init_guess=0.25, lower_bound=0.1, upper_bound=0.4)
+    airplane = make_wing_and_tail_airplane()
+    for xsec in airplane.wings[1].xsecs:
+        xsec.chord = tail_chord
+
+    def analyze(alpha, **kwargs):
+        op_point = asb.OperatingPoint(velocity=15, alpha_deg=alpha, beta_deg=2)
+        return asb.NonlinearLiftingLine(
+            airplane, op_point, spanwise_resolution=2, **kwargs
+        )
+
+    aero = analyze(alpha, opti=opti).run_with_stability_derivatives(p=False, r=False)
+    opti.subject_to([aero["CL"] == 0.5, aero["Cma"] == -3.5])
+    sol = opti.solve(verbose=False, max_runtime=120)
+
+    airplane = sol(airplane)
+    expected = analyze(sol(alpha)).run_with_stability_derivatives(p=False, r=False)
+    assert expected["CL"] == pytest.approx(0.5, abs=1e-8)
+    assert expected["Cma"] == pytest.approx(-3.5, abs=1e-8)
+    for key in ("CLa", "CYb", "Cnb", "Cmq", "x_np"):
+        assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():

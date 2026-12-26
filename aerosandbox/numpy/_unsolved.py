@@ -1093,6 +1093,20 @@ def jacobian(f, x, has_aux: bool = False):
     return (result, aux) if has_aux else result
 
 
+def jacobian_formula(y, x) -> "Unsolved | np.ndarray":
+    """
+    Return the derivatives of `y` by the input `x`, as a formula of shape (size of `y`, size of `x`), in which all other
+    inputs, such as variables, stay what they are.
+    """
+    y = as_array(y)
+    if type(y) is not Unsolved:
+        return np.zeros((np.size(y), np.size(value_of(x))))
+    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [x])
+    numbers = np.full((np.size(y), x.size), len(rows))  # The others are zero
+    numbers[rows, columns] = np.arange(len(rows))
+    return np.append(entries, 0)[numbers]
+
+
 def _get_function(fn):
     """Return a function that does the same as `fn`, for arrays of all libraries."""
     if fn is put:

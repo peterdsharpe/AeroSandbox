@@ -40,13 +40,15 @@ def _get_own_airfoil_method(error: Exception) -> str | None:
     return method
 
 
-def _warn_of_differences(error: NoValueYet, what: str, stacklevel: int) -> None:
+def _warn_of_differences(
+    error: NoValueYet, what: str, stacklevel: int, black_box: str | None = None
+) -> None:
     """
     Warn that `what` comes from finite differences, if `error` came from an airfoil's own method that needs numbers, or
-    else raise it. Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own
-    method that needs numbers, and may run another program.
+    from `black_box`, the name of a user's code, if given. Else raise it. Derivatives are exact, by the rule of AeroSandbox,
+    except for black boxes: such as an airfoil's own method that needs numbers, and may run another program.
     """
-    method = _get_own_airfoil_method(error)
+    method = _get_own_airfoil_method(error) or black_box
     if method is None:
         raise error
     warnings.warn(
@@ -262,7 +264,8 @@ class _StabilityDerivatives:
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
         tensor = find_in(self, lambda x: x if np.library_of(x) else None)
-        if np.library_of(tensor) == "unsolved":
+        # With `opti=`, the analysis adds variables of its own to the problem
+        if np.library_of(tensor) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
             return self.run(), self._get_derivatives(coefficients, radians, tensor)
@@ -313,11 +316,24 @@ class _StabilityDerivatives:
                 change = getattr(self.op_point, name) + changes[i] * radian
                 setattr(analysis.op_point, name, change)
             results = analysis.run()
-            return np.stack([results[key] for key in coefficients]), (results, analysis)
+            y = np.stack([results[key] for key in coefficients])
+            return y, (results, analysis, changes, y)
 
-        jacobian, (results, analysis) = _unsolved.jacobian(
+        jacobian, (results, analysis, changes, y) = _unsolved.jacobian(
             run, np.zeros(len(radians)), has_aux=True
         )
+        equations = analysis._get_equations(results)
+        if equations is not None:
+            # Variables that the problem's equations determine (`residuals == 0`) change with the operating point, too:
+            # by the implicit function theorem, by -(dR/dv)^-1 dR/dchanges. This is a formula, exact at each iterate.
+            residuals, unknowns = equations
+            [inputs] = [i for i in _unsolved.get_inputs(unknowns) if i.node.fn is None]
+            changes_of_unknowns = -np.linalg.solve(
+                _unsolved.jacobian_formula(residuals, inputs),
+                _unsolved.jacobian_formula(residuals, changes),
+            )
+            by_unknowns = _unsolved.jacobian_formula(y, inputs) @ changes_of_unknowns
+            jacobian = jacobian + np.reshape(by_unknowns, np.shape(jacobian))
         # What `run()` sets
         self.__dict__.update(
             {
@@ -331,6 +347,13 @@ class _StabilityDerivatives:
             for i, name in enumerate(radians)
         }
         return results, derivatives
+
+    def _get_equations(self, results: dict) -> tuple | None:
+        """
+        Return the residuals that `run()` added to the user's `Opti` as equations, and the variables that they determine, or
+        None if there are none. See `_run_with_derivatives_in_optimization()`.
+        """
+        return None
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor

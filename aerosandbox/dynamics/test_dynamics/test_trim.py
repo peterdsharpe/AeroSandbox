@@ -501,6 +501,51 @@ def test_static_margin_without_derivatives_raises_an_error():
         trim.static_margin
 
 
+def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
+    """
+    `Trim` differentiates any analysis other than AVL exactly, also one of the user's: in one run on numbers with
+    derivatives, not one run for each unknown. One that needs plain numbers gets finite differences, with a warning.
+    """
+    import math
+
+    class UsersAnalysis:
+        n_runs = 0
+
+        def __init__(self, airplane, op_point):
+            self.analysis = SimpleAero(airplane, op_point)
+
+        def run(self):
+            UsersAnalysis.n_runs += 1
+            return self.analysis.run()
+
+    class NeedsNumbers(UsersAnalysis):
+        def run(self):
+            math.sin(self.analysis.op_point.alpha_deg)  # A plain number only
+            return super().run()
+
+    def trim(analysis):
+        return asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=14.0),
+            mass_props=mass_props,
+            controls=["Elevator", "Aileron", "Rudder"],
+            analysis=analysis,
+        )
+
+    expected = trim(SimpleAero)
+    exact = trim(UsersAnalysis)
+    n_exact, UsersAnalysis.n_runs = UsersAnalysis.n_runs, 0
+    with pytest.warns(UserWarning, match=r"NeedsNumbers.run\(\) needs numbers"):
+        differences = trim(NeedsNumbers)
+    assert n_exact < UsersAnalysis.n_runs
+    for result in (exact, differences):
+        assert result.op_point.alpha_deg == pytest.approx(
+            expected.op_point.alpha_deg, abs=1e-6
+        )
+        for name, deflection in expected.deflections_deg.items():
+            assert result.deflections_deg[name] == pytest.approx(deflection, abs=1e-6)
+
+
 def test_bad_input_raises_an_error():
     kwargs = dict(
         airplane=make_airplane(),
