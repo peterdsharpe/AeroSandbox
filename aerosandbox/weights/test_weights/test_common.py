@@ -1371,7 +1371,7 @@ def test_substitute_solution():
         analysis_specific_options={"a": {"b": (chord, None)}},
     )
     solved = wing.deepcopy().substitute_solution(sol, inplace=False)
-    assert isinstance(wing.xsecs[0].chord, cas.MX)
+    assert np.is_symbolic(wing.xsecs[0].chord)
     assert wing.substitute_solution(sol) is None
     for result in (solved, wing):
         assert result.name == "Wing"

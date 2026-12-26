@@ -207,7 +207,7 @@ def test_frozen_variables(by, freeze_style):
     assert sol(frozen) == 5
     assert sol(vector) == pytest.approx([2, 2, 2])
     assert sol(free) == pytest.approx(1 if by == "all" else 5)
-    assert isinstance(frozen, cas.MX) == (freeze_style == "parameter")
+    assert np.is_symbolic(frozen) == (freeze_style == "parameter")
 
     with pytest.raises(RuntimeError, match="infeasible"):
         opti.variable(init_guess=5, freeze=True, lower_bound=6)

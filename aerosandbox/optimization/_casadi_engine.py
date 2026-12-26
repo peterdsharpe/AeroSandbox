@@ -30,8 +30,6 @@ from aerosandbox.optimization._engine import Engine, Problem, Values
 if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode() == 0:
     cas.GlobalOptions.setNumpyMode(-1)
 
-u.Unsolved.reported_class = cas.MX
-
 
 def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
     """

@@ -126,7 +126,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 
 **Code that uses CasADi**
 
-- Variables have the methods of NumPy's arrays, not those of `casadi.MX`: write `x.size` for `x.numel()`. `isinstance(x, casadi.MX)` is still true for them, and CasADi's own functions, such as `casadi.vertcat(x, y)`, still take them.
+- Variables have the methods of NumPy's arrays, not those of `casadi.MX`: write `x.size` for `x.numel()`. `isinstance(x, casadi.MX)` is false for them: to leave out what has no variable in it, ask `np.is_symbolic(x)`. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take them.
 - `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array.
 - `aerosandbox.numpy` no longer takes the type `casadi.SX`. `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
 - CasADi does not take our `Opti` in place of its own, as in `casadi.Opti.value(opti, x)`, and `isinstance(opti, casadi.Opti)` is false.
