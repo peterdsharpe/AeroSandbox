@@ -46,7 +46,9 @@ module nor the stub of `aerosandbox.numpy` imports PyTorch or JAX.
 
 from typing import Any, Protocol, Sequence
 import numpy as _onp
-from aerosandbox.numpy._unsolved import Unsolved as Unsolved  # Public here, for annotations
+
+# Public here, for annotations
+from aerosandbox.numpy._unsolved import Unsolved as Unsolved
 
 # =============================================================================
 # BUILDING BLOCKS (internal use)

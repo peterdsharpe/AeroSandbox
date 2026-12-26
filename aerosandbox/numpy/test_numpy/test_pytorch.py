@@ -632,7 +632,9 @@ add_function(buckling.plate_buckling_critical_load, [2, 0.1, 0.002, 70e9])
 ##### Models
 
 
-def make_table(method: Literal["bspline", "linear", "nearest"]) -> asb.InterpolatedModel:
+def make_table(
+    method: Literal["bspline", "linear", "nearest"],
+) -> asb.InterpolatedModel:
     a, b = np.linspace(0, 1, 6), np.linspace(1, 2, 7)
     return asb.InterpolatedModel(
         {"a": a, "b": b}, np.outer(np.sin(3 * a), b**2), method=method
@@ -1040,7 +1042,9 @@ def test_single_precision(name):
         arrays = [torch.as_tensor(array) for array in get_arrays(function(list(x)))]
         assert all(array.dtype == dtype for array in arrays)
         # The sizes of the results differ by orders of magnitude
-        total = torch.stack([(torch.abs(array) + 1e-3).log().sum() for array in arrays]).sum()
+        total = torch.stack(
+            [(torch.abs(array) + 1e-3).log().sum() for array in arrays]
+        ).sum()
         (gradient,) = torch.autograd.grad(total, x)
         results.append(onp.array([total.item(), *(gradient.numpy() * x0)]))
     assert results[0] == pytest.approx(results[1], rel=1e-3, abs=1e-3)

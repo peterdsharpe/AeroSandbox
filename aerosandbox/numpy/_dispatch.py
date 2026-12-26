@@ -99,7 +99,7 @@ def _dispatch(function, path: str):
 LAZY_NAMES = {"f2py", "testing"} & set(_numpy.__all__)
 
 
-def _namespace(module: types.ModuleType, path: str = "") -> Any:  # Its names are made here
+def _namespace(module: types.ModuleType, path: str = "") -> Any:
     result: Any = types.ModuleType(module.__name__, module.__doc__)
     result.__all__ = [name for name in module.__all__ if name not in LAZY_NAMES]
     for name in result.__all__:
