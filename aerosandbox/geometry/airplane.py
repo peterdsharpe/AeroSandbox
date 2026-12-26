@@ -310,6 +310,11 @@ class Airplane(AeroSandboxObject):
         )
         propulsor_meshes = [_mesh_propulsor(prop) for prop in airplane.propulsors]
 
+        def get_color(component, default: str | None = None):
+            # (Objects from old files may not have this attribute.)
+            color = getattr(component, "color", None)
+            return default if color is None else color
+
         if backend == "matplotlib":
             import matplotlib.pyplot as plt
             import aerosandbox.tools.pretty_plots as p
@@ -339,11 +344,6 @@ class Airplane(AeroSandboxObject):
                 ax.xaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.yaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.zaxis.pane.set_alpha(set_background_pane_alpha)
-
-            def get_color(component, default: str):
-                # (Objects from old files may not have this attribute.)
-                color = getattr(component, "color", None)
-                return default if color is None else color
 
             points, faces = mesh_utils.stack_meshes(*meshes)
             if len(faces) > 0:
@@ -411,11 +411,28 @@ class Airplane(AeroSandboxObject):
 
         points, faces = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
 
+        ### The color of each face (red, green, blue, and alpha, from 0 to 255), if any component has one
+        components = [*airplane.wings, *airplane.fuselages, *airplane.propulsors]
+        face_colors = None
+        if any(get_color(component) is not None for component in components):
+            from matplotlib.colors import to_rgba
+
+            face_colors = np.repeat(
+                [
+                    to_rgba(get_color(component, "lightgray"))
+                    for component in components
+                ],
+                [len(mesh[1]) for mesh in (*meshes, *propulsor_meshes)],
+                axis=0,
+            )
+            face_colors = np.round(255 * face_colors).astype("uint8")
+
         if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
 
             fig = Figure3D()
             show_kwargs = {"show": show, **show_kwargs}
+            show = show_kwargs.pop("show")
             for f in faces:
                 fig.add_quad(
                     (
@@ -426,7 +443,18 @@ class Airplane(AeroSandboxObject):
                     ),
                     outline=False,
                 )
-            return fig.draw(**show_kwargs)
+            fig = fig.draw(show=False, **show_kwargs)
+            if face_colors is not None:  # Each face is divided into two triangles
+                fig.update_traces(
+                    facecolor=[
+                        f"rgba({r}, {g}, {b}, {a / 255})"
+                        for r, g, b, a in np.repeat(face_colors, 2, axis=0)
+                    ],
+                    selector={"type": "mesh3d"},
+                )
+            if show:
+                fig.show()
+            return fig
 
         elif backend == "pyvista":
             with optional_package():
@@ -440,6 +468,9 @@ class Airplane(AeroSandboxObject):
                 "show_grid": True,
                 **show_kwargs,
             }
+            if face_colors is not None:
+                fig.cell_data["color"] = face_colors
+                show_kwargs = {"scalars": "color", "rgb": True, **show_kwargs}
             if show:
                 fig.plot(**show_kwargs)
             return fig
@@ -448,7 +479,13 @@ class Airplane(AeroSandboxObject):
             with optional_package():
                 import trimesh as tri
 
-            fig = tri.Trimesh(points, faces)
+            if face_colors is not None:
+                face_colors = np.concatenate([face_colors, face_colors])
+            fig = tri.Trimesh(
+                points,
+                np.concatenate([faces[:, [0, 1, 2]], faces[:, [2, 3, 0]]]),
+                face_colors=face_colors,
+            )
             if show:
                 fig.show(**show_kwargs)
             return fig
@@ -999,7 +1036,7 @@ class Airplane(AeroSandboxObject):
         control_surface_deflection_mappings : dict[str, float]
             A dictionary mapping control surface names to deflections.
 
-            * Keys: Control surface names.
+            * Keys: Control surface names. A name that no control surface has gives a `ValueError`.
 
             * Values: Deflections, in degrees. Downwards-positive, following typical
               convention.
@@ -1009,6 +1046,16 @@ class Airplane(AeroSandboxObject):
         Airplane
             A copy of the airplane with the specified control surface deflections applied.
         """
+        names = [
+            name for wing in self.wings for name in wing.get_control_surface_names()
+        ]
+        for name in control_surface_deflection_mappings:
+            if name not in names:
+                raise ValueError(
+                    f"The airplane '{self.name}' has no control surface with the name {name!r}. "
+                    f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
+                )
+
         deflected_airplane = copy.deepcopy(self)
 
         for name, deflection in control_surface_deflection_mappings.items():
@@ -1508,7 +1555,7 @@ class Airplane(AeroSandboxObject):
         <mass_unit_to_kg>1</mass_unit_to_kg>
     </Units>
     <Plane>
-        <Name>{self.name}</Name>
+        <Name></Name>
         <Description></Description>
         <Inertia>
         </Inertia>
@@ -1519,6 +1566,7 @@ class Airplane(AeroSandboxObject):
 
         root = ET.fromstring(base_xml)
         plane = root.find("Plane")
+        plane.find("Name").text = self.name
 
         ### Add point masses
         inertia = plane.find("Inertia")

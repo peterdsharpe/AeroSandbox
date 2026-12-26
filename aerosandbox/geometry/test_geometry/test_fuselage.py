@@ -459,6 +459,22 @@ def test_projected_area_of_a_cone():
         assert fuselage.x_centroid_projected() == pytest.approx(2)
 
 
+def test_AeroBuildup_of_a_duct():
+    """A body that folds back gave NaN if its ends are at the same place, and a CD of 1e8 if they are 1 cm apart."""
+    duct = asb.Fuselage(
+        name="Nacelle",
+        xsecs=[
+            asb.FuselageXSec([x, 0, 0], radius=radius)
+            for x, radius in [(3, 0.7), (0, 0.75), (0.1, 0.9), (3.01, 0.72)]
+        ],
+    )
+    op_point = asb.OperatingPoint(velocity=60)
+    with pytest.raises(ValueError, match="'Nacelle' folds back on itself"):
+        asb.AeroBuildup(asb.Airplane(fuselages=[duct]), op_point).run()
+    duct.xsecs = duct.xsecs[1:]
+    asb.AeroBuildup(asb.Airplane(fuselages=[duct]), op_point).run()
+
+
 def test_AeroBuildup_of_a_vertical_pod():
     """
     A vertical pod in the wind has the drag of a cylinder across the flow. Before, this drag was NaN.

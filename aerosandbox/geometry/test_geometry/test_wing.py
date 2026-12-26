@@ -634,6 +634,7 @@ def test_subdivided_wing_keeps_its_shape():
             for y, c, t in [(0, 2, 8), (5, 0.4, -2)]
         ],
     )
+    wing.xsecs[0].control_surfaces = [asb.ControlSurface("flap")]
     subdivided = wing.subdivide_sections(4)
     trailing_edge = np.stack(subdivided.mesh_line(x_nondim=1), axis=0)
     assert np.allclose(np.diff(trailing_edge, 2, axis=0), 0)
@@ -642,7 +643,9 @@ def test_subdivided_wing_keeps_its_shape():
 
     for xsec in subdivided.xsecs:  # These do not belong to the original
         xsec.twist = 99
+    subdivided.set_control_surface_deflections({"flap": 10})
     assert [xsec.twist for xsec in wing.xsecs] == [8, -2]
+    assert wing.xsecs[0].control_surfaces[0].deflection == 0
 
     aero = asb.VortexLatticeMethod(
         asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha=2)

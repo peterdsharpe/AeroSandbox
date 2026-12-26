@@ -225,10 +225,12 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
         # The root has no twist, as XFLR5 always puts its quarter-chord point at y = 0.
         fin = make_tapered_wing(([4, 0, 0.1], 0.5, 0), ([4.2, 0.2, 0.8], 0.3, 5))
 
-    xml = Airplane(wings=[mainwing, elevator, fin]).export_XFLR5_xml(
+    xml = Airplane("Fish & <Chips>", wings=[mainwing, elevator, fin]).export_XFLR5_xml(
         tmp_path / "airplane.xml", mainwing=mainwing, elevator=elevator, fin=fin
     )
-    wing_xmls = ET.fromstring(xml).find("Plane").findall("wing")
+    plane = ET.fromstring(xml).find("Plane")
+    assert plane.find("Name").text == "Fish & <Chips>"
+    wing_xmls = plane.findall("wing")
     assert (wing_xmls[2].find("isDoubleFin").text == "true") == twin_fins
 
     for wing, wing_xml in zip([mainwing, elevator, fin], wing_xmls):
@@ -402,6 +404,36 @@ def test_draw_with_every_kind_of_color(color):
     airplane.draw_wireframe(show=False)
 
 
+@pytest.mark.parametrize("backend", ["pyvista", "plotly", "trimesh"])
+def test_colors_in_other_backends(backend):
+    """Each face has the color of its component, or light gray. Before, only Matplotlib used the colors."""
+    pytest.importorskip(backend)
+    airplane = make_airplane_with_rotors(color="red")
+    airplane.propulsors[0].color = (0, 0, 1, 0.2)
+    figure = airplane.draw(backend=backend, show=False)
+
+    if backend == "pyvista":
+        colors, centers = figure.cell_data["color"], figure.cell_centers().points
+    elif backend == "plotly":
+        (mesh,) = [trace for trace in figure.data if trace.type == "mesh3d"]
+        colors = [[float(x) for x in c[5:-1].split(",")] for c in mesh.facecolor]
+        colors = np.array(colors) * np.array([1, 1, 1, 255])
+        points = np.stack([mesh.x, mesh.y, mesh.z], axis=1)
+        centers = np.mean(points[np.stack([mesh.i, mesh.j, mesh.k])], axis=0)
+    else:
+        colors, centers = figure.visual.face_colors, figure.triangles_center
+
+    ### The rotors are at y = -1.5 and 1.5, and the gray cylinder is in front of the wing
+    x, y, _ = centers.T
+    for color, is_there in [
+        ([255, 0, 0, 255], (np.abs(y) < 1.01) & (x >= 0)),
+        ([0, 0, 255, 51], y < -1.1),
+        ([211, 211, 211, 255], (y > 1.1) | (x < -0.1)),
+    ]:
+        assert np.any(is_there)
+        assert np.allclose(colors[is_there], color)
+
+
 def test_draw_airplane_without_wings_and_fuselages():
     airplane = Airplane(
         propulsors=make_airplane_with_rotors().propulsors, s_ref=1, c_ref=1, b_ref=1
@@ -493,6 +525,8 @@ def test_draw_shows_control_surface_deflections():
     for thing in (airplane, deflected_airplane):  # The original stays as it is
         (surface,) = thing.wings[0].xsecs[0].control_surfaces
         assert surface.deflection == (30 if thing is deflected_airplane else 0)
+    with pytest.raises(ValueError, match="no control surface with the name 'flpa'"):
+        airplane.with_control_deflections({"flpa": 30})
 
 
 def test_draw_parts():

@@ -40,6 +40,10 @@ class Wing(AeroSandboxObject):
 
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
+
+    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
+    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
+    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
     """
 
     def __init__(
@@ -1671,6 +1675,8 @@ class Wing(AeroSandboxObject):
                 )
 
         new_xsecs.append(copy.copy(self.xsecs[-1]))
+        for xsec in new_xsecs:  # So that each can be deflected on its own
+            xsec.control_surfaces = [surf.copy() for surf in xsec.control_surfaces]
 
         return Wing(
             name=self.name,
