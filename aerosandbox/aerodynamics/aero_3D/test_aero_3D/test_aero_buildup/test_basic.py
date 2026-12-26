@@ -1727,16 +1727,16 @@ def test_many_operating_points(monkeypatch):
     For NumPy arrays, NeuralFoil gets the analyses in blocks: all in one call would need gigabytes of memory for some
     thousand operating points. The results are the same.
     """
-    import neuralfoil as nf
+    from aerosandbox.geometry.airfoil import _neuralfoil_block
 
-    original = nf.get_aero_from_kulfan_parameters
+    original = _neuralfoil_block._run
     cases = []
 
-    def counted(*args, **kwargs):
-        cases.append(np.length(kwargs["alpha"]))
-        return original(*args, **kwargs)
+    def counted(X, n, *args):
+        cases.append(n)
+        return original(X, n, *args)
 
-    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+    monkeypatch.setattr(_neuralfoil_block, "_run", counted)
 
     def run(alpha, flap):
         airplane = make_wing_airplane(airfoil="naca2412", flap=flap)
@@ -1746,8 +1746,8 @@ def test_many_operating_points(monkeypatch):
     n = 1003  # Above 1000, each stability derivative has its own run
     alpha, flap = np.linspace(-5, 10, n), np.linspace(5, -5, n)
     many = run(alpha, flap)
-    assert sum(cases) > 20 * n
-    assert max(cases) <= 2000
+    assert sum(cases) >= n  # With the derivatives, in one run
+    assert max(cases) <= _neuralfoil_block.N_POINTS
 
     few = [0, 500, n - 1]
     aero = run(alpha[few], flap[few])

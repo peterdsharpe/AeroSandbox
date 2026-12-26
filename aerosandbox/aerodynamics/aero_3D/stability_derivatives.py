@@ -9,6 +9,7 @@ from aerosandbox.common import (
     _runs_on_batches,
     check_options,
     find_in,
+    map_arrays,
     map_tensors,
 )
 from aerosandbox.performance import OperatingPoint
@@ -168,27 +169,34 @@ class _StabilityDerivatives:
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
-        # Of the finite differences. JAX has only single precision by default.
-        # The plan: exact derivatives, by automatic differentiation in forward mode, once they cost no more than these
-        # differences. In 2026-12, they made `AeroBuildup` 6 times slower with numbers, and an
-        # optimization with a limit on `x_np` up to 10 times. (Commit 0ff3fa0e has them.)
-        step = np.radians(0.001 if dtype is None else 0.03)
+        radians = {name: radian for name, radian in radians.items() if is_needed[name]}
+        coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
-        incremented_op_points = {}
-        for name, radian in radians.items():
-            if is_needed[name]:
+        if find_in(self, np.library_of) is None and self._has_exact_derivatives():
+            results, derivatives = self._run_with_derivatives(coefficients, radians)
+        else:
+            # Of the finite differences. JAX has only single precision by default.
+            step = np.radians(0.001 if dtype is None else 0.03)
+
+            incremented_op_points = {}
+            for name, radian in radians.items():
                 op_point = self.op_point.copy()
                 # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
                 setattr(op_point, name, getattr(op_point, name) + step * radian)
                 incremented_op_points[name] = op_point
 
-        results, incremented_results = self._run_at(incremented_op_points)
+            results, incremented_results = self._run_at(incremented_op_points)
+            derivatives = {
+                name: {
+                    coefficient: (incremented_results[name][coefficient] - results[coefficient]) / step
+                    for coefficient in coefficients
+                }
+                for name in radians
+            }
 
-        for name in incremented_op_points:
-            for coefficient in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
-                results[coefficient + name[0]] = (  # Such as "CLa"
-                    incremented_results[name][coefficient] - results[coefficient]
-                ) / step
+        for name in radians:
+            for coefficient in coefficients:
+                results[coefficient + name[0]] = derivatives[name][coefficient]  # Such as "CLa"
 
             if name in ("alpha", "beta"):
                 key, moment, force, length = {
@@ -200,6 +208,55 @@ class _StabilityDerivatives:
                 results[key] = self.xyz_ref[0] - results[moment] / force * length
 
         return _Results(_float_results(results))
+
+    def _has_exact_derivatives(self) -> bool:
+        """Whether `run()` works on numbers with derivatives, see `_run_with_derivatives()`."""
+        return True
+
+    def _run_with_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """
+        Run the analysis once, on numbers that carry their derivatives by changes of the operating point (automatic
+        differentiation in forward mode, see `aerosandbox.numpy._dual`). These are exact.
+
+        Parameters
+        ----------
+        coefficients : list[str]
+            The keys of the results to differentiate.
+        radians : dict
+            For each attribute of the operating point, the change of it that a change of 1 stands for.
+
+        Returns
+        -------
+        tuple[dict[str, Any], dict[str, dict[str, Any]]]
+            The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
+        """
+        from aerosandbox.numpy import _dual
+
+        k = len(radians)
+        analysis = self.copy()
+        analysis.op_point = self.op_point.copy()
+        for i, (name, radian) in enumerate(radians.items()):
+            value = getattr(self.op_point, name)
+            shape = np.broadcast_shapes(np.shape(value), np.shape(radian))
+            tangent = np.zeros((k,) + shape)
+            tangent[i] = radian
+            setattr(analysis.op_point, name, _dual.make(np.broadcast_to(value, shape), tangent))
+        results = analysis.run()
+        derivatives = {
+            name: {
+                coefficient: _dual.tangent_of(results[coefficient], k)[i]
+                for coefficient in coefficients
+            }
+            for i, name in enumerate(radians)
+        }
+        # What `run()` sets, but as plain numbers
+        attributes = map_arrays(_dual.get_value, vars(analysis), ("dual",))
+        self.__dict__.update(
+            {k: v for k, v in attributes.items() if k not in ("op_point", "airplane")}
+        )
+        return map_arrays(_dual.get_value, results, ("dual",)), derivatives
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

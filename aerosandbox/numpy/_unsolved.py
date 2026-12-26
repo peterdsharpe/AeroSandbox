@@ -251,18 +251,23 @@ class Operation:
     A function that NumPy lacks, and that is a single step for an optimizer.
 
     `compute` gives its value for NumPy arrays, `to_casadi` its graph for matrices of CasADi, and `formula` does the same
-    as `compute` with the functions of `aerosandbox.numpy` only, for PyTorch and JAX.
+    as `compute` with the functions of `aerosandbox.numpy` only, for PyTorch and JAX. `forward`, if given, does it for
+    numbers with derivatives (see `_dual.py`), faster than `formula`.
     """
 
-    def __init__(self, name: str, compute, to_casadi, formula=None):
+    def __init__(self, name: str, compute, to_casadi, formula=None, forward=None):
         self.__name__, self.compute, self.to_casadi = name, compute, to_casadi
-        self.formula = formula or compute
+        self.formula, self.forward = formula or compute, forward
 
     def __call__(self, *args):
         library = library_of(args)
         if library == "unsolved":
             return record(self, *args)
-        return self.compute(*args) if library is None else self.formula(*args)
+        if library is None:
+            return self.compute(*args)
+        if library == "dual" and self.forward is not None:
+            return self.forward(*args)
+        return self.formula(*args)
 
 
 def put(x, i, new):

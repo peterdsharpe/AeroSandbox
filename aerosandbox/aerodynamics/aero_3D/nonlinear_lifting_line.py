@@ -720,6 +720,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             CL_over_CD=self.CL_over_CD,
         )
 
+    def _has_exact_derivatives(self) -> bool:
+        """Its solver is an `Opti` of its own, which takes no numbers with derivatives. See `_StabilityDerivatives`."""
+        return False
+
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]
     ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:

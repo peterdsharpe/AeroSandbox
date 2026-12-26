@@ -393,7 +393,28 @@ def _to_formula(inputs: list, model_size: str) -> np.ndarray:
     return anp.stack([anp.reshape(aero[key], -1) for key in OUTPUTS], axis=1)
 
 
-_neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula)
+def _forward(inputs: list, model_size: str):
+    """The outputs for numbers with derivatives (see `aerosandbox.numpy._dual`): the slopes of the block along them."""
+    from aerosandbox.numpy._dual import Dual, values
+
+    X = np.stack(np.broadcast_arrays(*[np.ravel(values(x)) for x in inputs]))
+    X, n = X.astype(float), X.shape[1]
+    active = tuple(i for i, x in enumerate(inputs) if type(x) is Dual)
+    k = len(inputs[active[0]].tangent)
+    T = np.stack(
+        [np.broadcast_to(inputs[i].tangent.reshape(k, -1), (k, n)) for i in active],
+        axis=1,
+    )  # [direction, active input, point]
+    Y, dY = np.empty((n, N_OUTPUTS)), np.empty((k, n, N_OUTPUTS))
+    for i in range(0, n, N_POINTS):  # In parts, as in an optimization, for less memory
+        part = slice(i, i + N_POINTS)
+        X_part = np.ascontiguousarray(X[:, part])
+        (Y[part], J, *_), _ = _run(X_part.tobytes(), X_part.shape[1], model_size, active)
+        dY[:, part] = np.einsum("pao,kap->kpo", J, T[:, :, part])
+    return Dual(Y, dY)
+
+
+_neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula, _forward)
 
 
 def evaluate_neuralfoil_fast(
