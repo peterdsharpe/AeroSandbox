@@ -391,6 +391,8 @@ class _NeuralFoil(NamedTuple):
     model_size: str
     name = "neuralfoil"
     n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
+    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better
+    max_active = 6
 
     @property
     def max_points(self):

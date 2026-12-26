@@ -13,8 +13,8 @@ A model is hashable, and has:
   the sum of g * Y, for g [point, output], and `sweep.nbytes` the memory that the sweep keeps;
 - `tensors(X: bytes, n: int, active: tuple) -> (Y, D1, D2, D3)`, optionally: the outputs, and their derivatives
   [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
-- `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than `MAX_ACTIVE`, the outputs as a graph
-  of CasADi, from one column per input. It may raise an error instead.
+- `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
+  outputs as a graph of CasADi, from one column per input. It may raise an error instead.
 """
 
 import functools
@@ -57,8 +57,6 @@ class _NewestRuns(threading.local):
 
 newest_runs = _NewestRuns()
 _newest_tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
-# With more active inputs, the tensors of third derivatives get too large, and a model's own formulas do better
-MAX_ACTIVE = 6
 _blocks = {}
 _live = weakref.WeakValueDictionary()  # All blocks, by the hash of their function of CasADi
 _kept = set()  # Blocks in expressions that users got, which do not keep them alive
@@ -193,7 +191,8 @@ class _Block(cas.Callback):
         """
         n, model, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        if hasattr(model, "tensors") and len(active) <= MAX_ACTIVE:
+        limit = getattr(model, "max_active", None)
+        if hasattr(model, "tensors") and (limit is None or len(active) <= limit):
             f = cas.Function("values", inputs[:1], [_get_tensor(0, n, model, active)(inputs[0])])
         else:
             columns = [cas.MX.sym("x", n) for _ in range(model.n_inputs)]
