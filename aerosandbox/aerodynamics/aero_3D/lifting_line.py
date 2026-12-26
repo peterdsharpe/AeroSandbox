@@ -746,7 +746,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             vortex_strengths = -np.linalg.solve(
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
-        is_symbolic = np.is_casadi_type(AIC @ vortex_strengths + V_normal)
+        is_symbolic = np.is_symbolic(AIC @ vortex_strengths + V_normal)
         for step in range(12 if is_symbolic else 80):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
             largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
@@ -781,7 +781,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
-        if not np.is_casadi_type(vortex_strengths):
+        if not np.is_symbolic(vortex_strengths):
             CL_error = np.max(
                 np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"])
             )

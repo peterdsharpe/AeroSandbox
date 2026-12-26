@@ -264,7 +264,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         point_moment = np.zeros(N)
         point_shear = np.zeros(N)
         for y_point, force in bending_point_forces.items():
-            if not np.is_casadi_type([y_point, length]) and not 0 <= y_point <= length:
+            if not np.is_symbolic([y_point, length]) and not 0 <= y_point <= length:
                 raise ValueError(
                     f"Got a point load at y = {y_point} m, which is not on the spar (0 to {length} m)."
                 )

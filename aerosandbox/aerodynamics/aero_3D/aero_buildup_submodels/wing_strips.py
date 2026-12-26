@@ -294,11 +294,7 @@ class WingStrips:
         wing_MAC = wing.mean_aerodynamic_chord()
         has_two_halves = wing._has_two_halves()
         end_chords = [wing.xsecs[0].chord, wing.xsecs[-1].chord]
-        if (
-            wing.symmetric
-            or has_two_halves is not False
-            or np.is_casadi_type(end_chords)
-        ):
+        if wing.symmetric or has_two_halves is not False or np.is_symbolic(end_chords):
             wing_taper = wing.taper_ratio()
         else:
             # No end of this wing is the root, so take the wider one: its mirror image, which starts at the other end, has
@@ -509,7 +505,7 @@ class WingStrips:
             / wing["relative_AR_equal"]
             + tall(side) @ wide(side) / wing["relative_AR_opposite"]
         ) / (np.pi * wing["oswalds_efficiency"] * wing["span"] ** 2)
-        if np.is_casadi_type(wing["has_two_halves"]):
+        if np.is_symbolic(wing["has_two_halves"]):
             return [
                 np.where(wing["has_two_halves"], a, b)
                 for a, b in ((two_halves, 0), (0, one_sided))
@@ -564,14 +560,14 @@ def _get_widths(y) -> list:
 
 def _is_zero(x) -> bool:
     """Return whether a number, or all of an array, is known to be zero. For optimization variables, this is False."""
-    return x.is_zero() if np.is_casadi_type(x) else bool(np.all(x == 0))
+    return x.is_zero() if np.is_symbolic(x) else bool(np.all(x == 0))
 
 
 def _are_equal(a, b) -> bool:
     """Return whether two objects are known to be equal. For different optimization variables, this is False."""
     if a is b:
         return True
-    if np.is_casadi_type(getattr(a, "__dict__", a)) or np.is_casadi_type(
+    if np.is_symbolic(getattr(a, "__dict__", a)) or np.is_symbolic(
         getattr(b, "__dict__", b)
     ):
         return False
@@ -582,7 +578,7 @@ def _is_uncambered(airfoil: Airfoil, control_surfaces: list[ControlSurface]) -> 
     """Return whether an airfoil is known to have no camber, and no deflected control surfaces."""
     return (
         all(_is_zero(surf.deflection_deg) for surf in control_surfaces)
-        and not np.is_casadi_type(airfoil.__dict__)
+        and not np.is_symbolic(airfoil.__dict__)
         and not _has_own_aerodynamics(airfoil)  # That may have lift anyway
         and np.allclose(airfoil.local_camber(), 0)
     )

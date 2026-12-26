@@ -13,4 +13,4 @@ def test_numpy_functions_on_casadi_types_give_no_warning():
         warnings.simplefilter("error")
         y = np.exp(x) + np.sind(x)
 
-    assert np.is_casadi_type(y)
+    assert np.is_symbolic(y)

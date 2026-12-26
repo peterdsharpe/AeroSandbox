@@ -1,3 +1,4 @@
+from aerosandbox import _version5
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis, AeroSandboxObject
 from aerosandbox.geometry import Airplane, Wing, Fuselage
@@ -10,6 +11,11 @@ from collections.abc import MutableMapping
 from functools import cached_property, partial
 from dataclasses import dataclass
 from abc import abstractmethod, ABC
+
+_version5.warn(
+    "The module `aerosandbox.aerodynamics.aero_3D.linear_potential_flow`, which was never finished, is gone in "
+    "AeroSandbox 5.0."
+)
 
 
 ### Define some helper functions that take a vector and make it a Nx1 or 1xN, respectively.

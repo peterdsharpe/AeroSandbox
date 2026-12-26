@@ -325,7 +325,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     b.xyz_le[0] - a.xyz_le[0],
                     b.xyz_le[0] + b.chord - a.xyz_le[0] - a.chord,
                 ]
-                if np.is_casadi_type(shape, recursive=True):
+                if np._is_symbolic(shape, recursive=True):
                     continue
                 span, shift_of_LE, shift_of_TE = np.abs(shape)
                 if wing._section_has_span(i) and (
@@ -492,7 +492,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ### Check that the wings are on the right side of the ground or the water surface
         def is_any_above(z1, z2):
             difference = z1 - z2
-            return not np.is_casadi_type(difference) and np.any(difference >= 0)
+            return not np.is_symbolic(difference) and np.any(difference >= 0)
 
         if self.ground_effect and is_any_above(
             self.ground_effect_height, collocation_points[:, 2]
@@ -520,7 +520,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     sections = _get_sections(
                         other, (1, -1) if wing.symmetric or other.symmetric else (1,)
                     )
-                    if i == j or np.is_casadi_type(
+                    if i == j or np._is_symbolic(
                         [end, further, sections], recursive=True
                     ):
                         continue
@@ -606,7 +606,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         machs = op_points[0].mach()
         if np.length(machs) == 1:
             groups = [(np.reshape(machs, -1)[0], np.arange(n_columns))]
-        elif np.is_casadi_type(machs):
+        elif np.is_symbolic(machs):
             groups = [
                 (machs[i], np.arange(i, n_columns, n_points)) for i in range(n_points)
             ]
@@ -863,7 +863,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         # equation, whose solutions we know. So stretch the flow field in x, and then divide
         # u = phi_x by B. (See Drela, "Flight Vehicle Aerodynamics", 2014, Chapter 8. AVL does the
         # same.)
-        if not np.is_casadi_type(mach) and mach >= 1:
+        if not np.is_symbolic(mach) and mach >= 1:
             raise ValueError(
                 f"VortexLatticeMethod can't analyze supersonic flow, but the Mach number is {mach:.3g}."
             )
@@ -896,7 +896,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         def compute(z):
             left, right = self.left_vortex_vertices, self.right_vortex_vertices
             inputs = [z, points, left, right, mach, *cores.values()]
-            if np.is_casadi_type(inputs, recursive=True):
+            if np._is_symbolic(inputs, recursive=True):
                 return compute_rows(z, slice(None))
             # In blocks that fit into the processor's cache, this takes about half the time
             n_rows = max(1, 20_000 // len(left))

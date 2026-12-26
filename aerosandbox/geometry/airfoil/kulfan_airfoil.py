@@ -606,7 +606,7 @@ class KulfanAirfoil(Airfoil):
         # else. So, leave them out if only the forces are needed, at Mach numbers that are known to be low.
         include_boundary_layer = (
             not self._only_forces
-            or np.is_casadi_type(mach)
+            or np.is_symbolic(mach)
             or not np.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS  # Also for NaN
         )
 
@@ -1245,7 +1245,7 @@ class KulfanAirfoil(Airfoil):
         KulfanAirfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
-        if np.is_casadi_type(blend_fraction):
+        if np.is_symbolic(blend_fraction):
             return _VariableBlend(self, airfoil, blend_fraction)
 
         if not isinstance(airfoil, KulfanAirfoil):
@@ -1343,7 +1343,7 @@ def _get_line(airfoil: Airfoil) -> tuple | None:
         kulfan.leading_edge_weight,
         kulfan.TE_thickness,
     ]
-    if np.is_casadi_type(parameters):
+    if np.is_symbolic(parameters):
         return None
     return 0.0, [float(x) for x in parameters], None
 

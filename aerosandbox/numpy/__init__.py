@@ -37,9 +37,32 @@ _LAZY_NAMES = {"f2py", "testing"} & set(_onp.__all__)
 globals().update({k: getattr(_onp, k) for k in _onp.__all__ if k not in _LAZY_NAMES})
 
 
+# Modules that are gone in AeroSandbox 5.0. Importing one warns, so this module uses their contents from others.
+_GONE_MODULES = {
+    "determine_type",
+    "logicals",
+    "conditionals",
+    "arithmetic_monadic",
+    "arithmetic_dyadic",
+    "linalg_top_level",
+}
+
+
 def __getattr__(name: str):
     if name in _LAZY_NAMES:
         return getattr(_onp, name)
+    if (
+        name in _GONE_MODULES
+    ):  # Such as `np.logicals`, which warns at the user's line, not at that of `importlib`
+        import importlib
+        import warnings
+        from aerosandbox import _version5
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", _version5.Version5Warning)
+            module = importlib.import_module(f"{__name__}.{name}")
+        _version5.warn(module._MESSAGE)
+        return module
     if (
         name == "__all__"
     ):  # Only for `from aerosandbox.numpy import *`, which brings these names, too
@@ -84,14 +107,19 @@ from aerosandbox.numpy.typing import (
 )
 
 ### Export type detection utilities
-from aerosandbox.numpy.determine_type import is_casadi_type, is_iterable
+from aerosandbox.numpy._determine_type import (
+    _is_symbolic,
+    is_symbolic,
+    is_casadi_type,
+    is_iterable,
+)
 
 ### Overwrite some functions
 from aerosandbox.numpy.array import *
-from aerosandbox.numpy.arithmetic_monadic import *
-from aerosandbox.numpy.arithmetic_dyadic import *
+from aerosandbox.numpy._arithmetic_monadic import *
+from aerosandbox.numpy._arithmetic_dyadic import *
 from aerosandbox.numpy.calculus import *
-from aerosandbox.numpy.conditionals import *
+from aerosandbox.numpy._conditionals import *
 from aerosandbox.numpy.finite_difference_operators import *
 from aerosandbox.numpy.integrate import (
     cumulative_trapezoid,
@@ -104,10 +132,10 @@ from aerosandbox.numpy.integrate_discrete import (
     integrate_discrete_squared_curvature,
 )
 from aerosandbox.numpy.interpolate import *
-from aerosandbox.numpy.linalg_top_level import *
+from aerosandbox.numpy._linalg_top_level import *
 import aerosandbox.numpy.linalg as linalg
 from aerosandbox.numpy.linalg import outer
-from aerosandbox.numpy.logicals import *
+from aerosandbox.numpy._logicals import *
 from aerosandbox.numpy.rotations import *
 from aerosandbox.numpy.spacing import *
 from aerosandbox.numpy.surrogate_model_tools import *
@@ -115,6 +143,6 @@ from aerosandbox.numpy.trig import *
 
 ### Force-overwrite built-in Python functions.
 
-from aerosandbox.numpy.arithmetic_monadic import (
+from aerosandbox.numpy._arithmetic_monadic import (
     round,
 )  # TODO check that min, max are properly imported

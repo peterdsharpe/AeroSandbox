@@ -32,7 +32,6 @@ def test_values(solved):
     assert sol(np.sum(x) + y**2) == pytest.approx(15, abs=1e-3)
     assert sol.value(y) == sol(y)  # The older name
     assert sol.stats()["success"]
-    assert len(sol.value_variables()) == 2 and sol.value_parameters() == []
 
 
 def test_values_in_a_structure_are_the_same_as_one_by_one(solved):

@@ -493,10 +493,6 @@ reference:
         - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
         - {name: DynamicsRigidBody2DBody, include_inherited: true}
         - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
-        - kind: page
-          path: dynamics.utilities.lti_systems
-          summary: {name: dynamics.utilities.lti_systems, desc: "The largest speed or acceleration of an oscillation."}
-          contents: [dynamics.utilities.lti_systems.peak_of_harmonic_oscillation]
 
     - title: Missions, rules and costs
       desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.
@@ -600,7 +596,7 @@ reference:
         - kind: page
           path: numpy.helpers
           summary: {name: Small helpers, desc: "Length, type and shape of arrays that may contain variables, and more."}
-          contents: [length, is_casadi_type, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
+          contents: [length, is_symbolic, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
         - kind: page
           path: numpy.typing
           summary: {name: Type hints, desc: "The names of types in the signatures of AeroSandbox. Those with `Concrete` do not include variables."}
@@ -822,14 +818,11 @@ reference:
             - tools.python.lazy_import
         - kind: page
           path: visualization
-          summary: {name: visualization, desc: "3D figures with Plotly, and helpers for carpet plots."}
+          summary: {name: visualization, desc: "3D figures with Plotly."}
           contents:
             - visualization.plotly_Figure3D.Figure3D
             - visualization.plotly.plot_point_cloud
             - visualization.plotly.spy
-            - visualization.carpet_plot_utils.patch_nans
-            - visualization.carpet_plot_utils.remove_nans
-            - visualization.carpet_plot_utils.time_limit
         - docs
         - run_tests
 

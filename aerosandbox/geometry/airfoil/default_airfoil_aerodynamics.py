@@ -1,13 +1,10 @@
 import aerosandbox.numpy as np
-import warnings
+from aerosandbox import _version5
 from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
 
-warnings.warn(
-    "This file is deprecated and will be removed in the subsequent version of ASB.\n"
-    "You can use `asb.Airfoil.get_aero_from_neuralfoil()` instead\n"
-    "to get airfoil aerodynamics for any airfoil.",
-    DeprecationWarning,
-    stacklevel=2,
+_version5.warn(
+    "The module `aerosandbox.geometry.airfoil.default_airfoil_aerodynamics` is gone in AeroSandbox 5.0: use "
+    "`asb.Airfoil.get_aero_from_neuralfoil()`, for the aerodynamics of any airfoil."
 )
 
 

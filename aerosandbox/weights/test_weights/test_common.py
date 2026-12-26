@@ -364,6 +364,7 @@ _NOT_OBJECTS = {
     "OptiSol",
     "OptimizationState",
     "Timer",
+    "Version5Warning",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",

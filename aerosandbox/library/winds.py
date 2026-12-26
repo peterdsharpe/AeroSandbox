@@ -173,7 +173,7 @@ def wind_speed_world_95(altitude, *, latitude_deg, day_of_year):
     """
 
     lowest_altitude = altitudes_world[0]
-    if not np.is_casadi_type(altitude, recursive=False) and np.all(
+    if not np._is_symbolic(altitude, recursive=False) and np.all(
         np.array(altitude) < lowest_altitude
     ):
         raise ValueError(

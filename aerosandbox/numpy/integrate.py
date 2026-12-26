@@ -10,7 +10,7 @@ import aerosandbox.numpy as np
 import casadi as _cas
 import numpy as _onp
 from aerosandbox.numpy.array import _to_casadi
-from aerosandbox.numpy.determine_type import _casadi_axis
+from aerosandbox.numpy._determine_type import _casadi_axis
 from aerosandbox.numpy.typing import Array, ArrayLike
 from typing import Callable, Literal, Sequence
 import scipy as _scipy  # Loads its submodules when they are used, since that is slow
@@ -108,7 +108,7 @@ def quad(
     --------
     scipy.integrate.quad : The underlying NumPy implementation.
     """
-    if np.is_casadi_type(func):
+    if np.is_symbolic(func):
         if kwargs:
             raise TypeError(
                 f"Got unexpected keyword arguments for a CasADi-type `func`: {list(kwargs.keys())}\n"
@@ -234,7 +234,7 @@ def trapezoid(
     cumulative_trapezoid : The integral up to each of the samples.
     integrate_discrete_intervals : The integral over each interval, by several methods.
     """
-    if not np.is_casadi_type([y, x, dx]):
+    if not np.is_symbolic([y, x, dx]):
         return _scipy.integrate.trapezoid(y, x=x, dx=dx, axis=axis)
 
     pieces, _ = _trapezoid_pieces(y, x, dx, axis)
@@ -286,7 +286,7 @@ def cumulative_trapezoid(
     >>> shear
     array([1000.,  750.,  500.,  250.,    0.])
     """
-    if not np.is_casadi_type([y, x, dx]):
+    if not np.is_symbolic([y, x, dx]):
         return _scipy.integrate.cumulative_trapezoid(
             y, x=x, dx=dx, axis=axis, initial=initial
         )
@@ -425,7 +425,7 @@ def solve_ivp(
     >>> sol = solve_ivp(lorenz, t_span=(0, 40), y0=[0, 1, 1.05])
     """
     # Determine which backend to use
-    if np.is_casadi_type(fun, recursive=False):
+    if np._is_symbolic(fun, recursive=False):
         backend = "casadi_expr"
     else:
         try:
@@ -433,7 +433,7 @@ def solve_ivp(
             # before calling fun, so e.g. a plain-list y0 must work here) and
             # with `args`, if given.
             f = np.array(fun(t_span[0], np.array(y0), *(args or ())))
-            if np.is_casadi_type([f, t_span, y0]):
+            if np.is_symbolic([f, t_span, y0]):
                 backend = "casadi_func"
             else:
                 try:
@@ -478,7 +478,7 @@ def solve_ivp(
                     f"`fun` contains {y_variables} besides `t_variable`.\n"
                     f"Pass `y_variables` in the same order as `y0`, e.g. `y_variables=np.array([x, v])`."
                 )
-        if not np.is_casadi_type(y_variables, recursive=False):
+        if not np._is_symbolic(y_variables, recursive=False):
             y_variables = _cas.vertcat(*y_variables)
 
     if backend == "numpy_func":
@@ -509,7 +509,7 @@ def solve_ivp(
                 "args are not yet implemented for CasADi functions."
             )
 
-        if not np.is_casadi_type(y0, recursive=False):
+        if not np._is_symbolic(y0, recursive=False):
             y0 = _cas.vertcat(*y0)
 
         if backend == "casadi_func":
@@ -564,7 +564,7 @@ def solve_ivp(
             simtime_eval = np.linspace(0, 1, 100)
         else:
             # Map the requested times onto normalized time in [0, 1].
-            if np.is_casadi_type(t_eval, recursive=True) or np.is_casadi_type(
+            if np._is_symbolic(t_eval, recursive=True) or np._is_symbolic(
                 [t0, tf], recursive=True
             ):
                 raise NotImplementedError(

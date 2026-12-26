@@ -1,8 +1,16 @@
+import warnings
+
 import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.aerodynamics.aero_3D.linear_potential_flow import LinearPotentialFlow
+from aerosandbox._version5 import Version5Warning
+
+with warnings.catch_warnings():  # That this module is gone in AeroSandbox 5.0
+    warnings.simplefilter("ignore", Version5Warning)
+    from aerosandbox.aerodynamics.aero_3D.linear_potential_flow import (
+        LinearPotentialFlow,
+    )
 
 pytestmark = pytest.mark.filterwarnings("ignore:LinearPotentialFlow is under active")
 

@@ -8,6 +8,7 @@ import textwrap
 import types
 import casadi as cas
 import aerosandbox.numpy as np
+from aerosandbox import _version5
 from aerosandbox.tools import inspect_tools
 from sortedcontainers import SortedDict
 import copy
@@ -170,6 +171,34 @@ def _describe_declaration(
     return description, f"{filename.name}:{lineno}"
 
 
+def _warn_if_without_axis(*arrays) -> None:
+    """Warn if one of these arrays has two axes: in AeroSandbox 5.0, `derivative_of()` then needs `axis=`."""
+    for x in arrays:
+        if isinstance(x, (cas.MX, cas.DM, cas.SX)):
+            shape = x.shape if min(x.shape) > 1 else ()  # Otherwise, a vector
+        else:  # (A list of variables is a vector.)
+            shape = () if np.is_symbolic(x) else np.shape(x)
+        if len(shape) >= 2:
+            _version5.warn(
+                f"An array of shape {shape}: in AeroSandbox 5.0, `opti.derivative_of()` and "
+                "`opti.constrain_derivative()` of arrays with two axes need `axis=`, the axis that belongs to "
+                "`with_respect_to`, such as `axis=0` for a trajectory of shape (n, 3)."
+            )
+            return
+
+
+def _gone(name: str, instead: str) -> Callable:
+    """A method of `casadi.Opti` that `Opti` of AeroSandbox 5.0 does not have, which warns and says what to use."""
+    method = getattr(cas.Opti, name)
+
+    @functools.wraps(method)
+    def warn_and_call(self, *args, **kwargs):
+        _version5.warn(f"`opti.{name}()` is gone in AeroSandbox 5.0: {instead}")
+        return method(self, *args, **kwargs)
+
+    return warn_and_call
+
+
 def _count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
 
@@ -328,6 +357,11 @@ class Opti(cas.Opti):
         self._warm_start_duals = False
 
         self._solver_call = None  # The arguments of the last call of `solver()`
+
+        # The parameters that `parameter_mapping` of a solve set, and that have not been set since, by hash. In
+        # AeroSandbox 5.0, such a value holds only for its solve, and later ones use the value set before.
+        self._mapped_parameters = {}
+        self._set_values = {}  # The values of parameters from `parameter()` and `set_value()`, by hash
 
     ### Primary Methods
 
@@ -671,7 +705,7 @@ class Opti(cas.Opti):
                     )
             else:
                 if lower_bound is not None:
-                    if not np.is_casadi_type(lower_bound, recursive=False) and np.any(
+                    if not np._is_symbolic(lower_bound, recursive=False) and np.any(
                         np.array(lower_bound) < 0
                     ):
                         raise ValueError(
@@ -686,7 +720,7 @@ class Opti(cas.Opti):
                         lower_bound,
                     )
                 if upper_bound is not None:
-                    if not np.is_casadi_type(upper_bound, recursive=False) and np.any(
+                    if not np._is_symbolic(upper_bound, recursive=False) and np.any(
                         np.array(upper_bound) <= 0
                     ):
                         raise ValueError(
@@ -1039,6 +1073,23 @@ class Opti(cas.Opti):
 
         return param
 
+    def set_value(self, *args) -> None:
+        """Set the value of a parameter, as `casadi.Opti.set_value()` does. It holds for later solves."""
+        if len(args) != 2:
+            return super().set_value(*args)
+        expression, value = args
+        # Also keep the value of each whole parameter, as AeroSandbox 5.0 has it: without values from `parameter_mapping`
+        for p in cas.symvar(expression):
+            if hash(p) in self._set_values:
+                now = super().value(p)
+                super().set_value(p, self._set_values[hash(p)])
+                super().set_value(expression, value)
+                self._set_values[hash(p)] = super().value(p)
+                super().set_value(p, now)
+        super().set_value(expression, value)
+        for p in cas.symvar(expression):
+            self._set_values.setdefault(hash(p), super().value(p))
+
     def solve(
         self,
         parameter_mapping: dict[cas.MX, float] | None = None,
@@ -1061,7 +1112,8 @@ class Opti(cas.Opti):
             [Optional] Allows you to specify values for parameters. Dictionary where the key
             is the parameter and the value is the value to be set to. (For a vector parameter,
             this is an array, or a scalar for all elements.) A parameter keeps its value, also in
-            later solves, until you set it again.
+            later solves, until you set it again. In AeroSandbox 5.0, the value holds only for this
+            solve, so a later solve that still uses it warns: use `Opti.set_value()` to keep it.
 
             Example:
 
@@ -1128,11 +1180,13 @@ class Opti(cas.Opti):
 
             Example:
 
-            >>> sol = opti.solve()
+            >>> sol = opti.solve({p: 5})
             >>> x_opt = sol(x) # Get the value of variable x at the optimum.
         """
         if parameter_mapping is None:
             parameter_mapping = {}
+
+        mapped_by_user = parameter_mapping
 
         ### If you're loading frozen variables from cache, do it here:
         if self.load_frozen_variables_from_cache:
@@ -1170,7 +1224,7 @@ class Opti(cas.Opti):
                     )
 
                 for var, val in zip(category_variables, category_values):
-                    if not np.is_casadi_type(var, recursive=False):
+                    if not np._is_symbolic(var, recursive=False):
                         # This happens when `freeze_style="float"`: frozen variables are stored as
                         # literal floats/arrays, whose values are baked in at declaration and cannot
                         # be overridden here. (Previously, this crashed with an opaque AttributeError.)
@@ -1186,7 +1240,7 @@ class Opti(cas.Opti):
 
         ### Map any parameters to needed values
         for k, v in parameter_mapping.items():
-            if not np.is_casadi_type(k, recursive=False):
+            if not np._is_symbolic(k, recursive=False):
                 raise TypeError(
                     f"All keys in `parameter_mapping` must be CasADi parameters; you gave an object of type '{type(k).__name__}'.\n"
                     f"In general, make sure all keys are the result of calling `opti.parameter()`."
@@ -1210,7 +1264,13 @@ class Opti(cas.Opti):
                     )
                 raise RuntimeError(message)
 
-            self.set_value(k, v)
+            # Not `self.set_value()`, which in AeroSandbox 5.0 holds also for later solves
+            super().set_value(k, v)
+
+        self._warn_if_mapped_values_are_used("This solve", parameter_mapping)
+        self._mapped_parameters.update(
+            {hash(p): p for k in mapped_by_user for p in cas.symvar(k)}
+        )
 
         self._check_parametric_constraints()
 
@@ -1251,7 +1311,7 @@ class Opti(cas.Opti):
             default_options["print_time"] = False  # No time printing
             default_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
-        self.solver(
+        self._set_solver(
             "ipopt",
             {
                 **default_options,
@@ -1261,7 +1321,7 @@ class Opti(cas.Opti):
 
         # Set the callback
         if callback is not None:
-            self.callback(callback)
+            super().callback(callback)
 
         # Do the actual solve
         if behavior_on_failure not in ("raise", "return_last"):
@@ -1290,16 +1350,60 @@ class Opti(cas.Opti):
         finally:
             _neuralfoil_block.newest_runs.results.clear()  # To free their memory
             if callback is not None:
-                self.callback()  # Otherwise, later solves would call it, too.
+                super().callback()  # Otherwise, later solves would call it, too.
 
         if self.save_to_cache_on_solve and sol.stats()["success"]:
             self.save_solution()
 
         return sol
 
+    def _warn_if_mapped_values_are_used(
+        self, user: str, parameter_mapping: dict | None = None
+    ) -> None:
+        """
+        Warn if `user` (such as "This solve") uses a value that `parameter_mapping` of an earlier solve gave to a
+        parameter, rather than the value it has in AeroSandbox 5.0: its set value, with only the elements from its
+        own `parameter_mapping` (already applied).
+        """
+        names = []
+        for key, p in self._mapped_parameters.items():
+            now = super().value(p)
+            super().set_value(p, self._set_values[key])
+            for k, v in (parameter_mapping or {}).items():
+                if key in map(hash, cas.symvar(k)):
+                    super().set_value(k, v)
+            in_version_5 = super().value(p)
+            super().set_value(p, now)
+            if np.array_equal(now, in_version_5):
+                continue
+            declaration = self._parameter_declarations[self.debug.get_meta(p).i]
+            description, location = _describe_declaration(declaration)
+            names.append(
+                f"`{description}` ({location})"
+                if description
+                else f"the parameter of {location}"
+            )
+        if names:
+            _version5.warn(
+                f"{user} uses the value that `parameter_mapping` of an earlier solve gave to {', '.join(names)}. In "
+                "AeroSandbox 5.0, a value in `parameter_mapping` holds only for its own solve: to keep it, use "
+                "`opti.set_value()`."
+            )
+
     def solver(self, name: str, options: dict | None = None, *args) -> None:
         """
-        Set the solver, as `casadi.Opti.solver()` does. (`Opti.solve()` calls this for you.)
+        Set the solver, as `casadi.Opti.solver()` does. This has no effect, since `Opti.solve()` sets it again, and
+        is gone in AeroSandbox 5.0: give the options to `Opti.solve(options=...)`.
+        """
+        _version5.warn(
+            "`opti.solver()` is gone in AeroSandbox 5.0. It has no effect, since `opti.solve()` sets the solver "
+            "again: give the options to `opti.solve(options=...)`."
+        )
+        self._set_solver(name, options, *args)
+
+    def _set_solver(self, name: str, options: dict | None = None, *args) -> None:
+        """
+        Set the solver, as `casadi.Opti.solver()` does.
 
         If nothing changed since the last call, the solver is kept: a new one would differentiate the whole
         problem again.
@@ -1333,7 +1437,8 @@ class Opti(cas.Opti):
             parameters are given, the value arrays are broadcast against each other (using
             NumPy broadcasting rules), and one solve is performed for each element of the
             broadcasted result. Afterwards, each parameter keeps the last value of the sweep, also
-            in a later `Opti.solve()`, until you set it again.
+            in a later `Opti.solve()`, until you set it again. (In AeroSandbox 5.0, it does not, so a
+            later solve that still uses it warns.)
         update_initial_guesses_between_solves : bool
             If True, each successful solve is used to warm-start the next one (via
             `Opti.set_initial_from_sol()`). Useful for continuation of a sweep along a
@@ -1547,7 +1652,7 @@ class Opti(cas.Opti):
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
 
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
-        problem = self.advanced.baked_copy()
+        problem = super().advanced.baked_copy()
         symbols = problem.active_symvar(cas.OPTI_VAR)
         sizes, is_log = [], []
         for symbol in symbols:
@@ -1640,7 +1745,7 @@ class Opti(cas.Opti):
         """
         # `opti.x` holds only the variables that the problem depends on, so its indices are not those of
         # `_variable_declarations`.
-        problem = self.advanced.baked_copy()
+        problem = super().advanced.baked_copy()
         symbols = problem.active_symvar(cas.OPTI_VAR)
         declarations = self._variable_declarations.values()
         ends = np.cumsum(np.array([symbol.numel() for symbol in symbols]))
@@ -1785,13 +1890,14 @@ class Opti(cas.Opti):
         >>> opti.subject_to([S >= 10.25, b <= 12, b ** 2 / S >= 15])
         >>> print(opti.explain_infeasibility())
         """
+        self._warn_if_mapped_values_are_used("`opti.explain_infeasibility()`")
         if self.ng == 0:
             raise ValueError(
                 "This problem has no constraints, so it cannot be infeasible."
             )
         self._check_parametric_constraints()  # No change of the variables can satisfy these.
 
-        problem = self.advanced.baked_copy()
+        problem = super().advanced.baked_copy()
 
         initial_x = self.debug.value(self.x, self.initial())
         parameters = self.debug.value(self.p, self.initial())
@@ -1989,6 +2095,7 @@ class Opti(cas.Opti):
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
+        self._warn_if_mapped_values_are_used("`opti.check()`")
         problems = []
 
         def add_problem(kind: str, message: str, items: Sequence[str] = ()) -> None:
@@ -2113,7 +2220,7 @@ class Opti(cas.Opti):
         is_bound[0] = False
         has_effect = np.isin(np.arange(x.numel()), entry_columns[~is_bound[entry_rows]])
 
-        problem = self.advanced.baked_copy()
+        problem = super().advanced.baked_copy()
         variables_with_effect = set()
         end = 0
         for symbol in problem.active_symvar(cas.OPTI_VAR):
@@ -2203,7 +2310,7 @@ class Opti(cas.Opti):
                 f"The variable index exceeds the number of declared variables ({self._variable_index_counter})!"
             )
 
-        problem = self.advanced.baked_copy()
+        problem = super().advanced.baked_copy()
         used = [
             problem.get_meta(symbol).i for symbol in problem.active_symvar(cas.OPTI_VAR)
         ]
@@ -2535,6 +2642,8 @@ class Opti(cas.Opti):
         ### Check inputs
         N = np.length(variable)
         if not np.length(with_respect_to) == N:
+            # (Otherwise, `constrain_derivative()` warns.)
+            _warn_if_without_axis(variable)
             raise ValueError(
                 "The inputs `variable` and `with_respect_to` must be vectors of the same length!"
             )
@@ -2665,10 +2774,11 @@ class Opti(cas.Opti):
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
+        _warn_if_without_axis(variable, derivative)
         if (
             np.length(variable) == 1
-            and not np.is_casadi_type(variable)
-            and np.is_casadi_type(derivative)
+            and not np.is_symbolic(variable)
+            and np.is_symbolic(derivative)
         ):
             raise ValueError(
                 f"`variable` is the number {variable} at all points, but its derivative depends on the optimization. "
@@ -2698,6 +2808,59 @@ class Opti(cas.Opti):
         )
 
         return duals
+
+    ### Methods of `casadi.Opti` that are gone in AeroSandbox 5.0. (Last, since `np` is one of them.)
+
+    callback = _gone("callback", "use `opti.solve(callback=...)`.")
+    stats = _gone(
+        "stats",
+        'use `sol.stats()`, or `opti.debug.stats()` after a failed solve. Both have "return_status".',
+    )
+    return_status = _gone(
+        "return_status",
+        'use `sol.stats()["return_status"]`, or `opti.debug.stats()["return_status"]` after a failed solve.',
+    )
+    copy = _gone(
+        "copy", "make the problem again, for example in a function that returns it."
+    )
+    solve_limited = _gone(
+        "solve_limited", 'use `opti.solve(behavior_on_failure="return_last")`.'
+    )
+    value_parameters = _gone(
+        "value_parameters", "use `opti.value(p)` for a parameter `p`."
+    )
+    value_variables = _gone("value_variables", "use `opti.initial()`.")
+    to_function = _gone(
+        "to_function", "write a function that returns `opti.solve({p: value})(x)`."
+    )
+    set_domain = _gone(
+        "set_domain",
+        "IPOPT has no integer variables: solve once for each integer, for example with `opti.solve_sweep()`.",
+    )
+
+    def __copy__(self) -> "Opti":
+        """`copy.copy(opti)`, which gives an empty problem. Gone in AeroSandbox 5.0."""
+        import warnings
+
+        warnings.warn(  # At the line of `copy.copy()`, which is outside of AeroSandbox
+            "`copy.copy(opti)` is gone in AeroSandbox 5.0 (and gives an empty problem): make the problem again, for "
+            "example in a function that returns it.",
+            _version5.Version5Warning,
+            stacklevel=3,
+        )
+        return super().__copy__()
+
+    @property
+    def advanced(self) -> cas.OptiAdvanced:
+        """Gone in AeroSandbox 5.0."""
+        _version5.warn("`opti.advanced` is gone in AeroSandbox 5.0.")
+        return super().advanced
+
+    @property
+    def np(self) -> int:
+        """The number of parameters. Gone in AeroSandbox 5.0."""
+        _version5.warn("`opti.np` is gone in AeroSandbox 5.0.")
+        return super().np
 
 
 # `OptiSol.value()` returns these as they are.
@@ -2904,7 +3067,7 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
-            if np.is_casadi_type(x, recursive=False):
+            if np._is_symbolic(x, recursive=False):
                 if isinstance(x, cas.MX):
                     x = values.get(hash(x), x)
                 return self._value_scalar(x)
@@ -2996,14 +3159,20 @@ class OptiSol:
 
     def value_variables(self):
         """
-        Return the result of `value_variables()` from the underlying CasADi `OptiSol` object.
+        Return the result of `value_variables()` from the underlying CasADi `OptiSol` object. Gone in AeroSandbox 5.0.
         """
+        _version5.warn(
+            "`sol.value_variables()` is gone in AeroSandbox 5.0: use `sol(x)` for a variable `x`."
+        )
         return self._sol.value_variables()
 
     def value_parameters(self):
         """
-        Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object.
+        Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object. Gone in AeroSandbox 5.0.
         """
+        _version5.warn(
+            "`sol.value_parameters()` is gone in AeroSandbox 5.0: use `sol(p)` for a parameter `p`."
+        )
         return self._sol.value_parameters()
 
     @functools.cached_property

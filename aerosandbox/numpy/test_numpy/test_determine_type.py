@@ -2,7 +2,9 @@ import casadi as cas
 import numpy as np
 import pytest
 
-from aerosandbox.numpy.determine_type import is_casadi_type, is_iterable
+import aerosandbox.numpy as asb_np
+from aerosandbox._version5 import Version5Warning
+from aerosandbox.numpy._determine_type import _is_symbolic, is_symbolic, is_iterable
 
 
 @pytest.mark.parametrize(
@@ -26,9 +28,22 @@ from aerosandbox.numpy.determine_type import is_casadi_type, is_iterable
     ],
     ids=str,
 )
-def test_is_casadi_type(x, is_one, contains_one):
-    assert is_casadi_type(x, recursive=False) is is_one
-    assert is_casadi_type(x) is contains_one
+def test_is_symbolic(x, is_one, contains_one):
+    assert _is_symbolic(x, recursive=False) is is_one
+    assert is_symbolic(x) is contains_one
+
+
+def test_is_casadi_type_is_the_old_name_of_is_symbolic():
+    x = [1, cas.MX(1)]
+    with pytest.warns(
+        Version5Warning, match=r"`np\.is_symbolic\(x\)` in AeroSandbox 5\.0"
+    ):
+        assert asb_np.is_casadi_type(x) and not asb_np.is_casadi_type(
+            x, recursive=False
+        )
+    assert asb_np.is_symbolic(x) and not asb_np._is_symbolic(x, recursive=False)
+    with pytest.raises(TypeError):  # As in AeroSandbox 5.0
+        asb_np.is_symbolic(x, recursive=False)
 
 
 def test_is_iterable():

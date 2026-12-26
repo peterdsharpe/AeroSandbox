@@ -235,7 +235,7 @@ class _AirfoilStack(Airfoil):
             def take(values):
                 if np.length(values) > 1:
                     values = values[cases]
-                if not np.is_casadi_type(values) and (
+                if not np.is_symbolic(values) and (
                     len(cases) == 1 or np.all(values == np.max(values))
                 ):
                     return float(np.max(values))
@@ -256,7 +256,7 @@ class _AirfoilStack(Airfoil):
                 control_surfaces=[
                     surf
                     for surf in surfaces
-                    if np.is_casadi_type(surf.deflection_deg)
+                    if np.is_symbolic(surf.deflection_deg)
                     or np.any(surf.deflection_deg != 0)
                 ],
                 **kwargs,
@@ -272,7 +272,7 @@ class _AirfoilStack(Airfoil):
             try:
                 own_aero = evaluate(airfoil, cases)
             except (TypeError, ValueError):
-                if len(cases) == 1 or np.is_casadi_type([alpha_deg, Re, mach]):
+                if len(cases) == 1 or np.is_symbolic([alpha_deg, Re, mach]):
                     raise
                 # The method may take only numbers, as in `if alpha_deg > 10`. Then call it for one case at a time.
                 results = [evaluate(airfoil, cases[[k]]) for k in range(len(cases))]

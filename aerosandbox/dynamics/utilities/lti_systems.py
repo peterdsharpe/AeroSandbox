@@ -1,4 +1,9 @@
+from aerosandbox import _version5
 import aerosandbox.numpy as np
+
+_version5.warn(
+    "The module `aerosandbox.dynamics.utilities.lti_systems` is gone in AeroSandbox 5.0."
+)
 
 
 def peak_of_harmonic_oscillation(

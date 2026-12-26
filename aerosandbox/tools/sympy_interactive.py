@@ -1,7 +1,12 @@
 ### Facilitates using SymPy in a Jupyter Notebook
 
+from aerosandbox import _version5
 import sympy as s
 from IPython.display import display
+
+_version5.warn(
+    "The module `aerosandbox.tools.sympy_interactive` is gone in AeroSandbox 5.0."
+)
 
 
 def simp(x):

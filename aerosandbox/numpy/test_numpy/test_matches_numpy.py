@@ -14,6 +14,7 @@ CasADi arrays always have two dimensions, so there, an array of shape (N,) is N 
 
 import subprocess
 import sys
+import warnings
 
 import casadi as cas
 import numpy as onp
@@ -21,6 +22,7 @@ import pytest
 import scipy
 
 import aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
 
 S = ()  # Shapes: a scalar, vectors, and matrices
 V = (4,)
@@ -698,6 +700,38 @@ def test_numpy_only_arguments_raise_for_casadi_inputs():
         np.sum(cas.MX.sym("x", 3, 4), axis=1, keepdims=True)
 
 
+@pytest.mark.parametrize("make", [onp.array, cas.DM], ids=["numpy", "casadi"])
+def test_names_of_arguments_in_version_5(make):
+    """AeroSandbox 5.0 takes those of NumPy, which work here, too. Ours warn, with the same results."""
+    x, b = make([[1.0, 2.0], [3.0, 5.0]]), make([1.0, 2.0])
+    calls = {  # Ours, and NumPy's
+        "sum": (lambda: np.sum(x=x, axis=0), lambda: np.sum(a=x, axis=0)),
+        "mean": (lambda: np.mean(x=x), lambda: np.mean(a=x)),
+        "prod": (lambda: np.prod(x=x, axis=1), lambda: np.prod(a=x, axis=1)),
+        "cumsum": (lambda: np.cumsum(x=x, axis=0), lambda: np.cumsum(a=x, axis=0)),
+        "solve": (lambda: np.linalg.solve(A=x, b=b), lambda: np.linalg.solve(a=x, b=b)),
+        "inv": (lambda: np.linalg.inv(A=x), lambda: np.linalg.inv(a=x)),
+        "reshape": (
+            lambda: np.reshape(x, newshape=(1, 4)),
+            lambda: np.reshape(x, shape=(1, 4)),
+        ),
+        "where": (
+            lambda: np.where(condition=x > 2, value_if_true=x, value_if_false=0),
+            lambda: np.where(x > 2, x, 0),
+        ),
+    }
+    for name, (ours, numpys) in calls.items():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Version5Warning)
+            expected = numpys()
+        with pytest.warns(
+            Version5Warning, match=rf"np\.(linalg\.)?{name}\(.*AeroSandbox 5\.0"
+        ):
+            result = ours()
+        assert type(result) is type(expected), name
+        assert onp.array_equal(onp.array(result), onp.array(expected)), name
+
+
 def test_all_names_of_numpy_are_available():
     """Also those that are loaded when they are used, and the integrators of SciPy, which `np` has always had."""
     import numpy as onp
@@ -723,3 +757,36 @@ def test_import_does_not_load_slow_packages():
     slow = {"matplotlib", "pandas", "neuralfoil", "numpy.f2py", "numpy.testing"}
     slow |= {"scipy.integrate", "scipy.interpolate", "scipy.optimize", "scipy.special"}
     assert slow.isdisjoint(modules)
+
+
+def test_modules_that_are_gone_in_version_5_warn_on_import():
+    """Only where users import them: AeroSandbox itself imports none."""
+    code = """
+import importlib, importlib.util, warnings
+warnings.filterwarnings("error", ".*AeroSandbox 5.0")
+import aerosandbox, aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
+
+modules = [
+    *[f"aerosandbox.numpy.{name}" for name in ["determine_type", "logicals", "conditionals", "arithmetic_monadic"]],
+    "aerosandbox.aerodynamics.aero_3D.linear_potential_flow",
+    "aerosandbox.visualization.carpet_plot_utils",
+    "aerosandbox.dynamics.utilities.lti_systems",
+    "aerosandbox.geometry.airfoil.default_airfoil_aerodynamics",
+]
+if importlib.util.find_spec("sympy") and importlib.util.find_spec("IPython"):
+    modules.append("aerosandbox.tools.sympy_interactive")
+for name in modules:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        importlib.import_module(name)
+    assert [(w.category, name in str(w.message)) for w in caught] == [(Version5Warning, True)], (name, caught)
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    assert np.linalg_top_level.dot is np.dot
+    from aerosandbox.numpy import arithmetic_dyadic
+    assert arithmetic_dyadic.mod is np.mod
+assert [w.category for w in caught] == [Version5Warning] * 2, caught
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)

@@ -178,7 +178,7 @@ class Trim(ImplicitAnalysis):
         for name, angle in dict(
             bank_angle_deg=bank_angle_deg, flight_path_angle_deg=flight_path_angle_deg
         ).items():
-            if not np.is_casadi_type(angle) and _onp.any(_onp.abs(angle) >= 90):
+            if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
         ##### Initialize
@@ -227,7 +227,7 @@ class Trim(ImplicitAnalysis):
                 },
             )
             errors = self._get_errors()
-            if np.is_casadi_type(errors, recursive=True):
+            if np._is_symbolic(errors, recursive=True):
                 raise ValueError(
                     "The inputs contain optimization variables, so pass `opti` too: "
                     "`asb.Trim(..., opti=opti)`."
@@ -433,7 +433,7 @@ class Trim(ImplicitAnalysis):
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
-                np.is_casadi_type(value) or _onp.asarray(value).dtype.kind in "fi"
+                np.is_symbolic(value) or _onp.asarray(value).dtype.kind in "fi"
             ) and np.length(value) in (1, 3)
 
         def stack(values):

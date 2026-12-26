@@ -4,6 +4,8 @@ What `Opti` promises: each option of its methods, on small problems whose soluti
 Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_opti_sol.py`.
 """
 
+import copy
+import re
 import warnings
 
 import casadi as cas
@@ -11,6 +13,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
 
 
 def get_initial_guess(opti, x):
@@ -319,7 +322,7 @@ def test_declaring_many_constraints_does_not_copy_the_problem(monkeypatch):
         raise AssertionError("This copies the whole problem.")
 
     with monkeypatch.context() as patch:
-        patch.setattr(asb.Opti, "advanced", property(fail), raising=False)
+        patch.setattr(cas.Opti, "advanced", property(fail))
         for i in range(10):
             opti.subject_to(x[i] >= i)
 
@@ -354,7 +357,7 @@ def test_parameters():
     sol = opti.solve({p: 0, vector: [2, 3]}, verbose=False)
     assert sol(x) == pytest.approx([4, 6])
     assert sol(vector) == pytest.approx([2, 3])
-    assert opti.solve({vector: 4}, verbose=False)(x) == pytest.approx([8, 8])
+    assert opti.solve({p: 0, vector: 4}, verbose=False)(x) == pytest.approx([8, 8])
 
     # This used to talk about cached solutions.
     with pytest.raises(RuntimeError, match="2 element.* 5 element"):
@@ -363,6 +366,56 @@ def test_parameters():
         TypeError, match="`parameter_mapping` must be CasADi parameters"
     ):
         opti.solve({"p": 1}, verbose=False)
+
+
+def test_parameter_mapping_of_an_earlier_solve_warns():
+    """In AeroSandbox 5.0, a value in `parameter_mapping` holds only for its solve."""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=3)
+    opti.minimize((x - p) ** 2)
+    opti.subject_to(x >= 0)
+    assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve(verbose=False)(x) == pytest.approx(2)  # As before
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        assert opti.solve({p: 3}, verbose=False)(x) == pytest.approx(3)
+        opti.set_value(p, 4)
+        assert opti.solve(verbose=False)(x) == pytest.approx(4)
+        opti.solve({p: 4}, verbose=False)
+        # The same value as in AeroSandbox 5.0
+        assert opti.solve(verbose=False)(x) == pytest.approx(4)
+        opti.solve_sweep({p: np.array([5, 6])}, verbose=False)
+    for later in [opti.check, opti.explain_infeasibility, opti.solve_multistart]:
+        with pytest.warns(Version5Warning, match="earlier solve gave to `p`") as caught:
+            later()
+        assert caught[0].filename == __file__  # The line that called it
+
+    ### An element of a vector parameter
+    opti = asb.Opti()
+    p = opti.parameter([1, 2])
+    x = opti.variable(init_guess=[0, 0])
+    opti.minimize(np.sum((x - p) ** 2))
+    assert opti.solve({p[0]: 5}, verbose=False)(x) == pytest.approx([5, 2])
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 2])  # As before
+    opti.set_value(p[1], 3)  # Still uses the 5
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
+    opti.set_value(p[0], 5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
+    # Then another element: in AeroSandbox 5.0, the first one is back to its set value
+    opti.set_value(p, [1, 2])
+    opti.solve({p[0]: 5}, verbose=False)
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve({p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        assert opti.solve({p[0]: 5, p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
 
 
 ### `Opti.solve()`
@@ -474,6 +527,7 @@ def test_solver_is_kept_between_solves(new_solvers):
     for value in (1.5, 4.0, 5.0):
         assert opti.solve({p: value}, verbose=False)(x) == pytest.approx(value)
     assert len(new_solvers) == 1
+    opti.set_value(p, 5.0)  # For the solves below
 
     opti.solve(verbose=False, max_iter=50)  # Another setting needs another solver.
     assert len(new_solvers) == 2
@@ -508,6 +562,42 @@ def test_warm_start(initialize_duals):
     assert sol(x[-1]) == pytest.approx(1.001)
     n_warm = sol.stats()["iter_count"]
     assert n_warm < (n_cold / 2 if initialize_duals else n_cold)
+
+
+def test_methods_that_are_gone_in_version_5_warn():
+    """They work as before, and the warning says what to use instead."""
+    opti = asb.Opti()
+    p = opti.parameter(2)
+    x = opti.variable(init_guess=3)
+    opti.minimize((x - p) ** 2)
+    sol = opti.solve(verbose=False)
+    calls = {
+        "opti.solve_limited()": lambda: (
+            opti.solve_limited().value(x) == pytest.approx(2)
+        ),
+        "opti.stats()": lambda: opti.stats()["success"],
+        "opti.return_status()": lambda: opti.return_status() == "Solve_Succeeded",
+        "opti.value_parameters()": lambda: len(opti.value_parameters()) == 1,
+        "opti.value_variables()": lambda: len(opti.value_variables()) == 1,
+        "opti.to_function()": lambda: (
+            opti.to_function("f", [p], [x])(5) == pytest.approx(5)
+        ),
+        "opti.copy()": lambda: isinstance(opti.copy(), cas.Opti),
+        "opti.set_domain()": lambda: opti.set_domain(opti.x, "real") is None,
+        "opti.advanced": lambda: opti.advanced.nx == 1,
+        "opti.np": lambda: opti.np == 1,
+        "opti.callback()": lambda: opti.callback() is None,
+        "opti.solver()": lambda: opti.solver("ipopt", {"print_time": False}) is None,
+        "copy.copy(opti)": lambda: copy.copy(opti).nx == 0,
+        "sol.value_parameters()": lambda: len(sol.value_parameters()) == 1,
+        "sol.value_variables()": lambda: len(sol.value_variables()) == 1,
+    }
+    for name, call in calls.items():
+        with pytest.warns(
+            Version5Warning, match=f"`{re.escape(name)}` is gone"
+        ) as caught:
+            assert call(), name
+        assert caught[0].filename == __file__, name
 
 
 ### `Opti.solve_sweep()`
@@ -709,3 +799,21 @@ def test_derivative_of_vectors_with_different_lengths():
     x = opti.variable(init_guess=0, n_vars=5)
     with pytest.raises(ValueError, match="same length"):
         opti.derivative_of(x, np.linspace(0, 1, 4), derivative_init_guess=1)
+
+
+def test_derivative_of_an_array_with_two_axes_warns():
+    """In AeroSandbox 5.0, these need `axis=`."""
+    opti = asb.Opti()
+    time = np.linspace(0, 1, 5)
+    for shape, error in [((5, 3), "Dimension mismatch"), ((3, 5), "same length")]:
+        with pytest.warns(
+            Version5Warning, match=re.escape(f"{shape}") + ".*need `axis=`"
+        ) as caught:
+            with pytest.raises((RuntimeError, ValueError), match=error):  # As before
+                opti.derivative_of(np.ones(shape), time, derivative_init_guess=0)
+        assert len(caught) == 1
+    x = opti.variable(init_guess=time)
+    with pytest.warns(Version5Warning, match=r"\(5, 1\)"):
+        opti.constrain_derivative(np.ones((5, 1)), x, time)
+    # As before: the derivative of a vector, compared with each element of this column
+    assert opti.ng == 16

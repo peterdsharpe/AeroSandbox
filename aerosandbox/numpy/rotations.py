@@ -7,7 +7,7 @@ working with both NumPy arrays and CasADi symbolic arrays.
 from typing import Literal, overload
 from aerosandbox.numpy import sin, cos, linalg
 from aerosandbox.numpy.array import array
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy._determine_type import is_symbolic
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
 import numpy as _onp
 
@@ -150,7 +150,7 @@ def rotation_matrix_3D(
         ]
 
     if as_array:
-        if not is_casadi_type(rot):
+        if not is_symbolic(rot):
             # Gives the constant entries the same shape as the others, if vectorized.
             rot = _onp.broadcast_arrays(*rot[0], *rot[1], *rot[2])
             return _onp.reshape(rot, (3, 3) + rot[0].shape)

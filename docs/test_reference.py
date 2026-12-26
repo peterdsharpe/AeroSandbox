@@ -48,15 +48,17 @@ NOT_SHOWN = {
     "library.aerodynamics.high_lift.HighLiftDevice",
     "numpy.array.OrderACF",
     "numpy.array.OrderKACF",
-    "numpy.determine_type.F",
     # Copies of names that are in the reference
     "atmosphere.thermodynamics.gas.universal_gas_constant",  # `gas_constant_universal`
     "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
     "aerodynamics.aero_3D.linear_potential_flow",
+    "dynamics.utilities.lti_systems",  # Gone in AeroSandbox 5.0
     "geometry.airfoil.airfoil_database",
     "geometry.airfoil.default_airfoil_aerodynamics",
+    "numpy.is_casadi_type",  # `np.is_symbolic()`
     "tools.sympy_interactive",  # Needs SymPy, which AeroSandbox does not install
+    "visualization.carpet_plot_utils",  # Gone in AeroSandbox 5.0
     # The page of the module names its units: see `test_units()`
     "tools.units",
 }
@@ -164,7 +166,9 @@ def test_top_level_names_are_shown_as_such():
 def test_exceptions_are_needed():
     names = get_public_names()
     for hidden in NOT_SHOWN:
-        assert any(is_hidden(*name, hidden) for name in names), hidden
+        # Such as `np.is_casadi_type`, from a private module
+        in_numpy = hidden.startswith("numpy.") and hasattr(np, hidden[6:])
+        assert in_numpy or any(is_hidden(*name, hidden) for name in names), hidden
 
 
 def test_numpy():
@@ -178,6 +182,7 @@ def test_numpy():
         obj = getattr(np, name)
         if (
             not name.startswith("_")
+            and f"numpy.{name}" not in NOT_SHOWN
             and getattr(numpy, name, None) is not obj
             and not isinstance(obj, type(np))  # A module
             and getattr(obj, "__module__", "") != "typing"
