@@ -30,6 +30,11 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 
 u.Unsolved.reported_class = cas.MX
 
+# One direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number` wrong in reverse mode:
+# only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
+# Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+_JACOBIAN_OPTIONS = {"helper_options": {"max_num_dir": 1}}
+
 MOVES = set(
     "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
     "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
@@ -782,6 +787,7 @@ class CasadiEngine(Engine):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
+            "specific_options": {"nlp_jac_g": _JACOBIAN_OPTIONS},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -862,7 +868,7 @@ class CasadiEngine(Engine):
     @staticmethod
     def jacobian(y: u.Unsolved, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
-        derivatives = cas.jacobian(column, _get_symbols(x))
+        derivatives = cas.jacobian(column, _get_symbols(x), _JACOBIAN_OPTIONS)
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries

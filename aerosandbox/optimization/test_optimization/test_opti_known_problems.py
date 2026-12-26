@@ -4,6 +4,7 @@ import math
 
 import numpy as onp
 import pytest
+from scipy import optimize
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -33,6 +34,46 @@ def test_rosenbrock_in_many_dimensions():
     x = opti.variable(init_guess=0.5, n_vars=10, lower_bound=0)
     opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
     assert opti.solve(verbose=False)(x) == pytest.approx(1, abs=1e-4)
+
+
+def test_vector_limited_by_one_number():
+    """
+    Each element of a vector has the same limit, a number that depends on many variables. CasADi up to 3.8.2 loses some
+    of its derivatives, unless `Opti` avoids this, and IPOPT then stops at a wrong point and reports success.
+    """
+    ### By symmetry, a = 4 b, where 2 (a - 5)**2 + 4 b**2 is least
+    opti = asb.Opti()
+    a = opti.variable(init_guess=np.ones(2))
+    b = opti.variable(init_guess=np.ones(4))
+    opti.subject_to(a <= np.sum(b))
+    opti.minimize(np.sum((a - 5) ** 2) + np.sum(b**2))
+    assert opti.check()["problems"] == []
+    assert opti.solve(verbose=False)(a) == pytest.approx(np.full(2, 40 / 9), rel=1e-5)
+
+    ### A wing carries its weight in three flight conditions, and thin wings are heavy. By symmetry, all chords are equal
+    q = np.array([240, 135, 86.4])  # Dynamic pressures
+
+    def lift_weight_drag(chords, CL):
+        area = 0.5 * np.sum(chords)
+        weight = 60 + np.sum(5 / chords)
+        return q * CL * area, weight, np.sum(q * area * (0.02 + CL**2 / 20))
+
+    opti = asb.Opti()
+    chords = opti.variable(init_guess=np.ones(12), lower_bound=0.2)
+    CL = opti.variable(init_guess=np.full(3, 0.5))
+    lift, weight, drag = lift_weight_drag(chords, CL)
+    opti.subject_to(lift >= weight)
+    opti.minimize(drag)
+
+    def least_drag(chord):
+        chords = np.full(12, chord)
+        lift, weight, _ = lift_weight_drag(chords, CL=1)
+        return lift_weight_drag(chords, CL=weight / lift)[2]
+
+    assert opti.solve(verbose=False)(drag) == pytest.approx(
+        optimize.minimize_scalar(least_drag, bounds=(0.2, 10), method="bounded").fun,
+        rel=1e-6,
+    )
 
 
 @pytest.mark.parametrize("log_transform", [False, True])
