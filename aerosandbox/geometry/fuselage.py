@@ -155,19 +155,21 @@ class Fuselage(AeroSandboxObject):
         if pose is not None:
             if pose.axes is not None and len(new.xsecs):
                 ups = new._stack_xsecs().compute_frame()[2]
-            for i, xsec in enumerate(new.xsecs):
-                _put(xsec, "xyz_c", pose.apply(xsec.xyz_c))
+            for i, (xsec, given) in enumerate(
+                zip(new.xsecs, self.xsecs)
+            ):  # One may be in two places
+                _put(xsec, "xyz_c", pose.apply(given.xyz_c))
                 if pose.axes is not None:
                     _put(xsec, "xyz_up", pose.turn(ups[i]))
-                    _put(xsec, "xyz_normal", pose.turn(xsec.xyz_normal))
+                    _put(xsec, "xyz_normal", pose.turn(given.xyz_normal))
         if not mirror:
             return [new]
         image = _frozen_copy(new)
-        for xsec in image.xsecs:
-            _put(xsec, "xyz_c", xsec.xyz_c * _FLIP)
-            _put(xsec, "xyz_normal", xsec.xyz_normal * _FLIP)
-            if xsec.xyz_up is not None:
-                _put(xsec, "xyz_up", xsec.xyz_up * _FLIP)
+        for xsec, placed in zip(image.xsecs, new.xsecs):
+            _put(xsec, "xyz_c", placed.xyz_c * _FLIP)
+            _put(xsec, "xyz_normal", placed.xyz_normal * _FLIP)
+            if placed.xyz_up is not None:
+                _put(xsec, "xyz_up", placed.xyz_up * _FLIP)
         return [new, image]
 
     def __repr__(self) -> str:

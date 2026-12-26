@@ -179,8 +179,10 @@ class Wing(AeroSandboxObject):
 
         new = _copy_without_tree(self)
         if pose is not None:
-            for xsec in new.xsecs:
-                _put(xsec, "xyz_le", pose.apply(xsec.xyz_le))
+            for xsec, given in zip(
+                new.xsecs, self.xsecs
+            ):  # From those given: one may be in two places
+                _put(xsec, "xyz_le", pose.apply(given.xyz_le))
             if pose.axes is not None:
                 x_axis = (
                     np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis

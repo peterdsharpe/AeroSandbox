@@ -480,6 +480,15 @@ def test_rolled_bodies_of_any_outline():
     )
     points, _ = asb.Airplane(fuselages=[flat]).fuselages[0].mesh_body()
     assert onp.ptp(points, axis=0)[1:] == pytest.approx([0.2, 1.0])
+    # A cross-section in two places of a part is placed once in each
+    xsec = FX([0, 0, 0], radius=0.1)
+    twice = F(
+        xsecs=[xsec, FX([1, 0, 0], radius=0.1), xsec],
+        frame=Frame([0, 0, 1]),
+        symmetric=True,
+    )
+    for placed in asb.Airplane(fuselages=[twice]).fuselages:
+        assert [x.xyz_c[2] for x in placed.xsecs] == [1, 1, 1]
     # The up direction of a cross-section, given by hand
     xsec = FX([0, 0, 0], width=1.0, height=0.2, xyz_up=[0, -1, 0.0])
     assert onp.array(xsec.compute_frame()) == pytest.approx(
