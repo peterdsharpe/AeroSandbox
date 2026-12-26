@@ -28,6 +28,13 @@ class Airplane(AeroSandboxObject):
     object.
     """
 
+    # These follow the geometry, unless the user gives numbers: see `__getattr__()`
+    s_ref: float
+    c_ref: float
+    b_ref: float
+
+    main_wing: str | None = None  # Objects from old files don't have it
+
     def __init__(
         self,
         name: str | None = None,
@@ -39,6 +46,7 @@ class Airplane(AeroSandboxObject):
         c_ref: float | None = None,
         b_ref: float | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        main_wing: str | None = None,
     ):
         """
         Define a new airplane.
@@ -61,14 +69,15 @@ class Airplane(AeroSandboxObject):
         propulsors : Sequence[Propulsor] | None
             A list of Propulsor objects that are a part of the airplane.
         s_ref : float | None
-            Reference area. If undefined, it's set from the area of the first Wing object.
-            (Note: will be deprecated.)
+            Reference area. If undefined, it is the area of the main wing (see `main_wing`), or
+            without any wings, that of the first fuselage, seen from above. It follows the
+            geometry: if you change the wing, `airplane.s_ref` changes, too.
         c_ref : float | None
-            Reference chord. If undefined, it's set from the mean aerodynamic chord of the
-            first Wing object. (Note: will be deprecated.)
+            Reference chord. If undefined, it is the mean aerodynamic chord of the main wing, and
+            follows the geometry.
         b_ref : float | None
-            Reference span. If undefined, it's set from the span of the first Wing object.
-            (Note: will be deprecated.)
+            Reference span. If undefined, it is the span of the main wing, and follows the
+            geometry.
         analysis_specific_options : dict[type, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
@@ -94,6 +103,9 @@ class Airplane(AeroSandboxObject):
             >>>         profile_drag_coefficient=0.01,
             >>>     )
             >>> }
+        main_wing : str | None
+            The name of the wing that the reference area, chord, and span come from. If
+            undefined, this is the first one.
         """
         ### Set defaults
         if name is None:
@@ -117,58 +129,88 @@ class Airplane(AeroSandboxObject):
         self.propulsors = propulsors
         self.analysis_specific_options = analysis_specific_options
 
-        ### Assign reference values
+        self.main_wing = main_wing
+        for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
+            if value is not None:
+                setattr(self, key, value)
+
+        if main_wing is not None:
+            self._get_main_wing()  # Checks the name
+        elif s_ref is None or c_ref is None or b_ref is None:
+            self._warn_if_the_first_wing_is_small()
+
+    def __getattr__(self, name: str) -> Any:
+        """Compute a reference value from the geometry as it is now, unless the user gave a number."""
+        if name not in ("s_ref", "c_ref", "b_ref"):
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {name!r}"
+            )
+        wing = self._get_main_wing()
+        if wing is not None:
+            references = {
+                "s_ref": wing.area,
+                "c_ref": wing.mean_aerodynamic_chord,
+                "b_ref": lambda: wing.span(include_centerline_distance=True),
+            }
+        elif self.fuselages:
+            fuselage = self.fuselages[0]
+            references = {
+                "s_ref": fuselage.area_projected,
+                "c_ref": fuselage.length,
+                "b_ref": lambda: fuselage.area_projected() / fuselage.length(),
+            }
+        else:
+            raise ValueError(
+                f"`{name}` was not provided, and the airplane has no wings or fuselages to compute it from. Set `{name}`."
+            )
+        return references[name]()
+
+    def _get_main_wing(self) -> Wing | None:
+        """Return the wing that gives the reference values, if there are any wings."""
+        if self.main_wing is None:
+            return self.wings[0] if self.wings else None
+        names = [wing.name for wing in self.wings]
+        if names.count(self.main_wing) != 1:
+            raise ValueError(
+                f"`main_wing` must be the name of one wing of the airplane, but {names.count(self.main_wing)} have the "
+                f"name {self.main_wing!r}. The names are: {names}."
+            )
+        return self.wings[names.index(self.main_wing)]
+
+    def _with_fixed_references(self) -> "Airplane":
+        """Return a copy that has the reference values as numbers, so that they no longer follow the geometry."""
+        airplane = self.copy()
+        for key in ("s_ref", "c_ref", "b_ref"):
+            setattr(airplane, key, getattr(self, key))
+        return airplane
+
+    def _warn_if_the_first_wing_is_small(self) -> None:
+        """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
+        if len(self.wings) < 2:
+            return
         try:
-            main_wing = self.wings[0]
-        except IndexError:
-            main_wing = None
-
-        try:
-            main_fuse = self.fuselages[0]
-        except IndexError:
-            main_fuse = None
-
-        if s_ref is not None:
-            self.s_ref = s_ref
-        else:
-            if main_wing is not None:
-                self.s_ref = main_wing.area()
+            areas = [wing.area() for wing in self.wings]
+        except ValueError:  # A wing without a span
+            return
+        if np.is_symbolic(areas):
+            return
+        areas = [np.max(np.get_value(area)) for area in areas]
+        if max(areas) > areas[0] * (1 + 1e-6):  # Not for equal ones
+            names = [wing.name for wing in self.wings]
+            largest = names[areas.index(max(areas))]
+            if names.count(largest) == 1:
+                advice = f"Write `Airplane(..., main_wing={largest!r})` to use that one"
             else:
-                if main_fuse is not None:
-                    self.s_ref = main_fuse.area_projected()
-                else:
-                    raise ValueError(
-                        "`s_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
+                advice = (
+                    "Give each wing a name of its own, and the right one as `main_wing`"
+                )
+            import warnings
 
-        if c_ref is not None:
-            self.c_ref = c_ref
-        else:
-            if main_wing is not None:
-                self.c_ref = main_wing.mean_aerodynamic_chord()
-            else:
-                if main_fuse is not None:
-                    self.c_ref = main_fuse.length()
-                else:
-                    raise ValueError(
-                        "`c_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
-
-        if b_ref is not None:
-            self.b_ref = b_ref
-        else:
-            if main_wing is not None:
-                self.b_ref = main_wing.span(include_centerline_distance=True)
-            else:
-                if main_fuse is not None:
-                    self.b_ref = main_fuse.area_projected() / main_fuse.length()
-                else:
-                    raise ValueError(
-                        "`b_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
+            warnings.warn(
+                f"The reference area, chord, and span are those of the first wing, {names[0]!r}, but {largest!r} is "
+                f"larger. {advice}. If the first one is right, write its name.",
+                stacklevel=3,
+            )
 
     def __repr__(self):
         n_wings = len(self.wings)
@@ -1067,8 +1109,7 @@ class Airplane(AeroSandboxObject):
 
             for xsec, xg, _, zg in zip(wing.xsecs, *wing._compute_frames()):
                 af = xsec.airfoil
-                # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
-                if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
+                if af.TE_thickness < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
 
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.

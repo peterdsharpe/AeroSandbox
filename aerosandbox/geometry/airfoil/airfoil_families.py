@@ -150,7 +150,7 @@ def get_kulfan_coordinates(
     n_points_per_side: int = _default_n_points_per_side,
     N1: float = 0.5,
     N2: float = 1.0,
-    **deprecated_kwargs,
+    enforce_continuous_LE_radius: bool = False,
 ) -> np.ndarray:
     """
     Given a set of Kulfan parameters, compute the coordinates of the resulting airfoil.
@@ -188,6 +188,8 @@ def get_kulfan_coordinates(
     N2 : float
         The shape factor corresponding to the trailing edge of the airfoil. See Notes for
         example values.
+    enforce_continuous_LE_radius : bool
+        Deprecated. Makes the first lower weight the opposite of the first upper one.
 
     Returns
     -------
@@ -245,21 +247,17 @@ def get_kulfan_coordinates(
     ... )
     >>> airfoil = asb.Airfoil("My Airfoil Name", coordinates=coordinates)
     """
-    if len(deprecated_kwargs) > 0:
+    if enforce_continuous_LE_radius:
         import warnings
 
         warnings.warn(
-            "The following arguments are deprecated and will be removed in a future version:\n"
-            f"{deprecated_kwargs}",
+            "`enforce_continuous_LE_radius` is deprecated and will be removed in a future version.",
             DeprecationWarning,
             stacklevel=2,
         )
-
-        if deprecated_kwargs.get("enforce_continuous_LE_radius", False):
-            lower_weights = np.array(
-                lower_weights
-            )  # Copy, so we don't mutate the caller's array or the shared default array.
-            lower_weights[0] = -1 * upper_weights[0]
+        # Copy, so we don't mutate the caller's array or the shared default array.
+        lower_weights = np.array(lower_weights)
+        lower_weights[0] = -1 * upper_weights[0]
 
     x = np.cosspace(0, 1, n_points_per_side)  # Generate some cosine-spaced points
 

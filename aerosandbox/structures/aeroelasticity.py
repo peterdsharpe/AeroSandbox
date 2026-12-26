@@ -469,7 +469,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 twist=shape.twist,
                 axis_x_over_c=self.axis_x_over_c,
             )
-        airplane = self.airplane.copy()
+        # The coefficients keep the reference values of the shape without loads
+        airplane = self.airplane._with_fixed_references()
         airplane.wings = wings
         return VortexLatticeMethod(
             airplane=airplane,

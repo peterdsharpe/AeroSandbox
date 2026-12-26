@@ -1,5 +1,6 @@
+import functools
 import re
-from typing import Any
+from typing import Any, Callable
 
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results, find_in, map_tensors
@@ -15,6 +16,21 @@ def _get_single_precision(x):
     return None
 
 
+def _reads_references_once(method: Callable) -> Callable:
+    """Let a method of an analysis compute the reference values of its airplane only once: they follow the geometry."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        airplane = self.airplane
+        self.airplane = airplane._with_fixed_references()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self.airplane = airplane
+
+    return wrapped
+
+
 class _StabilityDerivatives:
     """
     Adds `run_with_stability_derivatives()` to an aerodynamics analysis.
@@ -26,6 +42,7 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
+    @_reads_references_once
     def run_with_stability_derivatives(
         self,
         alpha: bool = True,

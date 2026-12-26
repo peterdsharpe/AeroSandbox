@@ -9,6 +9,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.test_numpy.test_matches_numpy import _make_input as make_input
 from aerosandbox.numpy.test_numpy.test_matches_numpy import test_matches_numpy as check
+from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 
 T, M, V, S = (2, 3, 4), (3, 4), (4,), ()
 STACK, SQ, POINTS = (2, 5, 3, 3), (3, 3), (5, 3)
@@ -163,6 +164,33 @@ def test_opti_with_n_dimensions():
     check_solution(opti.solve(verbose=False), goal)
     opti.set_value(p, goal[::-1])
     check_solution(opti.solve(verbose=False), goal[::-1])
+
+
+@pytest.mark.parametrize("ord", [None, 1, 2, 3, onp.inf])
+def test_derivative_of_a_norm_of_zero(ord):
+    x = cas.MX.sym("x", 6)
+    y = to_casadi(np.linalg.norm(from_casadi(x, onp.zeros((2, 3))), ord, axis=1))
+    slopes = cas.Function("f", [x], [cas.jacobian(y, x), cas.hessian(y[0], x)[0]])
+    for slope in slopes([0, 0, 0, 0, 0, 2]):
+        assert not onp.isnan(slope.full()).any()
+    assert slopes([0, 0, 0, 0, 0, 2])[0].full() == pytest.approx(onp.eye(6)[[1, 5]] * [[0], [1]])  # fmt: skip
+
+
+def test_distances_of_all_pairs():
+    """Three drones swap places. The distance of each one to itself is zero, where a square root has no slope."""
+    start = onp.array([[0, 0, 0], [10, 0, 0], [5, 8, 0]])
+    goal = onp.array([[10, 0, 0], [0, 0, 0], [5, -8, 0]])
+    opti = asb.Opti()
+    guess = onp.linspace(start, goal, 20, axis=1)
+    guess[:2, :, 2] += [[0.1], [-0.1]]
+    x = opti.variable(init_guess=guess)  # (drone, time, xyz)
+    gap = np.linalg.norm(x[:, None] - x[None, :], axis=-1)
+    opti.subject_to([x[:, 0] == start, x[:, -1] == goal])
+    opti.subject_to([gap[i, j] >= 2 for i in range(3) for j in range(i + 1, 3)])
+    opti.minimize(np.sum(np.diff(x, axis=1) ** 2))
+    gap = opti.solve(verbose=False)(gap)
+    assert onp.min(gap[onp.triu_indices(3, 1)]) == pytest.approx(2, abs=1e-6)
+    assert gap[range(3), range(3)] == pytest.approx(0)
 
 
 def test_messages_name_elements_by_their_index():

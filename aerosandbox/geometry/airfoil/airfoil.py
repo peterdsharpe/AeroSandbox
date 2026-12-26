@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     _float_results,
-    _warn_about_unexpected_arguments,
+    _unexpected_arguments_error,
 )
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
@@ -185,9 +185,9 @@ class Airfoil(Polygon):
             "CM_function",
         }
         if unexpected:
-            _warn_about_unexpected_arguments(Airfoil, sorted(unexpected))
+            raise _unexpected_arguments_error(Airfoil, sorted(unexpected))
 
-        if len(deprecated_keyword_arguments) > len(unexpected):
+        if deprecated_keyword_arguments:
             import warnings
 
             warnings.warn(
@@ -1215,9 +1215,10 @@ class Airfoil(Polygon):
 
         return diameter / 2
 
+    @property
     def TE_thickness(self) -> float:
         """
-        Return the thickness of the trailing edge of the airfoil.
+        The thickness of the trailing edge of the airfoil.
         """
         return np.linalg.norm(self.coordinates[0, :] - self.coordinates[-1, :])
 
@@ -1646,7 +1647,7 @@ class Airfoil(Polygon):
 
         s_gap = (x_gap**2 + y_gap**2) ** 0.5
 
-        s_adjustment = (thickness - self.TE_thickness()) / 2
+        s_adjustment = (thickness - self.TE_thickness) / 2
 
         ### Determine how much the trailing edge should move by in X and Y.
         if s_gap != 0:

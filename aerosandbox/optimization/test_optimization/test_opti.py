@@ -374,7 +374,7 @@ def test_parameters():
     sol = opti.solve({p: 0, vector: [2, 3]}, verbose=False)
     assert sol(x) == pytest.approx([4, 6])
     assert sol(vector) == pytest.approx([2, 3])
-    assert opti.solve({vector: 4}, verbose=False)(x) == pytest.approx([8, 8])
+    assert opti.solve({vector: 4}, verbose=False)(x) == pytest.approx([18, 18])
 
     # This used to talk about cached solutions.
     with pytest.raises(RuntimeError, match="2 element.* 5 element"):
@@ -384,8 +384,39 @@ def test_parameters():
 
     # As for any array, this changes only what `vector` stands for from here on
     vector[0] = 3
-    assert opti.value(vector) == pytest.approx([3, 4])
-    assert opti.solve(verbose=False)(x) == pytest.approx([8, 8])
+    opti.set_value(p, 0)
+    assert opti.value(vector) == pytest.approx([3, 1])
+    assert opti.solve(verbose=False)(x) == pytest.approx([2, 2])
+
+
+def test_a_value_for_one_solve_holds_only_for_it():
+    """The parameter used to keep it, so that later solves used it, too. The solution and `opti.value()` know it."""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1, upper_bound=10)
+    opti.subject_to(x >= p)
+    opti.minimize(x**2)
+
+    sols = [
+        opti.solve({p: 3}, verbose=False),
+        *opti.solve_sweep({p: np.array([2, 4])}, verbose=False),
+    ]
+    assert opti.value(x * p) == pytest.approx(4 * 4)
+    with pytest.raises(RuntimeError, match="Solver failed") as error:
+        opti.solve({p: 12}, verbose=False)
+    assert "give it to these, too" in " ".join(error.value.__notes__)
+    assert opti.debug(p) == 12
+    assert not opti.explain_infeasibility({p: 12})["feasible"]
+    assert opti.check({p: np.nan})["problems"]
+
+    assert opti.initial()(p) == 1
+    assert opti.explain_infeasibility()["feasible"]
+    assert not opti.check()["problems"]
+    sols.append(opti.solve(verbose=False))
+    for sol, value in zip(sols, [3, 2, 4, 1]):
+        assert sol([p, x, x * p]) == pytest.approx([value, value, value**2])
+        assert sol.sensitivity(p) == pytest.approx(2 * value)
+        assert sol.sensitivity_report()["parameters"][0]["value"] == value
 
 
 def test_set_value_of_a_variable():
