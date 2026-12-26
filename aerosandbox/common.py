@@ -392,9 +392,8 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
         return copies[id(x)]
 
     numbers, (cls, attributes) = _to_tree(obj)
-    new = copies[id(obj)] = object.__new__(
-        cls
-    )  # First, for an object that contains itself
+    # Made first, for an object that contains itself
+    new = copies[id(obj)] = object.__new__(cls)
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     return new
@@ -420,10 +419,15 @@ _registered = {library: set() for library in _REGISTER}
 
 def _register(library: str, classes: Iterable[type]) -> None:
     """Make objects of these classes trees of numbers for JAX or PyTorch, so that their functions take them."""
-    for cls in classes:
-        if cls not in _registered[library]:
-            _REGISTER[library](cls)
-            _registered[library].add(cls)
+    try:
+        for cls in classes:
+            if cls not in _registered[library]:
+                _REGISTER[library](cls)
+                _registered[library].add(cls)
+    except Exception as e:  # Never stop an import
+        warnings.warn(
+            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}"
+        )
 
 
 def _all_classes(cls: type) -> Iterator[type]:
@@ -448,20 +452,16 @@ class _RegisterWhenImported:
         spec = next(
             filter(None, (f.find_spec(name, path, target) for f in finders)), None
         )
-        if spec is None or not hasattr(spec.loader, "exec_module"):
+        loader = getattr(spec, "loader", None)
+        if not hasattr(loader, "exec_module") or not hasattr(loader, "__dict__"):
             return spec
-        exec_module = spec.loader.exec_module
 
         def exec_and_register(module):
-            exec_module(module)
-            try:
-                _register(name, _all_classes(AeroSandboxObject))
-            except Exception as e:  # Never stop the import of the library
-                warnings.warn(
-                    f"The objects of AeroSandbox are no trees of {name}, so its functions cannot take them: {e!r}"
-                )
+            del loader.exec_module  # Its own again, for other modules that it may load
+            loader.exec_module(module)
+            _register(name, _all_classes(AeroSandboxObject))
 
-        spec.loader.exec_module = exec_and_register
+        loader.exec_module = exec_and_register
         return spec
 
 
@@ -498,7 +498,7 @@ class AeroSandboxObject(ABC):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded; see `_RegisterWhenImported`."""
         super().__init_subclass__(**kwargs)
         for library in _REGISTER:
-            if library in sys.modules:
+            if sys.modules.get(library) is not None:
                 _register(library, [cls])
 
     def __new__(cls, *args, **kwargs):
