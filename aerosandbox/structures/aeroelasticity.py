@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _components,
     _get_single_operating_point,
@@ -689,20 +690,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             self.opti.subject_to(
                 (self._compute_rotations(shape, moments) - rotations) * beam.n == 0
             )
-        elif find_in(self, np.library_of) in ("torch", "jax"):
-            # Solve with numbers, and then differentiate the equations
+        elif find_in(self, np.library_of) in ("torch", "jax", "dual"):
+            # Solve with numbers, and then differentiate the equations, with their exact Jacobian
             numbers = get_numbers(self)
             numbers.run()
-            # The plan: an exact Jacobian, once it costs no more than these differences (commit 0ff3fa0e has one).
-            step = 1e-6
-            jacobian = np.stack(
-                [
-                    numbers._compute_residuals(numbers._rotations + step * direction)
-                    - numbers._compute_residuals(numbers._rotations - step * direction)
-                    for direction in np.eye(n_unknowns)
-                ],
-                axis=1,
-            ) / (2 * step)
+            jacobian = jacobian_of(numbers._compute_residuals, numbers._rotations)
             rotations = np.differentiate_root(
                 self._compute_residuals, numbers._rotations, jacobian
             )
