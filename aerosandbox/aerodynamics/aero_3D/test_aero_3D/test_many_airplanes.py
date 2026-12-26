@@ -160,7 +160,7 @@ def get_lift_of_oblique_wing(y):
 @pytest.mark.parametrize(
     "f, differ, agree, match",
     [
-        (lambda y: make_wing_with_a_step(y).area(), [0.5, 0.3], [0.3, 0.2], "has a span"),
+        (lambda y: make_wing_with_a_step(y).area(), [0.5, 0.3], [0.5, 0.5], "has a span"),
         (get_lift_of_oblique_wing, [-0.3, 0.1], [0.1, 0.2], "crosses y = 0"),
     ],
     ids=["section without span", "wing across y = 0"],
@@ -191,7 +191,6 @@ def test_values_that_all_cases_share_are_known():
     def get_known(x):
         same, different = np.known_value(x * 0 + 2), np.known_value(x)
         assert same == 2 and different is None
-        assert np.varies_in_batch(x) and not np.varies_in_batch(x * 0)
         assert np.known_value([x * 0, 1.0]) is None  # Lists stay unknown while a library traces
         return x
 

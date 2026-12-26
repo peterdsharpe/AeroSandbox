@@ -165,7 +165,7 @@ A wing must keep its span in every airplane: a tail with a span of zero raises a
 
 Make the inputs on the card, with `device="cuda"`, and everything runs there. A batch takes about as long for 100 airplanes as for one, since the time of a small batch is that of Python. So make batches large, until the memory of the card is full:
 
-- `AeroBuildup` needs little memory. On a laptop's card (an RTX 4090), in single precision, it analyzed 4,000 different airplanes in 3.2 s, with 0.86 GB, and 100 took about as long.
+- `AeroBuildup` needs little memory: its arrays grow with the number of strips, not with its square. On a laptop's card (an RTX 4090), in single precision, it analyzed 4,000 different airplanes in 3.2 s, and 100 took about as long.
 - `VortexLatticeMethod` needs memory for a matrix of all panels with all panels, for each airplane. Its size grows with the square of the number of panels.
 
 Measure the memory of a small batch, with `torch.cuda.max_memory_allocated()`, and divide. Or let PyTorch split a large batch: `torch.vmap(f, chunk_size=500)` runs 500 airplanes at a time, and returns all results together.
