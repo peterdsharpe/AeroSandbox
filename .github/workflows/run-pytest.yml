@@ -53,4 +53,6 @@ jobs:
           echo ~/programs >> "$GITHUB_PATH"
       - name: Test the ${{ matrix.tests.name }}
         run: |
+          # Tutorials load data from GitHub. Here, they take the files of this commit, and need no server.
+          sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
           uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
