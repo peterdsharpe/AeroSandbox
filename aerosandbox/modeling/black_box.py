@@ -1,8 +1,13 @@
+import functools
 import inspect
 from typing import Callable, Literal, Sequence
 
+import numpy as _numpy
+
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._unsolved import Operation as _Operation
+from aerosandbox.optimization import _block
 from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
@@ -16,6 +21,7 @@ def black_box(
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
     jacobian: Callable | None = None,
+    library: Literal["torch", "jax"] | None = None,
 ) -> Callable[..., Vectorizable]:
     """
     Wrap a function as a black box, allowing it to be used in AeroSandbox / CasADi optimization
@@ -108,8 +114,8 @@ def black_box(
     >>> print(sol(shape).round(3), round(sol(alpha), 3))
     [0.3 0.3 0.3 0.3 0.3] 3.0
     """
-    ### Grab the signature of the function to be wrapped - we'll need it.
-    signature = inspect.signature(function)
+    ### Grab the signature of the function to be wrapped - we'll need it. A network of PyTorch takes that of `forward()`.
+    signature = inspect.signature(getattr(function, "forward", function))
 
     ### Handle default arguments.
     if n_in is None:
@@ -119,6 +125,22 @@ def black_box(
 
     if n_out is None:
         n_out = 1
+
+    if library is not None:
+        operation = _differentiable_operation(function, lengths, n_out, library)
+
+        def call(inputs):
+            items = [(length,) if length > 1 else () for length in lengths]
+            batch = np.broadcast_shapes(
+                *[np.shape(x)[: np.ndim(x) - len(i)] for x, i in zip(inputs, items)]
+            )
+            columns = [
+                np.reshape(np.broadcast_to(x, batch + i), (-1, length))
+                for x, i, length in zip(inputs, items, lengths)
+            ]
+            return np.reshape(operation(*columns), batch + ((n_out,) if n_out > 1 else ()))
+
+        return _with_signature(function, signature, lengths, call, is_batch=True)
 
     ### Compute finite-differencing options
     if fd_method == "smoothed":  # The name in the documentation of earlier versions
@@ -289,38 +311,6 @@ def black_box(
     else:
         wrapped_function = _WithFixedStep("BlackBox", wrapped_function)
 
-    def wrapped_function_with_kwargs_support(*args, **kwargs):
-        """
-        This is a function with the same call signature as the original function, allowing both positional and keyword
-        arguments. Should work identically to the original function:
-            - Keyword arguments should be optional, and the default values should be the same as the original function.
-            - Keyword arguments should have the option of being passed as positional arguments, provided they are in the
-                correct order and all required positional arguments are passed.
-            - Keyword arguments should be allowed to be passed in any order.
-            - Positional arguments should be required.
-            - Positional arguments should have the option of being passed as keyword arguments.
-        """
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        inputs = list(bound.arguments.values())
-
-        ### Check the length of each input
-        if len(inputs) != len(lengths):
-            raise ValueError(
-                f"The function takes {len(inputs)} argument(s), but `n_in` is for {len(lengths)}. "
-                "For vectors, give the length of each argument in a list, such as `n_in=[5, 1]`."
-            )
-        is_elementwise = n_out == 1 and all(length == 1 for length in lengths)
-        for name, input, length in zip(signature.parameters, inputs, lengths):
-            n_rows = (np.shape(input) or (1,))[0]
-            if n_rows not in (1, length) and not is_elementwise:
-                raise ValueError(
-                    f"Argument '{name}' has length {n_rows}, but `n_in` gives it a length of "
-                    f"{length}. Give the length of each argument in a list, such as `n_in=[5, 1]`."
-                )
-
-        return operation(*[np.asarray(x) for x in inputs])
-
     def refuse_tensors(*_):
         raise TypeError(
             "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
@@ -334,10 +324,159 @@ def black_box(
         refuse_tensors,
     )
 
-    wrapped_function_with_kwargs_support.wrapped_function = wrapped_function
-    wrapped_function_with_kwargs_support.wrapper_class = BlackBox
+    wrapped = _with_signature(
+        function, signature, lengths, lambda inputs: operation(*inputs), n_out == 1
+    )
+    wrapped.wrapped_function = wrapped_function
+    wrapped.wrapper_class = BlackBox
+    return wrapped
+
+
+def _with_signature(function, signature, lengths, call, is_elementwise=False, is_batch=False):
+    """
+    Return a function with the same call signature as the original function, which checks the lengths of its arguments and
+    passes them to `call()` as a list.
+
+    If `is_elementwise`, arguments of length 1 can also be vectors. If `is_batch`, the last axis of each vector argument is
+    the one with its length, and all other axes are for several points.
+    """
+
+    def wrapped_function_with_kwargs_support(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        inputs = [np.asarray(x) for x in bound.arguments.values()]
+
+        ### Check the length of each input
+        if len(inputs) != len(lengths):
+            raise ValueError(
+                f"The function takes {len(inputs)} argument(s), but `n_in` is for {len(lengths)}. "
+                "For vectors, give the length of each argument in a list, such as `n_in=[5, 1]`."
+            )
+        is_scalar = all(length == 1 for length in lengths)
+        for name, input, length in zip(signature.parameters, inputs, lengths):
+            n_rows = (np.shape(input)[-1:] if is_batch else np.shape(input)[:1]) or (1,)
+            if n_rows[0] not in (1, length) and not (
+                (is_elementwise and is_scalar) or (is_batch and length == 1)
+            ):
+                raise ValueError(
+                    f"Argument '{name}' has length {n_rows[0]}, but `n_in` gives it a length of "
+                    f"{length}. Give the length of each argument in a list, such as `n_in=[5, 1]`."
+                )
+        return call(inputs)
 
     return wrapped_function_with_kwargs_support
+
+
+def _differentiable_operation(function, lengths, n_out, library) -> _Operation:
+    """
+    Return a step that applies a function of PyTorch or JAX to each point: to rows [point, input] of all inputs, which it
+    joins. In an optimization, it is one block, with derivatives from the library (see `aerosandbox.optimization._block`).
+    """
+    model = _Model(function, lengths, n_out, library)
+
+    def compute(*inputs):
+        return _Run(model, _numpy.concatenate(inputs, axis=1, dtype=float), []).Y
+
+    def to_casadi(*inputs):
+        import casadi as cas
+
+        return _block.apply(model, [c for x in inputs for c in cas.horzsplit(x)])
+
+    def formula(*inputs):
+        item = functools.partial(model.item, function)
+        return _dispatch._module(library).vectorize(item)(np.concatenate(inputs, axis=1))
+
+    return _Operation("black_box", compute, to_casadi, formula)
+
+
+class _Model:
+    """A function of PyTorch or JAX, as a model for `aerosandbox.optimization._block`."""
+
+    name, max_points = "black_box", None
+
+    def __init__(self, function, lengths: list[int], n_outputs: int, library: str):
+        self.function, self.library = function, library
+        self.starts = _numpy.cumsum([0, *lengths]).tolist()
+        self.n_inputs, self.n_outputs = self.starts[-1], n_outputs
+
+    def item(self, function, x):
+        """Return the function of one point, for its inputs as one vector, with its outputs as one vector."""
+        starts = self.starts
+        args = [x[a] if b == a + 1 else x[a:b] for a, b in zip(starts, starts[1:])]
+        return np.reshape(np.asarray(function(*args)), -1)
+
+    def run(self, X: bytes, n: int, active: tuple) -> tuple:
+        run = _Run(self, _numpy.frombuffer(X).reshape(self.n_inputs, n).T, list(active))
+        return run, run
+
+    def formulas(self, columns):
+        raise NotImplementedError(
+            f"A black box with `library={self.library!r}` has first and second derivatives, but no higher ones."
+        )
+
+
+class _Run:
+    """Values and slopes of a `_Model` at some points, and their Hessians on demand. All in float64."""
+
+    nbytes = 0
+
+    def __init__(self, model: _Model, X: np.ndarray, active: list):
+        self.model, self.active = model, active
+        if model.library == "torch":
+            import torch
+
+            function, device = model.function, None
+            if isinstance(function, torch.nn.Module):
+                # A network trained in float32 works in float64 here, so that the solver gets smooth values. Its weights may
+                # need gradients for training, but not here.
+                weights = {
+                    k: v.detach().to(torch.float64) if v.is_floating_point() else v
+                    for k, v in [*function.named_parameters(), *function.named_buffers()]
+                }
+                device = next(iter(weights.values()), X).device
+                function = functools.partial(torch.func.functional_call, function, weights)
+                function = lambda *args, f=function: f(args)  # noqa: E731
+            self.item = functools.partial(model.item, function)
+            self.x = torch.tensor(X, dtype=torch.float64, device=device)
+            with torch.no_grad():
+                Y, J = torch.func.vmap(lambda x: (self.item(x), torch.func.jacrev(self.item)(x)))(self.x)
+            Y, J = Y.cpu(), J.cpu()
+        else:
+            self.x = X
+            Y, J = _jax_functions(model)[0](X)
+        J = _numpy.asarray(J, float)[:, :, active]  # [point, output, active input]
+        self.Y, self.J = _numpy.asarray(Y, float), J.transpose(0, 2, 1)
+        if self.Y.shape[1:] != (model.n_outputs,):
+            raise ValueError(
+                f"The black-box function returned {self.Y.shape[1]} numbers, but `n_out` is {model.n_outputs}."
+            )
+
+    def __iter__(self):
+        return iter((self.Y, self.J))
+
+    def hessian(self, g: np.ndarray) -> np.ndarray:
+        """Return the Hessian [point, active input, active input] of the sum of g * Y."""
+        if self.model.library == "torch":
+            import torch
+
+            g = torch.tensor(g, device=self.x.device)
+            f = lambda x, g: g @ self.item(x)  # noqa: E731
+            with torch.no_grad():
+                H = torch.func.vmap(torch.func.jacrev(torch.func.jacrev(f)))(self.x, g).cpu()
+        else:
+            H = _jax_functions(self.model)[1](self.x, g)
+        return _numpy.asarray(H, float)[:, self.active][:, :, self.active]
+
+
+@functools.cache
+def _jax_functions(model: _Model) -> tuple:
+    """Return compiled functions of JAX for the values and slopes, and for the Hessians, of a model."""
+    import jax
+
+    item = functools.partial(model.item, model.function)
+    both = jax.jit(jax.vmap(lambda x: (item(x), jax.jacrev(item)(x))))
+    hessian = jax.jit(jax.vmap(jax.hessian(lambda x, g: g @ item(x))))
+    return both, hessian
 
 
 if __name__ == "__main__":

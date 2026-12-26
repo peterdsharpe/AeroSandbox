@@ -217,9 +217,11 @@ def test_black_box_vectors_and_jacobian(jacobian):
     assert sol(outputs[0]) == pytest.approx(680.6300573, rel=1e-7)
 
 
-@pytest.mark.parametrize("with_jacobian", [False, True])
-def test_black_box_derivatives_of_several_arguments(with_jacobian):
-    """First and second derivatives are the same as those of the traced function."""
+@pytest.mark.parametrize("source", ["finite differences", "jacobian", "torch"])
+def test_black_box_derivatives_of_several_arguments(source):
+    """First and second derivatives are the same as those of the traced function. From PyTorch, they are exact."""
+    if source == "torch":
+        pytest.importorskip("torch")
 
     def function(shape, alpha, scale=2.0):
         return [np.sum(shape**2) * alpha * scale, np.sin(shape[0]) * alpha**2]
@@ -232,7 +234,11 @@ def test_black_box_derivatives_of_several_arguments(with_jacobian):
         )
 
     wrapped = black_box(
-        function, n_in=[3, 1, 1], n_out=2, jacobian=jacobian if with_jacobian else None
+        function,
+        n_in=[3, 1, 1],
+        n_out=2,
+        jacobian=jacobian if source == "jacobian" else None,
+        library="torch" if source == "torch" else None,
     )
     shape, alpha = cas.MX.sym("shape", 3), cas.MX.sym("alpha")
     x = cas.vertcat(shape, alpha)
@@ -248,9 +254,8 @@ def test_black_box_derivatives_of_several_arguments(with_jacobian):
         derivatives(wrapped(shape, alpha=alpha)),
         derivatives(cas.vertcat(*function(shape, alpha))),
     ):
-        np.testing.assert_allclose(
-            actual, expected, atol=1e-6 if with_jacobian else 1e-3
-        )
+        tolerance = {"finite differences": 1e-3, "jacobian": 1e-6, "torch": 1e-14}
+        np.testing.assert_allclose(actual, expected, atol=tolerance[source])
 
 
 @pytest.mark.parametrize("jacobian", [None, lambda v: 0.06 * v**2 - 50 / v**2])
@@ -301,3 +306,65 @@ def test_black_box_error_messages(function, options, x, message):
         wrapped(x)
         variable = cas.MX.sym("variable", len(x))
         cas.Function("f", [variable], [cas.jacobian(wrapped(variable), variable)])(x)
+
+
+def test_black_box_of_a_pytorch_network():
+    """
+    A network of PyTorch, in float32 and with weights that need gradients, as a constraint on many points: its derivatives
+    are exact, and only those of each point with itself are in the problem.
+    """
+    torch = pytest.importorskip("torch")
+
+    class Network(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weights = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
+
+        def forward(self, x, p, scale):
+            return scale * torch.sum(self.weights * (x - p) ** 2)
+
+    network = Network()
+    assert network.weights.dtype == torch.float32 and network.weights.requires_grad
+    wrapped = black_box(network, n_in=[2, 1, 1], library="torch")
+
+    n = 300
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.zeros((n, 2)))
+    p = opti.parameter(np.linspace(0, 1, n))
+    error = wrapped(x, p, 1.0)
+    assert error.shape == (n,)
+    opti.minimize(np.sum(error))
+    opti.subject_to(x[:, 0] + x[:, 1] == 1)
+    sol = opti.solve(verbose=False)
+    assert sol.stats()["iter_count"] <= 2  # Exact second derivatives of a quadratic
+    np.testing.assert_allclose(sol(x[:, 0]), (2 - sol(p)) / 3, atol=1e-6)
+    np.testing.assert_allclose(sol(x[:, 1]), (1 + sol(p)) / 3, atol=1e-6)
+
+    # The derivatives that CasADi sees: blocks of 2 by 2 for the 300 points, not a dense matrix
+    from aerosandbox.optimization._casadi_engine import to_casadi
+
+    f, symbols = to_casadi(np.sum(error), flat=True), [to_casadi(v, flat=True) for v in (x, p)]
+    hessian = cas.hessian(f, symbols[0])[0]
+    assert hessian.nnz() == 4 * n
+    np.testing.assert_allclose(
+        cas.Function("h", symbols, [cas.densify(hessian)])(np.zeros(2 * n), 0)[:4, :4],
+        [[2, 0, 0, 0], [0, 4, 0, 0], [0, 0, 2, 0], [0, 0, 0, 4]],
+    )
+
+    # Outside of an optimization, it takes NumPy arrays and tensors, and gradients pass through
+    np.testing.assert_allclose(wrapped(np.array([1.0, 2.0]), 1.0, 2.0), 4.0)
+    tensor = torch.tensor([[1.0, 2.0]], requires_grad=True)
+    wrapped(tensor, 1.0, 2.0).sum().backward()
+    np.testing.assert_allclose(tensor.grad, [[0.0, 8.0]])
+
+
+def test_black_box_of_jax():
+    jax = pytest.importorskip("jax")
+    wrapped = black_box(
+        lambda x: jax.numpy.sum((x - 1) ** 4) + x[0] * x[1], n_in=[2], library="jax"
+    )
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.zeros(2))
+    opti.minimize(wrapped(x))
+    sol = opti.solve(verbose=False)
+    np.testing.assert_allclose(sol(x), [0.5, 0.5], atol=1e-4)  # 4 (x - 1)^3 + x = 0
