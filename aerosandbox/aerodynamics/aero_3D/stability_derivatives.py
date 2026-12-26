@@ -1,39 +1,26 @@
 import functools
-import warnings
+import re
 from typing import Any, Callable
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import convert_like, jacobian_of
-from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.common import (
     _float_results,
     _Results,
     check_options,
     find_in,
+    map_tensors,
     runs_on_batches,
 )
+from aerosandbox.performance import OperatingPoint
 
 
-def _get_own_airfoil_method(error: Exception) -> str | None:
-    """Return the name of an airfoil's own `get_aero_from_neuralfoil()`, if it raised this error since it needs numbers."""
-    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
-
-    ours = {
-        cls.get_aero_from_neuralfoil.__wrapped__.__code__
-        for cls in (Airfoil, KulfanAirfoil)
-    }
-    traceback, method = error.__traceback__, None
-    while traceback is not None:  # To the innermost one
-        frame = traceback.tb_frame
-        airfoil = frame.f_locals.get("self")
-        if (
-            frame.f_code.co_name == "get_aero_from_neuralfoil"
-            and frame.f_code not in ours
-            and isinstance(airfoil, Airfoil)
-        ):
-            method = f"{type(airfoil).__name__}.get_aero_from_neuralfoil()"
-        traceback = traceback.tb_next
-    return method
+def _get_single_precision(x):
+    """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
+    if np.library_of(x) in ("torch", "jax") and re.search(
+        r"float(16|32)", str(x.dtype)
+    ):
+        return x.dtype
+    return None
 
 
 def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
@@ -88,6 +75,7 @@ class _StabilityDerivatives:
     """
     Adds `run_with_stability_derivatives()` to an aerodynamics analysis.
 
+    Analyses that can share work between similar operating points override `_run_at()`.
     """
 
     # Whether arrays in the airplane, such as the deflections of control surfaces, can stand for a batch of airplanes
@@ -158,11 +146,18 @@ class _StabilityDerivatives:
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
         """
-        names = [
-            name
-            for name, needed in dict(alpha=alpha, beta=beta, p=p, q=q, r=r).items()
-            if needed
-        ]
+        dtype = find_in(self, _get_single_precision)
+        if dtype is not None:  # It has too few digits for the finite differences below
+            analysis = map_tensors(np.change_precision, self)
+            if find_in(analysis, _get_single_precision) is None:
+                results = analysis.run_with_stability_derivatives(alpha, beta, p, q, r)
+                results, attributes = map_tensors(
+                    lambda x: np.change_precision(x, dtype), [results, vars(analysis)]
+                )
+                self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
+                return results
+
+        is_needed = {"alpha": alpha, "beta": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
         # c_ref / 2 from the center of rotation.
@@ -173,16 +168,27 @@ class _StabilityDerivatives:
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
-        coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
+        # Of the finite differences. JAX has only single precision by default.
+        # The plan: exact derivatives, by automatic differentiation in forward mode (`_dispatch.jacobian_of()`), once they
+        # cost no more than these differences. In 2026-12, they made `AeroBuildup` 6 times slower with numbers, and an
+        # optimization with a limit on `x_np` up to 10 times. (Commit 0ff3fa0e has them.)
+        step = np.radians(0.001 if dtype is None else 0.03)
 
-        results = self.run()
-        if names:
-            derivatives = self._get_derivatives(
-                coefficients, {name: radians[name] for name in names}
-            )
-        for i, name in enumerate(names):
-            for j, coefficient in enumerate(coefficients):
-                results[coefficient + name[0]] = derivatives[j, ..., i]  # Such as "CLa"
+        incremented_op_points = {}
+        for name, radian in radians.items():
+            if is_needed[name]:
+                op_point = self.op_point.copy()
+                # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
+                setattr(op_point, name, getattr(op_point, name) + step * radian)
+                incremented_op_points[name] = op_point
+
+        results, incremented_results = self._run_at(incremented_op_points)
+
+        for name in incremented_op_points:
+            for coefficient in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
+                results[coefficient + name[0]] = (  # Such as "CLa"
+                    incremented_results[name][coefficient] - results[coefficient]
+                ) / step
 
             if name in ("alpha", "beta"):
                 key, moment, force, length = {
@@ -195,60 +201,29 @@ class _StabilityDerivatives:
 
         return _Results(_float_results(results))
 
-    def _get_derivatives(self, coefficients: list[str], radians: dict) -> np.ndarray:
+    def _run_at(
+        self, incremented_op_points: dict[str, OperatingPoint]
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         """
-        Return the derivatives of results of `run()` by changes of the operating point, by automatic differentiation in
-        forward mode, in the library of the inputs: CasADi for numbers and variables of an `Opti`.
+        Run the analysis at its operating point, and at others that are close to it.
 
         Parameters
         ----------
-        coefficients : list[str]
-            The keys of the results.
-        radians : dict
-            For each attribute of the operating point, the change of it that a change of 1 stands for.
+        incremented_op_points : dict[str, OperatingPoint]
+            The other operating points. Each key is the name of the only attribute that differs.
 
         Returns
         -------
-        np.ndarray
-            The derivatives, of the shape (number of keys, ...the batch of operating points, number of attributes).
+        tuple[dict[str, Any], dict[str, dict[str, Any]]]
+            The results of `run()`, and at least the coefficients at each of the other points.
         """
-
-        def get_coefficients(changes):
+        results = self.run()
+        incremented_results = {}
+        for name, op_point in incremented_op_points.items():
             analysis = self.copy()
-            analysis.op_point = self.op_point.copy()
-            for i, (name, radian) in enumerate(radians.items()):
-                setattr(
-                    analysis.op_point,
-                    name,
-                    getattr(self.op_point, name) + changes[i] * radian,
-                )
-            results = analysis.run()
-            return np.stack([results[key] for key in coefficients])
-
-        tensor = find_in(
-            self, lambda x: x if np.library_of(x) in ("torch", "jax") else None
-        )
-        if tensor is not None:  # In their precision
-            radians = {k: convert_like(v, tensor) for k, v in radians.items()}
-        try:
-            return jacobian_of(get_coefficients, np.zeros(len(radians)), like=tensor)
-        except NoValueYet as error:
-            method = _get_own_airfoil_method(error)
-            if method is None:
-                raise
-        # Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own method that
-        # needs numbers, and may run another program. These are finite differences.
-        warnings.warn(
-            f"{method} needs numbers, so its stability derivatives come from finite differences; write it with "
-            "np.where() for exact ones.",
-            stacklevel=5,
-        )
-        step = np.radians(0.001)
-        directions = np.eye(len(radians))
-        return np.stack(
-            [
-                (get_coefficients(step * e) - get_coefficients(-step * e)) / (2 * step)
-                for e in directions
-            ],
-            axis=-1,
-        )
+            analysis.op_point = op_point
+            # Past stall, there can be several solutions. So start from the one that was found.
+            # (The `run()` of a subclass may not have any.)
+            analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
+            incremented_results[name] = analysis.run()
+        return results, incremented_results

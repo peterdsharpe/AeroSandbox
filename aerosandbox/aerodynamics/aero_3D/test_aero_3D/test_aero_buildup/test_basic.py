@@ -497,61 +497,6 @@ def test_stability_derivatives_of_array_operating_points():
     assert list(beta) == [0.0, 2.0, -1.0]
 
 
-@pytest.mark.parametrize("library", ["numbers", "Opti", "torch", "torch.vmap", "jax"])
-def test_exact_stability_derivatives(library):
-    """
-    The stability derivatives are exact, by automatic differentiation in the library of the inputs: they equal central
-    differences of `run()`, within the error of these.
-    """
-    airplane = make_whole_airplane()
-    state = dict(velocity=20.0, alpha=4.0, beta=3.0, p=0.1, q=0.2, r=-0.1)
-    radians = dict(alpha=np.degrees(1), beta=np.degrees(1))
-    radians |= dict(p=40 / airplane.b_ref, q=40 / airplane.c_ref, r=40 / airplane.b_ref)
-
-    def analyze(**changes):
-        return asb.AeroBuildup(airplane, asb.OperatingPoint(**{**state, **changes}))
-
-    if library == "numbers":
-        aero = analyze().run_with_stability_derivatives()
-    elif library == "Opti":
-        alpha = asb.Opti().variable(init_guess=state["alpha"])
-        aero = analyze(alpha=alpha).run_with_stability_derivatives()
-        aero = {
-            key: np.get_value(value) for key, value in aero.items() if key[0] == "C"
-        }
-    elif library == "jax":
-        jax = pytest.importorskip("jax")
-        jax.config.update("jax_enable_x64", True)
-        aero = analyze(alpha=jax.numpy.array(4.0)).run_with_stability_derivatives()
-    else:
-        torch = pytest.importorskip("torch")
-        alpha = torch.tensor([state["alpha"], 2.0], dtype=torch.float64)
-        if library == "torch":
-            aero = analyze(alpha=alpha[0]).run_with_stability_derivatives()
-        else:
-            keys = [
-                c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"
-            ]
-
-            def get_derivatives(alpha):
-                aero = analyze(alpha=alpha).run_with_stability_derivatives()
-                return torch.stack([torch.as_tensor(aero[key]) for key in keys])
-
-            aero = dict(zip(keys, torch.vmap(get_derivatives)(alpha)[0]))
-
-    step = 1e-6  # The rates change the drag much in a step of 1e-4
-    for name, radian in radians.items():
-        ahead, behind = [
-            analyze(**{name: state[name] + sign * step * radian}).run()
-            for sign in (1, -1)
-        ]
-        for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
-            difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
-            assert float(aero[coefficient + name[0]]) == pytest.approx(
-                difference, rel=1e-5, abs=1e-7
-            ), coefficient + name[0]
-
-
 def make_wing_airplane(
     aspect_ratio=8, taper=1, sweep=0, dihedral=0, airfoil="naca0012", flap=0
 ):
@@ -1667,9 +1612,7 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
 
     def get_n_nodes(airplane, n_points):
-        opti = asb.Opti()
-        velocity = opti.variable(init_guess=np.full(n_points, 20.0))
-        alpha = opti.variable(init_guess=np.full(n_points, 3.0))
+        velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
         analysis = asb.AeroBuildup(
             airplane, asb.OperatingPoint(velocity=velocity, alpha=alpha)
         )
@@ -1679,8 +1622,7 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
         else:
             aero = analysis.run()
             outputs = [aero[key] for key in ("L", "D", "Cm")]
-        outputs = [opti.casadi(x) for x in outputs]
-        return cas.Function("f", cas.symvar(cas.vertcat(*outputs)), outputs).n_nodes()
+        return cas.Function("f", [velocity, alpha], outputs).n_nodes()
 
     airplane = make_airplane_with_control_surfaces()
     n_nodes = get_n_nodes(airplane, n_points=7)
@@ -1691,8 +1633,7 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     if with_derivatives:  # A single wing is enough for what these add, and faster
         airplane = make_wing_airplane(airfoil="naca2412")
         n_nodes = get_n_nodes(airplane, n_points=7)
-    # The forward derivatives take a few nodes more or less, depending on the number of points
-    assert get_n_nodes(airplane, n_points=30) == pytest.approx(n_nodes, rel=0.02)
+    assert get_n_nodes(airplane, n_points=30) == pytest.approx(n_nodes, rel=0.01)
 
 
 @pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])
@@ -1720,12 +1661,11 @@ def test_symbolic_geometry_at_many_operating_points(airfoils):
         ).run_with_stability_derivatives(beta=False, p=False, r=False)
         return [aero[key] for key in ("L", "D", "m_b", "Cma")]
 
-    from aerosandbox.numpy._dispatch import jacobian_of
-
-    x0 = np.array([0.5, 2.0, 4.0])
-    value = np.get_value(np.concatenate(run(asb.Opti().variable(x0))))
-    assert value == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
-    jacobian = jacobian_of(lambda x: np.concatenate(run(x)), x0)
+    x, x0 = cas.MX.sym("x", 3), np.array([0.5, 2.0, 4.0])
+    y = cas.vertcat(*run(x))
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
+    value, jacobian = [output.full() for output in f(x0)]
+    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
 
     step = 1e-4
     for i in range(3):
@@ -1757,10 +1697,11 @@ def test_many_operating_points(monkeypatch):
         op_point = asb.OperatingPoint(velocity=30, alpha=alpha, beta=2)
         return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
 
-    n = 1003
+    n = 1003  # Above 1000, each stability derivative has its own run
     alpha, flap = np.linspace(-5, 10, n), np.linspace(5, -5, n)
     many = run(alpha, flap)
-    assert max(cases) <= 2000 < sum(cases)
+    assert sum(cases) > 20 * n
+    assert max(cases) <= 2000
 
     few = [0, 500, n - 1]
     aero = run(alpha[few], flap[few])
@@ -1861,8 +1802,8 @@ def test_airfoil_with_its_own_method(monkeypatch):
 @pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
 def test_airfoil_method_that_takes_only_scalars(alpha):
     """
-    For a single operating point, an airfoil's own method gets numbers. For several, it is called for each of them if it
-    does not take arrays. Its stability derivatives come from finite differences then, with a warning.
+    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives. For several, it
+    is called for each of them if it does not take arrays.
     """
 
     class AirfoilWithStallDrag(asb.Airfoil):
@@ -1884,11 +1825,7 @@ def test_airfoil_method_that_takes_only_scalars(alpha):
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))
-    with pytest.warns(
-        UserWarning,
-        match=r"AirfoilWithStallDrag.get_aero_from_neuralfoil\(\) needs numbers",
-    ):
-        aero = get_aero(AirfoilWithStallDrag("naca2412"))
+    aero = get_aero(AirfoilWithStallDrag("naca2412"))
     for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
 

@@ -114,7 +114,7 @@ For a whole airplane, call `run_with_stability_derivatives()` in place of `run()
 - **Derivatives of the coefficients** `CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn` (lift, drag, side force, and the moments in roll, pitch, and yaw) with respect to the angle of attack (`Cma`), the sideslip angle (`Cnb`), and the rates of roll, pitch, and yaw (`Clp`, `Cmq`, `Cnr`). They are per radian; the rates are made nondimensional.
 - **The neutral point** `x_np`, from which you get the [static margin](stability-derivatives.qmd), and its counterpart for sideslip, `x_np_lateral`.
 
-These are exact: AeroSandbox differentiates the analysis automatically, with CasADi for numbers and variables, and with PyTorch or JAX for their tensors. Only `NonlinearLiftingLine`, and airfoils with a method of their own that needs numbers, use finite differences. In an optimization, exact derivatives cost time: a constraint on `x_np` makes each step of the solver several times slower than one on `CL`.
+These come from finite differences with a very small step.
 
 As an example, how far behind the wing must the tail of a glider be, to make it clearly stable in pitch, with `Cma` at most -1? The glider is a function of the tail position, and of the elevator deflection, which we need later. Its center of gravity is fixed, 0.08 m behind the leading edge of the wing:
 

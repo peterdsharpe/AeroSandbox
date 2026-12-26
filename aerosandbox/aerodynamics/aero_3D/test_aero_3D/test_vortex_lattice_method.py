@@ -315,10 +315,7 @@ def test_operating_point_with_an_array_of_length_1(
 
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
-    """
-    The analysis computes the influences at the collocation points and at the vortices only once for the results, and once
-    for their derivatives, whose operating points share them.
-    """
+    """The analysis computes the influences at the collocation points and at the vortices only once."""
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method as module
 
     calls = []
@@ -334,7 +331,7 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
         spanwise_resolution=1,
         chordwise_resolution=1,
     ).run_with_stability_derivatives()
-    assert len(calls) == 4
+    assert len(calls) == 2
 
 
 def _airplane_above_ground():
