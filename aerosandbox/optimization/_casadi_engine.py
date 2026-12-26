@@ -134,13 +134,44 @@ MOVES = set(
     "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
     "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
 )
+MOVES_AND_JOINS = MOVES | u._dispatch.JOINS
+
+
+# CasADi's functions first find their version for the types of the arguments. With an `MX`, that takes about ten times as long
+# as making the step itself, so the translation calls the steps of `MX` directly. They make the same graph.
+_binary, _unary = cas.MX.binary, cas.MX.unary
+
+
+def _step(name, n_args=2, swap=False):
+    """Return a step of `MX`, such as `OP_ADD`."""
+    op = getattr(cas, f"OP_{name}")
+    if n_args == 1:
+        return functools.partial(_unary, op)
+    return (lambda x, y: _binary(op, y, x)) if swap else functools.partial(_binary, op)
+
+
+def _if_else(condition, x, y):
+    if type(condition) is not cas.MX:
+        return cas.if_else(condition, x, y)
+    # As `cas.if_else()` makes it
+    true = _binary(cas.OP_IF_ELSE_ZERO, condition, x)
+    false = _binary(cas.OP_IF_ELSE_ZERO, _unary(cas.OP_NOT, condition), y)
+    return _binary(cas.OP_ADD, true, false)
+
+
+def _add(x, y):
+    return _binary(cas.OP_ADD, x, y) if cas.MX in (type(x), type(y)) else x + y
 
 
 def _maximum(x, y):  # `cas.fmax()` would ignore NaN.
+    if type(x) is cas.MX or type(y) is cas.MX:
+        return _if_else(_binary(cas.OP_LE, y, x), x, _if_else(_binary(cas.OP_LT, x, y), y, _binary(cas.OP_ADD, x, y)))  # fmt: skip
     return cas.if_else(x >= y, x, cas.if_else(y > x, y, x + y))
 
 
 def _minimum(x, y):
+    if type(x) is cas.MX or type(y) is cas.MX:
+        return _if_else(_binary(cas.OP_LE, x, y), x, _if_else(_binary(cas.OP_LT, y, x), y, _binary(cas.OP_ADD, x, y)))  # fmt: skip
     return cas.if_else(x <= y, x, cas.if_else(y < x, y, x + y))
 
 
@@ -166,6 +197,18 @@ ELEMENTWISE = {
     "sinc": lambda x: cas.if_else(x == 0, 1, cas.sin(np.pi * x) / (np.pi * x)),
 }  # fmt: skip
 
+# The same functions, for arguments of which one at least is an `MX`
+MX_ELEMENTWISE = {
+    **{n: _step(o) for n, o in dict(add="ADD", subtract="SUB", multiply="MUL", divide="DIV", less="LT", less_equal="LE", equal="EQ", not_equal="NE", fmin="FMIN", fmax="FMAX", hypot="HYPOT", arctan2="ATAN2", fmod="FMOD", power="POW", float_power="POW", logical_and="AND", logical_or="OR", bitwise_and="AND", bitwise_or="OR").items()},
+    "greater": _step("LT", swap=True), "greater_equal": _step("LE", swap=True),
+    **{n: _step(n.upper(), 1) for n in "sin cos tan sinh cosh tanh exp log log1p expm1 sqrt floor ceil sign".split()},
+    **{n: _step(o, 1) for n, o in dict(negative="NEG", arcsinh="ASINH", arccosh="ACOSH", arctanh="ATANH", absolute="FABS", fabs="FABS", arcsin="ASIN", arccos="ACOS", arctan="ATAN", logical_not="NOT", invert="NOT").items()},
+    "square": lambda x: _binary(cas.OP_POW, x, 2), "reciprocal": lambda x: _binary(cas.OP_DIV, 1, x),
+    "where": _if_else,
+    "deg2rad": lambda x: _binary(cas.OP_MUL, x, np.pi / 180), "radians": lambda x: _binary(cas.OP_MUL, x, np.pi / 180),
+    "rad2deg": lambda x: _binary(cas.OP_MUL, x, 180 / np.pi), "degrees": lambda x: _binary(cas.OP_MUL, x, 180 / np.pi),
+}  # fmt: skip
+
 
 def _constant(x):
     x = np.asarray(x)
@@ -173,7 +216,8 @@ def _constant(x):
 
 
 def _shape(x):
-    return np.shape(x.value) if type(x) is u.Node else np.shape(x)
+    x = x.value if type(x) is u.Node else x
+    return x.shape if type(x) is np.ndarray else np.shape(x)
 
 
 def _column(x):
@@ -195,7 +239,19 @@ def _matrix(x):
 
 def flatten(x):
     """Return a matrix of CasADi as a column, in the order of NumPy."""
-    return cas.vec(x if 1 in x.shape else x.T)
+    return _vec(x if 1 in x.shape else x.T)
+
+
+# Each call of CasADi's functions with an `MX` takes some ten microseconds, mostly to find out which of its versions to take.
+# So the translation calls them only to change something.
+def _vec(x):
+    """Return a matrix of CasADi as a column: the same one if it is one already."""
+    return x if x.size2() == 1 else cas.vec(x)
+
+
+def _dense(x):
+    """Return a matrix of CasADi with all its elements stored: the same one if it has them already."""
+    return x if x.is_dense() else cas.densify(x)
 
 
 def _is_short(n, before):
@@ -228,7 +284,12 @@ def _product(f, *factors):
 
 def _spread(x, shape):
     """Broadcast an array, except for a single number: CasADi's formulas do it themselves."""
-    return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
+    own = _shape(x)
+    if math.prod(own) == 1:
+        return _column(x)
+    if own == shape and type(x) is u.Node:  # (As `_broadcast()` does, in less time)
+        return _dense(x.translation)
+    return _broadcast(x, shape)
 
 
 # The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
@@ -248,7 +309,7 @@ def _broadcast(x, shape=None):
             column = _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
         return column
     if shape is None or own == shape:
-        return cas.densify(x.translation)
+        return _dense(x.translation)
     own = (1,) * (len(shape) - len(own)) + own
     column = x.translation
     for is_new, axes in itertools.groupby(range(len(shape)), lambda a: own[a] != shape[a]):  # fmt: skip
@@ -276,7 +337,11 @@ def _take(column, numbers):
         columns = np.arange(n).reshape(-1, step)
         if np.array_equal(numbers, columns.ravel("F")):  # The transpose of a matrix
             return cas.vec(cas.reshape(column, step, -1).T)
-    return cas.vec(column[numbers.tolist()])  # (A row if the column has one element.)
+    step = int(numbers[1] - numbers[0]) if len(numbers) > 1 else len(numbers)
+    if step > 0 and np.all(np.diff(numbers) == step):
+        # The same step as from the list, which CasADi takes element by element, and then finds to be a slice
+        return _vec(column[int(numbers[0]) : int(numbers[-1]) + 1 : step])
+    return _vec(column[numbers.tolist()])  # (A row if the column has one element.)
 
 
 def _numbers(shape, start=0):
@@ -300,7 +365,7 @@ def _lookup(table, index):
         i = cas.if_else(i < 0, i + n, i)
         # CasADi gives NaN for a number outside of the table
         number = cas.if_else((i >= 0) * (i < n), number * n + i, -1)
-    return cas.vec(cas.MX(_broadcast(table))[number])
+    return _vec(cas.MX(_broadcast(table))[number])
 
 
 def _put(x, index, new):
@@ -325,8 +390,9 @@ def _move(fn, args, kwargs):
     def number(x):
         """Number the elements of all arrays, from 1. Zero stands for zeros that functions such as `np.diag` add."""
         columns.append(_broadcast(x))
-        start.append(start[-1] + math.prod(_shape(x)))
-        return _numbers(_shape(x), start[-2])
+        shape = _shape(x)
+        start.append(start[-1] + math.prod(shape))
+        return _numbers(shape, start[-2])
 
     if name in u._dispatch.JOINS:
         index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
@@ -340,7 +406,7 @@ def _move(fn, args, kwargs):
 
     def read(numbers):
         numbers = np.ravel(numbers).astype(int)
-        if np.array_equal(numbers, np.arange(1, start[-1])):
+        if len(numbers) == start[-1] - 1 and np.all(numbers == np.arange(1, start[-1])):
             return everything  # Only the shape changes
         if numbers.size and numbers.min() == 0:
             return _take(cas.vertcat(0, everything), numbers)
@@ -355,10 +421,10 @@ def _matmul(a, b):
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
         # matrices if the first one has few rows.
-        b, a = cas.reshape(b, -1, m), cas.reshape(a, n, -1)
-        return b @ a if b.shape[0] <= a.shape[1] else (a.T @ b.T).T
+        b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
+        return b @ a if b.size1() <= a.size2() else (a.T @ b.T).T
 
-    return cas.vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
+    return _vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
 
 
 def _each_matrix(f):
@@ -415,15 +481,14 @@ def _det(A):
 def _reduce(x, axis, fold):
     """Reduce an array along some axes with `fold`, which does this along one of the three axes of an array."""
     shape = _shape(x) or (1,)
-    if axis is None:
-        axes = range(len(shape))
-    else:
-        axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
+    if axis is None:  # (The same as below, with one group of all axes.)
+        return _vec(fold(_column(x), math.prod(shape), 1))
+    axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
     column, after = _column(x), 1
     for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
         n = math.prod(shape[a] for a in group)
         if is_reduced:
-            column = cas.vec(fold(column, n, after))
+            column = _vec(fold(column, n, after))
         else:
             after *= n
     return column
@@ -432,7 +497,9 @@ def _reduce(x, axis, fold):
 def _sum(column, n, after):
     before = column.numel() // (n * after)
     if _is_short(n, before):
-        return sum(_get_slices(column, before, [1] * n, after))
+        return functools.reduce(_add, _get_slices(column, before, [1] * n, after), 0)
+    if after == 1 == before:
+        return cas.sum1(column)
     if after == 1:
         return cas.sum1(cas.reshape(column, n, -1)).T
     return cas.repsum(cas.reshape(column, n * after, -1).T, 1, n).T
@@ -556,21 +623,24 @@ def _translate(node):
         )
     if isinstance(node.value, (list, tuple)) and name in MOVES:  # As from `np.split()`
         return _move(fn, args, kwargs)
-    shape = () if isinstance(node.value, (list, tuple)) else np.shape(node.value)
+    shape = () if isinstance(node.value, (list, tuple)) else _shape(node)
     if 0 in shape:
         return cas.DM(0, 1)
-    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
-        return _broadcast(node.value)
-    if name in ELEMENTWISE:
+    if name in ELEMENTWISE:  # (Its result has no elements if an argument has none.)
         if name == "add" and np.asarray(node.value).dtype == bool:
             name = "logical_or"  # In NumPy, True + True is True
         columns = [_spread(x, shape) for x in args]
+        f = ELEMENTWISE[name]
+        if cas.MX in map(type, columns):
+            f = MX_ELEMENTWISE.get(name, f)
         if name == "multiply":
-            return _product(operator.mul, *zip(args, columns))
-        return ELEMENTWISE[name](*columns)
+            return _product(f, *zip(args, columns))
+        return f(*columns)
+    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
+        return _broadcast(node.value)
     if name == "broadcast_to":
         return _broadcast(args[0], shape)
-    if name in MOVES | u._dispatch.JOINS:
+    if name in MOVES_AND_JOINS:
         return _move(fn, args, kwargs)
     if name in REDUCTIONS:
         return _reduce(
@@ -705,7 +775,7 @@ def _is_simple(node: u.Node) -> bool:
     if node.fn is None or node.name or isinstance(node.fn, u.Operation):
         return False  # (A variable has a name. What is inside it, such as its scale, does not matter.)
     name = node.fn.__name__
-    if name in MOVES | u._dispatch.JOINS:
+    if name in MOVES_AND_JOINS:
         return not (name == "getitem" and u.nodes_of(node.args[1]))
     others = ELEMENTWISE.keys() | REDUCTIONS.keys()
     others |= {"matmul", "cumsum", "broadcast_to"}
@@ -837,7 +907,7 @@ def solve_ode(
 
 def _get_columns(arrays: list) -> list[cas.MX]:
     return [
-        cas.densify(to_casadi(x, flat=True))
+        _dense(to_casadi(x, flat=True))
         if type(x) is u.Unsolved
         else cas.MX(_broadcast(x))
         for x in arrays
@@ -875,9 +945,9 @@ def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
 class _Callback(cas.Callback):
     """What CasADi calls after each iteration."""
 
-    def __init__(self, function, n_x: int, n_g: int, n_p: int):
+    def __init__(self, n_x: int, n_g: int, n_p: int):
         super().__init__()
-        self._function = function
+        self.function = None  # Of the iteration, `x` and `lam_g`, during a solve
         self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
         self.iteration = 0
         self.error = None
@@ -898,7 +968,8 @@ class _Callback(cas.Callback):
     def eval(self, results):
         results = dict(zip(cas.nlpsol_out(), results))
         try:
-            self._function(self.iteration, results["x"], results["lam_g"])
+            if self.function is not None:
+                self.function(self.iteration, results["x"], results["lam_g"])
         except BaseException as error:  # CasADi does not pass it on
             self.error = error
             return [1]  # Stop
@@ -916,7 +987,7 @@ class CasadiEngine(Engine):
         max_runtime: float = 1e20,
         tolerance: float = 1e-8,
         exact_hessian: bool = True,
-        callback=None,
+        callback: bool = False,
         verbose: bool = False,
         warm_start_duals: bool = False,
         jit: bool = False,
@@ -976,12 +1047,8 @@ class CasadiEngine(Engine):
             all_options.update(_get_hessian_options(f, g, x, p))
 
         self._callback = None
-        if callback is not None:
-            # (To refer to `self` in this function would keep it in memory.)
-            def call(iteration, x, lam_g):
-                callback(iteration, _get_values(problem, x, lam_g))
-
-            self._callback = _Callback(call, x.numel(), g.numel(), p.numel())
+        if callback:
+            self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
@@ -993,9 +1060,15 @@ class CasadiEngine(Engine):
             {**all_options, **options},
         )
 
-    def solve(self, start: Values) -> tuple[Values, dict]:
+    def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         if self._callback is not None:
-            self._callback.iteration = 0
+            problem = self.problem
+            self._callback.iteration, self._callback.error = 0, None
+            self._callback.function = callback and (
+                lambda iteration, x, lam_g: callback(
+                    iteration, _get_values(problem, x, lam_g)
+                )
+            )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
         try:
@@ -1018,8 +1091,12 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            if self._callback is not None:
+                # It may refer to the `Opti`, which refers to this engine.
+                self._callback.function = None
         if self._callback is not None and self._callback.error is not None:
-            raise self._callback.error
+            error, self._callback.error = self._callback.error, None
+            raise error
         stats = self._solver.stats()
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model

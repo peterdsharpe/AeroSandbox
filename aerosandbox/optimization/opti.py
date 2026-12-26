@@ -1667,7 +1667,7 @@ class Opti:
             "max_runtime": max_runtime,
             "tolerance": tolerance,
             "exact_hessian": exact_hessian,
-            "callback": callback,
+            "callback": callback is not None,  # The function goes to `engine.solve()`
             "verbose": verbose,
             "warm_start_duals": self._warm_start_duals,
             "jit": jit,
@@ -1688,17 +1688,15 @@ class Opti:
 
         # If nothing changed, the engine is kept: a new one would differentiate the whole problem again.
         if self._engine is None or settings != self._engine_settings:
-            self._engine = _get_engine()(
-                self._problem,
-                **{**settings, "callback": callback and on_iteration},
-            )
+            self._engine = _get_engine()(self._problem, **settings)
             self._engine_settings = settings
-        engine = self._engine
-        if callback is not None:
-            # The callback refers to this `Opti`, so an engine that is kept would keep both in memory
-            self._engine = None
 
-        run = functools.partial(self._run, engine, behavior_on_failure)
+        run = functools.partial(
+            self._run,
+            self._engine,
+            behavior_on_failure,
+            callback=callback and on_iteration,
+        )
         used = {x.node for x in self._problem.variables}
         traced = {
             i.symbol.node: i.traced_value
@@ -1719,10 +1717,11 @@ class Opti:
         behavior_on_failure: Literal["raise", "return_last"],
         start: Values,
         has_derivatives: bool = True,
+        callback: Callable[[int, Values], Any] | None = None,
     ) -> "OptiSol":
         """Solve the problem from a point."""
         self._is_solved = False
-        values, stats = engine.solve(start)
+        values, stats = engine.solve(start, callback)
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, values, stats, has_derivatives)

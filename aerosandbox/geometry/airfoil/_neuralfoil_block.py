@@ -354,9 +354,10 @@ def is_in_optimization(inputs: list) -> bool:
     Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
     them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
     """
-    return any(
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    return bool(expressions) and any(
         re.match(r"opti\d*_", symbol.name())
-        for symbol in cas.symvar(cas.veccat(*inputs))
+        for symbol in cas.symvar(cas.veccat(*expressions))
     )
 
 
