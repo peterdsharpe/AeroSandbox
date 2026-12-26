@@ -327,7 +327,6 @@ def _run(
     model_size: str,
     active: tuple,
     recorder: type = _Sweep,
-    pressures: bool = True,
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
@@ -382,30 +381,24 @@ def _run(
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
 
-    ### Collect the outputs
-    terms = [
+    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
+    # That takes the trailing-edge thickness as it is given.
+    Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
+    height = s.add(
+        s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
+        s.linear(x, m.sin),
+    )
+    crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
+    weight = s.exp(s.add(height, crest))
+    Cp_crests = s.linear(s.multiply(weight, Cp), np.ones((32, 1)))
+
+    ### Collect the outputs, with soft minima of the pressures
+    outputs = s.add(
         s.linear(h, *m.scalars),
         s.linear(s.square(s.linear(x, *m.whitener)), m.distance),
-    ]
-    if pressures:
-        ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
-        # That takes the trailing-edge thickness as it is given.
-        Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
-        height = s.add(
-            s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
-            s.linear(x, m.sin),
-        )
-        crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
-        weight = s.exp(s.add(height, crest))
-        Cp_crests = s.linear(s.multiply(weight, Cp), np.ones((32, 1)))
-        # Their soft minima
-        terms += [
-            s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
-            s.linear(
-                s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest
-            ),
-        ]
-    outputs = s.add(*terms)
+        s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
+        s.linear(s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest),
+    )
     x = outputs.value
     y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
     tanh = np.tanh(x[:, 0])
