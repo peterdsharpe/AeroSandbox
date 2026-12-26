@@ -262,15 +262,16 @@ class Airplane(AeroSandboxObject):
 
     def _get_main_wing(self) -> Wing | None:
         """Return the wing that gives the reference values, if there are any wings."""
+        wings = self.wings  # Placed once
         if self.main_wing is None:
-            return self.wings[0] if len(self.wings) > 0 else None
-        names = [wing.name for wing in self.wings]
+            return wings[0] if len(wings) > 0 else None
+        names = [wing.name for wing in wings]
         if names.count(self.main_wing) != 1:
             raise ValueError(
                 f"`main_wing` must be the name of one wing of the airplane, but {names.count(self.main_wing)} have the "
                 f"name {self.main_wing!r}. The names are: {names}."
             )
-        return self.wings[names.index(self.main_wing)]
+        return wings[names.index(self.main_wing)]
 
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy that has the reference values as numbers, so that they no longer follow the geometry."""
@@ -283,17 +284,20 @@ class Airplane(AeroSandboxObject):
         """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
         names_of_values = {"s_ref": "area", "c_ref": "chord", "b_ref": "span"}
         values = [v for key, v in names_of_values.items() if key not in vars(self)]
-        if len(self.wings) < 2 or not values:
+        if not values:
+            return
+        wings = self.wings  # Placed once
+        if len(wings) < 2:
             return
         try:
-            areas = [wing.area() for wing in self.wings]
+            areas = [wing.area() for wing in wings]
         except ValueError:  # A wing without a span
             return
         if np.is_symbolic(areas):
             return
         areas = [np.max(np.get_value(area)) for area in areas]
         if max(areas) > areas[0] * (1 + 1e-6):  # Not for equal ones
-            names = [wing.name for wing in self.wings]
+            names = [wing.name for wing in wings]
             largest = names[areas.index(max(areas))]
             if names.count(largest) == 1:
                 advice = f"Write `Airplane(..., main_wing={largest!r})` to use that one"
@@ -317,8 +321,9 @@ class Airplane(AeroSandboxObject):
             )
 
     def __repr__(self):
-        n_wings = len(self.wings)
-        n_fuselages = len(self.fuselages)
+        airplane = self._placed()  # Placed once
+        n_wings = len(airplane.wings)
+        n_fuselages = len(airplane.fuselages)
         return (
             f"Airplane '{self.name}' "
             f"({n_wings} {'wing' if n_wings == 1 else 'wings'}, "
@@ -358,9 +363,10 @@ class Airplane(AeroSandboxObject):
         ClosedSurface
             The surface: see `ClosedSurface` for its points, triangles, and parts, and to write it to a file.
         """
+        airplane = self._placed()  # Placed once
         from aerosandbox.geometry.closed_surface import ClosedSurface
 
-        parts = [*self.wings, *self.fuselages]
+        parts = [*airplane.wings, *airplane.fuselages]
         if not parts:
             raise ValueError("The airplane has no wings or fuselages to cover.")
         points = np.concatenate([part.mesh_body()[0] for part in parts])
@@ -406,22 +412,23 @@ class Airplane(AeroSandboxObject):
             A (points, faces) tuple in standard mesh format if `stack_meshes` is True; otherwise,
             a list of (points, faces) tuples in standard mesh format.
         """
+        airplane = self._placed()  # Placed once
         if thin_wings:
             wing_meshes = [
                 wing.mesh_thin_surface(
                     method=method,
                 )
-                for wing in self.wings
+                for wing in airplane.wings
             ]
         else:
             wing_meshes = [
                 wing.mesh_body(
                     method=method,
                 )
-                for wing in self.wings
+                for wing in airplane.wings
             ]
 
-        fuse_meshes = [fuse.mesh_body(method=method) for fuse in self.fuselages]
+        fuse_meshes = [fuse.mesh_body(method=method) for fuse in airplane.fuselages]
 
         meshes = wing_meshes + fuse_meshes
 
@@ -737,6 +744,7 @@ class Airplane(AeroSandboxObject):
         "matplotlib.axes.Axes"
             The Matplotlib axis that was drawn on.
         """
+        airplane = self._placed()  # Placed once
         ### Set defaults
         if fuselage_longeron_theta is None:
             fuselage_longeron_theta = np.linspace(0, 2 * np.pi, 8 + 1)[:-1]
@@ -868,7 +876,7 @@ class Airplane(AeroSandboxObject):
                     )
 
         ##### Fuselages
-        for fuse in self.fuselages:
+        for fuse in airplane.fuselages:
             try:
                 if fuse.color is not None:
                     color_to_use = fuse.color
@@ -911,7 +919,7 @@ class Airplane(AeroSandboxObject):
                 )
 
         ##### Propulsors
-        for prop in self.propulsors:
+        for prop in airplane.propulsors:
             try:
                 if prop.color is not None:
                     color_to_use = prop.color
@@ -946,7 +954,7 @@ class Airplane(AeroSandboxObject):
         if set_lims:
             points, _ = mesh_utils.stack_meshes(
                 *airplane.mesh_body(stack_meshes=False),
-                *[_mesh_propulsor(prop) for prop in self.propulsors],
+                *[_mesh_propulsor(prop) for prop in airplane.propulsors],
             )
             ax.set_xlim(points[:, 0].min(), points[:, 0].max())
             ax.set_ylim(points[:, 1].min(), points[:, 1].max())
@@ -1108,7 +1116,8 @@ class Airplane(AeroSandboxObject):
         bool
             Whether all wings are entirely symmetric.
         """
-        for wing in self.wings:
+        airplane = self._placed()  # Placed once
+        for wing in airplane.wings:
             if not wing.is_entirely_symmetric():
                 return False
 
@@ -1138,8 +1147,9 @@ class Airplane(AeroSandboxObject):
         np.ndarray
             The (x, y, z) coordinates of the aerodynamic center of the airplane.
         """
-        wing_areas = [wing.area(type="projected") for wing in self.wings]
-        ACs = [wing.aerodynamic_center(chord_fraction) for wing in self.wings]
+        airplane = self._placed()  # Placed once
+        wing_areas = [wing.area(type="projected") for wing in airplane.wings]
+        ACs = [wing.aerodynamic_center(chord_fraction) for wing in airplane.wings]
 
         wing_AC_area_products = [AC * area for AC, area in zip(ACs, wing_areas)]
 
@@ -1296,6 +1306,7 @@ class Airplane(AeroSandboxObject):
             A CADQuery Assembly object containing the CAD parts of the airplane as named
             parts.
         """
+        airplane = self._placed()  # Placed once
         with optional_package():
             import cadquery as cq
 
@@ -1368,7 +1379,7 @@ class Airplane(AeroSandboxObject):
             if wing.symmetric:
                 add_to_assembly(part.mirror("XZ"), name)
 
-        for fuse in self.fuselages:
+        for fuse in airplane.fuselages:
             xsec_wires = []
 
             # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
@@ -1412,7 +1423,7 @@ class Airplane(AeroSandboxObject):
                 "fuselage" if fuse.name == "Untitled" else fuse.name,
             )
 
-        for prop in self.propulsors:
+        for prop in airplane.propulsors:
             center = cq.Vector(*(1000 * float(x) for x in prop.xyz_c))
             normal = cq.Vector(*(float(x) for x in prop.compute_frame()[0]))
             radius = 1000 * float(prop.radius)
@@ -1708,6 +1719,7 @@ class Airplane(AeroSandboxObject):
 
             To import the `.xml` file into XFLR5, go to File -> Import -> Import from XML.
         """
+        airplane = self._placed()  # Placed once
         ### Handle default arguments
         if mass_props is None:
             from aerosandbox.weights.mass_properties import MassProperties
@@ -1726,11 +1738,11 @@ class Airplane(AeroSandboxObject):
             fin is not None,
         ]
         if any(wings_specified):
-            if sum(wings_specified) < min(3, len(self.wings)):
+            if sum(wings_specified) < min(3, len(airplane.wings)):
                 raise ValueError(
                     "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
                 )
-        elif len(self.wings) > 0:
+        elif len(airplane.wings) > 0:
             import warnings
 
             warnings.warn(
@@ -1739,13 +1751,12 @@ class Airplane(AeroSandboxObject):
                 "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
                 "and `fin`) arguments."
             )
-            if len(self.wings) > 3:
+            if len(airplane.wings) > 3:
                 raise ValueError(
                     "Could not automatically parse which wings should be assigned to which XFLR5 lifting surfaces, "
                     "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
                     "arguments."
                 )
-            airplane = self._placed()  # So that its wings are the same objects each time
             main = airplane._get_main_wing()
             wings = sorted(airplane.wings, key=lambda wing: wing is not main)
             mainwing, elevator, fin = [*wings, None, None][:3]
@@ -1805,6 +1816,7 @@ class Airplane(AeroSandboxObject):
         ]:
             if wing is None:
                 continue
+            wing = wing._in_file_axes("XFLR5")
 
             is_fin = wing_type == "FIN"
             is_double_fin = is_fin and wing.symmetric

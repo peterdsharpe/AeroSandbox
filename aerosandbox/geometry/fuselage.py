@@ -147,10 +147,12 @@ class Fuselage(AeroSandboxObject):
         new = _copy_without_tree(self)
         new.symmetric = False
         if pose is not None:
-            for xsec in new.xsecs:
+            if pose.axes is not None and len(new.xsecs):
+                ups = new._stack_xsecs().compute_frame()[2]
+            for i, xsec in enumerate(new.xsecs):
                 xsec.xyz_c = pose.apply(xsec.xyz_c)
                 if pose.axes is not None:
-                    xsec.xyz_up = pose.turn(xsec.compute_frame()[2])
+                    xsec.xyz_up = pose.turn(ups[i])
                     xsec.xyz_normal = pose.turn(xsec.xyz_normal)
         if not mirror:
             return [new]

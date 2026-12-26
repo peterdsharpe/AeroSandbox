@@ -768,6 +768,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
     flat_ends = dict(CapUMinOption=1, CapUMaxOption=1)
 
     for wing in airplane.wings:
+        wing = wing._in_file_axes("OpenVSP")
         if any(xsec.control_surfaces for xsec in wing.xsecs):
             notes.add("control surfaces; left out", wing.name)
         xyz_le = np.array([xsec.xyz_le for xsec in wing.xsecs], dtype=float)

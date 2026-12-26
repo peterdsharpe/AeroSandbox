@@ -738,6 +738,7 @@ class AVL(ExplicitAnalysis):
 
         for wing_index, wing in enumerate(airplane.wings):
             wing_options = self.get_options(wing)
+            wing = wing._in_file_axes("AVL")
 
             spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
             if wing_options["wing_level_spanwise_spacing"]:

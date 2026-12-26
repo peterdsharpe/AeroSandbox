@@ -500,3 +500,33 @@ def test_shapes(shape):
     if exact:  # The distance to any mesh, inside and outside
         p = onp.array([[0.1, 0.2, 0.3], [2.0, 0.5, -0.4], [1.0, 2.0, 3.0], [0.0, 0.0, 0.0]])
         assert mesh.signed_distance(p) == pytest.approx(shape.signed_distance(p), abs=1e-12)
+
+
+def test_turned_wings_in_analyses_and_files(tmp_path):
+    """
+    A tail turned about its leading edge is the same as one with that twist, in the analyses and in files, which
+    describe wings by twists; a winglet turned out of those planes warns there.
+    """
+    xsecs = lambda twist: [X([0, y, 0], 1.0, twist_deg=twist, airfoil=N12) for y in (0, 2)]
+    turned = W(name="tail", symmetric=True, xsecs=xsecs(0), frame=Frame([5, 0, 0], axis="y", angle_deg=-4))
+    hand = W(name="tail", symmetric=True, xsecs=[x.translate([5, 0, 0]) for x in xsecs(-4)])
+    main = make_airplane(cases="").parts[0]
+    airplanes = [asb.Airplane(wings=[main, tail], xyz_ref=[3.4, 0, 0.5]) for tail in (turned, hand)]
+    op = asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=2)
+    a, b = (asb.VortexLatticeMethod(x, op, spanwise_resolution=3, chordwise_resolution=3).run() for x in airplanes)
+    for key in ("CL", "CY", "Cm", "Cn", "CD"):
+        assert a[key] == pytest.approx(b[key], rel=1e-10, abs=1e-14)
+    a, b = (asb.AeroBuildup(x, op).run() for x in airplanes)
+    for key in ("CL", "CY", "CD"):
+        assert a[key] == pytest.approx(b[key], rel=1e-10, abs=1e-14)
+    # The neutral point of each strip moves along the chord of a turned wing, but along x for a twisted one
+    for key in ("Cm", "Cn", "Cl"):
+        assert a[key] == pytest.approx(b[key], abs=1e-4)
+    in_file = airplanes[0].wings[1]._in_file_axes("AVL")
+    assert [x.twist_deg for x in in_file.xsecs] == pytest.approx([-4, -4], abs=1e-12)
+    for i in (0, 1):
+        airplanes[i].export_AVL(tmp_path / f"{i}.avl")
+    files = [(tmp_path / f"{i}.avl").read_text().replace(f"{i}.avl", "") for i in (0, 1)]
+    assert files[0] == files[1]
+    with pytest.warns(UserWarning, match="out of the planes across its span"):
+        make_airplane(cases="6").export_AVL(tmp_path / "winglet.avl")

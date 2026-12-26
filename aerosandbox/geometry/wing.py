@@ -225,6 +225,36 @@ class Wing(AeroSandboxObject):
         z = z / np.linalg.norm(z, axis=-1, keepdims=True)
         return _Pose(along(points), np.stack([x, np.cross(z, x), z], axis=-1))
 
+    def _in_file_axes(self, program: str) -> "Wing":
+        """
+        This wing as files (AVL, XFLR5, OpenVSP) describe wings: untwisted chords along the x-axis, twisted about the span
+        in the YZ plane. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie
+        in the planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
+        """
+        if self._x_axis is None:
+            return self
+        new = self.copy()
+        new._x_axis = None
+        for xsec in new.xsecs:
+            xsec.twist_deg = 0.0
+        chords = self._compute_frames()[0]
+        spans = new._compute_frames()[1]
+        normals = np.cross(np.array([1.0, 0.0, 0.0]), spans)
+        twists = np.arctan2d(-np.sum(chords * normals, axis=-1), chords[:, 0])
+        for xsec, twist in zip(new.xsecs, twists):
+            xsec.twist_deg = twist
+        off = np.max(np.abs(np.arcsind(np.get_value(np.sum(chords * spans, axis=-1)))))
+        if off > 1e-6:
+            import warnings
+
+            warnings.warn(
+                f"{program} describes the chords of a wing by twists about its span, but a frame turned those of the wing "
+                f"'{self.name}' out of the planes across its span, by up to {off:.3g} degrees. It writes them turned "
+                "back into these planes.",
+                stacklevel=3,
+            )
+        return new
+
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
         symmetry_description = "symmetric" if self.symmetric else "asymmetric"
