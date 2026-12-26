@@ -196,7 +196,7 @@ def test_motor_propeller_battery_in_opti():
         diameter, pitch, airfoil=SimpleAirfoil("naca4412")
     )
     performance = motor_propeller_battery_performance(
-        propeller, op_point, throttle=throttle, opti=opti, **motor_and_battery
+        propeller, op_point, throttle=throttle, **motor_and_battery
     )
     opti.subject_to([performance["thrust"] == 2, pitch < diameter])
     opti.minimize(performance["battery power"] / 50)
