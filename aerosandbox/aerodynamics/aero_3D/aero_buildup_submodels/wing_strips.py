@@ -126,7 +126,7 @@ class WingStrips:
         # small effect of the Reynolds number is taken at the mean aerodynamic chord of the wing.
         representatives = []  # The first strip of each group
         groups = {}  # For the objects of a strip, the index of its group, or None if the angle is zero
-        self.zero_lift_group = []
+        group_of_strip = []
 
         def find_group(wing: int, airfoil: Airfoil, surfaces: list) -> int | None:
             if _is_uncambered(airfoil, surfaces):
@@ -154,9 +154,9 @@ class WingStrips:
                 groups[objects] = find_group(wing, airfoil, surfaces)
                 if groups[objects] == len(representatives):
                     representatives.append(i)
-            self.zero_lift_group.append(groups[objects])
+            group_of_strip.append(groups[objects])
         self.zero_lift_group = np.array(
-            [len(representatives) if i is None else i for i in self.zero_lift_group]
+            [len(representatives) if i is None else i for i in group_of_strip]
         )
         self.zero_lift_strips = np.array(representatives)
         self.zero_lift_chord = np.array(
@@ -219,7 +219,7 @@ class WingStrips:
         vectors = vectors[sections]
         directions = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
         xg, yg, zg = wing._compute_frames_of_sections(sections)
-        # At the chord line of the section's mean aerodynamic chord
+        # Where the mean aerodynamic chord is, from the inner to the outer cross-section
         MAC_fractions = (chords_a + 2 * chords_b) / (3 * (chords_a + chords_b))
         aerodynamic_centers = wing.aerodynamic_center(_sectional=True)[sections]
 

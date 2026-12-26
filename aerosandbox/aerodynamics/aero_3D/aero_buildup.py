@@ -5,7 +5,11 @@ from aerosandbox import ExplicitAnalysis
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, _float_results
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
-from aerosandbox.geometry.common import nonzero, square_root
+from aerosandbox.geometry.common import (
+    fraction_between,
+    nonzero,
+    square_root,
+)
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
@@ -769,44 +773,28 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             self.airplane.fuselages, (ends, ends[::-1])
         ):
             # Interpolate the center (y, z) and the size of the fuselage at the root of the fin
-            sections = [
-                [xsec.xyz_c[1], xsec.xyz_c[2], xsec.width, xsec.height]
-                for xsec in fuselage.xsecs
-            ]
-            y, z, width, height = sections[0]
-            for i, (xsec_a, xsec_b) in enumerate(
-                zip(fuselage.xsecs[:-1], fuselage.xsecs[1:])
-            ):
-                fraction = np.clip(
-                    (root[0] - xsec_a.xyz_c[0])
-                    / (xsec_b.xyz_c[0] - xsec_a.xyz_c[0] + 1e-100),
-                    0,
-                    1,
-                )
-                y, z, width, height = [
-                    value + fraction * (b - a)
-                    for value, a, b in zip(
-                        (y, z, width, height), sections[i], sections[i + 1]
-                    )
-                ]
+            xsecs = fuselage._stack_xsecs()
+            x, y, z = xsecs.xyz_c.T
+            values = np.stack([y, z, xsecs.width, xsecs.height], axis=1)
+            fractions = fraction_between(root[0], x[:-1], x[1:])
+            y, z, width, height = values[0] + fractions @ (values[1:] - values[:-1])
 
             # The radius is the extent of the fuselage in the direction of the tip
-            tip_distance = ((tip[1] - y) ** 2 + (tip[2] - z) ** 2 + 1e-100) ** 0.5
-            radius = (
-                (width / 2 * (tip[1] - y)) ** 2
-                + (height / 2 * (tip[2] - z)) ** 2
-                + 1e-100
-            ) ** 0.5 / tip_distance
+            dy, dz = tip[1] - y, tip[2] - z
+            tip_distance = square_root(dy**2 + dz**2)
+            radius = square_root(
+                (width / 2 * dy) ** 2 + (height / 2 * dz) ** 2
+            ) / nonzero(tip_distance)
 
             # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
-            root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-100) ** 0.5
+            root_distance = square_root((root[1] - y) ** 2 + (root[2] - z) ** 2)
             gap_squared = (
                 np.maximum(root_distance - radius, 0) ** 2
-                + np.maximum(fuselage.xsecs[0].xyz_c[0] - root[0], 0) ** 2
-                + np.maximum(root[0] - fuselage.xsecs[-1].xyz_c[0], 0) ** 2
+                + np.maximum(x[0] - root[0], 0) ** 2
+                + np.maximum(root[0] - x[-1], 0) ** 2
             )
-            attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
-            ratio = np.minimum(radius / tip_distance, 1)
+            attachment = (1 - np.minimum(gap_squared / nonzero(radius) ** 2, 1)) ** 2
+            ratio = np.minimum(radius / nonzero(tip_distance), 1)
             factor = factor + np.where(
                 tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
             )
@@ -926,8 +914,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         def dot(a, b):
             return np.sum(a * b, axis=0)
 
-        def split(velocity):
-            """Return the speeds, and the directions. Without any flow, there is no load, so any direction will do."""
+        def get_speed_and_direction(velocity):
+            """Go from vectors to their lengths and unit vectors. In still air, there is no load, so any direction will do."""
             speed = square_root(np.sum(velocity**2, axis=0, keepdims=True))
             direction = np.where(
                 speed == 0, np.array([[1], [0], [0]]), velocity / nonzero(speed)
@@ -984,8 +972,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 strips.airfoils,
                 indices=strips.zero_lift_strips[group],
                 alpha=np.zeros(len(group)),
-                # An index array turns a CasADi array of length 1 into a row, so this turns it back.
-                Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
+                Re=np.maximum(Re * strips.zero_lift_chord[group], 1),
                 mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
@@ -1005,7 +992,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         vel_vector_g = of_points(velocity_g) + np.cross(
             xyz, of_points(rotation_g), axis=0
         )
-        speed, vel_dir_g = split(vel_vector_g)
+        speed, vel_dir_g = get_speed_and_direction(vel_vector_g)
         vel_dot_x = dot(vel_dir_g, xg)
         vel_dot_z = dot(vel_dir_g, zg)
 
@@ -1061,13 +1048,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             Parameters
             ----------
             velocity_from_wings_g : np.ndarray | float
-                The velocity that other wings induce on the strips [m/s], or zero. It changes the angle of attack. The forces keep their direction relative to the freestream, since the induced drag is computed
-                separately, from the flow in the Trefftz plane.
+                The velocity that other wings induce on the strips [m/s], or zero. It changes the angle of attack. The
+                forces keep their direction relative to the freestream, since the induced drag is computed separately,
+                from the flow in the Trefftz plane.
             analyze : np.ndarray
                 For each case, whether to analyze it. The others get the results of the other side of the airplane, or
                 zeros if that is not analyzed either.
             """
-            _, alpha_vel_dir_g = split(vel_vector_g + velocity_from_wings_g)
+            _, alpha_vel_dir_g = get_speed_and_direction(
+                vel_vector_g + velocity_from_wings_g
+            )
 
             # The angle of attack is in the range (-90 to 90) if the flow comes from the front, and (90 to 270) otherwise.
             # This is the arcsine of the normal component, or 180 minus that, but with finite gradients at 90 degrees.
@@ -1305,9 +1295,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         sect_vectors = xyz_c[..., 1:] - xyz_c[..., :-1]
         sect_midpoints = (xyz_c[..., 1:] + xyz_c[..., :-1]) / 2
         sect_lengths = square_root(np.sum(sect_vectors**2, axis=(0, 1)))
-        has_no_length = sect_lengths == 0
         sect_directions = np.where(
-            has_no_length,
+            sect_lengths == 0,
             np.array([1, 0, 0])[:, None, None],
             sect_vectors / nonzero(sect_lengths),
         )
@@ -1333,8 +1322,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # Semiempirical Method for Calculating the Pitching Moment of Bodies of Revolution at Low Mach Numbers", NACA RM
         # A51C14, 1951, Eq. 4. The station of the steepest contraction is replaced here by the mean station of the
         # contraction, which is smooth. If the fuselage contracts only partly (an open base), the effect is in proportion.
-        sect_starts = np.cumsum(sect_lengths) - sect_lengths
-        body_length = np.sum(sect_lengths)
+        sect_ends = np.cumsum(sect_lengths)
+        sect_starts = sect_ends - sect_lengths
+        body_length = sect_ends[-1]
         area_changes = xsec_areas[1:] - xsec_areas[:-1]
         # The absolute values are smooth, so that an optimizer can pass through and end at a cylinder.
         smoothing = 0.01 * (xsec_areas[1:] + xsec_areas[:-1]) / 2
@@ -1348,13 +1338,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             (1 - 0.378) * body_length * np.sum(contractions)
             - 0.527 * np.sum(contractions * (sect_starts + sect_lengths / 2))
         ) / nonzero(xsec_areas[0] + np.sum(expansions))
-        attached_fractions = (
-            np.where(  # The part of each section that is ahead of this station
-                has_no_length,
-                np.where(attached_length > sect_starts, 1, 0),
-                np.clip((attached_length - sect_starts) / nonzero(sect_lengths), 0, 1),
-            )
-        )
+        # The part of each section that is ahead of this station
+        attached_fractions = fraction_between(attached_length, sect_starts, sect_ends)
 
         def area_times_direction_at_end_of_attached_flow(directions):
             # The direction at each cross-section is the mean of those of the sections on both sides

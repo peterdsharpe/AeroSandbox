@@ -37,3 +37,12 @@ def nonzero(x):
 def square_root(x):
     """Return the square root, but with a derivative of zero at zero, where it is infinite."""
     return np.where(x == 0, 0, nonzero(x) ** 0.5)
+
+
+def fraction_between(x, a, b):
+    """Return how far `x` is on the way from `a` to `b`: 0 up to `a`, and 1 from `b` on. If they are equal, it jumps."""
+    return np.where(
+        a == b,
+        np.where(x > a, 1, 0),
+        np.clip((x - a) / nonzero(b - a), 0, 1),
+    )

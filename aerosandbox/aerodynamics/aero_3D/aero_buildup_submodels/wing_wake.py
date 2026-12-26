@@ -3,7 +3,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.geometry import Wing
-from aerosandbox.geometry.common import nonzero
+from aerosandbox.geometry.common import fraction_between
 
 
 def tall(array):
@@ -19,9 +19,7 @@ def interpolation_matrix(x, nodes):
     Return the matrix M with which `M @ values` interpolates linearly between the values at the nodes, which are in
     ascending order. Beyond the first and the last node, the value is that of the nearest node.
     """
-    distances = np.add(tall(x), -wide(nodes[:-1]))
-    widths = wide(nonzero(nodes[1:] - nodes[:-1]))
-    fractions = np.clip(distances / widths, 0, 1)
+    fractions = fraction_between(tall(x), wide(nodes[:-1]), wide(nodes[1:]))
     edge = np.ones((np.length(x), 1))
     return np.concatenate([edge, fractions], axis=1) - np.concatenate(
         [fractions, 0 * edge], axis=1
@@ -85,10 +83,8 @@ class WingWake:
         self.centers = (self.left + self.right) / 2
 
         a, b = chords[sections], chords[sections + 1]
-        self.chords = np.repeat(
-            a[:, None] + (b - a)[:, None] * middles[None], n_sides, axis=0
-        )
-        self.chords = np.reshape(self.chords, -1)
+        self.chords = a[:, None, None] + (b - a)[:, None, None] * middles
+        self.chords = np.reshape(self.chords * np.ones((n_sides, 1)), -1)
 
         self.has_bridge = wing.symmetric
         if self.has_bridge:
@@ -107,12 +103,8 @@ class WingWake:
             inner = -total_span / 2
             half_span = total_span / 2
         starts = inner + np.cumsum(spans) - spans
-        position = np.repeat(starts, n) + np.repeat(spans, n) * np.tile(
-            middles, n_sections
-        )
-        position = np.reshape(
-            np.reshape(position, (n_sections, 1, n)) * sides[:, None], -1
-        )
+        position = starts[:, None, None] + spans[:, None, None] * middles
+        position = np.reshape(position * sides[:, None], -1)
         width = np.repeat(spans / n, n_sides * n)
         ellipse = (1 - (position / half_span) ** 2) ** 0.5
 
