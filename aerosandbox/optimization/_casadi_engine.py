@@ -136,11 +136,36 @@ MOVES = set(
 )
 
 
+# CasADi's functions first find their version for the types of the arguments. With an `MX`, that takes about ten times as long
+# as making the step itself, so the translation calls the steps of `MX` directly. They make the same graph.
+_binary, _unary = cas.MX.binary, cas.MX.unary
+
+
+def _step(name, n_args=2, swap=False):
+    """Return a step of `MX`, such as `OP_ADD`."""
+    op = getattr(cas, f"OP_{name}")
+    if n_args == 1:
+        return functools.partial(_unary, op)
+    return (lambda x, y: _binary(op, y, x)) if swap else functools.partial(_binary, op)
+
+
+def _if_else(condition, x, y):
+    if type(condition) is not cas.MX:
+        return cas.if_else(condition, x, y)
+    # As `cas.if_else()` makes it
+    true = _binary(cas.OP_IF_ELSE_ZERO, condition, x)
+    return _binary(cas.OP_ADD, true, _binary(cas.OP_IF_ELSE_ZERO, _unary(cas.OP_NOT, condition), y))
+
+
 def _maximum(x, y):  # `cas.fmax()` would ignore NaN.
+    if type(x) is cas.MX or type(y) is cas.MX:
+        return _if_else(_binary(cas.OP_LE, y, x), x, _if_else(_binary(cas.OP_LT, x, y), y, _binary(cas.OP_ADD, x, y)))  # fmt: skip
     return cas.if_else(x >= y, x, cas.if_else(y > x, y, x + y))
 
 
 def _minimum(x, y):
+    if type(x) is cas.MX or type(y) is cas.MX:
+        return _if_else(_binary(cas.OP_LE, x, y), x, _if_else(_binary(cas.OP_LT, y, x), y, _binary(cas.OP_ADD, x, y)))  # fmt: skip
     return cas.if_else(x <= y, x, cas.if_else(y < x, y, x + y))
 
 
@@ -164,6 +189,18 @@ ELEMENTWISE = {
     # (CasADi simplifies `x != x` to 0.)
     "isnan": lambda x: cas.logic_not(cas.fabs(x) <= np.inf), "isfinite": lambda x: cas.fabs(x) < np.inf,
     "sinc": lambda x: cas.if_else(x == 0, 1, cas.sin(np.pi * x) / (np.pi * x)),
+}  # fmt: skip
+
+# The same functions, for arguments of which one at least is an `MX`
+MX_ELEMENTWISE = {
+    **{n: _step(o) for n, o in dict(add="ADD", subtract="SUB", multiply="MUL", divide="DIV", less="LT", less_equal="LE", equal="EQ", not_equal="NE", fmin="FMIN", fmax="FMAX", hypot="HYPOT", arctan2="ATAN2", fmod="FMOD", power="POW", float_power="POW", logical_and="AND", logical_or="OR", bitwise_and="AND", bitwise_or="OR").items()},
+    "greater": _step("LT", swap=True), "greater_equal": _step("LE", swap=True),
+    **{n: _step(n.upper(), 1) for n in "sin cos tan sinh cosh tanh exp log log1p expm1 sqrt floor ceil sign".split()},
+    **{n: _step(o, 1) for n, o in dict(negative="NEG", arcsinh="ASINH", arccosh="ACOSH", arctanh="ATANH", absolute="FABS", fabs="FABS", arcsin="ASIN", arccos="ACOS", arctan="ATAN", logical_not="NOT", invert="NOT").items()},
+    "square": lambda x: _binary(cas.OP_POW, x, 2), "reciprocal": lambda x: _binary(cas.OP_DIV, 1, x),
+    "where": _if_else,
+    "deg2rad": lambda x: _binary(cas.OP_MUL, x, np.pi / 180), "radians": lambda x: _binary(cas.OP_MUL, x, np.pi / 180),
+    "rad2deg": lambda x: _binary(cas.OP_MUL, x, 180 / np.pi), "degrees": lambda x: _binary(cas.OP_MUL, x, 180 / np.pi),
 }  # fmt: skip
 
 
@@ -195,7 +232,19 @@ def _matrix(x):
 
 def flatten(x):
     """Return a matrix of CasADi as a column, in the order of NumPy."""
-    return cas.vec(x if 1 in x.shape else x.T)
+    return _vec(x if 1 in x.shape else x.T)
+
+
+# Each call of CasADi's functions with an `MX` takes some ten microseconds, mostly to find out which of its versions to take.
+# So the translation calls them only to change something.
+def _vec(x):
+    """Return a matrix of CasADi as a column: the same one if it is one already."""
+    return x if x.size2() == 1 else cas.vec(x)
+
+
+def _dense(x):
+    """Return a matrix of CasADi with all its elements stored: the same one if it has them already."""
+    return x if x.is_dense() else cas.densify(x)
 
 
 def _is_short(n, before):
@@ -248,7 +297,7 @@ def _broadcast(x, shape=None):
             column = _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
         return column
     if shape is None or own == shape:
-        return cas.densify(x.translation)
+        return _dense(x.translation)
     own = (1,) * (len(shape) - len(own)) + own
     column = x.translation
     for is_new, axes in itertools.groupby(range(len(shape)), lambda a: own[a] != shape[a]):  # fmt: skip
@@ -276,7 +325,7 @@ def _take(column, numbers):
         columns = np.arange(n).reshape(-1, step)
         if np.array_equal(numbers, columns.ravel("F")):  # The transpose of a matrix
             return cas.vec(cas.reshape(column, step, -1).T)
-    return cas.vec(column[numbers.tolist()])  # (A row if the column has one element.)
+    return _vec(column[numbers.tolist()])  # (A row if the column has one element.)
 
 
 def _numbers(shape, start=0):
@@ -300,7 +349,7 @@ def _lookup(table, index):
         i = cas.if_else(i < 0, i + n, i)
         # CasADi gives NaN for a number outside of the table
         number = cas.if_else((i >= 0) * (i < n), number * n + i, -1)
-    return cas.vec(cas.MX(_broadcast(table))[number])
+    return _vec(cas.MX(_broadcast(table))[number])
 
 
 def _put(x, index, new):
@@ -355,10 +404,10 @@ def _matmul(a, b):
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
         # matrices if the first one has few rows.
-        b, a = cas.reshape(b, -1, m), cas.reshape(a, n, -1)
-        return b @ a if b.shape[0] <= a.shape[1] else (a.T @ b.T).T
+        b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
+        return b @ a if b.size1() <= a.size2() else (a.T @ b.T).T
 
-    return cas.vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
+    return _vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
 
 
 def _each_matrix(f):
@@ -423,7 +472,7 @@ def _reduce(x, axis, fold):
     for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
         n = math.prod(shape[a] for a in group)
         if is_reduced:
-            column = cas.vec(fold(column, n, after))
+            column = _vec(fold(column, n, after))
         else:
             after *= n
     return column
@@ -433,6 +482,8 @@ def _sum(column, n, after):
     before = column.numel() // (n * after)
     if _is_short(n, before):
         return sum(_get_slices(column, before, [1] * n, after))
+    if after == 1 == before:
+        return cas.sum1(column)
     if after == 1:
         return cas.sum1(cas.reshape(column, n, -1)).T
     return cas.repsum(cas.reshape(column, n * after, -1).T, 1, n).T
@@ -559,15 +610,18 @@ def _translate(node):
     shape = () if isinstance(node.value, (list, tuple)) else np.shape(node.value)
     if 0 in shape:
         return cas.DM(0, 1)
-    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
-        return _broadcast(node.value)
-    if name in ELEMENTWISE:
+    if name in ELEMENTWISE:  # (Its result has no elements if an argument has none.)
         if name == "add" and np.asarray(node.value).dtype == bool:
             name = "logical_or"  # In NumPy, True + True is True
         columns = [_spread(x, shape) for x in args]
+        f = ELEMENTWISE[name]
+        if any(type(c) is cas.MX for c in columns):
+            f = MX_ELEMENTWISE.get(name, f)
         if name == "multiply":
-            return _product(operator.mul, *zip(args, columns))
-        return ELEMENTWISE[name](*columns)
+            return _product(f, *zip(args, columns))
+        return f(*columns)
+    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
+        return _broadcast(node.value)
     if name == "broadcast_to":
         return _broadcast(args[0], shape)
     if name in MOVES | u._dispatch.JOINS:
@@ -837,7 +891,7 @@ def solve_ode(
 
 def _get_columns(arrays: list) -> list[cas.MX]:
     return [
-        cas.densify(to_casadi(x, flat=True))
+        _dense(to_casadi(x, flat=True))
         if type(x) is u.Unsolved
         else cas.MX(_broadcast(x))
         for x in arrays
