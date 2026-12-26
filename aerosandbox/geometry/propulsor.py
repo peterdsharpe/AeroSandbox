@@ -19,6 +19,9 @@ class Propulsor(AeroSandboxObject):
         length: float = 0.0,
         color: (str | tuple[float]) | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        frame: "Frame | None" = None,
+        parts: Sequence | None = None,
+        symmetric: bool | None = None,
     ):
         """
         Define a new propulsor object.
@@ -80,6 +83,14 @@ class Propulsor(AeroSandboxObject):
                 * Keys are strings.
 
                 * Values are some value you want to assign.
+        frame : Frame | None
+            Where the propulsor sits in its parent part, or in the airplane: see `asb.Frame`. `xyz_c` and `xyz_normal`
+            are given in the axes of this frame. None (the default): at the origin of the parent, not turned.
+        parts : Sequence | None
+            Parts attached to the propulsor, which follow it.
+        symmetric : bool | None
+            Whether the propulsor also has a mirror image about the airplane's XZ plane. None (the default): as its
+            parent part (a rotor on a nacelle on a symmetric wing has one), which at the root of an airplane means no.
         """
         ### Set defaults
         if xyz_c is None:
@@ -96,6 +107,30 @@ class Propulsor(AeroSandboxObject):
         self.length = length
         self.color = color
         self.analysis_specific_options = analysis_specific_options
+        self.frame = frame
+        self.parts = list(parts or [])
+        self.symmetric = symmetric
+
+    # Objects from old files don't have these
+    frame = None
+    parts = ()
+    symmetric = None
+
+    def _placed(self, pose, mirror: bool, parent) -> list["Propulsor"]:
+        """A copy of the propulsor in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`."""
+        from aerosandbox.geometry.parts import _copy_without_tree, _FLIP
+
+        new = _copy_without_tree(self)
+        new.symmetric = False
+        if pose is not None:
+            new.xyz_c = pose.apply(new.xyz_c)
+            new.xyz_normal = pose.turn(new.xyz_normal)
+        if not mirror:
+            return [new]
+        image = new.copy()
+        image.xyz_c = image.xyz_c * _FLIP
+        image.xyz_normal = image.xyz_normal * _FLIP
+        return [new, image]
 
     def __repr__(self) -> str:
         return f"Propulsor '{self.name}' (xyz_c: {self.xyz_c}, radius: {self.radius})"

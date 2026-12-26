@@ -27,6 +27,15 @@ from aerosandbox.geometry import (
     FuselageXSec,
     Airplane,
     Propulsor,
+    Frame,
+    On,
+    Group,
+    Volume,
+    Box,
+    Cylinder,
+    Ellipsoid,
+    Mesh,
+    SparBox,
 )
 from aerosandbox.atmosphere import Atmosphere, UniformFluid
 from aerosandbox.weights import (

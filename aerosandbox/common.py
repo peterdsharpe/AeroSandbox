@@ -19,6 +19,7 @@ from pathlib import Path
 import platform
 import sys
 import warnings
+import weakref
 
 
 class _FloatResult(np.float64):
@@ -430,6 +431,10 @@ def _take(x, fixed, numbers: list) -> None:
 
 _LAYOUT = "_tree_layout"
 
+# The parts of airplanes placed in airplane axes (see `aerosandbox.geometry.parts`), which raise an error when changed: by
+# `id()`, since objects that compare by their values cannot be hashed. A copy of one is not read-only.
+_read_only = weakref.WeakValueDictionary()
+
 
 def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
     """Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch."""
@@ -623,6 +628,15 @@ class AeroSandboxObject(ABC):
         if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
+            if _read_only.get(id(self)) is self:
+                raise AttributeError(
+                    f"Cannot set `{name}` of this {type(self).__name__}: it is a read-only copy of a part, placed in "
+                    "airplane axes, as `airplane.wings` (and `.fuselages`, `.propulsors`, `.volumes`) give them. Change "
+                    "the part itself instead: the one you gave, or the one in `airplane.parts`."
+                )
+            if name == "airplane" and isinstance(self, (ExplicitAnalysis, ImplicitAnalysis)):
+                # The one rule for all analyses: they get the airplane with its parts in airplane axes, placed once
+                value = value._placed() if hasattr(type(value), "_placed") else value
             if name in _renamed.RENAMED:
                 # Else, `xsec.twist = 3` would add an attribute that nothing reads
                 self._check_renamed(name)

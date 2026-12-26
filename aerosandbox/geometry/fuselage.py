@@ -36,6 +36,9 @@ class Fuselage(AeroSandboxObject):
         xsecs: Sequence["FuselageXSec"] | None = None,
         color: (str | tuple[float]) | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        frame: "Frame | None" = None,
+        parts: Sequence | None = None,
+        symmetric: bool | None = None,
         **kwargs,  # Only to allow for capturing of deprecated arguments, don't use this.
     ):
         """
@@ -90,6 +93,15 @@ class Fuselage(AeroSandboxObject):
             >>>         nose_fineness_ratio=4,
             >>>     )
             >>> }
+        frame : Frame | None
+            Where the fuselage sits in its parent part, or in the airplane: see `asb.Frame`. The cross-sections are given
+            in the axes of this frame. None (the default): at the origin of the parent, not turned.
+        parts : Sequence | None
+            Parts attached to the fuselage, which follow it: wings, fuselages, propulsors, volumes, and groups.
+        symmetric : bool | None
+            Whether the fuselage also has a mirror image about the airplane's XZ plane: a nacelle on each side. None
+            (the default): as its parent part (a nacelle on a symmetric wing has one), which at the root of an airplane
+            means no.
         """
         ### Set defaults
         if xsecs is None:
@@ -102,12 +114,9 @@ class Fuselage(AeroSandboxObject):
         self.xsecs = xsecs
         self.color = color
         self.analysis_specific_options = analysis_specific_options
-
-        ### Handle deprecated parameters
-        if "symmetric" in kwargs:
-            raise DeprecationWarning(
-                "The `symmetric` argument for Fuselage objects is deprecated. Make your fuselages separate instead!"
-            )
+        self.frame = frame
+        self.parts = list(parts or [])
+        self.symmetric = symmetric
 
         if "xyz_le" in kwargs:
             import warnings
@@ -121,6 +130,37 @@ class Fuselage(AeroSandboxObject):
 
         if kwargs:
             raise _unexpected_arguments_error(Fuselage, kwargs)
+
+    # Objects from old files don't have these
+    frame = None
+    parts = ()
+    symmetric = None
+
+    def _placed(self, pose, mirror: bool, parent) -> list["Fuselage"]:
+        """
+        A copy of the fuselage in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`.
+        A turned fuselage gets an up direction on each cross-section, so that a cross-section of any outline turns with
+        it.
+        """
+        from aerosandbox.geometry.parts import _copy_without_tree, _FLIP
+
+        new = _copy_without_tree(self)
+        new.symmetric = False
+        if pose is not None:
+            for xsec in new.xsecs:
+                xsec.xyz_c = pose.apply(xsec.xyz_c)
+                if pose.axes is not None:
+                    xsec.xyz_up = pose.turn(xsec.compute_frame()[2])
+                    xsec.xyz_normal = pose.turn(xsec.xyz_normal)
+        if not mirror:
+            return [new]
+        image = new.copy()
+        for xsec in image.xsecs:
+            xsec.xyz_c = xsec.xyz_c * _FLIP
+            xsec.xyz_normal = xsec.xyz_normal * _FLIP
+            if xsec.xyz_up is not None:
+                xsec.xyz_up = xsec.xyz_up * _FLIP
+        return [new, image]
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -192,9 +232,15 @@ class Fuselage(AeroSandboxObject):
     def _stack_xsecs(self) -> "FuselageXSec":
         """Return all cross-sections as a single one, whose attributes are arrays with a value or a row for each."""
         names = ("xyz_c", "xyz_normal", "width", "height", "shape")
-        return FuselageXSec(
+        stacked = FuselageXSec(
             **{name: stack_attribute(self.xsecs, name) for name in names}
         )
+        if any(xsec.xyz_up is not None for xsec in self.xsecs):
+            # Those without an up direction get the one that they have without it
+            stacked.xyz_up = np.stack(
+                [np.array(xsec.compute_frame()[2]) for xsec in self.xsecs]
+            )
+        return stacked
 
     def area_wetted(self) -> float:
         """
@@ -791,7 +837,9 @@ class Fuselage(AeroSandboxObject):
         new_xsecs = []
         length_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
-        normals = self._stack_xsecs().compute_frame()[0]
+        stacked = self._stack_xsecs()
+        normals = stacked.compute_frame()[0]
+        ups = stacked.xyz_up
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
@@ -823,6 +871,9 @@ class Fuselage(AeroSandboxObject):
                         width=width,
                         height=height,
                         shape=shape,
+                        xyz_up=None
+                        if ups is None
+                        else ups[i] * a_weight + ups[i + 1] * b_weight,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
@@ -959,6 +1010,7 @@ class FuselageXSec(AeroSandboxObject):
         height: Scalar | None = None,
         shape: float = 2.0,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        xyz_up: np.ndarray | Sequence[float] | None = None,
     ):
         """
         Define a new Fuselage cross-section.
@@ -1052,6 +1104,11 @@ class FuselageXSec(AeroSandboxObject):
             >>>         my_option=1,
             >>>     )
             >>> }
+        xyz_up : np.ndarray | Sequence[float] | None
+            The direction of the cross-section's `height`, in geometry axes; it need not be normal to `xyz_normal`
+            (only its part across the normal counts). None (the default): as close to the z-axis as the normal lets it
+            be, with the `width` horizontal. A fuselage turned by a frame gets one, so that a cross-section of any
+            outline turns with it: a nacelle on a wing with dihedral.
         """
         ### Set defaults
         if xyz_c is None:
@@ -1087,6 +1144,9 @@ class FuselageXSec(AeroSandboxObject):
         self.xyz_normal = np.array(xyz_normal)
         self.shape = shape
         self.analysis_specific_options = analysis_specific_options
+        self.xyz_up = None if xyz_up is None else np.array(xyz_up)
+
+    xyz_up = None  # Objects from old files don't have it
 
     def __repr__(self) -> str:
         return f"FuselageXSec (xyz_c: {self.xyz_c}, width: {self.width}, height: {self.height}, shape: {self.shape})"
@@ -1225,9 +1285,9 @@ class FuselageXSec(AeroSandboxObject):
 
         xg_local is aligned with the FuselageXSec's normal vector.
 
-        zg_local is roughly aligned with the z-axis of the aircraft geometry axes, but
-        projected onto the FuselageXSec's plane. (If the normal vector is vertical, yg_local
-        is aligned with the y-axis of the aircraft geometry axes instead.)
+        zg_local is `xyz_up`, or else the z-axis of the aircraft geometry axes, projected onto the
+        FuselageXSec's plane. (Without `xyz_up`, if the normal vector is vertical, yg_local is
+        aligned with the y-axis of the aircraft geometry axes instead.)
 
         yg_local is the cross product of zg_local and xg_local.
 
@@ -1240,7 +1300,14 @@ class FuselageXSec(AeroSandboxObject):
         zg_local : np.ndarray
             The z-axis of the local coordinate frame, in aircraft geometry axes.
         """
-        return _compute_frame_from_normal(self.xyz_normal)
+        if self.xyz_up is None:
+            return _compute_frame_from_normal(self.xyz_normal)
+        xg_local = self.xyz_normal / np.linalg.norm(
+            self.xyz_normal, axis=-1, keepdims=True
+        )
+        zg_local = self.xyz_up - np.sum(self.xyz_up * xg_local, axis=-1, keepdims=True) * xg_local
+        zg_local = zg_local / np.linalg.norm(zg_local, axis=-1, keepdims=True)
+        return xg_local, np.cross(zg_local, xg_local), zg_local
 
     def get_3D_coordinates(
         self,
