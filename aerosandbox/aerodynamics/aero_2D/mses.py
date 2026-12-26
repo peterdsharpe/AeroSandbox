@@ -435,10 +435,8 @@ class MSES(ExplicitAnalysis):
                         runs_output[k] = [run_output[k]]
 
             # Clean up the dictionary
-            runs_output = {
-                ("alpha_deg" if k == "alfa" else k): np.array(
-                    v
-                )  # MPLOT's "alfa" is in degrees
+            runs_output = {  # MPLOT's "alfa" is in degrees
+                ("alpha_deg" if k == "alfa" else k): np.array(v)
                 for k, v in runs_output.items()
             }
 

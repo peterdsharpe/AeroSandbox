@@ -471,10 +471,8 @@ class XFoil(ExplicitAnalysis):
                 for i in range(len(columns)):
                     output[columns[i]].append(data[i])
 
-            output = {
-                ("alpha_deg" if k == "alpha" else k): np.array(
-                    v, dtype=float
-                )  # The column in degrees
+            output = {  # XFoil's "alpha" is in degrees
+                ("alpha_deg" if k == "alpha" else k): np.array(v, dtype=float)
                 for k, v in output.items()
             }
 

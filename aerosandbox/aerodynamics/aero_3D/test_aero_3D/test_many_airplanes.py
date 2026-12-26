@@ -413,9 +413,8 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
         ):
             run(alpha_deg=alpha, velocity=velocity)
     else:
-        surface = asb.ControlSurface(
-            deflection_deg=onp.zeros(2)
-        )  # A batch of airplanes
+        # A batch of airplanes
+        surface = asb.ControlSurface(deflection_deg=onp.zeros(2))
         airplane.wings[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(ValueError, match="batch of airplanes"):
             run(alpha_deg=1.0, velocity=10.0)

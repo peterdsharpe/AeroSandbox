@@ -432,9 +432,8 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             check(type(id_) is int and id_ not in objects, "a `$id` is wrong")
             objects[id_] = obj
 
-        renamed = _get_renamed(
-            cls
-        )  # Files of AeroSandbox 4 name angles in degrees without `_deg`
+        # Files of AeroSandbox 4 name angles in degrees without `_deg`
+        renamed = _get_renamed(cls)
         for k, v in attributes.items():
             k = renamed.get(k, k)
             check(

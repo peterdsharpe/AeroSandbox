@@ -616,9 +616,8 @@ class AeroSandboxObject(ABC):
         if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
-            if (
-                name in _renamed.RENAMED
-            ):  # Else, `xsec.twist_deg = 3` would add an attribute that nothing reads
+            if name in _renamed.RENAMED:
+                # Else, `xsec.twist = 3` would add an attribute that nothing reads
                 self._check_renamed(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)

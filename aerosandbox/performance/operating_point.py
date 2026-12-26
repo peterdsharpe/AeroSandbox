@@ -157,9 +157,8 @@ class OperatingPoint(AeroSandboxObject):
         for key in new_state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
                 if key in _renamed.RENAMED:
-                    self._check_renamed(
-                        key
-                    )  # An old name raises an error that names the new one
+                    # An old name raises an error that names the new one
+                    self._check_renamed(key)
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
