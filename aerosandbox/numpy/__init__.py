@@ -65,6 +65,8 @@ if (
     # mode (0) still does that, but with a FutureWarning; mode -1 does the same silently. Mode 1 breaks it.
     _cas.GlobalOptions.setNumpyMode(-1)
 
+from aerosandbox.numpy import _casadi_repairs  # Changes CasADi's types
+
 ### Export type aliases for hybrid (NumPy/CasADi) and concrete (NumPy-only) types
 from aerosandbox.numpy.typing import (
     Scalar,
