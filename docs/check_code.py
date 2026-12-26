@@ -174,7 +174,10 @@ def main():
         ]
     )
     pages = [
-        p for p in pages if any(state != "hidden" for _, _, state, _ in read_cells(p))
+        p
+        for p in pages
+        if any(state != "hidden" for _, _, state, _ in read_cells(p))
+        or "`{python} " in p.read_text(encoding="utf-8")
     ]
     environment = {
         **os.environ,
