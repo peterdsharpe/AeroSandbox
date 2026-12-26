@@ -167,8 +167,9 @@ class _Sweep:
 
 class _JetVariable(NamedTuple):
     """
-    Values [point, entry] in a `_Jet`, with their derivatives of order 1 to 3 along the active inputs: [point, input, entry],
-    and then [point, combination, entry], for each combination of inputs in `_combinations()` (the others are the same).
+    Values [point, entry] in a `_Jet`, with their derivatives of order 1 to 3 along the active inputs: [input, point, entry],
+    and then [combination, point, entry], for each combination of inputs in `_combinations()` (the others are the same).
+    The derivatives lead, so that each one is a contiguous block of memory.
     """
 
     value: np.ndarray
@@ -207,8 +208,9 @@ class _Jet(_Sweep):
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _JetVariable:
         n, a, e = slopes.shape
         c = self.c = _combinations(a)
+        d1 = np.ascontiguousarray(slopes.transpose(1, 0, 2))
         return _JetVariable(
-            value, slopes, np.zeros((n, len(c.I), e)), np.zeros((n, len(c.i), e))
+            value, d1, np.zeros((len(c.I), n, e)), np.zeros((len(c.i), n, e))
         )
 
     def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
@@ -219,36 +221,32 @@ class _Jet(_Sweep):
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
         c = self.c
-        dy, ddy, dddy = (
-            np.asarray(f)[:, None] if np.ndim(f) else f for f in (dy, ddy, dddy)
-        )
-        a_i, a_j, a_k = d1[:, c.i], d1[:, c.j], d1[:, c.k]
-        return _JetVariable(
-            y,
-            dy * d1,
-            ddy * d1[:, c.I] * d1[:, c.J] + dy * d2,
-            dddy * a_i * a_j * a_k
-            + ddy * (a_i * d2[:, c.jk] + a_j * d2[:, c.ik] + a_k * d2[:, c.ij])
-            + dy * d3,
-        )
+        outer = d1[c.I] * d1[c.J]  # The products of pairs of first derivatives
+        new_d2, new_d3 = d2 * dy, d3 * dy
+        if np.ndim(ddy) or ddy != 0:
+            new_d2 += outer * ddy
+            terms = d1[c.i] * d2[c.jk]
+            terms += d1[c.j] * d2[c.ik]
+            terms += d1[c.k] * d2[c.ij]
+            terms *= ddy
+            new_d3 += terms
+        if np.ndim(dddy) or dddy != 0:
+            terms = outer[c.ij] * d1[c.k]
+            terms *= dddy
+            new_d3 += terms
+        return _JetVariable(y, d1 * dy, new_d2, new_d3)
 
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
-        v, w = x.value[:, None], y.value[:, None]
-        triple_terms = sum(
-            p[:, single] * q[:, pair]
-            for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij))
-            for p, q in ((x.d1, y.d2), (y.d1, x.d2))
-        )
-        return _JetVariable(
-            x.value * y.value,
-            x.d1 * w + y.d1 * v,
-            x.d2 * w
-            + y.d2 * v
-            + x.d1[:, c.I] * y.d1[:, c.J]
-            + y.d1[:, c.I] * x.d1[:, c.J],
-            x.d3 * w + y.d3 * v + triple_terms,
-        )
+        v, w = x.value, y.value
+        d2 = x.d2 * w + y.d2 * v
+        d2 += x.d1[c.I] * y.d1[c.J]
+        d2 += y.d1[c.I] * x.d1[c.J]
+        d3 = x.d3 * w + y.d3 * v
+        for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij)):
+            d3 += x.d1[single] * y.d2[pair]
+            d3 += y.d1[single] * x.d2[pair]
+        return _JetVariable(x.value * y.value, x.d1 * w + y.d1 * v, d2, d3)
 
     def add(self, *terms: _JetVariable) -> _JetVariable:
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
@@ -324,7 +322,12 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
 
 
 def _run(
-    X: bytes, n: int, model_size: str, active: tuple, recorder: type = _Sweep
+    X: bytes,
+    n: int,
+    model_size: str,
+    active: tuple,
+    recorder: type = _Sweep,
+    pressures: bool = True,
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
@@ -379,24 +382,30 @@ def _run(
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
 
-    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
-    # That takes the trailing-edge thickness as it is given.
-    Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
-    height = s.add(
-        s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
-        s.linear(x, m.sin),
-    )
-    crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
-    weight = s.exp(s.add(height, crest))
-    Cp_crests = s.linear(s.multiply(weight, Cp), np.ones((32, 1)))
-
-    ### Collect the outputs, with soft minima of the pressures
-    outputs = s.add(
+    ### Collect the outputs
+    terms = [
         s.linear(h, *m.scalars),
         s.linear(s.square(s.linear(x, *m.whitener)), m.distance),
-        s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
-        s.linear(s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest),
-    )
+    ]
+    if pressures:
+        ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
+        # That takes the trailing-edge thickness as it is given.
+        Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
+        height = s.add(
+            s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
+            s.linear(x, m.sin),
+        )
+        crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
+        weight = s.exp(s.add(height, crest))
+        Cp_crests = s.linear(s.multiply(weight, Cp), np.ones((32, 1)))
+        # Their soft minima
+        terms += [
+            s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
+            s.linear(
+                s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest
+            ),
+        ]
+    outputs = s.add(*terms)
     x = outputs.value
     y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
     tanh = np.tanh(x[:, 0])
@@ -431,7 +440,8 @@ class _NeuralFoil(NamedTuple):
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
         """The outputs [point, output] and their derivatives [point, input, ..., input, output] up to the third order."""
         (Y, D1, D2, D3), s = _run(X, n, self.model_size, active, recorder=_Jet)
-        return Y, D1, D2[:, s.c.pair], D3[:, s.c.triple]
+        D2, D3 = D2[s.c.pair], D3[s.c.triple]  # [input, ..., point, output]
+        return Y, *(np.moveaxis(D, -2, 0) for D in (D1, D2, D3))
 
 
 @functools.cache

@@ -1080,13 +1080,17 @@ def jacobian(f, x, has_aux: bool = False):
     if type(y) is not Unsolved:  # It does not depend on `x`
         return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    # The derivatives at `x`, and at the values of inputs that stand for theirs, unless a `jacobian()` outside of this one
-    # differentiates by them. Without others, these are numbers.
-    values = {i.node: i for i in get_inputs(entries)}
-    for node in values:
-        if is_fixed(node) and node not in _differentiating:
-            values[node] = node.value
-    entries = evaluate(entries, {**values, symbol.node: x})
+    # The derivatives at `x`. If they depend on variables, they stay a formula of the input that stands for `x`, which the
+    # results of `f` share, so that the graph of a problem contains the analysis only once. Without variables, they are
+    # numbers: at the values of all inputs that stand for theirs, unless a `jacobian()` outside of this one differentiates
+    # by them.
+    inputs = get_inputs(entries)
+    if not is_number or all(is_fixed(i.node) for i in inputs):
+        values = {i.node: i for i in inputs}
+        for node in values:
+            if is_fixed(node) and node not in _differentiating:
+                values[node] = node.value
+        entries = evaluate(entries, {**values, symbol.node: x})
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
     result = np.append(entries, 0)[np.reshape(numbers, shape)]
