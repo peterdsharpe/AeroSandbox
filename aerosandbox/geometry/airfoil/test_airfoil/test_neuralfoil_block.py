@@ -330,3 +330,54 @@ def test_functions_of_users():
     ]
     for copy in copies:
         assert float(copy(3)) == pytest.approx(float(function(3)), rel=1e-12)
+
+
+def test_changes_along_a_direction():
+    """
+    The derivatives of the block along a direction V, J(X) V, have the slopes and the Hessian that the full tensors of
+    derivatives give, to the third order. A run is kept for its inputs: another direction gives its own results.
+    """
+    nfb = _neuralfoil_block
+    n, active = 5, (18, 19, 32)
+    weights = np.linspace(0.1, 0.3, 8)
+    inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
+    X = np.tile(np.array([*inputs, *np.linspace(-0.02, 0.05, 9), 0.3])[:, None], (1, n))
+    X[18] += np.linspace(-5, 10, n)
+    D = np.full((n, nfb.N_INPUTS), 0.01).tobytes()
+    Y, D1, D2, D3 = nfb._tensors(X.tobytes(), n, "xsmall", active, D)
+    tangent_active = active + tuple(nfb.N_COLUMNS + i for i in active)
+    g = np.random.default_rng(0).normal(size=(n, nfb.N_OUTPUTS))
+
+    def scaled(x, expected):
+        return x / np.max(np.abs(expected))
+
+    block = nfb._get_block(
+        "tangent", False, 0, n, ("xsmall", "tangent"), tangent_active, D
+    )
+    for seed in (1, 2):
+        V = np.random.default_rng(seed).normal(size=X.shape)
+        Z = np.concatenate([X, V]).tobytes()
+        (value, slopes, _), sweep = nfb._run(
+            Z, n, ("xsmall", "tangent"), tangent_active, D
+        )
+        H = sweep.hessian(g)
+        Va = V.T[:, list(active)]
+        expected = {
+            "value": (value, np.einsum("pio,pi->po", D1, Va)),
+            "slopes by X": (slopes[:, :3], np.einsum("pijo,pj->pio", D2, Va)),
+            "slopes by V": (slopes[:, 3:], D1),
+            "Hessian by X": (H[:, :3, :3], np.einsum("pijko,pk,po->pij", D3, Va, g)),
+            "Hessian by X and V": (H[:, :3, 3:], np.einsum("pijo,po->pij", D2, g)),
+            "Hessian by V": (H[:, 3:, 3:], 0 * H[:, 3:, 3:]),
+        }
+        for key, (result, value_expected) in expected.items():
+            np.testing.assert_allclose(
+                scaled(result, value_expected + 1e-300),
+                scaled(value_expected, value_expected + 1e-300),
+                rtol=0,
+                atol=1e-12,
+                err_msg=key,
+            )
+        # The block, with its kept runs, gives the result of this direction
+        from_block = np.array(block(np.concatenate([X, V]).T))
+        np.testing.assert_allclose(from_block, value, rtol=1e-14, atol=1e-14)

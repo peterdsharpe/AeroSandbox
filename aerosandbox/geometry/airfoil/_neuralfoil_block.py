@@ -262,6 +262,186 @@ class _Jet(_Sweep):
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
 
 
+class _Pair(NamedTuple):
+    """
+    A variable of `_TangentSweep`: its value p and slopes by the active inputs X, and its change t along a direction V,
+    with the slopes of t by X. (Those of t by V are the slopes of p, since t = J(X) V.)
+    """
+
+    value: np.ndarray
+    slopes: np.ndarray
+    index: int
+    t: np.ndarray
+    t_slopes: np.ndarray
+    t_index: int
+
+
+class _TangentSweep(_Sweep):
+    """
+    The computation of `_Sweep`, with a twin of each step for its change along a direction V of the inputs. So its result
+    is J(X) V, the derivatives of the outputs along V, with its slopes by X and V, and the Hessian of its sum with weights:
+    from the third derivatives of the outputs, but only along V. This is what the derivatives of a block with directions
+    need, such as in the Hessian of a problem that constrains a stability derivative.
+
+    The curvatures of its steps are terms c * dx * dy, where dx and dy are pairs of slopes by X and by V (or None, for
+    zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X.
+    """
+
+    def __init__(self, tangent_input: np.ndarray):
+        super().__init__()
+        self.tangent_input = tangent_input  # V, encoded as the inputs are
+
+    def _pair(
+        self,
+        p,
+        p_slopes,
+        p_pull_back,
+        p_curvatures,
+        t,
+        t_slopes,
+        t_pull_back,
+        t_curvatures,
+    ):
+        p_var = self._add(p, p_slopes, p_pull_back, p_curvatures)
+        t_var = self._add(
+            t, t_slopes, t_pull_back, t_curvatures
+        )  # The change comes last
+        return _Pair(p, p_slopes, p_var.index, t, t_slopes, t_var.index)
+
+    @staticmethod
+    def _of_p(x: _Pair):
+        return x.slopes, None
+
+    @staticmethod
+    def _of_t(x: _Pair):
+        return x.t_slopes, x.slopes
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _Pair:
+        none = lambda g: []
+        return self._pair(
+            value, slopes, none, (), self.tangent_input, np.zeros_like(slopes), none, ()
+        )
+
+    def linear(self, x: _Pair, W: np.ndarray, b=0.0) -> _Pair:
+        i, ti = x.index, x.t_index
+        a = x.slopes.shape[1]
+        slopes = _multiply(np.concatenate([x.slopes, x.t_slopes], axis=1), W)
+        return self._pair(
+            _multiply(x.value, W) + b,
+            slopes[:, :a],
+            lambda g: [(i, _multiply(g, W.T))],
+            (),
+            _multiply(x.t, W),
+            slopes[:, a:],
+            lambda g: [(ti, _multiply(g, W.T))],
+            (),
+        )
+
+    def elementwise(self, x: _Pair, y, dy, ddy, dddy=0.0) -> _Pair:
+        shape = np.shape(x.value)
+        dy, ddy, dddy = (np.broadcast_to(f, shape) for f in (dy, ddy, dddy))
+        i, ti, t = x.index, x.t_index, x.t
+        P, T = self._of_p(x), self._of_t(x)
+        # t' = f'(p) t, so dt' = f'' t dp + f' dt
+        return self._pair(
+            y,
+            x.slopes * dy[:, None],
+            lambda g: [(i, g * dy)],
+            [(ddy, P, P)],
+            dy * t,
+            dy[:, None] * x.t_slopes + (ddy * t)[:, None] * x.slopes,
+            lambda g: [(i, g * ddy * t), (ti, g * dy)],
+            [(dddy * t, P, P), (ddy, T, P), (ddy, P, T)],
+        )
+
+    def multiply(self, x: _Pair, y: _Pair) -> _Pair:
+        xv, yv, xt, yt = x.value, y.value, x.t, y.t
+        Px, Py, Tx, Ty = self._of_p(x), self._of_p(y), self._of_t(x), self._of_t(y)
+        return self._pair(
+            xv * yv,
+            x.slopes * yv[:, None] + y.slopes * xv[:, None],
+            lambda g: [(x.index, g * yv), (y.index, g * xv)],
+            [(1.0, Px, Py), (1.0, Py, Px)],
+            xt * yv + xv * yt,
+            x.t_slopes * yv[:, None]
+            + y.slopes * xt[:, None]
+            + x.slopes * yt[:, None]
+            + y.t_slopes * xv[:, None],
+            lambda g: [
+                (x.t_index, g * yv),
+                (y.index, g * xt),
+                (x.index, g * yt),
+                (y.t_index, g * xv),
+            ],
+            [(1.0, Tx, Py), (1.0, Py, Tx), (1.0, Px, Ty), (1.0, Ty, Px)],
+        )
+
+    def add(self, *terms: _Pair) -> _Pair:
+        indices, t_indices = [x.index for x in terms], [x.t_index for x in terms]
+        return self._pair(
+            sum(x.value for x in terms),
+            sum(x.slopes for x in terms),
+            lambda g: [(i, g) for i in indices],
+            (),
+            sum(x.t for x in terms),
+            sum(x.t_slopes for x in terms),
+            lambda g: [(i, g) for i in t_indices],
+            (),
+        )
+
+    def hessian(self, g: np.ndarray) -> np.ndarray:
+        """Return the Hessian [point, input, input] of the sum of g times the last variable, by X and then by V."""
+        sensitivities = [0.0] * (len(self.steps) - 1) + [g]
+        H = None
+        for pull_back, curvatures in reversed(self.steps):
+            g = sensitivities.pop()
+            if type(g) is float:  # Nothing depends on this step
+                continue
+            for i, g_i in pull_back(g):
+                sensitivities[i] = sensitivities[i] + g_i
+            for c, dx, dy in curvatures:
+                if H is None:
+                    n, a = dx[0].shape[:2]
+                    H = np.zeros((n, 2 * a, 2 * a))
+                weighted = (g * c)[:, None]
+                for row, dx_part in enumerate(dx):
+                    if dx_part is None:
+                        continue
+                    wdx = (weighted * dx_part)[:, :, None]
+                    for column, dy_part in enumerate(dy):
+                        if dy_part is None:
+                            continue
+                        H[
+                            :, row * a : (row + 1) * a, column * a : (column + 1) * a
+                        ] += np.vecdot(wdx, dy_part[:, None])
+        return H
+
+
+def _run_tangent(
+    Z: bytes, n: int, model_size: str, active: tuple, D: bytes
+) -> tuple[_Variable, _Sweep]:
+    """
+    `_run()` of J(X) V, for inputs Z = [X, V] [point, 2 * N_COLUMNS]: its value, its slopes along the `active` columns of Z
+    (those of X, and then the same ones of V), and the sweep of `_TangentSweep`.
+    """
+    m = _load_matrices(model_size)
+    Z = np.frombuffer(Z).reshape(2 * N_COLUMNS, n)
+    X, active_of_X = np.ascontiguousarray(Z[:N_COLUMNS]), active[: len(active) // 2]
+    V = np.zeros((n, N_COLUMNS))  # Only along the active inputs, as the block's changes
+    V[:, active_of_X] = Z[N_COLUMNS:].T[:, active_of_X]
+    D_matrix = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
+    tangent = _multiply(V[:, :N_INPUTS] + V[:, N_INPUTS:] * D_matrix, m.select)
+    recorder = functools.partial(_TangentSweep, tangent)
+    outputs, sweep = _run(X.tobytes(), n, model_size, active_of_X, D, recorder)
+    slopes = np.concatenate([outputs.t_slopes, outputs.slopes], axis=1)
+    return _Variable(outputs.t, slopes, outputs.t_index), sweep
+
+
+def _n_columns(model_size) -> int:
+    """The columns of the inputs of a block: of NeuralFoil, or of `_run_tangent()`, whose `model_size` is a tuple."""
+    return 2 * N_COLUMNS if isinstance(model_size, tuple) else N_COLUMNS
+
+
 @functools.cache
 def _load_matrices(model_size: str) -> SimpleNamespace:
     """Return the matrices of `_run()`, for `_Sweep.linear()`."""
@@ -338,6 +518,8 @@ def _run(
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
     `recorder=_Jet`, the result has all derivatives up to the third order along these.
     """
+    if isinstance(model_size, tuple):  # J(X) V, see `_run_tangent()`
+        return _run_tangent(X, n, model_size[0], active, D)
     m = _load_matrices(model_size)
     X = np.frombuffer(X).reshape(N_COLUMNS, n).T
     D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
@@ -479,9 +661,11 @@ class _Block(cas.Callback):
         super().__init__()
         self.is_gradient, self.n_directions = is_gradient, n_directions
         self.key = n, model_size, active, D
+        self.n_columns = _n_columns(model_size)
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
-        X, Y = cas.Sparsity.dense(n, N_COLUMNS), cas.Sparsity.dense(n, N_OUTPUTS)
+        X = cas.Sparsity.dense(n, self.n_columns)
+        Y = cas.Sparsity.dense(n, N_OUTPUTS)
         no_X, no_Y = cas.Sparsity(*X.shape), cas.Sparsity(*Y.shape)
         inputs, output, no_output = [X], Y, no_Y
         if is_gradient:
@@ -512,7 +696,7 @@ class _Block(cas.Callback):
         if self.n_directions > 0:
             return self._graph.jac_sparsity(oind, iind)
         n, _, active, _ = self.key
-        X, Y = cas.DM(1, N_COLUMNS), cas.DM.ones(1, N_OUTPUTS)
+        X, Y = cas.DM(1, self.n_columns), cas.DM.ones(1, N_OUTPUTS)
         X[0, list(active)] = 1
         output, input = X if self.is_gradient else Y, (X, 0 * X, Y)[iind]
         return cas.kron(cas.sparsify(output.T @ input), cas.DM.eye(n)).sparsity()
@@ -549,7 +733,38 @@ class _Block(cas.Callback):
 
         n, model_size, active, D = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        if len(active) <= _MAX_ACTIVE_FOR_TENSORS:
+        if not self.is_gradient and not isinstance(model_size, tuple):
+            # Changes along directions: J(X) dX for each, whose derivatives `_run_tangent()` gives
+            X, _, dX = inputs
+            tangent = _get_block(
+                "neuralfoil_tangent",
+                False,
+                0,
+                n,
+                (model_size, "tangent"),
+                active + tuple(N_COLUMNS + i for i in active),
+                D,
+            )
+            result = cas.horzcat(
+                *[
+                    tangent(cas.horzcat(X, dX[:, i * N_COLUMNS : (i + 1) * N_COLUMNS]))
+                    for i in range(self.n_directions)
+                ]
+            )
+            return cas.Function(self.name(), inputs, [cas.densify(result)])
+        if isinstance(
+            model_size, tuple
+        ):  # J(X) V, from the block of NeuralFoil with one direction
+            values = _get_block(
+                "neuralfoil", False, 1, n, model_size[0], active[: len(active) // 2], D
+            )
+            Z = inputs[0]
+            f = cas.Function(
+                "values",
+                inputs[:1],
+                [values(Z[:, :N_COLUMNS], 0, Z[:, N_COLUMNS:])],
+            )
+        elif len(active) <= _MAX_ACTIVE_FOR_TENSORS:
             f = cas.Function(
                 "values", inputs[:1], [_get_tensor(0, *self.key)(inputs[0])]
             )
@@ -571,7 +786,7 @@ class _Block(cas.Callback):
     def eval_buffer(self, arg, res):
         """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
         n, _, active, _ = self.key
-        active = list(active)
+        active, N_COLUMNS = list(active), self.n_columns
 
         def read(i, n_columns):
             return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
