@@ -10,6 +10,7 @@ import signal
 import threading
 import time
 import warnings
+import weakref
 
 import casadi as cas
 import numpy as onp
@@ -548,7 +549,7 @@ def test_verbose(capfd):
     assert "NaN detected" in output and "Optimal Solution Found" in output
 
 
-def test_callback():
+def test_callback(new_solvers):
     """It sees each iteration, but only of the solve that got it."""
     opti = asb.Opti()
     x = opti.variable(init_guess=5)
@@ -572,6 +573,20 @@ def test_callback():
         opti.solve(verbose=False, callback=lambda i: 1 / 0)
     with pytest.raises(RuntimeError):  # The values of the last solution are gone
         opti.value(x)
+
+    ### The solver is kept for the next solve, but not the callback: it often refers to the `Opti`.
+    def solve_twice():
+        opti = asb.Opti()
+        x = opti.variable(init_guess=5)
+        opti.minimize((x - 1) ** 4)
+        for _ in range(2):
+            opti.solve(verbose=False, callback=lambda i: opti.debug.value(x))
+        return weakref.ref(opti)
+
+    n_solvers = len(new_solvers)
+    reference = solve_twice()
+    assert len(new_solvers) == n_solvers + 1
+    assert reference() is None
 
 
 @pytest.fixture

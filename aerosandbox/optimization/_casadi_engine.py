@@ -154,7 +154,8 @@ def _if_else(condition, x, y):
         return cas.if_else(condition, x, y)
     # As `cas.if_else()` makes it
     true = _binary(cas.OP_IF_ELSE_ZERO, condition, x)
-    return _binary(cas.OP_ADD, true, _binary(cas.OP_IF_ELSE_ZERO, _unary(cas.OP_NOT, condition), y))
+    false = _binary(cas.OP_IF_ELSE_ZERO, _unary(cas.OP_NOT, condition), y)
+    return _binary(cas.OP_ADD, true, false)
 
 
 def _maximum(x, y):  # `cas.fmax()` would ignore NaN.
@@ -929,9 +930,9 @@ def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
 class _Callback(cas.Callback):
     """What CasADi calls after each iteration."""
 
-    def __init__(self, function, n_x: int, n_g: int, n_p: int):
+    def __init__(self, n_x: int, n_g: int, n_p: int):
         super().__init__()
-        self._function = function
+        self.function = None  # Of the iteration, `x` and `lam_g`, during a solve
         self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
         self.iteration = 0
         self.error = None
@@ -952,7 +953,8 @@ class _Callback(cas.Callback):
     def eval(self, results):
         results = dict(zip(cas.nlpsol_out(), results))
         try:
-            self._function(self.iteration, results["x"], results["lam_g"])
+            if self.function is not None:
+                self.function(self.iteration, results["x"], results["lam_g"])
         except BaseException as error:  # CasADi does not pass it on
             self.error = error
             return [1]  # Stop
@@ -970,7 +972,7 @@ class CasadiEngine(Engine):
         max_runtime: float = 1e20,
         tolerance: float = 1e-8,
         exact_hessian: bool = True,
-        callback=None,
+        callback: bool = False,
         verbose: bool = False,
         warm_start_duals: bool = False,
         jit: bool = False,
@@ -1030,12 +1032,8 @@ class CasadiEngine(Engine):
             all_options.update(_get_hessian_options(f, g, x, p))
 
         self._callback = None
-        if callback is not None:
-            # (To refer to `self` in this function would keep it in memory.)
-            def call(iteration, x, lam_g):
-                callback(iteration, _get_values(problem, x, lam_g))
-
-            self._callback = _Callback(call, x.numel(), g.numel(), p.numel())
+        if callback:
+            self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
@@ -1047,9 +1045,15 @@ class CasadiEngine(Engine):
             {**all_options, **options},
         )
 
-    def solve(self, start: Values) -> tuple[Values, dict]:
+    def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         if self._callback is not None:
-            self._callback.iteration = 0
+            problem = self.problem
+            self._callback.iteration, self._callback.error = 0, None
+            self._callback.function = callback and (
+                lambda iteration, x, lam_g: callback(
+                    iteration, _get_values(problem, x, lam_g)
+                )
+            )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
         try:
@@ -1072,8 +1076,12 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            if self._callback is not None:
+                # It may refer to the `Opti`, which refers to this engine.
+                self._callback.function = None
         if self._callback is not None and self._callback.error is not None:
-            raise self._callback.error
+            error, self._callback.error = self._callback.error, None
+            raise error
         stats = self._solver.stats()
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model

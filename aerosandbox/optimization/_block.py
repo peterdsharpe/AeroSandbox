@@ -93,8 +93,20 @@ def apply(model, inputs: list) -> cas.MX:
     Return the outputs [point, output] of a model for inputs given as one column (or number) each. Only the inputs that are
     `cas.MX` have derivatives.
     """
-    n = max(cas.MX(x).numel() for x in inputs)
-    X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
+    n = max(
+        x.numel() if isinstance(x, (cas.MX, cas.DM)) else np.size(x) for x in inputs
+    )
+    # (`cas.MX.binary()` makes the same step as `*`, without the time that CasADi needs to find its version for `MX`.)
+    X = cas.horzcat(
+        *[
+            cas.MX.binary(
+                cas.OP_MUL, cas.vec(x) if x.size2() > 1 else x, cas.DM.ones(n)
+            )
+            if type(x) is cas.MX
+            else cas.vec(x) * cas.DM.ones(n)
+            for x in inputs
+        ]
+    )
     active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
     return cas.vertcat(
         *[
