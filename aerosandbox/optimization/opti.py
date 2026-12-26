@@ -13,6 +13,11 @@ from sortedcontainers import SortedDict
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
+# One direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number` wrong in reverse mode:
+# only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
+# Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+_JACOBIAN_OPTIONS = {"helper_options": {"max_num_dir": 1}}
+
 
 class _ViolatedParametricConstraint(RuntimeError):
     """
@@ -1208,6 +1213,7 @@ class Opti(cas.Opti):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
+            "specific_options": {"nlp_jac_g": _JACOBIAN_OPTIONS},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -1819,6 +1825,7 @@ class Opti(cas.Opti):
                 {
                     "print_time": False,
                     "show_eval_warnings": False,
+                    "specific_options": {"nlp_jac_g": _JACOBIAN_OPTIONS},
                     "ipopt.print_level": 0,
                     "ipopt.sb": "yes",
                     "ipopt.max_iter": 1000,
@@ -1977,7 +1984,7 @@ class Opti(cas.Opti):
         ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
         x = self.x
         rows = cas.densify(cas.vertcat(self.f, self.g))
-        jacobian = cas.jacobian(rows, x)
+        jacobian = cas.jacobian(rows, x, _JACOBIAN_OPTIONS)
         entry_rows, entry_columns = (
             np.array(indices, dtype=int)
             for indices in jacobian.sparsity().get_triplet()

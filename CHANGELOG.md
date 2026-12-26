@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+- **Fixed: some optimizations stopped at a wrong point and reported success.** This could happen when a number that depends on many variables limits a vector with few elements, such as `opti.subject_to(lift >= weight)` for three flight conditions, with a weight that depends on 12 chords. CasADi (up to 3.8.2) then loses some of the derivatives. AeroSandbox now avoids this. All earlier versions are affected, but none of our tutorials, examples, and tests was. If you have such a problem, solve it again with this version.
 - **Large trajectories converge more often, and faster.** The solver computes a new scaling for each matrix, and no longer keeps that of the first one (`ipopt.mumps_permuting_scaling=0`). The trouble got worse with CasADi 3.8: the flip of a quadcopter with 600 to 2,500 points was solved from 9 of 40 first guesses, and now from all 40 (with CasADi 3.7: 36 instead of 29). Problems with fewer than about 500 points hardly change. But where a problem has several local optima, such as the shape of an airfoil, the solver may end at another one.
 - **Optimizations that evaluate NeuralFoil at thousands of points,** such as long trajectories with `AeroBuildup`, are faster and need less memory: a problem with 9,600 points takes 7 s instead of 22 s, and 0.65 GB instead of 0.97 GB. With a variable airfoil shape, this begins at some hundred points. The results stay the same.
 
