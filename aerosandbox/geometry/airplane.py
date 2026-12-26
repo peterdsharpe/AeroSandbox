@@ -1037,6 +1037,9 @@ class Airplane(AeroSandboxObject):
 
         Control surfaces are shown with their deflections (except for leading-edge devices).
 
+        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, and
+        those of diamond-shaped and boxy fuselages.
+
         Parameters
         ----------
         minimum_airfoil_TE_thickness : float
@@ -1084,32 +1087,30 @@ class Airplane(AeroSandboxObject):
 
         for wing in self._with_deflected_shape().wings:
             xsec_wires = []
+            airfoils = []
 
-            for i, xsec in enumerate(wing.xsecs):
-                xg_local, _, zg_local = wing._compute_frame_of_WingXSec(i)
-
+            for xsec in wing.xsecs:
                 af = xsec.airfoil
                 # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
                 if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
+                airfoils.append(af)
+
+            for i, (xsec, outline) in enumerate(
+                zip(wing.xsecs, _divide_outlines(airfoils, split_leading_edge))
+            ):
+                xg_local, _, zg_local = wing._compute_frame_of_WingXSec(i)
 
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
                 # (The chord is negative if a deflected trailing edge is ahead of the nose.)
                 chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
-                points = (
-                    xsec.xyz_le
-                    + chord * af.x().reshape((-1, 1)) * xg_local
-                    + chord * af.y().reshape((-1, 1)) * zg_local
-                )
+                parts = [
+                    xsec.xyz_le + chord * part @ np.stack([xg_local, zg_local], axis=0)
+                    for part in outline
+                ]
+                edges = [spline(part) for part in parts]
 
-                if split_leading_edge:
-                    # Both splines include the leading-edge point, so that the wire is closed.
-                    LE_index = af.LE_index()
-                    edges = [spline(points[: LE_index + 1]), spline(points[LE_index:])]
-                else:
-                    edges = [spline(points)]
-
-                if not np.allclose(points[0], points[-1], rtol=0, atol=1e-9):
+                if not np.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
                     edges.append(
                         cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint())
                     )
@@ -1141,7 +1142,18 @@ class Airplane(AeroSandboxObject):
         for fuse in self.fuselages:
             xsec_wires = []
 
-            for xsec in fuse.xsecs:
+            # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
+            # A loft needs the same edges at all cross-sections.
+            shapes = [xsec.shape for xsec in fuse.xsecs]
+            corners = []
+            if min(shapes) < 2:
+                corners += [0, 90, 180, 270]
+            if max(shapes) > 2:
+                corners += [45, 135, 225, 315]
+            corners = sorted(corners) or [90]
+            corners.append(corners[0] + 360)
+
+            for xsec, (_, yg, zg) in zip(fuse.xsecs, fuse._compute_frames()):
                 if (
                     xsec.height < fuselage_tol or xsec.width < fuselage_tol
                 ):  # If the xsec is so small as to effectively be a point
@@ -1151,15 +1163,20 @@ class Airplane(AeroSandboxObject):
                     xsec.height = np.maximum(xsec.height, fuselage_tol)
                     xsec.width = np.maximum(xsec.width, fuselage_tol)
 
-                points = np.stack(
-                    xsec.get_3D_coordinates(
-                        theta=np.linspace(np.pi / 2, np.pi / 2 + 2 * np.pi, 181)
-                    ),
-                    axis=1,
-                )
-                points[-1] = points[0]  # Close the curve exactly
+                # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
+                # `get_3D_coordinates()`, almost all would be at the corners of a box.)
+                edges = []
+                for a, b in itertools.pairwise(corners):
+                    angles = np.linspace(a, b, (b - a) // 2 + 1)
+                    yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
+                    yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
+                    radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (
+                        -1 / xsec.shape
+                    )
+                    yz = yz * radius[:, None] * np.array([xsec.width, xsec.height]) / 2
+                    edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
 
-                xsec_wires.append(cq.Wire.assembleEdges([spline(points)]))
+                xsec_wires.append(cq.Wire.assembleEdges(edges))
 
             add_to_assembly(
                 cq.Solid.makeLoft(xsec_wires, ruled=True).clean(),
@@ -1696,6 +1713,72 @@ class Airplane(AeroSandboxObject):
             f.write(vspscript_code)
 
         return vspscript_code
+
+
+def _divide_outlines(
+    airfoils: list[Airfoil], split_leading_edge: bool
+) -> list[list[np.ndarray]]:
+    """
+    Divide the outlines of the airfoils of a wing into edges for a CAD program.
+
+    An airfoil with corners, such as a flat plate, has straight edges between them; `Airfoil.repanel()` has the same rule
+    for what a corner is. A loft needs the same edges at all cross-sections, so the other airfoils are divided, too, at
+    the same fractions of the length of the upper or lower side.
+
+    Parameters
+    ----------
+    airfoils : list[Airfoil]
+        The airfoils of all cross-sections.
+    split_leading_edge : bool
+        Whether to divide airfoils without corners at the leading edge.
+
+    Returns
+    -------
+    list[list[np.ndarray]]
+        For each airfoil, its edges in order, from the trailing edge over the upper side. Each is an array of points
+        [x, y]. If it has two, it is straight.
+    """
+    import scipy.interpolate
+
+    outlines = [np.stack([af.x(), af.y()], axis=1) for af in airfoils]
+    has_corners = [
+        [is_polygon for _, is_polygon in Airfoil._resample_sides(af)] for af in airfoils
+    ]
+    if not (split_leading_edge or np.any(has_corners)):
+        return [[outline] for outline in outlines]
+
+    edges: list[list[np.ndarray]] = [[] for _ in airfoils]
+    for side in (0, 1):  # Upper and lower
+        # Both have the leading-edge point, so that the outline is closed.
+        curves = []
+        for airfoil, outline in zip(airfoils, outlines):
+            i = airfoil.LE_index()
+            points = [outline[: i + 1], outline[i:]][side]
+            distances = np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))
+            curves.append((points, np.concatenate([[0], distances]) / distances[-1]))
+
+        corners = np.unique(
+            np.concatenate(
+                [[0, 1]]
+                + [
+                    f
+                    for (_, f), is_polygon in zip(curves, has_corners)
+                    if is_polygon[side]
+                ]
+            )
+        )
+        corners = corners[np.diff(corners, append=2) > 1e-6]  # Without duplicates
+
+        for i, (points, fractions) in enumerate(curves):
+            if has_corners[i][side]:
+                curve = scipy.interpolate.make_interp_spline(fractions, points, k=1)
+                fractions = np.array([])
+            else:
+                curve = scipy.interpolate.CubicSpline(fractions, points)
+            for a, b in itertools.pairwise(corners):
+                inside = fractions[(fractions > a + 1e-6) & (fractions < b - 1e-6)]
+                edges[i].append(curve(np.concatenate([[a], inside, [b]])))
+    return edges
 
 
 def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
