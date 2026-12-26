@@ -487,6 +487,11 @@ class Airplane(AeroSandboxObject):
             method="quad", thin_wings=thin_wings, stack_meshes=False
         )
         propulsor_meshes = [_mesh_propulsor(prop) for prop in airplane.propulsors]
+        # What the air never sees, after the propulsors: triangles as quads with a repeated corner, to stack with them
+        volume_meshes = [
+            (np.get_value(points), np.concatenate([faces, faces[:, -1:]], axis=1))
+            for points, faces in (volume.mesh() for volume in airplane.volumes)
+        ]
 
         def get_color(component, default: str | None = None):
             # (Objects from old files may not have this attribute.)
@@ -567,6 +572,19 @@ class Airplane(AeroSandboxObject):
                     )
                 )
 
+            for volume, (points, faces) in zip(airplane.volumes, volume_meshes):
+                ax.add_collection(
+                    Poly3DCollection(
+                        points[faces[:, :3]],
+                        facecolors=get_color(volume, default="orange"),
+                        edgecolors=(0, 0, 0, 0.15),
+                        linewidths=0.3,
+                        alpha=0.6,
+                        shade=True,
+                        zorder=5,
+                    )
+                )
+
             if set_lims:
                 points, _ = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
                 ax.set_xlim(points[:, 0].min(), points[:, 0].max())
@@ -587,10 +605,17 @@ class Airplane(AeroSandboxObject):
 
             return ax
 
-        points, faces = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
+        points, faces = mesh_utils.stack_meshes(
+            *meshes, *propulsor_meshes, *volume_meshes
+        )
 
         ### The color of each face (red, green, blue, and alpha, from 0 to 255), if any component has one
-        components = [*airplane.wings, *airplane.fuselages, *airplane.propulsors]
+        components = [
+            *airplane.wings,
+            *airplane.fuselages,
+            *airplane.propulsors,
+            *airplane.volumes,
+        ]
         face_colors = None
         if any(get_color(component) is not None for component in components):
             from matplotlib.colors import to_rgba
@@ -600,7 +625,7 @@ class Airplane(AeroSandboxObject):
                     to_rgba(get_color(component, "lightgray"))
                     for component in components
                 ],
-                [len(mesh[1]) for mesh in (*meshes, *propulsor_meshes)],
+                [len(mesh[1]) for mesh in (*meshes, *propulsor_meshes, *volume_meshes)],
                 axis=0,
             )
             face_colors = np.round(255 * face_colors).astype("uint8")

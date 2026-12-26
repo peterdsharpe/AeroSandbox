@@ -379,6 +379,9 @@ class Volume(AeroSandboxObject):
         self.symmetric = symmetric
         self.color = color
 
+    # Objects as placed have no frame and no children
+    frame = None
+    parts = ()
     # Where its own axes are in airplane axes, once placed; at first, airplane axes
     _xyz = None
     _axes = None
@@ -528,7 +531,7 @@ class Cylinder(AeroSandboxObject):
         points = np.concatenate([ring - [1, 0, 0], ring + [1, 0, 0]], axis=0) * scale
         i = onp.arange(n)
         j = (i + 1) % n
-        sides = onp.concatenate([onp.stack([i, j + n, j], 1), onp.stack([i, i + n, j + n], 1)])
+        sides = onp.concatenate([onp.stack([i, j, j + n], 1), onp.stack([i, j + n, i + n], 1)])
         fan = i[1:-1]
         ends = onp.concatenate([onp.stack([0 * fan, fan + 1, fan], 1), onp.stack([0 * fan + n, fan + n, fan + 1 + n], 1)])
         return points, onp.concatenate([sides, ends])
@@ -570,7 +573,7 @@ class Ellipsoid(AeroSandboxObject):
         for r in range(rings - 1):
             faces += [onp.stack([at(r, k), at(r, k + 1), at(r + 1, k + 1)], 1), onp.stack([at(r, k), at(r + 1, k + 1), at(r + 1, k)], 1)]
         faces.append(onp.stack([0 * k + last, at(rings - 1, k), at(rings - 1, k + 1)], 1))
-        return unit * _vector(self.semi_axes), onp.concatenate(faces)
+        return unit * _vector(self.semi_axes), onp.concatenate(faces)[:, ::-1]
 
     def signed_distance(self, points):
         """Not the exact distance (which has no formula), but within a few percent of it near the surface, and exact
@@ -578,7 +581,8 @@ class Ellipsoid(AeroSandboxObject):
         r = _vector(self.semi_axes)
         k0 = _smooth_norm(points / r)
         k1 = _smooth_norm(points / r**2)
-        return k0 * (k0 - 1) / k1
+        at_center = -np.minimum(np.minimum(r[..., 0], r[..., 1]), r[..., 2])
+        return np.where(k1 == 0, at_center, k0 * (k0 - 1) / np.where(k1 == 0, 1, k1))
 
 
 class Mesh(AeroSandboxObject):
@@ -682,6 +686,12 @@ class SparBox(AeroSandboxObject):
             xs = np.concatenate([x, x[::-1]])
             zs = np.concatenate([camber + thickness / 2, (camber - thickness / 2)[::-1]])
             rings.append(wing._compute_points(xs[:, None], zs[:, None])[:, i, :])
+        # Rings in between, on the straight lines of the wing's surface, so that the triangles follow its twist
+        rings = [
+            (1 - f) * a + f * b
+            for a, b in zip(rings[:-1], rings[1:])
+            for f in onp.linspace(0, 1, 9)[:-1]
+        ] + rings[-1:]
         m, k = 2 * self.n, len(rings)
         faces = []
         for r in range(k - 1):
@@ -689,7 +699,7 @@ class SparBox(AeroSandboxObject):
                 a, b = r * m + q, r * m + (q + 1) % m
                 faces += [[a, b + m, b], [a, a + m, b + m]]
         for q in range(1, m - 1):  # The two ends
-            faces += [[0, q + 1, q], [(k - 1) * m, (k - 1) * m + q, (k - 1) * m + q + 1]]
+            faces += [[0, q, q + 1], [(k - 1) * m, (k - 1) * m + q + 1, (k - 1) * m + q]]
         mesh = Mesh(np.concatenate(rings, axis=0), faces)
         if onp.asarray(np.get_value(mesh.volume()), dtype=float) < 0:  # The faces point in
             mesh.faces = mesh.faces[:, ::-1]
