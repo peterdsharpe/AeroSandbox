@@ -109,7 +109,7 @@ def test_exact_shapes():
 def test_derivatives():
     """By the span and the width of the fuselage, against joining the same skins again after a small change."""
     torch = pytest.importorskip("torch")
-    surface = ClosedSurface(make_airplane(), size=0.15)
+    surface = ClosedSurface(make_airplane(), size=0.3)
     dimensions = torch.tensor([9.0, 0.8], dtype=torch.float64, requires_grad=True)
     points = surface.points_of(make_airplane(*dimensions))
     assert isinstance(points, torch.Tensor)

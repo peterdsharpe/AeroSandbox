@@ -71,7 +71,7 @@ sections:
       - section: Trajectories and flight dynamics
         contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
       - section: Data and other programs
-        contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd]
+        contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd, closed-surface.qmd]
       - section: Help
         contents: [faq.qmd, api-overview.qmd]
   - title: Examples

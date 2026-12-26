@@ -39,6 +39,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any number of dimensions, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes. See "Migration" below for the others.
 - **Breaking:** `Opti` no longer inherits from `casadi.Opti`, so CasADi's changes to that class no longer change it. The names that projects use stay: `opti.debug`, `set_initial()`, `set_value()`, `value()`, `initial()`, `bounded()`, `dual()`, `x`, `f`, `g`, `p`, `lam_g`, `lbg`, `ubg`, `nx`, and `ng`. Problems with many constraints are built faster, and a solution needs less memory.
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
+- **One closed surface of the airplane:** `airplane.closed_surface()` joins the wings and fuselages into one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate, and writes it as STL, OBJ, PLY, GLB, or VTP. Its points have derivatives by the airplane's dimensions in PyTorch, JAX, and `Opti`. It needs `manifold3d`, now in `aerosandbox[full]`.
 
 ### Migration
 

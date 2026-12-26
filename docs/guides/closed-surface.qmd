@@ -1,0 +1,166 @@
+---
+title: "One closed surface of the airplane, for CFD, 3D printing, and neural surrogates"
+description: "Turn an AeroSandbox airplane into one closed, watertight triangle mesh, write it as STL, OBJ, PLY, GLB, or VTP, and get the derivatives of its points by the airplane's dimensions with PyTorch, JAX, or asb.Opti."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A CFD mesher, a 3D printer, and a neural surrogate model all want the same thing: the outside of the airplane as one closed surface of triangles, without the parts of the wings that are inside the fuselage. `Airplane.closed_surface()` makes it. Each point of the surface is a formula of the airplane's dimensions, so if these are PyTorch tensors, JAX arrays, or unknowns of an `asb.Opti`, you also get the derivatives of the points, at the seams between the parts, too.
+
+It needs the package `manifold3d`, which `pip install "aerosandbox[full]"` installs.
+
+## The surface
+
+Our example is a glider with a wing, a tail, a fin, and a fuselage. We make its span a PyTorch tensor, so that we can take derivatives by it later:
+
+```{python}
+import torch
+
+import aerosandbox as asb
+
+torch.set_default_dtype(torch.float64)
+
+
+def make_airplane(span):
+    wing_foil = asb.Airfoil("naca2412")
+    tail_foil = asb.Airfoil("naca0010")
+    return asb.Airplane(
+        wings=[
+            asb.Wing(name="Wing", symmetric=True, xsecs=[
+                asb.WingXSec([0, 0, 0], chord=1.0, twist=2, airfoil=wing_foil),
+                asb.WingXSec([0.2, span / 2, 0.4], chord=0.6, airfoil=wing_foil),
+            ]),
+            asb.Wing(name="Tail", symmetric=True, xsecs=[
+                asb.WingXSec([4, 0, 0.1], chord=0.6, airfoil=tail_foil),
+                asb.WingXSec([4.2, 1.4, 0.1], chord=0.4, airfoil=tail_foil),
+            ]),
+            asb.Wing(name="Fin", xsecs=[
+                asb.WingXSec([4, 0, 0.1], chord=0.8, airfoil=tail_foil),
+                asb.WingXSec([4.2, 0, 1.3], chord=0.5, airfoil=tail_foil),
+            ]),
+        ],
+        fuselages=[asb.Fuselage(name="Fuselage", xsecs=[
+            asb.FuselageXSec([x, 0, 0], radius=radius)
+            for x, radius in [(-2, 0), (-1.7, 0.2), (-1, 0.35),
+                              (0, 0.35), (1, 0.2), (4.8, 0.08)]
+        ])],
+    )
+
+
+span = torch.tensor(14.0, requires_grad=True)  # m
+surface = make_airplane(span).closed_surface(triangles=20_000)
+
+print(f"{len(surface.faces)} triangles, {len(surface.points)} points")
+print("Parts:", surface.part_names)
+```
+
+- `surface.points` is an array of (n, 3) points, in meters, in the array library of the dimensions: here a PyTorch tensor.
+- `surface.faces` is an array of (m, 3) integers, the corners of each triangle. Seen from outside, they go counterclockwise, so the normals point outward.
+- `surface.parts` says which part each triangle belongs to, as an index into `surface.part_names`.
+
+Wings include their deflected control surfaces. Propulsors are not included.
+
+## For CFD and 3D printing
+
+`export()` writes the surface as STL, OBJ, PLY, GLB, or VTP, by the extension of the file name:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # Or a folder of your own
+surface.export(folder / "glider.stl")
+surface.export(folder / "glider.vtp")  # Also with the part of each triangle
+print(*sorted(path.name for path in folder.iterdir()), sep="\n")
+```
+
+Each edge belongs to exactly two triangles, and no triangle cuts through another, so a mesher that needs a closed surface, such as TetGen or fTetWild, can fill the air around it with cells. The file is in meters. A 3D printer's slicer reads STL in millimeters: scale it there, for example by 1000 / 20 for a model at 1:20.
+
+## For a neural surrogate, or the adjoint of a CFD code
+
+A neural surrogate, or an adjoint solver, gives the derivative of a result (such as the drag) by each point of the surface. With these, PyTorch finds the derivative of that result by any dimension of the airplane. Here we use the volume and the wetted area of the airplane as stand-ins for such a result, since we know them exactly:
+
+```{python}
+def area_and_volume(points, faces):
+    a, b, c = (points[faces[:, i]] for i in range(3))
+    normals = torch.linalg.cross(b - a, c - a)
+    return normals.norm(dim=1).sum() / 2, (a * normals).sum() / 6
+
+
+faces = torch.as_tensor(surface.faces)
+area, volume = area_and_volume(surface.points, faces)
+area.backward()
+print(f"Wetted area: {area.item():.3f} m², volume: {volume.item():.4f} m³")
+print(f"Derivative of the wetted area by the span: {span.grad.item():.4f} m")
+```
+
+With the result of a surrogate or an adjoint, the last steps are `surface.points.backward(dJ_dpoints)` and `span.grad`. The derivative includes the seam where the wing meets the fuselage: as the span grows, the wing's root moves along the fuselage. Adding up the areas of the separate parts would count the part of the wing that is inside the fuselage, too.
+
+Let's check it against two new surfaces, for a span that is 1% shorter and 1% longer:
+
+```{python}
+areas = []
+for new_span in (14 * 0.99, 14 * 1.01):
+    other = make_airplane(torch.tensor(new_span)).closed_surface(triangles=20_000)
+    areas.append(area_and_volume(other.points, torch.as_tensor(other.faces))[0].item())
+print(f"From two new surfaces: {(areas[1] - areas[0]) / 0.28:.4f} m")
+```
+
+`surface.points_of(airplane)` gives the points for other dimensions, with the same triangles. It is also how an optimization uses the surface: make the dimensions unknowns of an `asb.Opti`, and use `surface.points_of(make_airplane(span))` in the objective or the constraints. JAX works in the same way.
+
+```{python}
+#| label: fig-span
+#| fig-cap: "How far each point of the surface moves when the span grows by 1 m."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+import numpy as np
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+with torch.no_grad():
+    points = surface.points.numpy()
+motion = torch.autograd.functional.jvp(
+    lambda s: surface.points_of(make_airplane(s)), span.detach(), torch.tensor(1.0)
+)[1].numpy()
+corners = points[surface.faces]
+distance = np.linalg.norm(motion[surface.faces].mean(axis=1), axis=1)
+
+fig = plt.figure(figsize=(8, 4.5))
+ax = fig.add_axes([0, 0, 0.85, 1], projection="3d")
+colors = plt.cm.viridis(np.clip(distance / 0.5, 0, 1))
+ax.add_collection3d(Poly3DCollection(corners, facecolors=colors, linewidths=0))
+ax.set(xlim=(-2, 5), ylim=(-7, 7), zlim=(-1, 1.5))
+ax.set_box_aspect((7, 14, 2.5), zoom=1.4)
+ax.view_init(elev=35, azim=-125)
+ax.set_axis_off()
+fig.colorbar(plt.cm.ScalarMappable(cmap="viridis", norm=plt.Normalize(0, 0.5)),
+             cax=fig.add_axes([0.85, 0.2, 0.02, 0.6]),
+             label="How far a point moves [m]")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, axes=False)
+```
+
+## What can go wrong
+
+- **The triangles stay the same during an optimization.** `points_of()` keeps the seams on the same triangles. After a step of more than about 5% in a dimension, make a new surface and solve again, until the result stops changing.
+- **Parts that are flush**, such as a fin whose end lies in the surface of the fuselage, have no derivative along that seam: its points move with the triangles of one of the parts.
+- **Parts that don't touch** give a surface of several closed pieces. If you expected one, check `len(surface.points)` against what you see, or look at the VTP file in ParaView.
+- **A flat plate has no volume**, so it has no closed surface: give the airfoil a thickness. Propulsors are left out.
+- **Thin triangles:** at a blunt trailing edge, at a pointed wing tip, and along the seams, some triangles are long and narrow. More triangles make them fewer; a CFD mesher may also remesh the surface.
+
+## Related pages
+
+- [Define an airplane](airplane-geometry.qmd): the wings and fuselages of the surface.
+- [Export and import airplanes](export-and-import.qmd): CAD (STEP), AVL, XFLR5, and OpenVSP.
+- [Sensitivities](sensitivities.qmd): derivatives of results by the inputs.
