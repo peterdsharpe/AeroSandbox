@@ -883,7 +883,7 @@ class Wing(AeroSandboxObject):
             has_length=self._get_span_directions()[1],
             is_open=self.symmetric & (xyz_le[0, 1] == 0),
         )
-        return signed_distance_to_loft(points, loft)
+        return signed_distance_to_loft(points, loft, rounding)
 
     def get_control_surface_names(self) -> list[str]:
         """

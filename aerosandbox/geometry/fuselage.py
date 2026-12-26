@@ -525,7 +525,7 @@ class Fuselage(AeroSandboxObject):
             curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
             has_length=[k is None or np.any(k != 0) for k in known_steps],
         )
-        return signed_distance_to_loft(points, loft)
+        return signed_distance_to_loft(points, loft, rounding)
 
     def x_centroid_projected(
         self,
