@@ -218,19 +218,26 @@ def test_jax_vmap_against_a_loop():
     assert batch == pytest.approx(run_in_a_loop(f), rel=1e-5, abs=1e-5)
 
 
-@pytest.mark.parametrize("library", ["numbers", "Opti", "torch"])
 @pytest.mark.parametrize(
-    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+    "Analysis, library",
+    [
+        *[
+            (Analysis, library)
+            for Analysis in (asb.AeroBuildup, asb.VortexLatticeMethod)
+            for library in ("numbers", "Opti", "torch")
+        ],
+        (asb.LiftingLine, "numbers"),  # Its batch is a loop
+        (asb.NonlinearLiftingLine, "numbers"),  # It takes a batch of one only
+    ],
 )
 def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     """
     The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too, also
-    those of each wing and fuselage. Their reference values stay numbers.
+    those of each wing and fuselage, whose vectors have the shape (..., 3). Their reference values stay numbers. A batch
+    of one keeps its axis.
 
     Analyses with a solver, and those that can't take arrays in the airplane, say so.
     """
-    if Analysis is asb.LiftingLine and library != "numbers":
-        pytest.skip("Its batch is a loop already")
     airplane = make_airplane(P[0])
     alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
     if library == "Opti":
@@ -241,21 +248,37 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     def run(**state):
         return Analysis(airplane, asb.OperatingPoint(beta=1.0, **state)).run()
 
-    batch = run(alpha=alpha, velocity=velocity)
-    assert np.shape(batch["CL"]) == (2, 3)
-    for i, j in onp.ndindex(2, 3):
-        point = run(alpha=alpha[i, 0], velocity=velocity[j])
-        for key in ("CL", "CY", "Cm"):
-            assert np.get_value(batch[key][i, j]) == pytest.approx(
-                np.get_value(point[key]), rel=1e-10, abs=1e-12
-            )
+    def assert_equal(batch, point, index):
+        for key in ("CL", "CY", "Cm", "F_g", "M_b"):
+            assert np.get_value(batch[key][index]) == pytest.approx(
+                np.get_value(point[key]), rel=1e-10, abs=1e-9
+            ), key
         for key in ("wing_aero_components", "fuselage_aero_components"):
             for of_batch, of_point in zip(batch.get(key, []), point.get(key, [])):
                 assert np.shape(of_batch.s_ref) == ()
-                for name in ("L", "D", "Y", "l_b", "m_b", "n_b"):
-                    assert np.get_value(getattr(of_batch, name)[i, j]) == pytest.approx(
+                assert np.shape(of_batch.F_g) == np.shape(batch["CL"]) + (3,)
+                for name in ("F_g", "M_g", "F_w", "M_b", "L", "D", "Y", "l_b", "m_b", "n_b"):  # fmt: skip
+                    assert np.get_value(
+                        getattr(of_batch, name)[index]
+                    ) == pytest.approx(
                         np.get_value(getattr(of_point, name)), rel=1e-10, abs=1e-9
                     ), (key, name)
+
+    point = run(alpha=alpha[0, 0], velocity=velocity[0])
+    one = run(alpha=alpha[:1, 0], velocity=velocity[0])
+    assert np.shape(one["CL"]) == (1,) and np.shape(one["F_g"]) == (1, 3)
+    assert_equal(one, point, 0)
+    if Analysis is asb.NonlinearLiftingLine:
+        with pytest.raises(
+            ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
+        ):
+            run(alpha=alpha, velocity=velocity)
+        return
+
+    batch = run(alpha=alpha, velocity=velocity)
+    assert np.shape(batch["CL"]) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        assert_equal(batch, run(alpha=alpha[i, 0], velocity=velocity[j]), (i, j))
     assert Analysis is asb.VortexLatticeMethod or len(batch["wing_aero_components"]) > 1
 
     if (
@@ -274,11 +297,7 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
             run(alpha=1.0, velocity=10.0)
 
 
-def test_solvers_refuse_batches_of_operating_points():
+def test_trim_refuses_batches_of_operating_points():
     op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
-    with pytest.raises(
-        ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
-    ):
-        asb.NonlinearLiftingLine(make_airplane(P[0]), op_point).run()
     with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
         asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

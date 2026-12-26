@@ -4,7 +4,7 @@ from itertools import pairwise, product
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _runs_on_batches
 from aerosandbox.atmosphere import Atmosphere
-from aerosandbox.common import AeroSandboxObject, _float_results
+from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
 from aerosandbox.geometry.common import (
     fraction_between,
@@ -35,7 +35,11 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
 )
-from aerosandbox.aerodynamics.aero_3D._results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import (
+    _ComponentLoads,
+    as_vectors,
+    get_loads,
+)
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -122,7 +126,7 @@ def _sum_induced_drag(D: list, sectional_loads: list, drag_direction_g) -> tuple
     """Return the induced drag of a component, given for each section, and its force and moment in geometry axes."""
     D = np.stack(D)
     arms = [
-        np.sum(D * np.stack([xyz[i] for _, xyz in sectional_loads]), axis=0)
+        np.sum(D * np.stack([xyz[..., i] for _, xyz in sectional_loads]), axis=0)
         for i in range(3)
     ]
     D = np.sum(D, axis=0)
@@ -281,7 +285,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     @dataclass(
         eq=False
     )  # Uses the `__eq__()` of AeroSandboxObject, which can compare arrays
-    class AeroComponentResults(AeroSandboxObject):
+    class AeroComponentResults(_ComponentLoads, AeroSandboxObject):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
@@ -290,18 +294,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
         op_point: OperatingPoint
-        F_g: list[
-            float | np.ndarray
-        ]  # An [x, y, z] list of forces in geometry axes [N]
-        M_g: list[
-            float | np.ndarray
-        ]  # An [x, y, z] list of moments about geometry axes [Nm]
+        F_g: np.ndarray  # The force in geometry axes [N], of shape (..., 3)
+        M_g: (
+            np.ndarray
+        )  # The moment about `xyz_ref` in geometry axes [Nm], of shape (..., 3)
         span_effective: float
         # The effective span of the component's Trefftz-plane wake, used for induced drag calculations. For symmetric
         # wings, this is the span of the flat wing with the same induced drag at the same vertical force. [m]
         oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
-        sectional_loads: list[tuple[list, list]]
-        # The force of each strip [N], and its point of application relative to `xyz_ref` [m], in geometry axes. A wing
+        sectional_loads: list[tuple[np.ndarray, np.ndarray]]
+        # The force of each strip [N], and its point of application relative to `xyz_ref` [m], in geometry axes, each of
+        # shape (..., 3). A wing
         # has two strips per section, inner and outer, each on the right side and then on the left side if it is symmetric.
         # If it is given from tip to tip without a cross-section in the middle, its middle section counts as two.
         sectional_circulations: list = field(default_factory=list)
@@ -323,111 +326,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + "(\n\t"
                 + "\n\t".join(
                     [
-                        f"L={-F_w[2]},",
-                        f"Y={F_w[1]},",
-                        f"D={-F_w[0]},",
-                        f"l_b={M_b[0]},",
-                        f"m_b={M_b[1]},",
-                        f"n_b={M_b[2]},",
+                        f"L={-F_w[..., 2]},",
+                        f"Y={F_w[..., 1]},",
+                        f"D={-F_w[..., 0]},",
+                        f"l_b={M_b[..., 0]},",
+                        f"m_b={M_b[..., 1]},",
+                        f"n_b={M_b[..., 2]},",
                         f"span_effective={self.span_effective}, oswalds_efficiency={self.oswalds_efficiency},",
                     ]
                 )
                 + "\n)"
             )
-
-        @property
-        def F_b(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of forces in body axes [N].
-            """
-            return self.op_point.convert_axes(
-                self.F_g[0],
-                self.F_g[1],
-                self.F_g[2],
-                from_axes="geometry",
-                to_axes="body",
-            )
-
-        @property
-        def F_w(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of forces in wind axes [N].
-            """
-            return self.op_point.convert_axes(
-                self.F_g[0],
-                self.F_g[1],
-                self.F_g[2],
-                from_axes="geometry",
-                to_axes="wind",
-            )
-
-        @property
-        def M_b(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of moments about body axes [Nm].
-            """
-            return self.op_point.convert_axes(
-                self.M_g[0],
-                self.M_g[1],
-                self.M_g[2],
-                from_axes="geometry",
-                to_axes="body",
-            )
-
-        @property
-        def M_w(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of moments about wind axes [Nm].
-            """
-            return self.op_point.convert_axes(
-                self.M_g[0],
-                self.M_g[1],
-                self.M_g[2],
-                from_axes="geometry",
-                to_axes="wind",
-            )
-
-        @property
-        def L(self) -> Vectorizable:
-            """
-            The lift force [N]. Definitionally, this is in wind axes.
-            """
-            return -self.F_w[2]
-
-        @property
-        def Y(self) -> Vectorizable:
-            """
-            The side force [N]. Definitionally, this is in wind axes.
-            """
-            return self.F_w[1]
-
-        @property
-        def D(self) -> Vectorizable:
-            """
-            The drag force [N]. Definitionally, this is in wind axes.
-            """
-            return -self.F_w[0]
-
-        @property
-        def l_b(self) -> Vectorizable:
-            """
-            The rolling moment [Nm] in body axes. Positive is roll-right.
-            """
-            return self.M_b[0]
-
-        @property
-        def m_b(self) -> Vectorizable:
-            """
-            The pitching moment [Nm] in body axes. Positive is nose-up.
-            """
-            return self.M_b[1]
-
-        @property
-        def n_b(self) -> Vectorizable:
-            """
-            The yawing moment [Nm] in body axes. Positive is nose-right.
-            """
-            return self.M_b[2]
 
     @_runs_on_batches()
     @_prepares_airplane
@@ -506,13 +415,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ### Sum up the forces
         F_g_wings = [
-            sum([comp.F_g[i] for comp in wing_aero_components]) for i in range(3)
+            sum([comp.F_g[..., i] for comp in wing_aero_components]) for i in range(3)
         ]
         F_g_total = [
-            sum([comp.F_g[i] for comp in fuselage_aero_components], F_g_wings[i])
+            sum([comp.F_g[..., i] for comp in fuselage_aero_components], F_g_wings[i])
             for i in range(3)
         ]
-        M_g_total = [sum([comp.M_g[i] for comp in aero_components]) for i in range(3)]
+        M_g_total = [
+            sum([comp.M_g[..., i] for comp in aero_components]) for i in range(3)
+        ]
 
         ##### Add in the induced drag
         dynamic_pressure = analysis.op_point.dynamic_pressure()
@@ -549,7 +460,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for component in fuselage_aero_components:
                 sectional_D_induced.append(
                     [
-                        np.dot(F_g, lift, manual=True) * D_per_lift_squared
+                        np.dot(np.unstack(F_g, axis=-1), lift, manual=True)
+                        * D_per_lift_squared
                         for F_g, _ in component.sectional_loads
                     ]
                 )
@@ -787,8 +699,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 component.sectional_loads,
                 drag_direction_g,
             )
-            component.F_g = [a + b for a, b in zip(component.F_g, F_g)]
-            component.M_g = [a + b for a, b in zip(component.M_g, M_g)]
+            component.F_g = component.F_g + as_vectors(F_g)
+            component.M_g = component.M_g + as_vectors(M_g)
         return component
 
     def _get_wing_strips(self, wings: list[Wing]) -> WingStrips | None:
@@ -1143,12 +1055,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     c_ref=self.airplane.c_ref,
                     b_ref=self.airplane.b_ref,
                     op_point=op_point,
-                    F_g=by_strip(np.sum(F_g[:, columns], axis=1)),
-                    M_g=by_strip(np.sum(M_g[:, columns], axis=1)),
+                    F_g=finish(np.sum(F_g[:, columns], axis=1)),
+                    M_g=finish(np.sum(M_g[:, columns], axis=1)),
                     span_effective=span_effective,
                     oswalds_efficiency=oswalds_efficiency,
                     sectional_loads=[
-                        (by_strip(F_g[:, i]), by_strip(xyz[:, i]))
+                        (finish(F_g[:, i]), finish(xyz[:, i]))
                         for i in range(columns.start, columns.stop)
                     ],
                     sectional_D_induced=by_strip(D_induced[:, columns]),
@@ -1414,21 +1326,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """Give numbers for one operating point, unless it was given as an array."""
             return values[0] if is_scalar else values
 
-        def by_axis(values):
-            # The x, y and z of each, also for one operating point, where `.T` would not work for tensors
-            return list(np.moveaxis(finish(values), -1, 0))
-
-        F_g = by_axis(F_g)
+        F_g = finish(F_g)
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
             c_ref=self.airplane.c_ref,
             b_ref=self.airplane.b_ref,
             op_point=op_point,
             F_g=F_g,
-            M_g=by_axis(M_g),
+            M_g=finish(M_g),
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
-            sectional_loads=[(F_g, by_axis(drag_moment_arm))],
+            sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
         )
 
