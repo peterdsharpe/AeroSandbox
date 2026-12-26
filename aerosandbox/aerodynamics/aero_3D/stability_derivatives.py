@@ -1,15 +1,18 @@
+import warnings
 from typing import Any
+
+import casadi as cas
+import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.performance import OperatingPoint
 
 
 class _StabilityDerivatives:
     """
     Adds `run_with_stability_derivatives()` to an aerodynamics analysis.
 
-    Analyses that can share work between similar operating points override `_run_at()`.
+    Analyses with their own solver override `_get_derivatives()`.
     """
 
     _initial_vortex_strengths = (
@@ -86,23 +89,30 @@ class _StabilityDerivatives:
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
-        step = np.radians(0.001)  # Of the finite differences
+        radians = {name: radian for name, radian in radians.items() if is_needed[name]}
+        coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
-        incremented_op_points = {}
-        for name, radian in radians.items():
-            if is_needed[name]:
-                op_point = self.op_point.copy()
-                # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
-                setattr(op_point, name, getattr(op_point, name) + step * radian)
-                incremented_op_points[name] = op_point
+        results = self.run()
+        derivatives = {}
+        if radians:
+            try:
+                derivatives = self._get_derivatives(coefficients, radians)
+            except Exception as error:
+                method = _get_own_airfoil_method(error)
+                if method is None:
+                    raise
+                warnings.warn(
+                    f"{method} needs numbers, so finite differences give the stability derivatives; write it "
+                    "with np.where() for exact ones.",
+                    stacklevel=2,
+                )
+                derivatives = self._get_differences(coefficients, radians)
 
-        results, incremented_results = self._run_at(incremented_op_points)
-
-        for name in incremented_op_points:
-            for coefficient in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
-                results[coefficient + name[0]] = (  # Such as "CLa"
-                    incremented_results[name][coefficient] - results[coefficient]
-                ) / step
+        for name in radians:
+            for coefficient in coefficients:  # Such as "CLa"
+                results[coefficient + name[0]] = np.reshape(
+                    derivatives[name][coefficient], np.shape(results[coefficient])
+                )
 
             if name in ("alpha_deg", "beta_deg"):
                 key, moment, force, length = {
@@ -115,29 +125,116 @@ class _StabilityDerivatives:
 
         return _float_results(results)
 
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    def _changed_by(self, radians: dict, changes) -> "_StabilityDerivatives":
+        """Return a copy of the analysis, whose operating point is changed by `changes`, in units of `radians`."""
+        analysis = self.copy()
+        analysis.op_point = self.op_point.copy()
+        for i, (name, radian) in enumerate(radians.items()):
+            # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
+            setattr(
+                analysis.op_point,
+                name,
+                getattr(self.op_point, name) + changes[i] * radian,
+            )
+        # Past stall, there can be several solutions. So start from the one that was found.
+        # (The `run()` of a subclass may not have any.)
+        analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
+        return analysis
+
+    def _get_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]]:
         """
-        Run the analysis at its operating point, and at others that are close to it.
+        Get the derivatives of the coefficients by changes of the operating point, exact: by CasADi's automatic
+        differentiation, of a run at the operating point plus changes that stand for zeros.
 
         Parameters
         ----------
-        incremented_op_points : dict[str, OperatingPoint]
-            The other operating points. Each key is the name of the only attribute that differs.
+        coefficients : list[str]
+            The keys of the results to differentiate.
+        radians : dict
+            For each attribute of the operating point, the change of it that a change of 1 stands for.
 
         Returns
         -------
-        tuple[dict[str, Any], dict[str, dict[str, Any]]]
-            The results of `run()`, and at least the coefficients at each of the other points.
+        dict[str, dict[str, Any]]
+            For each attribute, the derivatives of the coefficients by it: numbers if the inputs are numbers, or
+            else CasADi expressions of the inputs, such as the variables of an `Opti`.
         """
-        results = self.run()
+        changes = cas.MX.sym("changes", len(radians))
+        results = self._changed_by(radians, changes).run()
+        return _differentiate(
+            [results[key] for key in coefficients], coefficients, radians, changes
+        )
+
+    def _get_differences(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]]:
+        """The derivatives of `_get_derivatives()`, but by central differences, for black boxes."""
+        step = np.radians(0.001)
         incremented_results = {}
-        for name, op_point in incremented_op_points.items():
-            analysis = self.copy()
-            analysis.op_point = op_point
-            # Past stall, there can be several solutions. So start from the one that was found.
-            # (The `run()` of a subclass may not have any.)
-            analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
-            incremented_results[name] = analysis.run()
-        return results, incremented_results
+        for name, radian in radians.items():
+            for sign in (1, -1):
+                analysis = self._changed_by({name: radian}, [sign * step])
+                incremented_results[name, sign] = analysis.run()
+        return {
+            name: {
+                key: (
+                    incremented_results[name, 1][key]
+                    - incremented_results[name, -1][key]
+                )
+                / (2 * step)
+                for key in coefficients
+            }
+            for name in radians
+        }
+
+
+def _differentiate(
+    values: list, coefficients: list[str], radians: dict, changes: cas.MX
+) -> dict[str, dict[str, Any]]:
+    """
+    Differentiate `values`, which depend on `changes`, by these, at `changes = 0`: in forward mode, since CasADi's
+    reverse mode with several directions loses derivatives (casadi#4542). This gives numbers if nothing else is
+    symbolic, or else CasADi expressions.
+    """
+    columns = [
+        cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
+        for value in values
+    ]
+    jacobian = cas.jtimes(cas.vertcat(*columns), changes, cas.DM.eye(len(radians)))
+    zeros = cas.DM.zeros(len(radians))
+    if all(cas.is_equal(symbol, changes) for symbol in cas.symvar(jacobian)):
+        jacobian = _onp.array(cas.Function("jacobian", [changes], [jacobian])(zeros))
+    else:
+        jacobian = cas.substitute(jacobian, changes, zeros)
+    sizes = _onp.cumsum([0] + [column.numel() for column in columns])
+    return {
+        name: {
+            key: jacobian[sizes[j] : sizes[j + 1], i]
+            for j, key in enumerate(coefficients)
+        }
+        for i, name in enumerate(radians)
+    }
+
+
+def _get_own_airfoil_method(error: Exception) -> str | None:
+    """Return the name of an airfoil's own `get_aero_from_neuralfoil()`, if it raised this error, since it needs numbers."""
+    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+
+    ours = {
+        cls.get_aero_from_neuralfoil.__wrapped__.__code__
+        for cls in (Airfoil, KulfanAirfoil)
+    }
+    traceback, method = error.__traceback__, None
+    while traceback is not None:  # To the innermost one
+        frame = traceback.tb_frame
+        airfoil = frame.f_locals.get("self")
+        if (
+            frame.f_code.co_name == "get_aero_from_neuralfoil"
+            and frame.f_code not in ours
+            and isinstance(airfoil, Airfoil)
+        ):
+            method = f"{type(airfoil).__name__}.get_aero_from_neuralfoil()"
+        traceback = traceback.tb_next
+    return method

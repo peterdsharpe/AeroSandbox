@@ -1,4 +1,3 @@
-import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
@@ -155,9 +154,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> aero = analysis.run_with_stability_derivatives()
     >>> neutral_point = aero["x_np"]  # [m]
     """
-
-    # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
-    _wing_strips: WingStrips | None = None
 
     default_analysis_specific_options = {
         Fuselage: dict(
@@ -450,9 +446,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         """
 
         ### Compute the forces on each component
-        wing_aero_components = self._wings_aerodynamics(
-            self.airplane.wings, strips=self._wing_strips
-        )
+        wing_aero_components = self._wings_aerodynamics(self.airplane.wings)
         fuselage_aero_components = [
             self.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
@@ -596,118 +590,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         return _float_results(output)
 
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """See `_StabilityDerivatives`."""
-        analysis = self.copy()
-        analysis._wing_strips = self._get_wing_strips(self.airplane.wings)
-        results = analysis.run()
-
-        # Each run below analyzes the operating points once for each of its variables, all together. Those of the first run
-        # keep the flow symmetric, so that one side of the airplane is enough.
-        variables_of_runs = [("alpha_deg", "q"), ("beta_deg", "p", "r")]
-        if (
-            type(self).run is not AeroBuildup.run
-            or (analysis._wing_strips and analysis._wing_strips.needs_all_points)
-            or (not np.is_symbolic(results["CL"]) and np.length(results["CL"]) > 1000)
-        ):
-            # The `run()` of a subclass, or an airfoil's own method, may not expect more operating points than the user
-            # gave. And for many points with numbers, one run for all variables is not faster, but needs more memory.
-            variables_of_runs = [(name,) for name in incremented_op_points]
-
-        incremented_results = {}
-        for variables in variables_of_runs:
-            op_points = {
-                name: incremented_op_points[name]
-                for name in variables
-                if name in incremented_op_points
-            }
-            if op_points:
-                incremented_results |= analysis._run_together(
-                    op_points, base=results["CL"]
-                )
-        return results, incremented_results
-
-    def _run_together(
-        self,
-        op_points: dict[str, OperatingPoint],
-        base: Vectorizable,
-    ) -> dict[str, dict[str, Vectorizable]]:
-        """
-        Compute the force and moment coefficients at several operating points, in one run.
-
-        Parameters
-        ----------
-        op_points : dict[str, OperatingPoint]
-            The operating points. Each key is the name of the only attribute that differs from
-            `self.op_point`.
-        base : Vectorizable
-            Any result at `self.op_point`. The results here have the same shape.
-
-        Returns
-        -------
-        dict[str, dict[str, Vectorizable]]
-            For each key of `op_points`, the coefficients.
-        """
-
-        n_points = np.length(base)
-        is_scalar = not np.is_symbolic(base) and np.ndim(base) == 0
-
-        def repeat(values):
-            if np.length(values) == 1:
-                return values
-            return np.concatenate([values] * len(op_points))
-
-        # `copy()` is shallow, so nothing here may change an attribute in-place.
-        analysis = self.copy()
-        analysis.xyz_ref = [repeat(self.xyz_ref[i]) for i in range(3)]
-        analysis.op_point = self.op_point.copy()
-        analysis.op_point.atmosphere = self.op_point.atmosphere.copy()
-        for name in self.op_point.atmosphere._vectorized_attributes:
-            setattr(
-                analysis.op_point.atmosphere,
-                name,
-                repeat(getattr(self.op_point.atmosphere, name)),
-            )
-        for name in ("velocity", "alpha_deg", "beta_deg", "p", "q", "r"):
-            value = getattr(self.op_point, name)
-            if name in op_points:
-                value = np.concatenate(
-                    [
-                        getattr(op_point, name) * np.ones(n_points)
-                        for op_point in op_points.values()
-                    ]
-                )
-            else:
-                value = repeat(value)
-            setattr(analysis.op_point, name, value)
-
-        if self._wing_strips is not None:
-            analysis._wing_strips = copy.copy(self._wing_strips)
-            analysis._wing_strips.control_surfaces = [
-                [
-                    ControlSurface(
-                        deflection_deg=repeat(surf.deflection_deg),
-                        hinge_point=repeat(surf.hinge_point),
-                        trailing_edge=surf.trailing_edge,
-                    )
-                    for surf in surfs
-                ]
-                for surfs in self._wing_strips.control_surfaces
-            ]
-
-        aero = analysis.run()
-        return {
-            name: {
-                key: (aero[key] * np.ones(n_points * len(op_points)))[
-                    i if is_scalar else slice(i * n_points, (i + 1) * n_points)
-                ]
-                for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")
-            }
-            for i, name in enumerate(op_points)
-        }
-
     def _end_plate_factor_of_fuselages(self, wing: Wing) -> float | np.ndarray:
         """
         Compute the factor by which the fuselages raise the effective aspect ratio of a wing on one side, such as a fin.
@@ -833,9 +715,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ],
         )
 
-    def _wings_aerodynamics(
-        self, wings: list[Wing], strips: WingStrips | None = None
-    ) -> list[AeroComponentResults]:
+    def _wings_aerodynamics(self, wings: list[Wing]) -> list[AeroComponentResults]:
         """
         Estimate the aerodynamic forces and moments on wings that influence each other, without the induced drag, which is
         given for each strip instead.
@@ -847,8 +727,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             return []
 
         op_point = self.op_point
-        if strips is None:
-            strips = self._get_wing_strips(wings)
+        strips = self._get_wing_strips(wings)
         density = op_point.atmosphere.density()
         velocity_g = op_point.convert_axes(  # Points backwards (with relative wind)
             x_from=-op_point._get_airspeed(wings),

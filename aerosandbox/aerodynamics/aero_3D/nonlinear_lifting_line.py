@@ -27,6 +27,9 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
 )
 import aerosandbox.numpy as np
+import casadi as cas
+import functools
+import numpy as _onp
 import warnings
 from typing import Any, Callable, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -49,6 +52,13 @@ def wide(array):
     Reshape an array into a wide (1xN) row vector.
     """
     return np.reshape(array, (1, -1))
+
+
+class _Symbols:
+    """Stands in for the `Opti` of a run with `solve=False`: its variables are symbols."""
+
+    def variable(self, init_guess, **kwargs) -> cas.MX:
+        return cas.MX.sym("variable", np.length(init_guess))
 
 
 class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
@@ -733,16 +743,58 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             _Results(results, renamed={"CDi": "CD_induced", "CDp": "CD_profile"})
         )
 
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """See `_StabilityDerivatives`."""
+    @functools.wraps(_StabilityDerivatives.run_with_stability_derivatives)
+    def run_with_stability_derivatives(self, *args, **kwargs) -> dict[str, Any]:
         if self.opti_provided:
             raise ValueError(
                 "`NonlinearLiftingLine.run_with_stability_derivatives()` does not work within an optimization\n"
                 "problem. Use `LiftingLine`, or do not pass `opti`."
             )
-        return super()._run_at(incremented_op_points)
+        return super().run_with_stability_derivatives(*args, **kwargs)
+
+    def _get_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]]:
+        """
+        See `_StabilityDerivatives`. The derivatives of the solution follow from the equations that it solves (the
+        implicit function theorem): a change of the operating point changes the vortex strengths by
+        `-inv(dR/dvortex_strengths) @ dR/dchanges`, for the residuals R. Both derivatives are exact, by CasADi's
+        forward mode at the solution of `run()`.
+        """
+        changes = cas.MX.sym("changes", len(radians))
+        analysis = self._changed_by(radians, changes)
+        analysis.opti = _Symbols()
+        results = analysis.run(solve=False)
+        strengths = analysis.vortex_strengths
+        k, n = len(radians), self.n_panels
+        values = [
+            cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
+            for value in [results[key] for key in coefficients]
+        ]
+        inputs = [strengths, changes]
+        get_residuals = cas.Function("residuals", inputs, [results["residuals"]])
+        get_coefficients = cas.Function("coefficients", inputs, [cas.vertcat(*values)])
+        point = [self.vortex_strengths, cas.DM.zeros(k)]
+
+        # The derivatives of the residuals by the vortex strengths and by the changes, in forward mode
+        slopes = get_residuals.forward(n + k)(
+            *point, get_residuals(*point), cas.DM.eye(n + k)[:n, :], cas.DM.eye(n + k)[n:, :]
+        )
+        slopes = _onp.array(slopes)
+        strength_changes = -_onp.linalg.solve(slopes[:, :n], slopes[:, n:])
+        jacobian = _onp.array(
+            get_coefficients.forward(k)(
+                *point, get_coefficients(*point), strength_changes, cas.DM.eye(k)
+            )
+        )
+        sizes = _onp.cumsum([0] + [value.numel() for value in values])
+        return {
+            name: {
+                key: jacobian[sizes[j] : sizes[j + 1], i]
+                for j, key in enumerate(coefficients)
+            }
+            for i, name in enumerate(radians)
+        }
 
     def _get_initial_guess(self) -> np.ndarray:
         """
