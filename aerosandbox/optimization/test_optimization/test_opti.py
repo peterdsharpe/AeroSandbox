@@ -64,15 +64,17 @@ def test_variable_scale():
     variables = [
         opti.variable(init_guess=np.array([200, -400])),
         opti.variable(init_guess=200, scale=50),
+        opti.variable(init_guess=[30, 5], scale=[10, 1]),
         opti.variable(init_guess=0),
         opti.variable(init_guess=200, log_transform=True),
         opti.variable(init_guess=200, log_transform=True, scale=50),
     ]
     opti.minimize(sum(np.sum(x) for x in variables))
     assert get_initial_guess(opti, opti.x) == pytest.approx(
-        [200 / 300, -400 / 300, 200 / 50, 0, np.log(200), np.log(200) * 200 / 50]
+        [200 / 300, -400 / 300, 200 / 50, 3, 5, 0, np.log(200), np.log(200) * 200 / 50]
     )
-    for x, value in zip(variables, [np.array([200, -400]), 200, 0, 200, 200]):
+    values = [np.array([200, -400]), 200, np.array([30, 5]), 0, 200, 200]
+    for x, value in zip(variables, values):
         assert get_initial_guess(opti, x) == pytest.approx(value)
 
 

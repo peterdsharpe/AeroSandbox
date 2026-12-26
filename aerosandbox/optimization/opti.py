@@ -738,6 +738,7 @@ class Opti:
         if scale is None:
             # The solver then sees numbers of order 1. For the logarithm, this is so whatever the units are.
             scale = init_guess if log_transform else np.mean(np.fabs(init_guess)) or 1
+        scale = np.asarray(scale)
         if np.any(self.value(scale) <= 0):
             raise ValueError("The 'scale' argument must be a positive number.")
         if np.size(scale) == 1:
