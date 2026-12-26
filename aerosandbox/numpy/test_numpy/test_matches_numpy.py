@@ -411,6 +411,7 @@ CASES = [
             "diff": lambda np, y: np.diff(y, axis=0),
         }.items()
     ],
+    ("subtract", lambda np, x, s: np.sum(np.subtract(x + s, x)), [(V, S)]),
     ("maximum(x + s, x) - x", lambda np, x, s: np.maximum(x + s, x) - x, [(V, S)]),
     ("cumsum, diag", lambda np, x: np.cumsum(np.diag(x), axis=0), [(V,)]),
     ("cumsum, triu", lambda np, x: np.cumsum(np.triu(x), axis=1), [(SQ,)]),
