@@ -468,20 +468,22 @@ class _Run:
                     k: v.detach().to(torch.float64) if v.is_floating_point() else v
                     for k, v in [*function.named_parameters(), *function.named_buffers()]
                 }
-                device = next(iter(weights.values()), X).device
-                function = functools.partial(torch.func.functional_call, function, weights)
-                function = lambda *args, f=function: f(args)  # noqa: E731
+                device = next(iter(weights.values())).device if weights else None
+                function = lambda *args, network=function: torch.func.functional_call(  # noqa: E731
+                    network, weights, args
+                )
             self.item = functools.partial(model.item, function)
             self.x = torch.tensor(X, dtype=torch.float64, device=device)
+            both = lambda x: (self.item(x),) * 2  # noqa: E731
             with torch.no_grad():
-                Y, J = torch.func.vmap(lambda x: (self.item(x), torch.func.jacrev(self.item)(x)))(self.x)
+                J, Y = torch.func.vmap(torch.func.jacrev(both, has_aux=True))(self.x)
             Y, J = Y.cpu(), J.cpu()
         else:
             import jax
 
             self.x = X
             with jax.enable_x64(True):
-                Y, J = _jax_functions(model)[0](X)
+                J, Y = _jax_functions(model)[0](X)
         J = _numpy.asarray(J, float)[:, :, active]  # [point, output, active input]
         self.Y, self.J = _numpy.asarray(Y, float), J.transpose(0, 2, 1)
         if self.Y.shape[1:] != (model.n_outputs,):
@@ -515,7 +517,7 @@ def _jax_functions(model: _Model) -> tuple:
     import jax
 
     item = functools.partial(model.item, model.function)
-    both = jax.jit(jax.vmap(lambda x: (item(x), jax.jacrev(item)(x))))
+    both = jax.jit(jax.vmap(jax.jacrev(lambda x: (item(x),) * 2, has_aux=True)))
     hessian = jax.jit(jax.vmap(jax.hessian(lambda x, g: g @ item(x))))
     return both, hessian
 
