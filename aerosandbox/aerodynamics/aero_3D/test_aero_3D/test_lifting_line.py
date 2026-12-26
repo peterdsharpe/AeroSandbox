@@ -1132,6 +1132,31 @@ def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
         analysis.run_with_stability_derivatives()
 
 
+def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
+    """It can't solve with such a method, and says so at once, without a warning of finite differences first."""
+
+    class AirfoilWithStallDrag(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            aero = super().get_aero_from_neuralfoil(alpha_deg=alpha_deg, **kwargs)
+            if float(alpha_deg) > 10:
+                aero["CD"] += 0.1
+            return aero
+
+    airplane = make_wing_and_tail_airplane()
+    for xsec in airplane.wings[0].xsecs:
+        xsec.airfoil = AirfoilWithStallDrag("naca2412")
+    analysis = asb.NonlinearLiftingLine(airplane, make_op_point())
+    for method in (analysis.run, analysis.run_with_stability_derivatives):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(
+                TypeError,
+                match=r"AirfoilWithStallDrag.get_aero_from_neuralfoil\(\) needs numbers, but NonlinearLiftingLine",
+            ):
+                method()
+        assert not [w for w in caught if "finite differences" in str(w.message)]
+
+
 @pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
 @pytest.mark.parametrize("trailing_edge", [True, False])
 def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):

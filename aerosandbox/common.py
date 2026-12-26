@@ -242,7 +242,9 @@ def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
     without batch axes, and a batch of one keeps its axis.
 
     The method itself takes a vector of operating points, or with `one_at_a_time=True`, a single one, and a loop does the
-    rest. Its results for the whole batch go only into what it returns, not into the attributes of the analysis.
+    rest. Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But such a
+    batch of one runs on the analysis itself, at its single point, so that it keeps its results, as for
+    `get_spanwise_loads()`. Then it gets its batch back.
     """
 
     def decorate(method: Callable) -> Callable:
@@ -262,7 +264,14 @@ def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
                 analysis.op_point = op_point
                 return method(analysis, *args, **kwargs)
 
-            if one_at_a_time:
+            if n == 1:
+                batch = self.op_point
+                self.op_point = op_point[0]
+                try:
+                    results = _stack([method(self, *args, **kwargs)])
+                finally:
+                    self.op_point = batch
+            elif one_at_a_time:
                 results = _stack([run(op_point[i]) for i in range(n)])
             else:
                 results = run(op_point)
@@ -275,6 +284,7 @@ def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
                 }
             )
 
+        wrapped._batch_axes = 0 if one_at_a_time else 1  # The method takes these itself
         return wrapped
 
     return decorate

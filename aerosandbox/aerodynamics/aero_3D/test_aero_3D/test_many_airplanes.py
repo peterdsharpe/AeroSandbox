@@ -348,17 +348,18 @@ def test_jax_jit_of_a_function_of_an_airplane_traces_it_once():
             for Analysis in (asb.AeroBuildup, asb.VortexLatticeMethod)
             for library in ("numbers", "Opti", "torch")
         ],
-        (asb.LiftingLine, "numbers"),  # Its batch is a loop
-        (asb.NonlinearLiftingLine, "numbers"),  # It takes a batch of one only
+        # Their batch is a loop
+        (asb.LiftingLine, "numbers"),
+        (asb.NonlinearLiftingLine, "numbers"),
     ],
 )
 def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     """
     The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too, also
     those of each wing and fuselage, whose vectors have the shape (..., 3). Their reference values stay numbers. A batch
-    of one keeps its axis.
+    of one keeps its axis, and runs on the analysis itself, so that its spanwise loads have that axis last.
 
-    Analyses with a solver, and those that can't take arrays in the airplane, say so.
+    Spanwise loads of larger batches, and analyses that can't take arrays in the airplane, say so.
     """
     airplane = make_airplane(P[0])
     alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
@@ -390,18 +391,31 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     one = run(alpha_deg=alpha[:1, 0], velocity=velocity[0])
     assert np.shape(one["CL"]) == (1,) and np.shape(one["F_g"]) == (1, 3)
     assert_equal(one, point, 0)
-    if Analysis is asb.NonlinearLiftingLine:
-        with pytest.raises(
-            ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
-        ):
-            run(alpha_deg=alpha, velocity=velocity)
-        return
+    if hasattr(Analysis, "get_spanwise_loads") and library == "numbers":
+        loads = [
+            Analysis(
+                airplane,
+                asb.OperatingPoint(beta_deg=1.0, alpha_deg=a, velocity=velocity[0]),
+            )
+            for a in (alpha[0, 0], alpha[:1, 0], alpha)  # The last: of shape (2, 1)
+        ]
+        loads[1].run()
+        expected, of_one = (analysis.get_spanwise_loads() for analysis in loads[:2])
+        assert of_one["y"] == pytest.approx(expected["y"])
+        for key in ("CL", "shear", "root_bending_moment"):
+            assert np.shape(of_one[key]) == np.shape(expected[key]) + (1,)
+            assert of_one[key][..., 0] == pytest.approx(expected[key]), key
+        with pytest.raises(ValueError, match="one point at a time"):
+            loads[2].get_spanwise_loads()
 
     batch = run(alpha_deg=alpha, velocity=velocity)
     assert np.shape(batch["CL"]) == (2, 3)
     for i, j in onp.ndindex(2, 3):
         assert_equal(batch, run(alpha_deg=alpha[i, 0], velocity=velocity[j]), (i, j))
-    assert Analysis is asb.VortexLatticeMethod or len(batch["wing_aero_components"]) > 1
+    assert (
+        Analysis in (asb.VortexLatticeMethod, asb.NonlinearLiftingLine)
+        or len(batch["wing_aero_components"]) > 1
+    )
 
     if (
         Analysis is asb.AeroBuildup

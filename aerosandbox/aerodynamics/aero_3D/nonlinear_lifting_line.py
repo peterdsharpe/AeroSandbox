@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _stack, find_in, get_numbers, _map_arrays
+from aerosandbox.common import _runs_on_batches, find_in, get_numbers, _map_arrays
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -14,12 +14,12 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
-    _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _get_own_airfoil_method,
     _prepares_airplane,
     _StabilityDerivatives,
 )
@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
 )
 import aerosandbox.numpy as np
+from aerosandbox.numpy._unsolved import NoValueYet
 import warnings
 from typing import Any, Callable, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -184,6 +185,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             + "\n)"
         )
 
+    @_runs_on_batches(one_at_a_time=True)
     @_prepares_airplane
     def run(self, solve: bool = True) -> dict[str, Any]:
         """
@@ -229,21 +231,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             Nondimensional values are nondimensionalized using reference values in the
             NonlinearLiftingLine.airplane object.
 
-            A batch of one operating point, such as `alpha_deg=np.array([5.0])`, gives results of shape (1,), as in the
-            other analyses. Larger batches raise an error.
+            For a batch of operating points, each result has the shape of the batch. The analysis
+            runs once for each of them.
         """
-        if self.op_point._batch_shape() != ():
-            # On this analysis itself, at its single point, so that it keeps its solution for `get_spanwise_loads()` and
-            # the stability derivatives. Then, it gets its batch back.
-            op_point = self.op_point
-            self.op_point = _get_single_operating_point(
-                op_point, "NonlinearLiftingLine"
-            )
-            try:
-                return _stack([self.run(solve)])  # With the axis of the batch
-            finally:
-                self.op_point = op_point
-
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         if (
@@ -475,14 +465,24 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        aero = _get_swept_section_aerodynamics(
-            _AirfoilStack(airfoils),
-            alphas=alphas,
-            cos_sweeps=cos_sweeps,
-            Re=Res,
-            mach=machs,
-            control_surfaces=_stack_control_surfaces(control_surfaces),
-        )
+        try:
+            aero = _get_swept_section_aerodynamics(
+                _AirfoilStack(airfoils),
+                alphas=alphas,
+                cos_sweeps=cos_sweeps,
+                Re=Res,
+                mach=machs,
+                control_surfaces=_stack_control_surfaces(control_surfaces),
+            )
+        except NoValueYet as error:
+            method = _get_own_airfoil_method(error)
+            if method is None:
+                raise
+            raise TypeError(
+                f"{method} needs numbers, but NonlinearLiftingLine needs arrays from it: its solver finds all vortex "
+                "strengths at once, so the airfoils' angles of attack are unknowns. Write the method with np.where() "
+                "instead of `if` and float(), or use `LiftingLine`, which can take it."
+            ) from error
         CLs = aero["CL"]
         CDs = aero["CD"]
         CMs = aero["CM"]
@@ -800,25 +800,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             }
         )
         return _map_arrays(total, results, ("dual",))
-
-    def get_spanwise_loads(self, *args, **kwargs):
-        """See `_SpanwiseLoads.get_spanwise_loads()`. For a batch of one, loads have its axis last, as in the others."""
-        if self.op_point._batch_shape() == ():
-            return super().get_spanwise_loads(*args, **kwargs)
-        op_point = self.op_point
-        self.op_point = _get_single_operating_point(op_point, "NonlinearLiftingLine")
-        try:
-            loads = super().get_spanwise_loads(*args, **kwargs)
-        finally:
-            self.op_point = op_point
-        geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
-
-        def add_axis(x):
-            if isinstance(x, list):
-                return [add_axis(i) for i in x]
-            return np.expand_dims(x, -1)
-
-        return {k: v if k in geometry else add_axis(v) for k, v in loads.items()}
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

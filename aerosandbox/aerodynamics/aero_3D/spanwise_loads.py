@@ -500,7 +500,9 @@ class _SpanwiseLoads:
         dict[str, Vectorizable | list[Vectorizable]]
             A dictionary of arrays with one value for each of the wing's N strips, from the root to the
             tip. If the operating point is vectorized, with length K, then all quantities that depend on
-            it have the shape (N, K).
+            it have the shape (N, K). Only `VortexLatticeMethod` takes such a batch. The others take a
+            batch of one, whose axes come last, such as (N, 1). For other batches, get the loads of one
+            operating point at a time.
 
             At the control point of each strip, on the reference axis. (This point is close to the middle
             of the strip. Next to a wing tip, it is closer to the tip.)
@@ -547,6 +549,32 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
+        # A batch that `run()` itself doesn't take: a batch of one ran at its single point
+        shape = self.op_point._batch_shape()
+        if len(shape) > type(self).run._batch_axes:
+            if np.prod(shape) > 1:
+                raise ValueError(
+                    f"{type(self).__name__}.get_spanwise_loads() can't take a batch of operating points of shape "
+                    f"{shape}. Get the loads of one point at a time: set `op_point` to `op_point[i]` (or `op_point[i, j]`) "
+                    "in a loop, and call `get_spanwise_loads()` for each."
+                )
+            batch = self.op_point
+            self.op_point = batch[(0,) * len(shape)]
+            try:
+                loads = self.get_spanwise_loads(
+                    wing, side, axis_x_over_c, include_stall_margin
+                )
+            finally:
+                self.op_point = batch
+            geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+
+            def add_axes(x):
+                if isinstance(x, list):
+                    return [add_axes(i) for i in x]
+                return np.reshape(x, np.shape(x) + shape)
+
+            return {k: v if k in geometry else add_axes(v) for k, v in loads.items()}
+
         # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
         if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
             self.run()
