@@ -379,9 +379,9 @@ def test_functions(name, make_array):
 
 def test_all_other_functions_refuse_tensors():
     """Then none of them goes to a function of PyTorch that only has the same name."""
+    x = _make_tensor(V)
     from aerosandbox.numpy import _torch
 
-    x = _make_tensor(V)
     for prefix, module in (("", onp), ("linalg.", onp.linalg)):
         for name in set(module.__all__) - {"test", "testing"}:
             function = getattr(module, name)

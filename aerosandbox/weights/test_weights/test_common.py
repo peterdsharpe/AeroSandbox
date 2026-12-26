@@ -263,7 +263,7 @@ def _save_and_load(x, tmp_path):
         np.array([[True], [False]]),
         np.array(["a", "bcd"]),
     ],
-    ids=lambda x: re.sub(" at 0x[0-9a-f]+", "", repr(x)),  # The same in each process
+    ids=lambda x: re.sub(" at 0x[0-9a-fA-F]+", "", repr(x)),  # The same in each process
 )
 def test_file_is_exact(x, tmp_path):
     """

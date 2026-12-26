@@ -33,6 +33,7 @@ jobs:
             os: ubuntu-latest
             tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
             programs: true
+            torch_and_jax: true
           - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
           - { python-version: '3.14', os: macos-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
 
@@ -55,6 +56,13 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev
           [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
           echo ~/programs >> "$GITHUB_PATH"
+      - name: Install PyTorch and JAX, so that the tests with their arrays run too
+        if: matrix.torch_and_jax
+        env:
+          UV_TORCH_BACKEND: cpu  # PyTorch without its gigabytes for graphics cards
+        run: |
+          uv sync --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }}
+          uv pip install torch jax
       - name: Let the tutorials load their data from this commit, without a server
         if: matrix.tests.name == 'tutorials'
         run: sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
