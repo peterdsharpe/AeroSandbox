@@ -19,7 +19,7 @@ def make_whole_airplane(mirrored=False) -> asb.Airplane:
         )
         for y in (1, 2.5)
     ]
-    airplane.wings.append(asb.Wing(xsecs=strut[::side]))  # From left to right
+    airplane.parts.append(asb.Wing(xsecs=strut[::side]))  # From left to right
     airplane.fuselages = [
         asb.Fuselage(
             xsecs=[
@@ -593,7 +593,7 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
                 for y in (0, 1)
             ],
         )
-        airplane.wings.append(tail)
+        airplane.parts.append(tail)
 
         def run(alpha):
             op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)
@@ -931,12 +931,12 @@ def test_wing_with_a_step_and_a_tail():
 
     def run(chord_outside, step_width):
         airplane = make_wing_and_tail(4, 0.5)
-        root, tip = airplane.wings[0].xsecs
+        root, tip = airplane.parts[0].xsecs
         inside, outside = root.copy(), root.copy()
         inside.xyz_le = root.xyz_le + np.array([0, 1, 0])
         outside.xyz_le = inside.xyz_le + np.array([0, step_width, 0])
         outside.chord = tip.chord = chord_outside
-        airplane.wings[0].xsecs = [root, inside, outside, tip]
+        airplane.parts[0].xsecs = [root, inside, outside, tip]
         aero = asb.AeroBuildup(
             airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)
         ).run()
@@ -945,9 +945,9 @@ def test_wing_with_a_step_and_a_tail():
     assert run(0.5, step_width=0) == pytest.approx(run(0.5, step_width=1e-4), rel=5e-3)
 
     without_step = make_wing_and_tail(4, 0.5)
-    middle = without_step.wings[0].xsecs[0].copy()
+    middle = without_step.parts[0].xsecs[0].copy()
     middle.xyz_le = middle.xyz_le + np.array([0, 1, 0])
-    without_step.wings[0].xsecs.insert(1, middle)
+    without_step.parts[0].xsecs.insert(1, middle)
     aero = asb.AeroBuildup(
         without_step, asb.OperatingPoint(velocity=50, alpha_deg=3)
     ).run()
@@ -986,7 +986,7 @@ def test_only_the_position_along_x_is_a_variable():
 
     def run(tip_x, tail_x):
         airplane = make_wing_and_tail(tail_x, 0.5)
-        airplane.wings[0].xsecs[-1].xyz_le = np.array([tip_x, 4, 0])
+        airplane.parts[0].xsecs[-1].xyz_le = np.array([tip_x, 4, 0])
         aero = asb.AeroBuildup(
             airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)
         ).run()
@@ -1004,7 +1004,7 @@ def test_trim_in_optimization():
     elevator = opti.variable(init_guess=0)
 
     airplane = make_wing_and_tail(4, 0.5)
-    airplane.wings[1].xsecs[0].control_surfaces = [
+    airplane.parts[1].xsecs[0].control_surfaces = [
         asb.ControlSurface(name="elevator", deflection_deg=elevator, hinge_point=0.7)
     ]
     aero = asb.AeroBuildup(
@@ -1219,7 +1219,7 @@ def test_tapered_wing_with_changing_airfoils_and_twist():
 
     airplane = make_airplane(0.3, -4)
     one = run(airplane)
-    airplane.wings[0] = airplane.wings[0].subdivide_sections(10)
+    airplane.parts[0] = airplane.parts[0].subdivide_sections(10)
     many = run(airplane)
     for key in ("CL", "CD"):
         assert one[key] == pytest.approx(many[key], rel=3e-3), key
@@ -1568,7 +1568,7 @@ def test_fuselage_as_end_plate_of_a_fin():
     # If a fuselage bends and tapers, its cross-section at the middle of the fin's root counts. At x = 9.5, it has its
     # center at z = 0.5, and a radius of 0.4, which is 20% again.
     tapered = make_fin_on_fuselage()
-    tapered.fuselages[0].xsecs = [
+    tapered.parts[-1].xsecs = [  # The fuselage
         asb.FuselageXSec(xyz_c=xyz_c, radius=radius)
         for xyz_c, radius in [
             ((0, 0, 0), 0.1),
@@ -1580,12 +1580,12 @@ def test_fuselage_as_end_plate_of_a_fin():
 
     # The size of the fuselage in the direction of the fin counts: its height here, and its width for a fin on its side
     tall = make_fin_on_fuselage()
-    for xsec in tall.fuselages[0].xsecs:
+    for xsec in tall.parts[-1].xsecs:  # The fuselage
         xsec.width, xsec.height = 0.4, 1
     assert factor(tall) == pytest.approx(2.241, rel=1e-3)
-    for xsec in tall.fuselages[0].xsecs:
+    for xsec in tall.parts[-1].xsecs:
         xsec.width, xsec.height = 1, 0.4
-    for xsec in tall.wings[0].xsecs:
+    for xsec in tall.parts[0].xsecs:
         xsec.xyz_le = np.array([xsec.xyz_le[0], xsec.xyz_le[2], 0])
     assert factor(tall) == pytest.approx(2.241, rel=1e-3)
 
@@ -1602,7 +1602,7 @@ def test_fin_that_crosses_the_plane_of_symmetry():
 
     def analyze(y):
         airplane = make_fin_on_fuselage()
-        for xsec, sign in zip(airplane.wings[0].xsecs, (-1, 1)):
+        for xsec, sign in zip(airplane.parts[0].xsecs, (-1, 1)):
             xsec.xyz_le = xsec.xyz_le + np.array([0, sign * y, 0])
         return asb.AeroBuildup(
             airplane, asb.OperatingPoint(velocity=50, beta_deg=5, p=0.5)
@@ -1990,7 +1990,7 @@ def test_airfoil_with_its_own_method(monkeypatch):
     x0 = np.array([-4.0, 2.0, 3.0])
 
     def get_CD(x):
-        airplane.wings[0].xsecs[0].control_surfaces[0].deflection_deg = x[2]
+        airplane.parts[0].xsecs[0].control_surfaces[0].deflection_deg = x[2]
         op_point = asb.OperatingPoint(velocity=20, alpha_deg=x[:2])
         return asb.AeroBuildup(airplane, op_point).run()["CD"]
 

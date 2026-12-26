@@ -9,4 +9,15 @@ from aerosandbox.geometry.wing import Wing, WingXSec, ControlSurface
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.propulsor import Propulsor
+from aerosandbox.geometry.parts import (
+    Frame,
+    On,
+    Group,
+    Volume,
+    Box,
+    Cylinder,
+    Ellipsoid,
+    Mesh,
+    SparBox,
+)
 import aerosandbox.geometry.mesh_utilities as mesh_utils

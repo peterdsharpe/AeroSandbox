@@ -15,6 +15,7 @@ from aerosandbox.numpy.typing import ArrayLike, Scalar
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
+    from aerosandbox.geometry.parts import Frame, _Pose
 
 
 class Wing(AeroSandboxObject):
@@ -38,6 +39,9 @@ class Wing(AeroSandboxObject):
     If the wing is symmetric across the XZ plane, just define the right half and supply
     `symmetric=True` in the constructor.
 
+    A wing may be a part of another (see `frame` and `parts`): it is given in its own axes, and placed in airplane axes
+    when an airplane is analyzed.
+
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
 
@@ -50,9 +54,11 @@ class Wing(AeroSandboxObject):
         self,
         name: str | None = None,
         xsecs: list["WingXSec"] | None = None,
-        symmetric: bool = False,
+        symmetric: bool | None = None,
         color: (str | tuple[float]) | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        frame: "Frame | None" = None,
+        parts: Sequence | None = None,
         **kwargs,  # Only to allow for capturing of deprecated arguments, don't use this.
     ):
         """
@@ -65,8 +71,9 @@ class Wing(AeroSandboxObject):
             sensible name.
         xsecs : list["WingXSec"] | None
             A list of wing cross-sections ("xsecs") in the form of WingXSec objects.
-        symmetric : bool
-            Is the wing symmetric across the XZ plane?
+        symmetric : bool | None
+            Is the wing symmetric across the XZ plane? None (the default): as its parent part, which is not, at the
+            root of an airplane. With True, so are its parts, unless they say otherwise.
         color : (str | tuple[float]) | None
             Determines what color to use for this component when drawing the airplane.
             Optional, and for visualization purposes only. If left as None, a default color
@@ -109,6 +116,11 @@ class Wing(AeroSandboxObject):
             >>>         chordwise_resolution=20,
             >>>     )
             >>> }
+        frame : Frame | None
+            Where the wing sits in its parent part, or in the airplane: see `asb.Frame`. The cross-sections are given in
+            the axes of this frame. None (the default): at the origin of the parent, not turned.
+        parts : Sequence | None
+            Parts attached to the wing, which follow it: wings, fuselages, propulsors, volumes, and groups.
         """
         ### Set defaults
         if name is None:
@@ -124,6 +136,8 @@ class Wing(AeroSandboxObject):
         self.symmetric = symmetric
         self.color = color
         self.analysis_specific_options = analysis_specific_options
+        self.frame = frame
+        self.parts = list(parts or [])
 
         ### Handle deprecated parameters
         if "xyz_le" in kwargs:
@@ -151,6 +165,106 @@ class Wing(AeroSandboxObject):
                     f"the last cross-section of the wing '{name}' has them: {sorted(without_effect)}.",
                     stacklevel=2,
                 )
+
+    # Objects from old files don't have these
+    frame = None
+    parts = ()
+    # The direction of the untwisted chord, in geometry axes, for a wing that a frame turned; None: the x-axis. A
+    # placed wing is a rigid copy of the one given: its spans are normal to this, and its twists are about them.
+    _x_axis = None
+
+    def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
+        """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
+        from aerosandbox.geometry.parts import _copy_without_tree, _put
+
+        new = _copy_without_tree(self)
+        if pose is not None:
+            for xsec, given in zip(
+                new.xsecs, self.xsecs
+            ):  # From those given: one may be in two places
+                _put(xsec, "xyz_le", pose.apply(given.xyz_le))
+            if pose.axes is not None:
+                x_axis = (
+                    np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
+                )
+                _put(new, "_x_axis", pose.turn(x_axis))
+        _put(new, "symmetric", mirror)
+        return [new]
+
+    def _frame_on(self, on) -> "_Pose":
+        """
+        The place and the axes of the wing at `on` (an `asb.On`), in the wing's own axes: x along the twisted chord, z
+        normal to the wing, y = z × x. Piecewise linear along the span, so `on.span` may be a variable.
+        """
+        from aerosandbox.geometry.parts import _Pose
+
+        if on.side == "chord":
+            z_nondim = 0.0
+        else:
+            sign = {"camber": 0.0, "upper": 0.5, "lower": -0.5}[on.side]
+            z_nondim = np.stack(
+                [
+                    np.reshape(
+                        xsec.airfoil.local_camber(on.chord)
+                        + sign * xsec.airfoil.local_thickness(on.chord),
+                        (),
+                    )
+                    for xsec in self.xsecs
+                ]
+            )
+        points = self._compute_points(on.chord, z_nondim)
+        directions, _ = self._get_span_directions()
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        lengths = np.sum((xyz_le[1:] - xyz_le[:-1]) * directions, axis=-1)
+        ends = np.cumsum(lengths)
+        target = (
+            (on.span * ends[-1])[..., None] if np.ndim(on.span) else on.span * ends[-1]
+        )
+        # How far along each section
+        weights = np.clip((target - (ends - lengths)) / nonzero(lengths), 0, 1)
+
+        def along(rows):
+            return rows[0] + np.sum(
+                weights[..., None] * (rows[1:] - rows[:-1]), axis=-2
+            )
+
+        # x along the chord line there, which runs straight between those of the cross-sections, as the surface does
+        x = along(self._compute_points(1.0) - xyz_le)
+        x = x / np.linalg.norm(x, axis=-1, keepdims=True)
+        z = along(self._compute_frames()[2])
+        z = z - np.sum(z * x, axis=-1, keepdims=True) * x
+        z = z / np.linalg.norm(z, axis=-1, keepdims=True)
+        return _Pose(along(points), np.stack([x, np.cross(z, x), z], axis=-1))
+
+    def _in_file_axes(self, program: str) -> "Wing":
+        """
+        This wing as files (AVL, XFLR5, OpenVSP) describe wings: untwisted chords along the x-axis, twisted about the span
+        in the YZ plane. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie
+        in the planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
+        """
+        if self._x_axis is None:
+            return self
+        new = self.copy()
+        new._x_axis = None
+        for xsec in new.xsecs:
+            xsec.twist_deg = 0.0
+        chords = self._compute_frames()[0]
+        spans = new._compute_frames()[1]
+        normals = np.cross(np.array([1.0, 0.0, 0.0]), spans)
+        twists = np.arctan2d(-np.sum(chords * normals, axis=-1), chords[:, 0])
+        for xsec, twist in zip(new.xsecs, twists):
+            xsec.twist_deg = twist
+        off = np.max(np.abs(np.arcsind(np.get_value(np.sum(chords * spans, axis=-1)))))
+        if off > 1e-6:
+            import warnings
+
+            warnings.warn(
+                f"{program} describes the chords of a wing by twists about its span, but a frame turned those of the wing "
+                f"'{self.name}' out of the planes across its span, by up to {off:.3g} degrees. It writes them turned "
+                "back into these planes.",
+                stacklevel=3,
+            )
+        return new
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -343,7 +457,10 @@ class Wing(AeroSandboxObject):
 
         quarter_chords = self._compute_points(0.25)
         vectors = quarter_chords[1:] - quarter_chords[:-1]
-        vectors = vectors[:, ["xyz".index(axis) for axis in type]]
+        if type == "yz" and self._x_axis is not None:  # Across the turned chord
+            vectors = self._project_on_span_plane(vectors)
+        else:
+            vectors = vectors[:, ["xyz".index(axis) for axis in type]]
         sectional_spans = square_root(np.sum(vectors**2, axis=1))
         if _sectional:
             return sectional_spans
@@ -514,6 +631,8 @@ class Wing(AeroSandboxObject):
                     return False
 
         if not self.symmetric:  # If the wing itself isn't mirrored (e.g., vertical stabilizer), check that it's symmetric
+            if self._x_axis is not None and not self._x_axis[1] == 0:
+                return False  # A frame turned its chords out of the XZ plane
             for xsec in self.xsecs:
                 if not xsec.xyz_le[1] == 0:  # Surface has to be right on the centerline
                     return False
@@ -684,7 +803,9 @@ class Wing(AeroSandboxObject):
 
         # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
         directions, has_span = self._get_span_directions()
-        xg, _ = _twist_axes(directions, (twists[:-1] + twists[1:]) / 2 * has_span)
+        xg, _ = _twist_axes(
+            directions, (twists[:-1] + twists[1:]) / 2 * has_span, self._x_axis
+        )
         sectional_ACs = (
             MAC_le + (chord_fraction * self._get_sectional_MACs())[:, None] * xg
         )
@@ -1461,13 +1582,16 @@ class Wing(AeroSandboxObject):
 
         new_xsecs.append(self.xsecs[-1])
 
-        return Wing(
+        new_wing = Wing(
             name=self.name,
             xsecs=new_xsecs,
             symmetric=self.symmetric,
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
-        ).copy()  # So that it shares nothing with this one
+        )
+        if self._x_axis is not None:
+            new_wing._x_axis = self._x_axis
+        return new_wing.copy()  # So that it shares nothing with this one
 
     def _with_deflected_shape(self) -> list["Wing"]:
         """
@@ -1780,7 +1904,13 @@ class Wing(AeroSandboxObject):
         bool
             Whether the section has a span.
         """
-        yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
+        if self._x_axis is None:
+            yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
+        else:  # Across the turned chord
+            yz_a = 0 * self.xsecs[index].xyz_le
+            yz_b = self._project_on_span_plane(
+                self.xsecs[index + 1].xyz_le - self.xsecs[index].xyz_le
+            )
         if np.sum((np.get_value(yz_b) - np.get_value(yz_a)) ** 2) > 1e-16:
             return True  # What differs at the initial guess is not the same expression
         known = np.known_value(yz_b - yz_a)
@@ -1805,7 +1935,7 @@ class Wing(AeroSandboxObject):
                 f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
-        vectors = (xyz_le[1:] - xyz_le[:-1]) * np.array([0, 1, 1])
+        vectors = self._project_on_span_plane(xyz_le[1:] - xyz_le[:-1])
         # One formula for all: in a batch of `vmap()`, a section can have a span in some airplanes only
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         has_length = has_span[:, None] & (norms > 0)
@@ -1834,7 +1964,7 @@ class Wing(AeroSandboxObject):
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
         yg = yg / cosines
 
-        xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"))
+        xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
         return xg, yg, zg / cosines
 
     def _compute_frame_of_WingXSec(
@@ -1868,10 +1998,17 @@ class Wing(AeroSandboxObject):
 
         quarter_chords = 0.75 * front + 0.25 * back
         yg = quarter_chords[indices + 1] - quarter_chords[indices]
-        yg = yg * np.array([0, 1, 1])
+        yg = self._project_on_span_plane(yg)
         yg = yg / np.linalg.norm(yg, axis=1, keepdims=True)
 
         return np.cross(yg, zg), yg, zg
+
+    def _project_on_span_plane(self, vectors: np.ndarray) -> np.ndarray:
+        """The parts of vectors (..., 3) across the untwisted chord: their y and z, unless a frame turned the wing."""
+        if self._x_axis is None:
+            return vectors * np.array([0, 1, 1])
+        x = self._x_axis
+        return vectors - np.sum(vectors * x, axis=-1, keepdims=True) * x
 
     def _compute_frame_of_section(
         self, index: int
@@ -1881,9 +2018,12 @@ class Wing(AeroSandboxObject):
         return tuple(axis[0] for axis in frames)
 
 
-def _twist_axes(yg: np.ndarray, twist: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _twist_axes(
+    yg: np.ndarray, twist: np.ndarray, x_axis: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """
-    Return the x- and z-axes of frames that are twisted about their y-axes, which are normal to the x-axis of the airplane.
+    Return the x- and z-axes of frames that are twisted about their y-axes, which are normal to the x-axis of the airplane
+    (or to `x_axis`, the untwisted chord of a wing that a frame turned).
 
     Parameters
     ----------
@@ -1893,6 +2033,10 @@ def _twist_axes(yg: np.ndarray, twist: np.ndarray) -> tuple[np.ndarray, np.ndarr
         The twist angle of each frame [degrees].
     """
     sin, cos = np.sind(twist)[:, None], np.cosd(twist)[:, None]
+    if x_axis is not None:
+        x = x_axis[None, :]
+        normal = np.cross(x, yg)
+        return cos * x - sin * normal, cos * normal + sin * x
     x = np.array([[1, 0, 0]])
     normal = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
     return cos * x - sin * normal, cos * normal + sin * x

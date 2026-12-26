@@ -870,7 +870,7 @@ def test_XFLR5_missing_airfoil(tmp_path):
         airplane = asb.Airplane.from_XFLR5(
             path, airfoils={"my foil": foil, "Trainer Foil 10%": foil}
         )
-    assert airplane.wings[0].xsecs[0].airfoil is foil
+    assert airplane.parts[0].xsecs[0].airfoil is foil
 
     path.write_text(
         text.replace("My Foil", "GOE 383 AIRFOIL")

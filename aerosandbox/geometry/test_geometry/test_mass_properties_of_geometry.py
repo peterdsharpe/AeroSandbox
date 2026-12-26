@@ -498,7 +498,7 @@ def test_errors():
 
     with pytest.raises(ValueError, match="at least 2 cross-sections"):
         asb.Fuselage(name="Pod").mass_properties(density=20)
-    with pytest.raises(ValueError, match="no wings or fuselages"):
+    with pytest.raises(ValueError, match="no wings, fuselages or volumes"):
         asb.Airplane(s_ref=1, c_ref=1, b_ref=1).mass_properties(density=20)
 
 

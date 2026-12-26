@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 )
 from aerosandbox.common import get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -587,7 +588,8 @@ class _SpanwiseLoads:
         ### Find the strips
         wings = self.airplane.wings
         if isinstance(wing, Wing):
-            matches = [i for i, w in enumerate(wings) if w is wing]
+            # Also a wing as given, or another copy of it, such as from `airplane.wings`
+            matches = [i for i, w in enumerate(wings) if _source(w) is _source(wing)]
             if not matches:
                 raise ValueError(
                     "This wing is not in `airplane.wings` of the analysis. Pass one of these, or its index."
