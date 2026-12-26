@@ -1,0 +1,318 @@
+"""`signed_distance()` of wings, fuselages, propulsors, and airplanes: positive outside, negative inside, in meters."""
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+symmetric_airfoil = asb.KulfanAirfoil("naca0012")
+
+
+def straight_wing(symmetric=False, chord=1.0, span=2.0):
+    return asb.Wing(
+        symmetric=symmetric,
+        xsecs=[
+            asb.WingXSec([0, 0, 0], chord, 0, symmetric_airfoil),
+            asb.WingXSec([0, span, 0], chord, 0, symmetric_airfoil),
+        ],
+    )
+
+
+def cylinder(radius=0.5, length=4.0):
+    return asb.Fuselage(
+        xsecs=[asb.FuselageXSec([x, 0, 0], radius=radius) for x in (0, length)]
+    )
+
+
+def ball(radius=1.0, n=60):
+    """A sphere of cross-sections, from one pole to the other."""
+    angles = onp.linspace(0, onp.pi, n)
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([-radius * onp.cos(a), 0, 0], radius=radius * onp.sin(a))
+            for a in angles
+        ]
+    )
+
+
+def test_cylinder():
+    points = onp.array(
+        [
+            [2, 0, 0],  # On the axis
+            [2, 0.3, 0],  # Inside
+            [2, 0, 1.5],  # Above
+            [-1, 0, 0],  # In front of the end face
+            [5, 0.2, 0],  # Behind
+            [-1, 0, 1.5],  # Beyond the edge
+            [0.1, 0, 0],  # Inside, closer to the end
+        ]
+    )
+    expected = [-0.5, -0.2, 1.0, 1.0, 1.0, 2**0.5, -0.1]
+    assert cylinder().signed_distance(points) == pytest.approx(expected, abs=1e-6)
+
+
+def test_sphere():
+    rng = onp.random.default_rng(0)
+    points = rng.uniform(-2, 2, (300, 3))
+    exact = onp.linalg.norm(points, axis=1) - 1
+    near = onp.abs(exact) < 0.05
+    computed = ball().signed_distance(points)
+    assert onp.all(onp.sign(computed) == onp.sign(exact))
+    assert computed[near] == pytest.approx(exact[near], abs=5e-3)
+    outside = exact > 0  # Farther away, it can be too small, not too large
+    assert onp.all(computed[outside] < 1.1 * exact[outside] + 1e-3)
+
+
+def test_wing():
+    wing = straight_wing()
+    t = symmetric_airfoil.max_thickness()
+    x_t = 0.3  # About where the thickness is largest
+    points = onp.array(
+        [
+            [x_t, 1, 0],  # Inside, on the chord line
+            [x_t, 1, 0.5],  # Above
+            [-0.5, 1, 0],  # Ahead
+            [1.5, 1, 0],  # Behind
+            [x_t, 3, 0],  # Beyond the tip
+            [x_t, -0.5, 0],  # Beyond the root
+        ]
+    )
+    expected = [-t / 2, 0.5 - t / 2, 0.5, 0.5, 1, 0.5]
+    assert wing.signed_distance(points) == pytest.approx(expected, abs=3e-3)
+
+
+def test_symmetric_wing():
+    wing = straight_wing(symmetric=True)
+    points = onp.array([[0.3, 1, 0.2], [0.3, 0, 0], [0.3, 0, 0.2], [0.3, 2.5, 0]])
+    mirrored = points * [1, -1, 1]
+    d = wing.signed_distance(points)
+    assert wing.signed_distance(mirrored) == pytest.approx(d)
+    assert d[1] < -0.05  # The root is no end: the halves meet there
+    assert d[2] == pytest.approx(d[0], abs=1e-6)
+    assert d[3] == pytest.approx(0.5, abs=1e-3)
+
+
+def test_propulsor():
+    disk = asb.Propulsor(xyz_c=[0, 0, 0], xyz_normal=[-1, 0, 0], radius=1)
+    points = onp.array([[0, 0.5, 0], [-0.3, 0.5, 0], [0, 2, 0], [1, 0, 2]])
+    assert disk.signed_distance(points) == pytest.approx([0, 0.3, 1, 2**0.5])
+    can = asb.Propulsor(xyz_c=[0, 0, 0], xyz_normal=[1, 0, 0], radius=1, length=2)
+    assert can.signed_distance(onp.array([[1, 0, 0], [1, 0, 0.5]])) == pytest.approx(
+        [-1, -0.5]
+    )
+
+
+def test_airplane_is_the_union_and_keeps_the_shape():
+    airplane = asb.Airplane(
+        wings=[straight_wing(symmetric=True)], fuselages=[cylinder(0.3)]
+    )
+    points = onp.random.default_rng(1).uniform(-1, 4, (2, 5, 3))
+    d = airplane.signed_distance(points)
+    assert d.shape == (2, 5)
+    assert d == pytest.approx(
+        onp.minimum(
+            airplane.wings[0].signed_distance(points),
+            airplane.fuselages[0].signed_distance(points),
+        )
+    )
+
+
+def _inside_mesh(points, mesh_points, faces):
+    """Whether points are inside a closed mesh, by the winding number of its triangles."""
+    a, b, c = (mesh_points[faces[:, i]][None] - points[:, None] for i in range(3))
+    na, nb, nc = (onp.linalg.norm(v, axis=-1) for v in (a, b, c))
+    numerator = onp.einsum("...i,...i", a, onp.cross(b, c))
+    denominator = (
+        na * nb * nc
+        + onp.einsum("...i,...i", a, b) * nc
+        + onp.einsum("...i,...i", b, c) * na
+        + onp.einsum("...i,...i", c, a) * nb
+    )
+    return onp.abs(onp.sum(onp.arctan2(numerator, denominator), axis=1)) > onp.pi
+
+
+def _closed(rings):
+    """A closed mesh of triangles from rings of points, (ring, point, 3), with fans at the ends."""
+    m, n = rings.shape[:2]
+    points = onp.concatenate([rings.reshape(-1, 3), rings[[0, -1]].mean(axis=1)])
+    i, j = (
+        q.ravel() for q in onp.meshgrid(onp.arange(m - 1), onp.arange(n), indexing="ij")
+    )
+    k = (j + 1) % n
+    j1 = onp.arange(n)
+    k1 = (j1 + 1) % n
+    faces = onp.concatenate(
+        [
+            onp.stack([i * n + j, i * n + k, (i + 1) * n + k], 1),
+            onp.stack([i * n + j, (i + 1) * n + k, (i + 1) * n + j], 1),
+            onp.stack([0 * j1 + m * n, k1, j1], 1),
+            onp.stack([0 * j1 + m * n + 1, (m - 1) * n + j1, (m - 1) * n + k1], 1),
+        ]
+    )
+    return points, faces
+
+
+@pytest.mark.parametrize("part", ["fuselage", "wing"])
+def test_sign_against_a_mesh(part):
+    if part == "fuselage":
+        shape = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec([0, 0, 0], radius=0.05),
+                asb.FuselageXSec([0.5, 0, 0.1], width=0.5, height=0.6, shape=3),
+                asb.FuselageXSec([2, 0, 0.2], width=0.2, height=0.3),
+            ]
+        )
+        rings = shape.mesh_body(tangential_resolution=200)[0].reshape(3, 200, 3)
+    else:
+        airfoil = asb.KulfanAirfoil("naca2412")
+        shape = asb.Wing(
+            xsecs=[
+                asb.WingXSec([0, 0, 0], 1, 3, airfoil),
+                asb.WingXSec([0.2, 1, 0.1], 0.7, 0, airfoil),
+                asb.WingXSec([0.5, 2, 0.5], 0.4, -2, airfoil),
+            ]
+        )
+        rings = (
+            shape.mesh_body(chordwise_resolution=200, mesh_symmetric=False)[0]
+            .reshape(-1, 3, 3)
+            .transpose(1, 0, 2)
+        )
+    mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
+    lower, upper = mesh_points.min(axis=0), mesh_points.max(axis=0)
+    points = onp.random.default_rng(2).uniform(lower - 0.1, upper + 0.1, (600, 3))
+    d = shape.signed_distance(points)
+    inside = _inside_mesh(points, mesh_points, faces)
+    clear = onp.abs(d) > 2e-3  # Both are approximations of the same surface
+    assert onp.all((d < 0)[clear] == inside[clear])
+    assert inside.mean() > 0.05
+
+
+def _airplane(q):
+    """Dimensions: root chord, tip twist, fuselage width, propeller radius"""
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec([0.5, 0.2, 0], q[0], 2, asb.KulfanAirfoil("naca4412")),
+                    asb.WingXSec([0.7, 2, 0.2], 0.6, q[1], symmetric_airfoil),
+                ],
+            )
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec([0, 0, 0], radius=0.1),
+                    asb.FuselageXSec([1, 0, 0], width=q[2], height=0.4, shape=2.5),
+                    asb.FuselageXSec([3, 0, 0.1], radius=0.05),
+                ]
+            )
+        ],
+        propulsors=[asb.Propulsor(xyz_c=[-0.1, 0, 0], radius=q[3])],
+    )
+
+
+Q = onp.array([1.0, -2.0, 0.45, 0.6])
+POINTS = onp.random.default_rng(3).uniform([-0.3, -2.5, -0.5], [2.5, 2.5, 0.5], (40, 3))
+WEIGHTS = onp.random.default_rng(4).normal(size=len(POINTS))
+
+
+def _total(q, points, part=None):
+    shape = _airplane(q) if part is None else getattr(_airplane(q), part)[0]
+    return np.sum(shape.signed_distance(points, 0.01) * WEIGHTS)
+
+
+def _finite_differences(part=None):
+    h = 1e-6
+    by_q = [
+        (_total(Q + h * e, POINTS, part) - _total(Q - h * e, POINTS, part)) / 2 / h
+        for e in onp.eye(4)
+    ]
+    shape = _airplane(Q) if part is None else getattr(_airplane(Q), part)[0]
+    by_points = [
+        (
+            shape.signed_distance(POINTS + h * e, 0.01)
+            - shape.signed_distance(POINTS - h * e, 0.01)
+        )
+        / 2
+        / h
+        * WEIGHTS
+        for e in onp.eye(3)
+    ]
+    return onp.array(by_q), onp.stack(by_points, axis=1)
+
+
+def test_derivatives_torch():
+    torch = pytest.importorskip("torch")
+    q = torch.tensor(Q, requires_grad=True)
+    p = torch.tensor(POINTS, requires_grad=True)
+    torch.as_tensor(_total(np.adopt(q), np.adopt(p))).backward()
+    by_q, by_points = _finite_differences()
+    assert q.grad.numpy() == pytest.approx(by_q, abs=1e-5)
+    assert p.grad.numpy() == pytest.approx(by_points, abs=1e-5)
+
+
+def test_derivatives_jax():
+    """Of a fuselage only: JAX compiles for long. (It compiles each operation, so a first call without `jit` is slower.)"""
+    jax = pytest.importorskip("jax")
+    before = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    try:
+        by_q, by_points = jax.jit(jax.grad(_total, (0, 1)), static_argnums=2)(
+            Q, POINTS, "fuselages"
+        )
+    finally:
+        jax.config.update("jax_enable_x64", before)
+    expected_q, expected_points = _finite_differences("fuselages")
+    assert onp.asarray(by_q) == pytest.approx(expected_q, abs=1e-5)
+    assert onp.asarray(by_points) == pytest.approx(expected_points, abs=1e-5)
+
+
+def test_derivatives_opti():
+    cas = pytest.importorskip("casadi")
+    opti = asb.Opti()
+    q = opti.variable(init_guess=Q, scale=1)
+    p = opti.variable(init_guess=POINTS, scale=1)
+    total = opti.casadi(_total(q, p))
+    symbols = [cas.symvar(opti.casadi(v))[0] for v in (q, p)]
+    f = cas.Function("f", symbols, [cas.gradient(total, s) for s in symbols])
+    by_q, by_points = (onp.asarray(g).ravel() for g in f(Q, POINTS.ravel()))
+    expected_q, expected_points = _finite_differences()
+    assert by_q == pytest.approx(expected_q, abs=1e-5)
+    assert by_points.reshape(POINTS.shape) == pytest.approx(expected_points, abs=1e-5)
+
+
+@pytest.mark.parametrize("guess", [[0.5, 0.0], [3.0, 0.3], [-1.0, -0.2]])
+def test_packing(guess):
+    """The shortest cylinder around two boxes in a row reaches its known length from any first guess."""
+    opti = asb.Opti()
+    length = opti.variable(init_guess=2.0, lower_bound=0.1)
+    x = opti.variable(init_guess=guess[0])
+    z = opti.variable(init_guess=guess[1])
+    body = asb.Fuselage(
+        xsecs=[asb.FuselageXSec([l, 0, 0], radius=0.3) for l in (0, length)]
+    )
+    corners = onp.array(
+        [[i, j, k] for i in (0, 1) for j in (-0.1, 0.1) for k in (-0.1, 0.1)]
+    )
+    sizes = onp.array([[0.4, 1, 1], [0.6, 1, 1]])
+    starts = np.stack([x, x + 0.4])
+    points = np.stack(
+        [
+            np.stack(
+                [
+                    starts[i] + corners[:, 0] * sizes[i, 0],
+                    corners[:, 1],
+                    z + corners[:, 2],
+                ],
+                axis=1,
+            )
+            for i in range(2)
+        ]
+    )
+    opti.subject_to(body.signed_distance(points, rounding=0.01) <= -0.02)
+    opti.minimize(length)
+    sol = opti.solve(verbose=False)
+    assert sol(length) == pytest.approx(1.04, abs=2e-3)
+    assert sol(z) == pytest.approx(0, abs=1e-3)
