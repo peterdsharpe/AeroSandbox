@@ -116,6 +116,39 @@ _common.card(axes.flat[0], axes=False)
 
 In single precision, as here, the results agree with those of double precision to about six digits. For double precision, make the inputs with `dtype=torch.float64`.
 
+## An airplane as the input {#sec-many-trees}
+
+An airplane is a tree of numbers for PyTorch and JAX, as a list or a dictionary is. So their functions take it as it is, and give one back. `torch.func.grad()` gives an airplane of the derivatives by each number in it:
+
+```{python}
+from torch.utils import _pytree  # PyTorch's functions for trees, not yet public
+
+
+def get_drag(airplane):
+    op_point = asb.OperatingPoint(velocity=20, alpha=4)
+    return asb.AeroBuildup(airplane, op_point).run()["CD"]
+
+
+airplane = make_airplane([3.0, 0.25, 0.2, 1.2])
+airplane = _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), airplane)
+gradient = torch.func.grad(get_drag)(airplane)
+print(f"{type(gradient).__name__}: dCD/dchord at the root {gradient.wings[0].xsecs[0].chord:.4f} 1/m")
+```
+
+`torch.vmap()` takes a batch of airplanes, as one airplane whose numbers have an axis more, in front:
+
+```{python}
+airplanes = [make_airplane(row) for row in p[:4].tolist()]
+batch = _pytree.tree_map(lambda *x: torch.tensor(np.stack(x)), *airplanes)
+print(torch.vmap(get_drag)(batch))
+```
+
+The numbers and arrays of an airplane are the leaves of its tree. Objects store integers as floats, so `chord=1` has a derivative, too. A part that the airplane uses twice, such as one airfoil in two cross-sections, appears twice in a gradient: its derivative is the sum of the two entries. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
+
+With JAX, `jax.grad()`, `jax.vmap()`, and `jax.jit()` work the same way, and take an airplane of plain numbers as it is. A function of an airplane that `jax.jit()` compiled runs again for another airplane of the same layout, without compiling again.
+
+AeroSandbox imports neither library. It registers its classes with one when it makes an object after the import. So import PyTorch or JAX before you make the objects that you pass to them.
+
 ## What the airplanes of a batch must have in common {#sec-many-rules}
 
 `torch.vmap()` runs each step once for all airplanes. So the steps must be the same for all of them:

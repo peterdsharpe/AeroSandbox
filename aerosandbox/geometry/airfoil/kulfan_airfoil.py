@@ -1,13 +1,17 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors, _takes_batches
+from aerosandbox.geometry.airfoil.airfoil import (
+    Airfoil,
+    _as_vectors,
+    _blend_name,
+    _takes_batches,
+)
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
-from aerosandbox.numpy._unsolved import Unsolved
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
 from typing import TYPE_CHECKING
 
@@ -142,18 +146,16 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    # NeuralFoil has a way of its own for CasADi's matrices, with other shapes. Variables take the way of all other arrays.
-    with Unsolved.as_themselves():
-        nf_aero = nf.get_aero_from_kulfan_parameters(
-            kulfan_parameters=kulfan_parameters,
-            alpha=alpha,
-            Re=Re,
-            n_crit=n_crit,
-            xtr_upper=xtr_upper,
-            xtr_lower=xtr_lower,
-            model_size=model_size,
-            include_boundary_layer=include_boundary_layer,
-        )
+    nf_aero = nf.get_aero_from_kulfan_parameters(
+        kulfan_parameters=kulfan_parameters,
+        alpha=alpha,
+        Re=Re,
+        n_crit=n_crit,
+        xtr_upper=xtr_upper,
+        xtr_lower=xtr_lower,
+        model_size=model_size,
+        include_boundary_layer=include_boundary_layer,
+    )
     aero = {key: nf_aero[key] for key in ("analysis_confidence", "CL", "CD", "CM")}
     aero["Top_Xtr"] = nf_aero["transition"]["upper"]
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
@@ -215,6 +217,10 @@ class KulfanAirfoil(Airfoil):
     # weights, the leading-edge weight and the trailing-edge thickness are `start[i] + fraction * change[i]`. The changes
     # are numbers. NeuralFoil then needs the derivatives by the fraction only, which is much faster.
     _blend: tuple | None = None
+
+    # The exponents of the class function choose the family of shapes. Formulas such as `area()` and NeuralFoil need them as
+    # plain numbers, so they stay so in the trees of JAX and PyTorch.
+    _decides_the_model = ("N1", "N2")
 
     def __init__(
         self,
@@ -456,10 +462,10 @@ class KulfanAirfoil(Airfoil):
         # (This method serves to overwrite the Airfoil.normalize() method, which is not applicable to KulfanAirfoils.)
 
         if not return_dict:
-            return self
+            return self.copy()
         else:
             return {
-                "airfoil": self,
+                "airfoil": self.copy(),
                 "x_translation": 0,
                 "y_translation": 0,
                 "scale_factor": 1,
@@ -1159,7 +1165,7 @@ class KulfanAirfoil(Airfoil):
             TE_thickness=thickness,
             N1=self.N1,
             N2=self.N2,
-        )
+        ).copy()  # So that it shares no weights with this one
 
     def scale(
         self,
@@ -1251,7 +1257,7 @@ class KulfanAirfoil(Airfoil):
         b_fraction = blend_fraction
 
         ### Determine parameters for the blended airfoil
-        name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
+        name = _blend_name(self.name, airfoil.name, blend_fraction)
 
         return KulfanAirfoil(
             name=name,

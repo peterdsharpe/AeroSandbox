@@ -92,7 +92,7 @@ def test_airfoil_is_not_modified():
     it, so that the airfoil could no longer be saved.)
     """
     airfoil = asb.Airfoil("naca4408").repanel(20)
-    original = airfoil.deepcopy()
+    original = airfoil.copy()
     asb.AirfoilInviscid(
         airfoil=airfoil, op_point=asb.OperatingPoint(velocity=1, alpha=5)
     )

@@ -64,6 +64,21 @@ def test_blend_with_another_airfoil(AirfoilClass, fraction):
         )
 
 
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_blend_by_a_traced_fraction(AirfoilClass):
+    """A blend has derivatives by its fraction, also in JAX, whose traced values a name cannot show."""
+    jax = pytest.importorskip("jax")
+    airfoil, other = AirfoilClass("naca0012"), AirfoilClass("naca4412")
+    assert (
+        airfoil.blend_with_another_airfoil(other, 0.25).name
+        == "75% naca0012, 25% naca4412"
+    )
+    slope = jax.grad(
+        lambda f: airfoil.blend_with_another_airfoil(other, f).max_camber()
+    )(0.5)
+    assert slope == pytest.approx(other.max_camber(), rel=1e-3)
+
+
 def test_what_a_KulfanAirfoil_cannot_do():
     kulfan = asb.KulfanAirfoil("naca4412")
     with pytest.raises(ValueError, match="x-direction"):

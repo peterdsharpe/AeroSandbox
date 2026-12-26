@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _float_results, get_numbers
+from aerosandbox.common import _stack, get_numbers
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -18,7 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -228,11 +228,21 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
             Nondimensional values are nondimensionalized using reference values in the
             NonlinearLiftingLine.airplane object.
-        """
 
-        self.op_point = _get_single_operating_point(
-            self.op_point, "NonlinearLiftingLine"
-        )
+            A batch of one operating point, such as `alpha=np.array([5.0])`, gives results of shape (1,), as in the
+            other analyses. Larger batches raise an error.
+        """
+        if self.op_point._batch_shape() != ():
+            # On this analysis itself, at its single point, so that it keeps its solution for `get_spanwise_loads()` and
+            # the stability derivatives. Then, it gets its batch back.
+            op_point = self.op_point
+            self.op_point = _get_single_operating_point(
+                op_point, "NonlinearLiftingLine"
+            )
+            try:
+                return _stack([self.run(solve)])  # With the axis of the batch
+            finally:
+                self.op_point = op_point
 
         # If False, the outer optimization problem is expected to constrain the residuals to zero
         self.solve = solve and not self.opti_provided
@@ -716,6 +726,25 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             D_profile=Dp,
             CL_over_CD=self.CL_over_CD,
         )
+
+    def get_spanwise_loads(self, *args, **kwargs):
+        """See `_SpanwiseLoads.get_spanwise_loads()`. For a batch of one, loads have its axis last, as in the others."""
+        if self.op_point._batch_shape() == ():
+            return super().get_spanwise_loads(*args, **kwargs)
+        op_point = self.op_point
+        self.op_point = _get_single_operating_point(op_point, "NonlinearLiftingLine")
+        try:
+            loads = super().get_spanwise_loads(*args, **kwargs)
+        finally:
+            self.op_point = op_point
+        geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+
+        def add_axis(x):
+            if isinstance(x, list):
+                return [add_axis(i) for i in x]
+            return np.expand_dims(x, -1)
+
+        return {k: v if k in geometry else add_axis(v) for k, v in loads.items()}
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

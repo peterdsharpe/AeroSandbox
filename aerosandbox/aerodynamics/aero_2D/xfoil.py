@@ -41,6 +41,9 @@ class XFoil(ExplicitAnalysis):
     will not be included in the results.
     """
 
+    # Counts, which the other program needs as integers
+    _decides_the_model = ("max_iter", "xfoil_repanel_n_points")
+
     # Defines an exception to throw if XFoil fails externally
     class XFoilError(Exception):
         pass

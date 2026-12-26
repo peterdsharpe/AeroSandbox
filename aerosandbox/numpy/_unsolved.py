@@ -76,28 +76,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     """An array whose value is known only after `opti.solve()`."""
 
     __slots__ = ("node",)
-    reported_class = None  # An engine sets the class of its own expressions
 
     def __init__(self, node: Node):
         self.node = node
-
-    @property
-    def __class__(self):
-        """
-        The class that `isinstance()` accepts besides the real one: `isinstance(x, casadi.MX)` is true, so that scripts
-        from before version 5 keep working. To tell the two apart, ask for `type(x)`.
-        """
-        return self.reported_class or type(self)
-
-    @classmethod
-    @contextlib.contextmanager
-    def as_themselves(cls):
-        """Do not pass for the arrays of an engine here, for code that treats these in another way."""
-        reported_class, cls.reported_class = cls.reported_class, None
-        try:
-            yield
-        finally:
-            cls.reported_class = reported_class
 
     def __array_namespace__(self, *, api_version=None):
         """Return the module with the functions for these arrays, as Python's array API standard asks."""

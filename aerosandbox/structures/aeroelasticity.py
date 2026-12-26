@@ -80,6 +80,12 @@ class _Beam(AeroSandboxObject):
         The mass of the wing itself, and then the point masses.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = (
+        "n",
+        "xsecs",
+    )
+
     wings: list[Wing]
     n: int
     xsecs: list[int]
@@ -175,6 +181,13 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     >>>     ),
     >>> )
     """
+
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = (
+        "spanwise_resolution",
+        "chordwise_resolution",
+        "wing",
+    )
 
     @ImplicitAnalysis.initialize
     def __init__(

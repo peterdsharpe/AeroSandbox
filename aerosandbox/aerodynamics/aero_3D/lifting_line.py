@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results, find_in, get_numbers, runs_on_batches
+from aerosandbox.common import _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -17,7 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_points_on_strip,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -33,7 +33,6 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
 import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
-from aerosandbox.numpy.typing import Vectorizable
 from dataclasses import dataclass
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
@@ -205,7 +204,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     @dataclass(
         eq=False
     )  # Uses the `__eq__()` of AeroSandboxObject, which can compare arrays
-    class AeroComponentResults(AeroSandboxObject):
+    class AeroComponentResults(_ComponentLoads, AeroSandboxObject):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
@@ -214,12 +213,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
         op_point: OperatingPoint
-        F_g: list[
-            float | np.ndarray
-        ]  # An [x, y, z] list of forces in geometry axes [N]
-        M_g: list[
-            float | np.ndarray
-        ]  # An [x, y, z] list of moments about geometry axes [Nm]
+        F_g: np.ndarray  # The force in geometry axes [N], of shape (..., 3)
+        M_g: (
+            np.ndarray
+        )  # The moment about `xyz_ref` in geometry axes [Nm], of shape (..., 3)
 
         def __repr__(self):
             F_w = self.F_w
@@ -229,96 +226,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 + "(\n\t"
                 + "\n\t".join(
                     [
-                        f"L={-F_w[2]},",
-                        f"Y={F_w[1]},",
-                        f"D={-F_w[0]},",
-                        f"l_b={M_b[0]},",
-                        f"m_b={M_b[1]},",
-                        f"n_b={M_b[2]},",
+                        f"L={-F_w[..., 2]},",
+                        f"Y={F_w[..., 1]},",
+                        f"D={-F_w[..., 0]},",
+                        f"l_b={M_b[..., 0]},",
+                        f"m_b={M_b[..., 1]},",
+                        f"n_b={M_b[..., 2]},",
                     ]
                 )
                 + "\n)"
             )
 
-        @property
-        def F_b(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of forces in body axes [N].
-            """
-            return self.op_point.convert_axes(
-                *self.F_g, from_axes="geometry", to_axes="body"
-            )
-
-        @property
-        def F_w(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of forces in wind axes [N].
-            """
-            return self.op_point.convert_axes(
-                *self.F_g, from_axes="geometry", to_axes="wind"
-            )
-
-        @property
-        def M_b(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of moments about body axes [Nm].
-            """
-            return self.op_point.convert_axes(
-                *self.M_g, from_axes="geometry", to_axes="body"
-            )
-
-        @property
-        def M_w(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-            """
-            An (x, y, z) tuple of moments about wind axes [Nm].
-            """
-            return self.op_point.convert_axes(
-                *self.M_g, from_axes="geometry", to_axes="wind"
-            )
-
-        @property
-        def L(self) -> Vectorizable:
-            """
-            The lift force [N]. Definitionally, this is in wind axes.
-            """
-            return -self.F_w[2]
-
-        @property
-        def Y(self) -> Vectorizable:
-            """
-            The side force [N]. Definitionally, this is in wind axes.
-            """
-            return self.F_w[1]
-
-        @property
-        def D(self) -> Vectorizable:
-            """
-            The drag force [N]. Definitionally, this is in wind axes.
-            """
-            return -self.F_w[0]
-
-        @property
-        def l_b(self) -> Vectorizable:
-            """
-            The rolling moment [Nm] in body axes. Positive is roll-right.
-            """
-            return self.M_b[0]
-
-        @property
-        def m_b(self) -> Vectorizable:
-            """
-            The pitching moment [Nm] in body axes. Positive is nose-up.
-            """
-            return self.M_b[1]
-
-        @property
-        def n_b(self) -> Vectorizable:
-            """
-            The yawing moment [Nm] in body axes. Positive is nose-right.
-            """
-            return self.M_b[2]
-
-    @runs_on_batches(one_at_a_time=True)
+    @_runs_on_batches(one_at_a_time=True)
     @_prepares_airplane
     def run(self) -> dict:
         """
@@ -368,11 +287,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 c_ref=self.airplane.c_ref,
                 b_ref=self.airplane.b_ref,
                 op_point=self.op_point,
-                # Lists of the components, as in `AeroBuildup`, which stay so in a batch
-                F_g=list(np.sum(self.forces_geometry[self._wing_indices == i], axis=0)),
-                M_g=list(
-                    np.sum(self.moments_geometry[self._wing_indices == i], axis=0)
-                ),
+                F_g=np.sum(self.forces_geometry[self._wing_indices == i], axis=0),
+                M_g=np.sum(self.moments_geometry[self._wing_indices == i], axis=0),
             )
             for i in range(len(self.airplane.wings))
         ]
@@ -388,8 +304,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         aero_components = [wing_aero] + fuselage_aero_components
 
         ### Sum up the forces
-        F_g_total = [sum([comp.F_g[i] for comp in aero_components]) for i in range(3)]
-        M_g_total = [sum([comp.M_g[i] for comp in aero_components]) for i in range(3)]
+        F_g_total = [
+            sum([comp.F_g[..., i] for comp in aero_components]) for i in range(3)
+        ]
+        M_g_total = [
+            sum([comp.M_g[..., i] for comp in aero_components]) for i in range(3)
+        ]
 
         return get_loads(
             self.op_point,

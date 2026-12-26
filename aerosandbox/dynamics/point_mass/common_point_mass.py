@@ -92,7 +92,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         init_args = list(init_signature.parameters.keys())[1:]  # Ignore 'self'
 
         ### Create a new instance, and give the constructor all the inputs it wants to see (based on values in this instance)
-        new_dyn: __class__ = self.__class__(**{k: getattr(self, k) for k in init_args})
+        new_dyn: __class__ = self.__class__(
+            **{k: getattr(self, k) for k in init_args}
+        ).copy()  # So that it shares nothing with this one
 
         ### Overwrite the state variables in the new instance with those from the input
         new_dyn._set_state(new_state=new_state)

@@ -79,15 +79,15 @@ def test_a_solved_airplane_needs_one_pass_through_the_model(solved, monkeypatch)
     evaluate = asb.OptiSol._value_scalar
 
     def count(self, expression):
-        if isinstance(expression, cas.MX):
+        if np.is_symbolic(expression):
             one_by_one.append(expression)
         return evaluate(self, expression)
 
     monkeypatch.setattr(asb.OptiSol, "_value_scalar", count)
     solved_airplane = sol(airplane)
 
-    # CasADi keeps every expression that it evaluates one by one, so these may only be the variables themselves.
-    assert all(expression.is_symbolic() for expression in one_by_one)
+    # CasADi keeps every expression that it evaluates one by one, so all are evaluated together, before.
+    assert not one_by_one
     for i, xsec in enumerate(solved_airplane.wings[0].xsecs):
         assert xsec.xyz_le == pytest.approx([0, i * sol(y), 0])
         assert xsec.chord == pytest.approx(1 + sol(x)[i])

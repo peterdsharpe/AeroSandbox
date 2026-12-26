@@ -143,6 +143,9 @@ class _AirfoilStack(Airfoil):
     may not be able to handle them, so it gets a stand-in, whose results are not used.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("_indices",)
+
     def __init__(self, airfoils: list[Airfoil]):
         """
         Stack airfoils.

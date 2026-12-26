@@ -38,6 +38,9 @@ class Atmosphere(AeroSandboxObject):
     `method="isa"`, it is that standard itself.
     """
 
+    # Where the model holds, for its warning
+    _decides_the_model = ("_valid_altitude_range",)
+
     _vectorized_attributes = ("altitude", "temperature_deviation")
 
     def __init__(

@@ -60,7 +60,6 @@ SKIPPED = {
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",
     "aerosandbox.performance.mission:.Mission.payload_range": "Continues the example of `Mission`.",
     "aerosandbox.tools.pretty_plots.quickplot:.qp": "Opens a browser, and needs plotly.",
-    "aerosandbox.visualization.carpet_plot_utils:.time_limit": "An outline.",
     "aerosandbox.weights.mass_properties:.MassProperties.from_AVL": "Needs a file from AVL.",
 }
 
@@ -130,6 +129,8 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
         pytest.skip(SKIPPED[name])
     if "plotly" in (name + DOCSTRINGS[name]).lower():
         pytest.importorskip("plotly")
+    for package in re.findall(r"^\s*>>>\s*(?:import|from)\s+(\w+)", DOCSTRINGS[name], re.MULTILINE):
+        pytest.importorskip(package)  # Such as PyTorch, which AeroSandbox does not need
     monkeypatch.chdir(tmp_path)
     if name in COARSER_MESHES:
         cls, options = COARSER_MESHES[name]

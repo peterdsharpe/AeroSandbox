@@ -49,7 +49,7 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
 def _takes_batches(method):
     """
     Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
-    the shape of the batch. (See `aerosandbox.common.runs_on_batches()`.)
+    the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
     """
     from aerosandbox.common import _unflatten
 
@@ -73,14 +73,26 @@ def _takes_batches(method):
     return wrapped
 
 
+def _blend_name(a: str, b: str, fraction) -> str:
+    """The name of a blend of the airfoils named `a` and `b`, with `fraction` of `b`; a tensor's value is not needed."""
+    if np.is_number(fraction):
+        return f"{(1 - fraction) * 100:.0f}% {a}, {fraction * 100:.0f}% {b}"
+    return f"Blend of {a} and {b}"
+
+
 @functools.lru_cache(maxsize=256)
-def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
+def _normalize_and_fit_numbers(coordinates: bytes) -> dict[str, Any]:
     """
-    Normalize an airfoil and fit Kulfan parameters to it, or return the results from before.
+    Do `_normalize_and_fit()`, or return the results from before.
 
     The coordinates (an Nx2 array of float64) are given as bytes, since those can be compared.
     """
-    airfoil = Airfoil(coordinates=np.frombuffer(coordinates).reshape(-1, 2))
+    return _normalize_and_fit(np.frombuffer(coordinates).reshape(-1, 2))
+
+
+def _normalize_and_fit(coordinates) -> dict[str, Any]:
+    """Normalize an airfoil and fit Kulfan parameters to it."""
+    airfoil = Airfoil(coordinates=coordinates)
     normalization = _add_leading_edge(airfoil).normalize(return_dict=True)
     normalization["airfoil"] = normalization["airfoil"].to_kulfan_airfoil(
         n_weights_per_side=8,
@@ -352,7 +364,13 @@ class Airfoil(Polygon):
         This is fast if it was done before for the same coordinates. Do not change the result.
         """
         self.x()  # Raises an error if there are no coordinates
-        return _normalize_and_fit(np.asarray(self.coordinates, dtype=float).tobytes())
+        if not np.is_number(
+            self.coordinates
+        ):  # Such as tensors, whose derivatives a cache would lose
+            return _normalize_and_fit(self.coordinates)
+        return _normalize_and_fit_numbers(
+            np.asarray(self.coordinates, dtype=float).tobytes()
+        )
 
     def generate_polars(
         self,
@@ -1899,7 +1917,7 @@ class Airfoil(Polygon):
         a_fraction = 1 - blend_fraction
         b_fraction = blend_fraction
 
-        name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
+        name = _blend_name(self.name, airfoil.name, blend_fraction)
 
         coordinates = a_fraction * foil_a.coordinates + b_fraction * foil_b.coordinates
 

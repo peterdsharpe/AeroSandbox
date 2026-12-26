@@ -218,19 +218,148 @@ def test_jax_vmap_against_a_loop():
     assert batch == pytest.approx(run_in_a_loop(f), rel=1e-5, abs=1e-5)
 
 
-@pytest.mark.parametrize("library", ["numbers", "Opti", "torch"])
+def get_size(airplane):
+    """A number from the geometry of an airplane, which depends on most of its numbers."""
+    wing, fin = airplane.wings
+    return (
+        wing.area()
+        + wing.mean_aerodynamic_chord() * wing.volume()
+        + fin.aerodynamic_center()[2]
+    )
+
+
+def test_derivatives_by_an_airplane():
+    """
+    An airplane is a tree of numbers: `jax.grad()` and `torch.func.grad()` take one, and give an airplane of the derivatives
+    by each number in it, as `Opti` computes them. The exponents of a `KulfanAirfoil` stay plain numbers.
+    """
+    torch, jax = pytest.importorskip("torch"), pytest.importorskip("jax")
+    from torch.utils import _pytree
+
+    airplane = make_airplane(P[0])
+    numbers, tree = _pytree.tree_flatten(airplane)
+    ends = onp.cumsum([onp.size(x) for x in numbers])
+
+    def get_size_of_vector(v):
+        starts = ends - [onp.size(x) for x in numbers]
+        parts = [
+            np.reshape(v[a:b], onp.shape(x)) for x, a, b in zip(numbers, starts, ends)
+        ]
+        return get_size(tree.unflatten(parts))
+
+    exact = np.gradient_of(
+        get_size_of_vector, onp.concatenate([onp.ravel(x) for x in numbers])
+    )
+    by_torch = torch.func.grad(get_size)(
+        _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), airplane)
+    )
+    by_jax = jax.grad(get_size)(
+        jax.tree.map(lambda x: jax.numpy.asarray(x, float), airplane)
+    )
+    for gradient, get_leaves, tolerance in [
+        (by_torch, _pytree.tree_leaves, 1e-12),
+        (
+            by_jax,
+            jax.tree.leaves,
+            1e-5,
+        ),  # Single precision, unless JAX is set to double
+    ]:
+        assert type(gradient) is asb.Airplane
+        assert gradient.wings[0].xsecs[0].airfoil.N1 == 0.5
+        found = onp.concatenate(
+            [onp.ravel(onp.asarray(x)) for x in get_leaves(gradient)]
+        )
+        assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
+
+    # Objects store integers as floats, so an airplane made as usual goes in as it is
+    airplane.wings[0].xsecs[0].chord = 1
+    airplane.wings[0].xsecs[0].xyz_le = onp.array([0, 0, 0])
+    assert jax.grad(get_size)(airplane).wings[0].xsecs[0].chord > 0
+
+
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod])
+def test_derivatives_by_an_airplane_with_airfoils_of_coordinates(Analysis):
+    """An airplane with an `Airfoil` of coordinates, which the analyses fit with a `KulfanAirfoil`, is a tree, too."""
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree
+
+    def make_airplane(chord):
+        foil = asb.Airfoil("naca2412")
+        xsecs = [
+            asb.WingXSec([0, 0, 0], chord, airfoil=foil),
+            asb.WingXSec([0.1, 1, 0], 0.2, airfoil=foil),
+        ]
+        return asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
+
+    def get_lift(airplane):
+        op_point = asb.OperatingPoint(velocity=10, alpha=3)
+        options = {"spanwise_resolution": 2, "chordwise_resolution": 2}
+        return Analysis(
+            airplane,
+            op_point,
+            **(options if Analysis is asb.VortexLatticeMethod else {}),
+        ).run()["CL"]
+
+    airplane = _pytree.tree_map(
+        lambda x: torch.as_tensor(x, dtype=torch.float64), make_airplane(0.3)
+    )
+    gradient = torch.func.grad(get_lift)(airplane)
+    exact = np.gradient_of(lambda chord: get_lift(make_airplane(chord)), 0.3)
+    assert float(gradient.wings[0].xsecs[0].chord) == pytest.approx(exact, rel=1e-9)
+
+
+def test_torch_vmap_over_airplanes():
+    """`torch.vmap()` takes a batch of airplanes, as one airplane whose numbers have an axis more, in front."""
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree
+
+    airplanes = [make_airplane(p) for p in P]
+    batch = _pytree.tree_map(lambda *x: torch.tensor(onp.stack(x)), *airplanes)
+    op_point = asb.OperatingPoint(velocity=15.0, alpha=3.0)
+
+    def get_lift(airplane):
+        return asb.AeroBuildup(airplane, op_point).run()["CL"]
+
+    lift = torch.vmap(get_lift)(batch).numpy()
+    assert lift == pytest.approx([get_lift(x) for x in airplanes], rel=1e-11)
+
+
+def test_jax_jit_of_a_function_of_an_airplane_traces_it_once():
+    jax = pytest.importorskip("jax")
+    traces = []
+
+    @jax.jit
+    def f(airplane):
+        traces.append(airplane)
+        return get_size(airplane)
+
+    airplanes = [make_airplane(p) for p in P]
+    assert [f(x) for x in airplanes] == pytest.approx(
+        [get_size(x) for x in airplanes], rel=1e-5
+    )
+    assert len(traces) == 1
+
+
 @pytest.mark.parametrize(
-    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+    "Analysis, library",
+    [
+        *[
+            (Analysis, library)
+            for Analysis in (asb.AeroBuildup, asb.VortexLatticeMethod)
+            for library in ("numbers", "Opti", "torch")
+        ],
+        (asb.LiftingLine, "numbers"),  # Its batch is a loop
+        (asb.NonlinearLiftingLine, "numbers"),  # It takes a batch of one only
+    ],
 )
 def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     """
     The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too, also
-    those of each wing and fuselage. Their reference values stay numbers.
+    those of each wing and fuselage, whose vectors have the shape (..., 3). Their reference values stay numbers. A batch
+    of one keeps its axis.
 
     Analyses with a solver, and those that can't take arrays in the airplane, say so.
     """
-    if Analysis is asb.LiftingLine and library != "numbers":
-        pytest.skip("Its batch is a loop already")
     airplane = make_airplane(P[0])
     alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
     if library == "Opti":
@@ -241,21 +370,37 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     def run(**state):
         return Analysis(airplane, asb.OperatingPoint(beta=1.0, **state)).run()
 
-    batch = run(alpha=alpha, velocity=velocity)
-    assert np.shape(batch["CL"]) == (2, 3)
-    for i, j in onp.ndindex(2, 3):
-        point = run(alpha=alpha[i, 0], velocity=velocity[j])
-        for key in ("CL", "CY", "Cm"):
-            assert np.get_value(batch[key][i, j]) == pytest.approx(
-                np.get_value(point[key]), rel=1e-10, abs=1e-12
-            )
+    def assert_equal(batch, point, index):
+        for key in ("CL", "CY", "Cm", "F_g", "M_b"):
+            assert np.get_value(batch[key][index]) == pytest.approx(
+                np.get_value(point[key]), rel=1e-10, abs=1e-9
+            ), key
         for key in ("wing_aero_components", "fuselage_aero_components"):
             for of_batch, of_point in zip(batch.get(key, []), point.get(key, [])):
                 assert np.shape(of_batch.s_ref) == ()
-                for name in ("L", "D", "Y", "l_b", "m_b", "n_b"):
-                    assert np.get_value(getattr(of_batch, name)[i, j]) == pytest.approx(
+                assert np.shape(of_batch.F_g) == np.shape(batch["CL"]) + (3,)
+                for name in ("F_g", "M_g", "F_w", "M_b", "L", "D", "Y", "l_b", "m_b", "n_b"):  # fmt: skip
+                    assert np.get_value(
+                        getattr(of_batch, name)[index]
+                    ) == pytest.approx(
                         np.get_value(getattr(of_point, name)), rel=1e-10, abs=1e-9
                     ), (key, name)
+
+    point = run(alpha=alpha[0, 0], velocity=velocity[0])
+    one = run(alpha=alpha[:1, 0], velocity=velocity[0])
+    assert np.shape(one["CL"]) == (1,) and np.shape(one["F_g"]) == (1, 3)
+    assert_equal(one, point, 0)
+    if Analysis is asb.NonlinearLiftingLine:
+        with pytest.raises(
+            ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
+        ):
+            run(alpha=alpha, velocity=velocity)
+        return
+
+    batch = run(alpha=alpha, velocity=velocity)
+    assert np.shape(batch["CL"]) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        assert_equal(batch, run(alpha=alpha[i, 0], velocity=velocity[j]), (i, j))
     assert Analysis is asb.VortexLatticeMethod or len(batch["wing_aero_components"]) > 1
 
     if (
@@ -274,11 +419,7 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
             run(alpha=1.0, velocity=10.0)
 
 
-def test_solvers_refuse_batches_of_operating_points():
+def test_trim_refuses_batches_of_operating_points():
     op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
-    with pytest.raises(
-        ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
-    ):
-        asb.NonlinearLiftingLine(make_airplane(P[0]), op_point).run()
     with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
         asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

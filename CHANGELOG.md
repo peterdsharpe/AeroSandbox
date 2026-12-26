@@ -42,6 +42,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
 This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
 
+It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
+
 ### What is new
 
 - **Variables are arrays.** The variables of `Opti`, and all formulas with them, have the shapes, indices, and functions of NumPy's arrays, with any number of dimensions. For example, `opti.variable(init_guess=np.ones((5, 20)))` is a table, and `for row in A:`, `np.vstack()`, and `np.median()` work. If you print one, you see its shape and its initial guess. Most functions of plain NumPy work with them, too.
@@ -53,8 +55,8 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - **No `opti=opti` needed.** Analyses such as `Trim`, `BladeElementMomentum`, and `AeroelasticAnalysis`, and also `motor_propeller_battery_performance()`, find the problem of the variables in their inputs by themselves.
 - **Slopes of your own functions:** `np.gradient_of(f, x)` is the derivative of `f` at `x`, also for a variable `x`. So a limit on a slope no longer needs CasADi: `opti.subject_to(np.gradient_of(drag, airspeed) >= 50)`.
 - **OpenVSP:** `asb.Airplane.from_OpenVSP()` reads OpenVSP models (`.vsp3`), and `airplane.export_OpenVSP()` writes them, without OpenVSP. Propellers become disks; control surfaces, hollow bodies, and meshes are left out, with a warning.
-- **Flight conditions of any shape:** the inputs of `asb.OperatingPoint` combine as in NumPy: `velocity` of shape `(3,)` and `alpha` of shape `(2, 1)` give results of shape `(2, 3)` in `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine` (which no longer needs a loop of yours), NeuralFoil's `get_aero_from_neuralfoil()`, and the axes conversions of `OperatingPoint`. A batch of one keeps its axis. `NonlinearLiftingLine` and `Trim` refuse batches of two or more axes, and the analyses other than `AeroBuildup` refuse arrays in the airplane, with a message that says what to do.
-- **One table of results:** the same names, units, and shapes in all analyses of an airplane, in the new guide "Results of the analyses". Forces and moments (`F_g`, `M_b`, ...) are arrays whose last axis is xyz, of shape `(..., 3)`. `LiftingLine` gives `"wing_aero_components"`, the results of each wing, as `AeroBuildup` does. `"CD_profile"` and `"CD_induced"` come with `"D_profile"` and `"D_induced"`.
+- **Flight conditions of any shape:** the inputs of `asb.OperatingPoint` combine as in NumPy: `velocity` of shape `(3,)` and `alpha` of shape `(2, 1)` give results of shape `(2, 3)` in `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine` (which no longer needs a loop of yours), NeuralFoil's `get_aero_from_neuralfoil()`, and the axes conversions of `OperatingPoint`. A batch of one keeps its axis, also in `NonlinearLiftingLine`, which gave a single point. `NonlinearLiftingLine` refuses larger batches, and `Trim` batches of two or more axes, and the analyses other than `AeroBuildup` refuse arrays in the airplane, with a message that says what to do.
+- **One table of results:** the same names, units, and shapes in all analyses of an airplane, in the new guide "Results of the analyses". Forces and moments (`F_g`, `M_b`, ...) are arrays whose last axis is xyz, of shape `(..., 3)`, also those of each wing and fuselage (`aero["wing_aero_components"][0].F_g`). `LiftingLine` gives `"wing_aero_components"`, the results of each wing, as `AeroBuildup` does. `"CD_profile"` and `"CD_induced"` come with `"D_profile"` and `"D_induced"`.
 - **Many airplanes at once:** `torch.vmap()` and `jax.vmap()` run the geometry, `AeroBuildup`, `VortexLatticeMethod`, and `LiftingLine` for a batch of different airplanes of the same layout, with a loop's results. A batch whose airplanes differ in the layout, such as in whether a wing crosses y = 0, raises an error, and so do analyses with a solver under `torch.vmap()`. Within `jax.jit()`, the moments of `AeroBuildup` can differ by up to about 1%. See the guide "Thousands of different airplanes at once".
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. For two or more, the argument `axis` says which one is time: `axis=0` for a trajectory of vectors of shape `(n, 3)`.
 - **Speed:** `AeroBuildup` with numbers takes about a third less time than in 4.4 for a small airplane. Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes about 17% less time and 30% less memory.
@@ -63,13 +65,14 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
+- **Objects are trees of numbers for PyTorch and JAX:** `torch.func.grad(f)(airplane)` and `jax.grad(f)(airplane)` give an airplane of the derivatives of `f` by each number in it, `torch.vmap(f)` takes a batch of airplanes as one airplane whose numbers have an axis more, and `jax.jit(f)` compiles a function of an airplane once for all airplanes of the same layout. Numbers and arrays are the leaves, integers too, as in JAX; objects store integers as floats, also in lists, tuples, dictionaries, and files from before, except booleans and counts. Names, flags, functions, counts such as `spanwise_resolution`, options, and the exponents `N1` and `N2` of a `KulfanAirfoil` stay fixed. This holds for all AeroSandbox objects. AeroSandbox imports neither library: import it before you make the objects that you pass to it. See the guide "Thousands of different airplanes at once".
 - **One closed surface of the airplane:** `airplane.closed_surface()` joins the wings and fuselages into one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate, and writes it as STL, OBJ, PLY, GLB, or VTP. Its points have derivatives by the airplane's dimensions in PyTorch, JAX, and `Opti`. It needs `manifold3d`, now in `aerosandbox[full]`.
 
 ### What can change a model without an error
 
 To find these, compare the number of constraints (`opti.ng`) and the objective with 4.4 and with this version. `opti.ng` now also counts constraints in which no variable is left, such as `0 * x <= 1`.
 
-- **`aero["F_g"][0]` of a batch of flight conditions is the vector of the first one.** It was the x-components of all. Write `aero["F_g"][..., 0]`. The same holds for the other vectors of the results. `dyn.add_force(*aero["F_w"], axes="wind")` for a trajectory of exactly three points passes its three vectors without an error: write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
+- **`aero["F_g"][0]` of a batch of flight conditions is the vector of the first one.** It was the x-components of all. Write `aero["F_g"][..., 0]`. The same holds for the other vectors of the results, and for those of each wing and fuselage, such as `aero["wing_aero_components"][0].F_g`. `dyn.add_force(*aero["F_w"], axes="wind")` for a trajectory of exactly three points passes its three vectors without an error: write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 - **`A[0]` of a matrix `A` is a row.** It was one element. The same goes for `A[-1]` and `A[1:]`. For one element, write `A[0, 0]`.
 - **`A * x`, for a square matrix `A` and a vector `x`,** multiplies each column by an element of `x`, as in NumPy. It was each row. The same goes for `+`, `-`, `/`, and comparisons. For the old result, write `A * x[:, None]`. If the matrix is not square, this is an error now. `A @ x` stays.
 - **`x @ x.T` of a vector is a number.** It was a matrix: write `np.outer(x, x)`.
@@ -80,6 +83,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - **The dual variable of `opti.bounded(a, x, b)`** is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
 - **`NonlinearLiftingLine.run()` with `opti=`** adds its equations to that problem. It used to solve the problem.
 - `a += x`, for an array of numbers `a` and a variable `x`, makes a new array. Other names of the old one then contain NaN, or, if it contains integers, the old values.
+- **Copies share nothing that can change.** `copy()` was shallow, so changing the chord of a cross-section of a copied wing changed the original, too. The objects that `translate()`, `subdivide_sections()`, and `deform()` of wings and fuselages, `normalize()` and `set_TE_thickness()` of a `KulfanAirfoil`, and `2 * mass_props` return shared airfoils, arrays, or options with the original. Now their lists, dictionaries, NumPy arrays, and AeroSandbox objects are copies, too. Variables of an `Opti`, tensors of PyTorch (with their gradients), and arrays of JAX stay the same, so a copy is part of the same problem. `deepcopy()` is now the same as `copy()`, with a `DeprecationWarning`, and will go.
 - `sol(x)` gives the initial guess of a variable that the problem does not use. It was NaN or an error. `opti.check()` lists such variables.
 
 ### What gives an error now
@@ -106,6 +110,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.
 - `Airplane.with_control_deflections()` with a name that no control surface has, such as a typing error. In 4.5, this was a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
+- Six modules that no project used are gone: `aerodynamics.aero_3D.linear_potential_flow` (unfinished), `visualization.carpet_plot_utils`, `dynamics.utilities.lti_systems`, `geometry.airfoil.default_airfoil_aerodynamics` (use `Airfoil.get_aero_from_neuralfoil()`), `tools.sympy_interactive`, and the script `geometry.airfoil.airfoil_database.utils.convert_all_files_to_ascii`.
 
 **Values of variables**
 
@@ -132,7 +137,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 
 **Code that uses CasADi**
 
-- Variables have the methods of NumPy's arrays, not those of `casadi.MX`: write `x.size` for `x.numel()`. `isinstance(x, casadi.MX)` is still true for them, and CasADi's own functions, such as `casadi.vertcat(x, y)`, still take them.
+- Variables have the methods of NumPy's arrays, not those of `casadi.MX`: write `x.size` for `x.numel()`. `isinstance(x, casadi.MX)` is false for them: to leave out what has no variable in it, ask `np.is_symbolic(x)`. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take them.
 - `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array.
 - `aerosandbox.numpy` no longer takes the type `casadi.SX`. `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
 - CasADi does not take our `Opti` in place of its own, as in `casadi.Opti.value(opti, x)`, and `isinstance(opti, casadi.Opti)` is false.

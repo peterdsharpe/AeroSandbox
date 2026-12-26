@@ -1,3 +1,4 @@
+import copy
 import functools
 import re
 from typing import Any, Callable
@@ -6,10 +7,10 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     _float_results,
     _Results,
+    _runs_on_batches,
     check_options,
     find_in,
     map_tensors,
-    runs_on_batches,
 )
 from aerosandbox.performance import OperatingPoint
 
@@ -85,7 +86,7 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
-    @runs_on_batches()
+    @_runs_on_batches()
     @_prepares_airplane
     def run_with_stability_derivatives(
         self,
@@ -220,7 +221,7 @@ class _StabilityDerivatives:
         results = self.run()
         incremented_results = {}
         for name, op_point in incremented_op_points.items():
-            analysis = self.copy()
+            analysis = copy.copy(self)
             analysis.op_point = op_point
             # Past stall, there can be several solutions. So start from the one that was found.
             # (The `run()` of a subclass may not have any.)

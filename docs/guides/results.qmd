@@ -27,7 +27,7 @@ lift = -aero["F_w"][..., 2]  # The z-component at each flight condition, as aero
 
 So `aero["F_w"][0]` is the vector of the first flight condition. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 
-`LiftingLine` runs once for each flight condition of a batch. `NonlinearLiftingLine` and `Trim`, which contain a solver, take no batch of two or more axes, and say so. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
+`LiftingLine` runs once for each flight condition of a batch. `NonlinearLiftingLine` takes a batch of one flight condition only, and `Trim`, a vector of them: both contain a solver, and say so. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
 
 ## The table {#sec-results-table}
 
@@ -45,7 +45,7 @@ So `aero["F_w"][0]` is the vector of the first flight condition. To pass the thr
 | `"analysis_confidence"` | the lowest confidence of NeuralFoil in any airfoil, from 0 to 1 | - | `(...)` | A |
 | `"CL_over_CD"` | lift-to-drag ratio | - | `(...)` | N |
 | `"residuals"` | how far each equation of the solver is from zero | - | | N |
-| `"wing_aero_components"` | the results of each wing, in a list: `.F_g`, `.L`, `.D`, ... | | | A, L |
+| `"wing_aero_components"` | the results of each wing, in a list, with the same names as attributes: `.F_g`, `.M_b`, ... of shape `(..., 3)`, and `.L`, `.D`, `.m_b`, ... of shape `(...)` | | | A, L |
 | `"fuselage_aero_components"` | the same for each fuselage | | | A, L |
 
 `run_with_stability_derivatives()` adds the derivatives, per radian, of `"CL"`, `"CD"`, `"CY"`, `"Cl"`, `"Cm"`, and `"Cn"` with respect to alpha, beta, and the nondimensional rates: `"CLa"`, `"Cmq"`, `"Cnr"`, and so on (see [Stability derivatives](stability-derivatives.qmd)). With them come the neutral points `"x_np"` and `"x_np_lateral"` [m], of shape `(...)`. AVL has these, too, and also keys of its own, such as `"CDff"` and `"e"` (see [AVL](avl.qmd)).
@@ -60,4 +60,4 @@ An old name raises a `KeyError` that gives the new one, also with `aero.get()`. 
 | `"CDp"`, the profile drag (no error) | `"CD_profile"` | `NonlinearLiftingLine` |
 | `"wing_aero"`, all wings together | `"wing_aero_components"`, one for each wing | `LiftingLine` |
 | `"Xnp"` | `"x_np"` | `AVL` |
-| `"F_g"` and the other vectors as lists of `[x, y, z]` | arrays whose last axis is xyz | all |
+| `"F_g"` and the other vectors as lists of `[x, y, z]`, also `.F_g` of each wing and fuselage | arrays whose last axis is xyz | all |

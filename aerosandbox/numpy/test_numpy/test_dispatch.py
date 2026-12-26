@@ -152,18 +152,24 @@ def test_old_name():
         assert not np.is_casadi_type(onp.ones(2))
 
 
-def test_unknowns_pass_for_matrices_of_casadi():
-    """Scripts from before version 5 ask for `isinstance(x, casadi.MX)`, for example to leave out constant residuals."""
+def test_unknowns_are_not_matrices_of_casadi():
+    """
+    They have NumPy's shapes, so code that treats CasADi's matrices in a way of its own, such as NeuralFoil's, must not
+    take them for these, also after a solve. CasADi's own functions take them. To leave out constant residuals, as some
+    scripts from before version 5 did with `isinstance(r, casadi.MX)`, ask `np.is_symbolic(r)`.
+    """
+    asb.Opti().solve(verbose=False)
     opti = asb.Opti()
     x = opti.variable(init_guess=[1, 2])
     residuals = [x[0] - 3, 0.0, x[1] * x[0] - 6]
-    opti.subject_to([r == 0 for r in residuals if isinstance(r, cas.MX)])
+    opti.subject_to([r == 0 for r in residuals if np.is_symbolic(r)])
     assert opti.ng == 2
     assert opti.solve(verbose=False)(x) == pytest.approx([3, 2])
 
-    assert not isinstance(x, (onp.ndarray, cas.DM, cas.SX, float))
+    assert not isinstance(x, (cas.MX, onp.ndarray, cas.DM, cas.SX, float))
+    assert cas.vertcat(x, x[0]).shape == (3, 1)
     for y in (copy.copy(x), copy.deepcopy([x])[0], 2 * x):
-        assert isinstance(y, cas.MX) and type(y) is type(x)
+        assert type(y) is type(x)
     with cas.global_pickle_context():
         saved = pickle.dumps(2 * x)
     with cas.global_unpickle_context():

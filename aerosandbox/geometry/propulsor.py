@@ -5,7 +5,6 @@ from aerosandbox.geometry.signed_distance import _rolling_ball
 from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
-import copy
 
 
 class Propulsor(AeroSandboxObject):
@@ -269,7 +268,7 @@ class Propulsor(AeroSandboxObject):
         Propulsor
             A copy of this propulsor, translated by `xyz`.
         """
-        new_propulsor = copy.deepcopy(self)
+        new_propulsor = self.copy()
         new_propulsor.xyz_c = new_propulsor.xyz_c + np.array(xyz)
         return new_propulsor
 

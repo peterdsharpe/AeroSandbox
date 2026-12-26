@@ -494,10 +494,6 @@ reference:
         - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
         - {name: DynamicsRigidBody2DBody, include_inherited: true}
         - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
-        - kind: page
-          path: dynamics.utilities.lti_systems
-          summary: {name: dynamics.utilities.lti_systems, desc: "The largest speed or acceleration of an oscillation."}
-          contents: [dynamics.utilities.lti_systems.peak_of_harmonic_oscillation]
 
     - title: Missions, rules and costs
       desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.
@@ -721,14 +717,11 @@ reference:
             - tools.python.lazy_import
         - kind: page
           path: visualization
-          summary: {name: visualization, desc: "3D figures with Plotly, and helpers for carpet plots."}
+          summary: {name: visualization, desc: "3D figures with Plotly."}
           contents:
             - visualization.plotly_Figure3D.Figure3D
             - visualization.plotly.plot_point_cloud
             - visualization.plotly.spy
-            - visualization.carpet_plot_utils.patch_nans
-            - visualization.carpet_plot_utils.remove_nans
-            - visualization.carpet_plot_utils.time_limit
         - docs
         - run_tests
 

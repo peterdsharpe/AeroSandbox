@@ -1,7 +1,8 @@
+import copy
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import runs_on_batches
+from aerosandbox.common import _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
@@ -26,7 +27,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _get_sections,
     _SpanwiseLoads,
 )
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -99,6 +100,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>> loads = analysis.get_spanwise_loads(wing=my_airplane.wings[0])
     >>> analysis.draw()
     """
+
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
@@ -268,7 +272,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             + "\n)"
         )
 
-    @runs_on_batches()
+    @_runs_on_batches()
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """
@@ -1075,7 +1079,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         for (name, op_point), solution in zip(
             incremented_op_points.items(), solutions[1:]
         ):
-            analysis = self.copy()
+            analysis = copy.copy(self)
             analysis.op_point = op_point
             incremented_results[name] = analysis._save_solution(solution)
         return self._save_solution(solutions[0]), incremented_results

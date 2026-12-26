@@ -324,6 +324,19 @@ def test_memory():
     assert len(_block.newest_runs.results) == 0
 
 
+def test_neuralfoil_itself_takes_variables():
+    """
+    NeuralFoil has a way of its own for CasADi's matrices, whose shapes differ. A variable must not pass for one, also
+    after a solve, when CasADi is loaded.
+    """
+    asb.Opti().solve(verbose=False)
+    k = asb.KulfanAirfoil("naca0012").kulfan_parameters
+    w = asb.Opti().variable(init_guess=k["upper_weights"])
+    aero = neuralfoil.get_aero_from_kulfan_parameters(dict(k, upper_weights=w), alpha=5, Re=1e6)
+    expected = neuralfoil.get_aero_from_kulfan_parameters(k, alpha=5, Re=1e6)
+    assert asb.numpy.get_value(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-12)
+
+
 def test_functions_of_users():
     """Outside of an optimization, graphs stay graphs, so CasADi can save them and expand them to SX."""
     alpha = cas.MX.sym("alpha")

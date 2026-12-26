@@ -6,7 +6,7 @@ import warnings
 from pathlib import Path
 
 import aerosandbox.numpy as np
-from aerosandbox.aerodynamics.aero_3D.results import as_vectors
+from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
