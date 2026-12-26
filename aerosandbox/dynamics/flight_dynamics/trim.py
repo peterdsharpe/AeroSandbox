@@ -4,6 +4,7 @@ from typing import Any, Callable, Sequence
 import numpy as _onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
 from aerosandbox.geometry import Airplane
@@ -264,13 +265,9 @@ class Trim(ImplicitAnalysis):
                 **trim.deflections,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
-            step = 0.01  # [deg]
-            differences = [
-                trim._get_errors_at(*inputs, x + step * direction)
-                - trim._get_errors_at(*inputs, x - step * direction)
-                for direction in _onp.eye(len(unknowns))
-            ]
-            jacobian = _onp.stack(differences, axis=2) / (2 * step)
+            # Each operating point's errors depend on its own unknowns only
+            jacobian = jacobian_of(lambda x: trim._get_errors_at(*inputs, x), x)
+            jacobian = _onp.einsum("imik->imk", jacobian)
             get_errors(np.differentiate_root(get_errors, x, jacobian))
             return
 
