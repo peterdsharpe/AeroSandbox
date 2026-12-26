@@ -1,3 +1,5 @@
+import functools
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
@@ -1972,35 +1974,75 @@ def test_airfoil_with_its_own_method(monkeypatch):
     assert jacobian @ step == pytest.approx(difference, rel=1e-3)
 
 
-@pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
-def test_airfoil_method_that_takes_only_scalars(alpha):
+@pytest.mark.parametrize(
+    "alpha, Analysis",
+    [
+        (2, asb.AeroBuildup),
+        (np.linspace(-2, 6, 3), asb.AeroBuildup),
+        (2, functools.partial(asb.LiftingLine, spanwise_resolution=1)),
+    ],
+    ids=["AeroBuildup", "AeroBuildup, 3 points", "LiftingLine"],
+)
+def test_airfoil_method_that_takes_only_scalars(alpha, Analysis):
     """
-    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives. For several, it
-    is called for each of them if it does not take arrays.
+    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives, which then come
+    from finite differences, with a warning. For several, it is called for each of them if it does not take arrays.
+    `Trim` works with it, too.
     """
 
     class AirfoilWithStallDrag(asb.Airfoil):
         def get_aero_from_neuralfoil(self, alpha, **kwargs):
             aero = super().get_aero_from_neuralfoil(alpha=alpha, **kwargs)
-            if alpha > 10:
+            if float(alpha) > 10:
                 aero["CD"] += 0.1
             return aero
 
-    def get_aero(airfoil):
+    def make_airplane(airfoil):
         wing = asb.Wing(
             symmetric=True,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 3)
             ],
         )
-        return asb.AeroBuildup(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=alpha)
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=[3, y, 0],
+                    chord=0.5,
+                    airfoil=asb.Airfoil("naca0010"),
+                    control_surfaces=[asb.ControlSurface(name="e")],
+                )
+                for y in (0, 1)
+            ],
+        )
+        return asb.Airplane(wings=[wing, tail])
+
+    def get_aero(airfoil):
+        return Analysis(
+            make_airplane(airfoil), asb.OperatingPoint(velocity=20, alpha=alpha)
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))
-    aero = get_aero(AirfoilWithStallDrag("naca2412"))
+    with pytest.warns(UserWarning, match="needs numbers"):
+        aero = get_aero(AirfoilWithStallDrag("naca2412"))
     for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
+
+    if np.ndim(alpha) == 0:
+        trims = [
+            asb.Trim(
+                airplane=make_airplane(airfoil),
+                op_point=asb.OperatingPoint(velocity=20),
+                mass_props=asb.MassProperties(mass=20, x_cg=0.4),
+                controls=["e"],
+                analysis=Analysis,
+            )
+            for airfoil in (asb.Airfoil("naca2412"), AirfoilWithStallDrag("naca2412"))
+        ]
+        assert np.get_value(trims[1].op_point.alpha) == pytest.approx(
+            np.get_value(trims[0].op_point.alpha), rel=1e-6
+        )
 
 
 def test_airfoil_method_with_a_value_for_each_operating_point():

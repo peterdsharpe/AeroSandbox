@@ -5,7 +5,9 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
 from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
@@ -251,9 +253,19 @@ class Trim(ImplicitAnalysis):
         example = analysis(airplane=airplane, op_point=op_point)
         is_exact = getattr(example, "_has_exact_derivatives", lambda: False)()
 
-        def get_jacobian(x, errors, get_errors=get_errors):
-            if is_exact:
+        def get_exact_jacobian(get_errors, x):
+            """The exact Jacobian, or None if an airfoil's own method needs numbers. Then, differences, with a warning."""
+            nonlocal is_exact
+            try:
                 return _get_jacobian_of_points(get_errors, x)
+            except NoValueYet as error:
+                _warn_of_differences(error, "Jacobian in `Trim`", stacklevel=6)
+                is_exact = False
+                return None
+
+        def get_jacobian(x, errors, get_errors=get_errors):
+            if is_exact and (jacobian := get_exact_jacobian(get_errors, x)) is not None:
+                return jacobian
             step = 0.01  # [deg]; large enough for AVL, whose output is rounded
             return _onp.stack(
                 [
@@ -285,11 +297,12 @@ class Trim(ImplicitAnalysis):
                 **trim.deflections,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
+            jacobian = None
             if is_exact:
-                jacobian = _get_jacobian_of_points(
+                jacobian = get_exact_jacobian(
                     functools.partial(trim._get_errors_at, *inputs), x
                 )
-            else:
+            if jacobian is None:
                 step = 0.01  # [deg]
                 differences = [
                     trim._get_errors_at(*inputs, x + step * direction)

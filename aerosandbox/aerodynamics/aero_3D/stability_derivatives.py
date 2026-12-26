@@ -39,6 +39,21 @@ def _get_own_airfoil_method(error: Exception) -> str | None:
     return method
 
 
+def _warn_of_differences(error: NoValueYet, what: str, stacklevel: int) -> None:
+    """
+    Warn that `what` comes from finite differences, if `error` came from an airfoil's own method that needs numbers, or
+    else raise it. Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own
+    method that needs numbers, and may run another program.
+    """
+    method = _get_own_airfoil_method(error)
+    if method is None:
+        raise error
+    warnings.warn(
+        f"{method} needs numbers, so its {what} come from finite differences; write it with np.where() for exact ones.",
+        stacklevel=stacklevel,
+    )
+
+
 def _get_single_precision(x):
     """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
     if np.library_of(x) in ("torch", "jax") and re.search(
@@ -202,16 +217,7 @@ class _StabilityDerivatives:
             try:
                 results, derivatives = self._run_with_derivatives(coefficients, radians)
             except NoValueYet as error:
-                method = _get_own_airfoil_method(error)
-                if method is None:
-                    raise
-                # Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own
-                # method that needs numbers, and may run another program. These are finite differences.
-                warnings.warn(
-                    f"{method} needs numbers, so its stability derivatives come from finite differences; write it with "
-                    "np.where() for exact ones.",
-                    stacklevel=4,
-                )
+                _warn_of_differences(error, "stability derivatives", stacklevel=5)
         if derivatives is None:
             results, derivatives = self._get_differences(coefficients, radians, dtype)
 

@@ -26,10 +26,12 @@ import numpy as np
 
 
 class _NewestRuns(threading.local):
-    """Results of `model.run()` for its arguments, from the oldest to the newest. Each thread has its own."""
+    """Results of `model.run()` (and `model.tensors()`) for their arguments, from the oldest to the newest. Each thread has its
+    own."""
 
     def __init__(self):
         self.results = {}
+        self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
         """
@@ -56,7 +58,6 @@ class _NewestRuns(threading.local):
 
 
 newest_runs = _NewestRuns()
-_newest_tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
 _blocks = {}
 _live = weakref.WeakValueDictionary()  # All blocks, by the hash of their function of CasADi
 _kept = set()  # Blocks in expressions that users got, which do not keep them alive
@@ -72,6 +73,7 @@ def keep_blocks(expression: cas.MX) -> None:
 def forget_runs():
     """Free the memory of the results of the last evaluations."""
     newest_runs.results.clear()
+    newest_runs.tensors.clear()
 
 
 def has_callbacks(expression: cas.MX) -> bool:
@@ -307,11 +309,12 @@ class _Tensor(cas.Callback):
     def eval_buffer(self, arg, res):
         n, model, active = self.key
         key = bytes(arg[0]), n, model, active
-        if key not in _newest_tensors:
-            if len(_newest_tensors) >= 8:
-                del _newest_tensors[next(iter(_newest_tensors))]
+        tensors = newest_runs.tensors
+        if key not in tensors:
+            if len(tensors) >= 8:
+                del tensors[next(iter(tensors))]
             with np.errstate(all="ignore"):
-                _newest_tensors[key] = model.tensors(*key[:2], active)
-        D = _newest_tensors[key][self.order]
+                tensors[key] = model.tensors(*key[:2], active)
+        D = tensors[key][self.order]
         np.frombuffer(res[0])[:] = np.reshape(D, (n, self.width)).T.ravel()
         return 0
