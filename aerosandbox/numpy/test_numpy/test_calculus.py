@@ -34,6 +34,8 @@ def test_differences_of_angles(to_array):
 def test_gradient_two_points():
     for x in ([0.0, 2.0], cas.DM([0.0, 2.0])):
         assert np.gradient(cas.DM([1.0, 5.0]), x) == pytest.approx(2)
+        with pytest.raises(ValueError, match="at least 3 points"):
+            np.gradient(cas.DM([1.0, 5.0]), x, n=2)
 
 
 @pytest.mark.filterwarnings("ignore::PendingDeprecationWarning")
