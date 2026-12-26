@@ -6,14 +6,15 @@ arrays and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.arithmetic_monadic import sum, abs
-from aerosandbox.numpy.determine_type import (
+from aerosandbox.numpy._arithmetic_monadic import sum, abs
+from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _casadi_axis,
-    is_casadi_type,
+    _renamed_arguments,
+    is_symbolic,
 )
 from aerosandbox.numpy.array import _to_casadi, asarray, max, min, ravel
-from aerosandbox.numpy.linalg_top_level import dot
+from aerosandbox.numpy._linalg_top_level import dot
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar, VectorLike
 from numpy.linalg import *
 from typing import cast
@@ -45,7 +46,7 @@ def inner(x: VectorLike, y: VectorLike, manual: bool = False) -> Scalar:
     if manual:
         return sum([xi * yi for xi, yi in zip(x, y)])
 
-    if not is_casadi_type([x, y], recursive=True):
+    if not is_symbolic([x, y], recursive=True):
         return _onp.inner(x, y)
 
     else:
@@ -85,20 +86,21 @@ def outer(x: VectorLike, y: VectorLike, manual: bool = False) -> Array:  # type:
     if manual:
         return [[xi * yi for yi in y] for xi in x]
 
-    if not is_casadi_type([x, y], recursive=True):
+    if not is_symbolic([x, y], recursive=True):
         return _onp.outer(x, y)
 
     else:
         return ravel(_to_casadi(x)) @ ravel(_to_casadi(y)).T
 
 
+@_renamed_arguments(A="a")
 @_accepts_numpy_arguments(_onp.linalg.solve)
-def solve(A: ArrayLike, b: ArrayLike) -> Array:
+def solve(a: ArrayLike, b: ArrayLike) -> Array:
     """Solve the linear system Ax=b for x.
 
     Parameters
     ----------
-    A : ArrayLike, shape (M, M)
+    a : ArrayLike, shape (M, M)
         Coefficient matrix.
     b : ArrayLike, shape (M,) or (M, N)
         Right-hand side vector or matrix.
@@ -106,52 +108,53 @@ def solve(A: ArrayLike, b: ArrayLike) -> Array:
     Returns
     -------
     Array, shape (M,) or (M, N)
-        Solution to the system ``A @ x = b``.
+        Solution to the system ``a @ x = b``.
 
     See Also
     --------
     numpy.linalg.solve : https://numpy.org/doc/stable/reference/generated/numpy.linalg.solve.html
     """
-    A = asarray(A)
+    a = asarray(a)
     b = asarray(b)
-    if not is_casadi_type([A, b]):
-        A_np = cast(_onp.ndarray, A)
+    if not is_symbolic([a, b]):
+        A_np = cast(_onp.ndarray, a)
         b_np = cast(_onp.ndarray, b)
         return _onp.linalg.solve(A_np, b_np)
 
-    if any(isinstance(x, _cas.SX) for x in (A, b)):
-        return _cas.solve(A, b)
+    if any(isinstance(x, _cas.SX) for x in (a, b)):
+        return _cas.solve(a, b)
 
     # If no solver is named, CasADi up to 3.8.2 takes special ones for triangular matrices, whose derivatives are wrong:
     # https://github.com/casadi/casadi/pull/4553
-    return _cas.solve(A, b, "qr")
+    return _cas.solve(a, b, "qr")
 
 
+@_renamed_arguments(A="a")
 @_accepts_numpy_arguments(_onp.linalg.inv)
-def inv(A: ArrayLike) -> Array:
+def inv(a: ArrayLike) -> Array:
     """Compute the inverse of a matrix.
 
     Parameters
     ----------
-    A : ArrayLike, shape (M, M)
+    a : ArrayLike, shape (M, M)
         Matrix to be inverted.
 
     Returns
     -------
     Array, shape (M, M)
-        Inverse of the matrix ``A``.
+        Inverse of the matrix ``a``.
 
     See Also
     --------
     numpy.linalg.inv : https://numpy.org/doc/stable/reference/generated/numpy.linalg.inv.html
     """
-    A = asarray(A)
-    if not is_casadi_type(A):
-        A_np = cast(_onp.ndarray, A)
+    a = asarray(a)
+    if not is_symbolic(a):
+        A_np = cast(_onp.ndarray, a)
         return _onp.linalg.inv(A_np)
 
     else:
-        return solve(A, _onp.eye(A.shape[0]))
+        return solve(a, _onp.eye(a.shape[0]))
 
 
 @_accepts_numpy_arguments(_onp.linalg.pinv)
@@ -173,7 +176,7 @@ def pinv(A: ArrayLike) -> Array:
     numpy.linalg.pinv : https://numpy.org/doc/stable/reference/generated/numpy.linalg.pinv.html
     """
     A = asarray(A)
-    if not is_casadi_type(A):
+    if not is_symbolic(A):
         A_np = cast(_onp.ndarray, A)
         return _onp.linalg.pinv(A_np)
 
@@ -207,7 +210,7 @@ def det(A: ArrayLike) -> Scalar:
     so it is only practical for small matrices (M up to 7 or so).
     """
     A = asarray(A)
-    if not is_casadi_type(A):
+    if not is_symbolic(A):
         A_np = cast(_onp.ndarray, A)
         return _onp.linalg.det(A_np)
 
@@ -255,7 +258,7 @@ def norm(
     numpy.linalg.norm : https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html
     """
     x = asarray(x)
-    if not is_casadi_type(x):
+    if not is_symbolic(x):
         x_np = cast(_onp.ndarray, x)
         return _onp.linalg.norm(x_np, ord=ord, axis=axis, keepdims=keepdims)
 

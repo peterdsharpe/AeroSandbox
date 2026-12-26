@@ -335,7 +335,7 @@ class AeroSandboxObject(ABC):
         def convert(item):
             """Convert CasADi symbolic types to numeric values recursively."""
             # If it can be converted, do the conversion.
-            if np.is_casadi_type(item, recursive=False):
+            if np.is_symbolic(item, recursive=False):
                 return sol(item)
 
             t = type(item)

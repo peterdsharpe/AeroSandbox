@@ -153,7 +153,7 @@ class InterpolatedModel(SurrogateModel):
         if isinstance(self.x_data_coordinates, dict):
 
             def get_shape(value):
-                if np.is_casadi_type(value, recursive=False):
+                if np.is_symbolic(value, recursive=False):
                     if value.shape[1] == 1:
                         return (np.length(value),)
 

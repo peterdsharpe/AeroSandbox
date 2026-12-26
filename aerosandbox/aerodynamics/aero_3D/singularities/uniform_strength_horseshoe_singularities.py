@@ -140,7 +140,7 @@ def calculate_induced_velocity_horseshoe(
     # Handle the special case where the field point is on one of the legs (either bound or trailing)
     def smoothed_inv(x, radius=vortex_core_radius):
         """Approximate 1/x with a function that sharply goes to 0 in the x -> 0 limit."""
-        if np.is_casadi_type(radius) or np.any(radius != 0):
+        if np.is_symbolic(radius) or np.any(radius != 0):
             return x / (x**2 + radius**2)
         else:
             return 1 / x

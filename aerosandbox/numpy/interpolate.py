@@ -7,8 +7,8 @@ work with both NumPy arrays and CasADi symbolic arrays.
 from functools import lru_cache as _lru_cache
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
-from aerosandbox.numpy.arithmetic_monadic import abs
+from aerosandbox.numpy._determine_type import is_symbolic
+from aerosandbox.numpy._arithmetic_monadic import abs
 from aerosandbox.numpy.array import (
     _to_casadi,
     array,
@@ -19,9 +19,9 @@ from aerosandbox.numpy.array import (
     reshape,
     zeros_like,
 )
-from aerosandbox.numpy.arithmetic_dyadic import mod as _mod
-from aerosandbox.numpy.conditionals import where
-from aerosandbox.numpy.logicals import all, any, clip, logical_or
+from aerosandbox.numpy._arithmetic_dyadic import mod as _mod
+from aerosandbox.numpy._conditionals import where
+from aerosandbox.numpy._logicals import all, any, clip, logical_or
 from aerosandbox.numpy.typing import (
     Vectorizable,
     Array,
@@ -75,7 +75,7 @@ def interp(
     --------
     numpy.interp : https://numpy.org/doc/stable/reference/generated/numpy.interp.html
     """
-    if not is_casadi_type([x, xp, fp], recursive=True):
+    if not is_symbolic([x, xp, fp], recursive=True):
         return _onp.interp(x=x, xp=xp, fp=fp, left=left, right=right, period=period)
 
     else:
@@ -84,7 +84,7 @@ def interp(
             xp = _onp.array(xp).reshape(-1)
         fp = ravel(_to_casadi(fp))
         x = asarray(x)
-        if not is_casadi_type(x):
+        if not is_symbolic(x):
             x = _onp.asarray(x, dtype=float)
 
         shape = _onp.shape(x)
@@ -93,7 +93,7 @@ def interp(
         if period is not None:
             period = abs(period)
             x = _mod(x, period)
-            if not is_casadi_type(xp):  # Symbolic `xp` can't be sorted.
+            if not is_symbolic(xp):  # Symbolic `xp` can't be sorted.
                 xp = _onp.mod(xp, period)
                 order = [int(i) for i in _onp.argsort(xp)]
                 xp = xp[order]
@@ -102,7 +102,7 @@ def interp(
             fp = concatenate([fp[-1:], fp, fp[:1]])
 
         ### Do the interpolation.
-        if not is_casadi_type([x, xp], recursive=True):
+        if not is_symbolic([x, xp], recursive=True):
             # The result is linear in `fp`, with weights for the two data points around each `x`.
             # NumPy finds these: it interpolates the index of the data points.
             index = _onp.interp(x.reshape(-1), xp, _onp.arange(len(xp)))
@@ -171,7 +171,7 @@ def polyval(p: ArrayLike, x: ArrayLike) -> Array:
     >>> print(polyval([1, 0, 2], 3))  # 3**2 + 2
     11
     """
-    if not is_casadi_type([p, x], recursive=True):
+    if not is_symbolic([p, x], recursive=True):
         return _onp.polyval(p, x)
 
     p, x = _to_casadi(p), _to_casadi(x)
@@ -302,7 +302,7 @@ def interpn(
     scipy.interpolate.interpn : https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.interpn.html
     """
     ### Check input types for points and values
-    if is_casadi_type([points, values], recursive=True):
+    if is_symbolic([points, values], recursive=True):
         raise TypeError(
             "The underlying dataset (points, values) must consist of NumPy arrays."
         )
@@ -325,7 +325,7 @@ def interpn(
         )
 
     if (  ### NumPy implementation
-        not is_casadi_type([points, values, xi], recursive=True)
+        not is_symbolic([points, values, xi], recursive=True)
     ) and ((method == "linear") or (method == "nearest")):
         xi = _onp.array(xi)
         result = _scipy.interpolate.interpn(
@@ -344,7 +344,7 @@ def interpn(
             xi = array([xi])
 
         ### If xi is a NumPy array and 1D, convert it to 2D for this.
-        if not is_casadi_type(xi, recursive=False) and len(xi.shape) != 2:
+        if not is_symbolic(xi, recursive=False) and len(xi.shape) != 2:
             xi = _onp.reshape(xi, (-1, 1))
 
         ### Check that xi is now 2D
@@ -395,7 +395,7 @@ def interpn(
                     column,
                 )
                 clamped_columns.append(column)
-            if is_casadi_type(xi, recursive=False):
+            if is_symbolic(xi, recursive=False):
                 xi = _cas.horzcat(*clamped_columns)
             else:
                 xi = _onp.stack(clamped_columns, axis=1)

@@ -6,12 +6,12 @@ that work with both NumPy arrays and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import (
+from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _casadi_axis,
-    is_casadi_type,
+    is_symbolic,
 )
-from aerosandbox.numpy.arithmetic_dyadic import centered_mod as _centered_mod
+from aerosandbox.numpy._arithmetic_dyadic import centered_mod as _centered_mod
 from aerosandbox.numpy.array import _to_casadi, array, asarray, concatenate, reshape
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
 from typing import Any
@@ -56,7 +56,7 @@ def diff(
     if period is not None:
         return _centered_mod(diff(a, n=n, axis=axis), period)
 
-    if not is_casadi_type(a):
+    if not is_symbolic(a):
         return _onp.diff(a, n=n, axis=axis)
 
     else:
@@ -110,14 +110,14 @@ def gradient(
     numpy.gradient : https://numpy.org/doc/stable/reference/generated/numpy.gradient.html
     """
     if (
-        not is_casadi_type(f)
-        and all([not is_casadi_type(vararg) for vararg in varargs])
+        not is_symbolic(f)
+        and all([not is_symbolic(vararg) for vararg in varargs])
         and n == 1
         and period is None
     ):
         return _onp.gradient(f, *varargs, axis=axis, edge_order=edge_order)
     else:
-        if is_casadi_type([f, varargs], recursive=True):
+        if is_symbolic([f, varargs], recursive=True):
             f = _to_casadi(f)
         else:
             f = array(f)
@@ -153,7 +153,7 @@ def gradient(
         # Handle the axis argument - use a separate variable for processed axis
         axis_processed: int | tuple[int, ...]
         if axis is None:
-            if is_casadi_type(f, recursive=False) and shape[1] == 1:
+            if is_symbolic(f, recursive=False) and shape[1] == 1:
                 axis_processed = 0
             elif len(shape) <= 1:
                 axis_processed = 0
@@ -180,7 +180,7 @@ def gradient(
             # axis_processed is an int
             axis_int: int = axis_processed
             # Check validity of axis
-            if is_casadi_type(f, recursive=False):
+            if is_symbolic(f, recursive=False):
                 axis_int = _casadi_axis(shape, axis_int)
             elif axis_int < 0:
                 axis_int = len(shape) + axis_int
@@ -189,7 +189,7 @@ def gradient(
             dx_shape: list[int] = [1] * len(shape)
             dx_shape[axis_int] = shape[axis_int] - 1
             dx = reshape(dx, tuple(dx_shape))
-            if is_casadi_type(f, recursive=False):  # CasADi can't broadcast matrices.
+            if is_symbolic(f, recursive=False):  # CasADi can't broadcast matrices.
                 reps = (shape[0], 1) if axis_int == 1 else (1, shape[1])
                 dx = _cas.repmat(_to_casadi(dx), *reps)
 

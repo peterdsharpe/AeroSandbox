@@ -20,7 +20,7 @@ def _sincos(x):
     """
     return tuple(
         np.zeros_like(value)
-        if not np.is_casadi_type(value) and np.all(np.abs(value) < 1e-15)
+        if not np.is_symbolic(value) and np.all(np.abs(value) < 1e-15)
         else value
         for value in (np.sin(x), np.cos(x))
     )

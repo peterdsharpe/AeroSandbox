@@ -335,7 +335,7 @@ def calculate_induced_velocity_line_singularities(
     u_field = 0.0
     v_field = 0.0
 
-    if np.is_casadi_type([gamma, sigma]) and not np.is_casadi_type(
+    if np.is_symbolic([gamma, sigma]) and not np.is_symbolic(
         [x_field, y_field, x_panels, y_panels]
     ):
         ### Only the strengths are variables, and the velocities are linear in them. So, compute the coefficients of all

@@ -1,14 +1,19 @@
 import signal
 import time
+import warnings
 
 import numpy as onp
 import pytest
 
-from aerosandbox.visualization.carpet_plot_utils import (
-    patch_nans,
-    remove_nans,
-    time_limit,
-)
+from aerosandbox._version5 import Version5Warning
+
+with warnings.catch_warnings():  # That this module is gone in AeroSandbox 5.0
+    warnings.simplefilter("ignore", Version5Warning)
+    from aerosandbox.visualization.carpet_plot_utils import (
+        patch_nans,
+        remove_nans,
+        time_limit,
+    )
 
 needs_sigalrm = pytest.mark.skipif(
     not hasattr(signal, "SIGALRM"),

@@ -50,7 +50,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         """
         if (
             ground_effect
-            and not np.is_casadi_type(op_point.alpha)
+            and not np.is_symbolic(op_point.alpha)
             and np.any(op_point.alpha != 0)
         ):
             warnings.warn(
@@ -89,7 +89,7 @@ class AirfoilInviscid(ImplicitAnalysis):
 
     def _check_for_overlap(self):
         """If airfoils overlap, or cross the ground, the equations still have a solution, but a meaningless one."""
-        if any(np.is_casadi_type(airfoil.coordinates) for airfoil in self.airfoils):
+        if any(np.is_symbolic(airfoil.coordinates) for airfoil in self.airfoils):
             return
         for a, b in itertools.permutations(self.airfoils, 2):
             if np.any(a.contains_points(b.x(), b.y())):
@@ -115,7 +115,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         """
         # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
         gap = Airfoil.TE_thickness(airfoil) / self._get_chord(airfoil)
-        if np.is_casadi_type(gap):
+        if np.is_symbolic(gap):
             gap = self.opti.debug.value(gap, self.opti.initial())
         return gap < 1e-4
 

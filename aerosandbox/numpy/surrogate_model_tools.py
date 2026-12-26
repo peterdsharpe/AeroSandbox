@@ -73,7 +73,7 @@ def softmax(
             "element-wise softmax of."
         )
 
-    if _np.is_casadi_type(args):
+    if _np.is_symbolic(args):
         args = _broadcast_casadi(*args)
 
     ### Scale the args by softness
@@ -176,7 +176,7 @@ def softmax_scalefree(
     if relative_hardness is not None:
         relative_softness = 1 / relative_hardness
 
-    if _np.is_casadi_type(args):
+    if _np.is_symbolic(args):
         args = _broadcast_casadi(*args)
 
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
@@ -251,7 +251,7 @@ def softplus(
     float | ndarray
         The softplus function applied element-wise to ``x``.
     """
-    if _np.is_casadi_type(x, recursive=False):
+    if _np.is_symbolic(x, recursive=False):
         return _np.where(
             beta * x > threshold, x, 1 / beta * _cas.log1p(_cas.exp(beta * x))
         )

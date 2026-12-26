@@ -2,10 +2,15 @@
 Provide utilities for making better carpet plots.
 """
 
+from aerosandbox import _version5
 import aerosandbox.numpy as np
 
 import signal
 from contextlib import contextmanager
+
+_version5.warn(
+    "The module `aerosandbox.visualization.carpet_plot_utils` is gone in AeroSandbox 5.0."
+)
 
 
 @contextmanager

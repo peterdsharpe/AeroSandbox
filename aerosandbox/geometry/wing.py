@@ -9,7 +9,7 @@ from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
 import casadi as cas
 import aerosandbox.numpy as np
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy._determine_type import is_symbolic
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -962,7 +962,7 @@ class Wing(AeroSandboxObject):
         if not (
             all(airfoil is airfoils[0] for airfoil in airfoils)
             or (
-                not is_casadi_type(coordinates, recursive=True)
+                not is_symbolic(coordinates, recursive=True)
                 and all(np.array_equal(c, coordinates[0]) for c in coordinates)
             )
         ):
@@ -1848,7 +1848,7 @@ class Wing(AeroSandboxObject):
             n_sections = n_sections + touches_plane
         root = root / n_sections
 
-        if np.is_casadi_type(has_two_halves):
+        if np.is_symbolic(has_two_halves):
             root = np.where(has_two_halves, root, first)
             first = np.where(has_two_halves, first, last)
         return [(root, first), (root, last)]

@@ -144,7 +144,7 @@ def black_box(
 
     def to_array(x, name: str) -> np.ndarray:
         x = np.array(x)
-        if np.is_casadi_type(x, recursive=False):
+        if np.is_symbolic(x, recursive=False):
             x = x.full()
         if x.dtype == object:  # Such as None
             raise ValueError(f"`{name}` must return numbers, but returned {x}.")

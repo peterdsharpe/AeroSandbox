@@ -176,7 +176,7 @@ class Airfoil(Polygon):
                 UserWarning,
                 stacklevel=2,
             )
-        elif not np.is_casadi_type(self.coordinates) and super().area() < 0:
+        elif not np.is_symbolic(self.coordinates) and super().area() < 0:
             self.coordinates = self.coordinates[::-1]  # Start on the upper surface
 
         ### Handle deprecated keyword arguments
@@ -1858,7 +1858,7 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
-        if np.is_casadi_type(blend_fraction):  # Coordinates can't be variables
+        if np.is_symbolic(blend_fraction):  # Coordinates can't be variables
             from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
 
             return _VariableBlend(self, airfoil, blend_fraction)

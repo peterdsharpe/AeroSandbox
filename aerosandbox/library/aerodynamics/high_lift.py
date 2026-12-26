@@ -357,7 +357,7 @@ def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
     """
     dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in (1, 2)]
     angle = np.arctan2d(np.fabs(dz), np.fabs(dy))
-    if not np.is_casadi_type(angle):
+    if not np.is_symbolic(angle):
         return angle
 
     variables = cas.symvar(angle)
@@ -391,7 +391,7 @@ def _flatten(wing: "Wing") -> "Wing":
         xsecs = xsecs[:-1]
 
     ys = [xsec.xyz_le[1] for xsec in xsecs]
-    runs_outboard = np.is_casadi_type(ys) or onp.all(
+    runs_outboard = np.is_symbolic(ys) or onp.all(
         onp.diff([0, *ys]) >= -1e-9 * onp.max(onp.abs(ys))  # Allows rounding errors
     )
     if not (wing.symmetric and len(xsecs) > 1 and runs_outboard):
@@ -614,7 +614,7 @@ def high_lift_airfoil(
     >>> flap["delta_Cl_max"]
     """
     _check_device(device)
-    if not np.is_casadi_type(chord_fraction) and not np.all(
+    if not np.is_symbolic(chord_fraction) and not np.all(
         (np.array(chord_fraction) > 0) & (np.array(chord_fraction) < 1)
     ):
         raise ValueError(
@@ -885,7 +885,7 @@ def high_lift_wing(
     )
 
     margin_slopes = (margins[:, 1] - margins[:, 0]) / (alphas[1] - alphas[0])
-    if not np.is_casadi_type(margin_slopes) and np.any(margin_slopes >= 0):
+    if not np.is_symbolic(margin_slopes) and np.any(margin_slopes >= 0):
         raise ValueError(
             "Some sections of this wing lose lift as the angle of attack rises, so there is no way to tell where the "
             "wing stalls first."

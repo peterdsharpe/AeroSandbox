@@ -10,6 +10,7 @@ import doctest
 import functools
 import importlib
 import re
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -17,6 +18,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
 
 _ROOT = Path(asb.__file__).parent
 
@@ -136,7 +138,9 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
         monkeypatch.setattr(asb, cls, coarser)
 
     airplane = _make_airplane()
-    module = importlib.import_module(name.split(":")[0])
+    with warnings.catch_warnings():  # For the modules that are gone in AeroSandbox 5.0
+        warnings.simplefilter("ignore", Version5Warning)
+        module = importlib.import_module(name.split(":")[0])
     test = doctest.DocTest(
         examples=_get_examples(DOCSTRINGS[name]),
         globs=vars(module)

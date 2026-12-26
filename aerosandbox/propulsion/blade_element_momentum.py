@@ -1,3 +1,4 @@
+import casadi as cas
 from aerosandbox.common import ImplicitAnalysis
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization import Opti, OptiSol
@@ -12,7 +13,7 @@ def _get_initial_values(x: Any, opti: Opti) -> Any:
     """
     Evaluate a (possibly nested) data structure at the initial guesses of an optimization problem.
     """
-    at_initial_guess = [*opti.initial(), *opti.value_parameters()]
+    at_initial_guess = [*opti.initial(), *cas.Opti.value_parameters(opti)]
     return OptiSol(
         opti=opti,
         cas_optisol=SimpleNamespace(
@@ -222,7 +223,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller = self.propeller
         xsecs = propeller.xsecs
         n_blades = propeller.n_blades
-        is_symbolic = np.is_casadi_type(
+        is_symbolic = np.is_symbolic(
             [
                 self.rpm,
                 *self.op_point.state.values(),
@@ -333,7 +334,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
                 if xsec.airfoil is airfoil or (
-                    not np.is_casadi_type(
+                    not np.is_symbolic(
                         [*xsec.airfoil.__dict__.values(), *airfoil.__dict__.values()]
                     )
                     and xsec.airfoil == airfoil

@@ -63,7 +63,7 @@ def _analyze_airfoils(
     this takes blocks of analyses that fit into the cache of a processor. CasADi gets one block, for a small graph.
     """
     n = len(indices)
-    is_symbolic = np.is_casadi_type(
+    is_symbolic = np.is_symbolic(
         [
             alpha,
             Re,
@@ -610,9 +610,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         if (
             type(self).run is not AeroBuildup.run
             or (analysis._wing_strips and analysis._wing_strips.needs_all_points)
-            or (
-                not np.is_casadi_type(results["CL"]) and np.length(results["CL"]) > 1000
-            )
+            or (not np.is_symbolic(results["CL"]) and np.length(results["CL"]) > 1000)
         ):
             # The `run()` of a subclass, or an airfoil's own method, may not expect more operating points than the user
             # gave. And for many points with numbers, one run for all variables is not faster, but needs more memory.
@@ -654,7 +652,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         """
 
         n_points = np.length(base)
-        is_scalar = not np.is_casadi_type(base) and np.ndim(base) == 0
+        is_scalar = not np.is_symbolic(base) and np.ndim(base) == 0
 
         def repeat(values):
             if np.length(values) == 1:
@@ -877,7 +875,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _as_vectors(*inputs, *deflections)  # Checks that these are not grids
         n_points = max(n_deflections, *(np.length(x) for x in inputs))
         is_scalar = not any(
-            np.is_casadi_type(x) or np.ndim(x) > 0 for x in [*inputs, *deflections]
+            np.is_symbolic(x) or np.ndim(x) > 0 for x in [*inputs, *deflections]
         )
         strip_of_case = np.repeat(np.arange(strips.n_strips), n_points)
         point_of_case = np.tile(np.arange(n_points), strips.n_strips)
@@ -918,7 +916,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         is_symmetric_point = np.ones(n_points, dtype=bool) & strips.is_symmetric
         for x in (op_point.beta, op_point.p, op_point.r):
             is_symmetric_point = is_symmetric_point & (
-                False if np.is_casadi_type(x) else np.equal(x, 0)
+                False if np.is_symbolic(x) else np.equal(x, 0)
             )
         is_symmetric_case = is_symmetric_point[point_of_case]
         mirrored_cases = strips.mirror[strip_of_case] * n_points + point_of_case
@@ -1163,7 +1161,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         def finish(values):
             """Give numbers for one operating point, unless it was given as an array."""
-            return values[0] if is_scalar and not np.is_casadi_type(values) else values
+            return values[0] if is_scalar and not np.is_symbolic(values) else values
 
         def by_strip(values, columns):
             return [finish(values[:, i]) for i in range(columns.start, columns.stop)]
@@ -1245,7 +1243,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             np.linalg.norm(b.xyz_c - a.xyz_c) for a, b in pairwise(fuselage.xsecs)
         )
         if (
-            not np.is_casadi_type([length, length_along_body])
+            not np.is_symbolic([length, length_along_body])
             and length_along_body > 2 * length
         ):
             raise ValueError(

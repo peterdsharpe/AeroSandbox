@@ -7,7 +7,7 @@ wrapper around NumPy's radian-based functions.
 import numpy as _onp
 from numpy import pi as _pi
 from aerosandbox.numpy.array import asarray
-from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
+from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, is_symbolic
 from aerosandbox.numpy.typing import Vectorizable, Array
 
 _deg2rad = _pi / 180.0
@@ -73,7 +73,7 @@ def rad2deg(x: Vectorizable, *args, **kwargs) -> Array:
     Array
         Angle in degrees.
     """
-    return degrees(x) if is_casadi_type(x) else _onp.rad2deg(x, *args, **kwargs)
+    return degrees(x) if is_symbolic(x) else _onp.rad2deg(x, *args, **kwargs)
 
 
 def deg2rad(x: Vectorizable, *args, **kwargs) -> Array:
@@ -93,7 +93,7 @@ def deg2rad(x: Vectorizable, *args, **kwargs) -> Array:
     Array
         Angle in radians.
     """
-    return radians(x) if is_casadi_type(x) else _onp.deg2rad(x, *args, **kwargs)
+    return radians(x) if is_symbolic(x) else _onp.deg2rad(x, *args, **kwargs)
 
 
 def sind(x: Vectorizable) -> Array:
