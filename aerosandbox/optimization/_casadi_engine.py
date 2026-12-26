@@ -232,10 +232,11 @@ def _broadcast(x, shape=None):
     if type(x) is not u.Node:
         x = np.asarray(x, float)
         key = x.tobytes(), own, shape
-        if key not in _constants:
+        column = _constants.get(key)  # (Another thread may empty the table at any time)
+        if column is None:
             x = np.broadcast_to(x, own if shape is None else shape)
-            _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
-        return _constants[key]
+            column = _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
+        return column
     if shape is None or own == shape:
         return cas.densify(x.translation)
     own = (1,) * (len(shape) - len(own)) + own
