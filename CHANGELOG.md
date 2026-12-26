@@ -34,6 +34,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+- **Optimizations that evaluate NeuralFoil at thousands of points,** such as long trajectories with `AeroBuildup`, are faster and need less memory: a problem with 9,600 points takes 7 s instead of 22 s, and 0.65 GB instead of 0.97 GB. With a variable airfoil shape, this begins at some hundred points. The results stay the same.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
