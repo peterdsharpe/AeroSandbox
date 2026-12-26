@@ -19,6 +19,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _reads_references_once,
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
@@ -182,6 +183,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             + "\n)"
         )
 
+    @_reads_references_once
     def run(self, solve: bool = True) -> dict[str, Any]:
         """
         Compute the aerodynamic forces.

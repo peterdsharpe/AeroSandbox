@@ -1,4 +1,5 @@
 import sys
+import warnings
 import xml.etree.ElementTree as ET
 
 import matplotlib.pyplot as plt
@@ -15,6 +16,7 @@ from aerosandbox.geometry import (
     Wing,
     WingXSec,
 )
+from aerosandbox.tools.inspect_tools import codegen
 
 
 def make_wing(half_span: float, chord: float, **kwargs) -> Wing:
@@ -62,12 +64,55 @@ def test_reference_values():
     for name in given:  # Any that is missing
         some = {key: value for key, value in given.items() if key != name}
         with pytest.raises(ValueError, match=f"`{name}` was not provided"):
-            Airplane(**some)
+            getattr(Airplane(**some), name)
 
     airplane = Airplane(wings=[wing])
     assert airplane.name == "Untitled"
     assert np.all(airplane.xyz_ref == 0) and len(airplane.xyz_ref) == 3
     assert airplane.fuselages == airplane.propulsors == []
+
+
+def test_reference_values_follow_the_main_wing(tmp_path):
+    """They used to be computed once, from the first wing, even if that was the tail."""
+    tail = make_wing(half_span=1, chord=0.5, symmetric=True, name="Tail")
+    wing = make_wing(half_span=5, chord=1, symmetric=True, name="Wing")
+    with pytest.warns(UserWarning, match="main_wing='Wing'") as record:
+        assert Airplane(wings=[tail, wing]).s_ref == pytest.approx(1)
+    assert [w.filename for w in record] == [__file__]
+    with pytest.warns(UserWarning, match="Give each wing a name"):
+        Airplane(wings=[make_wing(1, 1), make_wing(5, 1)])
+    for name in ("Fin", "Wing"):
+        with pytest.raises(ValueError, match=r"one wing.*\['Tail', 'Wing', 'Wing'\]"):
+            Airplane(wings=[tail, wing, wing], main_wing=name)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        airplane = Airplane(wings=[tail, wing], main_wing="Wing", c_ref=3)
+        Airplane(wings=[tail, wing], s_ref=1, c_ref=1, b_ref=1)
+        Airplane(wings=[wing, wing.translate([1, 0, 0])])
+        chord = asb.Opti().variable(init_guess=1)
+        Airplane(wings=[tail, make_wing(half_span=5, chord=chord)], s_ref=chord)
+        Airplane(wings=[wing], s_ref=np.ones(2))
+
+    airplane.wings[1] = wing.subdivide_sections(2).deform([0, 0, 0])
+    airplane.save(tmp_path / "airplane.asb", verbose=False)
+    code, _ = codegen(airplane)
+    assert "c_ref=3" in code and "s_ref" not in code
+    for copy in (
+        airplane,
+        airplane.deepcopy(),
+        asb.load(tmp_path / "airplane.asb", verbose=False),
+    ):
+        for xsec in copy.wings[1].xsecs:
+            xsec.chord = 2
+        assert [copy.s_ref, copy.c_ref, copy.b_ref] == pytest.approx([20, 3, 10])
+        copy.s_ref = 7
+        op_point = asb.OperatingPoint(velocity=10, alpha=3)
+        aero = asb.AeroBuildup(copy, op_point).run()
+        qS = op_point.dynamic_pressure() * 7
+        assert aero["CL"] == pytest.approx(aero["L"] / qS)
+        del copy.s_ref
+        assert copy.s_ref == pytest.approx(20)
 
 
 @pytest.mark.parametrize(
