@@ -604,6 +604,12 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
         opti.subject_to([aero["CL"] == 0.5, x_np >= 0.6])
         opti.minimize(aero["CD"] + 0.01 * tail_chord)
         sol = opti.solve(verbose=False)
+        if exact:  # Also after the solve, and without parameters of the user's
+            later = run(alpha).run_with_stability_derivatives(
+                beta=False, p=False, q=False, r=False
+            )
+            assert sol(later["x_np"]) == pytest.approx(sol(x_np), rel=1e-12)
+            assert sol.sensitivity_report()["parameters"] == []
         return sol(alpha), sol(tail_chord), sol(x_np)
 
     exact = solve(exact=True)

@@ -451,6 +451,24 @@ def make_input(value, name: str) -> Unsolved:
     return Unsolved(Node(np.array(value, float)[()], name=name))
 
 
+_fixed = weakref.WeakSet()
+
+
+def make_fixed(value, name: str) -> Unsolved:
+    """
+    Return an input that stands for its value everywhere, like a parameter that keeps it, but by which an engine can
+    differentiate. So one record gives a formula and its derivatives by this input, see `jacobian()`.
+    """
+    x = make_input(value, name)
+    _fixed.add(x.node)
+    return x
+
+
+def is_fixed(node: Node) -> bool:
+    """Return whether this is an input of `make_fixed()`."""
+    return node in _fixed
+
+
 ONLY_SHAPE = {
     np.shape,
     np.ndim,
@@ -1038,22 +1056,41 @@ def gradient(f, x):
     return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
 
 
-def jacobian(f, x):
-    """Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`."""
+_differentiating = []  # The inputs by which the calls of `jacobian()` that are running differentiate
+
+
+def jacobian(f, x, has_aux: bool = False):
+    """
+    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`.
+
+    With `has_aux=True`, `f` returns a pair, of which only the first is differentiated, and this returns the derivatives and
+    the second one. For numbers `x`, both come from a single run of `f`, on an input that stands for them (`make_fixed()`).
+    """
     x = as_array(x)
-    x = x if type(x) is Unsolved else np.asarray(x, float)
-    symbol = make_input(value_of(x), "x")
-    y = as_array(f(symbol))
+    is_number = type(x) is not Unsolved
+    x = np.asarray(x, float) if is_number else x
+    symbol = make_fixed(x, "x") if is_number else make_input(value_of(x), "x")
+    _differentiating.append(symbol.node)
+    try:
+        y, aux = f(symbol) if has_aux else (f(symbol), None)
+    finally:
+        _differentiating.pop()
+    y = as_array(y)
     shape = np.shape(y) + np.shape(x)
     if type(y) is not Unsolved:  # It does not depend on `x`
-        return np.zeros(shape)
+        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    entries = evaluate(
-        entries, {**{i.node: i for i in get_inputs(entries)}, symbol.node: x}
-    )
+    # The derivatives at `x`, and at the values of inputs that stand for theirs, unless a `jacobian()` outside of this one
+    # differentiates by them. Without others, these are numbers.
+    values = {i.node: i for i in get_inputs(entries)}
+    for node in values:
+        if is_fixed(node) and node not in _differentiating:
+            values[node] = node.value
+    entries = evaluate(entries, {**values, symbol.node: x})
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    return np.append(entries, 0)[np.reshape(numbers, shape)]
+    result = np.append(entries, 0)[np.reshape(numbers, shape)]
+    return (result, aux) if has_aux else result
 
 
 def _get_function(fn):
@@ -1082,6 +1119,9 @@ def evaluate(outputs, values: dict):
     with np.errstate(all="ignore"):
         for node in in_order(outputs, is_done=done.__contains__):
             if node.fn is None:
+                if is_fixed(node):
+                    done[node] = node.value
+                    continue
                 if node.library is None:
                     raise NoValueYet(NO_VALUE_HERE.format(node.name))
                 done[node] = node.args[0]

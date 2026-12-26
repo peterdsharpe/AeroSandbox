@@ -257,6 +257,8 @@ class _StabilityDerivatives:
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
         tensor = find_in(self, lambda x: x if np.library_of(x) else None)
+        if np.library_of(tensor) == "unsolved":
+            return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
             return self.run(), self._get_derivatives(coefficients, radians, tensor)
 
@@ -289,6 +291,41 @@ class _StabilityDerivatives:
             {k: v for k, v in attributes.items() if k not in ("op_point", "airplane")}
         )
         return _map_arrays(_dual.get_value, results, ("dual",)), derivatives
+
+    def _run_with_derivatives_in_optimization(
+        self, coefficients: list[str], radians: dict
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """
+        `_run_with_derivatives()` for variables of an `Opti`: one record of the analysis, at the operating point plus changes
+        that stand for zeros, gives the results and their derivatives by the changes.
+        """
+        from aerosandbox.numpy import _unsolved
+
+        def run(changes):
+            analysis = self.copy()
+            analysis.op_point = self.op_point.copy()
+            for i, (name, radian) in enumerate(radians.items()):
+                change = getattr(self.op_point, name) + changes[i] * radian
+                setattr(analysis.op_point, name, change)
+            results = analysis.run()
+            return np.stack([results[key] for key in coefficients]), (results, analysis)
+
+        jacobian, (results, analysis) = _unsolved.jacobian(
+            run, np.zeros(len(radians)), has_aux=True
+        )
+        # What `run()` sets
+        self.__dict__.update(
+            {
+                k: v
+                for k, v in vars(analysis).items()
+                if k not in ("op_point", "airplane")
+            }
+        )
+        derivatives = {
+            name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
+            for i, name in enumerate(radians)
+        }
+        return results, derivatives
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor
