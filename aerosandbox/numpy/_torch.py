@@ -7,7 +7,7 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, factorize, give_up, library_of
+from aerosandbox.numpy._dispatch import JOINS, factorize, invalidate, library_of
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
@@ -36,7 +36,7 @@ class Array(torch.Tensor):
         out = kwargs.pop("out", None)
         if out is not None:
             result = getattr(ufunc, method)(*inputs, **kwargs)
-            give_up(out[0], inputs)
+            invalidate(out[0], inputs)
             return result
         if method != "__call__":
             raise TypeError(f"np.{ufunc.__name__}.{method}() does not work on tensors.")

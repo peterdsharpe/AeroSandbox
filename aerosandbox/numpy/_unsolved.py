@@ -98,7 +98,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         out = kwargs.pop("out", None)
         if out is not None:
             result = getattr(ufunc, method)(*inputs, **kwargs)
-            _dispatch.give_up(out[0], inputs)
+            _dispatch.invalidate(out[0], inputs)
             return result
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
@@ -425,6 +425,10 @@ def _record_new(fn, args, kwargs):
         result = COMPOSITES[fn](*args, **kwargs)
         if result is not NotImplemented:
             return result
+    if fn is np.concatenate and any(np.ndim(x) == 0 for x in value_of(args[0])):
+        raise ValueError(
+            "`np.concatenate()` joins arrays, but got a single number. Put it into a list: `np.concatenate([[s], x])`."
+        )
     if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
         _check_shapes(args)
     with np.errstate(all="ignore"):
