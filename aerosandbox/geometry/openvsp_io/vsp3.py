@@ -15,8 +15,8 @@ from the shapes that OpenVSP makes of them. A model is an XML file with a list o
 import itertools
 import warnings
 import xml.etree.ElementTree as ET
-from pathlib import Path
 from collections.abc import Callable
+from pathlib import Path
 
 from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
@@ -362,9 +362,9 @@ def _make_wing(
 
     Also returns how far its corners are from these points, as a fraction of the longest chord.
     """
-    ### Our wings go from left to right, or from bottom to top
+    ### Our wings go from left to right, or from bottom to top (if all y are the same, but for rounding errors)
     start, end = points[0, 0], points[-1, 0]
-    axis = 1 if abs(end[1] - start[1]) > 1e-3 * abs(end[2] - start[2]) else 2
+    axis = 1 if abs(end[1] - start[1]) > 1e-9 * np.ptp(points) else 2
     if end[axis] < start[axis]:
         points, airfoils = points[::-1], airfoils[::-1]
 
@@ -479,7 +479,7 @@ def _read_body(geom: dict, sections: list, note: Callable) -> tuple[np.ndarray, 
         )
         direction = sides[i + 1] - sides[i]
         off_line = np.linalg.norm(np.cross(new - sides[i], direction), axis=-1)
-        if np.all(off_line <= 1e-4 * np.sum(direction**2, axis=-1)):
+        if np.all(off_line <= 1e-9 * np.sum(direction**2, axis=-1)):  # Straight
             new, u = new[-1:], u[-1:]
         all_sides.extend(new)
         is_new.extend(u < 1)
@@ -548,113 +548,131 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
     airplane = Airplane(name=path.stem, wings=[], fuselages=[], propulsors=[])
 
     for xml in elements:
-        ### The parameters of the part, of its parent, and so on
-        lineage, ancestor = [], xml
-        while ancestor is not None:
-            i = elements.index(ancestor)
-            lineage.append(all_parameters[i])
-            parent = ancestor.findtext("GeomBase/ParentID")
-            ancestor = elements[ids.index(parent)] if parent in ids else None
-        geom = lineage[0]
-        kind = xml.findtext("GeomBase/TypeName")
-        if kind == "Custom":
-            kind = xml.findtext("CustomGeom/ScriptFileModule")
-        name = xml.findtext("ParmContainer/Name") or kind
-
-        def note(message, name=name):
-            notes.add(message, name)
-
-        copies = _get_copies(lineage)
-        for T in copies:
-            T[:3, 3] = T[:3, 3] * scale
-        if xml.find("Geom/SubSurfaces/SubSurface") is not None:
-            note("control surfaces and other areas on the skin; left out")
-
-        if kind in ("Propeller", "Disk"):
-            diameter = geom.get("Diameter") or _get_parameters(xml, "CustomGeom/*")["Diameter"]  # fmt: skip
-            airplane.propulsors += [
-                Propulsor(name, T[:3, 3], -T[:3, 0], radius=diameter / 2 * scale)
-                for T in copies
-            ]
-            if kind == "Propeller" and geom.get("PropMode") != 2:  # 2 is only a disk
-                note("the blades of a propeller; read as a disk")
-            continue
-        if kind in ("Blank", "Hinge"):  # They have no shape
-            continue
-        is_hollow = kind in ("Fuselage", "Stack") and geom.get("OrderPolicy") == 1
-        if is_hollow or kind not in ("Wing", "Fuselage", "Stack", "Pod", "Ellipsoid"):
-            what = "a hollow body" if is_hollow else f"a part of the kind '{kind}'"
-            note(f"{what}; left out")
-            continue
-
-        for message, names, limit in _LEFT_OUT:
-            numbers = [p.get("Value") for tag in names.split() for p in xml.iter(tag)]
-            if any(abs(float(number)) > limit for number in numbers):
-                note(message)
-        curve_path = "XSec/XSecCurve/ParmContainer"
-        sections = [
-            (
-                _get_parameters(section, "ParmContainer/XSec/*"),
-                _get_parameters(section, f"{curve_path}/XSecCurve/*")
-                | _get_parameters(section, f"{curve_path}/UpperCoeff/*")
-                | _get_parameters(section, f"{curve_path}/LowerCoeff/*"),
-                int(section.findtext("XSec/XSecCurve/XSecCurve/Type")),
-                section,
-            )
-            for section in xml.iterfind("*/XSecSurf/XSec")
-        ]
-
-        if kind == "Wing":
-            points, airfoils = _read_wing(geom, sections, note)
-            size = np.max(np.ptp(points[:, :2], axis=(0, 1)))
-
-            def is_same(p, q, size=size):
-                return np.allclose(p[:, :2], q[:, :2], atol=1e-6 * size * scale)
-
-            wings = [_apply(T, points * scale) for T in copies]
-            while wings:
-                wing = wings.pop(0)
-                wings = [w for w in wings if not is_same(w, wing)]  # A fin on itself
-                mirrored = wing * np.array([1, -1, 1])
-                n = len(wings)
-                wings = [w for w in wings if not is_same(w, mirrored)]
-                symmetric = len(wings) < n
-                if symmetric and np.mean(wing[:, 0, 1]) < 0:
-                    wing = mirrored
-                wing, error = _make_wing(name, wing, airfoils, symmetric)
-                if error > 0.03:
-                    note(
-                        "cross-sections that are not parallel to the airplane's x-axis, such as those of a pitched fin; "
-                        "turned until they are"
-                    )
-                airplane.wings.append(wing)
-            continue
-
-        if kind == "Pod":  # Two cubic Bezier curves for the radius
-            u, length = np.linspace(0, 1, 15), geom["Length"]
-            front = _bezier([[0, 0], [0.05, 0.95], [0.2, 1], [0.5, 1]], u)
-            back = _bezier([[0.5, 1], [0.6, 1], [0.95, 0.3], [1, 0]], u)
-            x, r = (np.concatenate([front, back[1:]]) * length).T
-            r = r / geom["FineRatio"]
-            sides, shapes = _make_body_of_revolution(x, r, r)
-        elif kind == "Ellipsoid":
-            a, b, c = (geom[f"{axis}_Radius"] for axis in "ABC")
-            angle = np.linspace(0, np.pi, 25)
-            sin = np.sin(angle)
-            sides, shapes = _make_body_of_revolution(
-                a * (1 - np.cos(angle)), b * sin, c * sin
-            )
-        else:
-            sides, shapes = _read_body(geom, sections, note)
-        for T in copies:
-            placed = _apply(T, sides * scale)
-            across = abs(np.sum(placed[:, 0] - placed[:, 2], axis=0))
-            if min(across[1:]) > 0.2 * max(across[1:]):
-                note("a body that is rolled about its own axis; read as upright")
-            airplane.fuselages.append(_make_fuselage(name, placed, shapes))
+        name = xml.findtext("ParmContainer/Name")
+        try:
+            _read_part(xml, elements, ids, all_parameters, airplane, notes, scale)
+        except KeyError as e:
+            raise ValueError(
+                f"{path}: the part {name!r} has no parameter {e}, which AeroSandbox needs."
+            ) from e
 
     notes.warn(f"read '{path}'")
     return airplane
+
+
+def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> None:
+    """Add a part of the model to the airplane. See `read_vsp3()`."""
+    ### The parameters of the part, of its parent, and so on
+    lineage, ancestor = [], xml
+    while ancestor is not None:
+        i = elements.index(ancestor)
+        lineage.append(all_parameters[i])
+        parent = ancestor.findtext("GeomBase/ParentID")
+        ancestor = elements[ids.index(parent)] if parent in ids else None
+    geom = lineage[0]
+    kind = xml.findtext("GeomBase/TypeName")
+    if kind == "Custom":
+        kind = xml.findtext("CustomGeom/ScriptFileModule")
+    name = xml.findtext("ParmContainer/Name") or kind
+
+    def note(message, name=name):
+        notes.add(message, name)
+
+    copies = _get_copies(lineage)
+    for T in copies:
+        T[:3, 3] = T[:3, 3] * scale
+    if xml.find("Geom/SubSurfaces/SubSurface") is not None:
+        note("control surfaces and other areas on the skin; left out")
+
+    if kind in ("Propeller", "Disk"):
+        diameter = geom.get("Diameter") or _get_parameters(xml, "CustomGeom/*")["Diameter"]  # fmt: skip
+        airplane.propulsors += [
+            Propulsor(name, T[:3, 3], -T[:3, 0], radius=diameter / 2 * scale)
+            for T in copies
+        ]
+        if kind == "Propeller" and geom.get("PropMode") != 2:  # 2 is only a disk
+            note("the blades of a propeller; read as a disk")
+        return
+    if kind in ("Blank", "Hinge"):  # They have no shape
+        return
+    is_hollow = kind in ("Fuselage", "Stack") and geom.get("OrderPolicy") == 1
+    if is_hollow or kind not in ("Wing", "Fuselage", "Stack", "Pod", "Ellipsoid"):
+        what = "a hollow body" if is_hollow else f"a part of the kind '{kind}'"
+        note(f"{what}; left out")
+        return
+
+    for message, names, limit in _LEFT_OUT:
+        numbers = [p.get("Value") for tag in names.split() for p in xml.iter(tag)]
+        if any(abs(float(number)) > limit for number in numbers):
+            note(message)
+    curve_path = "XSec/XSecCurve/ParmContainer"
+    sections = [
+        (
+            _get_parameters(section, "ParmContainer/XSec/*"),
+            _get_parameters(section, f"{curve_path}/XSecCurve/*")
+            | _get_parameters(section, f"{curve_path}/UpperCoeff/*")
+            | _get_parameters(section, f"{curve_path}/LowerCoeff/*"),
+            int(section.findtext("XSec/XSecCurve/XSecCurve/Type")),
+            section,
+        )
+        for section in xml.iterfind("*/XSecSurf/XSec")
+    ]
+
+    if kind == "Wing":
+        points, airfoils = _read_wing(geom, sections, note)
+        size = np.max(np.ptp(points[:, :2], axis=(0, 1)))
+
+        def is_same(p, q, size=size):
+            return np.allclose(p[:, :2], q[:, :2], atol=1e-6 * size * scale)
+
+        wings = [_apply(T, points * scale) for T in copies]
+        while wings:
+            wing = wings.pop(0)
+            wings = [w for w in wings if not is_same(w, wing)]  # A fin on itself
+            mirrored = wing * np.array([1, -1, 1])
+            n = len(wings)
+            wings = [w for w in wings if not is_same(w, mirrored)]
+            symmetric = len(wings) < n
+            if symmetric and np.mean(wing[:, 0, 1]) < 0:
+                wing = mirrored
+            wing, error = _make_wing(name, wing, airfoils, symmetric)
+            # Airfoils that OpenVSP rolls otherwise than we do with the dihedral move by up to 1.2% of a chord in
+            # the public models, which is not worth a warning. A pitched fin moves them much more (17%).
+            if error > 0.03:
+                note(
+                    "cross-sections that are not parallel to the airplane's x-axis, such as those of a pitched fin; "
+                    "turned until they are"
+                )
+            airplane.wings.append(wing)
+        return
+
+    if kind == "Pod":  # Two cubic Bezier curves, fitted to the pods of OpenVSP 3.57.1
+        u, length = np.linspace(0, 1, 15), geom["Length"]
+        front = _bezier([[0, 0], [0.05, 0.95], [0.2, 1], [0.5, 1]], u)
+        back = _bezier([[0.5, 1], [0.6, 1], [0.95, 0.3], [1, 0]], u)
+        x, r = (np.concatenate([front, back[1:]]) * length).T
+        r = r / geom["FineRatio"]
+        sides, shapes = _make_body_of_revolution(x, r, r)
+    elif kind == "Ellipsoid":
+        a, b, c = (geom[f"{axis}_Radius"] for axis in "ABC")
+        angle = np.linspace(0, np.pi, 25)
+        sin = np.sin(angle)
+        sides, shapes = _make_body_of_revolution(
+            a * (1 - np.cos(angle)), b * sin, c * sin
+        )
+    else:
+        sides, shapes = _read_body(geom, sections, note)
+    for T in copies:
+        placed = _apply(T, sides * scale)
+        fuselage = _make_fuselage(name, placed, shapes)
+        across = abs(np.sum(placed[:, 0] - placed[:, 2], axis=0))
+        is_rolled = min(across[1:]) > 1e-9 * max(across[1:])
+        is_round = all(
+            np.isclose(x.width, x.height) and x.shape == 2 for x in fuselage.xsecs
+        )
+        if is_rolled and not is_round:
+            note("a body that is rolled about its own axis; read as upright")
+        airplane.fuselages.append(fuselage)
 
 
 ##### Writing
@@ -751,13 +769,18 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
         xyz_le = np.array([xsec.xyz_le for xsec in wing.xsecs], dtype=float)
         chords = [xsec.chord for xsec in wing.xsecs]
         dx, dy, dz = np.diff(xyz_le, axis=0, prepend=xyz_le[:1]).T
-        # OpenVSP allows sweeps of up to 89 degrees, so a step in the leading edge gets a small span
+        has_span = np.hypot(dy, dz) > 0
+        if not np.any(has_span):
+            raise ValueError(
+                f"The wing {wing.name!r} needs two cross-sections or more, which differ in y or z."
+            )
+        if np.any(~has_span[1:]):
+            notes.add("steps in the leading edge; written with a small span", wing.name)
+        # OpenVSP allows sweeps of up to 89 degrees, so a step gets a small span
         spans = np.maximum(np.hypot(dy, dz), abs(dx) / np.tand(89))
-        has_span = np.hypot(dy, dz) > 1e-8
         dihedrals = np.arctan2d(dz, dy)
-        # It twists the root about the y-axis of the part, so a fin or a V-tail is turned as a whole ...
-        first = dihedrals[has_span][0]
-        turn = first if abs(first) > 15 else 0
+        # It twists the root about the y-axis of the part, so the part is turned by the first dihedral ...
+        turn = dihedrals[has_span][0]
         dihedrals[0] = turn
         for i in range(1, len(dihedrals)):
             if not has_span[i]:
@@ -813,6 +836,10 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
         xyz_c = np.array([xsec.xyz_c for xsec in fuselage.xsecs], dtype=float)
         origin = np.append(np.min(xyz_c[:, 0]), xyz_c[0, 1:])
         length = np.max(np.ptp(xyz_c, axis=0))
+        if not length > 0:
+            raise ValueError(
+                f"The fuselage {fuselage.name!r} needs two cross-sections or more, at different places."
+            )
         part = writer.add_part(
             *("Fuselage", 4, fuselage.name, origin),
             Design=dict(Length=length, OrderPolicy=2),  # Any order of x
