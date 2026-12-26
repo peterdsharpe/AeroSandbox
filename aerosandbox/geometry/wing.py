@@ -926,14 +926,16 @@ class Wing(AeroSandboxObject):
         ### The airfoil at this place: a line inside of it, its extent above and below that line, and their slopes by
         ### x/c. (The camber has an infinite slope at the leading edge, but this line does not.) With x/c = sin(a / 2)^2,
         ### each side of an airfoil, divided by sin(a / 2), is a smooth even function of the angle a: a cosine series
-        ### through 32 of its points. At the edges, the slopes divide zero by zero, so x/c stays a little away from them.
+        ### through 16 of its points. At the edges, the slopes divide zero by zero, so x/c stays a little away from them.
         x_over_c = np.clip(x / chord, 1e-9, 1 - 1e-9)
         half_angle = np.arcsin(x_over_c**0.5)
         root, cos = np.sin(half_angle), np.cos(half_angle)  # root = sqrt(x/c)
-        k = np.arange(32)
-        samples = (np.arange(32) + 0.5) * np.pi / 32
+        ### 16 samples: with 32, the high modes made the slopes wiggle, and a distance far away, which they multiply,
+        ### took IPOPT 605 iterations in a test instead of 25; 8 lose accuracy near the leading edge.
+        k = np.arange(16)
+        samples = (k + 0.5) * np.pi / len(k)
         sample_root = np.sin(samples / 2)
-        transform = np.cos(np.outer(samples, k)) * np.where(k == 0, 1, 2) / 32
+        transform = np.cos(np.outer(samples, k)) * np.where(k == 0, 1, 2) / len(k)
         waves = [
             np.cos(2 * half_angle[..., None] * k),
             -k * np.sin(2 * half_angle[..., None] * k),

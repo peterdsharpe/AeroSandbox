@@ -60,7 +60,9 @@ def test_sphere():
     computed = ball().signed_distance(points)
     assert onp.all(onp.sign(computed) == onp.sign(exact))
     assert computed[near] == pytest.approx(exact[near], abs=3e-3)
-    outside = exact > 0  # Farther away, it can be too small, not too large. (Inside, see the docstring.)
+    outside = (
+        exact > 0
+    )  # Farther away, it can be too small, not too large. (Inside, see the docstring.)
     assert onp.all(computed[outside] < 1.1 * exact[outside] + 1e-3)
 
 
