@@ -13,10 +13,25 @@ from sortedcontainers import SortedDict
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
-# One direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number` wrong in reverse mode:
-# only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
-# Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
-_JACOBIAN_OPTIONS = {"helper_options": {"max_num_dir": 1}}
+
+def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
+    """
+    Return the options for CasADi's Jacobian of g by x: use the mode of differentiation that needs fewer directions.
+
+    Reverse mode takes one direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number`
+    wrong: only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
+    Forward mode is right, and faster with several directions, up to twice for `AeroBuildup` at many operating points.
+
+    Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    """
+    # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
+    # a direction costs twice as much in reverse mode.
+    entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
+    forward = np.max(cas.sum2(entries).full(), initial=0)
+    reverse = np.max(cas.sum1(entries).full(), initial=0)
+    if forward <= 2 * reverse:
+        return {"helper_options": {"ad_weight": 0}}
+    return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
 
 
 class _ViolatedParametricConstraint(RuntimeError):
@@ -1213,7 +1228,7 @@ class Opti(cas.Opti):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
-            "specific_options": {"nlp_jac_g": _JACOBIAN_OPTIONS},
+            "specific_options": {"nlp_jac_g": _get_jacobian_options(self.g, self.x)},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -1807,6 +1822,7 @@ class Opti(cas.Opti):
             elements = np.concatenate((fixed, below, above)).astype(int)
 
             changes = cas.MX.sym("changes", len(starts))
+            relaxed_x = cas.vertcat(self.x, changes)
             changes_of_elements = take(changes, constraint_of_element)
             relaxed_g = cas.vertcat(
                 take(g, fixed),
@@ -1817,7 +1833,7 @@ class Opti(cas.Opti):
                 "explain_infeasibility",
                 "ipopt",
                 {
-                    "x": cas.vertcat(self.x, changes),
+                    "x": relaxed_x,
                     "p": self.p,
                     "f": cas.sum1(changes),
                     "g": relaxed_g,
@@ -1825,7 +1841,9 @@ class Opti(cas.Opti):
                 {
                     "print_time": False,
                     "show_eval_warnings": False,
-                    "specific_options": {"nlp_jac_g": _JACOBIAN_OPTIONS},
+                    "specific_options": {
+                        "nlp_jac_g": _get_jacobian_options(relaxed_g, relaxed_x)
+                    },
                     "ipopt.print_level": 0,
                     "ipopt.sb": "yes",
                     "ipopt.max_iter": 1000,
@@ -1984,7 +2002,7 @@ class Opti(cas.Opti):
         ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
         x = self.x
         rows = cas.densify(cas.vertcat(self.f, self.g))
-        jacobian = cas.jacobian(rows, x, _JACOBIAN_OPTIONS)
+        jacobian = cas.jacobian(rows, x, _get_jacobian_options(rows, x))
         entry_rows, entry_columns = (
             np.array(indices, dtype=int)
             for indices in jacobian.sparsity().get_triplet()
