@@ -1274,7 +1274,22 @@ class Airfoil(Polygon):
         Airfoil
             A copy of the airfoil with the new coordinates.
         """
+        (upper, _), (lower, _) = self._resample_sides(
+            n_points_per_side, spacing_function_per_side
+        )
+        return Airfoil(
+            name=self.name,
+            coordinates=np.concatenate((upper, lower[1:, :]), axis=0),
+        )
 
+    def _resample_sides(
+        self, n_points_per_side: int = 100, spacing_function_per_side=np.cosspace
+    ) -> list[tuple[np.ndarray, bool]]:
+        """
+        Do the work of `repanel()`. For each side, return the new points, and whether they are on straight lines.
+
+        The first side is the upper one, from the trailing edge; the other one starts at the leading edge.
+        """
         old_upper_coordinates = (
             self.upper_coordinates()
         )  # Note: includes leading edge point, be careful about duplicates
@@ -1313,15 +1328,16 @@ class Airfoil(Polygon):
             # At corners between few points, splines overshoot far. This limit has a wide margin: the
             # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
             overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
-            return on_lines if overshoot > 0.01 * distances[-1] else on_spline
+            is_polygon = bool(overshoot > 0.01 * distances[-1])
+            return (on_lines if is_polygon else on_spline), is_polygon
 
         try:
-            new_upper_coordinates = resample(
+            new_upper = resample(
                 old_upper_coordinates,
                 upper_distances_from_TE,
                 bc_type=((2, (0, 0)), (1, (0, -1))),
             )
-            new_lower_coordinates = resample(
+            new_lower = resample(
                 old_lower_coordinates,
                 lower_distances_from_LE,
                 bc_type=((1, (0, -1)), (2, (0, 0))),
@@ -1339,12 +1355,7 @@ class Airfoil(Polygon):
             else:
                 raise e
 
-        return Airfoil(
-            name=self.name,
-            coordinates=np.concatenate(
-                (new_upper_coordinates, new_lower_coordinates[1:, :]), axis=0
-            ),
-        )
+        return [new_upper, new_lower]
 
     def normalize(
         self,
@@ -1836,6 +1847,8 @@ class Airfoil(Polygon):
 
             * A blend fraction of 1 will return an identical airfoil to the other one (`airfoil`
               parameter).
+
+            * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
             The number of points per side to use when blending the coordinates of the two
             airfoils.
@@ -1845,6 +1858,11 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        if np.is_casadi_type(blend_fraction):  # Coordinates can't be variables
+            from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
+
+            return _VariableBlend(self, airfoil, blend_fraction)
+
         foil_a = self.repanel(n_points_per_side=n_points_per_side)
         foil_b = airfoil.repanel(n_points_per_side=n_points_per_side)
         a_fraction = 1 - blend_fraction

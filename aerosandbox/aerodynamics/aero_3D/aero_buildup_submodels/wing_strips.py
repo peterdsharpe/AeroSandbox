@@ -10,6 +10,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _get_airfoil_between,
     _has_own_aerodynamics,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
@@ -24,8 +25,8 @@ class WingStrips:
     All that AeroBuildup needs to know about the geometry of the wings of an airplane, as arrays over their strips.
 
     Each wing section has two strips, at the points of Gauss-Legendre quadrature over its span. So, their sums are exact
-    for cubic functions, such as the roll damping of a tapered section: chord * y * y. The inner strip has the airfoil of
-    the inner cross-section, and the outer strip that of the outer one.
+    for cubic functions, such as the roll damping of a tapered section: chord * y * y. Each strip has the airfoil of the
+    straight surface between the cross-sections there (see `Wing.subdivide_sections()`).
 
     The order of the strips is by wing, then by section and strip from root to tip, and then by side: if the wing is
     symmetric, the right side of each strip comes before its left side.
@@ -125,14 +126,24 @@ class WingStrips:
         # small effect of the Reynolds number is taken at the mean aerodynamic chord of the wing.
         representatives = []  # The first strip of each group
         groups = []  # For each strip, the index of its group, or None if the angle is zero
+        # Both sides of a strip share an airfoil, and often several strips do. These are for this call only.
+        is_uncambered, are_equal = {}, {}
         for i, row in enumerate(rows):
-            if _is_uncambered(row["airfoil"], row["control_surfaces"]):
+            airfoil = row["airfoil"]
+            if id(airfoil) not in is_uncambered:
+                is_uncambered[id(airfoil)] = _is_uncambered(airfoil, [])
+            if is_uncambered[id(airfoil)] and all(
+                _is_zero(surf.deflection) for surf in row["control_surfaces"]
+            ):
                 groups.append(None)
                 continue
             for group, j in enumerate(representatives):
+                pair = id(airfoil), id(rows[j]["airfoil"])
+                if row["wing"] == rows[j]["wing"] and pair not in are_equal:
+                    are_equal[pair] = _are_equal(airfoil, rows[j]["airfoil"])
                 if (
                     row["wing"] == rows[j]["wing"]
-                    and _are_equal(row["airfoil"], rows[j]["airfoil"])
+                    and are_equal[pair]
                     and len(row["control_surfaces"]) == len(rows[j]["control_surfaces"])
                     and all(
                         _are_equal(getattr(a, key), getattr(b, key))
@@ -215,7 +226,11 @@ class WingStrips:
 
             a, b = wing.xsecs[sect_id], wing.xsecs[sect_id + 1]
             chord_sum = a.chord + b.chord
-            xg, yg, zg = wing._compute_frame_of_section(sect_id)
+            _, yg, _ = wing._compute_frame_of_section(sect_id)
+            chord_vectors = [
+                wing._compute_xyz_te_of_WingXSec(i) - wing.xsecs[i].xyz_le
+                for i in (sect_id, sect_id + 1)
+            ]
             quarter_chord_vector = (
                 properties["quarter_chords"][sect_id + 1]
                 - properties["quarter_chords"][sect_id]
@@ -224,9 +239,18 @@ class WingStrips:
                 quarter_chord_vector
             )
             start, end = [properties["positions"][sect_id + i] for i in (0, 1)]
-            for sign, xsec, strip_end in [(-1, a, start), (1, b, end)]:
+            for sign, strip_end in [(-1, start), (1, end)]:
                 span_fraction = 0.5 + sign / 12**0.5
+                airfoil = _get_airfoil_between(a, b, span_fraction)
                 chord = a.chord + span_fraction * (b.chord - a.chord)
+                # The normal of the straight surface between the cross-sections, at the quarter chord of the strip. So the
+                # twist counts as it is there, and two cross-sections give the same as many on the same surface.
+                chord_vector = chord_vectors[0] + span_fraction * (
+                    chord_vectors[1] - chord_vectors[0]
+                )
+                zg = np.cross(chord_vector, quarter_chord_vector)
+                zg = zg / np.linalg.norm(zg)
+                xg = np.cross(yg, zg)
                 # The mean of both strips, weighted by area, is the aerodynamic center of the section.
                 aerodynamic_center = (
                     aerodynamic_centers[sect_id]
@@ -243,7 +267,7 @@ class WingStrips:
                         if wing.symmetric
                         else (np.abs(strip_end) - np.abs((start + end) / 2))
                         / (sign * (end - start) / 2),
-                        "airfoil": xsec.airfoil,
+                        "airfoil": airfoil,
                         "control_surfaces": a.control_surfaces
                         if side == 1
                         else [_mirror(surface) for surface in a.control_surfaces],

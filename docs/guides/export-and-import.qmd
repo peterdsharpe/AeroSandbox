@@ -121,9 +121,9 @@ airplane.export_OpenVSP_vspscript(folder / "glider.vspscript")
 print(*sorted(path.name for path in folder.iterdir()), sep="\n")
 ```
 
-- **AVL** reads `glider.avl`, and the files next to it with the airfoils (`.af0`, …) and the fuselage (`.fuse0`). Keep them together.
+- **AVL** reads `glider.avl`, and the files next to it with the airfoils (`.af0`, …) and the fuselage (`.fuse0`). Keep them together. Control surfaces with the same name are one control in AVL, in degrees: in its menu OPER, `d1 d1 10` deflects the first one by 10 degrees.
 - **XFLR5:** choose *File → Import → Import from XML*. This export has no fuselage and no control surfaces, and it has room for one wing, one elevator, and one fin. XFLR5 does not accept moments of inertia, so AeroSandbox writes a set of point masses with the same mass and the same moments of inertia as your airplane.
-- **OpenVSP:** choose *File → Run Script*. The script builds the wings, fuselages, and propellers as normal OpenVSP parts that you can edit. From there, you can use OpenVSP's own tools, for example to make a mesh for CFD (computational fluid dynamics).
+- **OpenVSP:** choose *File → Run Script*. The script builds the wings (with their deflected control surfaces), fuselages, and propellers as normal OpenVSP parts that you can edit. From there, you can use OpenVSP's own tools, for example to make a mesh for CFD (computational fluid dynamics).
 
 ## Read AVL and XFLR5 files {#sec-external-import}
 
@@ -166,7 +166,7 @@ Check a few things after you read a file:
 - **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.
 - **Units.** AVL files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does.
 - **Center of gravity and masses.** `asb.MassProperties.from_AVL("glider.mass")` and `asb.MassProperties.from_XFLR5("glider.xml")` read them.
-- **Control surfaces.** They have the names from AVL, and no deflection. Set it with `airplane.with_control_deflections()`.
+- **Control surfaces.** They have the names from AVL, and no deflection, unless AeroSandbox wrote the file. Set it with `airplane.with_control_deflections()`.
 - **Airfoils.** An XFLR5 file contains only their names. AeroSandbox looks for `.dat` files in the same folder, and then in its own database. You can also give them with `airfoils=`, a dictionary of names and airfoils.
 - **Project files of XFLR5** (`.xfl`) can't be read. Export the plane to XML in XFLR5 first.
 
