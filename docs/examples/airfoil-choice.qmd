@@ -70,10 +70,11 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-for _line in ax.lines[4:]:
+for _line in ax.lines[2], *ax.lines[4:]:
     _line.remove()
-ax.set(xlabel="Drag", ylabel="Maximum lift")
-_common.card(ax, (6.5, 1.53, "SD7043", "C3"))
+ax.set(xlabel="Extra drag", ylabel="Maximum lift", ylim=(1.17, None))
+_i = list(names).index(best["name"])
+_common.card(ax, (extra[_i] + 5, CL_max[_i] + 0.04, best["name"].upper(), "C3"), (5, 1.2, "least drag", "C0"))
 ```
 
 The figure also shows two well-known airfoils. They meet the limits too, but have `{python} f"{extra[list(names).index('clarky')]:.0f}"`% and `{python} f"{extra[list(names).index('naca2412')]:.0f}"`% more drag than the best airfoil here. They were made for larger and faster airplanes.

@@ -72,7 +72,7 @@ pressure_error = np.max(np.abs(smooth.pressure() / isa.pressure() - 1))
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(axes[0])
+_common.card(axes[0], (24, 275, "standard", "0.45"), (24, 262, "AeroSandbox", "C0"))
 ```
 
 Up to 40 km, the default differs from the ISA by at most `{python} f"{temperature_error:.1f}"` K in temperature, `{python} f"{density_error:.1%}"` in density, and `{python} f"{pressure_error:.2%}"` in pressure. The weather changes the air by much more from day to day.

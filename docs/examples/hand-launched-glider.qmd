@@ -64,7 +64,7 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(ax, (11, 0.23, "airfoil", "white"), (11, 0.08, "induced"))
+_common.card(ax, (8.2, 0.34, "best", "C3"), (11, 0.23, "airfoil drag", "white"), (11, 0.08, "induced drag"))
 ```
 
 The optimum is flat: aspect ratios from 7 to 9 differ by about 1% in sink rate. So within this range, choose by what is easy to build and to throw.

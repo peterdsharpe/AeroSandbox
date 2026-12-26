@@ -242,7 +242,9 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(right, (25, 40, "phugoid", "C3"))
+right.lines[1].remove()
+right.set_ylim(top=55)
+_common.card(right, (25, 53, "slow swing (phugoid)", "C3"))
 ```
 
 ```{python}

@@ -61,6 +61,7 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
+ax.set_ylabel("← Sink rate")  # Downward
 _common.card(ax, (60, 1.05, "still air", "C0"), (150, 0.5, "headwind", "C3"))
 ```
 

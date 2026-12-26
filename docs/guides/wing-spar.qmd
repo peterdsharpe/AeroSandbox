@@ -97,6 +97,7 @@ thin = first.y[first.wall_thickness < 0.201e-3][0]  # m, where the thinnest wall
 #| label: card
 #| echo: false
 #| classes: content-hidden
+ax[0].set_xlabel("Distance from the root")
 _common.card(ax[0], (13, 0.33, "minimum", "0.45"))
 ```
 

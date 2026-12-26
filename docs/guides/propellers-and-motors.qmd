@@ -204,6 +204,7 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
+ax.set_xlabel("Power left")
 _common.card(ax, (13, 0, "battery"), (15, 1, "controller"), (10, 2, "motor"), (13, 3, "propeller", "white"))
 ```
 

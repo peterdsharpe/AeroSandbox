@@ -169,9 +169,10 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-ax.lines[2].remove()
-ax.set_ylabel("Pitching moment")
-_common.card(ax, (6, 0.045, "AVL", "0.45"), (0.5, -0.1, "AeroBuildup", "C0"))
+if avl_found:
+    ax.lines[1].remove()  # With the fuselage
+    ax.set_ylabel("Pitching moment")
+    _common.card(ax, (5.5, 0.01, "AVL", "0.45"), (0.7, -0.1, "AeroBuildup", "C0"))
 ```
 
 The lines also differ in height. At 3 degrees, AeroBuildup and AVL without the fuselage differ by an amount that `{python} f"{elevator_gap:.1f}"` degrees of elevator would balance. This is a normal difference between methods. How they compare with a wind tunnel is on [the page about accuracy](../accuracy/wind-tunnel-comparison.qmd).

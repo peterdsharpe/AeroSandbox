@@ -127,7 +127,9 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(ax, (0.93, 0.024, "bad point"))
+_common.card(
+    ax, (1.23, 0.085, "L1", "C1"), (1.23, 0.076, "L2", "C0"), (1.25, 0.066, "Linf", "C3"), (0.93, 0.024, "bad point")
+)
 ```
 
 ## Fits that stay on the safe side {#sec-16-surrogate-modeling-bounds}

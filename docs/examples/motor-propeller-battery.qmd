@@ -66,7 +66,8 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(ax, (2, 2.9, "lightest", "C3"))
+_i, _j = pitches.index(best["pitch"]), diameters.index(best["diameter"])
+_common.card(ax, (_j, _i - 1.1, "lightest", "C3"))
 ```
 
 The choice is not sharp. With `{python} f"{close}"` of the propellers, motor and battery weigh within 2% of the lightest result, which is less than the error of any calculation like this. So pick one of them that you can buy.

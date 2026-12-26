@@ -97,7 +97,8 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(left, (0.3, 1.62, "wind tunnel", "0.45"), (2.8, 1.05, "XFoil", "C3"), (9.5, 0.7, "NeuralFoil", "C0"))
+left.lines[2].remove()
+_common.card(left, (2, 1.08, "XFoil", "C3"), (9.5, 0.7, "NeuralFoil", "C0"))
 ```
 
 Up to about 14°, the two agree. Beyond, NeuralFoil gives less lift, because AeroSandbox begins to blend in [a model of separated flow](../guides/high-lift-and-post-stall.qmd#sec-airfoil-post-stall). But both give more lift than the airfoil had in the wind tunnel.
