@@ -52,6 +52,7 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
+- **One closed surface of the airplane:** `airplane.closed_surface()` joins the wings and fuselages into one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate, and writes it as STL, OBJ, PLY, GLB, or VTP. Its points have derivatives by the airplane's dimensions in PyTorch, JAX, and `Opti`. It needs `manifold3d`, now in `aerosandbox[full]`.
 
 ### What can change a model without an error
 

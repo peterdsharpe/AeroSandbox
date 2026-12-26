@@ -1525,13 +1525,143 @@ class Wing(AeroSandboxObject):
         if not self.symmetric or deflections[1] == deflections[-1]:
             return [right]
 
-        left = make_wing(-1)
-        left.xsecs = [xsec.copy() for xsec in reversed(left.xsecs)]  # From tip to root
+        right.symmetric = False
+        return [right, make_wing(-1)._mirrored()]
+
+    def _mirrored(self) -> "Wing":
+        """Return the left half of a symmetric wing, from tip to root, as a wing of its own."""
+        left = self.copy()
+        left.xsecs = [xsec.copy() for xsec in reversed(left.xsecs)]
         for xsec in left.xsecs:
             xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
-        right.symmetric = False
         left.symmetric = False
-        return [right, left]
+        return left
+
+    def _get_bodies(self) -> list["Wing"]:
+        """
+        Return the closed bodies of this wing, with its deflected control surfaces, as wings with `symmetric=False`.
+
+        A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
+        largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
+        """
+        right, *left = self._with_deflected_shape()
+        if not self.symmetric:
+            return [right]
+        left = left[0] if left else right._mirrored()
+        right = copy.copy(right)
+        right.symmetric = False
+        y = np.abs(np.get_value(stack_attribute(right.xsecs, "xyz_le")[:, 1]))
+        tolerance = 1e-3 * np.max(np.get_value(stack_attribute(right.xsecs, "chord")))
+        if np.all(y < tolerance):  # A fin on the XZ plane, whose halves are the same
+            return [right]
+        if y[0] >= tolerance:
+            return [right, left]
+        root = right.xsecs[0].copy()
+        root.xyz_le = root.xyz_le * np.array([1, 0, 1])
+        right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
+        return [right]
+
+    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
+        """
+        Return triangles that cover this wing, and a function that computes their points; see `ClosedSurface`.
+
+        Parameters
+        ----------
+        size : float
+            About how far apart the points are along the chord, in its middle [m]. They are closer at both ends.
+        """
+        skins = [body._closed_skin_of_body(size) for body in self._get_bodies()]
+        starts = np.cumsum([0] + [np.max(faces) + 1 for faces, _ in skins])
+
+        def get_points(wing: "Wing") -> np.ndarray:
+            bodies = wing._get_bodies()
+            return np.concatenate([f(body) for (_, f), body in zip(skins, bodies)])
+
+        return np.concatenate([f + i for (f, _), i in zip(skins, starts)]), get_points
+
+    def _closed_skin_of_body(self, size: float) -> tuple[np.ndarray, Callable]:
+        """Do what `_closed_skin()` does, for one body."""
+        chords = np.get_value(stack_attribute(self.xsecs, "chord"))
+        n_per_side = int(np.maximum(1.6 * np.max(chords) / size, 8)) + 1
+        n_rows = 2 * n_per_side - 1
+        tip = len(self.xsecs) - 1
+
+        def spacing(a, b, n):  # At both ends, a quarter of the average
+            x = np.linspace(0, 1, n)
+            return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
+
+        def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
+            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
+            return wing._compute_points(
+                np.stack([airfoil.x() for airfoil in airfoils], axis=1),
+                np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+            )
+
+        ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
+        # times STRETCH, and the same on both sides of the trailing edge.
+        corners = np.get_value(get_corners(self))
+        gaps = np.linalg.norm(np.diff(corners, axis=0), axis=2)
+        gaps = np.maximum(np.append(gaps, gaps[-1:], 0), np.append(gaps[:1], gaps, 0))
+        widths = mesh_utils.STRETCH * np.maximum(np.maximum(gaps, gaps[::-1]), size / 8)
+        lengths = np.linalg.norm(np.diff(corners, axis=1), axis=2)
+        lengths = np.maximum(lengths, lengths[::-1])
+        a, b = widths[:, :-1], widths[:, 1:]  # The steps grow geometrically from a to b
+        ratios = np.where(np.isclose(a, b), 1.0, b / a)
+        logs = np.log(np.where(ratios == 1, 2, ratios))
+        mean_steps = np.where(ratios == 1, a, (b - a) / logs)
+        n = np.maximum(np.ceil(lengths / mean_steps - 1e-6), 1).astype(int)
+        positions = []
+        for ns, rs in zip(n, ratios):
+            f = [np.arange(m) / m for m in ns]
+            f = [g if r == 1 else (r**g - 1) / (r - 1) for g, r in zip(f, rs)]
+            positions.append(np.concatenate([i + g for i, g in enumerate(f)] + [[tip]]))
+        starts = np.cumsum([0] + [len(p) for p in positions])
+        rows = np.split(np.arange(starts[-1]), starts[1:-1])
+        # The lower side mirrors the triangles of the upper side, so that they don't cross where the airfoil is thin
+        faces = []
+        for i in range(n_rows):
+            a, b = (i - 1, i) if i < n_per_side else (i, i - 1)
+            strip = mesh_utils.zip_rows(rows[a], rows[b], positions[a], positions[b])
+            faces.append(strip if i < n_per_side else strip[:, ::-1])
+        # Where each point is: its row, its position along the span, and how far it is on the way to the opposite row
+        row = [np.repeat(np.arange(n_rows), np.diff(starts))]
+        position, inside = [*positions], [np.zeros(starts[-1])]
+
+        ### The flat ends, with columns of points from the upper to the lower side
+        total = starts[-1]
+        for end, direction in ((0, -1), (tip, 1)):
+            columns, heights = [], []
+            for i in range(n_per_side):
+                a, b = i, n_rows - 1 - i
+                height = np.linalg.norm(corners[a, end] - corners[b, end])
+                # None on the trailing edge, which is one triangle wide
+                m = int(height / widths[i, end]) if i > 0 else 0
+                first, last = rows[a][[-bool(end)]], rows[b][[-bool(end)]]
+                columns.append(np.concatenate([first, total + np.arange(m), last]))
+                heights.append(np.linspace(0, 1, m + 2))
+                row.append(np.full(m, i))
+                position.append(np.full(m, end))
+                inside.append(heights[-1][1:-1])
+                total += m
+            c, h = columns, heights
+            for i in range(1, n_per_side):
+                strip = mesh_utils.zip_rows(c[i - 1], c[i], h[i - 1], h[i])
+                faces.append(strip[:, ::direction])
+
+        row, position, inside = map(np.concatenate, (row, position, inside))
+        section = np.minimum(position.astype(int), tip - 1)
+        fraction, inside = (position - section)[:, None], inside[:, None]
+
+        def get_points(wing: "Wing") -> np.ndarray:
+            corners = get_corners(wing)
+
+            def on_row(i):
+                a, b = corners[i, section], corners[i, section + 1]
+                return (1 - fraction) * a + fraction * b
+
+            return (1 - inside) * on_row(row) + inside * on_row(n_rows - 1 - row)
+
+        return np.concatenate(faces), get_points
 
     def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
         """

@@ -14,6 +14,7 @@ import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
 
@@ -246,6 +247,38 @@ class Airplane(AeroSandboxObject):
             new_wing for wing in self.wings for new_wing in wing._with_deflected_shape()
         ]
         return airplane
+
+    def closed_surface(self, triangles: int = 20_000) -> "ClosedSurface":
+        """
+        Return the surface of the whole airplane as one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate.
+
+        Its points are functions of the airplane's dimensions: if these are PyTorch tensors, JAX arrays, or unknowns of
+        an `asb.Opti`, so are the points, with their derivatives. It includes the wings (with deflected control surfaces)
+        and the fuselages, but not the propulsors. Needs the package `manifold3d`.
+
+        Parameters
+        ----------
+        triangles : int
+            About how many triangles the surface has. Each side of each airfoil gets at least 8 points, so for small
+            numbers, the surface has more triangles.
+
+        Returns
+        -------
+        ClosedSurface
+            The surface: see `ClosedSurface` for its points, triangles, and parts, and to write it to a file.
+        """
+        from aerosandbox.geometry.closed_surface import ClosedSurface
+
+        parts = [*self.wings, *self.fuselages]
+        if not parts:
+            raise ValueError("The airplane has no wings or fuselages to cover.")
+        points = np.concatenate([part.mesh_body()[0] for part in parts])
+        size = np.max(np.ptp(np.get_value(points), axis=0)) / 50
+        # The number of triangles is about proportional to 1 / size^2
+        for _ in range(3):
+            n = sum(len(part._closed_skin(size)[0]) for part in parts)
+            size *= (n / triangles) ** 0.5
+        return ClosedSurface(self, size)
 
     def mesh_body(
         self,
