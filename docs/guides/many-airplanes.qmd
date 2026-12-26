@@ -143,9 +143,11 @@ batch = _pytree.tree_map(lambda *x: torch.tensor(np.stack(x)), *airplanes)
 print(torch.vmap(get_drag)(batch))
 ```
 
-The numbers and arrays of an airplane are the leaves of its tree. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, integers, functions, and the exponents `N1` and `N2` of a `KulfanAirfoil`. Give dimensions as floats, such as `chord=1.0`: an integer counts as fixed, so it gets no derivative.
+The numbers and arrays of an airplane are the leaves of its tree, integers too, as in JAX. Derivatives need floats, so convert the numbers first, as above: a `chord=1` stays an integer otherwise, and `torch.func.grad()` and `jax.grad()` refuse it. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
 
-With JAX, `jax.grad(f)(airplane)`, `jax.vmap()`, and `jax.jit()` work the same way, with `jax.tree.map()`. A function of an airplane that `jax.jit()` compiled runs again for another airplane of the same layout, without compiling again. AeroSandbox imports neither library, and registers its objects with each when you import it.
+With JAX, `jax.grad()`, `jax.vmap()`, and `jax.jit()` work the same way, with `jax.tree.map(lambda x: jnp.asarray(x, float), airplane)` for the conversion. A function of an airplane that `jax.jit()` compiled runs again for another airplane of the same layout, without compiling again.
+
+AeroSandbox imports neither library. It registers its classes with one when it makes an object after the import. So import PyTorch or JAX before you make the objects that you pass to them.
 
 ## What the airplanes of a batch must have in common {#sec-many-rules}
 
