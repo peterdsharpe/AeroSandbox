@@ -216,6 +216,18 @@ def _get_slices(column, before, sizes, after):
     return [_take(column, places[:, i:j].ravel()) for i, j in zip(ends, ends[1:])]
 
 
+def _product(f, *factors):
+    """
+    Return the product `f` of factors, each given as its input and its column. The zeros of a constant become zeros of
+    CasADi's structure, so that the product leaves what they multiply out of its derivatives, as CasADi does for a single
+    zero, and as `np.array([0, y, z])` did in 4.x. The product is then made dense again, as every translation is.
+    """
+    columns = [c for _, c in factors]
+    sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not np.all(x) else c for x, c in factors]  # fmt: skip
+    product = f(*sparse)
+    return product if all(map(operator.is_, sparse, columns)) else cas.densify(product)
+
+
 def _spread(x, shape):
     """Broadcast an array, except for a single number: CasADi's formulas do it themselves."""
     return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
@@ -341,10 +353,14 @@ def _move(fn, args, kwargs):
 
 def _matmul(a, b):
     (*_, n), (m, *_) = _shape(a), _shape(b)
-    b, a = cas.reshape(_broadcast(b), -1, m), cas.reshape(_broadcast(a), n, -1)
-    # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
-    # matrices if the first one has few rows.
-    return cas.vec(b @ a if b.shape[0] <= a.shape[1] else (a.T @ b.T).T)
+
+    def transposed(b, a):
+        # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
+        # matrices if the first one has few rows.
+        b, a = cas.reshape(b, -1, m), cas.reshape(a, n, -1)
+        return b @ a if b.shape[0] <= a.shape[1] else (a.T @ b.T).T
+
+    return cas.vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
 
 
 def _each_matrix(f):
@@ -550,7 +566,10 @@ def _translate(node):
     if name in ELEMENTWISE:
         if name == "add" and np.asarray(node.value).dtype == bool:
             name = "logical_or"  # In NumPy, True + True is True
-        return ELEMENTWISE[name](*[_spread(x, shape) for x in args])
+        columns = [_spread(x, shape) for x in args]
+        if name == "multiply":
+            return _product(operator.mul, *zip(args, columns))
+        return ELEMENTWISE[name](*columns)
     if name == "broadcast_to":
         return _broadcast(args[0], shape)
     if name in MOVES | u._dispatch.JOINS:
