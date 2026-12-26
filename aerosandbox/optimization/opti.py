@@ -67,6 +67,21 @@ def get_opti(x) -> "Opti | None":
     return None
 
 
+def _restores_parameters(method: Callable) -> Callable:
+    """Let a method set parameters for itself only: afterwards, also if it fails, they have the values from before."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        before = [p.value.copy() for p in self._parameters]
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            for p, value in zip(self._parameters, before):
+                p.value[...] = value
+
+    return wrapped
+
+
 def _flatten(arrays: Sequence) -> Unsolved | np.ndarray:
     """Return all elements of some arrays, one after the other."""
     return np.concatenate([np.zeros(0), *map(np.ravel, arrays)])
@@ -714,7 +729,7 @@ class Opti:
             scale = np.nan_to_num(np.get_value(np.array(scale)), nan=1)
         if is_unsolved(init_guess):  # It may depend on parameters
             try:
-                init_guess = self.value(as_array(init_guess))
+                init_guess = self._value_now(as_array(init_guess))
             except RuntimeError:
                 if freeze and self.freeze_style == "float":
                     return as_array(init_guess)
@@ -758,7 +773,7 @@ class Opti:
             # The solver then sees numbers of order 1. For the logarithm, this is so whatever the units are.
             scale = init_guess if log_transform else np.mean(np.fabs(init_guess)) or 1
         scale = np.asarray(scale)
-        if np.any(self.value(scale) <= 0):
+        if np.any(self._value_now(scale) <= 0):
             raise ValueError("The 'scale' argument must be a positive number.")
         if np.size(scale) == 1:
             scale = as_array(np.reshape(scale, ()))[()]
@@ -846,7 +861,7 @@ class Opti:
         # (To refer to `self` in this function would keep it in memory.)
         def to_symbol(value, opti):
             value = np.log(value) if log_transform else value
-            return value / opti.value(scale)
+            return value / opti._value_now(scale)
 
         value = np.array(to_symbol(init_guess, self), dtype=float)
         name = (
@@ -1004,7 +1019,7 @@ class Opti:
         if _is_traced(constraint):
             return True  # Nobody can check it now
         try:
-            is_satisfied = np.asarray(self.value(constraint))
+            is_satisfied = np.asarray(self._value_now(constraint))
             if is_satisfied.dtype.kind not in "biuf":
                 raise TypeError(type(constraint))
         except Exception as e:
@@ -1020,7 +1035,7 @@ class Opti:
         # Determine if each element of the constraint is *almost* true. Values from a cache are a solution, where some
         # constraints are at their limits. IPOPT leaves these violated by up to 1e-4 (its default `constr_viol_tol`): its
         # stricter tolerance applies to the problem after its internal scaling.
-        LHS_value, RHS_value = self.value(list(_get_sides(constraint)[1:]))
+        LHS_value, RHS_value = self._value_now(list(_get_sides(constraint)[1:]))
         is_almost_satisfied = np.isclose(
             LHS_value,
             RHS_value,
@@ -1290,17 +1305,18 @@ class Opti:
         """
         if at is None:
             solved = self._newest_values if self._is_solved else {}
-            at = OptiSol(self, {**solved, **self._get_values(self._parameters)})
+            at = OptiSol(self, {**self._get_values(self._parameters), **solved})
         return at.value(x)
+
+    def _value_now(self, x: Any) -> Any:
+        """Return the value of an expression with the present values of the parameters, not those of the last solve."""
+        solved = self._newest_values if self._is_solved else {}
+        return OptiSol(self, {**solved, **self._get_values(self._parameters)})(x)
 
     @property
     def debug(self) -> "_Debug":
         """The point where the solver is or was last, also if it failed; before the first solve, the initial guess."""
-        values = {
-            **self.initial().values,
-            **self._newest_values,
-            **self._get_values(self._parameters),
-        }
+        values = {**self.initial().values, **self._newest_values}
         return _Debug(self, values, self._newest_stats)
 
     def dual(self, constraint: Unsolved) -> Unsolved:
@@ -1407,101 +1423,8 @@ class Opti:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
         return as_array(expression)
 
-    def solve(
-        self,
-        parameter_mapping: dict[Unsolved, float] | None = None,
-        max_iter: int = 1000,
-        max_runtime: float = 1e20,
-        callback: Callable[[int], Any] | None = None,
-        verbose: bool = True,
-        jit: bool = False,  # TODO document, add unit tests for jit
-        detect_simple_bounds: bool = False,
-        expand: bool = False,  # TODO document
-        options: dict | None = None,  # TODO document
-        behavior_on_failure: Literal["raise", "return_last"] = "raise",
-    ) -> "OptiSol":
-        """
-        Solve the optimization problem with IPOPT.
-
-        Parameters
-        ----------
-        parameter_mapping : dict[Unsolved, float] | None
-            [Optional] Allows you to specify values for parameters. Dictionary where the key
-            is the parameter and the value is the value to be set to. (For a vector parameter,
-            this is an array, or a scalar for all elements.) A parameter keeps its value, also in
-            later solves, until you set it again.
-
-            Example:
-
-            >>> opti = asb.Opti()
-            >>> x = opti.variable(init_guess=10)
-            >>> p = opti.parameter()
-            >>> opti.minimize(x ** 2)
-            >>> opti.subject_to(x >= p)
-            >>> sol = opti.solve(
-            >>>     {
-            >>>         p: 5 # Sets the value of parameter p to 5, then solves.
-            >>>     }
-            >>> )
-        max_iter : int
-            [Optional] The maximum number of iterations allowed before giving up.
-        max_runtime : float
-            [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
-            looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
-            counted.)
-        callback : Callable[[int], Any] | None
-            [Optional] A function to be called at each iteration of the optimization
-            algorithm. Useful for printing progress or displaying intermediate results.
-
-            The callback function `func` should have the syntax `func(iteration_number)`,
-            where `iteration_number` is an integer corresponding to the current iteration
-            number. In order to access intermediate quantities of optimization variables
-            (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
-        verbose : bool
-            Controls the verbosity of the solver. If True, IPOPT will print its progress to
-            the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
-        jit : bool
-            Experimental. If True, the optimization problem will be compiled to C++ and then
-            JIT-compiled using the CasADi JIT compiler. This can lead to significant
-            speedups, but may also lead to unexpected behavior, and may not work on all
-            platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
-            NumPy code that cannot be compiled to C++. (For the same reason, such a problem fails
-            with a compiler error if you pass `options={"jit": True}` instead.)
-        detect_simple_bounds : bool
-            Passed through to the CasADi solver interface as the `detect_simple_bounds`
-            option.
-        expand : bool
-            Passed through to the CasADi solver interface as the `expand` option.
-        options : dict | None
-            [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
-            for a list of available options.
-
-            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
-            the shape of an airfoil.
-        behavior_on_failure : Literal["raise", "return_last"]
-            [Optional] What should we do if the optimization fails? Options are:
-
-            * "raise": Raise an exception. This is the default behavior.
-
-            * "return_last": Returns the solution from the last iteration, and raises a
-              warning.
-
-              NOTE: The returned solution may not be feasible! (It also may not be optimal.)
-
-        Returns
-        -------
-        OptiSol
-            An `OptiSol` object that contains the solved optimization problem. To extract
-            values, use `my_optisol(variable)`.
-
-            If the problem contains tensors of PyTorch or arrays of JAX, the values have derivatives
-            by them. The first and second ones are exact. Third and higher ones are wrong.
-
-            Example:
-
-            >>> sol = opti.solve()
-            >>> x_opt = sol(x) # Get the value of variable x at the optimum.
-        """
+    def _set_parameters(self, parameter_mapping: dict[Unsolved, float] | None) -> None:
+        """Set the parameters to these values, and those of frozen variables to the ones from the cache, if asked for."""
         if parameter_mapping is None:
             parameter_mapping = {}
 
@@ -1583,6 +1506,103 @@ class Opti:
 
             self.set_value(k, v)
 
+    @_restores_parameters
+    def solve(
+        self,
+        parameter_mapping: dict[Unsolved, float] | None = None,
+        max_iter: int = 1000,
+        max_runtime: float = 1e20,
+        callback: Callable[[int], Any] | None = None,
+        verbose: bool = True,
+        jit: bool = False,  # TODO document, add unit tests for jit
+        detect_simple_bounds: bool = False,
+        expand: bool = False,  # TODO document
+        options: dict | None = None,  # TODO document
+        behavior_on_failure: Literal["raise", "return_last"] = "raise",
+    ) -> "OptiSol":
+        """
+        Solve the optimization problem with IPOPT.
+
+        Parameters
+        ----------
+        parameter_mapping : dict[Unsolved, float] | None
+            [Optional] Allows you to specify values for parameters. Dictionary where the key
+            is the parameter and the value is the value to be set to. (For a vector parameter,
+            this is an array, or a scalar for all elements.) These hold only for this solve and
+            its solution. To change a parameter for good, use `opti.set_value()`.
+
+            Example:
+
+            >>> opti = asb.Opti()
+            >>> x = opti.variable(init_guess=10)
+            >>> p = opti.parameter()
+            >>> opti.minimize(x ** 2)
+            >>> opti.subject_to(x >= p)
+            >>> sol = opti.solve(
+            >>>     {
+            >>>         p: 5 # Solves with a value of 5 for the parameter p.
+            >>>     }
+            >>> )
+        max_iter : int
+            [Optional] The maximum number of iterations allowed before giving up.
+        max_runtime : float
+            [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
+            looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
+            counted.)
+        callback : Callable[[int], Any] | None
+            [Optional] A function to be called at each iteration of the optimization
+            algorithm. Useful for printing progress or displaying intermediate results.
+
+            The callback function `func` should have the syntax `func(iteration_number)`,
+            where `iteration_number` is an integer corresponding to the current iteration
+            number. In order to access intermediate quantities of optimization variables
+            (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
+        verbose : bool
+            Controls the verbosity of the solver. If True, IPOPT will print its progress to
+            the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
+        jit : bool
+            Experimental. If True, the optimization problem will be compiled to C++ and then
+            JIT-compiled using the CasADi JIT compiler. This can lead to significant
+            speedups, but may also lead to unexpected behavior, and may not work on all
+            platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
+            NumPy code that cannot be compiled to C++. (For the same reason, such a problem fails
+            with a compiler error if you pass `options={"jit": True}` instead.)
+        detect_simple_bounds : bool
+            Passed through to the CasADi solver interface as the `detect_simple_bounds`
+            option.
+        expand : bool
+            Passed through to the CasADi solver interface as the `expand` option.
+        options : dict | None
+            [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
+            for a list of available options.
+
+            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
+            the shape of an airfoil.
+        behavior_on_failure : Literal["raise", "return_last"]
+            [Optional] What should we do if the optimization fails? Options are:
+
+            * "raise": Raise an exception. This is the default behavior.
+
+            * "return_last": Returns the solution from the last iteration, and raises a
+              warning.
+
+              NOTE: The returned solution may not be feasible! (It also may not be optimal.)
+
+        Returns
+        -------
+        OptiSol
+            An `OptiSol` object that contains the solved optimization problem. To extract
+            values, use `my_optisol(variable)`.
+
+            If the problem contains tensors of PyTorch or arrays of JAX, the values have derivatives
+            by them. The first and second ones are exact. Third and higher ones are wrong.
+
+            Example:
+
+            >>> sol = opti.solve()
+            >>> x_opt = sol(x) # Get the value of variable x at the optimum.
+        """
+        self._set_parameters(parameter_mapping)
         self._check_parametric_constraints()
 
         if behavior_on_failure not in ("raise", "return_last"):
@@ -1657,7 +1677,8 @@ class Opti:
         if not stats["success"]:
             advice = (
                 "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
-                "conflict, run `print(opti.explain_infeasibility())`."
+                "conflict, run `print(opti.explain_infeasibility())`. If you gave this solve a `parameter_mapping`, give "
+                "it to these, too."
             )
             if behavior_on_failure == "raise":
                 error = _SolveFailed(
@@ -1676,6 +1697,7 @@ class Opti:
 
         return sol
 
+    @_restores_parameters
     def solve_sweep(
         self,
         parameter_mapping: dict[Unsolved, np.ndarray],
@@ -1699,8 +1721,7 @@ class Opti:
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
             NumPy broadcasting rules), and one solve is performed for each element of the
-            broadcasted result. Afterwards, each parameter keeps the last value of the sweep, also
-            in a later `Opti.solve()`, until you set it again.
+            broadcasted result. Afterwards, the parameters have the values from before.
         update_initial_guesses_between_solves : bool
             If True, each successful solve is used to warm-start the next one (via
             `Opti.set_initial_from_sol()`). Useful for continuation of a sweep along a
@@ -1743,7 +1764,6 @@ class Opti:
             **solve_kwargs,
         }
 
-        # Split parameter_mappings up so that it can be passed into run()
         keys: tuple[Unsolved] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray] = np.broadcast_arrays(*parameter_mapping.values())
 
@@ -1761,10 +1781,8 @@ class Opti:
 
                 gc.collect()
 
-            # Reconstruct parameter mapping on a run-by-run basis by zipping together keys and this run's values.
-            parameter_mappings_for_this_run: dict[Unsolved, float] = {
-                k: v for k, v in zip(keys, args)
-            }
+            for k, v in zip(keys, args):
+                self.set_value(k, v)
 
             # Pull in run_number so that we can increment this counter
             nonlocal run_number
@@ -1787,9 +1805,7 @@ class Opti:
             start_time = time.time()
 
             try:
-                sol = self.solve(
-                    parameter_mapping=parameter_mappings_for_this_run, **solve_kwargs
-                )
+                sol = self.solve(**solve_kwargs)
 
                 if update_initial_guesses_between_solves:
                     self.set_initial_from_sol(sol)
@@ -1915,7 +1931,7 @@ class Opti:
         inputs = [inputs[symbol.node] for symbol in variables]
         sizes = _flatten(
             [
-                np.ones(v.value.shape) / (self.value(v.scale) if v.is_log else 1)
+                np.ones(v.value.shape) / (self._value_now(v.scale) if v.is_log else 1)
                 for v in inputs
             ]
         )
@@ -2068,7 +2084,10 @@ class Opti:
         limits = _flatten(limits)
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
-    def explain_infeasibility(self) -> _Report:
+    @_restores_parameters
+    def explain_infeasibility(
+        self, parameter_mapping: dict[Unsolved, float] | None = None
+    ) -> _Report:
         """
         Find out which constraints conflict with each other, and a small change that would resolve it.
 
@@ -2096,6 +2115,11 @@ class Opti:
 
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
         Computational Methods", Springer, 2008 (on "elastic" constraints).
+
+        Parameters
+        ----------
+        parameter_mapping : dict[Unsolved, float] | None
+            [Optional] Values of parameters that hold only for this, as in `Opti.solve()`.
 
         Returns
         -------
@@ -2126,6 +2150,7 @@ class Opti:
             raise ValueError(
                 "This problem has no constraints, so it cannot be infeasible."
             )
+        self._set_parameters(parameter_mapping)
         self._check_parametric_constraints()  # No change of the variables can satisfy these.
 
         problem, initial = self._problem, self.initial()
@@ -2283,7 +2308,8 @@ class Opti:
         text = _wrap("\n".join(lines))
         return _Report(text, feasible=feasible, conflict=conflict, changes=changes)
 
-    def check(self) -> _Report:
+    @_restores_parameters
+    def check(self, parameter_mapping: dict[Unsolved, float] | None = None) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
 
@@ -2302,6 +2328,11 @@ class Opti:
         All of these are certain. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled.
 
+        Parameters
+        ----------
+        parameter_mapping : dict[Unsolved, float] | None
+            [Optional] Values of parameters that hold only for this, as in `Opti.solve()`.
+
         Returns
         -------
         dict
@@ -2319,6 +2350,7 @@ class Opti:
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
+        self._set_parameters(parameter_mapping)
         problems = []
 
         def add_problem(kind: str, message: str, items: Sequence[str] = ()) -> None:
@@ -2648,7 +2680,7 @@ class Opti:
                 self.set_initial(new, sol._get_numbers(old))
         if initialize_duals:
             for new, old in zip(own.constraints, other.constraints, strict=True):
-                units = self.value(new.unit) / sol._get_numbers(old.unit)
+                units = self._value_now(new.unit) / sol._get_numbers(old.unit)
                 self.set_initial(new.dual, sol.values[old.dual.node] * units)
         self._warm_start_duals = initialize_duals
 
