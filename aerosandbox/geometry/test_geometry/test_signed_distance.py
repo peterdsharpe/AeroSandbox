@@ -73,6 +73,7 @@ def test_points_where_a_whole_circle_is_closest():
     depth = torch.as_tensor(sphere.signed_distance(np.adopt(center)))
     depth.sum().backward()
     assert depth.item() == pytest.approx(-1, abs=2e-3)
+    assert center.grad is not None
     assert center.grad.norm().item() == pytest.approx(1)
 
 
@@ -109,13 +110,18 @@ def test_gradient_near_the_axis():
         tube = asb.Fuselage(
             xsecs=[
                 asb.FuselageXSec(
-                    torch.stack([torch.tensor(x, dtype=dtype), center[0], center[1]]),
+                    np.adopt(
+                        torch.stack(
+                            [torch.tensor(x, dtype=dtype), center[0], center[1]]
+                        )
+                    ),
                     radius=0.3,
                 )
                 for x in (0.0, 4.0)
             ]
         )
         torch.as_tensor(tube.signed_distance(np.adopt(point))).sum().backward()
+        assert point.grad is not None and center.grad is not None
         assert point.grad.numpy().ravel() == pytest.approx(direction, abs=tolerance)
         assert center.grad.numpy() == pytest.approx(-direction[1:], abs=tolerance)
 
@@ -209,6 +215,7 @@ def test_split_ends_derivatives_beside_the_rim():
         )
         for e in onp.eye(3)
     )
+    assert q.grad is not None and p.grad is not None
     assert q.grad.numpy() == pytest.approx(by_q, abs=1e-6)
     assert p.grad.numpy() == pytest.approx(by_p, abs=1e-6)
 

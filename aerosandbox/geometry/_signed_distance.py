@@ -983,18 +983,18 @@ def signed_distance_to_loft(points, loft, split_ends=False):
 
 def _precision(*arrays):
     """The machine epsilon of the least precise floating-point array of these (of float64 for numbers)."""
-    eps = onp.finfo(float).eps
+    eps = float(onp.finfo(float).eps)
     for x in arrays:
         dtype = getattr(x, "dtype", None)
+        if dtype is None:
+            continue  # A number, or a variable of an `Opti`, which is float64
         try:
-            eps = max(eps, float(onp.finfo(dtype).eps))
-        except (TypeError, ValueError):
-            try:
-                import torch
+            eps = max(eps, float(onp.finfo(onp.dtype(dtype)).eps))
+        except TypeError:  # Of PyTorch
+            import torch
 
+            if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
                 eps = max(eps, float(torch.finfo(dtype).eps))
-            except (ImportError, TypeError):
-                pass  # Not a floating-point array: a variable of an `Opti` is float64
     return eps
 
 
