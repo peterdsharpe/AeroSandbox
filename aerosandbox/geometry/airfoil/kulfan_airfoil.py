@@ -618,8 +618,9 @@ class KulfanAirfoil(Airfoil):
             *(alpha, Re, n_crit, xtr_upper, xtr_lower),
             *camber_weights,
         ]
-        use_fast = np.library_of(inputs) == "unsolved"
-        if use_fast:  # NeuralFoil as one block of the optimization, which loads CasADi
+        # NeuralFoil as one block of the optimization, which loads CasADi. It also knows the derivatives of numbers.
+        use_fast = np.library_of(inputs) in ("unsolved", "dual")
+        if use_fast:
             from aerosandbox.geometry.airfoil._neuralfoil_block import (
                 agrees_with_neuralfoil,
                 evaluate_neuralfoil_fast,

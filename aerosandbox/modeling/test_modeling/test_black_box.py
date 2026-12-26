@@ -403,3 +403,20 @@ def test_black_box_of_jax():
     sol = opti.solve(verbose=False)
     assert sol.stats()["iter_count"] < 20
     np.testing.assert_allclose(4 * (sol(x) - 1) ** 3 + sol(x)[::-1], 0, atol=1e-8)
+
+
+@pytest.mark.parametrize("library", ["torch", "jax"])
+def test_black_box_with_a_limit_on_its_slope(library):
+    """
+    A limit on a slope of a black box, with IPOPT's exact Hessian, which needs the third derivatives: the library's own.
+    The minimum of x^4 + y^2 with a slope 4 x^3 of at least 4 is at x = 1, y = 0.
+    """
+    pytest.importorskip(library)
+    wrapped = black_box(lambda x: x[0] ** 4 + x[1] ** 2, n_in=[2], library=library)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([2.0, 1.0]))
+    slope = np.gradient_of(lambda x: wrapped(x), x)
+    opti.subject_to(slope[0] >= 4)
+    opti.minimize(wrapped(x))
+    sol = opti.solve(verbose=False)
+    np.testing.assert_allclose(sol(x), [1, 0], atol=1e-7)

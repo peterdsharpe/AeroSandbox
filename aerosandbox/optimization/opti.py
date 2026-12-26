@@ -1390,11 +1390,14 @@ class Opti:
                 [i.symbol for i in own if used.pop(i.symbol.node, None) is not None]
                 for own in (self._variables, self._parameters)
             ]
-            tensors = [x for x in used.values() if x.node.library]
+            # Arrays of PyTorch and JAX, and inputs that stand for their values (see `_unsolved.make_fixed()`)
+            tensors = [
+                x for x in used.values() if x.node.library or _unsolved.is_fixed(x.node)
+            ]
             if len(tensors) < len(used):
                 raise ValueError(
                     "The objective or a constraint depends on something that does not belong to this `Opti`: "
-                    + ", ".join(repr(x) for x in used.values() if not x.node.library)
+                    + ", ".join(repr(x) for x in used.values() if x not in tensors)
                 )
             self._problem_so_far = Problem(
                 variables, parameters + tensors, f, constraints

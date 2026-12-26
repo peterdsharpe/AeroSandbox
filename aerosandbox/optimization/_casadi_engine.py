@@ -306,7 +306,9 @@ def _broadcast(x, shape=None):
         column = _constants.get(key)  # (Another thread may empty the table at any time)
         if column is None:
             x = np.broadcast_to(x, own if shape is None else shape)
-            column = _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
+            column = _constants[key] = cas.DM(
+                x.ravel().tolist()
+            )  # (Twice as fast as from the array)
         return column
     if shape is None or own == shape:
         return _dense(x.translation)
@@ -926,6 +928,8 @@ def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
 def _get_value(node: u.Node, values: Values) -> np.ndarray:
     if node.library and node not in values:
         return u.value_of_tensor(node.args[0])
+    if u.is_fixed(node) and node not in values:
+        return node.value
     return values[node]
 
 
@@ -1108,7 +1112,7 @@ class CasadiEngine(Engine):
         symbols = cas.symvar(_join(columns))
         inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
         for symbol, node in zip(symbols, inputs):
-            if node is None or not (node in values or node.library):
+            if node is None or not (node in values or node.library or u.is_fixed(node)):
                 name = symbol.name() if node is None else node.name
                 raise u.NoValueYet(u.NO_VALUE_HERE.format(name))
         function = cas.Function("evaluate", symbols, columns)

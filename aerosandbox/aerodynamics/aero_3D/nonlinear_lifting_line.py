@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _stack, get_numbers
+from aerosandbox.common import _stack, find_in, get_numbers, _map_arrays
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -244,8 +244,18 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             finally:
                 self.op_point = op_point
 
+        # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
+        given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
+        if (
+            solve
+            and given_vortex_strengths is None
+            and not self.opti_provided
+            and find_in(self, np.library_of) == "dual"
+        ):
+            return self._run_on_numbers_with_derivatives()
+
         # If False, the outer optimization problem is expected to constrain the residuals to zero
-        self.solve = solve and not self.opti_provided
+        self.solve = solve and not self.opti_provided and given_vortex_strengths is None
         if self.solve:
             self.opti = Opti()  # Without the equations of earlier runs
 
@@ -425,7 +435,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.n_panels = areas.shape[0]
 
         # Set up implicit solve (explicit is not possible for general nonlinear problem)
-        vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
+        vortex_strengths = given_vortex_strengths
+        if vortex_strengths is None:
+            vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
         # scale =self.op_point.velocity) )
         self.vortex_strengths = vortex_strengths
 
@@ -482,7 +494,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
-        if solve:
+        if solve and given_vortex_strengths is None:
             self.opti.subject_to([residuals == 0])
 
         if self.solve:
@@ -726,6 +738,68 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             D_profile=Dp,
             CL_over_CD=self.CL_over_CD,
         )
+
+    def _has_exact_derivatives(self) -> bool:
+        """
+        With numbers, see `_run_on_numbers_with_derivatives()`. Its solver gives no derivatives by inputs that are not its
+        own, so tensors of PyTorch and JAX get differences. See `_StabilityDerivatives`.
+        """
+        return find_in(self, np.library_of) in (None, "dual") and not self.opti_provided
+
+    def _run_on_numbers_with_derivatives(self) -> dict[str, Any]:
+        """
+        `run()` for numbers with derivatives (see `aerosandbox.numpy._dual`): solve with plain numbers, and get the
+        derivatives of the solution from its equations (the implicit function theorem). One more run, with derivatives by
+        each vortex strength, too, gives those of the residuals and of the results.
+        """
+        from aerosandbox.numpy import _dual
+
+        numbers = get_numbers(self)
+        numbers.run()
+        strengths = numbers.vortex_strengths
+        m = np.size(strengths)
+        k = len(
+            find_in(self, lambda x: x.tangent if np.library_of(x) == "dual" else None)
+        )
+
+        def add_directions(
+            x,
+        ):  # One for each vortex strength, along which the inputs do not change
+            return _dual.make(
+                x.value, np.concatenate([x.tangent, np.zeros((m,) + np.shape(x.value))])
+            )
+
+        analysis = _map_arrays(add_directions, self, ("dual",))
+        analysis._given_vortex_strengths = _dual.make(
+            strengths, np.concatenate([np.zeros((k, m)), np.eye(m)])
+        )
+        results = analysis.run()
+
+        # The changes of the vortex strengths that keep the residuals at zero, along each direction
+        residuals = _dual.tangent_of(results["residuals"], k + m)
+        changes = -np.linalg.solve(
+            residuals[k:].T, residuals[:k].T
+        )  # [vortex, direction]
+
+        def total(
+            x,
+        ):  # The derivatives along the directions, with the changes of the vortex strengths
+            tangent = x.tangent[:k] + np.tensordot(changes.T, x.tangent[k:], axes=1)
+            return _dual.Dual(x.value, tangent)
+
+        # What `run()` sets, and the solver of the numbers
+        attributes = _map_arrays(total, vars(analysis), ("dual",))
+        attributes |= {
+            k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")
+        }
+        self.__dict__.update(
+            {
+                k: v
+                for k, v in attributes.items()
+                if k not in ("op_point", "airplane", "_given_vortex_strengths")
+            }
+        )
+        return _map_arrays(total, results, ("dual",))
 
     def get_spanwise_loads(self, *args, **kwargs):
         """See `_SpanwiseLoads.get_spanwise_loads()`. For a batch of one, loads have its axis last, as in the others."""
