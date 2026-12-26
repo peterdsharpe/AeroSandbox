@@ -712,16 +712,29 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             CL_over_CD=self.CL_over_CD,
         )
 
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    def _get_derivatives(self, coefficients: list[str], radians: dict) -> np.ndarray:
         """See `_StabilityDerivatives`."""
         if self.opti_provided:
             raise ValueError(
                 "`NonlinearLiftingLine.run_with_stability_derivatives()` does not work within an optimization\n"
                 "problem. Use `LiftingLine`, or do not pass `opti`."
             )
-        return super()._run_at(incremented_op_points)
+        # Its solver gives no derivatives by inputs that are not its own, so these are finite differences. Past stall,
+        # there can be several solutions, so each run starts from the one that was found.
+        step = np.radians(0.001)
+
+        def run(name=None):
+            analysis = self.copy()
+            analysis.op_point = self.op_point.copy()
+            if name is not None:
+                change = getattr(self.op_point, name) + step * radians[name]
+                setattr(analysis.op_point, name, change)
+            analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
+            results = analysis.run()
+            return np.stack([results[key] for key in coefficients])
+
+        base = run()
+        return np.stack([(run(name) - base) / step for name in radians], axis=-1)
 
     def _get_initial_guess(self) -> np.ndarray:
         """

@@ -164,7 +164,7 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
 
     radians = {"alpha": 180 / np.pi, "beta": 180 / np.pi}
     radians |= {"p": 2 * 20 / 8, "q": 2 * 20 / 0.8, "r": 2 * 20 / 8}
-    step = 1e-4
+    step = 1e-6  # The derivatives are exact. Larger steps differ by up to 2.5e-5 for the rates.
     for name, radian in radians.items():
         ahead, behind = [
             analyze(
@@ -178,7 +178,7 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
         for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
             difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
             assert aero[coefficient + name[0]] == pytest.approx(
-                difference, rel=0.002, abs=0.002
+                difference, rel=1e-5, abs=1e-6
             ), coefficient + name[0]
 
     about_neutral_point, about_lateral_neutral_point = [

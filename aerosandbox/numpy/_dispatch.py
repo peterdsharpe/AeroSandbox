@@ -252,6 +252,19 @@ def gradient_of(f, x, like=None):
     return _module(library).gradient(f, convert_like(x, like))
 
 
+def jacobian_of(f, x, like=None):
+    """
+    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`, by forward mode: for few inputs.
+
+    The arguments are those of `gradient_of()`.
+    """
+    like = x if like is None else like
+    library = library_of(like)
+    if library in (None, "unsolved"):
+        return _module("unsolved").jacobian(f, x)
+    return _module(library).jacobian(f, convert_like(x, like))
+
+
 def vectorize(f, like):
     """Return a function that does `f` for each row of its arguments, with the `vmap()` of the library of `like`."""
     return _module(library_of(like)).vectorize(f)
