@@ -432,8 +432,9 @@ class _NeuralFoil(NamedTuple):
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
         """The outputs [point, output] and their derivatives [point, input, ..., input, output] up to the third order."""
-        (Y, D1, D2, D3), s = _run(X, n, self.model_size, active, recorder=_Jet)
-        D2, D3 = D2[s.c.pair], D3[s.c.triple]  # [input, ..., point, output]
+        (Y, D1, D2, D3), _ = _run(X, n, self.model_size, active, recorder=_Jet)
+        c = _combinations(len(active))
+        D2, D3 = D2[c.pair], D3[c.triple]  # [input, ..., point, output]
         return Y, *(np.moveaxis(D, -2, 0) for D in (D1, D2, D3))
 
 
