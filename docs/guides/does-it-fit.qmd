@@ -30,7 +30,7 @@ wing = asb.Wing(
     symmetric=True,
     xsecs=[
         asb.WingXSec(xyz_le=[0, 0, 0], chord=root_chord, airfoil=airfoil),
-        asb.WingXSec(xyz_le=[0.1, 0.6, 0], chord=0.12, twist=-2, airfoil=airfoil),
+        asb.WingXSec(xyz_le=[0.1, 0.6, 0], chord=0.12, twist_deg=-2, airfoil=airfoil),
     ],
 )
 
@@ -85,9 +85,9 @@ z = opti.variable(init_guess=[0, 0])
 radius = opti.variable(init_guess=0.005, lower_bound=0)
 a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca4409")
 wing = asb.Wing(symmetric=True, xsecs=[
-    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.30, twist=2, airfoil=a),
-    asb.WingXSec(xyz_le=[0.02, 0.9, 0.03], chord=0.24, twist=0, airfoil=a),
-    asb.WingXSec(xyz_le=[0.09, 1.8, 0.16], chord=0.13, twist=-3, airfoil=b),
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.30, twist_deg=2, airfoil=a),
+    asb.WingXSec(xyz_le=[0.02, 0.9, 0.03], chord=0.24, twist_deg=0, airfoil=a),
+    asb.WingXSec(xyz_le=[0.09, 1.8, 0.16], chord=0.13, twist_deg=-3, airfoil=b),
 ])
 y = np.linspace(0, 1.1, 23)
 axis = np.stack([np.linspace(x[0], x[1], 23), y, np.linspace(z[0], z[1], 23)], axis=1)

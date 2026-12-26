@@ -13,8 +13,8 @@ def straight_wing(symmetric=False, chord=1.0, span=2.0):
     return asb.Wing(
         symmetric=symmetric,
         xsecs=[
-            asb.WingXSec([0, 0, 0], chord, 0, symmetric_airfoil),
-            asb.WingXSec([0, span, 0], chord, 0, symmetric_airfoil),
+            asb.WingXSec([0, 0, 0], chord, twist_deg=0, airfoil=symmetric_airfoil),
+            asb.WingXSec([0, span, 0], chord, twist_deg=0, airfoil=symmetric_airfoil),
         ],
     )
 
@@ -84,7 +84,9 @@ def test_wing():
 def test_airfoil_of_coordinates():
     """The spline through the coordinates, as in `repanel()`: points along its normals are that far from it."""
     airfoil = asb.Airfoil("naca2412")
-    wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 1, 0, airfoil) for y in (0, 2)])
+    wing = asb.Wing(
+        xsecs=[asb.WingXSec([0, y, 0], 1, twist_deg=0, airfoil=airfoil) for y in (0, 2)]
+    )
     (upper, _), (lower, _) = airfoil._resample_sides(400)
     ring = onp.concatenate([upper, lower[1:]])
     tangent = onp.gradient(ring, axis=0)
@@ -100,7 +102,10 @@ def test_airfoil_of_coordinates():
 
 def test_plate_has_no_inside():
     plate = asb.Wing(
-        xsecs=[asb.WingXSec([0, y, 0], 1, 0, asb.Airfoil("naca0000")) for y in (0, 2)]
+        xsecs=[
+            asb.WingXSec([0, y, 0], 1, twist_deg=0, airfoil=asb.Airfoil("naca0000"))
+            for y in (0, 2)
+        ]
     )
     points = onp.random.default_rng(2).uniform(
         [-0.2, -0.2, -0.1], [1.2, 2.2, 0.1], (300, 3)
@@ -142,8 +147,8 @@ def test_tapered_twisted_wing_against_a_mesh():
     airfoil = asb.KulfanAirfoil("naca2412")
     wing = asb.Wing(
         xsecs=[
-            asb.WingXSec([0, 0, 0], 6, 3, airfoil),
-            asb.WingXSec([8, 17, 1.5], 1.5, -2, airfoil),
+            asb.WingXSec([0, 0, 0], 6, twist_deg=3, airfoil=airfoil),
+            asb.WingXSec([8, 17, 1.5], 1.5, twist_deg=-2, airfoil=airfoil),
         ]
     )
     rings = onp.asarray(
@@ -162,9 +167,15 @@ def test_tapered_twisted_wing_against_a_mesh():
 def test_a_point_alone_and_in_a_batch():
     wing = asb.Wing(
         xsecs=[
-            asb.WingXSec([0, 0, 0], 1, 0, asb.KulfanAirfoil("naca2412")),
-            asb.WingXSec([0.1, 1, 0], 0.6, 0, asb.KulfanAirfoil("naca2412")),
-            asb.WingXSec([0.3, 2, 0.2], 0.3, 0, asb.KulfanAirfoil("naca2412")),
+            asb.WingXSec(
+                [0, 0, 0], 1, twist_deg=0, airfoil=asb.KulfanAirfoil("naca2412")
+            ),
+            asb.WingXSec(
+                [0.1, 1, 0], 0.6, twist_deg=0, airfoil=asb.KulfanAirfoil("naca2412")
+            ),
+            asb.WingXSec(
+                [0.3, 2, 0.2], 0.3, twist_deg=0, airfoil=asb.KulfanAirfoil("naca2412")
+            ),
         ]
     )
     point = onp.array([0.25, 1.5, 0.06])
@@ -180,8 +191,8 @@ def test_zero_chord_tip_with_jax():
     jax = pytest.importorskip("jax")
     wing = asb.Wing(
         xsecs=[
-            asb.WingXSec([0, 0, 0], 1, 0, symmetric_airfoil),
-            asb.WingXSec([0.5, 1, 0], 0, 0, symmetric_airfoil),
+            asb.WingXSec([0, 0, 0], 1, twist_deg=0, airfoil=symmetric_airfoil),
+            asb.WingXSec([0.5, 1, 0], 0, twist_deg=0, airfoil=symmetric_airfoil),
         ]
     )
     points = onp.array([[0.3, 0.0, 0.05], [0.5, 0.5, 0.02], [0.5, 1.2, 0.0]])
@@ -214,8 +225,8 @@ def test_steps_and_zero_chord():
     assert d[1] == pytest.approx(0.01, rel=0.05)  # In front of it, outside
     wing = asb.Wing(
         xsecs=[
-            asb.WingXSec([0, 0, 0], 1, 0, symmetric_airfoil),
-            asb.WingXSec([0.5, 1, 0], 0, 0, symmetric_airfoil),
+            asb.WingXSec([0, 0, 0], 1, twist_deg=0, airfoil=symmetric_airfoil),
+            asb.WingXSec([0.5, 1, 0], 0, twist_deg=0, airfoil=symmetric_airfoil),
         ]
     )
     y = onp.array([0.5, 0.999, 1, 1.2])
@@ -326,9 +337,9 @@ def test_sign_against_a_mesh(part):
         airfoil = asb.KulfanAirfoil("naca2412")
         shape = asb.Wing(
             xsecs=[
-                asb.WingXSec([0, 0, 0], 1, 3, airfoil),
-                asb.WingXSec([0.2, 1, 0.1], 0.7, 0, airfoil),
-                asb.WingXSec([0.5, 2, 0.5], 0.4, -2, airfoil),
+                asb.WingXSec([0, 0, 0], 1, twist_deg=3, airfoil=airfoil),
+                asb.WingXSec([0.2, 1, 0.1], 0.7, twist_deg=0, airfoil=airfoil),
+                asb.WingXSec([0.5, 2, 0.5], 0.4, twist_deg=-2, airfoil=airfoil),
             ]
         )
         rings = (
@@ -353,8 +364,15 @@ def _airplane(q):
             asb.Wing(
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([0.5, 0.2, 0], q[0], 2, asb.KulfanAirfoil("naca4412")),
-                    asb.WingXSec([0.7, 2, 0.2], 0.6, q[1], symmetric_airfoil),
+                    asb.WingXSec(
+                        [0.5, 0.2, 0],
+                        q[0],
+                        twist_deg=2,
+                        airfoil=asb.KulfanAirfoil("naca4412"),
+                    ),
+                    asb.WingXSec(
+                        [0.7, 2, 0.2], 0.6, twist_deg=q[1], airfoil=symmetric_airfoil
+                    ),
                 ],
             )
         ],
