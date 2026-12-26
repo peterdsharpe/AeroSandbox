@@ -189,7 +189,11 @@ class Airplane(AeroSandboxObject):
         """Restore an airplane from a pickle or a copy, also one of AeroSandbox 4, whose parts were lists by kind."""
         if "parts" not in state:
             state = dict(state)
-            parts = [part for name in self._parts_of_old_files for part in state.pop(name, None) or []]
+            parts = [
+                part
+                for name in self._parts_of_old_files
+                for part in state.pop(name, None) or []
+            ]
             state["parts"] = parts
         super().__setstate__(state)
 
@@ -207,7 +211,9 @@ class Airplane(AeroSandboxObject):
         return airplane
 
     def _parts_of_kind(self, kind: type) -> tuple:
-        return _PlacedParts(part for part in self._placed().parts if isinstance(part, kind))
+        return _PlacedParts(
+            part for part in self._placed().parts if isinstance(part, kind)
+        )
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
@@ -1252,7 +1258,11 @@ class Airplane(AeroSandboxObject):
 
         for name, deflection in deflections_deg.items():
             # The wings as given, not their placed copies
-            wings = [part for part in _walk(deflected_airplane.parts) if isinstance(part, Wing)]
+            wings = [
+                part
+                for part in _walk(deflected_airplane.parts)
+                if isinstance(part, Wing)
+            ]
             for wing in wings:
                 for xi, xsec in enumerate(wing.xsecs):
                     for csi, surf in enumerate(xsec.control_surfaces):

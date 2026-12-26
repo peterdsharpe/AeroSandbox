@@ -1,8 +1,11 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
 from aerosandbox.numpy.typing import Vectorizable
-from typing import Any, Sequence
+from typing import Any, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry.parts import Frame
 
 
 class Propulsor(AeroSandboxObject):

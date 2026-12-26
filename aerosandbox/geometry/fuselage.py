@@ -9,6 +9,7 @@ from aerosandbox.numpy.typing import Scalar, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
+    from aerosandbox.geometry.parts import Frame
 
 
 class Fuselage(AeroSandboxObject):
@@ -1307,7 +1308,10 @@ class FuselageXSec(AeroSandboxObject):
         xg_local = self.xyz_normal / np.linalg.norm(
             self.xyz_normal, axis=-1, keepdims=True
         )
-        zg_local = self.xyz_up - np.sum(self.xyz_up * xg_local, axis=-1, keepdims=True) * xg_local
+        zg_local = (
+            self.xyz_up
+            - np.sum(self.xyz_up * xg_local, axis=-1, keepdims=True) * xg_local
+        )
         zg_local = zg_local / np.linalg.norm(zg_local, axis=-1, keepdims=True)
         return xg_local, np.cross(zg_local, xg_local), zg_local
 

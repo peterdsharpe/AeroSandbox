@@ -12,7 +12,7 @@ parts may be attached `On` it.
 """
 
 import weakref
-from typing import Any, NamedTuple, Sequence
+from typing import Any, NamedTuple, Sequence, TYPE_CHECKING
 
 import numpy as onp
 
@@ -24,6 +24,9 @@ from aerosandbox.common import (
     _ReadOnlyDict,
     _ReadOnlyList,
 )
+
+if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
 
 _FLIP = onp.array([1.0, -1.0, 1.0])  # The mirror image about the XZ plane
 _AXES = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}
@@ -175,8 +178,14 @@ class Frame(AeroSandboxObject):
         self.on = on
 
     def __repr__(self) -> str:
-        turn = "" if self.axis is None else f", axis={self.axis!r}, angle_deg={self.angle_deg}"
-        return f"Frame(xyz={self.xyz}{turn}{'' if self.on is None else f', on={self.on}'})"
+        turn = (
+            ""
+            if self.axis is None
+            else f", axis={self.axis!r}, angle_deg={self.angle_deg}"
+        )
+        return (
+            f"Frame(xyz={self.xyz}{turn}{'' if self.on is None else f', on={self.on}'})"
+        )
 
     def _pose(self, parent) -> _Pose:
         """This frame in the parent's axes."""
@@ -234,6 +243,7 @@ class Group(AeroSandboxObject):
 
 
 ##### Placing a tree in airplane axes
+
 
 def _is_read_only(obj) -> bool:
     return _read_only.get(id(obj)) is obj
@@ -307,7 +317,9 @@ class _PlacedParts(tuple):
             "`airplane.wings = [...]`."
         )
 
-    append = extend = insert = pop = remove = clear = __setitem__ = __delitem__ = _refuse
+    append = extend = insert = pop = remove = clear = __setitem__ = __delitem__ = (
+        _refuse
+    )
 
 
 def _placed_parts(parts) -> tuple:
@@ -375,7 +387,9 @@ class Volume(AeroSandboxObject):
         color: str | tuple | None = None,
     ):
         if shape is None:
-            raise ValueError("A `Volume` needs a `shape`, such as `asb.Box([1, 0.5, 0.5])`.")
+            raise ValueError(
+                "A `Volume` needs a `shape`, such as `asb.Box([1, 0.5, 0.5])`."
+            )
         if mass is not None and density is not None:
             raise ValueError("Give a `Volume` a `mass` or a `density`, not both.")
         self.name = name
@@ -430,7 +444,9 @@ class Volume(AeroSandboxObject):
         inertia = shape._inertia_per_mass()
         if self._xyz is not None:
             center = self._xyz + _apply(self._axes, center)
-            inertia = _matmul(_matmul(self._axes, inertia), np.swapaxes(self._axes, -1, -2))
+            inertia = _matmul(
+                _matmul(self._axes, inertia), np.swapaxes(self._axes, -1, -2)
+            )
         inertia = mass * inertia
         return MassProperties(
             mass=mass,
@@ -539,9 +555,16 @@ class Cylinder(AeroSandboxObject):
         points = np.concatenate([ring - [1, 0, 0], ring + [1, 0, 0]], axis=0) * scale
         i = onp.arange(n)
         j = (i + 1) % n
-        sides = onp.concatenate([onp.stack([i, j, j + n], 1), onp.stack([i, j + n, i + n], 1)])
+        sides = onp.concatenate(
+            [onp.stack([i, j, j + n], 1), onp.stack([i, j + n, i + n], 1)]
+        )
         fan = i[1:-1]
-        ends = onp.concatenate([onp.stack([0 * fan, fan + 1, fan], 1), onp.stack([0 * fan + n, fan + n, fan + 1 + n], 1)])
+        ends = onp.concatenate(
+            [
+                onp.stack([0 * fan, fan + 1, fan], 1),
+                onp.stack([0 * fan + n, fan + n, fan + 1 + n], 1),
+            ]
+        )
         return points, onp.concatenate([sides, ends])
 
     def signed_distance(self, points):
@@ -572,15 +595,24 @@ class Ellipsoid(AeroSandboxObject):
         polar = onp.linspace(0, onp.pi, n // 2 + 1)[1:-1]
         around = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
         u, v = onp.meshgrid(polar, around, indexing="ij")
-        unit = onp.stack([onp.cos(u), onp.sin(u) * onp.cos(v), onp.sin(u) * onp.sin(v)], axis=-1).reshape(-1, 3)
-        unit = onp.concatenate([[[1.0, 0, 0]], unit, [[-1.0, 0, 0]]])  # The poles: 0 and the last
+        unit = onp.stack(
+            [onp.cos(u), onp.sin(u) * onp.cos(v), onp.sin(u) * onp.sin(v)], axis=-1
+        ).reshape(-1, 3)
+        unit = onp.concatenate(
+            [[[1.0, 0, 0]], unit, [[-1.0, 0, 0]]]
+        )  # The poles: 0 and the last
         rings, last = len(polar), len(unit) - 1
         k = onp.arange(n)
         at = lambda ring, k: 1 + ring * n + k % n
         faces = [onp.stack([0 * k, at(0, k + 1), at(0, k)], 1)]
         for r in range(rings - 1):
-            faces += [onp.stack([at(r, k), at(r, k + 1), at(r + 1, k + 1)], 1), onp.stack([at(r, k), at(r + 1, k + 1), at(r + 1, k)], 1)]
-        faces.append(onp.stack([0 * k + last, at(rings - 1, k), at(rings - 1, k + 1)], 1))
+            faces += [
+                onp.stack([at(r, k), at(r, k + 1), at(r + 1, k + 1)], 1),
+                onp.stack([at(r, k), at(r + 1, k + 1), at(r + 1, k)], 1),
+            ]
+        faces.append(
+            onp.stack([0 * k + last, at(rings - 1, k), at(rings - 1, k + 1)], 1)
+        )
         return unit * _vector(self.semi_axes), onp.concatenate(faces)[:, ::-1]
 
     def signed_distance(self, points):
@@ -606,12 +638,19 @@ class Mesh(AeroSandboxObject):
         self.faces = onp.asarray(faces, dtype=int)
 
     def _corners(self):
-        points = self.points if not isinstance(self.points, list) else np.array(self.points)
+        points = (
+            self.points if not isinstance(self.points, list) else np.array(self.points)
+        )
         return tuple(points[self.faces[:, k]] for k in range(3))
 
     def _six_volumes(self):
         a, b, c = self._corners()
-        return a, b, c, np.sum(a * np.cross(b, c), axis=-1)  # Six times the signed volume of each tetrahedron
+        return (
+            a,
+            b,
+            c,
+            np.sum(a * np.cross(b, c), axis=-1),
+        )  # Six times the signed volume of each tetrahedron
 
     def volume(self):
         return np.sum(self._six_volumes()[3]) / 6
@@ -625,7 +664,12 @@ class Mesh(AeroSandboxObject):
         s = a + b + c
         # The second moments of each tetrahedron from the origin: six * (a a^T + b b^T + c c^T + s s^T) / 120
         outer = lambda v: v[:, :, None] * v[:, None, :]
-        second = np.sum(six[:, None, None] * (outer(a) + outer(b) + outer(c) + outer(s)), axis=0) / 120
+        second = (
+            np.sum(
+                six[:, None, None] * (outer(a) + outer(b) + outer(c) + outer(s)), axis=0
+            )
+            / 120
+        )
         center = self._centroid()
         covariance = second / self.volume() - center[:, None] * center[None, :]
         trace = covariance[0, 0] + covariance[1, 1] + covariance[2, 2]
@@ -641,17 +685,27 @@ class Mesh(AeroSandboxObject):
         normal = np.cross(b - a, c - a)
         normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)
         # The face, where the point is over it, and else the nearest of its edges
-        inside = [np.sum(np.cross(q - p_, normal) * (p - p_), axis=-1) for p_, q in ((a, b), (b, c), (c, a))]
+        inside = [
+            np.sum(np.cross(q - p_, normal) * (p - p_), axis=-1)
+            for p_, q in ((a, b), (b, c), (c, a))
+        ]
         over = (inside[0] <= 0) & (inside[1] <= 0) & (inside[2] <= 0)
         to_plane = np.abs(np.sum((p - a) * normal, axis=-1))
         to_edges = [_to_segment(p, p_, q) for p_, q in ((a, b), (b, c), (c, a))]
         to_edge = np.minimum(np.minimum(to_edges[0], to_edges[1]), to_edges[2])
-        distance = np.min(np.where(over, np.minimum(to_plane, to_edge), to_edge), axis=-1)
+        distance = np.min(
+            np.where(over, np.minimum(to_plane, to_edge), to_edge), axis=-1
+        )
         # The winding number: the sum of the solid angles of the triangles seen from the point, over 4 pi
         A, B, C = a - p, b - p, c - p
         la, lb, lc = (np.linalg.norm(v, axis=-1) for v in (A, B, C))
         numerator = np.sum(A * np.cross(B, C), axis=-1)
-        denominator = la * lb * lc + np.sum(A * B, axis=-1) * lc + np.sum(B * C, axis=-1) * la + np.sum(C * A, axis=-1) * lb
+        denominator = (
+            la * lb * lc
+            + np.sum(A * B, axis=-1) * lc
+            + np.sum(B * C, axis=-1) * la
+            + np.sum(C * A, axis=-1) * lb
+        )
         winding = np.sum(np.arctan2(numerator, denominator), axis=-1) / (2 * np.pi)
         return np.where(winding > 0.5, -distance, distance)
 
@@ -683,7 +737,9 @@ class SparBox(AeroSandboxObject):
     def _mesh_in(self, wing, name: str) -> Mesh:
         """This shape as a mesh, in the wing's own axes."""
         if not hasattr(wing, "_compute_points"):
-            raise TypeError(f"The volume '{name}' has the shape of a `SparBox`, so it must be a part of a Wing.")
+            raise TypeError(
+                f"The volume '{name}' has the shape of a `SparBox`, so it must be a part of a Wing."
+            )
         first, last = (i % len(wing.xsecs) for i in self.xsecs)
         x = np.linspace(self.front, self.rear, self.n)
         rings = []
@@ -692,7 +748,9 @@ class SparBox(AeroSandboxObject):
             camber, thickness = foil.local_camber(x), foil.local_thickness(x)
             # The upper surface from front to rear, then the lower one back
             xs = np.concatenate([x, x[::-1]])
-            zs = np.concatenate([camber + thickness / 2, (camber - thickness / 2)[::-1]])
+            zs = np.concatenate(
+                [camber + thickness / 2, (camber - thickness / 2)[::-1]]
+            )
             rings.append(wing._compute_points(xs[:, None], zs[:, None])[:, i, :])
         # Rings in between, on the straight lines of the wing's surface, so that the triangles follow its twist
         rings = [
@@ -707,12 +765,16 @@ class SparBox(AeroSandboxObject):
                 a, b = r * m + q, r * m + (q + 1) % m
                 faces += [[a, b + m, b], [a, a + m, b + m]]
         for q in range(1, m - 1):  # The two ends
-            faces += [[0, q, q + 1], [(k - 1) * m, (k - 1) * m + q + 1, (k - 1) * m + q]]
+            faces += [
+                [0, q, q + 1],
+                [(k - 1) * m, (k - 1) * m + q + 1, (k - 1) * m + q],
+            ]
         mesh = Mesh(np.concatenate(rings, axis=0), faces)
-        if onp.asarray(np.get_value(mesh.volume()), dtype=float) < 0:  # The faces point in
+        if (
+            onp.asarray(np.get_value(mesh.volume()), dtype=float) < 0
+        ):  # The faces point in
             mesh.faces = mesh.faces[:, ::-1]
         return mesh
-
 
 
 def _components(v):

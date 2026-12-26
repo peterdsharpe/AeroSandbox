@@ -15,6 +15,7 @@ from aerosandbox.numpy.typing import ArrayLike, Scalar
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
+    from aerosandbox.geometry.parts import Frame, _Pose
 
 
 class Wing(AeroSandboxObject):
@@ -181,7 +182,9 @@ class Wing(AeroSandboxObject):
             for xsec in new.xsecs:
                 xsec.xyz_le = pose.apply(xsec.xyz_le)
             if pose.axes is not None:
-                new._x_axis = pose.turn(np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis)
+                new._x_axis = pose.turn(
+                    np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
+                )
         new.symmetric = mirror
         return [new]
 
@@ -211,11 +214,16 @@ class Wing(AeroSandboxObject):
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         lengths = np.sum((xyz_le[1:] - xyz_le[:-1]) * directions, axis=-1)
         ends = np.cumsum(lengths)
-        target = (on.span * ends[-1])[..., None] if np.ndim(on.span) else on.span * ends[-1]
-        weights = np.clip((target - (ends - lengths)) / nonzero(lengths), 0, 1)  # How far along each section
+        target = (
+            (on.span * ends[-1])[..., None] if np.ndim(on.span) else on.span * ends[-1]
+        )
+        # How far along each section
+        weights = np.clip((target - (ends - lengths)) / nonzero(lengths), 0, 1)
 
         def along(rows):
-            return rows[0] + np.sum(weights[..., None] * (rows[1:] - rows[:-1]), axis=-2)
+            return rows[0] + np.sum(
+                weights[..., None] * (rows[1:] - rows[:-1]), axis=-2
+            )
 
         # x along the chord line there, which runs straight between those of the cross-sections, as the surface does
         x = along(self._compute_points(1.0) - xyz_le)
