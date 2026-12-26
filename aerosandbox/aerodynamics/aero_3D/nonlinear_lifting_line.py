@@ -811,7 +811,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         # The derivatives of the residuals by the vortex strengths and by the changes, in forward mode
         slopes = get_residuals.forward(n + k)(
-            *point, get_residuals(*point), cas.DM.eye(n + k)[:n, :], cas.DM.eye(n + k)[n:, :]
+            *point,
+            get_residuals(*point),
+            cas.DM.eye(n + k)[:n, :],
+            cas.DM.eye(n + k)[n:, :],
         )
         slopes = _onp.array(slopes)
         strength_changes = -_onp.linalg.solve(slopes[:, :n], slopes[:, n:])

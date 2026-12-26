@@ -251,8 +251,6 @@ class _Jet(_Sweep):
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
 
 
-
-
 @functools.cache
 def _load_matrices(model_size: str) -> SimpleNamespace:
     """Return the matrices of `_run()`, for `_Sweep.linear()`."""
@@ -684,9 +682,9 @@ class _Tensor(cas.Callback):
                 del tensors[next(iter(tensors))]
             with np.errstate(all="ignore"):
                 tensors[key] = _tensors(*key)
-        np.frombuffer(res[0])[:] = (
-            np.reshape(tensors[key][self.order], (n, self.width)).T.ravel()
-        )
+        np.frombuffer(res[0])[:] = np.reshape(
+            tensors[key][self.order], (n, self.width)
+        ).T.ravel()
         return 0
 
 
@@ -784,10 +782,7 @@ def evaluate_neuralfoil_dual(inputs: list, model_size: str) -> dict:
     )
     active = tuple(i for i, x in enumerate(inputs) if type(x) is _dual.Dual)
     tangents = np.stack(  # [direction, point, active input]
-        [
-            np.broadcast_to(inputs[i].tangent, (k, *shape)).reshape(k, n)
-            for i in active
-        ],
+        [np.broadcast_to(inputs[i].tangent, (k, *shape)).reshape(k, n) for i in active],
         axis=-1,
     )
     Y, tangent = np.empty((n, N_OUTPUTS)), np.empty((k, n, N_OUTPUTS))

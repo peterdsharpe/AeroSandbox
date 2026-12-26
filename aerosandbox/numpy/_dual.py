@@ -503,7 +503,9 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 def _norm(x, ord=None, axis=None, keepdims=False):
     """`np.linalg.norm()`, only the 2-norm of vectors, or the Frobenius norm."""
-    if not (ord is None or (ord == 2 and np.ndim(values(x)) == 1 or isinstance(axis, int))):
+    if not (
+        ord is None or (ord == 2 and np.ndim(values(x)) == 1 or isinstance(axis, int))
+    ):
         raise NoValue(f"np.linalg.norm() with ord={ord}")
     return np.sqrt(_sum(x * x, axis=axis, keepdims=keepdims))
 
@@ -596,7 +598,9 @@ def move(func, args, kwargs):
         x = as_array(x)
         if type(x) is not Dual:
             return np.zeros(np.shape(x), dtype=np.intp)
-        parts.append(np.broadcast_to(x.tangent, (k,) + np.shape(x.value)).reshape(k, -1))
+        parts.append(
+            np.broadcast_to(x.tangent, (k,) + np.shape(x.value)).reshape(k, -1)
+        )
         numbers = np.arange(start, start + x.value.size).reshape(x.value.shape)
         start += x.value.size
         return numbers
@@ -635,7 +639,9 @@ def apply_jacobian(function, jacobian, x):
     y = function(x.value)
     J = jacobian(x.value)
     n = np.ndim(x.value)
-    tangent = np.tensordot(x.tangent, J, axes=(tuple(range(1, n + 1)), tuple(range(J.ndim - n, J.ndim))))
+    tangent = np.tensordot(
+        x.tangent, J, axes=(tuple(range(1, n + 1)), tuple(range(J.ndim - n, J.ndim)))
+    )
     return Dual(y, tangent)
 
 
@@ -643,7 +649,10 @@ def make(value, tangent) -> Dual:
     """Return an array with these derivatives, of the shape (number of directions, ...the shape of the value)."""
     value = np.asarray(value, dtype=float)
     tangent = np.asarray(tangent, dtype=float)
-    return Dual(value, np.broadcast_to(_lift(tangent, value.ndim), tangent.shape[:1] + value.shape))
+    return Dual(
+        value,
+        np.broadcast_to(_lift(tangent, value.ndim), tangent.shape[:1] + value.shape),
+    )
 
 
 def tangent_of(x, n_directions: int):
@@ -717,7 +726,9 @@ def _reverse_divide(self, other):
 
 def _power(self, other):
     if _is_scalar(other):
-        return Dual(self.value**other, self.tangent * (other * self.value ** (other - 1)))
+        return Dual(
+            self.value**other, self.tangent * (other * self.value ** (other - 1))
+        )
     return apply_ufunc(np.power, (self, other), {})
 
 

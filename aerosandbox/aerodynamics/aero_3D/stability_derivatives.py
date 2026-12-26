@@ -101,7 +101,9 @@ class _StabilityDerivatives:
                 derivatives = None
                 if not np._is_symbolic([results[key] for key in coefficients]):
                     derivatives = analysis._get_dual_derivatives(coefficients, radians)
-            except Exception:  # Such as `_dual.NoValue`, for code that needs plain numbers
+            except (
+                Exception
+            ):  # Such as `_dual.NoValue`, for code that needs plain numbers
                 pass
             try:
                 if derivatives is None:
@@ -159,7 +161,7 @@ class _StabilityDerivatives:
 
     def _get_dual_derivatives(
         self, coefficients: list[str], radians: dict
-    ) -> dict[str, dict[str, Any]] | None:
+    ) -> dict[str, dict[str, Any]]:
         """
         The derivatives of `_get_derivatives()`, for numbers, by one run on numbers that carry their derivatives (see
         `aerosandbox.numpy._dual`), which is faster. This raises an error if the analysis needs plain numbers somewhere.

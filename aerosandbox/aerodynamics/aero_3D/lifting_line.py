@@ -66,7 +66,9 @@ def _stop_derivatives(x: cas.MX) -> cas.MX:
     `cas.stop_diff(x, 1)` alone would do this too, but it evaluates everything that `x` depends on once
     more.
     """
-    if not isinstance(x, cas.MX):  # Numbers, or numbers with derivatives (see `aerosandbox.numpy._dual`)
+    if not isinstance(
+        x, cas.MX
+    ):  # Numbers, or numbers with derivatives (see `aerosandbox.numpy._dual`)
         return _dual.values(x)
     symbol = cas.MX.sym("x", *x.shape)
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
@@ -752,7 +754,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             )
         is_symbolic = np.is_symbolic(AIC @ vortex_strengths + V_normal)
         # Symbolic, or numbers with derivatives (see `aerosandbox.numpy._dual`)
-        has_derivatives = not isinstance(AIC @ vortex_strengths + V_normal, _onp.ndarray)
+        has_derivatives = not isinstance(
+            AIC @ vortex_strengths + V_normal, _onp.ndarray
+        )
         n_steps = 12 if is_symbolic else 80
         if has_derivatives and isinstance(vortex_strengths, _onp.ndarray):
             # A run with derivatives that starts from numbers starts from the solution at the values of its
