@@ -1,0 +1,30 @@
+# The package on a Mac with an Apple processor, apart from `run-pytest.yml`: GitHub often has no Mac for a while ("capacity
+# constraints"), and cancels the job, which should not mark the other tests as failed. It also runs weekly.
+
+name: Tests on macOS
+
+on:
+  push:
+    branches:
+      - '**'
+    paths: [ 'aerosandbox/**', 'pyproject.toml', 'uv.lock', '.github/workflows/test-macos.yml' ]
+  schedule:
+    - cron: '0 5 * * 2'  # Tuesdays at 05:00 UTC
+  workflow_dispatch:
+
+env:
+  MALLOC_PERTURB_: 165  # As in `run-pytest.yml`
+
+jobs:
+  test:
+    name: package, Python 3.14, macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Test the package
+        run: uv run --python 3.14 --extra test --no-dev pytest aerosandbox
