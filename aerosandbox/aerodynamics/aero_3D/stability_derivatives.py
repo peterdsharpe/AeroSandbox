@@ -169,8 +169,8 @@ class _StabilityDerivatives:
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
         # Of the finite differences. JAX has only single precision by default.
-        # The plan: exact derivatives, by automatic differentiation in forward mode (`_dispatch.jacobian_of()`), once they
-        # cost no more than these differences. In 2026-12, they made `AeroBuildup` 6 times slower with numbers, and an
+        # The plan: exact derivatives, by automatic differentiation in forward mode, once they cost no more than these
+        # differences. In 2026-12, they made `AeroBuildup` 6 times slower with numbers, and an
         # optimization with a limit on `x_np` up to 10 times. (Commit 0ff3fa0e has them.)
         step = np.radians(0.001 if dtype is None else 0.03)
 

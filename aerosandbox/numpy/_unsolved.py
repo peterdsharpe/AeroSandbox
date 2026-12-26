@@ -1041,26 +1041,6 @@ def gradient(f, x):
     return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
 
 
-def jacobian(f, x):
-    """Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`."""
-    from aerosandbox.optimization._casadi_engine import CasadiEngine
-
-    x = as_array(x)
-    x = x if type(x) is Unsolved else np.asarray(x, float)
-    symbol = make_input(value_of(x), "x")
-    y = as_array(f(symbol))
-    shape = np.shape(y) + np.shape(x)
-    if type(y) is not Unsolved:  # It does not depend on `x`
-        return np.zeros(shape)
-    rows, columns, entries = CasadiEngine.jacobian(np.reshape(y, -1), [symbol])
-    entries = evaluate(
-        entries, {**{i.node: i for i in get_inputs(entries)}, symbol.node: x}
-    )
-    numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
-    numbers[rows, columns] = np.arange(len(rows))
-    return np.append(entries, 0)[np.reshape(numbers, shape)]
-
-
 def _get_function(fn):
     """Return a function that does the same as `fn`, for arrays of all libraries."""
     if fn is put:
