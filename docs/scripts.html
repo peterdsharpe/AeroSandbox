@@ -94,7 +94,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const method = place === "methods" && definedIn(item.text);
       if (method) [place, section] = [method, `${method}()`];
       const href = `${page}?q=${encodeURIComponent(query)}${place ? "#" + place : ""}`;
-      return { ...item, section, href, text: excerpt(method ? `source ${method}(` : phrase, words, item.text) };
+      return { ...item, section, href, text: excerpt(method ? `${method}()` : phrase, words, item.text) };
     });
   };
 
