@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from aerosandbox.numpy._dispatch import numpy as _onp
 
 if _TYPE_CHECKING:  # What `globals().update()` below puts here, for type checkers
-    from numpy.linalg import *
+    from aerosandbox.numpy._linalg import *
 from aerosandbox.numpy.array import inner, outer  # noqa: F401
 from aerosandbox.numpy.typing import Scalar
 

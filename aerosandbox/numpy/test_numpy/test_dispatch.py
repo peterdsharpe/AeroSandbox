@@ -183,7 +183,10 @@ def test_is_iterable():
 
 
 def test_stub_has_every_name():
-    """Type checkers read `__init__.pyi` in place of `__init__.py`, so it must be current and name all that is here."""
+    """
+    Type checkers read `__init__.pyi` in place of `__init__.py`, so it must be current and name all that is here. Its
+    signatures follow NumPy's and SciPy's, so it is compared with a new one only for the versions that made it.
+    """
     import ast
     import importlib
     import types
@@ -191,10 +194,13 @@ def test_stub_has_every_name():
 
     from aerosandbox.numpy import _make_stub
 
-    stub = Path(np.__file__).with_name("__init__.pyi").read_text(encoding="utf-8")
-    assert stub == _make_stub.make_stub(), (
-        "Run `python -m aerosandbox.numpy._make_stub`"
-    )
+    folder = Path(np.__file__).parent
+    stub = (folder / "__init__.pyi").read_text(encoding="utf-8")
+    made = _make_stub.make_stub()
+    if made.partition("\n")[0] == stub.partition("\n")[0]:  # The same versions
+        assert stub == made, "Run `python -m aerosandbox.numpy._make_stub`"
+        linalg = (folder / "_linalg.pyi").read_text(encoding="utf-8")
+        assert linalg == _make_stub.make_linalg_stub()
 
     named = set()
     for node in ast.parse(stub).body:
