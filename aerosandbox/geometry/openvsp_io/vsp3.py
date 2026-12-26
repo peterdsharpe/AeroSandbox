@@ -16,7 +16,7 @@ import itertools
 import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
