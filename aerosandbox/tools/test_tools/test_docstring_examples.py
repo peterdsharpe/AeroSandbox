@@ -60,7 +60,6 @@ SKIPPED = {
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",
     "aerosandbox.performance.mission:.Mission.payload_range": "Continues the example of `Mission`.",
     "aerosandbox.tools.pretty_plots.quickplot:.qp": "Opens a browser, and needs plotly.",
-    "aerosandbox.visualization.carpet_plot_utils:.time_limit": "An outline.",
     "aerosandbox.weights.mass_properties:.MassProperties.from_AVL": "Needs a file from AVL.",
 }
 

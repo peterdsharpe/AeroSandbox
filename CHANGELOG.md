@@ -100,6 +100,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.
 - `Airplane.with_control_deflections()` with a name that no control surface has, such as a typing error. In 4.5, this was a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
+- Six modules that no project used are gone: `aerodynamics.aero_3D.linear_potential_flow` (unfinished), `visualization.carpet_plot_utils`, `dynamics.utilities.lti_systems`, `geometry.airfoil.default_airfoil_aerodynamics` (use `Airfoil.get_aero_from_neuralfoil()`), `tools.sympy_interactive`, and the script `geometry.airfoil.airfoil_database.utils.convert_all_files_to_ascii`.
 
 **Values of variables**
 

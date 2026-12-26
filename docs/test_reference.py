@@ -51,21 +51,17 @@ NOT_SHOWN = {
     "numpy.calculus.asarray",  # NumPy's
     "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
-    "aerodynamics.aero_3D.linear_potential_flow",
     "common.are_known_to_be_equal",
     "common.check_options",
     "common.find_in",
     "common.get_numbers",
     "common.map_tensors",
     "common.refuse_derivatives",
-    "geometry.airfoil.airfoil_database",
-    "geometry.airfoil.default_airfoil_aerodynamics",
     "geometry.common.fraction_between",
     "geometry.common.nonzero",
     "geometry.common.square_root",
     "geometry.common.stack_attribute",
     "optimization.opti.get_opti",
-    "tools.sympy_interactive",  # Needs SymPy, which AeroSandbox does not install
     # The page of the module names its units: see `test_units()`
     "tools.units",
 }

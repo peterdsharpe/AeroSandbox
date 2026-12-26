@@ -394,12 +394,6 @@ _NOT_OBJECTS = {
     "WingStructureGenerator",
     "WingWake",
     "XFoil.XFoilError",
-    # `LinearPotentialFlow` is not ready for use
-    "LinearPotentialFlow.Elements",
-    "LinearPotentialFlow.FuselagePrescribedSourceLineElements",
-    "LinearPotentialFlow.PanelElements",
-    "LinearPotentialFlow.WingHorseshoeVortexElements",
-    "LinearPotentialFlow.WingLiftingLineElements",
 }
 
 
@@ -641,7 +635,6 @@ _NOT_DATA = {
     "MSES": "runs another program",
     "XFoil": "runs another program",
     "FittedModel": "contains a function",
-    "LinearPotentialFlow": "is not ready for use",
     "Mission": "contains functions",
 }
 
