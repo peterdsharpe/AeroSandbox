@@ -111,6 +111,9 @@ def test_plate_has_no_inside():
         [-0.2, -0.2, -0.1], [1.2, 2.2, 0.1], (300, 3)
     )
     assert onp.all(plate.signed_distance(points) >= 0)
+    ### Just above it near the leading edge, where the parameter of the curve has no speed
+    near = onp.array([[0.001, 1, 0.0004], [0.001, 1, -0.0004]])
+    assert plate.signed_distance(near) == pytest.approx([0.0004, 0.0004], abs=1e-9)
 
 
 def test_symmetric_wing():

@@ -24,8 +24,13 @@ from aerosandbox.numpy._dispatch import convert_like
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples
 _SAMPLES = 24
-# Steps of Newton's method in NumPy: it reaches the precision of the numbers in fewer, and then stops changing
+# Steps of Newton's method in NumPy, at most: a bound that ends the loop. Measured on the 24 shapes of the accuracy
+# tests, 32% of the searches have converged (below `_CONVERGED`) within 5 steps, 88% within 20; in the others, a few
+# points' steps cycle in their bracket, and the results still agree with fine meshes after 25.
 _STEPS = 25
+# Where a step is this small, relative to the bracket of the samples, it has converged: some hundred times the
+# precision of float64, which rounding errors of the distance's derivatives reach
+_CONVERGED = 1e-13
 
 
 def _dot(a, b):
@@ -504,17 +509,32 @@ def _search(
         axis=-1,
     )
     reach = onp.min(sampled, axis=(1, 2))
-    candidates = sampled - spacing <= reach[:, None, None]
-    i_point, i_section, i_piece = onp.nonzero(candidates)
+    ### Newton's method starts at each sample that is closer than its neighbors (a piece can have several closest
+    ### points, such as an airfoil's side near its leading edge), if it can be closer than the closest sample
+    local = onp.ones(d2.shape, bool)
+    local[..., 1:] &= d2[..., 1:] <= d2[..., :-1]
+    local[..., :-1] &= d2[..., :-1] <= d2[..., 1:]
+    candidates = (
+        local
+        & has_length[None, :, None, None]
+        & (onp.sqrt(d2) - spacing[..., None] <= reach[:, None, None, None])
+    )
+    i_point, i_section, i_piece, k = onp.nonzero(candidates)
     p = points[i_point]
     frames_a = tuple(x[i_section, i_piece] for x in fa)
     frames_b = tuple(x[i_section, i_piece] for x in fb)
     data_a, data_b = first[i_section, i_piece], second[i_section, i_piece]
-    k = nearest[i_point, i_section, i_piece]
     param = samples[i_section, i_piece, k]
-    ### The closest point is between the samples next to the closest one: Newton's method stays there
+    ### Its closest point is between the samples next to it: Newton's method stays there
     lo_c = samples[i_section, i_piece, onp.maximum(k - 1, 0)]
     hi_c = samples[i_section, i_piece, onp.minimum(k + 1, _SAMPLES - 1)]
+    ### A start at the end of a piece starts halfway to its neighbor instead: there, the parameter's speed can be zero
+    ### (at the leading edge of a plate), where its slope is zero, too, and Newton's method would stay
+    param = onp.where(
+        k == 0,
+        (param + hi_c) / 2,
+        onp.where(k == _SAMPLES - 1, (param + lo_c) / 2, param),
+    )
 
     def at(param):
         (a, da, dda), (b, db, ddb) = _patch_points(
@@ -557,17 +577,15 @@ def _search(
         step = -slope / onp.where(
             curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1))
         )
-        ### A step that leaves the range ends at its end; one that the slope says goes the wrong way is halved
+        ### The slope says on which side of x the closest point is: the bracket shrinks to that side. A step that
+        ### leaves the bracket bisects it instead.
         low[active] = onp.where(slope < 0, onp.maximum(low[active], x), low[active])
         high[active] = onp.where(slope > 0, onp.minimum(high[active], x), high[active])
         new = onp.clip(x + step, lo_c[active], hi_c[active])
-        new = onp.where(
-            (new < low[active]) | (new > high[active]),
-            (low[active] + high[active]) / 2,
-            new,
-        )
+        bisect = (new < low[active]) | (new > high[active])
+        new = onp.where(bisect, (low[active] + high[active]) / 2, new)
         param[active] = new
-        active = active[onp.abs(new - x) > 1e-13 * (hi_c[active] - lo_c[active])]
+        active = active[onp.abs(new - x) > _CONVERGED * (hi_c[active] - lo_c[active])]
 
     a, da, dda, b, db, ddb = at(param)
     along = b - a
@@ -591,11 +609,14 @@ def _search(
         onp.nan,
     )
 
+    ### For each patch, the closest of its candidates: written in the order of decreasing distance, the last wins
+    order = onp.argsort(-onp.linalg.norm(p - (a + w * along), axis=-1), kind="stable")
+
     def full(values, fill):  # From the candidates to (point, section, piece, ...)
         out = onp.full(
             (len(points), n_sections, n_pieces, *values.shape[1:]), fill, float
         )
-        out[i_point, i_section, i_piece] = values
+        out[i_point[order], i_section[order], i_piece[order]] = values[order]
         return out
 
     closest = full(a + w * along, 0.0)
