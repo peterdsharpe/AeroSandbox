@@ -208,6 +208,8 @@ The wave drag leaves out the drag due to lift, the friction, and the base drag. 
 
 - **A base where the area still changes,** such as one that cuts off a tail cone, makes the drag at Mach 1 grow as ln(`n_terms`): by 10% with each doubling for a Sears-Haack forebody cut at 75% of its length. Above Mach 1 it stays finite.
 - **A flat nose is open, too,** as if a sting reached forward from it, which gives too little drag; linear theory fails at such a nose anyway. Close noses to a point.
+- **Only the end sections open:** a step, two cross-sections at the same x, stays a sudden closure. End the fuselage at the outer section.
+- **An end that an optimization may open** needs an area when the surface is made: a pointed end becomes one point of the triangles, which stays closed for other dimensions of the same surface. For a body made with a pointed end, then given an end of radius 0.1, the drag at Mach 1.5 is 0.380, against 0.307 for a surface made with that end.
 - **The cylinders behind open ends are not joined with other parts:** where the wake of a nacelle runs over a tail, both count, as in Harris's program.
 - **Blunt edges where the flow across them is supersonic,** such as the round leading edge and the blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory. Then the drag grows with `n_terms` without converging. Use sharp trailing edges (`airfoil = airfoil.set_TE_thickness(0)`), and leading edges swept behind the Mach cone.
 - **Straight wings** need many roll angles, about 256 for 6%, even with sharp edges: the drag has a sharp peak at the roll angle where the Mach planes contain the leading and trailing edges.

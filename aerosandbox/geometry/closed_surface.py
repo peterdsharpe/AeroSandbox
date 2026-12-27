@@ -253,7 +253,8 @@ class ClosedSurface:
 
         No cuts are made: each A_n is an integral over the triangles, by the divergence theorem, and exact for them. X0
         and X0 + L are smooth bounds of the points' X (log-sum-exp, a bit beyond them; any interval that holds the
-        surface gives the same drag), so the coefficients are smooth functions of the points.
+        surface gives the same drag as n_terms grows; at 64 terms, within about 2% for a blunt nose), so the
+        coefficients are smooth functions of the points.
 
         The flat ends of fuselages are open: their triangles are left out of the integrals. This gives exactly the
         series of the body continued by a cylinder of each end's section along x, to infinity (forward from the first
@@ -353,6 +354,8 @@ class ClosedSurface:
           body).
         - A flat nose is open, too: a cylinder ahead of it, as a sting, gives too little drag; linear theory fails at
           such a nose anyway. Close noses to a point.
+        - Only the end sections open: a step, two cross-sections at the same x, stays a sudden closure. End the
+          fuselage at the outer section.
         - The cylinders are not joined with the parts behind them: where the wake of a nacelle runs over a tail, both
           count, as in Harris's program.
         - Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the blunt
