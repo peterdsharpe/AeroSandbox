@@ -82,12 +82,18 @@ from aerosandbox.structures.aeroelasticity import AeroelasticAnalysis
 
 _asb_root = Path(__file__).parent
 
-try:
-    from importlib.metadata import version
 
-    __version__ = version("AeroSandbox")
-except Exception:
-    __version__ = "unknown"
+def __getattr__(name: str):
+    if name == "__version__":  # Found when first asked for: its module is slow to load
+        global __version__
+        try:
+            from importlib.metadata import version
+
+            __version__ = version("AeroSandbox")
+        except Exception:
+            __version__ = "unknown"
+        return __version__
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def docs():
