@@ -2,11 +2,14 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as onp
 from scipy.spatial import cKDTree
 
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.geometry.common import square_root
+from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
+from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -62,6 +65,10 @@ class ClosedSurface:
         starts = np.cumsum([0] + [len(p) for p in x])
         x = np.concatenate(x)
         tolerance = 1e-10 * np.max(np.ptp(x, axis=0))  # For rounding errors
+        mirrored = cKDTree(x).query(x * [1, -1, 1])[0]  # Fuselages, too
+        self._symmetric = airplane.is_entirely_symmetric() and bool(
+            np.max(mirrored) < 10 * tolerance
+        )
 
         ### Join them
         solids, faces_of_parts, ids, flat = [], [], {}, []
@@ -223,6 +230,109 @@ class ClosedSurface:
         """Return the volume inside the surface [m^3]. Exact for the triangles."""
         corners = self.points[self.faces[:, 0]]
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6
+
+    def area_series(
+        self, mach: float, roll_angles_deg: ArrayLike, n_terms: int
+    ) -> tuple[Array, Array, Array]:
+        """
+        Return the sine series of the area distribution of each equivalent body of the supersonic area rule.
+
+        At the roll angle theta, the Mach planes are X = x - beta * (y * cos(theta) + z * sin(theta)) = constant, with
+        beta = sqrt(mach^2 - 1). The equivalent body's area S(X) is the area of the cut of the surface by such a plane,
+        projected on the y-z plane (Lomax, NACA RM A55A18, 1955). With X = X0 + (L / 2) * (1 - cos(phi)), the series is
+        dS/dX = sum over n of A_n * sin(n * phi), as in `wave_drag_area_from_series()`.
+
+        No cuts are made: each A_n is an integral over the triangles, by the divergence theorem, and exact for them. X0
+        and X0 + L are smooth bounds of the points' X (log-sum-exp, a bit beyond them; any interval that holds the
+        surface gives the same drag), so the coefficients are smooth functions of the points.
+
+        Parameters
+        ----------
+        mach : float
+            The Mach number, 1 or more.
+        roll_angles_deg : ArrayLike
+            The roll angles theta of the Mach planes [deg]. At 0, the planes are inclined along y; at 90, along z.
+        n_terms : int
+            The number of terms of each series.
+
+        Returns
+        -------
+        tuple[Array, Array, Array]
+            The coefficients A_1 to A_N, an array of (roll angles, n_terms) [m]; and X0 and L for each roll angle [m].
+        """
+        if mach < 1:
+            raise ValueError("The area rule is for Mach numbers of 1 and more.")
+        theta = onp.radians(onp.atleast_1d(onp.asarray(roll_angles_deg, dtype=float)))
+        beta = onp.sqrt(mach**2 - 1)
+        directions = onp.stack(
+            [onp.ones_like(theta), -beta * onp.cos(theta), -beta * onp.sin(theta)],
+            axis=1,
+        )  # Of X, for each roll angle
+        # The ends: smooth bounds of X, as sharp as the series resolves near them, about L / n_terms^2
+        along = np.sum(self.points[:, None, :] * directions, axis=2)
+        spread = np.mean((along - np.mean(along, axis=0)) ** 2, axis=0) ** 0.5
+        softness = spread / n_terms**2
+        start = -np.softmax(-along, softness=softness, axis=0)
+        length = np.softmax(along, softness=softness, axis=0) - start
+        tau = 1 - 2 * (along - start) / length  # From 1 to -1
+
+        # The mean of U_{n-1}(tau) over each triangle is 2 G[tau_a, tau_b, tau_c], a divided difference of G, where
+        # G'' = U_{n-1}: G = (T_{n+1} / (n + 1) - T_{n-1} / (n - 1)) / (2 n). The divided differences of the Chebyshev
+        # polynomials T_k follow from theirs, T_{k+1} = 2 tau T_k - T_{k-1}, with Leibniz's rule: exact, also where
+        # corners have the same tau.
+        tau_a, tau_b, tau_c = (tau[self.faces[:, i]] for i in range(3))
+        normals = _get_normals(self.points, self.faces)[:, :1]  # x-components
+        a, b, c = [1, tau_c], [0, 1], [0, 0]  # T_k[tau_c], T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]
+        means = [np.sum(normals * onp.ones(len(theta)), axis=0)]  # Of U_0 = 1
+        for k in range(1, n_terms + 1):
+            c_before = c[0]  # Of T_{k-1}
+            a, b, c = (
+                [a[1], 2 * tau_c * a[1] - a[0]],
+                [b[1], 2 * (tau_b * b[1] + a[1]) - b[0]],
+                [c[1], 2 * (tau_a * c[1] + b[1]) - c[0]],
+            )  # Now of T_k and T_{k+1}
+            if k >= 2:
+                mean = (c[1] / (k + 1) - c_before / (k - 1)) / k  # Of U_{k-1}
+                means.append(np.sum(normals * mean, axis=0))
+        coefficients = -2 / (np.pi * length[:, None]) * np.stack(means, axis=1)
+        return coefficients, start, length
+
+    def wave_drag_area(
+        self, mach: float, *, n_roll_angles: int = 13, n_terms: int = 64
+    ) -> Array:
+        """
+        Return the zero-lift wave drag area D/q of the airplane, by the supersonic area rule [m^2].
+
+        For each roll angle, the equivalent body has the areas of the cuts by Mach planes (see `area_series()`), and the
+        drag of slender-body theory, `wave_drag_area_from_series()`. The drag is their mean over the roll angles (Lomax,
+        NACA RM A55A18, 1955; Harris, NASA TM X-947, 1964), by the trapezoid rule: from -90 to 90 degrees if the
+        airplane is symmetric, else around the whole circle. Overlapping parts count once, since the surface is their
+        union. It is a smooth function of the points, so it can be an objective of an optimization; then make a new
+        surface from the solution and solve again, as for `area()`.
+
+        It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
+        Slender-body theory gives too much drag for short bodies at high Mach numbers (Harris and Landrum, NASA TN
+        D-3163, 1966), and a body that starts or ends bluntly has an infinite drag.
+
+        Parameters
+        ----------
+        mach : float
+            The Mach number, 1 or more.
+        n_roll_angles : int
+            The number of roll angles. A resolution: the default comes from a convergence test.
+        n_terms : int
+            The number of terms of each series. A resolution: the default comes from a convergence test. Fewer terms
+            give less drag; the drag with half as many terms tells how far it is from converged.
+
+        Returns
+        -------
+        Array
+            The drag area D/q [m^2]. To get the drag force, multiply by the dynamic pressure.
+        """
+        span = 180 if self._symmetric else 360  # A symmetric airplane has D(theta) = D(180 - theta)
+        angles = -90 + (onp.arange(n_roll_angles) + 0.5) * span / n_roll_angles
+        coefficients = self.area_series(mach, angles, n_terms)[0]
+        return np.mean(wave_drag_area_from_series(coefficients))
 
     def export(self, filename: Path | str) -> None:
         """
