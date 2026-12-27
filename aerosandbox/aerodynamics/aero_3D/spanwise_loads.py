@@ -39,6 +39,7 @@ from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _Cl_max_from_charts,
+    _by_elements,
     _find_maximum_from_derivatives,
     _find_maximum_of_lift,
 )
@@ -1104,7 +1105,7 @@ class _SpanwiseLoads:
                 np.reshape(aero["CD"], (n_cases, n)),
             )
 
-        def look_up_with_derivatives(alphas):  # For numbers: the lift and its derivatives by the angle, in one run
+        def look_up_with_derivatives(alphas, order=2):  # For numbers: the lift and its derivatives by the angle, in one run
             results = airfoil_stack._get_lift_with_derivatives(
                 np.reshape(alphas, -1),
                 Re=np.maximum(np.reshape(Re, -1), 1),
@@ -1114,6 +1115,7 @@ class _SpanwiseLoads:
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
                 control_surfaces=stacked_control_surfaces,
+                order=order,
             )
             if results is None:  # Some airfoils have their own aerodynamics
                 return None
@@ -1201,7 +1203,7 @@ class _SpanwiseLoads:
             ):  # For numbers, from the lift with its derivatives along the angle
                 look_ups = {}
 
-                def get_lift(angles):  # Angles [k, n_points, n], in one run
+                def get_lift(angles, order):  # Angles [k, n_points, n], in one run
                     k = angles.shape[0]
                     if k not in look_ups:
                         look_ups[k] = self._get_section_aerodynamics(
@@ -1209,10 +1211,13 @@ class _SpanwiseLoads:
                         )
                     return tuple(
                         np.reshape(r, angles.shape)
-                        for r in look_ups[k][0].with_derivatives(np.reshape(angles, (-1, Re.shape[1])))
+                        for r in look_ups[k][0].with_derivatives(np.reshape(angles, (-1, Re.shape[1])), order)
                     )
 
-                stall_alpha, CL_max = _find_maximum_from_derivatives(get_lift, Re.shape)
+                stall_alpha, CL_max, _ = _find_maximum_from_derivatives(
+                    _by_elements(get_lift, Re.shape), int(np.prod(Re.shape))
+                )
+                stall_alpha, CL_max = np.reshape(stall_alpha, Re.shape), np.reshape(CL_max, Re.shape)
                 cos_sweeps = look_ups[len(alphas)][1]
                 return CL_max, stall_alpha, cos_sweeps[:n_points, :]
             look_up_samples, cos_sweeps = self._get_section_aerodynamics(
