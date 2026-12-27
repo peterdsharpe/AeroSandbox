@@ -459,7 +459,14 @@ def test_across_zero_angle():
 
     def mean_squares(alpha, sides):
         return aa.airfoil_self_noise(
-            f, 50.0, 0.12, 0.3, alpha, **thicknesses(*sides), distance=1.22, tripped=False
+            f,
+            50.0,
+            0.12,
+            0.3,
+            alpha,
+            **thicknesses(*sides),
+            distance=1.22,
+            tripped=False,
         )["mean_square_pressure"]["total"]
 
     assert mean_squares(0.0, [1e-3, 3e-3, 5e-3, 8e-3]) == pytest.approx(
