@@ -602,12 +602,13 @@ def test_flight_path_angle_from_the_thrust(controls, bank_angle):
     trim = asb.Trim(
         op_point=asb.OperatingPoint(velocity=velocity), thrust=thrust, **kwargs
     )
-    assert trim.flight_path_angle_deg == pytest.approx(expected, abs=1e-8)
-    assert trim.thrust == pytest.approx(thrust, abs=1e-9 * weight)
+    # Within the solver's tolerance, which leaves the angle of attack in level flight up to 1e-5 degrees off
+    assert trim.flight_path_angle_deg == pytest.approx(expected, abs=1e-6)
+    assert trim.thrust == pytest.approx(thrust, abs=1e-6 * weight)
     scalar_trim = asb.Trim(
         op_point=asb.OperatingPoint(velocity=velocity[0]), thrust=0, **kwargs
     )
-    assert scalar_trim.flight_path_angle_deg == pytest.approx(expected[0], abs=1e-8)
+    assert scalar_trim.flight_path_angle_deg == pytest.approx(expected[0], abs=1e-6)
 
     opti = asb.Opti()
     trim = asb.Trim(
@@ -646,15 +647,16 @@ def test_derivatives_of_a_glide_and_of_the_static_margin():
 
     x0 = onp.array([16.0, 30.0, 0.08])
     x = torch.tensor(x0, requires_grad=True)
-    h = onp.array([1e-4, 1e-4, 1e-6])
+    h = onp.array([1e-4, 1e-4, 1e-4])
     for i, result in enumerate(glide(*x)):
         (gradient,) = torch.autograd.grad(result, x, retain_graph=True)
         differences = [
             (glide(*(x0 + step))[i] - glide(*(x0 - step))[i]) / (2 * step @ [1, 1, 1])
             for step in onp.diag(h)
         ]
-        assert gradient.numpy() == pytest.approx(
-            onp.array(differences, dtype=float), rel=1e-5, abs=1e-8
+        # Times the size of each input. (The differences also see the solver's tolerance, of about 1e-6 degrees.)
+        assert gradient.numpy() * x0 == pytest.approx(
+            onp.array(differences, dtype=float) * x0, rel=1e-5, abs=1e-6
         )
 
 
@@ -674,6 +676,7 @@ def test_a_batch_in_which_some_points_have_no_trim(thrust):
             op_point=asb.OperatingPoint(velocity=np.array([14.0, 5.0, 20.0, 3.0])),
             **kwargs,
         )
+    assert "holds the trims of the others" in str(error.value)
     partial = error.value.trim
     trim = asb.Trim(
         op_point=asb.OperatingPoint(velocity=np.array([14.0, 20.0])), **kwargs
@@ -693,6 +696,33 @@ def test_a_batch_in_which_some_points_have_no_trim(thrust):
         assert onp.array_equal(result[[0, 2]], onp.broadcast_to(expected, (2,)))
         if onp.ndim(expected) > 0:  # Not a flight path angle that is given
             assert onp.all(onp.isnan(result[[1, 3]]))
+
+
+def test_the_error_holds_the_trims_without_running_the_analysis_again():
+    """
+    `NonlinearLiftingLine` raises an error of its own where it cannot solve, as at 4 m/s, and the error of `Trim` is
+    still raised. (The other trims of a batch are in `test_a_batch_in_which_some_points_have_no_trim`.) A thrust that
+    no flight path angle balances says so.
+    """
+    kwargs = dict(
+        airplane=make_airplane(),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        analysis=functools.partial(asb.NonlinearLiftingLine, spanwise_resolution=1),
+    )
+    with pytest.raises(asb.Trim.TrimError, match="1 of 1 ") as error:
+        asb.Trim(op_point=asb.OperatingPoint(velocity=4.0), **kwargs)
+    assert "others" not in str(error.value)
+    assert onp.isnan(error.value.trim.op_point.alpha_deg)
+    assert onp.isnan(error.value.trim.thrust)
+
+    kwargs["analysis"] = SimpleAero
+    with pytest.raises(asb.Trim.TrimError, match="no flight path angle balances"):
+        asb.Trim(
+            op_point=asb.OperatingPoint(velocity=np.array([15.0, 15.0])),
+            thrust=np.array([0.0, 100.0]),
+            **kwargs,
+        )
 
 
 def test_static_margin_over_a_range_of_angles_of_attack():

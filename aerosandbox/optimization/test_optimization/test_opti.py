@@ -122,6 +122,12 @@ def test_variable_equal_to_an_expression():
     assert sol(y) == pytest.approx(sol(10 * x**2 + 1))
     assert sol(z) == pytest.approx(sol(np.sum(x)))
 
+    ### An initial guess of one number spreads to the shape of the expression
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(2))
+    y = opti.variable(equal_to=2 * x, init_guess=1.0)
+    assert y.shape == (2,)
+
 
 def test_variable_with_invalid_options():
     opti = asb.Opti()

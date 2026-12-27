@@ -373,9 +373,7 @@ class Trim(ImplicitAnalysis):
         damping = _onp.full(n, 1e-6)
         initial_lift_slope = jacobian[:, 0, 0]
         analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
-        # A point is trimmed within the tolerance, but goes on to round-off while its steps help. AVL rounds its output.
-        tolerance, goal = (3e-5, 3e-5) if isinstance(analysis, AVL) else (1e-6, 1e-12)
-        is_done = _onp.zeros(n, dtype=bool)
+        tolerance = 3e-5 if isinstance(analysis, AVL) else 1e-6  # AVL rounds its output
 
         if self.controls and _onp.all(
             _onp.abs(jacobian[:, 1, 1 : len(self.controls) + 1]) < 1e-5
@@ -389,7 +387,7 @@ class Trim(ImplicitAnalysis):
             return _onp.linalg.norm(errors, axis=1)
 
         for _ in range(50):
-            is_active = (get_size(errors) > goal) & (damping < 1e3) & ~is_done
+            is_active = (get_size(errors) > tolerance) & (damping < 1e3)
             if not _onp.any(is_active):
                 break
             transposed = jacobian.transpose(0, 2, 1)
@@ -419,8 +417,6 @@ class Trim(ImplicitAnalysis):
                 is_active, _onp.where(is_better, damping / 10, damping * 10), damping
             )
             is_rejected = is_active & ~is_better
-            is_done |= is_rejected & (get_size(errors) <= tolerance)
-            is_rejected &= ~is_done
             if _onp.any(is_rejected):
                 jacobian = _onp.where(
                     is_rejected[:, None, None], get_jacobian(x, errors), jacobian
@@ -441,13 +437,13 @@ class Trim(ImplicitAnalysis):
             names += [] if thrust is None else ["thrust"]
             remaining = ", ".join(f"{k}: {v:.2g}" for k, v in zip(names, first_errors))
 
-            if (
+            if thrust is not None and abs(first_errors[-1]) > 1e-3:  # [deg]
+                cause = "The thrust differs from the drag by more than the weight: no flight path angle balances it."
+            elif (
                 first_errors[0] < -1e-3
                 and jacobian[i, 0, 0] < 0.5 * initial_lift_slope[i]
             ):
                 cause = "The lift is too low: the airplane flies too slowly for its weight (stall)."
-            elif thrust is not None and abs(first_x[-1]) > 88:
-                cause = "The thrust differs from the drag by more than the weight: no flight path angle balances it."
             elif len(self.controls) == 3 and _onp.all(_onp.abs(first_errors) < 1e-3):
                 cause = (
                     "The side force hardly depends on the sideslip angle, so it cannot be removed. "
@@ -466,12 +462,17 @@ class Trim(ImplicitAnalysis):
 
             message = (
                 f"Found no trim for {len(failed)} of {n} operating point(s): those at the index(es) "
-                f"{show(failed)}, at velocity = {show(velocities)} m/s. This error's `trim` holds the "
-                f"trims of the others, with NaN for these.\nAt the first one: {cause}\n"
+                f"{show(failed)}, at velocity = {show(velocities)} m/s."
+                + (
+                    " This error's `trim` holds the trims of the others, with NaN for these."
+                    if _onp.any(is_trimmed)
+                    else ""
+                )
+                + f"\nAt the first one: {cause}\n"
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
             )
-            get_errors(_onp.where(is_trimmed[:, None], x, _onp.nan))
+            self._set_nan_where(~is_trimmed)
             error = Trim.TrimError(message)
             error.trim = self
             raise error
@@ -480,6 +481,35 @@ class Trim(ImplicitAnalysis):
         """There is no trim at some operating points. `trim` holds the others, with NaN for these."""
 
         trim: "Trim"
+
+    def _set_nan_where(self, is_failed: _onp.ndarray) -> None:
+        """Replace the state at the operating points where `is_failed` (of numbers) by NaN, without running the analysis."""
+
+        def mask(value):
+            if not isinstance(value, (float, _onp.ndarray, _onp.number)):
+                return value
+            array = _onp.asarray(value)
+            if array.dtype.kind != "f" or (len(is_failed) > 1 and array.ndim == 0):
+                return value  # The same for all points, such as a given angle
+            if len(is_failed) == 1:
+                return _onp.full_like(array, _onp.nan)
+            rows = is_failed.reshape(-1, *[1] * (array.ndim - 1))
+            return _onp.where(rows, _onp.nan, array)
+
+        self.deflections_deg = {k: mask(v) for k, v in self.deflections_deg.items()}
+        self.airplane = self.airplane.with_control_deflections(
+            deflections_deg=self.deflections_deg
+        )
+        self.op_point = self.op_point.get_new_instance_with_state(
+            {
+                k: mask(v) if k in ("alpha_deg", "beta_deg", "p", "q", "r") else v
+                for k, v in self.op_point.state.items()
+            }
+        )
+        if self._required_thrust is not None:
+            self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
+        self.thrust = mask(self.thrust)
+        self.aero = {k: mask(v) for k, v in self.aero.items()}
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
         """
@@ -563,7 +593,10 @@ class Trim(ImplicitAnalysis):
         n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
         if self._required_thrust is None:
             return errors[:n_errors]
-        return errors[:n_errors] + [(self.thrust - self._required_thrust) / qS]
+        # In degrees of the flight path angle, so that it is as exact as the other unknowns
+        return errors[:n_errors] + [
+            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
+        ]
 
     def _run_analysis(
         self,

@@ -766,7 +766,8 @@ class Opti:
             shape of the expression, and its initial guess is, if not given, the value of the
             expression at the initial guesses of the other variables. The problem stays the same,
             but a result that many parts of a model share, such as the deflection of a wing, is
-            then one variable: see the guide "Speed up a solve".
+            then one variable: see the guide "Speed up a solve". If the variable is frozen (also by
+            its category), the expression is held at the variable's value.
 
             >>> opti = asb.Opti()
             >>> thickness = opti.variable(init_guess=np.ones(100), lower_bound=0.1)
@@ -784,8 +785,10 @@ class Opti:
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`, which works in the same places.)
         """
-        if equal_to is not None and init_guess is None:
-            init_guess = self.initial()(equal_to)
+        if equal_to is not None:
+            value = self.initial()(equal_to)
+            # Of the shape of the expression
+            init_guess = value if init_guess is None else np.add(init_guess, 0 * value)
         is_manually_frozen = freeze
         categories = self.variable_categories_to_freeze
         freeze = freeze or category in categories or categories in (category, "all")
