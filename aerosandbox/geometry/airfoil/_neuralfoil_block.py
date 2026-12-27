@@ -132,7 +132,7 @@ class _Sweep:
             y,
             x.slopes * dy[:, None],
             lambda g: [(i, g * dy)],
-            [(ddy, x.slopes, x.slopes)],
+            [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
         )
 
     def exp(self, x: _Variable) -> _Variable:
@@ -258,13 +258,13 @@ class _Jet(_Sweep):
         new_d2, new_d3 = d2 * dy, d3 * dy
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
-        if np.ndim(ddy) or ddy != 0:
+        if np.any(ddy):
             new_d2 += outer * ddy
             products = (d1[:, None] * d2).reshape(-1, d2[0].size)
             terms = (c.singles_and_pairs @ products).reshape(new_d3.shape)
             terms *= ddy
             new_d3 += terms
-        if np.ndim(dddy) or dddy != 0:
+        if np.any(dddy):
             products = (outer[:, None] * d1).reshape(-1, d1[0].size)
             terms = (c.pairs_and_singles @ products).reshape(new_d3.shape)
             terms *= dddy
