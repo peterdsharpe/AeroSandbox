@@ -202,7 +202,7 @@ plt.show()
 
 Its two resolutions, `n_roll_angles` and `n_terms`, have defaults from a convergence test, 16 and 64; see their docstrings. Fewer terms always give less drag, and the drag with half as many terms tells how far it is from converged: `surface.wave_drag_area(mach)` against `surface.wave_drag_area(mach, n_terms=32)`.
 
-The wave drag leaves out the drag due to lift, the friction, and the air that flows through nacelles: they count as solid. Slender-body theory gives too much drag for short, thick bodies at high Mach numbers (Harris and Landrum, NASA TN D-3163, 1966). And it is for airplanes made for supersonic flight:
+The wave drag leaves out the drag due to lift, the friction, and the air that flows through nacelles: they count as solid. Slender-body theory gives too much drag for short, thick bodies at high Mach numbers (Harris and Landrum, NASA TN D-3163, 1965). And it is for airplanes made for supersonic flight:
 
 - **Blunt edges where the flow across them is supersonic,** such as the round leading edge and the blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory. Then the drag grows with `n_terms` without converging. Use sharp trailing edges (`airfoil.set_TE_thickness(0)`), and leading edges swept behind the Mach cone.
 - **Straight wings** need many roll angles, about 256 for 6%, even with sharp edges: the drag has a sharp peak at the roll angle where the Mach planes contain the leading and trailing edges.

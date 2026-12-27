@@ -317,7 +317,7 @@ class ClosedSurface:
 
         It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
         Slender-body theory gives too much drag for short bodies at high Mach numbers (Harris and Landrum, NASA TN
-        D-3163, 1966). Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the
+        D-3163, 1965). Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the
         blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
         grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages' cross-sections.
 
