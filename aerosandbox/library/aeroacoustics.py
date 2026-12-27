@@ -15,14 +15,15 @@ give exact derivatives with NumPy, PyTorch, JAX and the unknowns of an `Opti`:
   symmetry) and the stall at alpha*_0. The ellipse of the separation-noise level ends with vertical tangents at
   gamma_0 -+ gamma, where BPM cuts it off; there the degree lies inside the ellipse, so that the step, flat to all
   orders, takes the tangents away.
-* The listing's cap of the bluntness shape G5 (at its value for h / delta*_avg = 0.25) is a soft minimum, within 0.1 dB.
+* The listing's cap of the bluntness shape G5 (at its shape for h / delta*_avg = 0.25) is a soft minimum that is exact
+  where the two are equal, as at the peak, and within 0.1 dB elsewhere.
 
 Against BPM's piecewise model, whole spectra are within 0.27 dB on the 1,503 bands of the UCI data (outside the blends
 of regimes, which change 11 of its 106 spectra by up to 18 dB), and within 0.2 dB of the tables of RP-1218's own code
 (tables D2 and D3) where a mechanism is within 30 dB of the total (0.1 dB but for the tip, 0.19 dB at 100 Hz, which has
-no smooth pieces: a 0.3% Strouhal offset against the listing, cause not found). Bluntness noise is within 0.22 dB of
-the pieces within 30 dB of its peak. Everything is C-infinity in all inputs where they are physical (positive lengths
-and speeds).
+no smooth pieces: a 0.3% Strouhal offset against the listing, cause not found). Bluntness noise is within 0.23 dB of
+the pieces within 30 dB of its peak, and its peaks are exact. Everything is C-infinity in all inputs where they are
+physical (positive lengths and speeds).
 
 References
 ----------
@@ -88,8 +89,10 @@ def _joined(x, pieces, breaks, width):
 def _positive(x, slope, width):
     """
     `x` on a piece that `_joined()` joins over `width`, kept positive off it, as roots and logarithms there need: a
-    soft maximum of `x` and 0 whose softness is how much `x` changes over `width` where it reaches zero (`slope` is
-    |dx/d(variable)| there), so that it is as smooth as the join. The smooth forms' widths include its error.
+    soft maximum of `x` and its own softness, `scale * log(exp(x / scale) + e)`, whose softness `scale` is how much `x`
+    changes over `width` where it reaches zero (`slope` is |dx/d(variable)| there), so that it is as smooth as the join.
+    It tends to `x` where `x` is many times `scale`, and to `scale` where `x` is negative. The smooth forms' widths
+    include its error.
     """
     scale = slope * width
     return scale * np.logaddexp(x / scale, 1.0)
@@ -434,12 +437,15 @@ def _G5(eta, x, psi_deg):
     G5_psi0 = _G5_shape(eta, _m(x_psi0), _mu(x_psi0))
     G5_psi14 = _G5_shape(eta, _m(x), _mu(x))
     G5 = G5_psi0 + 0.0714 * psi_deg * (G5_psi14 - G5_psi0)
-    # RP-1218's listing (which made its figs. 98 and 99) caps G5 at its value for h / delta*_avg = 0.25: a soft minimum,
-    # within 0.1 dB where the two are equal
+    # RP-1218's listing (which made its figs. 98 and 99) caps G5 at the shape for psi = 14 deg and h / delta*_avg = 0.25,
+    # by min(G5, G5_cap) = (G5 + G5_cap) / 2 - |G5 - G5_cap| / 2, here with |d| softened to d tanh(d / 0.718 dB): exact
+    # where the two are equal, as at the peak (both 0 dB), and where they are far apart, and at most 0.1 dB above the
+    # minimum between (0.139 times the softness). Capping h / delta*_avg at 0.25 instead gives the listing's result
+    # only for psi = 14 deg, and is up to 7 dB off between 0 and 14 deg.
     x_cap = np.log10(0.25)
     G5_cap = _G5_shape(eta, _m(x_cap), _mu(x_cap))
-    softness = 0.1 / np.log(2)
-    return -softness * np.logaddexp(-G5 / softness, -G5_cap / softness)
+    difference = G5 - G5_cap
+    return (G5 + G5_cap) / 2 - difference * np.tanh(difference / 0.718) / 2
 
 
 def _directivity_high(mach, theta_deg, phi_deg):
@@ -467,11 +473,11 @@ def airfoil_self_noise(
     chord: ArrayLike,
     span: ArrayLike,
     alpha_deg: ArrayLike,
+    *,
     displacement_thickness_pressure: ArrayLike,
     displacement_thickness_suction: ArrayLike,
     boundary_layer_thickness_pressure: ArrayLike,
     boundary_layer_thickness_suction: ArrayLike,
-    *,
     distance: ArrayLike,
     theta_deg: ArrayLike = 90.0,
     phi_deg: ArrayLike = 90.0,
