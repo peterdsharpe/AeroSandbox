@@ -71,7 +71,7 @@ The almost empty airplane has the higher load factor, and the full one has the h
 
 These are *limit loads*: the highest that you expect in service. The structure must hold 1.5 times as much, the *ultimate load*.
 
-`limit_load_factors()` in the same module gives the maneuvers alone, for the categories `"normal"`, `"utility"`, `"acrobatic"`, and `"commuter"`. For airliners, use the function of that name in `far_part_25`. It has no gusts, because their rules demand a dynamic analysis for them. All these load factors are smooth, so an optimizer can change the wing area and the load factor follows. Don't constrain `V_n_max` and `V_n_min`, the speeds at which the highest and lowest load factors occur: they jump.
+`limit_load_factors()` in the same module gives the maneuvers alone, for the categories `"normal"`, `"utility"`, `"acrobatic"`, and `"commuter"`. For airliners, use the function of that name in `far_part_25`. It has no gusts, because their rules demand a dynamic analysis for them. In an optimization in which the wing area or the mass can change, let the structure carry each entry of `envelope["n_max_cases"]` and `envelope["n_min_cases"]`: the load factors of the maneuvers and the gusts at each corner of the envelope, where it can be highest or lowest. Each is smooth and exact; which branch of the envelope it is on, such as whether stall limits it, is that at the initial guess. `n_max` and `n_min` are for reports and plots: they are smooth too, but only within 0.02 of the envelope. Don't constrain `V_n_max` and `V_n_min`, the speeds at which the highest and lowest load factors occur: they jump.
 
 ## Which material? {#sec-structures-sections}
 

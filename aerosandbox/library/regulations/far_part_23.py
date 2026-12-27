@@ -1,3 +1,5 @@
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
@@ -17,6 +19,34 @@ _g = 9.80665  # m/s^2, the standard gravity that load factors are multiples of
 _rho_0 = Atmosphere(
     altitude=0, method="isa"
 ).density()  # kg/m^3, for equivalent airspeeds
+
+
+def _decide(condition, *args):
+    """
+    Decide `condition(*args)` with the values of the arguments. In an optimization, these are the
+    values at the initial guess, so that the branch that it chooses holds while the optimizer
+    moves the arguments. Arrays that JAX traces have no values: for them, the traced arrays.
+    """
+    values = [np.get_value(x) for x in args]
+    if any(onp.any(onp.isnan(v)) for v in values):
+        values = args  # Traced by JAX, or a bare symbol of CasADi: the formula
+    return condition(*values)
+
+
+def _select(decision, if_true, if_false):
+    """Choose by a decision of `_decide()`, elementwise."""
+    if not np.is_symbolic(decision) and onp.ndim(decision) == 0:
+        return if_true if decision else if_false
+    return np.where(decision, if_true, if_false)
+
+
+def _min_held(a, b):
+    """
+    The smaller of `a` and `b` at the initial guess, held (see `_decide()`). Either one is at least
+    their minimum, so a structure that carries it carries the minimum, and exactly while it stays
+    the smaller one.
+    """
+    return _select(_decide(lambda a, b: a <= b, a, b), a, b)
 
 
 def limit_load_factors(
@@ -47,11 +77,16 @@ def limit_load_factors(
         A tuple with (positive load factor, negative load factor). These are the maximum
         positive and negative limit load factors that the aircraft should withstand for
         Part 23 certification.
+
+        In the normal and commuter categories, the positive one is the smaller of a formula and
+        3.8. In an optimization, the one that is smaller at the initial guess is kept, so that
+        the result is smooth: it is at least the regulation's, and equal while that one stays
+        the smaller.
     """
     ### Compute positive load factor
     if category == "normal" or category == "commuter":
-        positive_load_factor = np.softmin(
-            2.1 + (24000 / (design_mass_TOGW / u.lbm + 10000)), 3.8, softness=0.01
+        positive_load_factor = _min_held(
+            2.1 + (24000 / (design_mass_TOGW / u.lbm + 10000)), 3.8
         )
     elif category == "utility":
         positive_load_factor = 4.4
@@ -262,6 +297,65 @@ def _stall_limited_peaks(
     return peaks
 
 
+def _stall_limited_cases(
+    name: str,
+    corners: dict[str, tuple[Vectorizable, Vectorizable]],
+    V_stall: Vectorizable,
+) -> dict[str, Vectorizable]:
+    """
+    Give the cases of the highest load factor that varies linearly between airspeeds, limited by
+    stall: one for each corner, and one for each line between two corners, where a line that falls
+    meets the stall line. The highest load factor is the largest of these.
+
+    Each case is smooth: the branches of the minima with the stall line, and whether a line meets
+    it between its corners, are those at the initial guess, held (see `_decide()`). A held branch is
+    at least the true value, so the cases are on the safe side, and exact while the branches stay.
+    (A line that the optimizer moves to meet the stall line between its corners, where it did not
+    at the initial guess, is not covered.)
+
+    Parameters
+    ----------
+    name : str
+        What gives the load factor, such as "gust".
+    corners : dict[str, tuple[Vectorizable, Vectorizable]]
+        From the name of each design speed, such as "V_C", to a pair of (load factor, airspeed), in
+        the order of airspeed.
+    V_stall : Vectorizable
+        Stall speed at a load factor of 1.
+
+    Returns
+    -------
+    dict[str, Vectorizable]
+        The cases: "gust_V_C" for a corner, and "gust_V_C_to_V_D" for a line, for instance.
+    """
+    cases = {}
+    for speed, (n, V) in corners.items():
+        cases[f"{name}_{speed}"] = _min_held(n, (V / V_stall) ** 2)
+    for (speed_1, (n_1, V_1)), (speed_2, (n_2, V_2)) in pairwise(corners.items()):
+        # It meets the stall line between the corners if it is above it at the first one and below
+        # it at the second one. Then this is the root of
+        # n_1 + (n_2 - n_1) * x == ((V_1 + (V_2 - V_1) * x) / V_stall) ** 2.
+        meets = _decide(
+            lambda n_1, n_2, s_1, s_2: np.logical_and(n_1 > s_1, n_2 < s_2),
+            n_1,
+            n_2,
+            (V_1 / V_stall) ** 2,
+            (V_2 / V_stall) ** 2,
+        )
+        corner = cases[f"{name}_{speed_1}"]
+        line = f"{name}_{speed_1}_to_{speed_2}"
+        if not np.is_symbolic(meets) and not onp.any(meets):
+            cases[line] = corner  # A duplicate, which is harmless
+            continue
+        a = ((V_2 - V_1) / V_stall) ** 2
+        b = 2 * V_1 * (V_2 - V_1) / V_stall**2 + n_1 - n_2
+        c = (V_1 / V_stall) ** 2 - n_1
+        discriminant = np.where(meets, b**2 - 4 * a * c, 1)
+        fraction = -2 * c / (b + discriminant**0.5)
+        cases[line] = _select(meets, n_1 + (n_2 - n_1) * fraction, corner)
+    return cases
+
+
 def flight_envelope(
     mass: Vectorizable,
     wing_area: Vectorizable,
@@ -327,10 +421,19 @@ def flight_envelope(
     dict[str, Vectorizable | tuple | dict]
         A dictionary with:
 
-        - "n_max", "n_min": the highest and the lowest load factor in the envelope. They are
-          smooth, so that they can be used in an `asb.Opti` problem, and within 0.02 of the exact
-          envelope. For commuters, they assume the lowest V_B allowed: a higher V_B raises the gust
-          loads, see `gust_load_factors()`.
+        - "n_max", "n_min": the highest and the lowest load factor in the envelope, for reports
+          and plots. They are smooth, but within 0.02 of the exact envelope only, and their slope
+          changes quickly where another case becomes critical. For commuters, they assume the
+          lowest V_B allowed: a higher V_B raises the gust loads, see `gust_load_factors()`.
+        - "n_max_cases", "n_min_cases": dictionaries of the load factors of each case that can be
+          the highest or the lowest: "maneuver", "gust_V_C", "gust_V_D", and, if a falling line
+          meets the stall line between two design speeds, e.g., "gust_V_C_to_V_D"; for the
+          lowest, "maneuver_V_C" and "maneuver_V_D" instead of "maneuver", and for commuters
+          "gust_V_B" too. "n_max" is the largest of the first ones, and "n_min" the smallest of
+          the others. In an optimization, a structure must carry each of them: each is smooth,
+          and which branch of the envelope it is on (e.g., whether stall limits it) is decided at
+          the initial guess and held. A held branch is at least the true load factor, and exact
+          while it stays.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
@@ -454,6 +557,35 @@ def flight_envelope(
         )
     )
 
+    ### The cases, for constraints
+    n_max_cases = {
+        "maneuver": _min_held(n_maneuver_max, (V_dive_EAS / V_S) ** 2),
+        **_stall_limited_cases(
+            "gust",
+            {
+                "V_C": (n_gust["V_C"][0], V_cruise_EAS),
+                "V_D": (n_gust["V_D"][0], V_dive_EAS),
+            },
+            V_S,
+        ),
+    }
+    n_min_cases = {
+        **_stall_limited_cases(
+            "maneuver",
+            {
+                "V_C": (-n_maneuver_min, V_cruise_EAS),
+                "V_D": (-n_maneuver_min_at_V_D, V_dive_EAS),
+            },
+            V_S_negative,
+        ),
+        **_stall_limited_cases(
+            "gust",
+            {speed: (-n[1], gust_speeds[speed]) for speed, n in n_gust.items()},
+            V_S_negative,
+        ),
+    }
+    n_min_cases = {name: -n for name, n in n_min_cases.items()}
+
     def airspeed_of_highest(peaks):
         n_highest, V_highest = peaks[0]
         for n, V in peaks[1:]:
@@ -466,6 +598,8 @@ def flight_envelope(
         "V_n_max": airspeed_of_highest(peaks_max),
         "n_min": -np.softmax(*[n for n, V in peaks_min], softness=0.01),
         "V_n_min": airspeed_of_highest(peaks_min),
+        "n_max_cases": n_max_cases,
+        "n_min_cases": n_min_cases,
         "V_S": V_S,
         "V_S_negative": V_S_negative,
         "V_A": V_A,
