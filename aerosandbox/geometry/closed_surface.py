@@ -53,6 +53,11 @@ class ClosedSurface:
         self._skins = [faces for faces, _ in skins]
         self._point_functions = [get_points for _, get_points in skins]
         self._join(airplane)
+        self._bases = [  # Fuselages that end in a flat base, where the numbers are known
+            fuselage.name or "(no name)"
+            for fuselage in airplane.fuselages
+            if any(np.known_value(fuselage.xsecs[i].xsec_area()) for i in (0, -1))
+        ]
 
     def _join(self, airplane: "Airplane") -> None:
         """Join the skins of the parts, and find the formula of each point."""
@@ -65,8 +70,15 @@ class ClosedSurface:
         x = np.concatenate(x)
         tolerance = 1e-10 * np.max(np.ptp(x, axis=0))  # For rounding errors
         mirrored = cKDTree(x).query(x * [1, -1, 1])[0]  # Fuselages, too
-        self._symmetric = airplane.is_entirely_symmetric() and bool(
-            np.max(mirrored) < 10 * tolerance
+        known = [  # Fuselages that unknowns can't move sideways
+            np.known_value(xsec.xyz_c[1]) is not None
+            for fuselage in airplane.fuselages
+            for xsec in fuselage.xsecs
+        ]
+        self._symmetric = (
+            airplane.is_entirely_symmetric()
+            and all(known)
+            and bool(np.max(mirrored) < 10 * tolerance)
         )
 
         ### Join them
@@ -310,15 +322,29 @@ class ClosedSurface:
 
         It is a smooth function of the points, with exact derivatives, so it can be the objective of an optimization:
         then make a new surface from the solution and solve again, as for `area()`. It costs about n_roll_angles *
-        n_terms passes over the triangles: about 1 s for 20,000 triangles at the defaults, with NumPy. With fewer
-        triangles, the surface has less volume, and so less drag: 11% less with 2,000 than with 50,000 triangles for a
-        delta-wing airplane.
+        n_terms passes over the triangles: about 1 s for 20,000 triangles at the defaults, with NumPy. Under automatic
+        differentiation, memory is about 3 * n_terms * triangles * roll angles numbers (0.5 GB with PyTorch at 20,000
+        triangles and the defaults), so in an `Opti` problem, use a few thousand triangles. With fewer triangles, the
+        surface has less volume, and so less drag: 11% less with 2,000 than with 50,000 triangles for a delta-wing
+        airplane. Whether the airplane is symmetric is judged when the surface is made, and holds for other points of
+        the same surface, too.
 
         It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
-        Slender-body theory gives too much drag for short bodies at high Mach numbers (Harris and Landrum, NASA TN
-        D-3163, 1965). Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the
-        blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
-        grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages' cross-sections.
+        Against wind-tunnel data for bodies of fineness ratio 7 to 13 (Harris and Landrum, NASA TN D-3163, 1965), it is
+        within 10% at Mach 1.2, 20% to 30% too high at Mach 2, and up to 2.5 times too high at Mach 4 for fineness 7
+        (`studies/WaveDragAreaRule/tn_d3163.py`): linear theory needs beta * diameter / length to be small, and a nose
+        blunter than the Mach cone makes it worse.
+
+        - A flat base, such as a fuselage that ends in a cross-section with an area, counts as a sudden closure: an
+          infinite drag at Mach 1, growing as n_terms^4, and several times the drag of the body above it (a
+          Haack-Adams body of fineness ratio 10 with a base of 53% of its largest area: D / (q A_max) = 1.12 at Mach
+          1.2 and 0.22 at Mach 2, against 0.056 and 0.054 with the base left out). So close fuselages to a point, or
+          leave the base out, as the study above does. It warns of such fuselages.
+        - Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the blunt
+          trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
+          grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages'
+          cross-sections.
+        - Edges near the Mach cone converge slowly in `n_terms`, such as a fin's leading edge at the Mach angle.
 
         Parameters
         ----------
@@ -334,8 +360,11 @@ class ClosedSurface:
         n_terms : int
             The number of terms of each series. A resolution, whose default comes from the same convergence test: 64
             terms give 0.6% less drag than 128 for a Sears-Haack body at Mach 1.5 and 2, and 1% to 5% less for a
-            delta-wing airplane from Mach 1.2 to 2.
-            Fewer terms give less drag, and the drag with half as many terms tells how far it is from converged.
+            delta-wing airplane from Mach 1.2 to 2; 64 and not 128, because the cases where 64 falls short converge so
+            slowly that 128 does too (the delta at Mach 1.6, whose fin's leading edge is near the Mach cone: 10% less
+            than 1024 terms with 64, 6% with 128). Fewer terms give less drag. The drag with half as many terms
+            estimates the error only when such differences shrink with n_terms; where each doubling adds about the
+            same, the series does not converge: check with `n_terms=256`.
 
         Returns
         -------
@@ -344,6 +373,9 @@ class ClosedSurface:
         """
         from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
 
+        if self._bases:
+            message = "These fuselages end in a flat base, which counts as a sudden closure, with far too much wave drag: "
+            warnings.warn(message + ", ".join(self._bases), stacklevel=2)
         if self._symmetric:  # Then D(theta) = D(180 deg - theta)
             angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
         else:

@@ -11,7 +11,11 @@ It prints D/q [m^2] for each number of roll angles (rows) and of terms (columns:
   triangles have 0.3% less volume). 128 terms give 0.5% more at Mach 1.5 and 2, and 7% more at Mach 1, where the kinks
   between the cross-sections lie in the Mach planes.
 - Delta wing at Mach 1.2, 1.6, 2.0: 16 roll angles are within 0.7% of 64, for each number of terms; 64 terms give
-  1% to 5% less than 128, and 32 terms 1.5% to 5% less than 64 (so D_N - D_{N/2} estimates the error).
+  1% to 5% less than 128, and 32 terms 1.5% to 5% less than 64. But at Mach 1.6, each doubling up to 256 adds about
+  the same: at 30,000 triangles, 0.392 with 64 terms, 0.411 with 128, 0.425 with 256 and 0.434 with 1024 (from the
+  review of 2026-12-27). Nearly all of it comes from roll angles near 90 degrees, where the fin's leading edge
+  (dx/dz = 1.30, beta = 1.25) is near the Mach cone. So D_N - D_{N/2} estimates the error only where it shrinks with N.
+  The default stays at 64: where 64 falls short, 128 does too.
 - Straight wing: the drag of each roll angle has a peak, about c / (beta b) wide, where the Mach planes contain the
   leading and trailing edges; the roll angles converge as 1 / n_roll_angles: 0.0408 at 64 angles, 0.0434 at 128 and
   0.0447 at 256, against 0.046 of linear theory without the tips. Its terms converge from 32 on.

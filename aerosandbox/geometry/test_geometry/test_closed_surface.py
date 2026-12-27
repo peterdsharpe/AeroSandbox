@@ -505,6 +505,7 @@ def test_wave_drag_sears_haack():
         surface.wave_drag_area(0.9)
 
 
+@pytest.mark.filterwarnings("ignore:These fuselages end in a flat base")
 def test_wave_drag_derivatives():
     """By the span and the width of the fuselage, with PyTorch, JAX, and in an optimization, as in `test_derivatives`."""
     torch = pytest.importorskip("torch")
@@ -604,6 +605,7 @@ def test_wave_drag_rectangular_wing():
     assert extrapolated == pytest.approx(expected, rel=0.05)
 
 
+@pytest.mark.filterwarnings("ignore:These fuselages end in a flat base")
 def test_wave_drag_symmetry():
     """A symmetric airplane needs only half of the roll angles; one with a canopy off the middle, all of them."""
     surface = make_airplane().closed_surface(triangles=3000)
@@ -621,3 +623,17 @@ def test_wave_drag_symmetry():
     twist = asb.Opti().variable(init_guess=0.0)
     airplane.parts[2].xsecs[0].twist_deg = twist
     assert not airplane.closed_surface(triangles=2000)._symmetric
+    # And a canopy that it may move sideways
+    airplane = make_airplane()
+    airplane.parts[4].xsecs[1].xyz_c = np.array([1.8, asb.Opti().variable(init_guess=0.0), 0.45])
+    assert not airplane.closed_surface(triangles=2000)._symmetric
+
+
+def test_wave_drag_warns_of_flat_bases():
+    """The fuselage of `make_airplane()` ends in a flat base; a Sears-Haack body doesn't."""
+    with pytest.warns(UserWarning, match="flat base, .*: Fuselage$"):
+        make_airplane().closed_surface(triangles=2000).wave_drag_area(1.5, n_terms=8)
+    surface = sears_haack_airplane().closed_surface(triangles=2000)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        surface.wave_drag_area(1.5, n_roll_angles=1, n_terms=8)

@@ -33,8 +33,12 @@ Results (C_D,w = D / (q A_max), at 20,000 triangles; slender-body theory in the 
 
 - At Mach 1, the area rule gives the paper's slender-body theory, within 1.5%, about how well the figure reads.
 - Near Mach 1.2, it is within 10% of the measurements, as slender-body theory is.
-- At higher Mach numbers, it is too high, as the paper found for slender-body theory, and more so: by 2.5 times for the
-  shortest body at Mach 3.95, where the measured drag is 40% less than at Mach 1.2. The nose of these bodies starts
+- With the base closed, as `closed_surface()` makes it, the base is a sudden closure: for l/d 10, D / (q A_max) = 247
+  at Mach 1 with 32 terms (growing as n_terms^4), 1.12 at Mach 1.2 and 0.22 at Mach 2.
+- At higher Mach numbers, it is too high, as the paper found for slender-body theory, and more so: by 20% to 30% at
+  Mach 2.01 for all three fineness ratios (+24%, +20%, +30%), and by 2.5 times for the shortest body at Mach 3.95,
+  where the measured drag is 40% less than at Mach 1.2. This is linear theory's known limit where beta * d / l is not
+  small (0.55 for l/d 7 at Mach 3.95). The nose of these bodies starts
   with an infinite slope, blunter than the Mach cone, and the series converges slowly there (64 terms against 32:
   12% more drag).
 """
@@ -76,6 +80,7 @@ if __name__ == "__main__":
         is_base = onp.all(onp.abs(corners[:, :, 0] - 1) < 1e-9, axis=1)
         surface = copy.copy(surface)
         surface.faces = surface.faces[~is_base]  # Open at the base
+        surface._bases = []  # So no warning of a flat base
         area_max = onp.pi / (2 * fineness_ratio) ** 2
         drag = surface.wave_drag_area(1.0, n_roll_angles=1)
         print(f"  {fineness_ratio:5d}   1.00        -  {drag / area_max:9.4f}")
