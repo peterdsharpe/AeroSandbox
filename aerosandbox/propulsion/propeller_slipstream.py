@@ -126,9 +126,9 @@ class PropellerSlipstream(AeroSandboxObject):
             with 120 terms, in cruise and near static thrust. With 10 terms, they can be 5% and 15% off; the lift slope of
             the wing of NACA TR 1263 behind its two propellers converges faster. The cost of the field grows about in
             proportion to the number of terms: about 0.2 microseconds per point and term, on one core. Under
-            `jax.jit`, every step of the field's loops is compiled (the largest, Miller's recurrence, has 462 at 48
-            terms), and compiling the value and the gradient takes about 2 s with 8 terms, 4 s with 12, 11 s with 24
-            and 46 to 62 s with 48. Where that matters, use fewer terms, at a cost in convergence: with 24, the loads
+            `jax.jit`, every step of the field's loops is compiled (the largest, Miller's recurrence, has 576 at 48
+            terms), and compiling the value and the gradient takes about 3 s with 8 terms, 5 s with 12, 15 s with 24
+            and 45 to 90 s with 48. Where that matters, use fewer terms, at a cost in convergence: with 24, the loads
             above are within about 3% of their converged values, with 12 up to 17%.
         """
         if len(np.shape(results["thrust_per_length"])) != 1:
@@ -375,29 +375,36 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, l
     mu = np.where(is_inside, larger**0.5, s / larger**0.5)
     lam = np.where(is_inside, s / larger**0.5, larger**0.5)
 
-    ##### The q_n, to full relative precision: by the recurrence upwards near the disk, where its rounding errors grow by
-    # (lambda + (1 + lambda^2)^(1/2))^2 = e^(2 asinh(lambda)) per order, and else by Miller's method, downwards from zero,
-    # whose error falls by as much per order. The switch is where the first grow by e^10 up to the highest order (to about
-    # 1e-12); the second then start 18 / asinh(lambda) orders higher, to fall by e^-36 (to rounding). The field's value
-    # and slope step by about 1e-10 of themselves across it.
+    ##### The q_n, to about 1e-12 of themselves: by the recurrence upwards near the disk, where rounding errors grow by
+    # (lambda + (1 + lambda^2)^(1/2))^2 = e^(2 asinh(lambda)) per order, and by Miller's method, downwards, whose error
+    # falls by as much per order. The first is accurate to 1e-12 while 1e-16 times its growth to the highest order is,
+    # up to asinh(lambda) = log(1e-12 / 1e-16) / (2 order + 1); the second is made accurate from half of that on, with
+    # enough orders above the highest. Across that overlap, a C^infinity step blends them.
     order = 2 * len(coefficients) - 2
-    growth = 10 / (2 * order + 1)
-    switch = onp.sinh(growth)
-    is_near = lam < switch
-    near, far = np.where(is_near, lam, switch), np.where(is_near, switch, lam)
+    accuracy = 1e-12
+    upper = onp.log(accuracy / onp.finfo(float).eps) / (2 * order + 1)  # Of asinh(lambda)
+    lower = upper / 2
+    # Started at the limit of q_n / q_(n-1) for large n, which is right to about 1 / (4 n), Miller's error is about
+    # e^(-2 asinh(lambda) extra) / (4 (order + extra)) after `extra` orders
+    extra = 1
+    while onp.exp(-2 * lower * extra) / (4 * (order + extra)) > accuracy:
+        extra += 1
+    lam_lower, lam_upper = onp.sinh(lower), onp.sinh(upper)
+    near, far = np.where(lam < lam_upper, lam, lam_upper), np.where(lam > lam_lower, lam, lam_lower)
     q_near = [np.arctan2(1 + 0 * near, near)]  # arccot, also to full relative precision far away
     q_near.append(1 - near * q_near[0])
     for n in range(1, order):
         q_near.append((n * q_near[n - 1] - (2 * n + 1) * near * q_near[n]) / (n + 1))
-    ratio, ratios = 0 * far, {}  # q_n / q_(n-1)
-    for n in range(order + int(onp.ceil(18 / growth)), 0, -1):
+    ratio, ratios = 1 / ((1 + far**2) ** 0.5 + far), {}  # q_n / q_(n-1)
+    for n in range(order + extra, 0, -1):
         ratio = n / ((2 * n + 1) * far + (n + 1) * ratio)
         if n <= order:
             ratios[n] = ratio
     q_far = [np.arctan2(1 + 0 * far, far)]
     for n in range(1, order + 1):
         q_far.append(ratios[n] * q_far[n - 1])
-    q = [np.where(is_near, q_n, q_far_n) for q_n, q_far_n in zip(q_near, q_far)]
+    weight = _step((lam - lam_lower) / (lam_upper - lam_lower))  # Of Miller's
+    q = [q_n + weight * (q_far_n - q_n) for q_n, q_far_n in zip(q_near, q_far)]
     # dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2)
     dq = [-1 / (1 + lam**2)] + [n * (lam * q[n] - q[n - 1]) / (1 + lam**2) for n in range(1, order + 1)]
 
@@ -415,3 +422,18 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, l
 
     axial = load + z / s * (load - by_z)
     return axial, -by_rho_over_rho / radius
+
+
+def _step(x: Array) -> Array:
+    """
+    Return 1 / (1 + exp(1 / x - 1 / (1 - x))) for 0 < x < 1, 0 below and 1 above: a step that is C^infinity, also at
+    x = 0 and x = 1, where all its derivatives are zero, and symmetric about x = 1/2.
+    """
+    is_inside = np.logical_and(x > 0, x < 1)
+    inside = np.where(is_inside, x, 0.5)  # Its exponent has finite derivatives where it is taken
+    exponent = 1 / inside - 1 / (1 - inside)
+    is_positive = exponent > 0
+    small = np.exp(-np.where(is_positive, exponent, 0))  # Two forms of the logistic function, which can't overflow
+    large = np.exp(np.where(is_positive, 0, exponent))
+    logistic = np.where(is_positive, small / (1 + small), 1 / (1 + large))
+    return np.where(is_inside, logistic, np.where(x >= 1, 1.0, 0.0))
