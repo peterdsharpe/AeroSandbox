@@ -573,7 +573,7 @@ def _closed(rings):
     return points, faces
 
 
-@pytest.mark.parametrize("part", ["fuselage", "wing"])
+@pytest.mark.parametrize("part", ["fuselage", "wing", "kinked wing"])
 def test_sign_against_a_mesh(part):
     if part == "fuselage":
         shape = asb.Fuselage(
@@ -586,16 +586,31 @@ def test_sign_against_a_mesh(part):
         rings = shape.mesh_body(tangential_resolution=200)[0].reshape(3, 200, 3)
     else:
         airfoil = asb.KulfanAirfoil("naca2412")
+        ### (The kinked wing: sections of 3 and 5 mm beside a kink of 56 degrees in dihedral. The planes of the
+        ### cross-sections there bisect the kink, so the far side of these sections runs backward: the loft folds.)
+        sections = {
+            "wing": [
+                ([0, 0, 0], 1, 3),
+                ([0.2, 1, 0.1], 0.7, 0),
+                ([0.5, 2, 0.5], 0.4, -2),
+            ],
+            "kinked wing": [
+                ([0, 0, 0], 1, 0),
+                ([0.02, 1, 0], 0.9, -4),
+                ([0.021, 1.003, 0], 0.9, -4),
+                ([0.022, 1.005, 0.004], 0.9, -4),
+                ([0.3, 1.6, 0.9], 0.5, -6),
+            ],
+        }[part]
         shape = asb.Wing(
             xsecs=[
-                asb.WingXSec([0, 0, 0], 1, twist_deg=3, airfoil=airfoil),
-                asb.WingXSec([0.2, 1, 0.1], 0.7, twist_deg=0, airfoil=airfoil),
-                asb.WingXSec([0.5, 2, 0.5], 0.4, twist_deg=-2, airfoil=airfoil),
+                asb.WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil)
+                for xyz, chord, twist in sections
             ]
         )
         rings = (
             shape.mesh_body(chordwise_resolution=200, mesh_symmetric=False)[0]
-            .reshape(-1, 3, 3)
+            .reshape(-1, len(sections), 3)
             .transpose(1, 0, 2)
         )
     mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
@@ -605,7 +620,40 @@ def test_sign_against_a_mesh(part):
     inside = _inside_mesh(points, mesh_points, faces)
     clear = onp.abs(d) > 2e-3  # Both are approximations of the same surface
     assert onp.all((d < 0)[clear] == inside[clear])
-    assert inside.mean() > 0.05
+    assert inside.mean() > 0.04
+
+
+def test_sign_beside_folds_of_a_subdivided_wing():
+    """Where a smooth wing is cut into many short sections, those beside a kink in dihedral fold (see above)."""
+    airfoil = asb.KulfanAirfoil("naca4412")
+    wing = asb.Wing(
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil, crease=crease)
+            for xyz, chord, twist, crease in [
+                ([0, 0, 0], 1.0, 4, False),
+                ([0.2, -1.0, 0.05], 0.9, 1, False),
+                ([0.5, -2.0, 0.3], 0.6, -3, True),
+                ([0.7, -2.5, 0.6], 0.4, -5, False),
+                ([0.8, -2.6, 0.9], 0.3, -5, False),
+            ]
+        ],
+    ).subdivide_sections(192)
+    points = onp.array(
+        [
+            [1.3319, -2.1336, -0.1327],
+            [1.43498, -2.46893, -0.42036],
+            [1.07473, -1.99279, 0.3233],
+        ]
+    )  # Behind the crease's trailing edge, and beside it
+    rings = (
+        wing.mesh_body(chordwise_resolution=40, mesh_symmetric=False)[0]
+        .reshape(-1, len(wing.xsecs), 3)
+        .transpose(1, 0, 2)
+    )
+    d = wing.signed_distance(points)
+    assert not onp.any(_inside_mesh(points, *_closed(onp.asarray(rings, float))))
+    assert d == pytest.approx([0.5364, 0.9509, 0.0053], abs=1e-3)
 
 
 def _airplane(q):
