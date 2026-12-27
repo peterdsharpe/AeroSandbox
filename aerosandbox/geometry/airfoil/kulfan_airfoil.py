@@ -1107,6 +1107,97 @@ class KulfanAirfoil(Airfoil):
         else:
             return upper[:, 1] - lower[:, 1]
 
+    def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
+        """
+        Return the maximum camber of the airfoil, as a fraction of chord.
+
+        This is the crest of the smooth camber line, found by Newton steps from the highest sample; see
+        `max_thickness()`.
+
+        Parameters
+        ----------
+        x_over_c_sample : np.ndarray
+            Where the camber line is sampled for the start of the Newton steps.
+
+        Returns
+        -------
+        float
+            The maximum camber, as a fraction of chord.
+        """
+        return self._crest(self.local_camber, (0.5, 0.5), x_over_c_sample)
+
+    def max_thickness(
+        self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)
+    ) -> float:
+        """
+        Return the maximum thickness of the airfoil, as a fraction of chord.
+
+        This is the crest of the smooth thickness of the Kulfan parameters: four Newton steps on its slope, from the
+        thickest sample, give it to machine precision. So its derivatives are continuous, also where the thickest sample
+        moves from one point to the next, as they are not for the largest of the samples. Only where two separate crests
+        are equally high, the maximum has a kink, as the larger of two values has.
+
+        Parameters
+        ----------
+        x_over_c_sample : np.ndarray
+            Where the thickness is sampled for the start of the Newton steps.
+
+        Returns
+        -------
+        float
+            The maximum thickness, as a fraction of chord.
+        """
+        return self._crest(self.local_thickness, (1, -1), x_over_c_sample)
+
+    def _crest(self, get_values, factors: tuple, x_over_c_sample) -> float:
+        """
+        Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
+        to where its slope is zero. If that sample is at the leading or the trailing edge, return it.
+        """
+        x = np.array(x_over_c_sample)
+        values = get_values(x)
+        largest = np.max(values)
+        is_largest = values == largest
+        is_first = np.logical_and(is_largest, np.cumsum(np.where(is_largest, 1, 0)) == 1)
+        start = np.sum(np.where(is_first, x, 0))
+        # The positions depend on the samples only; the steps take them to the crest, with continuous derivatives
+        is_inside = np.logical_and(start > 0, start < 1)
+        x = np.where(is_inside, start, 0.5)
+        low, high = x / 2, (1 + x) / 2  # Only to keep the steps inside the airfoil
+        c, a, b, constant_slope = self._power_terms(factors)
+        for _ in range(4):
+            term = c * x**a * (1 - x) ** b
+            rate = a / x - b / (1 - x)
+            slope = np.sum(term * rate) + constant_slope
+            curvature = np.sum(term * (rate**2 - a / x**2 - b / (1 - x) ** 2))
+            is_crest = curvature < 0
+            step = np.where(is_crest, slope / np.where(is_crest, curvature, -1), 0)
+            x = np.clip(x - step, low, high)
+        return np.where(is_inside, get_values(np.reshape(x, (1,)))[0], largest)
+
+    def _power_terms(self, factors: tuple) -> tuple:
+        """
+        Write `factors[0] * upper + factors[1] * lower` surface as `sum(c * x^a * (1 - x)^b) + constant_slope * x`, for
+        x = x/c: the class function times the Bernstein polynomials, Kulfan's leading-edge modification, and the
+        trailing-edge thickness. Return c, a, b, and constant_slope.
+        """
+        from scipy.special import comb
+
+        terms = []
+        for factor, weights in zip(factors, (self.upper_weights, self.lower_weights)):
+            n = np.length(weights) - 1
+            i = np.arange(n + 1)
+            terms.append((factor * comb(n, i) * weights, self.N1 + i, self.N2 + n - i))
+            terms.append(
+                (
+                    np.reshape(factor * self.leading_edge_weight, (1,)),
+                    np.array([1]),
+                    np.array([n + 1.5]),
+                )
+            )
+        c, a, b = (np.concatenate([term[k] for term in terms]) for k in range(3))
+        return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2
+
     def LE_radius(self, relative_softness: float = 0.03):
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
@@ -1328,6 +1419,11 @@ class _VariableBlend(KulfanAirfoil):
         return self._blend_values(
             *(af.local_thickness(x_over_c) for af in self._airfoils)
         )
+
+    def _crest(self, get_values, factors, x_over_c_sample):
+        if all(isinstance(airfoil, KulfanAirfoil) for airfoil in self._airfoils):
+            return super()._crest(get_values, factors, x_over_c_sample)
+        return np.max(get_values(np.array(x_over_c_sample)))  # Coordinates: see `Airfoil.max_thickness()`
 
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)

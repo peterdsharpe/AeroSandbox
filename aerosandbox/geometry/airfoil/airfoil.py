@@ -1121,6 +1121,12 @@ class Airfoil(Polygon):
         -------
         float
             The maximum camber, as a fraction of chord.
+
+        Notes
+        -----
+        This is the largest of the samples of a piecewise-linear interpolation of the coordinates. So its derivatives
+        jump wherever the largest sample moves from one point to the next. In an optimization, use a `KulfanAirfoil`,
+        whose maximum is that of its smooth curve.
         """
         return np.max(self.local_camber(x_over_c=x_over_c_sample))
 
@@ -1139,6 +1145,12 @@ class Airfoil(Polygon):
         -------
         float
             The maximum thickness, as a fraction of chord.
+
+        Notes
+        -----
+        This is the largest of the samples of a piecewise-linear interpolation of the coordinates. So its derivatives
+        jump wherever the largest sample moves from one point to the next. In an optimization, use a `KulfanAirfoil`,
+        whose maximum is that of its smooth curve.
         """
         return np.max(self.local_thickness(x_over_c=x_over_c_sample))
 
