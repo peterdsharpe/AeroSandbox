@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-geometry}
 
-In AeroSandbox, you describe an airplane once, as an `asb.Airplane`. The same object then goes into every analysis, drawing, and export. You build it from cross-sections: airfoils make wings, circles and rounded boxes make a fuselage, and AeroSandbox connects them with straight lines. Any of the numbers can also be an unknown that an optimizer solves for.
+In AeroSandbox, you describe an airplane once, as an `asb.Airplane`. The same object then goes into every analysis, drawing, and export. You build it from cross-sections: airfoils make wings, circles and rounded boxes make a fuselage, and AeroSandbox connects them with straight lines, or with smooth curves (@sec-geometry-smooth). Any of the numbers can also be an unknown that an optimizer solves for.
 
 The example is a two-seat training airplane with a high wing, similar to a Cessna 152.
 
@@ -229,6 +229,87 @@ print(f"Fineness ratio: {fuselage.fineness_ratio():.1f}")
 The *fineness ratio* is the length divided by the diameter of a cylinder with the same length and volume. Drag estimates for fuselages depend on it.
 
 Sections stand across the *x* axis. To tilt one, for example in an upswept tail, set `xyz_normal`. For a streamlined body, take the radius at each station from half the `local_thickness()` of a symmetric airfoil, times the length.
+
+## Smooth surfaces between the cross-sections {#sec-geometry-smooth}
+
+By default, straight lines join the points of neighboring cross-sections (`loft="straight"`): each part between two cross-sections is a ruled surface, with a crease at each cross-section. With `loft="smooth"`, a wing or a fuselage runs through every cross-section along cubic curves instead:
+
+- **The curve.** Each number of a cross-section's place and size follows a cubic Hermite interpolation of the cross-sections. Its knots are spaced by the distances between the cross-sections' origins (the leading edges of a wing, the centers of a fuselage), and its tangent at a cross-section is the mean of the slopes on both sides, each weighted by its squared length (on even spacing, the central difference). Grade the spacing gently: next to a much shorter part, a tangent follows the longer one, so a nose part a quarter as long as the next loses a few times more volume than even spacing does, though still less than a straight loft.
+- **Smooth, and local.** The tangent is continuous across each cross-section (C1: no crease), and each point depends on the 4 nearest cross-sections. So the surface passes through every cross-section that you give, and moving one changes only its neighborhood. For any spacing, the curve leaves the straight line between two cross-sections by less than 0.56 of the range of the values of the 4 cross-sections around it.
+- **Creases.** `crease=True` on a `WingXSec` or a `FuselageXSec` keeps the surface straight next to it. At the root or the tip, the part next to it is straight. Inside, it is a kink between two straight parts. The curves beyond meet a straight part tangentially. Give a step, two cross-sections close together with different sizes, `crease=True` on both, or the curves next to it round it off.
+- **Ends.** At a tip, or at the nose and tail, the curve is the parabola through the end and its neighbor, with the tangent there. Two cross-sections at the same place, such as the flat end of a fuselage, make a flat face, and the curve on each side ends there in its own direction. The root of a symmetric wing is such an end, too: the curve is not smoothed across the mirror plane, so the two halves can meet at an angle (dihedral), and the part next to the root still curves.
+- **What follows the curve.** Of a wing: the leading edge, and the chord with its twist, as the vector from the leading to the trailing edge. The airfoils blend as the points of the surface do: each counts with its weight in the curve, times its chord. Of a fuselage: the center, the normal, the up direction (`xyz_up`), the width, the height, and `shape`.
+- **What the analyses see.** Every analysis, mesh, drawing, and export sees the straight pieces of `subdivide_sections(4)`, four per part between two cross-sections: in the drag of `AeroBuildup`, 4 pieces are within 1e-6 of 16. An analysis with a `spanwise_resolution`, such as `VortexLatticeMethod`, gets that many panels along each part of the curve, but at least 4: with `spanwise_resolution=2` or 3, it gets 4 panels along each part, in its own spacing; with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer panels, use `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()`, `aerodynamic_center()`, and the fuselage's `area_wetted()` integrate along the curve itself, with 5 points of Gauss quadrature per part. `mass_properties()` is that of the pieces. `signed_distance()` of a smooth part is not available yet: take that of `subdivide_sections(n)`.
+
+A blended winglet shows why creases matter. The true shape is a straight panel of 4 m, a bend of 0.6 m radius, and a winglet of 0.8 m, given by 5 cross-sections:
+
+```{python}
+radius = 0.6
+bend = np.radians([0, 45, 90])
+yz = [(0, 0), *zip(4 + radius * np.sin(bend), radius - radius * np.cos(bend)), (4.6, 1.4)]
+
+
+def winglet(loft, creases=()):
+    return asb.Wing(
+        symmetric=True,
+        loft=loft,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0, y, z], chord=0.6, airfoil=tail_airfoil, crease=i in creases
+            )
+            for i, (y, z) in enumerate(yz)
+        ],
+    )
+
+
+straight = winglet("straight")
+smooth = winglet("smooth")
+creased = winglet("smooth", creases=(0, 4))  # The panel and the winglet stay straight
+```
+
+```{python}
+#| label: fig-geometry-smooth
+#| fig-cap: "The same five cross-sections of a blended winglet (dots), seen from the front. The straight loft cuts the corner of the bend. The smooth loft through all of them bends the panel too; with creases at the root and the tip, the panel and the winglet stay straight, and the bend is nearly the true arc."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(8, 3.6))
+arc = np.linspace(0, np.pi / 2, 50)
+ax.plot(
+    np.concatenate([[0], 4 + radius * np.sin(arc), [4.6]]),
+    np.concatenate([[0], radius - radius * np.cos(arc), [1.4]]),
+    color="0.82", linewidth=7, label="true shape",
+)
+for wing, style, color, label in [
+    (straight, "--", "0.35", 'loft="straight"'),
+    (smooth, "-", "C3", 'loft="smooth"'),
+    (creased, "-", "C0", 'loft="smooth", with creases at the root and the tip'),
+]:
+    pieces = wing.subdivide_sections(16) if wing.loft == "smooth" else wing
+    y, z = np.array([xsec.xyz_le[1:] for xsec in pieces.xsecs]).T
+    ax.plot(y, z, style, color=color, linewidth=1.8, label=label)
+ax.plot(*np.array(yz).T, "o", color="k", label="cross-sections")
+ax.set_xlim(-0.1, 5.3)
+ax.set_ylim(-0.5, 1.6)
+ax.set_aspect("equal")
+ax.set_xlabel("y [m]")
+ax.set_ylabel("z [m]")
+ax.legend(loc="upper left", frameon=False)
+ax.set_title("Leading edges of the right half, from the front")
+plt.show()
+
+
+def _off_true_shape(wing):  # The largest distance of the leading edge from the true shape [m]
+    y, z = np.array([xsec.xyz_le[1:] for xsec in wing.subdivide_sections(32).xsecs]).T
+    around = np.abs(np.hypot(y - 4, z - radius) - radius)
+    return np.max(np.where(y <= 4, np.abs(z), np.where(z <= radius, around, np.abs(y - 4.6))))
+```
+
+The creases make the difference: with them, the leading edge is within `{python} f"{_off_true_shape(creased) * 1000:.1f}"` mm of the true shape; without them, the curve through all five cross-sections bends the straight panel, by up to `{python} f"{_off_true_shape(smooth) * 1000:.0f}"` mm. The smooth loft also changes the measures, which are those of the curve:
+
+```{python}
+for name, wing in [("straight", straight), ("smooth", smooth), ("creased", creased)]:
+    print(f"{name:8s}  span {wing.span():.3f} m  area {wing.area():.3f} m²")
+```
 
 ## Propellers and engines {#sec-geometry-propulsors}
 

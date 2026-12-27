@@ -4820,6 +4820,12 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 73,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 37,
         "endColumn": 47,
         "lineCount": 1
@@ -5944,6 +5950,12 @@
         "rule": "invalid-argument-type",
         "startColumn": 53,
         "endColumn": 63,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 29,
+        "endColumn": 37,
         "lineCount": 1
       },
       {
