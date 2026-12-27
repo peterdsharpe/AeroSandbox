@@ -1119,7 +1119,7 @@ class _SpanwiseLoads:
                 return None
             return tuple(np.reshape(r * cos_sweeps, (n_cases, n)) for r in results)
 
-        look_up.with_derivatives = look_up_with_derivatives
+        setattr(look_up, "with_derivatives", look_up_with_derivatives)  # noqa: B010 (a function has no such attribute)
         return look_up, np.reshape(cos_sweeps, (n_cases, n))
 
     def _describe_sections(

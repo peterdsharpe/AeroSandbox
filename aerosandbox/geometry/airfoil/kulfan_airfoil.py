@@ -16,7 +16,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -724,8 +724,8 @@ class KulfanAirfoil(Airfoil):
         mach = onp.broadcast_to(mach, (n,)).astype(float)
         include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
         columns = [
-            *(self.upper_weights[i] for i in range(8)),
-            *(self.lower_weights[i] for i in range(8)),
+            *onp.asarray(self.upper_weights, float),
+            *onp.asarray(self.lower_weights, float),
             self.leading_edge_weight,
             self.TE_thickness,
             alpha,
@@ -743,7 +743,8 @@ class KulfanAirfoil(Airfoil):
             X.tobytes(), n, model_size, (18,), recorder=block._Taylor, pressures=include_pressures
         )
         T = _Taylor2
-        CL, Cpmin_0, Cp_crest_0 = (T(*(d[:, i] for d in outputs)) for i in (1, 6, 7))
+        value, d1, d2 = cast(block._TaylorVariable, outputs)
+        CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i]) for i in (1, 6, 7))
 
         ### After stall, as in `get_aero_from_neuralfoil()`
         a = T(alpha, onp.ones(n), onp.zeros(n))

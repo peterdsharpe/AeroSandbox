@@ -306,11 +306,15 @@ class _TaylorVariable(NamedTuple):
     d2: np.ndarray
 
 
-class _Taylor(_Sweep):
+class _Taylor:
     """
     The computation of `_Sweep`, with the first and second derivatives along one input only, carried forward: for the lift
     and its slope and curvature along the angle of attack, at many points, at little more than the cost of the values.
     """
+
+    has_third_derivatives = False
+    # The steps that `_Sweep` makes of the others
+    exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
         return _TaylorVariable(value, slopes[:, 0], np.zeros_like(value))
