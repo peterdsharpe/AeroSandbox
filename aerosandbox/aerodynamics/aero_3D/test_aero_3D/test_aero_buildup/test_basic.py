@@ -1314,15 +1314,20 @@ def test_induced_drag_of_equal_and_opposite_loads(
 
 
 @pytest.mark.parametrize(
-    "aspect_ratio, dihedral, avl", [(4, 45, 0.02552), (4, 0, 0.02617), (8, 0, 0.03149)]
+    "aspect_ratio, dihedral, avl", [(4, 45, 0.00637), (4, 0, 0.00653), (8, 0, 0.00786)]
 )
 def test_induced_drag_due_to_roll_rate(aspect_ratio, dihedral, avl):
     """
-    Compares CDi at a roll rate of 0.6 V / b with the Trefftz-plane result of AVL 3.40. It is 4% to 6% higher here.
+    Compares CDi at a roll rate of 0.3 V / b with the Trefftz-plane result of AVL 3.40 (`cl_alpha_factor=1`; the same to
+    3 digits with 32 and 64 strips). It is -4% to +4% here.
+    AVL's sections are linear, so it is a fair reference only where NeuralFoil's are nearly so: the outer strips of the
+    AR 4 wings meet the flow at about 7 degrees here. At 0.6 V / b (13 degrees; AVL 0.0255 to 0.0315), their lift is up to
+    10% above linear, and AeroBuildup gives 7% to 13% more induced drag than AVL, while its wake gives the drag of its own
+    load within 1% of AVL.
     """
     airplane = make_vee(aspect_ratio, dihedral)
     op_point = asb.OperatingPoint(velocity=60)
-    op_point.p = 0.6 * op_point.velocity / airplane.b_ref
+    op_point.p = 0.3 * op_point.velocity / airplane.b_ref
     aero = asb.AeroBuildup(airplane, op_point).run()
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
     assert CDi == pytest.approx(avl, rel=0.09)
@@ -1480,29 +1485,36 @@ def get_normalized_induced_drag(points):
 @pytest.mark.parametrize(
     "points, avl",
     [
-        ([[0, 0], [4, 0], [4, 1], [3, 1]], 0.0347),
-        ([[0, 0], [4, 0], [4, 1], [0.4, 1]], 0.0345),
-        ([[0, 0], [4, 0.5], [0, 1]], 0.0346),
+        ([[0, 0], [4, 0], [4, 1], [3, 1]], 0.0352),
+        ([[0, 0], [4, 0], [4, 1], [0.4, 1]], 0.0360),
+        ([[0, 0], [4, 0.5], [0, 1]], 0.0378),
     ],
+    ids=["C-wing to y 3", "C-wing to y 0.4", "diamond"],
 )
 def test_induced_drag_of_a_wing_that_folds_back(points, avl):
-    """Compares two C-wings and a diamond, each drawn as one wing, with AVL 3.40. They are within 8% here."""
+    """
+    Compares two C-wings and a diamond, each drawn as one wing, with the Trefftz-plane result of AVL 3.40 at 64 strips
+    per section (converged: 48 strips give 0.0351, 0.0359 and 0.0376; 12 strips gave the diamond 0.0345). They are
+    within 7% here, the diamond the farthest.
+    """
     assert get_normalized_induced_drag(points) == pytest.approx(avl, rel=0.12)
 
 
 def test_induced_drag_of_a_box_wing():
     """
     A box wing, drawn as one wing, must have more induced drag than the optimum: 0.030 for a height of 1/8 of the span,
-    with the approximation of Prandtl, "Induced Drag of Multiplanes", NACA TN 182, 1924. It must not jump as the box
-    closes.
+    with the approximation of Prandtl, "Induced Drag of Multiplanes", NACA TN 182, 1924. Compares it with the
+    Trefftz-plane result of AVL 3.40 at 64 strips per section (48 strips: 0.0341 and 0.0301), open by 0.2 between the
+    upper wing's ends and closed. AVL jumps by 13% as the box closes: closing it removes two tip vortices of opposite
+    sign, a singular limit in potential flow (AVL at 32 strips: 0.0350, 0.0340, 0.0332, 0.0326 and 0.0300 for gaps of
+    0.6, 0.2, 0.06, 0.02 and 0).
     """
     optimum = (1 + 0.45 / 8) / (1.04 + 2.81 / 8) / (np.pi * 8)
     drags = [
-        get_normalized_induced_drag([[0, 0], [4, 0], [4, 1], [y, 1]])
-        for y in (0.1, 0.01, 0)
+        get_normalized_induced_drag([[0, 0], [4, 0], [4, 1], [y, 1]]) for y in (0.1, 0)
     ]
     assert optimum < drags[-1] < 1.2 * optimum
-    assert drags == pytest.approx([drags[-1]] * 3, rel=0.02)
+    assert drags == pytest.approx([0.0342, 0.0303], rel=0.02)
 
 
 def test_dihedral_in_optimization():
@@ -1904,9 +1916,13 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     assert sum(cases) <= max_cases * 7
 
     if with_derivatives:  # A single wing is enough for what these add, and faster
+        # CasADi's engine writes a step over an axis of n elements another way once the number of points exceeds n^2
+        # (`_is_short` in `optimization/_casadi_engine.py`), with n up to the 4 strips of this wing: from 17 points on,
+        # the graph must not grow at all.
         airplane = make_wing_airplane(airfoil="naca2412")
-        n_nodes = get_n_nodes(airplane, n_points=7)
-    assert get_n_nodes(airplane, n_points=30) == pytest.approx(n_nodes, rel=0.01)
+        assert get_n_nodes(airplane, n_points=60) == get_n_nodes(airplane, n_points=20)
+    else:
+        assert get_n_nodes(airplane, n_points=30) == pytest.approx(n_nodes, rel=0.01)
 
 
 @pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])
