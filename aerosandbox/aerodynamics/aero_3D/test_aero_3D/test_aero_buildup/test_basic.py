@@ -429,10 +429,36 @@ def test_wave_drag_and_analysis_confidence():
     low_speed, stalled = run(0.2, 4), run(0.2, 40)
     assert low_speed["D_wave"] < 1e-6 * low_speed["D"]
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
-    # Each strip's confidence, which an optimization can constrain smoothly, has the wing's as its minimum
+    # The wing's and the airplane's confidence is a smooth minimum of the strips': never above it, at most 0.01 below
     [wing] = stalled["wing_aero_components"]
     assert len(wing.sectional_analysis_confidences) == len(wing.sectional_loads)
-    assert min(wing.sectional_analysis_confidences) == stalled["analysis_confidence"]
+    lowest = min(wing.sectional_analysis_confidences)
+    for value in (wing.analysis_confidence, stalled["analysis_confidence"]):
+        assert lowest - 0.01 <= value <= lowest
+
+    # In a roll, the lowest strip changes from one side to the other at p = 0, where the slope has no kink
+    def run_rolling(p):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=10, p=p)
+        return asb.AeroBuildup(make_wing_airplane(), op_point).run()
+
+    p = cas.MX.sym("p")
+    confidence = to_casadi(run_rolling(from_casadi(p, 0.0))["analysis_confidence"])
+    function = cas.Function("f", [p], [confidence, cas.jacobian(confidence, p)])
+    rates = np.array([-0.3, -1e-3, -1e-9, 1e-9, 1e-3, 0.3])
+    values, slopes = [np.array(x).ravel() for x in function(rates[None, :])]
+    aero = run_rolling(rates)
+    [wing] = aero["wing_aero_components"]
+    lowest = np.min(np.array(wing.sectional_analysis_confidences), axis=0)
+    assert np.all((lowest - 0.01 <= values) & (values <= lowest + 1e-12))
+    assert values == pytest.approx(aero["analysis_confidence"], rel=1e-12)
+    assert slopes[0] > 0 > slopes[-1]  # The side that is lowest changes
+    assert slopes[2:4] == pytest.approx([0, 0], abs=1e-6 * slopes[0])
+    step = 1e-6  # The exact slopes are those of central differences, also next to the switch
+    for rate, slope in zip(rates[[0, 1, 4, 5]], slopes[[0, 1, 4, 5]]):
+        ahead, behind = [
+            run_rolling(rate + s)["analysis_confidence"] for s in (step, -step)
+        ]
+        assert slope == pytest.approx((ahead - behind) / (2 * step), rel=1e-4, abs=1e-8)
 
 
 def test_results_have_the_shape_of_the_operating_point():
@@ -2165,7 +2191,10 @@ def test_airfoil_method_that_replaces_neuralfoil():
     CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / airplane.s_ref
     assert CD_profile == pytest.approx(np.linspace(0.01, 0.02, n), rel=1e-6)
     assert np.all(aero["D_wave"] == 0)
-    assert np.all(aero["analysis_confidence"] == 1)
+    # A smooth minimum of the strips' confidences of 1, at most 0.01 below
+    assert np.all(
+        (0.99 <= aero["analysis_confidence"]) & (aero["analysis_confidence"] <= 1)
+    )
 
 
 def test_symmetric_airfoil_with_lift_from_its_own_method():
