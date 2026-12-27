@@ -734,22 +734,29 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         def get_lift_slopes(alphas, CLs):
             """
-            The slopes of the airfoils' lift coefficients by their angles of attack [1/deg], exact, for Newton's method.
-            Only their values count, not their derivatives.
+            The slopes of the airfoils' lift coefficients by their angles of attack [1/deg], for Newton's method:
+            exact in runs that carry derivatives (variables, or numbers with derivatives). Only their values count,
+            not their derivatives.
             """
-            try:
-                if np.is_symbolic(CLs):  # Each CL depends on its own alpha
-                    a = cas.MX.sym("alphas", cas.MX(alphas).shape)
-                    CL = get_section_aerodynamics(a)["CL"]
-                    slopes = cas.jtimes(CL, a, cas.DM.ones(a.shape))
-                    return cas.graph_substitute(slopes, [a], [cas.MX(alphas)])
-                a = _dual.make(_dual.values(alphas), _onp.ones((1, *np.shape(CLs))))
-                CL = get_section_aerodynamics(a, of=_dual.values)["CL"]
-                return _dual.tangent_of(CL, 1)[0]
-            except Exception as error:
-                if _get_own_airfoil_method(error) is None:
-                    raise
-            # An airfoil's own method that needs numbers is a black box
+            if not isinstance(CLs, _onp.ndarray):  # The run carries derivatives
+                try:
+                    if np.is_symbolic(CLs):  # Each CL depends on its own alpha
+                        a = cas.MX.sym("alphas", cas.MX(alphas).shape)
+                        CL = get_section_aerodynamics(a)["CL"]
+                        slopes = cas.jtimes(CL, a, cas.DM.ones(a.shape))
+                        return cas.graph_substitute(slopes, [a], [cas.MX(alphas)])
+                    a = _dual.make(
+                        _dual.values(alphas), _onp.ones((1, *np.shape(CLs)))
+                    )
+                    CL = get_section_aerodynamics(a, of=_dual.values)["CL"]
+                    return _dual.tangent_of(CL, 1)[0]
+                except Exception as error:
+                    if _get_own_airfoil_method(error) is None:
+                        raise
+                # An airfoil's own method that needs numbers is a black box
+            # On plain numbers, the slopes only shape the steps of Newton's method: its solution is set by the
+            # tolerance of the residuals. So a difference does, as in AeroSandbox 4.5.0, since exact slopes make each
+            # run 2.4 times as long. The derivatives of a solution come from runs that carry them, with exact slopes.
             return (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
 
         ##### Setup Geometry
