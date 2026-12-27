@@ -583,7 +583,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             near static thrust (8 m/s, 10 N, on a wing of 2 m span), the wing's lift rises by 12%, as in
             `LiftingLine` (12%) and `VortexLatticeMethod` (15%), but the other side's tip loses 5% of its lift, where
             they add 0.2 to 0.9%, and the swirl gives 3 to 6 times their thrust (with two propellers turning opposite
-            ways, the lift rises by 43%, against their 24 to 31%, and the swirl gives half their thrust). For
+            ways, the lift rises by 43%, against their 24 to 31%, and the swirl gives 0.4 to 0.8 of their thrust). For
             slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a field, both sides of the airplane are
             analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in symmetric flight,
             and the field is called once, at four points of each strip. The derivatives are exact, also by the
