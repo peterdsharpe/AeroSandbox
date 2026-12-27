@@ -30,6 +30,7 @@ import itertools
 import math
 import operator
 import os
+import threading
 import time
 import warnings
 import weakref
@@ -1110,13 +1111,14 @@ def _load_smf() -> dict:
     # saved no time.
     os.environ.setdefault("SMF_NUM_THREADS", "1")
     os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
-    options = {f"ipopt.{k}": v for k, v in smf_solver.ipopt_options(native=False).items()}  # (On Windows, it loads the DLLs.)
-    # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`.
+    # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`. (Without an options
+    # file `ipopt.opt` of the working directory, which the problems' own solves don't read either.)
     x = cas.MX.sym("x")
-    quiet = {"ipopt.print_level": 0, "ipopt.sb": "yes", "print_time": False}
+    quiet = {"ipopt.print_level": 0, "ipopt.sb": "yes", "ipopt.option_file_name": "", "print_time": False}
     try:
+        options = {f"ipopt.{k}": v for k, v in smf_solver.ipopt_options(native=False).items()}  # (On Windows, it loads DLLs.)
         trial = cas.nlpsol("smf_trial", "ipopt", {"x": x, "f": (x - 1) ** 2}, {**options, **quiet})
-    except RuntimeError as error:
+    except (OSError, RuntimeError) as error:
         warnings.warn(f"IPOPT can't use smf-solver, so it uses MUMPS: {str(error).splitlines()[-1]}", stacklevel=5)
         return {}
     trial(x0=0)
@@ -1129,9 +1131,17 @@ def _load_smf() -> dict:
     return options
 
 
-@functools.cache
+_smf_options: dict | None = None  # Until the first problem
+_smf_lock = threading.Lock()
+
+
 def _get_smf_options() -> dict:
-    return _load_smf()
+    """`_load_smf()`, once per process."""
+    global _smf_options
+    with _smf_lock:
+        if _smf_options is None:
+            _smf_options = _load_smf()
+        return _smf_options
 
 
 # Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves, in 1,727 recorded

@@ -699,15 +699,19 @@ def test_smf_that_ipopt_cannot_use():
             print(stats["return_status"], stats["linear_solver"])
 
         solve(**{"ipopt.hsllib": "/no/such/library"})  # The user chose it, so no smf. MUMPS doesn't use it.
-        for options in [{"hsllib": "/no/such/library"}, {"hsllib_of_another_ipopt": "x"}]:  # As if IPOPT couldn't use smf
-            smf = types.SimpleNamespace(ipopt_options=lambda native, o=options: {"linear_solver": "ma97", **o})
-            sys.modules["smf_solver"] = smf
-            _casadi_engine._get_smf_options.cache_clear()
+        def no_dll(native):
+            raise OSError("no such DLL")
+
+        for options in [{"hsllib": "/no/such/library"}, {"hsllib_of_another_ipopt": "x"}, None]:  # As if IPOPT couldn't use smf
+            get = no_dll if options is None else lambda native, o=options: {"linear_solver": "ma97", **o}
+            sys.modules["smf_solver"] = types.SimpleNamespace(ipopt_options=get)
+            _casadi_engine._smf_options = None
             solve()
             solve()
         gc.collect()
     """)
-    assert printed.count("Solve_Succeeded mumps") == 5
+    assert printed.count("Solve_Succeeded mumps") == 7
+    assert "IPOPT can't use smf-solver, so it uses MUMPS: no such DLL" in printed
     assert "but IPOPT can't use it (Invalid_Option), so it uses MUMPS" in printed
     assert "IPOPT can't use smf-solver, so it uses MUMPS: " in printed and "No such IPOPT option" in printed
 
