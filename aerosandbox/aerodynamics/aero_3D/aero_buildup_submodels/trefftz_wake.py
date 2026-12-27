@@ -289,16 +289,10 @@ class _WingPanels:
         # between the last panel's middle and the vertex): the wake of a load that is linear between the panels' middles.
         # A vortex sheet has a finite mean wash over any strip, also where its end meets the strip's end.
         n_v, n_p = D.shape
-        A_m, B_m, B_v = onp.zeros((n_v, n_p)), onp.zeros((n_v, n_p)), onp.zeros((n_v, n_v))
-        for v in range(n_v):
-            adjacent = onp.flatnonzero(D[v])
-            A_m[v, adjacent[0]] = 1
-            if len(adjacent) > 1:
-                B_m[v, adjacent[1]] = 1
-            else:
-                B_v[v, v] = 1
-        self.sheet_a = A_m @ middles
-        self.sheet_b = B_m @ middles + B_v @ self.vertices
+        adjacent = [onp.flatnonzero(D[v]) for v in range(n_v)]
+        self.sheet_a = middles[onp.array([a[0] for a in adjacent])]
+        # The middle of the second panel, or the vertex itself (after the panels' middles)
+        self.sheet_b = np.concatenate([middles, self.vertices])[onp.array([a[1] if len(a) > 1 else n_p + v for v, a in enumerate(adjacent)])]
         # The sheet of the middle vertex of a wing that may have two halves follows the wing through that vertex, in two
         # pieces with the vorticity evenly along both, as the sheets of both roots of a symmetric wing do: in a V, a
         # straight sheet would cut across. `pieces` (pieces x vertices) puts the pieces' kernels together (None: one each).
@@ -348,16 +342,63 @@ def _differences(points: Array, vertices: Array) -> list[Array]:
 def _yz_width(left: Array, right: Array) -> Array:
     return ((right[:, 1] - left[:, 1]) ** 2 + (right[:, 2] - left[:, 2]) ** 2 + 1e-30) ** 0.5
 
-def _pairs(keep: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+def _pairs(
+    keep: onp.ndarray, mirror: tuple[onp.ndarray, onp.ndarray] | None = None
+) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
     """
     The rows and columns of the elements of a matrix that `keep` (booleans) selects, and for each element of the matrix,
     its place among them (or the number of them, for the others): `np.concatenate([values, zeros(1)])[place]` puts
     values computed for these pairs only into the matrix, with zeros elsewhere.
+
+    With `mirror` (the index of each row's and of each column's mirror image in the plane of symmetry, or -1), a pair whose
+    row has a mirror image (given only for the rows of the left sides of symmetric wings) and whose column has one takes
+    the value of the mirrored pair, for kernels that are the same for both (`_mirrors`).
     """
-    rows, columns = onp.nonzero(keep)
+    mirrored = onp.zeros_like(keep)
+    if mirror is not None:
+        row_mirror, column_mirror = mirror
+        mirrored = keep & (tall(row_mirror) >= 0) & (wide(column_mirror) >= 0)
+    computed = keep & ~mirrored
+    rows, columns = onp.nonzero(computed)
     place = onp.full(keep.shape, len(rows))
     place[rows, columns] = onp.arange(len(rows))
+    if mirror is not None:
+        r, c = onp.nonzero(mirrored)
+        assert onp.all(computed[row_mirror[r], column_mirror[c]])
+        place[r, c] = place[row_mirror[r], column_mirror[c]]
     return rows, columns, place
+
+
+def _mirrors(panels: list["_WingPanels"], strips_list: list[dict]) -> SimpleNamespace:
+    """
+    The mirror image in the plane of symmetry of each vertex, panel and strip of the symmetric wings, as an index among
+    all of them (-1 for those of the other wings): `vertex` and `strip` only of those on the left side; `vertex_all`,
+    `sheet` (among the sheets' pieces, `_WingPanels.pieces`) and `panel` of all (the bridge is its own). A symmetric wing's
+    left side is its right side times (1, -1, 1), vertex by vertex (`_WingPanels`) and strip by strip (`WingStrips`), with
+    each panel's ends swapped and its sheets in the same order. So the kernels that depend only on distances in the y-z plane (`_mean_ln_distance`), and the bound vortices' wash
+    along the strips' normals (`_bound_wash`: a and b swap, a x b . n stays), are the same, bit for bit, for a pair of
+    these and for its mirror image: they are computed for one of both.
+    """
+    vertex, vertex_all, sheet, panel, strip = [], [], [], [], []
+    for pn, s in zip(panels, strips_list):
+        start_v, start_c, start_p, start_s = len(vertex), len(sheet), len(panel), len(strip)
+        n_v, n_s = pn.D.shape[0], len(s["side"])
+        if pn.bridge_row is None:
+            vertex += [-1] * n_v
+            vertex_all += [-1] * n_v
+            sheet += [-1] * (n_v if pn.pieces is None else np.shape(pn.pieces)[0])
+            panel += [-1] * pn.n
+            strip += [-1] * n_s
+            continue
+        k = (pn.n - 1) // 2
+        right, left = onp.arange(k + 1), k + 1 + onp.arange(k + 1)  # Edges, then their mirror images
+        vertex += [-1] * (k + 1) + list(start_v + right)
+        vertex_all += list(start_v + left) + list(start_v + right)
+        sheet += list(start_c + left) + list(start_c + right)
+        panel += [start_p + k + i for i in range(k)] + [start_p + i for i in range(k)] + [start_p + 2 * k]
+        strip += [start_s + i - 1 if side == -1 else -1 for i, side in enumerate(s["side"])]  # Right before left
+    lists = dict(vertex=vertex, vertex_all=vertex_all, sheet=sheet, panel=panel, strip=strip)
+    return SimpleNamespace(**{key: onp.array(value, dtype=int) for key, value in lists.items()})
 
 
 def _put_pairs(values: Array, place: onp.ndarray) -> Array:
@@ -414,15 +455,12 @@ def _bound_velocity(
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
-def _bound_wash(points: Array, ends: Array, core: Scalar, normals: Array) -> Array:
+def _bound_wash(points: list[Array], left: list[Array], right: list[Array], core: Scalar, normals: list[Array]) -> Array:
     """
-    4 pi times `_bound_velocity()` for pairs of a point and a bound leg, at the point and along its normal. The columns of
-    `points` (3 x 2 pairs) and `ends` are the points and the legs' left ends for all pairs, then the points again and the
-    right ends; those of `normals` (3 x pairs), the normals.
+    4 pi times `_bound_velocity()` for pairs of a point and a bound leg, at the point and along its normal: of the points,
+    the legs' left and right ends and the normals, the x, y and z components for all pairs.
     """
-    n = np.shape(normals)[1]
-    r = points - ends
-    a, b = [r[c, :n] for c in range(3)], [r[c, n:] for c in range(3)]
+    a, b = [p - e for p, e in zip(points, left)], [p - e for p, e in zip(points, right)]
     axb = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
     numerator = axb[0] * normals[0] + axb[1] * normals[1] + axb[2] * normals[2]
     adb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -780,7 +818,8 @@ class _Wake:
                 pn.own_equation = _smooth_step((np.log10(width / local + 1e-300) + 4) / 2) * (1 - is_bridge) + is_bridge
                 width = width * pn.own_equation
             pn.width = width * (1 - is_bridge)  # The bridge carries no lift of its own
-            normal = np.cross(np.ones((pn.n, 1)) * x_hat, pn.right - pn.left)
+            d = pn.right - pn.left
+            normal = np.stack([0 * d[:, 0], -d[:, 2], d[:, 1]], axis=1)  # x_hat cross d
             normal = normal / tall(np.sum(normal**2, axis=1) + 1e-30) ** 0.5
             pn.normal = normal * tall(1 - is_bridge) + tall(is_bridge) * np.array([0.0, 0.0, 1.0])
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
@@ -843,16 +882,25 @@ class _Wake:
         wing_of_piece = onp.concatenate(
             [onp.full(pn.D.shape[0] if pn.pieces is None else np.shape(pn.pieces)[0], i) for i, pn in enumerate(panels)]
         )
-        rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]])
-        ln = _put_pairs(_mean_ln_distance(np.concatenate([ap.vertices, q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns), place)
+        # Pairs of symmetric wings on the left side take the values of their mirror images on the right side (`_mirrors`)
+        mirror = _mirrors(panels, strips_list)
+        n_v, of_strip = len(wing_of_vertex), lambda offset: onp.where(mirror.strip >= 0, offset + mirror.strip, -1)
+        end_mirror = onp.concatenate([mirror.vertex, of_strip(n_v), of_strip(n_v + n_r)])
+        rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
+        ln_of_pairs = _mean_ln_distance(np.concatenate([ap.vertices, q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns)
+        # The elements of the matrix ln (ends x vertices) are read from `ln_source` at `ln_index`: the pairs' values and a zero
+        ln_source, ln_index = np.concatenate([ln_of_pairs, onp.zeros(1)]), place
         if any(pn.pieces is not None for pn in panels):
-            ln = ln @ assemble(
+            ln = _put_pairs(ln_of_pairs, place) @ assemble(
                 [
                     [(onp.eye(pn.D.shape[0]) if pn.pieces is None else pn.pieces) if i == j else onp.zeros((len(onp.flatnonzero(wing_of_piece == i)), panels[j].D.shape[0])) for j in range(n_wings)]
                     for i, pn in enumerate(panels)
                 ]
             )
+            ln_source, ln_index = np.concatenate([np.reshape(ln, -1), onp.zeros(1)]), onp.arange(np.size(ln)).reshape(np.shape(ln))
         n_v = np.shape(ap.vertices)[0]
+        # Each panel's right and left vertex (the +1 and -1 of its column of D): products with D are differences of these
+        right_of, left_of = onp.argmax(ap.D, axis=0), onp.argmin(ap.D, axis=0)
 
         ### 1. Load shape: Weissinger (normal wash at the 3/4-chord points) on each group of touching wings
         R: list[list[tuple[Array, Array] | None]] = [  # Blocks (panels of wing i) x (2 strips of wing j)
@@ -1163,15 +1211,24 @@ class _Wake:
         # -Gamma at the left one), normal wash at the collocation points (Multhopp); D = -density / 2 sum(Gamma width w).
         # Between groups, whose vortices can pass close to the other's collocation points (a canard's tips in the plane
         # of the wing): the wash averaged over each panel's width, which is finite there and needs no core.
-        between = -(ap.D.T @ ln[:n_v] @ ap.D) / (2 * np.pi) * tall(1 - ap.is_bridge)
+        # -(D^T ln D) / (2 pi), from the elements of ln at the vertices of both panels
+        # (0 in the rows of the bridges, which carry no lift: they read the zero at the end of `ln_source`)
+        is_bridge = onp.asarray(ap.is_bridge) == 1
+
+        def ln_at(ends: onp.ndarray, vertices: onp.ndarray) -> Array:
+            index = onp.where(tall(is_bridge), np.length(ln_source) - 1, ln_index[onp.ix_(ends, vertices)])
+            return np.reshape(ln_source[index.ravel()], (len(ends), len(vertices)))
+
+        between = ((ln_at(right_of, left_of) - ln_at(left_of, left_of)) - (ln_at(right_of, right_of) - ln_at(left_of, right_of))) / (2 * np.pi)
         # Within: only for the pairs of wings that are not known to be apart
         rows, columns, place = _pairs(~is_zero[wing_of_panel[:, None], wing_of_vertex[None, :]])
         dy = ap.middles[rows, 1] - ap.vertices[columns, 1]
         dz = ap.middles[rows, 2] - ap.vertices[columns, 2]
         r2 = dy**2 + dz**2 + (1e-6 * mean_width) ** 2
         # x_hat cross (dy, dz), of unit vortices along +x at the vertices, normal to the receiving panel
-        wash = _put_pairs((ap.normal[rows, 2] * dy - ap.normal[rows, 1] * dz) / (2 * np.pi * r2), place)
-        within = -tall(ap.width) * (wash @ ap.D)
+        wash = np.concatenate([(ap.normal[rows, 2] * dy - ap.normal[rows, 1] * dz) / (2 * np.pi * r2), onp.zeros(1)])
+        # -width (wash @ D), from the wash of each panel's right and left vertices
+        within = tall(ap.width) * np.reshape(wash[place[:, left_of].ravel()] - wash[place[:, right_of].ravel()], (ap.n, ap.n))
         if onp.all(is_one | is_zero):  # Each kernel is 0 where the other counts
             self.T = within + between
         else:
@@ -1204,39 +1261,41 @@ class _Wake:
         leading_edge = st["aerodynamic_center"] - 0.25 * chord_vector
         q = np.repeat(leading_edge, n_c, axis=0) + np.repeat(chord_vector, n_c, axis=0) * tall(onp.tile(xi, n_r))
         shift = tall(np.repeat(ap.chord, n_c) * onp.tile(xi - 0.25, ap.n)) * x_hat
-        ends = np.concatenate([np.repeat(ap.left, n_c, axis=0) + shift, np.repeat(ap.right, n_c, axis=0) + shift])
+        ends = [np.repeat(ap.left, n_c, axis=0) + shift, np.repeat(ap.right, n_c, axis=0) + shift]
         # The bound vortices' wash on the strips, only for the pairs of a strip and a panel of wings that are not known to
         # be joined (whose mask below is not known to be 0), each with its n_c x n_c pairs of points and bound vortices
-        strips_of, panels_of = onp.nonzero(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]])
+        strips_of, panels_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]], (mirror.strip, mirror.panel))
         on_chord, on_panel = onp.divmod(onp.arange(n_c * n_c), n_c)  # Of each pair: the point, and the bound vortex
         rows, columns = (n_c * strips_of[:, None] + on_chord).ravel(), (n_c * panels_of[:, None] + on_panel).ravel()
         if len(strips_of):
             per_pair = _bound_wash(
-                q.T[:, onp.concatenate([rows, rows])],
-                ends.T[:, onp.concatenate([columns, columns + ap.n * n_c])],
+                *[[x[i, c] for c in range(3)] for x, i in ((q, rows), (ends[0], columns), (ends[1], columns))],
                 0.02 * mean_chord,
-                st["zg"].T[:, rows // n_c],
+                [st["zg"][rows // n_c, c] for c in range(3)],
             )
             # Thin-airfoil weights of the points and shares of the bound vortices, summed per pair of strip and panel, and
             # put in place (or 0, the last element, for the others)
             weights = wash_weight[on_chord] * bound_share[on_panel] / (4 * onp.pi)
-            place = onp.full(n_r * ap.n, len(strips_of))
-            place[strips_of * ap.n + panels_of] = onp.arange(len(strips_of))
             of_pairs = np.concatenate([np.reshape(per_pair, (-1, n_c * n_c)) @ weights, onp.zeros(1)])
-            bound_wash = np.reshape(of_pairs[place], (n_r, ap.n))
+            bound_wash = np.reshape(of_pairs[place.ravel()], (n_r, ap.n))
         else:
             bound_wash = onp.zeros((n_r, ap.n))
         length = st["span"]
         # The normal of the strip's trace in the y-z plane, x_hat cross its direction, along the strip's z axis
         cosine = st["zg"][:, 2] * direction[:, 1] - st["zg"][:, 1] * direction[:, 2]
-        # From the 3/4-chord points to the vertices, with length / sqrt(12) as a fourth coordinate
+        # For the pairs of a strip and a vertex of wings not known to be joined (the others' ln is 0), and of the left sides
+        # of symmetric wings from their mirror images: from the 3/4-chord points to the vertices, with length / sqrt(12) as
+        # a fourth coordinate
         three_quarters = center + chord_vector * onp.array([0.5, 0.0, 0.0])
-        r = np.concatenate([three_quarters, tall(length / 12**0.5)], axis=1).T[:, :, None] - np.concatenate(
-            [ap.vertices.T, np.zeros((1, np.shape(ap.vertices)[0]))]
-        )[:, None, :]
-        fraction = 1 + r[0] * np.sum(r * r, axis=0) ** -0.5  # Twice the fraction
-        trailing = ((ln[n_v : n_v + n_r] - ln[n_v + n_r :]) * fraction) @ (ap.D / (4 * onp.pi))
+        strips_of, vertices_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_vertex[None, :]], (mirror.strip, mirror.vertex_all))
+        r = [three_quarters[strips_of, c] - ap.vertices[vertices_of, c] for c in range(3)] + [(length / 12**0.5)[strips_of]]
+        fraction = 1 + r[0] * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + r[3] ** 2) ** -0.5  # Twice the fraction
+        ln_ends = [ln_source[ln_index[offset + strips_of, vertices_of]] for offset in (n_v, n_v + n_r)]
+        trailing = np.concatenate([(ln_ends[0] - ln_ends[1]) * fraction, onp.zeros(1)])
+        # Times D / (4 pi): the differences of each panel's right and left vertex
+        trailing = np.reshape(trailing[place[:, right_of].ravel()] - trailing[place[:, left_of].ravel()], (n_r, ap.n)) / (4 * onp.pi)
         wash = bound_wash + trailing * tall(cosine / length)
-        wash = wash * (1 - same_strip)
+        if not onp.all(is_one | is_zero):  # (Elsewhere, that of the pairs of joined wings is 0 already)
+            wash = wash * (1 - same_strip)
         self.wash = self.R.T @ wash.T  # 2 strips x strips
 
