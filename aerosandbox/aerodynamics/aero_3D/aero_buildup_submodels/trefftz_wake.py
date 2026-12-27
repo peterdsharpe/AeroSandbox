@@ -20,6 +20,7 @@ operating point costs a few products of small matrices. The lifting-line solve o
    trailing vorticity as sheets (linear load between the panels' middles), its 2D wash averaged over each strip's width
    in closed form, times the fraction (1 + cos theta) / 2 of a semi-infinite vortex seen at the strip's 3/4 chord.
 """
+import functools
 from types import SimpleNamespace
 
 import numpy as onp
@@ -30,6 +31,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Wing
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
@@ -144,10 +146,11 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     at the initial guess, as whether there is a T (`_tee_layouts`). Its terms are then left out: they are 0 with all their
     derivatives wherever the weight is, since every such weight is flat where it is 0 (`_smooth_step`). An optimization
     whose initial guess has none builds none, also where the optimizer then takes the weight above 0 (the model without
-    them, smooth); the same airplane with numbers has them. So does a parameter: one given a new value by
-    `opti.set_value()`, without building the problem again, keeps the structure of its value at the build. Without values
-    (`jax.jit()`), only what is known. (When the branch has 5.0's `np.hold()`, which decides at the present initial guess
-    and warns after a solve when a decision changed, this is to use it.)
+    them, smooth); the same airplane with numbers has them. The choice is held (`np._dispatch.hold()`): made at the
+    initial guess as it is when the model is built, and the `Opti` warns before a solve if the initial guess or a
+    parameter changed since, so that the choice would differ (build the problem again then), and after a solve if it
+    differs at the solution.
+    Without values (`jax.jit()`), only what is known.
     """
     if are_known_to_be_equal(weight, 0.0):
         return True
@@ -157,8 +160,11 @@ def _is_zero_here(weight: ArrayLike) -> bool:
         # Only from values that its inputs have: a bare symbol of CasADi has none (NaN), which a step may turn into 0
         if not all(onp.all(onp.isfinite(onp.asarray(x.node.value, dtype=float))) for x in _unsolved.get_inputs([weight])):
             return False
-    value = onp.asarray(np.get_value(weight), dtype=float)
-    return bool(onp.all(value == 0.0))
+    return hold(
+        lambda w: np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0)),
+        weight,
+        message="whether a weight of structure in AeroBuildup's wake (a fold, wings that join) is 0",
+    )
 
 
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
@@ -1363,10 +1369,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
         n = n_per_side if split else (pn.per_side // 2 if pn.two_halves else pn.per_side)  # Per side (or section)
         vertices = pn.vertices[: pn.per_side + 1]
         positions = pn.edge_positions
-        # The structure from values (of an optimization: at the initial guess; without values, as of a bare symbol or in
-        # `jax.jit()`, only what is known)
-        vertices_0 = onp.asarray(np.get_value(vertices), dtype=float)
-        a_0, d_0 = vertices_0[:-1, 1:], vertices_0[1:, 1:] - vertices_0[:-1, 1:]
+        # The structure from values, by `hold()` (of an optimization: at the initial guess; without values, as of a
+        # bare symbol or in `jax.jit()`, only what is known)
         a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
         candidates = []
         for j, other in enumerate(panels):
@@ -1383,16 +1387,20 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                 if symmetric and y is not None and float(y) == 0.0:
                     u_f = 0.0  # On the plane of symmetry: at the root (its moves are by the T's weight, whatever it is)
                 else:
-                    end_0 = onp.asarray(np.get_value(end), dtype=float).ravel()
-                    # Held from the values: no T where its weight is 0 there (the docstring)
-                    if not (float(np.get_value(weight)) > 0 and onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
+                    # Held from the values: no T where its weight is 0 there (the docstring); else its side, and the
+                    # panel that it is on
+                    place = hold(
+                        functools.partial(_tee_place, symmetric=symmetric),
+                        vertices,
+                        end,
+                        weight,
+                        message="where an end of a wing meets another wing in AeroBuildup's wake (a T)",
+                    )
+                    if place is None:
                         continue
+                    sign, p = place
                     if symmetric:
-                        side = onp.array([1.0, onp.sign(end_0[1]) or 1.0, 1.0])  # Onto the right side
-                        end, end_0 = end * side, end_0 * side
-                    # Its place along this wing: on the nearest panel, in the y-z plane
-                    t_0 = onp.clip(onp.sum((end_0[1:] - a_0) * d_0, axis=1) / (onp.sum(d_0**2, axis=1) + 1e-300), 0, 1)
-                    p = int(onp.argmin(onp.sum((a_0 + t_0[:, None] * d_0 - end_0[1:]) ** 2, axis=1)))
+                        end = end * onp.array([1.0, sign, 1.0])  # Onto the right side
                     # Along panel p's line, not clipped to the panel: where an optimizer takes the end past the panel's
                     # end (p holds), u_f goes on with it, and the guard of the moves (below) returns the vertex smoothly
                     t = ((end[1] - a[p, 0]) * d[p, 0] + (end[2] - a[p, 1]) * d[p, 1]) / (d[p, 0] ** 2 + d[p, 1] ** 2 + 1e-300)
@@ -1408,8 +1416,11 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                         u_f = pn.angle_of((along - positions[0]) / (positions[-1] - positions[0]))
                     if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
                         u_f = np.abs(2 * u_f - 1)
-                u_0 = float(np.get_value(u_f))
-                k = min(int(onp.floor(n * u_0)), n - 1)
+                k = hold(
+                    lambda u, n=n: min(int(onp.floor(n * float(u))), n - 1),
+                    u_f,
+                    message="which interval of a wing's panels a T is in, in AeroBuildup's wake",
+                )
                 x = n * u_f - k
 
                 def move(v: int, u_f=u_f, weight=weight, section=section) -> tuple[dict, tuple]:
@@ -1427,10 +1438,31 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                 else:
                     # Over the whole interval, where neither vertex is next to an end (its guard holds it for a panel)
                     layouts = (move(k), move(k + 1), _flat_step(x) if 2 <= k <= n - 3 else _flat_step(3 * x - 1))
-                candidates.append((float(np.get_value(weight)) > 0, layouts))
+                has_weight = hold(
+                    lambda w: np.library_of(w) is None and bool(float(w) > 0),
+                    weight,
+                    message="whether a T in AeroBuildup's wake has weight",
+                )
+                candidates.append((has_weight, layouts))
         if candidates:  # The first with weight (in an optimization: at its initial guess), if any, else the first
             tees.append(max(candidates, key=lambda c: c[0])[1])
     return tees
+
+
+def _tee_place(vertices, end, weight, symmetric: bool) -> tuple[float, int] | None:
+    """For `_tee_layouts`, from values (`hold()`): None if the T has no weight, or has no values (a bare symbol of
+    CasADi, or JAX's tracing), else the side of the end (1 or -1: onto the right side of a symmetric wing) and the panel
+    of the wing that it is nearest to, in the y-z plane."""
+    if np.library_of([vertices, end, weight]) is not None:
+        return None
+    vertices, end = onp.asarray(vertices, dtype=float), onp.asarray(end, dtype=float).ravel()
+    if not (float(weight) > 0 and onp.all(onp.isfinite(end)) and onp.all(onp.isfinite(vertices))):
+        return None
+    sign = float(onp.sign(end[1]) or 1.0) if symmetric else 1.0
+    end = end * onp.array([1.0, sign, 1.0])
+    a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
+    t = onp.clip(onp.sum((end[1:] - a) * d, axis=1) / (onp.sum(d**2, axis=1) + 1e-300), 0, 1)
+    return sign, int(onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1)))
 
 
 def _tee_combinations(layouts: list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]) -> list[tuple[dict, tuple, Scalar]]:

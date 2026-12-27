@@ -3109,6 +3109,33 @@ def test_structure_that_is_zero_at_the_initial_guess_is_not_built(monkeypatch):
         assert opti.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-13, abs=1e-15)
 
 
+def test_structure_held_from_an_initial_guess_that_changes_warns():
+    """
+    The wake's structure is held from the initial guess as it is when the model is built (`np._dispatch.hold()`): a fin
+    0.3 above its tail at the build joins no wing, and the solve warns once the initial guess puts the fin's root on the
+    tail, since the model was built without the junction's terms. Before, the choice came from the values recorded at
+    the build, and nothing said that it was out of date.
+    """
+    airfoil = asb.Airfoil("naca0010")
+    opti = asb.Opti()
+    z = opti.variable(init_guess=0.3)
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fin = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0.3, z], chord=0.5, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.15, 0.3, z + 0.6], chord=0.35, airfoil=airfoil),
+        ]
+    )
+    asb.AeroBuildup(
+        asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0),
+        asb.OperatingPoint(velocity=40, beta_deg=5),
+    ).run()
+    opti.minimize((z - 0.1) ** 2)
+    opti.set_initial(z, 0)
+    with pytest.warns(UserWarning, match="weight of structure in AeroBuildup's wake"):
+        opti.solve(verbose=False)
+
+
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
 def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     """

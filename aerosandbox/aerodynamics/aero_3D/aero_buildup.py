@@ -15,6 +15,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -312,9 +313,16 @@ def _in_frame_order(airplane: Airplane) -> Airplane:
 
 def _given_on_left(wing: Wing) -> bool:
     """Whether the given half of a symmetric wing lies on the left (its first and last cross-sections' y sum to less
-    than 0), from the values of the geometry as `np.get_value()` gives them: in an optimization, held from the initial
-    guess, as `Wing._span_sign()` is. Both halves give the same wing, so the results are the same on either side."""
-    return bool(wing.symmetric) and bool(np.get_value(wing.xsecs[0].xyz_le[1] + wing.xsecs[-1].xyz_le[1]) < 0)
+    than 0), from the values of the geometry: in an optimization, held from the initial guess (`np._dispatch.hold()`),
+    as `Wing._span_sign()` is. Both halves give the same wing, so the results are the same on either side. Without
+    values (JAX's tracing, or a bare symbol of CasADi), the right half."""
+    if not wing.symmetric:
+        return False
+    return hold(
+        lambda y: np.library_of(y) is None and bool(y < 0),
+        wing.xsecs[0].xyz_le[1] + wing.xsecs[-1].xyz_le[1],
+        message=f"whether the symmetric wing '{wing.name}' is given by its left half",
+    )
 
 
 def _other_half(wing: Wing) -> Wing:
