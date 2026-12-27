@@ -17,7 +17,10 @@ a module raises an `ImportError`, not an `AttributeError`, so that `from module 
 
 import functools
 import inspect
-from typing import Callable, Iterable
+from typing import Callable, Iterable, ParamSpec, TypeVar
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 # Old name -> new name
 RENAMED = {
@@ -118,13 +121,13 @@ def check_override(owner: str, method, base) -> None:
         raise TypeError(" ".join(message(owner, k, RENAMED[k]) for k in old))
 
 
-def renamed_arguments(f: Callable) -> Callable:
+def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
     rules = get_rules(f)
     owner = f"{f.__qualname__}()"
 
     @functools.wraps(f)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         if kwargs or (rules[0] is not None and len(args) > rules[0]):
             check_arguments(owner, rules, args, kwargs)
         return f(*args, **kwargs)

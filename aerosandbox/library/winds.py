@@ -400,7 +400,9 @@ if __name__ == "__main__":
         Day_of_years, Latitudes = np.meshgrid(day_of_years, latitudes)
 
         winds = wind_speed_world_95(
-            altitude=tropopause_altitude(Latitudes.flatten(), Day_of_years.flatten()),
+            altitude=tropopause_altitude(
+                latitude_deg=Latitudes.flatten(), day_of_year=Day_of_years.flatten()
+            ),
             latitude_deg=Latitudes.flatten(),
             day_of_year=Day_of_years.flatten(),
         ).reshape(Latitudes.shape)

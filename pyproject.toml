@@ -47,7 +47,6 @@ dependencies = [
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
-    "sortedcontainers>=2.3.0",
     "tqdm>=4.60.0",
 ]
 
@@ -58,7 +57,6 @@ full = [
     "plotly>=5.20.0",
     "pyvista>=0.44.0",
     "shapely>=2.0.4",
-    "sympy>=1.12",
     "trimesh>=4.4.1",
 ]
 test = [

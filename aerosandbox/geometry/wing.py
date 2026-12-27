@@ -51,9 +51,13 @@ class Wing(AeroSandboxObject):
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
 
-    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
-    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
-    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
+    The upper side of the airfoils, the twist (positive nose-up) and the control deflections (positive trailing edge down)
+    do not depend on the order of the cross-sections: the wing's axes point the way that it runs from its first
+    cross-section to its last, or the opposite way if that is toward -y. So the upper side is up on a wing that runs to
+    either side, and on the left of a fin (one with no extent in y), drawn upward or downward. Along the wing, these axes
+    turn with its span: where it folds back (as on the upper wing of a box wing, drawn as one wing with the lower one),
+    the upper side is on the bottom. A wing whose direction passes through vertical (a fin whose cant passes 90
+    degrees) turns over there.
     """
 
     def __init__(
@@ -221,6 +225,8 @@ class Wing(AeroSandboxObject):
     # The direction of the untwisted chord, in geometry axes, for a wing that a frame turned; None: the x-axis. A
     # placed wing is a rigid copy of the one given: its spans are normal to this, and its twists are about them.
     _x_axis = None
+    # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
+    _span_sign_given = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -237,6 +243,7 @@ class Wing(AeroSandboxObject):
                     np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
                 )
                 _put(new, "_x_axis", pose.turn(x_axis))
+                _put(new, "_span_sign_given", self._span_sign())
         _put(new, "symmetric", mirror)
         if self.loft == "smooth":  # The analyses see its straight pieces
             from aerosandbox.geometry._loft import PIECES
@@ -298,9 +305,13 @@ class Wing(AeroSandboxObject):
     def _in_file_axes(self, program: str) -> "Wing":
         """
         This wing as files (AVL, XFLR5, OpenVSP) describe wings: untwisted chords along the x-axis, twisted about the span
-        in the YZ plane. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie
-        in the planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
+        in the YZ plane, with its cross-sections in the order of the y-axes of its frames (from -y to +y, or upward), as
+        files take the twist (positive about the axis from each section to the next) and the side of the airfoil that is
+        up. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie in the
+        planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
         """
+        if self._is_turned_over():
+            return self._reversed()._in_file_axes(program)
         if self._x_axis is None:
             return self
         new = self.copy()
@@ -323,6 +334,20 @@ class Wing(AeroSandboxObject):
                 "back into these planes.",
                 stacklevel=3,
             )
+        return new
+
+    def _reversed(self) -> "Wing":
+        """
+        The same wing, with its cross-sections in the opposite order. A control surface moves to the cross-section where
+        its section now starts.
+        """
+        new = self.copy()
+        new.xsecs = new.xsecs[::-1]
+        surfaces = [xsec.control_surfaces for xsec in new.xsecs]
+        for xsec, surfs in zip(new.xsecs, surfaces[1:] + [[]]):
+            xsec.control_surfaces = surfs
+        if new._span_sign_given is not None:
+            new._span_sign_given = -new._span_sign_given
         return new
 
     def __repr__(self) -> str:
@@ -376,8 +401,8 @@ class Wing(AeroSandboxObject):
         twist_deg : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
             value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
-            wing about an axis from the first to the last cross-section. So on a wing that runs to the
-            left, positive is nose-down.
+            wing about the y-axes of its frames, which the deformed wing keeps: so a fin that bends
+            sideways past vertical does not turn over.
         axis_x_over_c : float
             Where along the chord the axis is, as a fraction of the chord.
 
@@ -411,8 +436,11 @@ class Wing(AeroSandboxObject):
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.
+        sign = self._span_sign()  # Which a deformation keeps, as for a fin that bends sideways
+
         def get_vectors_to_leading_edge(points, twist):
             axis = copy.copy(self)
+            axis._span_sign_given = sign
             axis.xsecs = [copy.copy(xsec) for xsec in self.xsecs]
             for i, xsec in enumerate(axis.xsecs):
                 xsec.xyz_le = points[i]
@@ -427,6 +455,7 @@ class Wing(AeroSandboxObject):
         )
 
         new_wing = self.copy()
+        new_wing._span_sign_given = sign
         for i, xsec in enumerate(new_wing.xsecs):
             xsec.xyz_le = xsec.xyz_le + shifts[i]
             xsec.twist_deg = xsec.twist_deg + twist_deg[i]
@@ -876,7 +905,9 @@ class Wing(AeroSandboxObject):
         # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
         directions, has_span = self._get_span_directions()
         xg, _ = _twist_axes(
-            directions, (twists[:-1] + twists[1:]) / 2 * has_span, self._x_axis
+            self._span_sign() * directions,
+            (twists[:-1] + twists[1:]) / 2 * has_span,
+            self._x_axis,
         )
         sectional_ACs = (
             MAC_le + (chord_fraction * self._get_sectional_MACs())[:, None] * xg
@@ -1379,13 +1410,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * (num_i + 1)
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         if mesh_surface:
             for i in range(num_i):
@@ -1533,13 +1567,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * num_i
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         sections = [i for i in range(num_i - 1) if self._section_has_span(i)]
 
@@ -1806,6 +1843,7 @@ class Wing(AeroSandboxObject):
         )
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
+        new_wing._span_sign_given = self._span_sign_given
         return new_wing.copy()  # So that it shares nothing with this one
 
     def _curve_of_loft(self) -> tuple | None:
@@ -1944,6 +1982,8 @@ class Wing(AeroSandboxObject):
         A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
         largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
         """
+        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, the same wing
+            return self._reversed()._get_bodies()
         right, *left = self._with_deflected_shape()
         if not self.symmetric:
             return [right]
@@ -2062,7 +2102,8 @@ class Wing(AeroSandboxObject):
 
             return (1 - inside) * on_row(row) + inside * on_row(n_rows - 1 - row)
 
-        return np.concatenate(faces), get_points
+        faces = np.concatenate(faces)
+        return faces[:, ::-1] if self._is_turned_over() else faces, get_points
 
     def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
         """
@@ -2128,13 +2169,13 @@ class Wing(AeroSandboxObject):
             A pair of values, at the root and at the tip, for each half of the wing. A wing with
             `symmetric=False` that runs from one side of the airplane to the other has two halves, which
             meet where it crosses the XZ plane. Any other wing has one, from its first to its last
-            cross-section. (If this depends on optimization variables, there are always two, which are
-            equal in the second case.)
+            cross-section, or from the last, for a symmetric wing given from the tip. (If this depends on
+            optimization variables, there are always two, which are equal in the second case.)
         """
         first, last = values[0], values[-1]
         has_two_halves = self._has_two_halves()
         if has_two_halves is False:
-            return [(first, last)]
+            return [(last, first)] if self.symmetric and self._is_turned_over() else [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
@@ -2241,7 +2282,7 @@ class Wing(AeroSandboxObject):
                 + np.where((after >= index)[:, None], starting[after], ending[before])
             ) / 2
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
-        yg = yg / cosines
+        yg = self._span_sign() * yg / cosines
 
         xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
         return xg, yg, zg / cosines
@@ -2278,9 +2319,37 @@ class Wing(AeroSandboxObject):
         quarter_chords = 0.75 * front + 0.25 * back
         yg = quarter_chords[indices + 1] - quarter_chords[indices]
         yg = self._project_on_span_plane(yg)
-        yg = yg / np.linalg.norm(yg, axis=1, keepdims=True)
+        sign = self._span_sign()
+        yg, zg = sign * yg / np.linalg.norm(yg, axis=1, keepdims=True), sign * zg
 
         return np.cross(yg, zg), yg, zg
+
+    def _span_sign(self):
+        """
+        The sign of the wing's y-axis along the order of its cross-sections: 1 if the wing as a whole, from its first
+        cross-section to its last, runs toward +y in its own axes (or, with no extent in y, toward +z, as a fin), else
+        -1. The frames of its cross-sections and sections have their y-axes along the span from -y to +y (or upward),
+        their z-axes up, and their twists positive nose-up, whatever the order. So a left wing, from root to tip or from
+        tip to root, is the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. Where
+        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames turn over.
+
+        A float if the geometry decides it, else an array, so that the formula holds for any value.
+        """
+        if self._span_sign_given is not None:
+            return self._span_sign_given
+        if len(self.xsecs) < 2:
+            return 1.0
+        extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
+        y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
+        known = np.known_value(y_or_z)
+        if known is not None:
+            return -1.0 if known < 0 else 1.0
+        return np.where(y_or_z < 0, -1.0, 1.0)  # With an unknown value (NaN), as `_is_turned_over()`
+
+    def _is_turned_over(self) -> bool:
+        """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
+        such as the order of the corners of faces: from the values of the geometry, as `np.get_value()` gives them."""
+        return bool(np.get_value(self._span_sign()) < 0)
 
     def _project_on_span_plane(self, vectors: np.ndarray) -> np.ndarray:
         """The parts of vectors (..., 3) across the untwisted chord: their y and z, unless a frame turned the wing."""
@@ -2463,18 +2532,16 @@ class WingXSec(AeroSandboxObject):
         chord : Scalar
             Chord of the wing at this cross-section.
         twist_deg : Scalar
-            Twist angle, in degrees, as defined about the leading edge.
+            Twist angle about the leading edge, positive nose-up [degrees], whatever the order of the cross-sections.
 
-            The twist axis is computed with the following procedure:
-
-            * The quarter-chord point of this WingXSec and the following one are identified.
-
-            * A line is drawn connecting them, and it is normalized to a unit direction
-              vector.
-
-            * That direction vector is projected onto the geometry Y-Z plane.
-
-            * That direction vector is now the twist axis.
+            The twist axis is the direction of the span there, in the Y-Z plane (halfway between the sections on
+            both sides), pointing toward +y: the way that the wing as a whole runs from its first cross-section to
+            its last, or the opposite way if that is toward -y (or, for a wing with no extent in y, such as a fin,
+            downward). The upper side of the airfoil and positive deflections of the control surfaces (trailing edge
+            down) follow the same axes. So a left wing, given from root to tip, is the left half of a symmetric
+            wing, and a fin is the same drawn upward or downward. (In 4.x, the axis ran from each section to the
+            next, so a wing that ran toward -y was upside down.) A wing that a frame turns keeps the axes that it
+            has in its own axes, and so does a deformed wing.
         airfoil : Airfoil | None
             Airfoil associated with this cross-section. [aerosandbox.Airfoil]
         control_surfaces : list["ControlSurface"] | None
@@ -2677,7 +2744,8 @@ class ControlSurface(AeroSandboxObject):
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
         deflection_deg : float
-            Control deflection, in degrees. Downwards-positive.
+            Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
+            (see `Wing`), whatever the order of the cross-sections.
         hinge_point : float
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.

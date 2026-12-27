@@ -738,11 +738,17 @@ class AVL(ExplicitAnalysis):
 
         for wing_index, wing in enumerate(airplane.wings):
             wing_options = self.get_options(wing)
+            # In the order of its frames, from -y to +y: then the spacing toward an end goes toward the other one
+            is_reversed = wing._is_turned_over()
             wing = wing._in_file_axes("AVL")
+
+            def span_spacing(name: str | float) -> str | float:
+                number = spacing(name)
+                return -float(number) if is_reversed and 1 < abs(float(number)) < 3 else number
 
             spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
             if wing_options["wing_level_spanwise_spacing"]:
-                spacing_line += f"   {wing_options['spanwise_resolution']}   {spacing(wing_options['spanwise_spacing'])}"
+                spacing_line += f"   {wing_options['spanwise_resolution']}   {span_spacing(wing_options['spanwise_spacing'])}"
 
             avl_file += clean(
                 f"""\
@@ -820,7 +826,8 @@ class AVL(ExplicitAnalysis):
                     # The deflection is written as the gain [deg deflection / unit control
                     # variable]. The run keystrokes then set all control variables to 1.
                     # In a file for users, the control variable is the deflection [deg].
-                    name = control_variable_names[wing_index, i, j]
+                    given_i = len(wing.xsecs) - 2 - i if is_reversed else i  # As given
+                    name = control_variable_names[wing_index, given_i, j]
                     if _for_export:
                         gain = 1
                         comment = f"deflection={surf.deflection_deg:.8g} {surf.name}"
@@ -841,10 +848,14 @@ class AVL(ExplicitAnalysis):
             ### Write the commands for each wing section
             for i, xsec in enumerate(wing.xsecs):
                 xsec_options = self.get_options(xsec)
+                # Those of the section that starts here, which started at the next one before
+                span_options = self.get_options(
+                    wing.xsecs[min(i + 1, len(wing.xsecs) - 1)] if is_reversed else xsec
+                )
 
                 xsec_def_line = f"{xsec.xyz_le[0]:.8g} {xsec.xyz_le[1]:.8g} {xsec.xyz_le[2]:.8g} {xsec.chord:.8g} {xsec.twist_deg:.8g}"
                 if not wing_options["wing_level_spanwise_spacing"]:
-                    xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {spacing(xsec_options['spanwise_spacing'])}"
+                    xsec_def_line += f"   {span_options['spanwise_resolution']}   {span_spacing(span_options['spanwise_spacing'])}"
 
                 if xsec_options["cl_alpha_factor"] is None:
                     claf_line = f"{1 + 0.77 * xsec.airfoil.max_thickness()}  # Computed using rule from avl_doc.txt"

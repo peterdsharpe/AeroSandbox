@@ -6,6 +6,7 @@ brings each constraint into one form. An engine gets a finished `Problem`. `_cas
 """
 
 from dataclasses import dataclass, field
+from typing import Generic, Sequence, TypeVar
 import types
 
 import numpy as np
@@ -38,9 +39,12 @@ class Constraint:
     dual: Unsolved  # An input. In a solution: d(optimal `f`) / d(limit), times -1. So it is positive at an upper limit
 
 
+_C = TypeVar("_C", bound=Constraint)
+
+
 @dataclass(eq=False)
-class Problem:
-    """Minimize the number `f`, so that all constraints hold."""
+class Problem(Generic[_C]):
+    """Minimize the number `f`, so that all constraints hold. (`Opti`'s constraints are of a subclass of `Constraint`.)"""
 
     # Inputs that `f` and the constraints depend on, already scaled to be of order 1
     variables: list[Unsolved]
@@ -48,7 +52,7 @@ class Problem:
     # engine, they are numbers: those in the `Values`, or else the present ones, from `_unsolved.value_of_tensor()`.
     parameters: list[Unsolved]
     f: Unsolved | float
-    constraints: list[Constraint] = field(default_factory=list)
+    constraints: list[_C] = field(default_factory=list)
 
 
 class Engine:
@@ -74,13 +78,15 @@ class Engine:
         raise NotImplementedError
 
     @staticmethod
-    def evaluate(arrays: list[Unsolved], values: Values) -> list[np.ndarray]:
+    def evaluate(
+        arrays: Sequence[Unsolved | np.ndarray], values: Values
+    ) -> list[np.ndarray]:
         """Return the values of some arrays at a point."""
         raise NotImplementedError
 
     @staticmethod
     def jacobian(
-        y: Unsolved, x: list[Unsolved]
+        y: Unsolved | np.ndarray, x: list[Unsolved]
     ) -> tuple[np.ndarray, np.ndarray, Unsolved]:
         """
         Return the derivatives of a vector by some inputs: the row and the column of each entry that is not always zero, and

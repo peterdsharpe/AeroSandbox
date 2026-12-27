@@ -4,6 +4,7 @@ from aerosandbox.common import _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -164,7 +165,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             The e^N criterion of transition of the boundary layer, for NeuralFoil. 9 is the default of XFoil and
             NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a
             dirty one. Lower values give earlier transition. This adds drag, except at low Reynolds numbers, where
-            it can shorten laminar separation bubbles.
+            it can shorten laminar separation bubbles. Fitted to measured transition, smooth unswept wings above a
+            Reynolds number of 1 million give about 7 to 8.5 on this scale; see `Airfoil.get_aero_from_neuralfoil()`.
         xtr_upper : Scalar
             Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
@@ -684,8 +686,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         if has_tensors or is_symbolic:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
-            # their derivatives: one for right first derivatives, and another for the second ones. Their
-            # Jacobian must be exact for that.
+            # their derivatives: one for right first derivatives, another for the second ones, and with
+            # variables one more for each derivative that is being taken, such as a stability derivative,
+            # whose second derivatives an optimizer needs. Their Jacobian must be exact for that.
             vortex_strengths = np.stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
             if is_symbolic:
@@ -697,7 +700,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             ):  # Numbers with derivatives
                 CLas = numbers._section_CL_slopes
             jacobian = np.stop_derivatives(get_jacobian(CLas, alpha_influences))
-            for _ in range(2):
+            for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
                 residuals, _, _ = get_residuals(vortex_strengths)
                 vortex_strengths = vortex_strengths - np.linalg.solve(
                     jacobian, residuals - np.stop_derivatives(residuals)

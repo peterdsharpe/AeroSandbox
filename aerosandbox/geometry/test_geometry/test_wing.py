@@ -115,6 +115,206 @@ def test_twist_turns_about_the_leading_edge():
     assert wing.area() == pytest.approx(expected)
 
 
+def make_panel(side: int = 1, order: int = 1, flap: float = 5.0) -> Wing:
+    """A swept, tapered panel with dihedral, a cambered airfoil, washout and a flap, on the right (1) or the left (-1)."""
+    xsecs = [
+        WingXSec(
+            xyz_le=[0.1 * y, side * y, 0.05 * y],
+            chord=0.2 - 0.1 * y,
+            twist_deg=3 - 4 * y,
+            airfoil=Airfoil("naca4412"),
+            control_surfaces=[ControlSurface(deflection_deg=flap, hinge_point=0.7)],
+        )
+        for y in (0, 0.5, 1)
+    ]
+    return Wing(xsecs=xsecs[::order])
+
+
+def test_a_left_wing_is_the_mirror_image_of_the_right_one():
+    """
+    Positive twist is nose-up, and camber and flaps are right side up, whatever the order of the cross-sections: so a
+    left wing, given from root to tip or from tip to root, is the left half of a symmetric wing. (In 4.x, a wing whose
+    sections ran toward -y was upside down.) Its faces point outward, and its normals up.
+    """
+    right, left, reversed_left = make_panel(), make_panel(-1), make_panel(-1, -1)
+    mirror = np.array([1, -1, 1])
+    points, faces = right.mesh_body(method="quad")
+    left_points, left_faces = left.mesh_body(method="quad")
+    assert left_points == pytest.approx(points * mirror, abs=1e-15)
+    assert np.array_equal(left_faces, faces[:, ::-1])
+    left_points, left_faces = left.mesh_thin_surface(method="quad")
+    points, faces = right.mesh_thin_surface(method="quad")
+    assert left_points == pytest.approx(points * mirror, abs=1e-15)
+    assert np.array_equal(left_faces, faces[:, ::-1])
+    # The frames of a wing from tip to root are those from root to tip, in the other order
+    for frame, reversed_frame in zip(left._compute_frames(), reversed_left._compute_frames()):
+        assert reversed_frame == pytest.approx(frame[::-1], abs=1e-15)
+    for axis, reversed_axis in zip(left._compute_frame_of_section(1), reversed_left._compute_frame_of_section(0)):
+        assert reversed_axis == pytest.approx(axis, abs=1e-15)
+
+    def mesh_volume(wing):
+        points, faces = wing.mesh_body(method="tri")
+        a, b, c = (points[faces[:, i]] for i in range(3))
+        return np.sum(a * np.cross(b, c)) / 6
+
+    p = np.array([[0.05, 0.3, 0.02], [0.1, 0.6, -0.01], [0.0, 0.2, 0.3]])
+    mass = right.mass_properties(density=1, areal_density=1)
+    assert mesh_volume(right) == pytest.approx(right.volume(), rel=5e-3)
+    for wing in (left, reversed_left):
+        assert mesh_volume(wing) == pytest.approx(mesh_volume(right), rel=1e-12 if wing is left else 1e-2)
+        assert wing.signed_distance(p * mirror) == pytest.approx(right.signed_distance(p))
+        left_mass = wing.mass_properties(density=1, areal_density=1)
+        assert left_mass.mass == pytest.approx(mass.mass)
+        assert left_mass.xyz_cg == pytest.approx(np.array(mass.xyz_cg) * mirror)
+        faces, get_points = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
+        a, b, c = (get_points(wing)[faces[:, i]] for i in range(3))
+        assert np.sum(a * np.cross(b, c)) / 6 == pytest.approx(right.volume(), rel=2e-2)
+
+    # A symmetric wing given from its tip is one body, as from its root
+    symmetric = Wing(xsecs=right.xsecs, symmetric=True)
+    for wing in (symmetric, Wing(xsecs=right.xsecs[::-1], symmetric=True)):
+        (body,) = wing._get_bodies()
+        assert body.xsecs[0].xyz_le == pytest.approx([0.1, -1, 0.05])
+
+    # A fin either way up, which is upright when its sections run upward
+    fin = Wing(xsecs=[WingXSec([0.1 * z, 0, z], 0.2, twist_deg=2, airfoil=Airfoil("naca2412")) for z in (0, 1)])
+    upside_down = Wing(xsecs=fin.xsecs[::-1])
+    for frame, reversed_frame in zip(fin._compute_frames(), upside_down._compute_frames()):
+        assert reversed_frame == pytest.approx(frame[::-1], abs=1e-15)
+    assert fin._compute_frames()[2][0] == pytest.approx([0, -1, 0], abs=0.05)
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine],
+)
+def test_analyses_of_a_left_wing(Analysis):
+    """A left wing, in either order, has the lift of the right one, and the opposite side force, roll and yaw."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
+
+    def run(wing):
+        airplane = asb.Airplane(wings=[wing], s_ref=0.15, c_ref=0.15, b_ref=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            analysis = Analysis(airplane, op_point)
+            aero = analysis.run()
+        values = [float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")]
+        if hasattr(analysis, "get_spanwise_loads"):  # From the first cross-section, here the root
+            loads = analysis.get_spanwise_loads(axis_x_over_c=0.25)
+            values += [float(loads[k]) for k in ("root_bending_moment", "root_torque", "root_shear")]
+        return np.array(values)
+
+    expected = run(make_panel())
+    expected[3:6] *= -1
+    assert expected[0] > 0.5  # A flap that is down, and camber that is up
+    assert run(make_panel(-1)) == pytest.approx(expected, rel=1e-6, abs=1e-9)
+    assert run(make_panel(-1, -1))[:6] == pytest.approx(expected[:6], rel=1e-6, abs=1e-9)
+
+
+def make_airplane_in_order(order: int) -> asb.Airplane:
+    """A right and a left panel, a tail and a fin, each with a cambered airfoil and a control surface, in any order."""
+
+    def make_wing(points, chords, twists, airfoil, surface, symmetric=False, order=1):
+        xsecs = [
+            WingXSec(xyz_le=xyz, chord=c, twist_deg=t, airfoil=Airfoil(airfoil))
+            for xyz, c, t in zip(points, chords, twists)
+        ][::order]
+        xsecs[0].control_surfaces = [surface]  # On the only section, in either order
+        return Wing(name=surface.name, xsecs=xsecs, symmetric=symmetric)
+
+    aileron = ControlSurface(name="aileron", symmetric=False, deflection_deg=3)
+    return asb.Airplane(
+        wings=[
+            make_wing([[0, 0, 0], [0.1, 1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron),
+            make_wing([[0, 0, 0], [0.1, -1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron, order=order),
+            make_wing(
+                [[0.8, 0, 0.05], [0.85, 0.3, 0.05]], [0.1, 0.07], [-2, -2], "naca0010",
+                ControlSurface(name="elevator", deflection_deg=-2), symmetric=True, order=order,
+            ),
+            make_wing(
+                [[0.8, 0, 0], [0.85, 0, 0.2]], [0.1, 0.07], [1, 0], "naca2412",
+                ControlSurface(name="rudder", deflection_deg=2), order=order,
+            ),
+        ],
+        xyz_ref=[0.05, 0, 0],
+        s_ref=0.3,
+        c_ref=0.15,
+        b_ref=2,
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine, asb.Trim],
+)
+def test_airplane_does_not_depend_on_the_order_of_cross_sections(Analysis):
+    """The wings of an airplane act on each other the same in either order: as the wakes of AeroBuildup."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2, p=0.1, r=0.1)
+
+    def run(order):
+        airplane = make_airplane_in_order(order)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            if Analysis is asb.Trim:
+                trim = asb.Trim(
+                    airplane,
+                    asb.OperatingPoint(velocity=20),
+                    asb.MassProperties(mass=2, x_cg=0.05),
+                    controls=["elevator"],
+                    analysis=asb.AeroBuildup,
+                )
+                return np.array([trim.op_point.alpha_deg, *trim.deflections_deg.values(), trim.aero["Cl"]])
+            aero = Analysis(airplane, op_point).run()
+        return np.array([float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")])
+
+    assert run(-1) == pytest.approx(run(1), rel=1e-6, abs=1e-9)
+
+
+@pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])
+def test_twist_of_a_left_wing_in_any_library(library):
+    """The sign of the twist comes from the direction of the first section, by a formula where it is not known."""
+
+    def trailing_edge_height(y):  # Of the tip: up, for washout
+        wing = Wing(
+            xsecs=[
+                WingXSec(np.stack([0 * y, k * y, 0 * y]), 0.2, twist_deg=-5 * k, airfoil=Airfoil("naca0012"))
+                for k in (0, 1)
+            ]
+        )
+        return wing._compute_points(1.0)[1, 2]
+
+    expected = 0.2 * np.sind(5)
+    if library == "numpy":
+        values = [trailing_edge_height(y) for y in (-1.0, 1.0)]
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        values = [trailing_edge_height(torch.tensor(y, dtype=torch.float64)).item() for y in (-1.0, 1.0)]
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        jax.config.update("jax_enable_x64", True)
+        values = jax.vmap(jax.jit(trailing_edge_height))(jax.numpy.array([-1.0, 1.0]))
+    else:
+        values = []
+        for y0 in (-1.0, 1.0):
+            opti = asb.Opti()
+            y = opti.variable(init_guess=y0)
+            opti.subject_to(y == y0)
+            values.append(opti.solve(verbose=False)(trailing_edge_height(y)))
+    assert np.array(values) == pytest.approx([expected, expected], abs=1e-15)
+
+
+def test_a_left_wing_in_a_turned_frame():
+    """A placed wing is a rigid copy of the one given: its frames turn with it, whichever way its sections run then."""
+    for angle in (30.0, 180.0):
+        wing = make_panel(-1)
+        wing.frame = asb.Frame(axis="x", angle_deg=angle)
+        (placed,) = asb.Airplane(parts=[wing]).wings
+        c, s = np.cosd(angle), np.sind(angle)
+        turn = np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
+        for frame, given in zip(placed._compute_frames(), make_panel(-1)._compute_frames()):
+            assert frame == pytest.approx(given @ turn, abs=1e-12)
+
+
 def test_is_entirely_symmetric():
     """Whether the airplane has no side forces without sideslip, so that analyses can leave them out."""
 

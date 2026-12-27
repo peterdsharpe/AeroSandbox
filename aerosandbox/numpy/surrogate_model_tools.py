@@ -4,6 +4,7 @@ This module provides differentiable approximations to non-smooth functions
 (like max/min) that are useful for gradient-based optimization.
 """
 
+from types import EllipsisType
 from typing import Literal
 
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
@@ -14,8 +15,9 @@ def softmax(
     *args: Vectorizable,
     softness: float | None = None,
     hardness: float | None = None,
+    axis: int | tuple[int, ...] | None | EllipsisType = ...,
 ) -> Vectorizable:
-    """Compute element-wise soft maximum of two or more arrays.
+    """Compute element-wise soft maximum of two or more arrays, or the soft maximum of one array along an axis.
 
     Also known as the log-sum-exp (LSE) function. Useful for optimization
     because it's differentiable and preserves convexity.
@@ -23,7 +25,8 @@ def softmax(
     Parameters
     ----------
     *args : Vectorizable
-        Two or more values or arrays to take the softmax of.
+        Two or more values or arrays to take the softmax of. With ``axis``,
+        one array.
     softness : float, optional
         Softness parameter. Lower values make the result closer to
         ``max(*args)``. Has the same units as the inputs, representing
@@ -33,6 +36,12 @@ def softmax(
         Hardness parameter (inverse of softness). Higher values make the
         result closer to ``max(*args)``. Must not specify both ``softness``
         and ``hardness``.
+    axis : int | tuple[int, ...] | None, optional
+        If given, the axis or axes of the one array to reduce, as in
+        ``np.max()``: None means all of its entries. This is one array
+        operation, also for unknowns of an optimization, rather than one
+        step for each entry. By default (``...``), element-wise across the
+        arguments.
 
     Returns
     -------
@@ -43,7 +52,16 @@ def softmax(
     ------
     ValueError
         If both ``softness`` and ``hardness`` are specified, or if fewer
-        than 2 arguments are provided.
+        than 2 arguments are provided (without ``axis``), or more than 1
+        (with it).
+
+    Examples
+    --------
+    >>> import aerosandbox.numpy as np
+    >>> float(np.softmax(1.0, 2.0, 3.0, softness=0.1))  # Elementwise
+    3.000004540096028
+    >>> np.softmax(np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]]), softness=0.1, axis=1)
+    array([3.00000454, 0.10986123])
 
     References
     ----------
@@ -63,6 +81,21 @@ def softmax(
             raise ValueError("The value of `softness` must be positive.")
         else:
             raise ValueError("The value of `hardness` must be positive.")
+
+    if axis is not ...:
+        if len(args) != 1:
+            raise ValueError("With `axis`, call softmax with one array.")
+        x = args[0]
+        if isinstance(x, (list, tuple)):  # As np.max() takes them
+            x = _np.asarray(x)
+        x = x / softness
+        largest = _np.max(x, axis=axis, keepdims=True)
+        out = largest + _np.log(
+            _np.sum(
+                _np.exp(_np.maximum(x - largest, -500)), axis=axis, keepdims=True
+            )
+        )
+        return _np.squeeze(out, axis=axis) * softness
 
     if len(args) <= 1:
         raise ValueError(
@@ -89,8 +122,9 @@ def softmin(
     *args: Vectorizable,
     softness: float | None = None,
     hardness: float | None = None,
+    axis: int | tuple[int, ...] | None | EllipsisType = ...,
 ) -> Vectorizable:
-    """Compute element-wise soft minimum of two or more arrays.
+    """Compute element-wise soft minimum of two or more arrays, or the soft minimum of one array along an axis.
 
     Related to the log-sum-exp function. Useful for optimization because
     it's differentiable and preserves convexity.
@@ -98,7 +132,8 @@ def softmin(
     Parameters
     ----------
     *args : Vectorizable
-        Two or more values or arrays to take the softmin of.
+        Two or more values or arrays to take the softmin of. With ``axis``,
+        one array.
     softness : float, optional
         Softness parameter. Lower values make the result closer to
         ``min(*args)``. Has the same units as the inputs.
@@ -106,11 +141,21 @@ def softmin(
         Hardness parameter (inverse of softness). Higher values make the
         result closer to ``min(*args)``. Must not specify both ``softness``
         and ``hardness``.
+    axis : int | tuple[int, ...] | None, optional
+        If given, the axis or axes of the one array to reduce, as in
+        ``np.min()``: None means all of its entries. By default (``...``),
+        element-wise across the arguments.
 
     Returns
     -------
     Vectorizable
         The soft minimum of the supplied values.
+
+    Examples
+    --------
+    >>> import aerosandbox.numpy as np
+    >>> float(np.softmin(np.array([1.0, 2.0, 3.0]), softness=0.1, axis=0))
+    0.9999954599039724
 
     See Also
     --------
@@ -122,9 +167,13 @@ def softmin(
            https://www.johndcook.com/soft_maximum.pdf
     """
     return -softmax(
-        *[-arg for arg in args],
+        *[
+            -(_np.asarray(arg) if isinstance(arg, (list, tuple)) else arg)
+            for arg in args
+        ],
         softness=softness,
         hardness=hardness,
+        axis=axis,
     )
 
 

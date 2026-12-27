@@ -65,7 +65,7 @@ Evaluating the model and its derivatives is only a small part here. The rest of 
 |:-----------|:-----------|:-----------|
 | Building takes longest | A Python loop makes many small expressions | [Vectors](#use-vectors) |
 | Hundreds of iterations | Bad scaling, poor initial guesses, or kinks | [Fewer iterations](#fewer-iterations) |
-| Few iterations, but each is slow, or a long wait before the first | An expensive model | [A cheaper model](#cheaper-model) |
+| Few iterations, but each is slow, or a long wait before the first | An expensive model, or one number that depends on all variables and feeds all of the model | [A cheaper model](#cheaper-model), [a variable for a shared result](#shared-result) |
 | Each solve is fast, but you need many | You build the problem again each time, or use one processor core | [Parameters](#build-once), or [one solve, or several processes](#several-processes) |
 
 : {tbl-colwidths="[38,36,26]"}
@@ -177,6 +177,36 @@ for guess in [0, 150]:
 ```
 
 If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and look for [kinks](kinks-and-smoothing.qmd) near the solution. The [solver's log](solver-output-and-settings.qmd) shows whether the solver makes progress.
+
+## Give a shared result its own variable {#shared-result}
+
+Some models have one number that depends on all variables and enters every other part of the model, such as the tip deflection of a wing, which depends on the stiffness of each piece of its spar and changes the lift of each station. Then the objective has a second derivative for every pair of variables, and the solver works with a full matrix of them. Make that number a variable of its own, and tie it to its formula by a constraint. The problem stays the same, but its matrix of second derivatives is now mostly zeros:
+
+```{python}
+def stiffen_spar(n_pieces, deflection_as_variable):
+    opti = asb.Opti()
+    thickness = opti.variable(init_guess=np.ones(n_pieces), lower_bound=0.1)  # mm
+    deflection = np.mean(1 / thickness**3)  # Of the tip, from all pieces [-]
+    if deflection_as_variable:
+        tip = opti.variable(init_guess=1)
+        opti.subject_to(tip == deflection)
+        deflection = tip
+    stations = np.linspace(0, 1, n_pieces)
+    lift = np.cos(stations * deflection)  # Each station's lift depends on the deflection
+    opti.minimize(np.mean(thickness) - 2 * np.mean(lift))
+    return opti
+
+
+for as_variable in [False, True]:
+    start = time.perf_counter()
+    sol = stiffen_spar(600, as_variable).solve(verbose=False)
+    print(
+        f"Deflection as {'a variable  ' if as_variable else 'an expression'}: "
+        f"{time.perf_counter() - start:.2f} s, {sol.stats()['iter_count']} iterations"
+    )
+```
+
+The solution is the same. A model built from one result of another model, such as aerodynamics on a wing whose shape comes from a structural model, is the usual case: give the shared results (twists, deflections, a weight) their own variables.
 
 ## Build once, solve often {#build-once}
 
