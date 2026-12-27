@@ -276,8 +276,7 @@ def test_shapes():
         2 / 12 * (d @ d * onp.eye(3) - onp.outer(d, d))
     )
     n = 1000
-    points = sum(
-        asb.MassProperties(2 / n, *(start + (i + 0.5) / n * d)) for i in range(n)
-    )
+    points = [asb.MassProperties(2 / n, *(start + (i + 0.5) / n * d)) for i in range(n)]
+    points = sum(points[1:], points[0])
     assert rod.allclose(points, rtol=1e-5)
     assert body.inertia_tensor == pytest.approx(onp.diag([32, 50, 72]))

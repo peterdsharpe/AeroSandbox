@@ -678,20 +678,21 @@ def test_a_batch_in_which_some_points_have_no_trim(thrust):
     trim = asb.Trim(
         op_point=asb.OperatingPoint(velocity=np.array([14.0, 20.0])), **kwargs
     )
-    for name in ("op_point.alpha_deg", "flight_path_angle_deg", "thrust", "aero"):
-        result, expected = partial, trim
-        for part in name.split("."):
-            result, expected = getattr(result, part), getattr(expected, part)
-        result, expected = (
-            (result["CD"], expected["CD"]) if name == "aero" else (result, expected)
-        )
-        result = onp.broadcast_to(result, 4)
-        assert onp.array_equal(result[[0, 2]], onp.broadcast_to(expected, 2)), name
-        if name != "flight_path_angle_deg" or thrust is not None:
-            assert onp.all(onp.isnan(result[[1, 3]])), name
-    assert onp.array_equal(
-        partial.deflections_deg["Elevator"][[0, 2]], trim.deflections_deg["Elevator"]
-    )
+
+    def get_results(trim: asb.Trim) -> list:
+        return [
+            trim.op_point.alpha_deg,
+            trim.deflections_deg["Elevator"],
+            trim.flight_path_angle_deg,
+            trim.thrust,
+            trim.aero["CD"],
+        ]
+
+    for result, expected in zip(get_results(partial), get_results(trim)):
+        result = onp.broadcast_to(result, (4,))
+        assert onp.array_equal(result[[0, 2]], onp.broadcast_to(expected, (2,)))
+        if onp.ndim(expected) > 0:  # Not a flight path angle that is given
+            assert onp.all(onp.isnan(result[[1, 3]]))
 
 
 def test_static_margin_over_a_range_of_angles_of_attack():

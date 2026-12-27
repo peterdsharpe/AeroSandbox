@@ -3,7 +3,7 @@
 from typing import Sequence
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.numpy.typing import PointLike, Scalar, Vectorizable
 from aerosandbox.weights.mass_properties import MassProperties
 
 """
@@ -197,8 +197,8 @@ def mass_properties_of_cube(
 
 def mass_properties_of_rod(
     mass: Vectorizable,
-    start: Sequence[Vectorizable],
-    end: Sequence[Vectorizable],
+    start: PointLike,
+    end: PointLike,
 ) -> MassProperties:
     """
     Return the mass properties of a thin, straight rod of uniform density between two points.
@@ -209,9 +209,9 @@ def mass_properties_of_rod(
     ----------
     mass : Vectorizable
         Mass [kg].
-    start : Sequence[Vectorizable]
+    start : PointLike
         One end of the rod, [x, y, z] [m].
-    end : Sequence[Vectorizable]
+    end : PointLike
         The other end of the rod, [x, y, z] [m].
 
     Returns
