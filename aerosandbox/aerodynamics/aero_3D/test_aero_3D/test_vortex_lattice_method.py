@@ -336,6 +336,39 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
     assert len(calls) == 2
 
 
+def test_stability_derivatives_of_numbers_in_one_run(monkeypatch):
+    """For numbers, one run gives the derivatives and the results, and sets the attributes as `run()` does."""
+
+    def analyze():
+        return asb.VortexLatticeMethod(
+            _airplane_with_tail(),
+            asb.OperatingPoint(velocity=20, alpha_deg=onp.array([0.0, 5.0]), beta_deg=2),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+        )
+
+    plain = analyze()
+    expected = plain.run()
+    runs = []
+    original = asb.VortexLatticeMethod.run
+    monkeypatch.setattr(
+        asb.VortexLatticeMethod, "run", lambda self: runs.append(1) or original(self)
+    )
+    vlm = analyze()
+    aero = vlm.run_with_stability_derivatives()
+    assert len(runs) == 1
+    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L", "F_g"]:
+        assert onp.asarray(aero[key]) == pytest.approx(
+            onp.asarray(expected[key]), rel=1e-13, abs=1e-13
+        ), key
+    for name in ["vortex_strengths", "forces_geometry", "moment_wind"]:
+        attribute = getattr(vlm, name)
+        assert not np._dual.contains(attribute), name
+        assert onp.asarray(attribute) == pytest.approx(
+            onp.asarray(getattr(plain, name)), rel=1e-13, abs=1e-13
+        ), name
+
+
 def _airplane_above_ground():
     """A tapered wing, a tail and a fin, all without twist."""
     airfoil = asb.Airfoil("naca2412")

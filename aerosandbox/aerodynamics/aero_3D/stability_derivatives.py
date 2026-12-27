@@ -88,9 +88,18 @@ class _StabilityDerivatives:
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
         analysis = self._sharing_geometry()
-        results = analysis.run()
-        derivatives = {}
-        if radians:
+        results = None
+        if radians and analysis._dual_run_gives_results():
+            try:
+                derivatives, results = analysis._get_dual_derivatives(
+                    coefficients, radians, with_results=True
+                )
+            except Exception:  # Such as `_dual.NoValue`; then as below
+                pass
+        if results is None:
+            results = analysis.run()
+            derivatives = {}
+        if radians and not derivatives:
             try:
                 derivatives = None
                 if not np._is_symbolic([results[key] for key in coefficients]):
@@ -175,19 +184,40 @@ class _StabilityDerivatives:
         return analysis
 
     def _get_dual_derivatives(
-        self, coefficients: list[str], radians: dict
-    ) -> dict[str, dict[str, Any]]:
+        self, coefficients: list[str], radians: dict, with_results: bool = False
+    ):
         """
         The derivatives of `_get_derivatives()`, for numbers, by one run on numbers that carry their derivatives (see
         `aerosandbox.numpy._dual`), which is faster. This raises an error if the analysis needs plain numbers somewhere.
+
+        With `with_results`, return also the results of this run, without their derivatives, and set the attributes
+        that `run()` sets, in the same way: see `_dual_run_gives_results()`.
         """
         k = len(radians)
         changes = [_dual.make(0.0, direction) for direction in _onp.eye(k)]
-        results = self._changed_by(radians, changes).run()
-        return {
+        analysis = self._changed_by(radians, changes)
+        before = dict(vars(analysis))
+        results = analysis.run()
+        derivatives = {
             name: {key: _dual.tangent_of(results[key], k)[i] for key in coefficients}
             for i, name in enumerate(radians)
         }
+        if not with_results:
+            return derivatives
+        value = lambda x: x.value if type(x) is _dual.Dual else x
+        for key, attribute in vars(analysis).items():
+            if attribute is not before.get(key):  # Set by `run()`
+                setattr(self, key, _dual.tree(value, attribute))
+        return derivatives, _dual.tree(value, results)
+
+    def _dual_run_gives_results(self) -> bool:
+        """
+        Whether the run on numbers with derivatives can also give the results, in place of `run()`: for numbers only,
+        and where all that `run()` sets are arrays, also in lists, tuples and dictionaries. Its values are those of
+        `run()`, except perhaps in the last digits (as those of the finite differences were, from one run at several
+        operating points).
+        """
+        return False
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict

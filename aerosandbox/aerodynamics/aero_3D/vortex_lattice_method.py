@@ -395,6 +395,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             results,
         )
 
+    def _dual_run_gives_results(self) -> bool:
+        """See `_StabilityDerivatives`. This saves a run: the inputs of the solution are the lattice and the operating
+        point."""
+        if self.align_trailing_vortices_with_wind:
+            return False
+        self._make_lattice()
+        inputs = [x for key, x in vars(self).items() if key != "_changes_in_one_solve"]
+        return not np._is_symbolic(
+            [inputs, list(vars(self.op_point).values())], recursive=True
+        )
+
     def _changed_by(self, radians: dict, changes) -> "VortexLatticeMethod":
         """See `_StabilityDerivatives`. The copy keeps the lattice, unless the trailing vortices follow the wind."""
         analysis = super()._changed_by(radians, changes)
