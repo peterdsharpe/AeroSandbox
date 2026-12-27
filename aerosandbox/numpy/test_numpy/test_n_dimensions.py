@@ -194,8 +194,9 @@ def test_zeros_of_a_constant_leave_out_what_they_multiply():
 
 def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     """
-    The zeros of `np.array([a, 0, 0])` are followed through the steps that CasADi computes exactly there, and sums leave
-    out what they multiply, as with a single zero. So in symmetric flight, the side force of a fuselage is left out of sums.
+    The zeros of `np.array([a, 0, 0])` are followed through the steps that CasADi computes exactly there: a result that is
+    all zeros is the constant zero, as a single zero is, and sums leave such parts out. So in symmetric flight, a fuselage
+    has no side force in the graph.
     """
     x = cas.MX.sym("x", 2)
     a, b = from_casadi(x, onp.ones(2))
@@ -203,7 +204,7 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     w[1] = b
     w[0] = 0
     y = np.cross(v, w) * b + np.sum(v * w) + v / b + onp.eye(3) @ v
-    assert to_casadi(np.sum(v * w)).is_zero() and to_casadi(np.sum(np.cross(v, w)[:2] ** 2)).is_zero()
+    assert to_casadi(np.sum(v * w)).is_zero() and to_casadi(np.cross(v, w)[:2]).is_zero()
     assert cas.jacobian(to_casadi(np.sum(y * w)), x).nnz() == 0  # [a / b + a, 0, a b^2] * [0, b, 0]
     e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
     assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
@@ -215,7 +216,7 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     aero = asb.AeroBuildup(
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
     ).fuselage_aerodynamics(fuselage)
-    assert to_casadi(np.sum(aero.F_g * [0, 1, 0])).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+    assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
 
 
 SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])

@@ -11,9 +11,13 @@ whole axes use matrices of CasADi instead, which store one column after the othe
 matrix would then have many columns, and CasADi needs memory for each of them in each derivative that contains zeros.
 
 The zeros of constants in an array of variables and numbers, such as `np.array([x, 0, 0])`, are followed through the steps
-that CasADi computes there as NumPy does, as structural zeros of a second column (`_zeros`). A sum leaves out the parts that
-are zero, such as the side force of a fuselage in symmetric flight in its induced drag, so that what they multiply drops out
-of the graph and its derivatives, as with a single zero. Everything else is translated as before, with the same numbers.
+that CasADi computes there as NumPy does, as structural zeros of a second column (`_zeros`). A result that is all zeros, such
+as the side force of a fuselage in symmetric flight, is the constant zero, and a sum leaves out the parts that are zero, so
+that what they multiply drops out of the graph and its derivatives. Everything else is translated as before.
+
+This follows CasADi's rule for a single zero: zero times a variable, or over one, is zero, also where the variable is infinite
+or NaN, or a denominator is zero, where NumPy gives NaN. With constants, the numbers are NumPy's: zero times an infinite or
+NaN constant, and zero over a zero, is NaN. CasADi does not keep the sign of zero.
 """
 
 import collections
@@ -322,6 +326,9 @@ KEEP_ZEROS = set(
     "power float_power hypot arctan2 sin tan sinh tanh arcsin arctan arcsinh arctanh floor ceil sign deg2rad radians rad2deg "
     "degrees".split()
 )
+
+
+QUOTIENTS = {"divide", "fmod", "remainder", "floor_divide"}
 
 
 def _keeps_zeros(name, args) -> bool:
@@ -712,6 +719,11 @@ def _translate(node, sparse=False):
             name = "logical_or"  # In NumPy, True + True is True
         if sparse and not _keeps_zeros(name, args):
             return None
+        x, y = (*args, None)[:2]
+        if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].nnz() == 0:
+            # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN
+            stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel()
+            return cas.DM(np.broadcast_to(np.where(stored, 0, np.nan), math.prod(shape)))
         columns = [_spread(x, shape, sparse) for x in args]
         f = ELEMENTWISE[name]
         if cas.MX in map(type, columns):
@@ -776,8 +788,12 @@ def to_casadi(x, flat=False):
                 # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
                 column = cas.repmat(column, np.size(node.value), 1)
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
-            if _is_sparse(zeros) or isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # (A list as from `np.split()`)
+            if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
+            elif zeros is not None and _is_sparse(zeros):
+                _zeros[node] = zeros
+                if zeros.nnz() == 0:  # All zeros: the constant
+                    column = cas.DM.zeros(zeros.numel())
             node.translation = column
     finally:
         _constants.clear()
