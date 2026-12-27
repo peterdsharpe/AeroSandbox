@@ -31,16 +31,18 @@ variables every 10 s (or at each sample, if these are farther apart), joined by 
 maximizes the likelihood of Gaussian errors of the voltage and the temperature with unknown standard deviations, so it
 weighs the two by no number of ours.
 
-The activation energy comes from the self-heating within Chen's runs (from 27 C to up to 55 C). The script shows how
-much worse the fit gets with half or twice the value, and fits Catenaro's cell at its three ambient temperatures for a
-second estimate.
+The activation energy comes from the self-heating within Chen's runs (from 27 C to up to 55 C). There, it is mixed
+with the dependence of the resistances on the current and on the state of charge, which the model neglects: the
+hotter runs are also those at higher currents. The script shows how much worse the fit gets with half or twice the
+value, and gives two more estimates from Catenaro's cell, both mixed with its aging: a fit at its three ambient
+temperatures, and its resistance 10 s into the 1C discharges at 5 and 25 C.
 
 Held out: Chen's discharges at C/10, and all of Catenaro's. Catenaro's cell differs from Chen's: at 1C, its voltage
 drops by about 25 mOhm times the current more in the first 10 s, and it gives about 4.5% less charge. Its tests at
 25, 35 and 5 C were made in that order, a month apart (September to November 2019), so aging and temperature are
-mixed in them. Its chambers are not Chen's either, so their heat conductances are fitted, with the cell's numbers
+mixed in them. Its chambers are not Chen's either, so their thermal conductances are fitted, with the cell's numbers
 held. All runs are reported as a simulation with `scipy.integrate.solve_ivp`, at the data's own times, and also with
-the measured temperature, which needs no heat conductance.
+the measured temperature, which needs no thermal conductance.
 """
 
 import hashlib
@@ -56,6 +58,7 @@ from scipy.optimize import brentq
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.power_battery import (
+    GAS_CONSTANT,
     BatteryCell,
     _negative_electrode_potential_LG_M50,
     _positive_electrode_potential_LG_M50,
@@ -72,15 +75,36 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
 
 
 def download(url: str, path: Path, sha256: str | None = None) -> Path:
+    """Download a file, unless it is there already, and check that it is the one that these fits used."""
     if not path.exists():
         with urllib.request.urlopen(
             urllib.request.Request(url, headers=HEADERS), timeout=120
         ) as response:
-            data = response.read()
-        if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
-            raise RuntimeError(f"{path.name} is not the published file.")
-        path.write_bytes(data)
+            path.write_bytes(response.read())
+    if sha256 is not None and hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
+        raise RuntimeError(f"{path} is not the file that these fits used.")
     return path
+
+
+# The files of these fits: Catenaro's from version 2 of their dataset (the same as in its metadata), Chen's with the
+# MD5 checksums of Zenodo's record (0bbf959c..., a09cbd8e..., f1761547...)
+SHA256 = {
+    "NMC_k1_1C_05degC.xlsx": "3feab141169dcbd7320f096b39a826dac9f148b9714bd361841d167c8cf5541c",
+    "NMC_k1_1C_25degC.xlsx": "b42a2ad343be13d6baba84ebf149ef79876ef719a067b8dcc8d4f7da9de124f6",
+    "NMC_k1_1C_35degC.xlsx": "d8349933f31ff649d6d8a51eb9c4f9aa625945c39ee920ac111a63d3224d911f",
+    "NMC_k1_2C_05degC.xlsx": "8f3c24b5000b746c045b48ba25f9d98b955772c37bfa3516207449fefc83c00c",
+    "NMC_k1_2C_25degC.xlsx": "d4b766f4b3b98405c56b7846872052a79ee8ad666503b33f02083f1666da0b1d",
+    "NMC_k1_2C_35degC.xlsx": "14cbdcf9caee0493d502e6ac552b421785c1624cee3ea865623798ae6f1b4daf",
+    "NMC_k1_3C_05degC.xlsx": "60e957fee71abb80b2f12ce89f7909a85c14b741fa1adf4b333fbe3af253334e",
+    "NMC_k1_3C_25degC.xlsx": "d517a8cda895347d62786b969f5238512ea914a480bb5b536dc5869344b9870e",
+    "NMC_k1_3C_35degC.xlsx": "0e59071c1308c113feee285a4fa27721c775fcc0a9504392c7f4d616aecb0c2a",
+    "NMC_k1_5C_05degC.xlsx": "0786864dff33d33e40a7d7184a70046e4ba0b754b40a5cfe0f2a0bf6e051dcf3",
+    "NMC_k1_5C_25degC.xlsx": "a4a45800742500ef6e78c03cb69f9ef6ae014907d1e07c7f236e7cb27fc80f5a",
+    "NMC_k1_5C_35degC.xlsx": "79b1d7088a231421fc20d4673afb3141b291f9aae828cd32cb73acf1d65f7f37",
+    "LGM50_cell02.csv": "650e7f9ac5217b4db158047e50b6b464100b13f4859002421114edebca629b35",
+    "LGM50_cell03.csv": "fcc13423786d6044f3ec41b1b278fb1d42ff55018666be743243f7c34b1b98cb",
+    "LGM50_cell04.csv": "e1cbb60e79911824d5559f12db8e8ecdd4781d077a45f5b1ecbcf103aa271d9e",
+}
 
 
 ### Catenaro and Onori's discharges of cell 1, and Chen et al.'s three cells
@@ -92,17 +116,17 @@ catenaro = json.loads(
 )
 assert catenaro["data_licence"]["short_name"] == "CC BY 4.0"
 for file in catenaro["files"]:
-    name = file["filename"]
-    if name.startswith("NMC_k1_") and "_0_05C_" not in name:
+    if file["filename"] in SHA256:
         download(
             file["content_details"]["download_url"],
-            folder / name,
-            file["content_details"]["sha256_hash"],
+            folder / file["filename"],
+            SHA256[file["filename"]],
         )
 for cell in ("02", "03", "04"):
     download(
         f"https://zenodo.org/api/records/4032561/files/LGM50_cell{cell}.csv/content",
         folder / f"LGM50_cell{cell}.csv",
+        SHA256[f"LGM50_cell{cell}.csv"],
     )
 pybamm = "https://raw.githubusercontent.com/pybamm-team/PyBaMM/f0c3b29de4d478ca7f0a12c40fdc9879f4bfd57f/packages/pybamm/src/pybamm/input/parameters/lithium_ion/data"
 
@@ -188,9 +212,9 @@ def make_cell(p) -> BatteryCell:
     )
 
 
-def get_heat_conductance(run, parameters):
+def get_thermal_conductance(run, parameters):
     """That of the run's chamber, which belongs to the installation, not to the cell."""
-    return parameters[f"heat_conductance in {run['chamber']}"]
+    return parameters[f"thermal_conductance in {run['chamber']}"]
 
 
 def simulate(run, parameters, measured_temperature: bool = False):
@@ -201,7 +225,7 @@ def simulate(run, parameters, measured_temperature: bool = False):
     cell = make_cell(parameters)
     environment = dict(
         ambient_temperature=run["ambient_temperature"],
-        heat_conductance=get_heat_conductance(run, parameters),
+        thermal_conductance=get_thermal_conductance(run, parameters),
     )
 
     def get_rates(t, y):
@@ -236,13 +260,13 @@ def fit(
     fitted: list[dict], fixed: dict | None = None, guesses: dict | None = None
 ) -> tuple[dict, float]:
     """
-    Fit the cell and the heat conductance of each chamber to some runs, with the numbers in `fixed` held. Return all
+    Fit the cell and the thermal conductance of each chamber to some runs, with the numbers in `fixed` held. Return all
     numbers, and the negative logarithm of the likelihood per point.
     """
     fixed = fixed or {}
     guesses = {
         **GUESSES,
-        **{f"heat_conductance in {run['chamber']}": 0.1 for run in fitted},
+        **{f"thermal_conductance in {run['chamber']}": 0.1 for run in fitted},
         **(guesses or {}),
     }
     opti = asb.Opti()
@@ -272,7 +296,7 @@ def fit(
             temperature=temperature,
             rc_voltages=[rc_voltage],
             ambient_temperature=run["ambient_temperature"],
-            heat_conductance=get_heat_conductance(run, parameters),
+            thermal_conductance=get_thermal_conductance(run, parameters),
         )
         for variable, rate in [
             (state_of_charge, performance["state_of_charge_rate"]),
@@ -318,9 +342,9 @@ def describe(parameters: dict) -> str:
         f"(tau = {p['rc_resistance'] * p['rc_capacitance']:.0f} s), E_a = {p['activation_energy'] / 1e3:.1f} kJ/mol, "
         f"m c_p = {p['heat_capacity']:.1f} J/K, "
         + ", ".join(
-            f"hA {key.removeprefix('heat_conductance ')} = {value:.3f} W/K"
+            f"hA {key.removeprefix('thermal_conductance ')} = {value:.3f} W/K"
             for key, value in p.items()
-            if key.startswith("heat_conductance")
+            if key.startswith("thermal_conductance")
         )
     )
 
@@ -350,7 +374,29 @@ others, _ = fit(
 print("Fitted, instead, to Catenaro's cell 1 at 1 to 3C and 5, 25 and 35 C:")
 print("    " + describe(others))
 
-### Catenaro's chambers are not Chen's: their heat conductances, for the cell of Chen's fit
+### A third, from the voltage drop of Catenaro's cell 10 s into its 1C discharges at 5 and 25 C, at the cell's own
+# starting temperatures; (U - V) / I is then mostly R_0, with a little of the RC pair
+def get_resistance_after_10_s(run) -> float:
+    i = np.searchsorted(run["time"], 10)
+    open_circuit = open_circuit_voltage_LG_M50(run["initial_state_of_charge"])
+    return (open_circuit - run["voltage"][i]) / run["current"]
+
+
+cold, warm = (
+    next(r for r in catenaro if r["name"] == f"Catenaro, 1C, {celsius} C")
+    for celsius in (5, 25)
+)
+activation_energy = (
+    GAS_CONSTANT
+    * np.log(get_resistance_after_10_s(cold) / get_resistance_after_10_s(warm))
+    / (1 / cold["temperature"][0] - 1 / warm["temperature"][0])
+)
+print(
+    f"From Catenaro's resistances 10 s into 1C, at 5 and 25 C: E_a = {activation_energy / 1e3:.1f} kJ/mol "
+    f"({1e3 * get_resistance_after_10_s(cold):.1f} and {1e3 * get_resistance_after_10_s(warm):.1f} mOhm)"
+)
+
+### Catenaro's chambers are not Chen's: their thermal conductances, for the cell of Chen's fit
 chambers, _ = fit(
     [r for r in catenaro if r["current"] < 20], {k: parameters[k] for k in CELL}, others
 )

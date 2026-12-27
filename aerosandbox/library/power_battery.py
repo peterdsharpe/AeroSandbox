@@ -38,13 +38,14 @@ class BatteryCell(AeroSandboxObject):
 
         R(T) = R(T_ref) exp[E_a / R_gas (1 / T - 1 / T_ref)]
 
-    The cell's temperature is lumped (Horton et al., Eq. 12), with the heat of Bernardi, Pawlikowski and Newman (J.
-    Electrochem. Soc. 132, 1985), irreversible and reversible:
+    The cell's temperature is lumped (Horton et al., Eq. 12). Its heat is what the resistors dissipate, plus the
+    reversible heat of Bernardi, Pawlikowski and Newman (J. Electrochem. Soc. 132, 1985):
 
-        m c_p dT/dt = q - hA (T - T_ambient),    q = I (U - V) - I T dU/dT
+        m c_p dT/dt = q - hA (T - T_ambient),    q = I^2 R_0(T) + sum_k v_k^2 / R_k(T) - I T dU/dT
 
-    I (U - V) = I^2 R_0 + I sum_k v_k: the RC pairs heat the cell too, while the current flows. (So the energy that
-    their capacitors take up counts as heat then, and not when it is released after the current stops.)
+    The dissipation is never negative, also when the current reverses, and an RC pair heats the cell while it relaxes
+    after the current stops. The power from the chemistry goes to the terminals, to this heat, and to the energy
+    stored in the capacitors: I U = I V + (q + I T dU/dT) + d/dt sum_k (C_k v_k^2 / 2).
 
     This neglects hysteresis, aging, self-discharge, coulombic losses, the dependence of the resistances on the current
     (Butler-Volmer), the steep drop of the voltage near the end of a discharge at high currents, the difference in
@@ -87,7 +88,7 @@ class BatteryCell(AeroSandboxObject):
     --------
     One cell of the LG M50 at 1C (5 A), half charged, cooled as in a thermal chamber:
 
-    >>> environment = dict(ambient_temperature=298.15, heat_conductance=0.1)
+    >>> environment = dict(ambient_temperature=298.15, thermal_conductance=0.1)
     >>> states = dict(state_of_charge=0.5, temperature=298.15, rc_voltages=[0.02])
     >>> cell = LG_M50.performance(current=5, **states, **environment)
     >>> voltage, heat = cell["voltage"], cell["heat"]
@@ -144,7 +145,7 @@ class BatteryCell(AeroSandboxObject):
         rc_voltages: Sequence[Vectorizable] = (),
         *,
         ambient_temperature: Vectorizable,
-        heat_conductance: Vectorizable,
+        thermal_conductance: Vectorizable,
     ) -> dict[str, Any]:
         """
         Compute the voltage, the heat, and the rates of change of the states of the cell.
@@ -161,7 +162,7 @@ class BatteryCell(AeroSandboxObject):
             The voltage across each RC pair, v_k [V], positive in discharge. One for each pair.
         ambient_temperature : Vectorizable
             That of the surroundings, T_ambient [K].
-        heat_conductance : Vectorizable
+        thermal_conductance : Vectorizable
             That from the cell to its surroundings, hA [W/K]. It depends on how the cell is installed and cooled, so it
             is not one of the cell's attributes.
 
@@ -175,6 +176,7 @@ class BatteryCell(AeroSandboxObject):
             - "heat" : that the cell makes, q [W]
             - "open_circuit_voltage" : U(s, T) [V]
             - "series_resistance" : R_0(T) [ohm]
+            - "rc_resistances" : R_k(T) for each RC pair, a list [ohm]. At a steady current I, v_k settles at I R_k(T).
             - "state_of_charge_rate" : ds/dt [1/s]
             - "temperature_rate" : dT/dt [K/s]
             - "rc_voltage_rates" : dv_k/dt for each RC pair, a list [V/s]
@@ -190,6 +192,7 @@ class BatteryCell(AeroSandboxObject):
             * (1 / temperature - 1 / self.reference_temperature)
         )
         series_resistance = self.series_resistance * arrhenius
+        rc_resistances = [resistance * arrhenius for resistance in self.rc_resistances]
 
         entropic_coefficient = (
             0
@@ -202,7 +205,8 @@ class BatteryCell(AeroSandboxObject):
         )
         voltage = open_circuit_voltage - current * series_resistance - sum(rc_voltages)
         heat = (
-            current * (open_circuit_voltage - voltage)
+            current**2 * series_resistance
+            + sum(v**2 / resistance for v, resistance in zip(rc_voltages, rc_resistances))
             - current * temperature * entropic_coefficient
         )
         return {
@@ -211,15 +215,16 @@ class BatteryCell(AeroSandboxObject):
             "heat": heat,
             "open_circuit_voltage": open_circuit_voltage,
             "series_resistance": series_resistance,
+            "rc_resistances": rc_resistances,
             "state_of_charge_rate": -current / self.capacity,
             "temperature_rate": (
-                heat - heat_conductance * (temperature - ambient_temperature)
+                heat - thermal_conductance * (temperature - ambient_temperature)
             )
             / self.heat_capacity,
             "rc_voltage_rates": [
-                (current - v / (resistance * arrhenius)) / capacitance
+                (current - v / resistance) / capacitance
                 for v, resistance, capacitance in zip(
-                    rc_voltages, self.rc_resistances, self.rc_capacitances
+                    rc_voltages, rc_resistances, self.rc_capacitances
                 )
             ],
         }
@@ -236,7 +241,9 @@ def open_circuit_voltage_LG_M50(state_of_charge: Vectorizable) -> Vectorizable:
     between their limits in Chen et al.'s Table VII: from 0.0279 (empty) to 0.9014 (full) in the negative electrode,
     and from 0.9084 to 0.2661 in the positive one.
 
-    Both fits are smooth for all states of charge. They give 2.50 V at a state of charge of 0, and 4.19 V at 1. Against
+    Both fits are smooth for all states of charge, but meant for those from 0 to 1. Above 1, the voltage rises
+    gently (4.47 V at 1.2); below 0, it falls steeply (-0.55 V at -0.05, -17 V at -0.1), which an optimizer may
+    reach between its steps if `state_of_charge >= 0` is a constraint. They give 2.50 V at a state of charge of 0, and 4.19 V at 1. Against
     the measured potentials of the electrodes (in PyBaMM, between these stoichiometries), the fit of the graphite has
     an RMS error of 10 mV, and is up to 0.10 V off near empty; that of the NMC, 3 mV and up to 9.5 mV
     (`studies/BatteryCellFits/make_fit.py`).
@@ -285,12 +292,12 @@ def _positive_electrode_potential_LG_M50(y: Vectorizable) -> Vectorizable:
 LG_M50 = BatteryCell(
     capacity=5.002 * 3600,
     open_circuit_voltage=open_circuit_voltage_LG_M50,
-    series_resistance=0.03927,
-    rc_resistances=[0.0251],
-    rc_capacitances=[2.268e4],  # A time constant of 570 s
-    activation_energy=16.33e3,
+    series_resistance=0.03979,
+    rc_resistances=[0.02552],
+    rc_capacitances=[2.518e4],  # A time constant of 640 s
+    activation_energy=16.86e3,
     reference_temperature=298.15,
-    heat_capacity=118.6,
+    heat_capacity=107.7,
 )
 """
 An LG M50 cell (INR21700-M50, 5 A h; NMC 811 and graphite with SiOx), fitted to measured discharges.
@@ -298,16 +305,24 @@ An LG M50 cell (INR21700-M50, 5 A h; NMC 811 and graphite with SiOx), fitted to 
 The open-circuit voltage is `open_circuit_voltage_LG_M50()`. The other numbers are fitted in
 `studies/BatteryCellFits/make_fit.py` to three cells of Chen et al. (Zenodo, doi:10.5281/zenodo.4032561, CC BY 4.0),
 discharged at C/2, 1C and 1.5C at about 27 C, from full to 2.5 V, with voltage and skin temperature. In Chen's chamber,
-the heat conductance from the cell was 0.064 W/K; it belongs to the installation, so give your own to `performance()`.
+the thermal conductance from the cell was 0.067 W/K; it belongs to the installation, so give your own to
+`performance()`.
 
-- On these runs, the voltage's RMS error is 20 mV (13 mV over the first 90% of each discharge, 15 to 43 mV over its
-  last 10%, where the voltage drops steeply), and the temperature rise at the end is within 5 K of 7 to 32 K.
-- Held out, the same cells at C/10: 22 to 28 mV, or 10 mV over the first 90%. Near empty, the fit of the open-circuit
-  voltage is up to 0.1 V off.
-- The activation energy comes from the warming within these runs, by up to 28 K. Fitted, instead, to another LG M50 at
-  5, 25 and 35 C (Catenaro and Onori, Mendeley Data, doi:10.17632/kxsbr4x3j2.2, CC BY 4.0), it is 13.3 kJ/mol, so
-  take it as uncertain by about 3 kJ/mol.
-- That other cell, held out, is 190 mV off (RMS of its runs at 1 to 3C), and 340 mV off at 5C. At 1C, its voltage
+- On these runs, the voltage's error is 20 mV RMS overall, and 13 to 28 mV RMS per run: 14 mV over the first 90% of
+  each discharge, and 15 to 43 mV over its last 10%, where the voltage drops steeply. The temperature rise at the end
+  is within 5 K of the measured 7 to 32 K.
+- Held out, the same cells at C/10: 22 to 28 mV RMS, or 10 mV over the first 90%. Near empty, the fit of the
+  open-circuit voltage is up to 0.1 V off.
+- The temperature is that of the skin, in Chen's fixture. The fitted heat capacity, 108 J/K, is about 1.5 times that
+  of the bare cell (68 g), so in fast changes, such as a short hover, the core warms faster than this temperature: a
+  limit on it is not conservative there.
+- The activation energy is poorly known: about 9 to 17 kJ/mol. The value here comes from the warming within Chen's
+  runs, by up to 28 K, where it is mixed with the dependence of the resistances on the current and the state of
+  charge, which the model neglects. Another LG M50 at 5, 25 and 35 C (Catenaro and Onori, Mendeley Data,
+  doi:10.17632/kxsbr4x3j2.2, CC BY 4.0) gives 13.7 kJ/mol in a fit, and 9 to 11 from its voltage drop after 10 s at
+  1C, both mixed with its aging between the tests. At 5 C, the resistances are thus uncertain by about 20%: with
+  9 kJ/mol, they would be 20% lower.
+- That other cell, held out, is 190 mV off (RMS of its runs at 1 to 3C), and 350 mV off at 5C. At 1C, its voltage
   drops by about 25 milliohms times the current more in the first 10 s, and it gives 4.5% less charge. Cells of the same
   type can differ this much: for an accurate model, fit your own cells, as the study does.
 

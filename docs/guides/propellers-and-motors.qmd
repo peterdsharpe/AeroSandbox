@@ -237,38 +237,64 @@ The battery above has a fixed voltage. A real one has less as it empties, and it
 ```{python}
 from aerosandbox.library.power_battery import LG_M50
 
-installation = dict(ambient_temperature=273.15 + 5, heat_conductance=0.064)  # K, W/K
+installation = dict(ambient_temperature=273.15 + 5, thermal_conductance=0.067)  # K, W/K
+n_series = 3
+
+
+def fly(cell_model, state_of_charge):
+    """The pack and one cell at a steady 2 N, after the RC voltage has settled."""
+    rc_voltage = 0.0
+    for _ in range(5):  # The RC voltage settles at current * R_1(T), and the current depends on it
+        states = dict(
+            state_of_charge=state_of_charge,
+            temperature=273.15 + 5,
+            rc_voltages=[rc_voltage],
+        )
+        at_rest = cell_model.performance(current=0, **states, **installation)
+        pack = motor_propeller_battery_performance(
+            propeller=propeller,
+            op_point=flight,
+            thrust=thrust,
+            **{
+                **motor_and_battery,
+                "battery_voltage": n_series
+                * (at_rest["open_circuit_voltage"] - rc_voltage),
+                "battery_resistance": n_series * at_rest["series_resistance"],
+            },
+        )
+        cell = cell_model.performance(pack["battery current"], **states, **installation)
+        rc_voltage = pack["battery current"] * cell["rc_resistances"][0]
+    return pack, cell
+
 
 print("Charge   Throttle   Cell voltage   Heat per cell")
-for state_of_charge in [0.9, 0.6, 0.35]:
-    states = dict(
-        state_of_charge=state_of_charge, temperature=273.15 + 5, rc_voltages=[0]
-    )
-    at_rest = LG_M50.performance(current=0, **states, **installation)
-    pack = motor_propeller_battery_performance(
-        propeller=propeller,
-        op_point=flight,
-        thrust=thrust,
-        **{
-            **motor_and_battery,
-            "battery_voltage": 3 * at_rest["open_circuit_voltage"],
-            "battery_resistance": 3 * at_rest["series_resistance"],
-        },
-    )
-    cell = LG_M50.performance(current=pack["battery current"], **states, **installation)
+for state_of_charge in [0.9, 0.8, 0.7]:
+    pack, cell = fly(LG_M50, state_of_charge)
     print(
         f"{state_of_charge:6.0%} {pack['throttle']:10.0%} "
         f"{cell['voltage']:12.2f} V {cell['heat']:13.2f} W"
     )
 ```
 
-With less charge, the throttle has to rise. Below about a third, this cold pack can't give 2 N any more: it would need a throttle of more than 100%.
+With less charge, the throttle has to rise. Below about 60%, this cold pack can't give 2 N any more: it would need a throttle of more than 100%.
 
-The open-circuit voltage and the series resistance don't depend on the current, so get them first, with a current of zero, and then the cell's results at the pack's current. For a pack of `n_series` cells in series and `n_parallel` in parallel, give `n_series` times the voltage and `n_series / n_parallel` times the resistance, and divide the current by `n_parallel`.
+The open-circuit voltage and the series resistance don't depend on the current, so get them first, with a current of zero, and then the cell's results at the pack's current. For a pack of `n_series` cells in series and `n_parallel` in parallel that feeds `n_motors` motors, give `motor_propeller_battery_performance()` a voltage of `n_series` times (the open-circuit voltage minus the RC voltages) and a resistance of `n_motors * n_series / n_parallel` times the series resistance, and give the cell `n_motors / n_parallel` times its current.
 
-Over a flight, the state of charge, the temperature and the voltage of the capacitor are states: in an `asb.Opti`, make each a variable at each time, and give `opti.constrain_derivative()` its rate, such as `cell["state_of_charge_rate"]`. Write the cell's limits as constraints, for example `cell["voltage"] >= 3`: the model clips nothing. The cell's heat conductance belongs to how it is installed and cooled, so it is an argument, not part of `LG_M50`.
+How much the cold matters is uncertain: the data allow an activation energy, which sets how fast the resistances grow in the cold, from about 9 to 17 kJ/mol. `LG_M50` has one near the top of that range. At the bottom, the resistances at 5 °C are 20% lower:
 
-On the three cells that it was fitted to, from C/2 to 1.5C, the voltage of `LG_M50` is within 20 mV (RMS), and the temperature rise within 5 K. Another LG M50 cell, from other tests, is 190 mV off: it has more resistance and 4.5% less charge. Cells of one type can differ that much, so fit your own cells for an accurate model, with [the study](https://github.com/peterdsharpe/AeroSandbox/tree/HEAD/studies/BatteryCellFits) as a start.
+```{python}
+import dataclasses
+
+low_end = dataclasses.replace(LG_M50, activation_energy=9e3)  # J/mol
+pack, cell = fly(low_end, 0.6)
+print(f"Throttle at 60% charge: {pack['throttle']:.0%}")
+```
+
+So the charge at which the throttle runs out is uncertain by about 15 points. Measure your own cells in the cold if it matters.
+
+Over a flight, the state of charge, the temperature and the voltage of the capacitor are states: in an `asb.Opti`, make each a variable at each time, and give `opti.constrain_derivative()` its rate, such as `cell["state_of_charge_rate"]`. Write the cell's limits as constraints, for example `cell["voltage"] >= 3`: the model clips nothing. The cell's thermal conductance belongs to how it is installed and cooled, so it is an argument, not part of `LG_M50`.
+
+On the three cells that it was fitted to, from C/2 to 1.5C, the voltage of `LG_M50` is off by 20 mV RMS overall (13 to 28 mV per run, up to 43 mV in the last tenth of a discharge), and its temperature rise by less than 5 K. Another LG M50 cell, from other tests, is 190 mV off: it has more resistance and 4.5% less charge. Cells of one type can differ that much, so fit your own cells for an accurate model, with [the study](https://github.com/peterdsharpe/AeroSandbox/tree/HEAD/studies/BatteryCellFits) as a start.
 
 ## Mass of the motor
 

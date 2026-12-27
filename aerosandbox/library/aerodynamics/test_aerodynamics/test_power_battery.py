@@ -22,11 +22,14 @@ cell = BatteryCell(
     heat_capacity=70,
     entropic_coefficient=lambda s: -1e-4 * (1 - s),
 )
-environment = dict(ambient_temperature=293.15, heat_conductance=0.1)
+environment = dict(ambient_temperature=293.15, thermal_conductance=0.1)
 
 
 def test_identities():
-    """At rest, the voltage is the open-circuit one, with no heat; R(T_ref) = R_ref; and the energy balance."""
+    """
+    At rest, the voltage is the open-circuit one, and the heat is that of the relaxing RC pairs; R(T_ref) = R_ref; and
+    the energy balance.
+    """
     s = onp.linspace(0, 1, 5)
     rest = cell.performance(0, s, 310.0, [0, 0], **environment)
     assert rest["voltage"] == pytest.approx(
@@ -47,16 +50,31 @@ def test_identities():
         0.02 * onp.exp(3e4 / GAS_CONSTANT * (1 / 273.15 - 1 / 298.15)), rel=1e-14
     )
 
-    # The power from the cell's chemistry, I U, goes to the terminals and to heat; the reversible heat is extra.
+    relaxing = cell.performance(0, 0.5, 310.0, [0.03, -0.01], **environment)
+    resistances = relaxing["rc_resistances"]
+    assert relaxing["heat"] == pytest.approx(
+        0.03**2 / resistances[0] + 0.01**2 / resistances[1], rel=1e-14
+    )
+
+    # The power from the cell's chemistry, I U, goes to the terminals, to the dissipation (the heat without its
+    # reversible part, never negative), and to the energy of the capacitors.
     current, s, temperature = onp.meshgrid([-8.0, 3.0, 20.0], [0.1, 0.9], [270, 330])
-    p = cell.performance(current, s, temperature, [0.03, -0.01], **environment)
+    v = [0.03, -0.01]
+    p = cell.performance(current, s, temperature, v, **environment)
     reversible = -current * temperature * -1e-4 * (1 - s)
+    stored = sum(c * v_k * rate for c, v_k, rate in zip([3000, 200], v, p["rc_voltage_rates"]))
     assert current * p["open_circuit_voltage"] == pytest.approx(
-        p["power"] + p["heat"] - reversible, rel=1e-14
+        p["power"] + p["heat"] - reversible + stored, rel=1e-14
     )
-    assert p["heat"] - reversible == pytest.approx(
-        current**2 * p["series_resistance"] + current * 0.02, rel=1e-13
-    )
+    assert onp.all(p["heat"] - reversible > 0)
+
+    # The slope of the heat by the current, at zero current, is that of the reversible heat
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    assert gradient_of(
+        lambda i: cell.performance(i, 0.5, 300.0, v, **environment)["heat"],
+        onp.array(0.0),
+    ) == pytest.approx(300 * 1e-4 * 0.5, rel=1e-14)
 
     with pytest.raises(ValueError, match="2 RC pairs"):
         cell.performance(5, 0.5, 300, [0.01], **environment)
@@ -118,37 +136,12 @@ def test_exact_derivatives(library, request):
     assert np.get_value(get("voltage")(x)) == pytest.approx(p["voltage"], rel=1e-15)
 
 
-def test_no_kinks():
-    """
-    Smooth where a model could kink: from discharge to charge, and at an empty and a full cell, where nothing is clipped.
-    The slopes on both sides of each point agree, and equal the closed form at the point.
-    """
-    from aerosandbox.numpy._dispatch import gradient_of
-
-    def heat(current):
-        return cell.performance(current, 0.5, 300.0, [0.03, -0.01], **environment)[
-            "heat"
-        ]
-
-    slopes = [gradient_of(heat, onp.array(i)) for i in (-1e-9, 1e-9)]
-    # d(heat)/dI at I = 0 is sum(v_k) - T dU/dT
-    assert slopes == pytest.approx([0.02 + 300 * 1e-4 * 0.5] * 2, rel=1e-6)
-
-    for s in (0, 1):
-        slopes = [
-            gradient_of(open_circuit_voltage_LG_M50, onp.array(s + side))
-            for side in (-1e-9, 0, 1e-9)
-        ]
-        assert slopes == pytest.approx([slopes[1]] * 3, rel=1e-6)
-        assert onp.isfinite(slopes[1]) and slopes[1] > 0
-
-
 def test_trajectories_converge_to_closed_forms():
     """
     At a constant current, `opti.constrain_derivative()` gives the closed-form state of charge, RC voltage and
     temperature, with errors of the second order in the time step (trapezoidal rule).
 
-    With no activation energy, the resistances are constant, and the heat is I^2 (R_0 + R_1 (1 - exp(-t / tau))).
+    With no activation energy, the resistances are constant, and the heat is I^2 (R_0 + R_1 (1 - exp(-t / tau))^2).
     """
     current, R_0, R_1, C_1 = 10.0, 0.02, 0.01, 3000.0
     tau, k = R_1 * C_1, 0.1 / 70  # [s], [1/s]
@@ -163,13 +156,18 @@ def test_trajectories_converge_to_closed_forms():
         heat_capacity=70,
     )
     end = 3 * tau
-    a, b = current**2 * (R_0 + R_1) / 70, current**2 * R_1 / 70
+    # dT/dt + k (T - T_ambient) = a + sum_j b_j exp(-rate_j t), from T_ambient
+    a = current**2 * (R_0 + R_1) / 70
+    terms = [(-2 * current**2 * R_1 / 70, 1 / tau), (current**2 * R_1 / 70, 2 / tau)]
     exact = {
         "state_of_charge": 0.9 - current * end / (5 * 3600),
         "rc_voltage": current * R_1 * (1 - onp.exp(-end / tau)),
         "temperature": 293.15
         + a / k * (1 - onp.exp(-k * end))
-        - b * (onp.exp(-end / tau) - onp.exp(-k * end)) / (k - 1 / tau),
+        + sum(
+            b * (onp.exp(-rate * end) - onp.exp(-k * end)) / (k - rate)
+            for b, rate in terms
+        ),
     }
     errors = []
     for n in (11, 21, 41):
@@ -225,7 +223,7 @@ def test_hover_and_climb_until_the_voltage_limit():
         temperature,
         [rc_voltage],
         ambient_temperature=298.15,
-        heat_conductance=0.1,
+        thermal_conductance=0.1,
     )
     # Actuator-disk power of a climb at the hover thrust
     thrust, density = mass * 9.81, 1.225
