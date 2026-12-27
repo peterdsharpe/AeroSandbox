@@ -274,6 +274,9 @@ def test_forces_of_wings_and_fuselage_add_up():
         aero["wing_aero"]
     with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
         aero.get("wing_aero", [])
+    with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
+        _ = "wing_aero" in aero  # No silent False for code written for 4.x
+    assert "wing_aero_components" in aero and "not a result" not in aero
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
         of_wings = sum(np.array(getattr(wing, key)) for wing in wings)
         of_fuselage = np.array(getattr(fuselage, key))
