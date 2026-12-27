@@ -28,7 +28,10 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
 )
+import copy
+
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import Scalar
 import warnings
@@ -256,13 +259,15 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
-        if (
-            solve
-            and given_vortex_strengths is None
-            and not self.opti_provided
-            and find_in(self, np.library_of) == "dual"
-        ):
-            return self._run_on_numbers_with_derivatives()
+        if solve and given_vortex_strengths is None and not self.opti_provided:
+            library = find_in(self, np.library_of)
+            if library == "dual":
+                return self._run_on_numbers_with_derivatives()
+            # Tensors whose values are known, so not in `jax.jit()`
+            if library in ("torch", "jax") and not find_in(
+                self, lambda x: np.is_symbolic(x) or None
+            ):
+                return self._run_on_tensors()
 
         # If False, the outer optimization problem is expected to constrain the residuals to zero
         self.solve = solve and not self.opti_provided and given_vortex_strengths is None
@@ -762,13 +767,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             CL_over_CD=self.CL_over_CD,
         )
 
-    def _has_exact_derivatives(self) -> bool:
-        """
-        With numbers, see `_run_on_numbers_with_derivatives()`. Its solver gives no derivatives by inputs that are not its
-        own, so tensors of PyTorch and JAX get differences. See `_StabilityDerivatives`.
-        """
-        return find_in(self, np.library_of) in (None, "dual") and not self.opti_provided
-
     def _run_on_numbers_with_derivatives(self) -> dict[str, Any]:
         """
         `run()` for numbers with derivatives (see `aerosandbox.numpy._dual`): solve with plain numbers, and get the
@@ -823,6 +821,41 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             }
         )
         return _map_arrays(total, results, ("dual",))
+
+    def _get_equations(self, results: dict) -> tuple | None:
+        """With `opti=`, its residuals are equations of the user's problem, for the vortex strengths. See `_StabilityDerivatives`."""
+        if not self.opti_provided:
+            return None
+        return results["residuals"], self.vortex_strengths
+
+    def _run_on_tensors(self) -> dict[str, Any]:
+        """
+        `run()` for tensors of PyTorch or JAX: solve with numbers, and give the solution its derivatives by the tensors from
+        its equations, with `np.differentiate_root()`: two Newton steps, in the library of the tensors, with the Jacobian
+        by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
+        and second derivatives, also in forward mode, as for the stability derivatives.
+        """
+        numbers = get_numbers(self)
+        numbers.run()
+
+        def get_residuals(analysis, vortex_strengths):
+            analysis = copy.copy(analysis)
+            analysis._given_vortex_strengths = vortex_strengths
+            return analysis.run()["residuals"]
+
+        strengths = numbers.vortex_strengths
+        jacobian = jacobian_of(lambda s: get_residuals(numbers, s), strengths)
+        self._given_vortex_strengths = np.differentiate_root(
+            lambda s: get_residuals(self, s), strengths, jacobian
+        )
+        try:
+            results = self.run()
+        finally:
+            del self._given_vortex_strengths
+        self.__dict__.update(
+            {k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")}
+        )
+        return results
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

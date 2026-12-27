@@ -230,14 +230,23 @@ class _Block(cas.Callback):
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
-            (Y, J, *_), sweep = newest_runs.get(
-                bytes(arg[0]), *self.key, needs_sweep=needs_sweep
-            )
+            # If the third derivatives were needed here, the second ones are known already
+            tensors = newest_runs.tensors.get((bytes(arg[0]), *self.key))
+            if needs_sweep and tensors is not None:
+                Y, J, D2, _ = tensors
+            else:
+                (Y, J, *_), sweep = newest_runs.get(
+                    bytes(arg[0]), *self.key, needs_sweep=needs_sweep
+                )
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
                 if self.n_directions > 0:
-                    H, dX = sweep.hessian(g[0].T), read(4, n_inputs)[:, active]
+                    if tensors is not None:
+                        H = np.einsum("pijo,op->pij", D2, g[0])
+                    else:
+                        H = sweep.hessian(g[0].T)
+                    dX = read(4, n_inputs)[:, active]
                     result[:, active] = np.einsum("nij,djn->din", H, dX)
                     g = read(6, n_outputs)  # From here on, the changes of g
                 result[:, active] += np.einsum("nio,don->din", J, g)
