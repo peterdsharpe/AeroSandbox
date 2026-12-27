@@ -309,12 +309,18 @@ class _WingPanels:
         # The panels' loads at the strips (strips x panels), linear between the panels' middles on the same side: for the
         # load that other wings of a group induce on this one (`_Wake`)
         if wing.symmetric:
-            self.to_strips = sum(
-                _placement(onp.flatnonzero(strips["side"] == s), n_strips)
-                @ _hat_weights(strip_positions[onp.flatnonzero(strips["side"] == s)], middle_positions)
-                @ _placement(offset + onp.arange(k), 2 * k + 1).T
-                for s, offset in ((1, 0), (-1, k))
-            )
+            # Both sides' strips are at the same positions (as `weights` above has it): one interpolation, put in place for
+            # the right side's panels and for the left side's, and the rows in the strips' order
+            on_sides = [onp.flatnonzero(onp.asarray(strips["side"]) == s) for s in (1, -1)]
+            hat = _hat_weights(strip_positions[on_sides[0]], middle_positions)
+            m = len(on_sides[0])
+            self.to_strips = np.concatenate(
+                [
+                    np.concatenate([hat, onp.zeros((m, k + 1))], axis=1),
+                    np.concatenate([onp.zeros((m, k)), hat, onp.zeros((m, 1))], axis=1),
+                ],
+                axis=0,
+            )[onp.argsort(onp.concatenate(on_sides))]
         else:
             self.to_strips = _hat_weights(strip_positions, middle_positions)
             if n_b:
@@ -341,8 +347,9 @@ class _WingPanels:
         # A vortex sheet has a finite mean wash over any strip, also where its end meets the strip's end.
         n_v, n_p = D.shape
         # (A bridge between two halves joins its vertices' sheets by its weight only, in `_Wake`: here, it is no neighbour.)
-        real = onp.arange(n_p) < self.n_real
-        adjacent = [onp.flatnonzero(D[v] * real) if onp.any(D[v] * real) else onp.flatnonzero(D[v]) for v in range(n_v)]
+        real = D * (onp.arange(n_p) < self.n_real)
+        vertex_of, panel_of = onp.nonzero(onp.where(onp.any(real, axis=1, keepdims=True), real, D))  # By vertex, then panel
+        adjacent = onp.split(panel_of, onp.cumsum(onp.bincount(vertex_of, minlength=n_v))[:-1])
         self.sheet_a = middles[onp.array([a[0] for a in adjacent])]
         # The middle of the second panel, or the vertex itself (after the panels' middles)
         self.sheet_b = np.concatenate([middles, self.vertices])[onp.array([a[1] if len(a) > 1 else n_p + v for v, a in enumerate(adjacent)])]
