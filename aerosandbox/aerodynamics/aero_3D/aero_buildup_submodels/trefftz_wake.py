@@ -80,6 +80,9 @@ class _WingPanels:
         # Whether a wing with `symmetric=False` runs from one side to the other: True, False, or unknown (it depends on
         # variables). If it may, the wake has the finer panels of two halves, and the strips of each half load its own.
         two_halves = p["has_two_halves"]
+        # Where the root's quarter chord is in y: y_le + c x_y / 4 (`_junctions`)
+        self.root_leading_edge_y = wing.xsecs[0].xyz_le[1]
+        self.root_chord_direction_y = p["frames"][0][0, 1]
         may_have_two_halves = two_halves is not False
         n_strips = len(strips["side"])
         # Cosine spacing over the span, with the collocation points at the middles in the angle (Multhopp, Lan): with
@@ -308,15 +311,24 @@ def _junctions(panels: list["_WingPanels"]) -> tuple[list[list[int]], list[list[
         return 1 - result
 
     # A symmetric wing's root is an end only where there is a gap between both sides (beyond 1 % of its chord, fully
-    # beyond 2 %): otherwise its circulation goes on into the other side
-    has_gap = [
-        _smooth_step((pn.left[0][1] ** 2 / (0.01 * pn.chord[0]) ** 2 - 1) / 3) if pn.bridge_row is not None else 0.0
-        for pn in panels
-    ]
+    # beyond 2 %): otherwise its circulation goes on into the other side. The root's quarter chord is at y = y_le + c x_y / 4
+    # (x the direction of its chord), so this is 0 where y_le = 0 and |x_y| <= 0.04, as plain numbers tell, also if the
+    # chord is a variable.
+    def has_gap(pn: _WingPanels) -> Scalar:
+        if pn.bridge_row is None:
+            return 0.0
+        y_le, x_y = pn.root_leading_edge_y, pn.root_chord_direction_y
+        if np.is_number(y_le) and np.is_number(x_y) and y_le == 0 and abs(x_y) <= 0.04:
+            return 0.0
+        return _smooth_step((pn.left[0][1] ** 2 / (0.01 * pn.chord[0]) ** 2 - 1) / 3)
+
+    gaps = [has_gap(pn) for pn in panels]
     touch = [
         [
             [
-                (_touching(e, c, panels[j]) * (has_gap[i] if is_root else 1.0)) if j != i else 0.0
+                0.0
+                if j == i or (is_root and are_known_to_be_equal(gaps[i], 0.0))
+                else _touching(e, c, panels[j]) * (gaps[i] if is_root else 1.0)
                 for e, c, is_root in ends[i]
             ]
             for j in range(n)
