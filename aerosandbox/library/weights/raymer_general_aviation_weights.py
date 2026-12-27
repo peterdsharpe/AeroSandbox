@@ -47,7 +47,9 @@ def mass_wing(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
         `wing.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum (`np.softmin_scalefree()`) of those of the cross-sections, within
+        about 1% of the thinnest, which gives the highest mass. (A hard minimum would have a kink where two
+        thicknesses cross.)
 
     Returns
     -------
@@ -67,8 +69,8 @@ def mass_wing(
         fuel_weight_factor = 1
 
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
-            [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
+        thickness_to_chord = np.softmin_scalefree(
+            *[xsec.airfoil.max_thickness() for xsec in wing.xsecs]
         )
 
     cos_sweep = np.cosd(wing.mean_sweep_angle_deg())
@@ -114,7 +116,9 @@ def mass_hstab(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
         `hstab.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum (`np.softmin_scalefree()`) of those of the cross-sections, within
+        about 1% of the thinnest, which gives the highest mass. (A hard minimum would have a kink where two
+        thicknesses cross.)
 
     Returns
     -------
@@ -122,8 +126,8 @@ def mass_hstab(
         The mass of the horizontal stabilizer [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
-            [xsec.airfoil.max_thickness() for xsec in hstab.xsecs]
+        thickness_to_chord = np.softmin_scalefree(
+            *[xsec.airfoil.max_thickness() for xsec in hstab.xsecs]
         )
 
     cos_sweep = np.cosd(hstab.mean_sweep_angle_deg())
@@ -171,7 +175,9 @@ def mass_vstab(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
         `vstab.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum (`np.softmin_scalefree()`) of those of the cross-sections, within
+        about 1% of the thinnest, which gives the highest mass. (A hard minimum would have a kink where two
+        thicknesses cross.)
 
     Returns
     -------
@@ -179,8 +185,8 @@ def mass_vstab(
         The mass of the vertical stabilizer [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
-            [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
+        thickness_to_chord = np.softmin_scalefree(
+            *[xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
         )
 
     cos_sweep = np.cosd(vstab.mean_sweep_angle_deg())

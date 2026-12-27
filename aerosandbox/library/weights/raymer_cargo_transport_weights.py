@@ -60,7 +60,9 @@ def mass_wing(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
         you can get from `wing.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum (`np.softmin_scalefree()`) of those of the cross-sections, within
+        about 1% of the thinnest, which gives the highest mass. (A hard minimum would have a kink where two
+        thicknesses cross.)
     control_surface_area : float | None
         Total area of the control surfaces on the wing, including flaps [m^2]. If None, this is the
         area of the wing's `ControlSurface` objects, or, if it has none, 10% of the wing area. (The
@@ -73,8 +75,8 @@ def mass_wing(
         Wing mass [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
-            [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
+        thickness_to_chord = np.softmin_scalefree(
+            *[xsec.airfoil.max_thickness() for xsec in wing.xsecs]
         )
 
     if control_surface_area is None:
@@ -201,7 +203,9 @@ def mass_vstab(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
         you can get from `vstab.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum (`np.softmin_scalefree()`) of those of the cross-sections, within
+        about 1% of the thinnest, which gives the highest mass. (A hard minimum would have a kink where two
+        thicknesses cross.)
 
     Returns
     -------
@@ -209,8 +213,8 @@ def mass_vstab(
         The mass of the vertical stabilizer [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
-            [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
+        thickness_to_chord = np.softmin_scalefree(
+            *[xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
         )
 
     if aircraft_z_radius_of_gyration is None:
