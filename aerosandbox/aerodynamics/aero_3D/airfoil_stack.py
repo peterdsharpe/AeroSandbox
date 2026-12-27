@@ -236,6 +236,19 @@ class _AirfoilStack(Airfoil):
         new._indices = self._indices[indices]
         return new
 
+    def _get_lift_with_derivatives(self, alpha_deg, Re, mach, **kwargs) -> tuple | None:
+        """
+        For numbers: the lift coefficient of `get_aero_from_neuralfoil()`, and its first and second derivatives by the angle
+        of attack, from one run (see `KulfanAirfoil._get_lift_with_derivatives()`). None if some airfoils have their own
+        method.
+        """
+        if self._own_aerodynamics:
+            return None
+        n = self._normalization
+        return n["airfoil"]._get_lift_with_derivatives(
+            alpha_deg + n["rotation_angle_deg"], Re / n["scale_factor"], mach, **kwargs
+        )
+
     def get_aero_from_neuralfoil(
         self, *, alpha_deg, Re, mach=0.0, control_surfaces=None, **kwargs
     ) -> dict[str, np.ndarray]:

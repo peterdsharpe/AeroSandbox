@@ -8,6 +8,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _has_own_aerodynamics,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -38,6 +39,7 @@ from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _Cl_max_from_charts,
+    _find_maximum_from_derivatives,
     _find_maximum_of_lift,
 )
 from aerosandbox.numpy.typing import Vectorizable
@@ -1102,6 +1104,22 @@ class _SpanwiseLoads:
                 np.reshape(aero["CD"], (n_cases, n)),
             )
 
+        def look_up_with_derivatives(alphas):  # For numbers: the lift and its derivatives by the angle, in one run
+            results = airfoil_stack._get_lift_with_derivatives(
+                np.reshape(alphas, -1),
+                Re=np.maximum(np.reshape(Re, -1), 1),
+                mach=np.reshape(mach, -1) * cos_sweeps,
+                model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
+                control_surfaces=stacked_control_surfaces,
+            )
+            if results is None:  # Some airfoils have their own aerodynamics
+                return None
+            return tuple(np.reshape(r * cos_sweeps, (n_cases, n)) for r in results)
+
+        look_up.with_derivatives = look_up_with_derivatives
         return look_up, np.reshape(cos_sweeps, (n_cases, n))
 
     def _describe_sections(
@@ -1177,6 +1195,26 @@ class _SpanwiseLoads:
         alphas = _ALPHAS_FOR_CL_MAX
 
         def get_CL_max_from_neuralfoil(Re, mach):
+            sections = self._describe_sections()
+            if np.library_of([Re, mach, sections]) is None and not any(
+                _has_own_aerodynamics(af) for af in sections[0][strips.start : strips.stop]
+            ):  # For numbers, from the lift with its derivatives along the angle
+                look_ups = {}
+
+                def get_lift(angles):  # Angles [k, n_points, n], in one run
+                    k = angles.shape[0]
+                    if k not in look_ups:
+                        look_ups[k] = self._get_section_aerodynamics(
+                            strips, Re=np.concatenate([Re] * k), mach=np.concatenate([mach] * k)
+                        )
+                    return tuple(
+                        np.reshape(r, angles.shape)
+                        for r in look_ups[k][0].with_derivatives(np.reshape(angles, (-1, Re.shape[1])))
+                    )
+
+                stall_alpha, CL_max = _find_maximum_from_derivatives(get_lift, Re.shape)
+                cos_sweeps = look_ups[len(alphas)][1]
+                return CL_max, stall_alpha, cos_sweeps[:n_points, :]
             look_up_samples, cos_sweeps = self._get_section_aerodynamics(
                 strips,
                 Re=np.concatenate([Re] * len(alphas)),
@@ -1202,7 +1240,13 @@ class _SpanwiseLoads:
             )
             return CL_max, stall_alpha, cos_sweeps[:n_points, :]
 
-        CL_max, stall_alpha, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)
+        # The sections stay the same here, and describing them takes long: once for all the runs
+        sections = self._describe_sections()
+        self._describe_sections = lambda: sections
+        try:
+            CL_max, stall_alpha, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)
+        finally:
+            del self._describe_sections
         if method == "neuralfoil":
             return CL_max.T, stall_alpha.T
 

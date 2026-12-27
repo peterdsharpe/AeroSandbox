@@ -736,7 +736,9 @@ class KulfanAirfoil(Airfoil):
             *camber_weights,
             *[0.0] * (1 + block.N_INPUTS),  # No blend
         ]
-        X = onp.stack(onp.broadcast_arrays(*[onp.ravel(onp.asarray(x, float)) for x in columns])).astype(float)
+        X = onp.empty((len(columns), n))
+        for i, x in enumerate(columns):
+            X[i] = x
         outputs, _ = block._run(
             X.tobytes(), n, model_size, (18,), recorder=block._Taylor, pressures=include_pressures
         )
