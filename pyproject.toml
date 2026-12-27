@@ -52,7 +52,6 @@ dependencies = [
 
 [project.optional-dependencies]
 full = [
-    "aerosandbox[smf]",
     "cadquery>=2.6.0",
     "manifold3d>=3.1.0",
     "plotly>=5.20.0",
@@ -60,8 +59,9 @@ full = [
     "shapely>=2.0.4",
     "trimesh>=4.4.1",
 ]
-# A faster linear solver for IPOPT, used when it is installed. Only where it has wheels: Linux with glibc on x86-64 and ARM,
-# Windows on x86-64, macOS 14 or newer (Darwin 23) on Apple processors.
+# A faster linear solver for IPOPT, which `Opti` uses when it is installed (not part of `full`). Only where it has wheels: Linux
+# on x86-64 and ARM (glibc 2.27 or newer; musl has none, so the extra fails there), Windows on x86-64, macOS 14 or newer
+# (Darwin 23) on Apple processors.
 smf = [
     "smf-solver==0.3.5; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and platform_machine == 'arm64' and platform_release >= '23')",
 ]

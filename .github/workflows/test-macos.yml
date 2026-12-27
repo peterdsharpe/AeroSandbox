@@ -39,6 +39,10 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+      - name: Check that smf-solver is installed and loads, so that the tests use it
+        run: >-
+          uv run --python 3.14 --extra test --extra smf --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
+          import _load_smf; assert _load_smf(), 'smf-solver does not load'; print('smf-solver', smf_solver.version())"
       - name: Test with smf-solver
         run: >-
           uv run --python 3.14 --extra test --extra smf --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures

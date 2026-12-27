@@ -9,7 +9,9 @@ import copy
 import importlib.util
 import os
 import signal
+import subprocess
 import sys
+import textwrap
 import threading
 import time
 import warnings
@@ -25,7 +27,7 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization import _casadi_engine
 from aerosandbox.optimization._casadi_engine import (
     _get_hessian_options,
-    _get_smf_options,
+    _load_smf,
     from_casadi,
     to_casadi,
 )
@@ -658,6 +660,17 @@ def make_trajectory(n=100):
     return opti, x
 
 
+def run_python(code: str, **environment: str) -> str:
+    """Run code in a new Python, where a crash fails the test; return what it printed."""
+    environment = {**os.environ, "PYTHONWARNINGS": "always", **environment}
+    environment.pop("SMF_NUM_THREADS", None)
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, env=environment, timeout=600, check=False
+    )
+    assert result.returncode == 0, result.stdout[-1000:] + result.stderr[-3000:]
+    return result.stdout + result.stderr
+
+
 def test_linear_solver(monkeypatch):
     """smf-solver if it is installed, else MUMPS; the user's choice wins."""
     default = "smf" if importlib.util.find_spec("smf_solver") else "mumps"
@@ -668,15 +681,57 @@ def test_linear_solver(monkeypatch):
     assert sol.stats()["success"]
 
     monkeypatch.setitem(sys.modules, "smf_solver", None)  # As if it were not installed
-    assert _get_smf_options.__wrapped__() == {}
+    assert _load_smf() == {}
+
+
+def test_smf_that_ipopt_cannot_use():
+    """A library of the user's, an smf that IPOPT doesn't load, an IPOPT without `hsllib`: MUMPS, and no crash."""
+    printed = run_python("""
+        import gc
+        import aerosandbox as asb, aerosandbox.numpy as np
+        from aerosandbox.optimization import _casadi_engine
+
+        def solve(**options):
+            opti = asb.Opti()
+            x = opti.variable(init_guess=np.ones(3))
+            opti.minimize(np.sum((x - 2) ** 2))
+            stats = opti.solve(verbose=False, options=options).stats()
+            print(stats["return_status"], stats["linear_solver"])
+
+        solve(**{"ipopt.hsllib": "/no/such/library"})  # The user chose it, so no smf. MUMPS doesn't use it.
+        _casadi_engine._smf_options = {"ipopt.linear_solver": "ma97", "ipopt.hsllib": "/no/such/library"}
+        solve()
+        solve()
+        _casadi_engine._smf_options = {"ipopt.linear_solver": "ma97", "ipopt.hsllib_of_another_ipopt": "x"}
+        solve()
+        solve()
+        gc.collect()
+    """)
+    assert printed.count("Solve_Succeeded mumps") == 5
+    assert "can't use smf-solver (its library did not load)" in printed
+    assert "can't use smf-solver (an IPOPT with HSL built in" in printed
 
 
 def test_smf_solver(monkeypatch):
     """One thread; MUMPS's optimum; the same result each time; MUMPS solves again where smf fails at a step."""
-    pytest.importorskip("smf_solver")
-    monkeypatch.delenv("SMF_NUM_THREADS", raising=False)
-    assert _get_smf_options.__wrapped__()["ipopt.linear_solver"] == "ma97"
-    assert os.environ["SMF_NUM_THREADS"] == "1"
+    smf_solver = pytest.importorskip("smf_solver")
+    printed = run_python(
+        """
+        import aerosandbox as asb, aerosandbox.numpy as np
+        opti = asb.Opti()
+        x = opti.variable(init_guess=np.ones(3))
+        opti.minimize(np.sum((x - 2) ** 2))
+        print(opti.solve(verbose=False).stats()["linear_solver"])
+        """,
+        SMF_PLUGIN_STATS="1",  # It says how many threads it used, at the exit
+        OMP_NUM_THREADS="4",
+    )
+    assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed
+    printed = run_python(  # A library without all functions that IPOPT needs: MUMPS
+        "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
+        SMF_MA97_LIB=smf_solver.c_library_path(),
+    )
+    assert printed.startswith("{}") and "does not load, so IPOPT uses MUMPS" in printed
 
     for n in (300, 30, 100):
         (opti, x), (other, y) = make_trajectory(n), make_trajectory(n)
@@ -687,6 +742,7 @@ def test_smf_solver(monkeypatch):
         assert onp.array_equal(first(x), again(y))
         optimum = mumps(x)
         assert first(x) == pytest.approx(optimum, abs=1e-6)
+    n_smf = first.stats()["iter_count"]
 
     opti, x = make_trajectory()
     opti.subject_to(x[50] >= 2)  # Infeasible: MUMPS doesn't try again.
@@ -700,6 +756,15 @@ def test_smf_solver(monkeypatch):
     sol = opti.solve(verbose=False)
     assert sol.stats()["linear_solver"] == "mumps"
     assert sol(x) == pytest.approx(optimum, abs=1e-6)
+    # MUMPS gets what is left of the iterations, and the callback's count goes on.
+    iterations = []
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        sol = opti.solve(verbose=False, max_iter=n_smf + 3, callback=iterations.append, behavior_on_failure="return_last")
+    assert sol.stats()["linear_solver"] == "mumps"
+    assert sol.stats()["iter_count"] == 3
+    assert iterations == list(range(n_smf + 5))
+    sol = opti.solve(verbose=False, max_iter=n_smf)  # Nothing left
+    assert sol.stats()["linear_solver"] == "smf"
 
 
 @pytest.fixture

@@ -262,7 +262,7 @@ Save this as a file and run it with `python many_designs.py`. In a notebook, the
 
 ## A faster linear solver for large problems {#smf-solver}
 
-In each iteration, IPOPT solves a large system of linear equations, by default with MUMPS. If the package [smf-solver](https://github.com/danlil240/smf-solver) is installed, `Opti` uses it instead. `pip install "aerosandbox[smf]"` installs it, and so does `aerosandbox[full]`. It exists for Linux (x86-64 and ARM), Windows (x86-64), and Macs with Apple processors and macOS 14 or newer. Elsewhere, pip leaves it out, and `Opti` uses MUMPS.
+In each iteration, IPOPT solves a large system of linear equations, by default with MUMPS. If the package [smf-solver](https://github.com/danlil240/smf-solver) is installed, `Opti` uses it instead, for every problem. It is not part of `aerosandbox[full]`: `pip install "aerosandbox[smf]"` installs it. That works on Linux with glibc 2.27 or newer (x86-64 and ARM), on Windows (x86-64), and on Macs with Apple processors and macOS 14 or newer. On Intel Macs and other processors, pip leaves it out, and `Opti` uses MUMPS. On Linux with musl (such as Alpine) or an older glibc, there is no package for it, and `pip install "aerosandbox[smf]"` fails: install `aerosandbox` without `[smf]` there.
 
 It helps with large problems, such as trajectories with thousands of points. In our tests, IPOPT's own work took up to seven times less processor time:
 
@@ -276,7 +276,7 @@ It helps with large problems, such as trajectories with thousands of points. In 
 
 The model's own evaluations come on top, and don't change. With fewer than a few hundred variables, the difference is milliseconds. Where NeuralFoil or a vortex lattice takes most of the time, IPOPT itself takes 1 to 2% of it, and you won't notice a difference.
 
-Both solved the same problems: of 815 problems from the tests and pages of AeroSandbox, each solved from its own initial guess and from four others, MUMPS solved 3,817 and smf-solver 3,819, with the same optima in all but one. The path can differ, as for the flip above. `sol.stats()["linear_solver"]` says which one gave a result. Where IPOPT's steps fail with smf-solver, `Opti` solves again with MUMPS, from the same start. To use MUMPS anyway, choose it:
+Both solved the same problems: of 815 problems from the tests and pages of AeroSandbox, each solved from its own initial guess and from four others, MUMPS solved 3,817 and smf-solver 3,819, with the same optima in all but one. The path can differ, as for the flip above, and where a problem has several optima, such as the shape of an airfoil, the solver may end at another one. `sol.stats()["linear_solver"]` says which one gave a result. Where IPOPT's steps fail with smf-solver, `Opti` solves again with MUMPS, from the same start, within what is left of `max_iter` and `max_runtime`. To use MUMPS anyway, choose it:
 
 ```python
 sol = opti.solve(options={"ipopt.linear_solver": "mumps"})

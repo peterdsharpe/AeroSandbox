@@ -11,7 +11,7 @@ pip install "aerosandbox[full]"
 
 If you use [uv](https://docs.astral.sh/uv/), it is `uv add "aerosandbox[full]"`. In a notebook, such as in Google Colab, put `%pip install "aerosandbox[full]"` into the first cell.
 
-`[full]` adds what you need for 3D drawings (PyVista, Plotly) and CAD files (CadQuery), and [a faster solver for large problems](../guides/speed-up-a-solve.qmd#smf-solver) (smf-solver, where it exists; `[smf]` installs only that). `pip install aerosandbox` is smaller. It has everything else: the optimizer, all models, and 2D plots.
+`[full]` adds what you need for 3D drawings (PyVista, Plotly) and CAD files (CadQuery). `pip install aerosandbox` is smaller. It has everything else: the optimizer, all models, and 2D plots. `[smf]` adds [a faster solver for large problems](../guides/speed-up-a-solve.qmd#smf-solver), on most computers, as in `pip install "aerosandbox[full,smf]"`.
 
 To see whether it works, run:
 

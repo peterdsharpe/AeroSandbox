@@ -13,6 +13,7 @@ on:
 
 env:
   MALLOC_PERTURB_: 165  # Fills new memory with garbage, so that code that reads it unset fails always, not at random
+  CHECK_SMF: import smf_solver; from aerosandbox.optimization._casadi_engine import _load_smf; assert _load_smf(), 'smf-solver does not load'; print('smf-solver', smf_solver.version())
 
 jobs:
   build:
@@ -31,11 +32,11 @@ jobs:
         include:
           - python-version: '3.14'
             os: ubuntu-latest
-            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
+            tests: { name: "package with all extras, AVL and XFoil", options: --extra full --extra smf, arguments: aerosandbox docs/test_reference.py }
             programs: true
             torch_and_jax: true
           - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
-          # The jobs with `--extra full` use smf-solver as IPOPT's linear solver, the others MUMPS. This one checks smf on Windows.
+          # The jobs with `--extra smf` use smf-solver as IPOPT's linear solver, the others MUMPS.
           - { python-version: '3.14', os: windows-latest, tests: { name: optimization with smf-solver, options: --no-dev --extra smf, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
 
     steps:
@@ -67,6 +68,10 @@ jobs:
       - name: Let the tutorials load their data from this commit, without a server
         if: matrix.tests.name == 'tutorials'
         run: sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
+      - name: Check that smf-solver is installed and loads, so that the tests use it
+        if: contains(matrix.tests.options, '--extra smf')
+        shell: bash
+        run: uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} python -c "${{ env.CHECK_SMF }}"
       - name: Test the ${{ matrix.tests.name }}
         shell: bash
         run: |
