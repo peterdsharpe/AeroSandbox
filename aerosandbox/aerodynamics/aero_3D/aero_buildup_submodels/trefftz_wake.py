@@ -250,9 +250,20 @@ class _WingPanels:
             m = n_per_side
             middle = (n_xsecs - 1) // 2 if (not wing.symmetric and may_have_two_halves and n_xsecs % 2 == 1) else None
             angles, angles_middle = onp.linspace(0, 1, m + 1), (onp.arange(m) + 0.5) / m
-            both_ends = lambda v: (1 - onp.cos(onp.pi * v)) / 2
-            from_start = lambda v: onp.sin(onp.pi / 2 * v)
-            from_end = lambda v: 1 - onp.cos(onp.pi / 2 * v)
+            both_ends = lambda v: (1 - np.cos(onp.pi * v)) / 2
+            from_start = lambda v: np.sin(onp.pi / 2 * v)
+            from_end = lambda v: 1 - np.cos(onp.pi / 2 * v)
+            # For a vertex at a T in a section (`_tee_layouts`): the angle of a fraction of each section that is spaced by
+            # one of these alone, its vertices' (section, index), and the sections' ends as fractions of the wing
+            inverse = {
+                both_ends: lambda f: np.arccos(1 - 2 * np.clip(f, 0, 1)) / onp.pi,
+                from_start: lambda f: 2 / onp.pi * np.arcsin(np.clip(f, 0, 1)),
+                from_end: lambda f: 2 / onp.pi * np.arccos(1 - np.clip(f, 0, 1)),
+            }
+            moved = {}  # Of each section: its vertices at T's, at these angles (formulas of the geometry)
+            for (section, v), u in tee or []:
+                moved.setdefault(section, {})[v] = u
+            self.section_angle_of, self.vertex_section, self.section_ends = {}, [(None, None)], positions
             vertex_rows, middle_rows, middle_pos, section_of_panel = [qc[0]], [], [], []
             vertex_pos = [positions[0]]
             middle_vertex = None
@@ -267,8 +278,14 @@ class _WingPanels:
                     spacing_of = from_end
                 else:
                     spacing_of = both_ends
-                t, t_middle = spacing_of(angles), spacing_of(angles_middle)
+                plain_spacing = True
+                if i in moved:
+                    at = _stack([moved[i].get(v, angles[v]) for v in range(m + 1)], like=next(iter(moved[i].values())))
+                    t, t_middle = spacing_of(at), spacing_of((at[1:] + at[:-1]) / 2)
+                else:
+                    t, t_middle = spacing_of(angles), spacing_of(angles_middle)
                 if wing.symmetric and i == 0 and not are_known_to_be_equal(chained, 0.0):  # A chain's root (above)
+                    plain_spacing = False
                     t = t + chained * (both_ends(angles) - from_start(angles))
                     t_middle = t_middle + chained * (both_ends(angles_middle) - from_start(angles_middle))
                 if half is not None and not wing.symmetric:
@@ -276,16 +293,22 @@ class _WingPanels:
                     # symmetric wing's root section, by the weights of its first or last cross-section being the root
                     for weight, at_end, root_spacing in ((half[0], i == 0, from_start), (half[1], i == n_xsecs - 2, from_end)):
                         if at_end and not are_known_to_be_equal(weight, 0.0):
+                            plain_spacing = False
                             t = t + weight * (root_spacing(angles) - both_ends(angles))
                             t_middle = t_middle + weight * (root_spacing(angles_middle) - both_ends(angles_middle))
                 if i in sections:
-                    vertex_rows += [a + f * (b - a) for f in t[1:]]
-                    vertex_pos += [positions[i] + f * (positions[i + 1] - positions[i]) for f in t[1:]]
+                    if plain_spacing:
+                        self.section_angle_of[i] = inverse[spacing_of]
+                    self.vertex_section += [(i, v) for v in range(1, m + 1)]
+                    t, t_middle = [t[v] for v in range(1, m + 1)], [t_middle[v] for v in range(m)]  # (Also of formulas)
+                    vertex_rows += [a + f * (b - a) for f in t]
+                    vertex_pos += [positions[i] + f * (positions[i + 1] - positions[i]) for f in t]
                     middle_rows += [a + f * (b - a) for f in t_middle]
                     chord_rows += [chords[i] + f * (chords[i + 1] - chords[i]) for f in t_middle]
                     middle_pos += [positions[i] + f * (positions[i + 1] - positions[i]) for f in t_middle]
                     section_of_panel += [sections.index(i)] * m
                 else:
+                    self.vertex_section.append((i, None))
                     vertex_rows.append(b)
                     vertex_pos.append(positions[i + 1])
                     middle_rows.append((a + b) / 2)
@@ -297,6 +320,7 @@ class _WingPanels:
             middle_positions = _stack(middle_pos, like=positions[0])
             edge_positions = _stack(vertex_pos, like=positions[0])
             k = len(middle_rows)
+            self.per_side, self.edge_positions, self.two_halves = k, edge_positions, False  # (For `_tee_layouts`)
             # The width of a panel in the middle of its section, for telling the narrow ones (`AirplaneWake`)
             self.local_width = np.abs(length) / k * onp.ones(k)
 
@@ -1251,7 +1275,7 @@ def _joined_plain(
     )
 
 
-def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]:
+def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]:
     """
     A vertex of a wing's panels at a T on it (an end of another wing between its ends: a fin on a tail), so that the
     other wing's trailing vortices there meet a vertex and none passes close by a collocation point (a near-singular load,
@@ -1297,10 +1321,11 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
     panels = plain.panels
     tees = []
     for i, pn in enumerate(panels):
-        if pn.angle_of is None:
+        split = bool(pn.n_splits)  # A vertex at every cross-section: a T moves a vertex of its section
+        if pn.angle_of is None and not (split and pn.section_angle_of):
             continue
         symmetric = pn.bridge_row is not None
-        n = pn.per_side // 2 if pn.two_halves else pn.per_side  # Per side
+        n = n_per_side if split else (pn.per_side // 2 if pn.two_halves else pn.per_side)  # Per side (or section)
         vertices = pn.vertices[: pn.per_side + 1]
         positions = pn.edge_positions
         # The structure from values (of an optimization: at the initial guess; without values, as of a bare symbol or in
@@ -1319,6 +1344,7 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     vertex = 0 if m == 0 else other.n_real
                 end = other.vertices[vertex]
                 y = np.known_value(end[1])
+                section = pn.vertex_section[1][0] if split else None
                 if symmetric and y is not None and float(y) == 0.0:
                     u_f = 0.0  # On the plane of symmetry: at the root (its moves are by the T's weight, whatever it is)
                 else:
@@ -1334,16 +1360,25 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     # Along panel p's line, not clipped to the panel: where an optimizer takes the end past the panel's
                     # end (p holds), u_f goes on with it, and the guard of the moves (below) returns the vertex smoothly
                     t = ((end[1] - a[p, 0]) * d[p, 0] + (end[2] - a[p, 1]) * d[p, 1]) / (d[p, 0] ** 2 + d[p, 1] ** 2 + 1e-300)
-                    fraction = (positions[p] + t * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
-                    u_f = pn.angle_of(fraction)
+                    along = positions[p] + t * (positions[p + 1] - positions[p])
+                    if split:  # In the section of panel p, as a fraction of it
+                        section = pn.vertex_section[p + 1][0]
+                        if section not in pn.section_angle_of:
+                            continue
+                        ends = pn.section_ends
+                        u_f = pn.section_angle_of[section]((along - ends[section]) / (ends[section + 1] - ends[section]))
+                    else:
+                        u_f = pn.angle_of((along - positions[0]) / (positions[-1] - positions[0]))
                     if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
                         u_f = np.abs(2 * u_f - 1)
                 u_0 = float(np.get_value(u_f))
                 k = min(int(onp.floor(n * u_0)), n - 1)
                 x = n * u_f - k
 
-                def move(v: int, u_f=u_f, weight=weight) -> tuple[dict, tuple]:
+                def move(v: int, u_f=u_f, weight=weight, section=section) -> tuple[dict, tuple]:
                     u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) - 5)) * (u_f - v / n)  # (Of a side, from the root)
+                    if split:
+                        return {i: [((section, v), u)]}, ()
                     return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ()
 
                 if k == 0:
@@ -1374,7 +1409,7 @@ def _tee_combinations(layouts: list[tuple[tuple[dict, tuple], tuple[dict, tuple]
 
 def _tee_blend(
     wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
-    halves: list | None, pairs: dict | None, chains: tuple | None, combinations: list, folds: list,
+    halves: list | None, pairs: dict | None, chains: tuple | None, combinations: list, folds: list, split: bool = False,
 ) -> SimpleNamespace:
     """
     The plain wake of the layouts of the T's (`_tee_combinations`), blended by their weights as the fold blend does: the
@@ -1382,20 +1417,22 @@ def _tee_blend(
     everything else blended. With `panel_folds`, the fold weight of each of these panels, for `AirplaneWake`. With chains,
     each layout's wake with the wings of all of their segments blended in (`_joined_plain`; whose own panels have today's
     layout), so that where their weights are 0, as the values of variables may give, the results are those without.
+    With `split`, the same of the split panels (a vertex at every cross-section), with their lifting line's responses.
     """
     parts = []
     for moves, vortices, _ in combinations:
         x = _Wake(
-            wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves, pairs=pairs,
+            wings, wing_properties, strips_list, n_per_side, split=split, ends_outside=ends_outside, halves=halves, pairs=pairs,
             chains=chains, tees=moves or None, tee_vortices=vortices or None,
         )
         joined = None
-        if chains is not None and chains[0]:
+        if chains is not None and chains[0] and not split:
             joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds)
         parts.append(joined or SimpleNamespace(
             R=x.R, TR=x.TR, owners=x.owners, wash=x.wash, F_ratio_equal=x.F_ratio_equal, F_ratio_opposite=x.F_ratio_opposite,
             spread_equal=x.spread_equal, spread_ruled=x.spread_ruled, cross=x.cross, pair_spread=x.pair_spread,
             panel_folds=np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, x.panels)]),
+            response=x.response, pair_response=x.pair_response,
         ))
     if len(parts) == 1:  # (Its weight is 1)
         return parts[0]
@@ -1421,6 +1458,10 @@ def _tee_blend(
             for of_all in zip(*[x.pair_spread for x in wakes])
         ],
         panel_folds=np.concatenate([x.panel_folds for x in wakes]),
+        response=mix([x.response for x in wakes]) if split else None,
+        pair_response=[
+            (of_all[0][0], of_all[0][1], mix([entry[2] for entry in of_all])) for of_all in zip(*[x.pair_response for x in wakes])
+        ] if split else [],
     )
 
 
@@ -1489,7 +1530,14 @@ class AirplaneWake:
                     for rows, strips in plain.blocks
                 ]
             return
-        split = _Wake(wings, wing_properties, strips_list, n_per_side, split=True, ends_outside=ends_outside, halves=halves, pairs=pairs, chains=chains)
+        split = _Wake(
+            wings, wing_properties, strips_list, n_per_side, split=True, ends_outside=ends_outside, halves=halves, pairs=pairs, chains=chains,
+            find_tees=True,
+        )
+        of_split = None
+        if split.layouts:  # A vertex at each T on the split panels too, as on the plain ones
+            split = _tee_blend(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, split.layouts, folds, split=True)
+            of_split = split.panel_folds
         n_s = [len(s["side"]) for s in strips_list]
         # The spread over both halves of a pair, and their lifting line's response, blended as each wing's
         self.pair_spread = []
@@ -1511,7 +1559,8 @@ class AirplaneWake:
             )
         of_strips = np.concatenate([f * np.ones(m) for f, m in zip(folds, n_s)])
         of_plain = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)]) if joined is None else joined.panel_folds
-        of_split = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, split.panels)])
+        if of_split is None:
+            of_split = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, split.panels)])
         # The induced drag of each strip: (1 - w) of the plain panels' and w of the split ones'
         self.R = np.concatenate([P.R, split.R], axis=0)
         self.TR = np.concatenate([P.TR, split.TR], axis=0)
@@ -1648,7 +1697,7 @@ class _Wake:
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
         # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes
         # instead; with moved vortices only (an end next to a root, or a tip), this wake goes on with them
-        self.layouts = _tee_combinations(_tee_layouts(self)) if find_tees else []
+        self.layouts = _tee_combinations(_tee_layouts(self, n_per_side)) if find_tees else []
         if len(self.layouts) == 1 and not self.layouts[0][0]:
             tee_vortices, self.layouts = self.layouts[0][1], []
         if self.layouts:

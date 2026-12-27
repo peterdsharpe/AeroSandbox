@@ -3077,6 +3077,33 @@ def test_fin_off_the_plane_of_symmetry_on_a_tail_with_dihedral_and_its_mirror_im
         assert left[key] == pytest.approx(sign * right[key], rel=1e-12, abs=1e-14)
 
 
+@pytest.mark.parametrize("dihedral_deg", [15.0, 25.0])
+def test_fin_on_the_outer_part_of_a_polyhedral_tail(dihedral_deg):
+    """
+    A fin at 0.7 of the semi-span of a tail that is flat to 0.5 and then has 15 (25) degrees of dihedral, and its mirror
+    image. The tail folds there, so its wake has panels with a vertex at every cross-section (`trefftz_wake.AirplaneWake`,
+    blended with the plain panels by the fold weight at 15 degrees, alone at 25); these now get a vertex at the fin's
+    root as the plain ones do (`_tee_layouts`). Before, they had none: the fin's root vortex passed near a collocation
+    point of the tail, and the results were near-singular: NaN at 15 degrees, and at 25 a side force of 0.036 at alpha 5
+    (0.0004 at 0.65 and 0.75), with a mirror image that differed in lift by a factor of 2.
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=5)
+    airfoil = asb.Airfoil("naca0010")
+    z_tip = 0.5 * np.tan(np.radians(dihedral_deg))
+
+    def aero(y_fin):
+        tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, z], chord=0.5, airfoil=airfoil) for y, z in ((0, 0), (0.5, 0), (1, z_tip))])
+        z_root = (abs(y_fin) - 0.5) * 2 * z_tip
+        fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y_fin, z_root], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, y_fin, z_root + 0.6], chord=0.35, airfoil=airfoil)])
+        return asb.AeroBuildup(asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0), op).run()
+
+    right, left = aero(0.7), aero(-0.7)
+    for key, sign in (("CL", 1), ("CD", 1), ("CY", -1), ("Cl", -1), ("Cn", -1)):
+        assert np.isfinite(right[key])
+        assert left[key] == pytest.approx(sign * right[key], rel=1e-12, abs=1e-14)
+    assert abs(right["CY"]) < 1e-3
+
+
 def test_twin_fins_on_a_tail_with_dihedral_are_symmetric():
     """Twin fins at +-0.5 on a tail with 5 degrees of dihedral, at beta 0: no roll (before, Cl -6.0e-4)."""
     aero = asb.AeroBuildup(_dihedral_tail_and_fins(5.0, [0.5, -0.5]), asb.OperatingPoint(velocity=40, alpha_deg=5)).run()
