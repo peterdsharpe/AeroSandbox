@@ -2008,6 +2008,20 @@ class _Wake:
                     strip_side = np.concatenate([side_of[m] * np.ones(len(strips_list[m]["side"])) if m in side_of else strip_side[o : o + len(strips_list[m]["side"])] for m, o in zip(members, strip_offsets_all)])
                     strip_opposite = np.concatenate([(side_of[m] - 1 + totals[m]) * np.ones(len(strips_list[m]["side"])) if m in side_of else strip_opposite[o : o + len(strips_list[m]["side"])] for m, o in zip(members, strip_offsets_all)])
                     panel_side = np.concatenate([side_of[m] * np.ones(panels[m].n) if m in side_of else panel_side[o : o + panels[m].n] for m, o in zip(members, offsets)])
+                # The flow of a ratio is along its wing's mean normal: uniform for a wing on one side; for a symmetric
+                # wing (the loads equal on both sides), mirrored on the left side, where a wing on one side (a fin off
+                # the plane of symmetry) takes the side that it is on, by its mean y, smoothly as `side_of`; for a half,
+                # by its weight t, between both. (A fin on the left side took the right side's flow, so that the mirror
+                # images of an airplane with a fin off the plane of symmetry on a tail with dihedral differed in lift.)
+                mirrored = []
+                for m in members:
+                    if wings[m].symmetric:
+                        mirrored.append(strips_list[m]["side"])
+                        continue
+                    y = np.mean(strips_list[m]["aerodynamic_center"][:, 1])
+                    scale = 1e-6 * np.sum(strips_list[m]["span"])
+                    mirrored.append(y / (y**2 + scale**2) ** 0.5 * onp.ones(len(strips_list[m]["side"])))
+                mirrored = np.concatenate(mirrored)
                 distance = (joined("middles", members)[:, 1] ** 2 + 1e-30) ** 0.5  # From the plane of symmetry
                 means = []  # Of each wing: its mean normal (y, z), of its right side
                 for a, i in enumerate(members):
@@ -2021,7 +2035,11 @@ class _Wake:
                     size = (mean_y**2 + mean_z**2 + 1e-30) ** 0.5
                     mean_y, mean_z = mean_y / size, mean_z / size
                     means.append((mean_y, mean_z))
-                    v = c * (n_y * strip_side * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
+                    if wings[i].symmetric:
+                        field = mirrored
+                    else:
+                        field = 1.0 if are_known_to_be_equal(totals[i], 0.0) else 1 + totals[i] * (mirrored - 1)
+                    v = c * (n_y * field * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
                     P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
                     ratio_opposite = ratio
@@ -2046,7 +2064,7 @@ class _Wake:
                     mean_y, mean_z = np.sum(on_right * span * n_y * mirror_y * flip), np.sum(on_right * span * n_z * flip)
                     size = (mean_y**2 + mean_z**2 + 1e-30) ** 0.5
                     mean_y, mean_z = mean_y / size, mean_z / size
-                    v = c * (n_y * strip_side * mean_y + n_z * mean_z)
+                    v = c * (n_y * mirrored * mean_y + n_z * mean_z)
                     P = onp.isin(columns_of, local) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P * (G @ v)) / np.sum(P * (G_alone @ v))
                     P, v = P * panel_side * distance, v * strip_opposite * in_chain

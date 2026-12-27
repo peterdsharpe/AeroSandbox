@@ -3062,6 +3062,21 @@ def test_central_fin_on_a_tail_with_dihedral_is_symmetric(dihedral_deg):
         assert aero["CL"] == pytest.approx(at_zero["CL"], rel=1e-9)
 
 
+@pytest.mark.parametrize("y_fin", [0.3, 0.7])
+def test_fin_off_the_plane_of_symmetry_on_a_tail_with_dihedral_and_its_mirror_image(y_fin):
+    """
+    A fin at y and its mirror image at -y on a tail with 5 degrees of dihedral, at alpha 5: the mirror images have the
+    same lift and drag, and opposite side force, rolling and yawing moments. Each wing's 3D factor in a group of touching
+    wings comes from a flow along its mean normal (`trefftz_wake._Wake`, `F_ratios`), which for the tail is mirrored on its
+    left side; the fin on the left took the right side's flow, so its lift was 0.9% below its mirror image's (CL 0.3439
+    against 0.3468 at 0.7).
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=5)
+    right, left = (asb.AeroBuildup(_dihedral_tail_and_fins(5.0, [y]), op).run() for y in (y_fin, -y_fin))
+    for key, sign in (("CL", 1), ("CD", 1), ("Cm", 1), ("CY", -1), ("Cl", -1), ("Cn", -1)):
+        assert left[key] == pytest.approx(sign * right[key], rel=1e-12, abs=1e-14)
+
+
 def test_twin_fins_on_a_tail_with_dihedral_are_symmetric():
     """Twin fins at +-0.5 on a tail with 5 degrees of dihedral, at beta 0: no roll (before, Cl -6.0e-4)."""
     aero = asb.AeroBuildup(_dihedral_tail_and_fins(5.0, [0.5, -0.5]), asb.OperatingPoint(velocity=40, alpha_deg=5)).run()
