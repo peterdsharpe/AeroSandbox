@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
+from typing import cast
 from aerosandbox.library.regulations.far_part_23 import (
     design_gust_velocity,
     flight_envelope,
@@ -240,8 +241,11 @@ def test_flight_envelope_extremes_match_brute_force():
         assert envelope["n_max"] == pytest.approx(n_max, abs=0.02), i
         assert envelope["n_min"] == pytest.approx(n_min, abs=0.02), i
         # The cases are exact, up to the sampling of the brute force
-        assert max(envelope["n_max_cases"].values()) == pytest.approx(n_max, abs=3e-3)
-        assert min(envelope["n_min_cases"].values()) == pytest.approx(n_min, abs=3e-3)
+        cases = [
+            cast(dict, envelope[k]).values() for k in ("n_max_cases", "n_min_cases")
+        ]
+        assert max(cases[0]) == pytest.approx(n_max, abs=3e-3)
+        assert min(cases[1]) == pytest.approx(n_min, abs=3e-3)
 
         ### The airspeeds go with the load factors
         assert envelope["n_max"] <= (envelope["V_n_max"] / envelope["V_S"]) ** 2 + 0.02
@@ -352,19 +356,30 @@ def test_flight_envelope_cases_hold_their_branches_in_an_optimization():
     In an optimization, each case keeps the branch of the envelope that it is on at the initial
     guess, which is smooth, at least the true load factor, and equal to it while it stays.
     """
-    inputs = dict(mass=600, wing_area=12, mean_geometric_chord=1.05, CL_min=-1, CLa=5.5)
-    inputs |= dict(V_cruise_EAS=55, V_dive_EAS=90)
+
+    def get_envelope(CL_max) -> dict:
+        return flight_envelope(
+            mass=600,
+            wing_area=12,
+            mean_geometric_chord=1.05,
+            CL_max=CL_max,
+            CL_min=-1,
+            CLa=5.5,
+            V_cruise_EAS=55,
+            V_dive_EAS=90,
+        )
+
     for start, end in (
         (1.12, 1.3),
         (1.3, 1.12),
     ):  # Stall limits the gust at V_C at 1.12
         opti = asb.Opti()
         CL_max = opti.variable(init_guess=start)
-        cases = flight_envelope(CL_max=CL_max, **inputs)["n_max_cases"]
+        cases = get_envelope(CL_max)["n_max_cases"]
         opti.subject_to(CL_max == end)
         sol = opti.solve(verbose=False)
         held = {name: sol(n) for name, n in cases.items()}
-        exact = flight_envelope(CL_max=end, **inputs)
+        exact = get_envelope(end)
         for name, n in exact["n_max_cases"].items():
             assert held[name] >= n - 1e-9, name
         V_S = exact["V_S"]
