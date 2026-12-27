@@ -113,10 +113,14 @@ for name, stable_sign, meaning in [
     verdict = "stable" if aero[name] * stable_sign > 0 else "UNSTABLE"
     print(f"  {name}{aero[name]:9.3f}  {verdict:9} {meaning}")
 
-### Check: the neutral point of the wing and the tails, without the fuselage, compared
-### with a vortex lattice, which has no model of fuselages. If the difference is
-### positive, subtract it from the static margin to be safe.
-airplane_without_fuselage = asb.Airplane(wings=airplane.wings, xyz_ref=airplane.xyz_ref)
+### Check: the neutral point of the wing and the horizontal tail, without the fuselage,
+### compared with a vortex lattice, which has no model of fuselages. (The vertical tail
+### does not move the neutral point, and without the fuselage it would float above the
+### horizontal tail.) If the difference is positive, subtract it from the static margin
+### to be safe.
+airplane_without_fuselage = asb.Airplane(
+    wings=[wing, horizontal_tail], xyz_ref=airplane.xyz_ref
+)
 x_np_buildup, x_np_lattice = [
     method.run_with_stability_derivatives()["x_np"]
     for method in [
