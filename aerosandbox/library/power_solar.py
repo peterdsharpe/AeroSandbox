@@ -474,7 +474,7 @@ def solar_flux(
     # this to all conditions.
 
     fraction_of_panel_facing_sky = (1 + np.cosd(panel_tilt_angle_deg)) / 2
-    # The view factor from a tilted plane to the sky dome, for diffuse light that is the same from all directions.
+    # The view factor from a tilted panel to a uniformly bright sky (Liu & Jordan, 1963).
 
     diffuse_irradiance = scattering_losses * (
         fraction_of_panel_facing_sky + albedo * (1 - fraction_of_panel_facing_sky)

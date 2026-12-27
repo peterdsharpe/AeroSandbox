@@ -173,20 +173,35 @@ def test_solar_flux_on_tilted_panels():
     assert facing_down[0.8] == pytest.approx(4 * facing_down[0.2])
     assert solar_flux(**kwargs, albedo=0.8) == pytest.approx(solar_flux(**kwargs))
 
-    # The part of the sky that the panel sees, (1 + cos(tilt)) / 2, has a continuous slope, also where the panel is
-    # horizontal or faces down
-    h = 1e-6
-    for tilt in [0, 180]:
-        flux = solar_flux(
-            latitude_deg=40,
-            day_of_year=100,
-            time=3000,
-            panel_tilt_angle_deg=tilt + np.array([-h, 0, h]),
-        )
-        assert flux[1] - flux[0] == pytest.approx(flux[2] - flux[1], rel=1e-4, abs=1e-9)
-
     with pytest.raises(ValueError, match="air_quality"):
         solar_flux(**kwargs, air_quality="foggy")
+
+
+def test_solar_flux_diffuse_light_on_tilted_panels():
+    """
+    A panel that faces away from the sun only gets diffuse light. Compare this with the integral of
+    the light from a uniform sky and a uniform ground over the hemisphere that the panel faces.
+    """
+    kwargs: dict = {"latitude_deg": 40, "day_of_year": 355, "time": 0, "panel_azimuth_angle_deg": 0}
+    albedo = 0.2
+    diffuse_horizontal = solar_flux(**kwargs, panel_tilt_angle_deg=180, albedo=1)
+
+    # Midpoint rule, with angles relative to the panel normal
+    theta = (np.arange(400) + 0.5) * (np.pi / 2) / 400
+    phi = (np.arange(400) + 0.5) * (2 * np.pi) / 400
+    theta, phi = np.meshgrid(theta, phi)
+    weights = np.cos(theta) * np.sin(theta)
+    weights = weights / np.sum(weights)
+
+    for tilt in [70, 90, 120, 150]:
+        sees_sky = (
+            np.cos(theta) * np.cosd(tilt) + np.sin(theta) * np.cos(phi) * np.sind(tilt)
+            > 0
+        )
+        expected = diffuse_horizontal * np.sum(weights * np.where(sees_sky, 1, albedo))
+        assert solar_flux(
+            **kwargs, panel_tilt_angle_deg=tilt, albedo=albedo
+        ) == pytest.approx(expected, rel=2e-3)
 
 
 def test_solar_flux_against_clear_sky_model():
