@@ -166,7 +166,9 @@ class Wing(AeroSandboxObject):
               the surface the pieces approach (as 1 / n^2 for n pieces), with its cross-sections placed along the
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
-              of the chord).
+              of the chord). Around a curved interval, it needs one airfoil, or Kulfan airfoils (whose curves blend
+              linearly), and raises a `NotImplementedError` otherwise. Where the surface crosses itself (a bend
+              tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
         """
         ### Set defaults
         if name is None:

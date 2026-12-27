@@ -981,6 +981,24 @@ def test_smooth_loft_finds_the_closest_point():
     assert c_wing.signed_distance(in_the_bend) == pytest.approx(
         c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
     )
+    ### Behind a corner of the trailing-edge face, where the surface does not move with p (was 4.7035e-3); and inside,
+    ### closest to the inner skin of the bend, which runs backward through the planes of the cross-sections there
+    ### (was +0.060349): the values of a brute-force search of the surface, to which the pieces converge
+    behind, inside = onp.array([[1.0897, -2.0411, 0.0204]]), onp.array([[0.61757223, 1.94008026, 0.00019449]])
+    assert c_wing.signed_distance(behind) == pytest.approx([4.4860e-3], abs=2e-7)
+    assert c_wing.signed_distance(inside) == pytest.approx([-0.060349], abs=2e-6)
+    blended = asb.Wing(
+        symmetric=True,
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca2410"))
+            for le, c, twist in [([0, 0, 0], 1, 2), ([0.2, 1.5, 0], 0.8, 0), ([0.35, 1.9, 0.1], 0.6, -1),
+                                 ([0.45, 2, 0.4], 0.4, -2), ([0.55, 2, 0.7], 0.3, -2)]
+        ],
+    )
+    assert blended.signed_distance([[0.95324417, 1.88510792, 0.10231083]]) == pytest.approx(
+        [8.7916e-4], abs=2e-8
+    )  # Was -1.0570e-3
     ### A long interval that bends back inward after a short one: points on the surface (vertices of its pieces)
     tight = asb.Wing(
         symmetric=True,

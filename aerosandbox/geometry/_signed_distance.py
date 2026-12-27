@@ -1698,7 +1698,9 @@ def _curved_candidates(
        the piece, and their neighbours, that can be within its distance plus twice its bound (where the curved
        surface's closest point can be, as the piece is within the bound of it).
     So the closest point is found whenever Newton's method, from the closest point of the piece over it, converges
-    to it within that box. (Where the curved surface is within e of the piece, its closest point is near the
+    to it within that box; its sign is that of the normal there, oriented once for each patch. (Where the surface
+    crosses itself, as in a bend tighter than the airfoil's half thickness, inside and outside are not defined: the
+    sign there is that of the sheet found.) (Where the curved surface is within e of the piece, its closest point is near the
     piece's; Newton's method then converges there, as on a straight patch.) Straight sections are those of `_straight_candidates()`.
     """
     from aerosandbox.geometry._loft import PIECES
@@ -1774,12 +1776,17 @@ def _curved_candidates(
             param, t,
         )
 
-    def safeguarded(x, step, slope, low, high, lo_x, hi_x, previous):
-        """One step of the safeguarded Newton's method of `_search()`: the bracket, and the new x."""
+    def safeguarded(x, slope, curvature, low, high, lo_x, hi_x, previous):
+        """
+        One step of the safeguarded Newton's method of `_search()`: the bracket, and the new x. Where the curvature is
+        not positive, the step bisects: so at a corner where the surface does not move with x (as at a corner of a
+        trailing-edge face, where the slope is a rounding error and the curvature negative), no step jumps away to a
+        false stationary point.
+        """
         low = onp.where(slope < 0, onp.maximum(low, x), low)
         high = onp.where(slope > 0, onp.minimum(high, x), high)
-        new = onp.clip(x + step, lo_x, hi_x)
-        bisect = (new < low) | (new > high) | (onp.abs(new - x) > previous / 2)
+        new = onp.clip(x - slope / onp.where(curvature > 0, curvature, 1), lo_x, hi_x)
+        bisect = (curvature <= 0) | (new < low) | (new > high) | (onp.abs(new - x) > previous / 2)
         return onp.where(bisect, (low + high) / 2, new), low, high
 
     def solve_t(index, param, t):
@@ -1795,9 +1802,8 @@ def _curved_candidates(
             offset = P - q[index[active]]
             slope = onp.sum(offset * Pt, -1)
             curvature = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
-            step = -slope / onp.where(curvature > 0, curvature, nonzero(onp.sum(Pt**2, -1)))
             new, low[active], high[active] = safeguarded(
-                x, step, slope, low[active], high[active], lo_t[index[active]], hi_t[index[active]], previous[active]
+                x, slope, curvature, low[active], high[active], lo_t[index[active]], hi_t[index[active]], previous[active]
             )
             width = high[active] - low[active]
             previous[active] = onp.abs(new - x)
@@ -1827,9 +1833,8 @@ def _curved_candidates(
             break
         x = param[active]
         slope, curvature, tangent = reduced(active, x, t[active])
-        step = -slope / onp.where(curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1)))
         new, low[active], high[active] = safeguarded(
-            x, step, slope, low[active], high[active], lo_c[active], hi_c[active], previous[active]
+            x, slope, curvature, low[active], high[active], lo_c[active], hi_c[active], previous[active]
         )
         width = high[active] - low[active]
         previous[active] = onp.abs(new - x)
@@ -1851,11 +1856,10 @@ def _curved_candidates(
     tangent = Pp
     for other in (Ppp, Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
         tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, other)
-    ### Oriented by which way the surface runs here through the plane of its cross-section, as in
-    ### `_straight_candidates()`
-    _, u_t, v_t, _ = _curve_frames(curve, c, v, t)
-    forward = onp.sum(onp.cross(u_t[0], v_t[0]) * Pt, -1)
-    sense = onp.where(forward < 0, -1, 1) * curves.orientations[i_piece]
+    ### Oriented once for each patch, by which way its section runs through the planes of its cross-sections
+    ### (`_orientations()`): the normal of a smooth surface turns continuously, so where its inner skin runs backward
+    ### through those planes, as inside a tight bend, it still points out
+    sense = (_orientations(origins, u_axes, v_axes)[:, None] * curves.orientations[None, :])[i_section, i_piece]
     normal = sense[:, None] * onp.cross(tangent, Pt)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
     mirrored = onp.where(
