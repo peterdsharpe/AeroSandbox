@@ -1,6 +1,7 @@
 """AeroSandbox: a Python package for design optimization of engineered systems such as aircraft."""
 
 from pathlib import Path
+from aerosandbox._version5 import Version5Warning
 from aerosandbox.common import (
     AeroSandboxObject,
     ExplicitAnalysis,

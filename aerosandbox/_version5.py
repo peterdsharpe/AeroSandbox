@@ -3,7 +3,9 @@ The warning for what AeroSandbox 5.0 changes: a script that runs without one run
 AeroSandbox 4 can tell.
 
 To find each place in a script that 5.0 would refuse, turn these warnings into errors, with
-`warnings.simplefilter("error", Version5Warning)`, or `pytest -W "error::aerosandbox._version5.Version5Warning"`.
+`warnings.simplefilter("error", asb.Version5Warning)` at the top of the script, or `pytest -W
+error::aerosandbox.Version5Warning`. (Python's own `-W` can't name it, since it reads its options before any import:
+`python -W error::FutureWarning` works, but also stops at the FutureWarnings of other libraries.)
 """
 
 import functools
@@ -32,8 +34,14 @@ def _is_inside_file(filename: str) -> bool:
     )
 
 
-# Libraries that can call AeroSandbox's objects, such as vectors of results
-_LIBRARIES = ("numpy", "pandas", "casadi")
+# Libraries that can call AeroSandbox's objects, such as vectors of results, and `importlib`, which imports its modules
+_LIBRARIES = ("numpy", "pandas", "casadi", "importlib")
+
+
+def _is_skipped_by_warnings(frame) -> bool:
+    """Whether `warnings.warn()` skips this frame by itself when it counts `stacklevel`: those of importlib's bootstrap."""
+    filename = frame.f_code.co_filename
+    return "importlib" in filename and "_bootstrap" in filename
 
 
 def warn(message: str) -> None:
@@ -46,7 +54,9 @@ def warn(message: str) -> None:
         is_inside(frame)
         or frame.f_globals.get("__name__", "").partition(".")[0] in _LIBRARIES
     ):
-        frame, stacklevel = frame.f_back, stacklevel + 1
+        frame = frame.f_back
+        if frame is not None and not _is_skipped_by_warnings(frame):
+            stacklevel += 1
     warnings.warn(message, Version5Warning, stacklevel=stacklevel)
 
 

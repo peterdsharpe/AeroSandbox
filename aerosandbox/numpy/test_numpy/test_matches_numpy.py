@@ -776,11 +776,16 @@ modules = [
 ]
 if importlib.util.find_spec("sympy") and importlib.util.find_spec("IPython"):
     modules.append("aerosandbox.tools.sympy_interactive")
+assert aerosandbox.Version5Warning is Version5Warning
 for name in modules:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         importlib.import_module(name)
-    assert [(w.category, name in str(w.message)) for w in caught] == [(Version5Warning, True)], (name, caught)
+    # At the line that imports it, here
+    assert [(w.category, name in str(w.message), w.filename) for w in caught] == [(Version5Warning, True, "<string>")], (
+        name,
+        caught,
+    )
 
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
