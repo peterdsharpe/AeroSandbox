@@ -5,8 +5,9 @@ def softmax_scalefree(x: np.ndarray) -> float:
     """
     Compute a smooth maximum of the elements of `x`, with an automatically-chosen smoothing scale.
 
-    The smoothing scale ("softness") is chosen automatically as 1% of the largest element (with a
-    floor of 1e-6 on that largest element).
+    The smoothing scale ("softness") is chosen automatically as 1% of the root mean square of the
+    elements, which is smooth: 1% of the largest one would give the result a kink where another
+    element becomes the largest. A tiny constant keeps it positive if all elements are zero.
 
     Note: this is intentionally NOT the same function as `aerosandbox.numpy.softmax_scalefree`,
     despite the shared name. That function takes `*args` and scales its softness by the L2 norm of
@@ -26,9 +27,8 @@ def softmax_scalefree(x: np.ndarray) -> float:
     """
     if len(x) == 1:
         return x[0]
-    softness = 0.01 * np.maximum(np.max(x), 1e-6)
+    softness = 0.01 * (np.mean(x**2) + 1e-12) ** 0.5
     x = x / softness
+    # Shifted by the largest one, whose terms cancel exactly in the value and in its derivatives
     largest = np.max(x)
-    # Far below the largest one, the exponent is limited, so that nothing underflows
-    exponents = np.maximum(x - largest, -500)
-    return softness * (largest + np.log(np.sum(np.exp(exponents))))
+    return softness * (largest + np.log(np.sum(np.exp(x - largest))))
