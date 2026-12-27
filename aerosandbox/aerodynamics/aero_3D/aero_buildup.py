@@ -295,14 +295,44 @@ def _in_frame_order(airplane: Airplane) -> Airplane:
     of a wing's cross-sections, so this is the same wing; the strips, the wake and the fins take a wing from its first
     cross-section to its last, and a symmetric wing from its root. So a wing gives the same results in either order,
     and a left panel is the left half of a symmetric wing.
+
+    A symmetric wing whose given half lies on the left (`_given_on_left()`) is given by its right half first
+    (`_other_half()`, the same wing), so that it comes from its root: else a V whose halves cross the plane of symmetry
+    (dihedral past 90 degrees) would be reversed into a symmetric wing given from its tip, a jump at 90 degrees.
     """
-    wings = airplane.wings
+    wings = [_other_half(wing) if _given_on_left(wing) else wing for wing in airplane.wings]
     turned_over = [wing._is_turned_over() for wing in wings]
-    if not any(turned_over):
+    if not any(turned_over) and all(a is b for a, b in zip(wings, airplane.wings)):
         return airplane
     airplane = copy.copy(airplane)
     airplane.wings = [wing._reversed() if t else wing for wing, t in zip(wings, turned_over)]
     return airplane
+
+
+def _given_on_left(wing: Wing) -> bool:
+    """Whether the given half of a symmetric wing lies on the left (its first and last cross-sections' y sum to less
+    than 0), from the values of the geometry as `np.get_value()` gives them: in an optimization, held from the initial
+    guess, as `Wing._span_sign()` is. Both halves give the same wing, so the results are the same on either side."""
+    return bool(wing.symmetric) and bool(np.get_value(wing.xsecs[0].xyz_le[1] + wing.xsecs[-1].xyz_le[1]) < 0)
+
+
+def _other_half(wing: Wing) -> Wing:
+    """The same symmetric wing, given by its other half: the cross-sections mirrored in y, in the same order, with the
+    deflections of control surfaces that are not symmetric negated (`wing_strips._mirror`)."""
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import _mirror
+
+    new = wing.copy()
+    for xsec in new.xsecs:
+        xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
+        xsec.control_surfaces = [_mirror(surface) for surface in xsec.control_surfaces]
+    if new._x_axis is not None:
+        new._x_axis = new._x_axis * np.array([1, -1, 1])
+    given, new._span_sign_given = new._span_sign_given, None
+    if given is not None:  # The mirror changes the sign of the wing's own sections; the given one changes with it
+        own = copy.copy(wing)
+        own._span_sign_given = None
+        new._span_sign_given = given * new._span_sign() * own._span_sign()
+    return new
 
 
 def _sum_induced_drag(D: list, sectional_loads: list, drag_direction_g) -> tuple:

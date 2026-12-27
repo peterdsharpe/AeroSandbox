@@ -2565,35 +2565,46 @@ def test_wing_given_as_two_halves(right_half):
         assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
-@pytest.mark.parametrize("symmetric", [False, True], ids=["left panel", "symmetric wing"])
-def test_wing_does_not_depend_on_the_order_of_its_cross_sections(symmetric):
+@pytest.mark.parametrize(
+    "symmetric, side",
+    [(False, -1), (True, 1), (True, -1)],
+    ids=["left panel", "symmetric wing", "symmetric wing given by its left half"],
+)
+def test_wing_does_not_depend_on_the_order_of_its_cross_sections(symmetric, side):
     """
     Positive twist is nose-up whatever the order of a wing's cross-sections (5.0's rule), so a left panel, and a symmetric
-    wing, give the same results from root to tip as from tip to root, with twist, camber and a flap. Before, the strips'
-    normals followed the rule and the rest of the model did not: the left panel's lift slope changed its sign.
+    wing, give the same results from root to tip as from tip to root, with twist, camber, a flap and, on a symmetric wing,
+    an aileron. Before, the strips' normals followed the rule and the rest of the model did not: the left panel's lift
+    slope changed its sign. A symmetric wing given by its left half is the same wing as given by its right half; before,
+    it was analyzed from its tip (a V past 90 degrees of dihedral jumped there).
     """
-    side = 1 if symmetric else -1
     points = [([0, 0, 0], 1.0, 2), ([0.1, 0.8, 0.06], 0.8, -1), ([0.3, 1.5, 0.16], 0.4, -4)]
 
-    def make_wing(order):
+    def make_wing(order, side=side):
         xsecs = [
             asb.WingXSec(xyz_le=[x, side * y, z], chord=chord, twist_deg=twist, airfoil=asb.Airfoil("naca4412"))
             for (x, y, z), chord, twist in points
         ][::order]
-        # The flap on the section from the root, on the cross-section where that section starts in this order
-        xsecs[0 if order == 1 else 1].control_surfaces = [asb.ControlSurface(name="flap", deflection_deg=10)]
+        # The flap on the section from the root, on the cross-section where that section starts in this order; the
+        # aileron's deflection is that of the right half's
+        surfaces = [asb.ControlSurface(name="flap", deflection_deg=10)]
+        if symmetric:
+            surfaces.append(asb.ControlSurface(name="aileron", symmetric=False, hinge_point=0.8, deflection_deg=5 * side))
+        xsecs[0 if order == 1 else 1].control_surfaces = surfaces
         return asb.Wing(symmetric=symmetric, xsecs=xsecs)
 
-    root_to_tip, tip_to_root = [
-        asb.AeroBuildup(
-            asb.Airplane(wings=[make_wing(order)], xyz_ref=[0.25, 0, 0], s_ref=2.2, c_ref=0.8, b_ref=3),
+    def run(wing):
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=2.2, c_ref=0.8, b_ref=3),
             asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=5, p=0.3, q=0.2, r=0.25),
         ).run_with_stability_derivatives()
-        for order in (1, -1)
-    ]
+
+    root_to_tip, tip_to_root = [run(make_wing(order)) for order in (1, -1)]
+    drawings = [tip_to_root] + ([run(make_wing(1, side=1))] if symmetric and side == -1 else [])
     assert root_to_tip["CLa"] > 1  # It lifts: its strips' normals and the rest of the model agree
     for key in [k + v for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in ("", *"abpqr")]:
-        assert tip_to_root[key] == pytest.approx(root_to_tip[key], rel=1e-9, abs=1e-12)
+        for drawing in drawings:
+            assert drawing[key] == pytest.approx(root_to_tip[key], rel=1e-9, abs=1e-12)
 
 
 def test_wing_given_from_tip_to_tip_in_optimization():
