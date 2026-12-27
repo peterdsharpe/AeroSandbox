@@ -432,10 +432,10 @@ def test_lift_slope_at_high_speed(sweep, avl):
 def test_wave_drag_and_analysis_confidence():
     """Sweep delays the wave drag, and stall lowers the confidence of NeuralFoil."""
 
-    def run(mach, alpha, sweep=0, **kwargs):
+    def run(mach, alpha, sweep=0, taper=1, **kwargs):
         op_point = asb.OperatingPoint(velocity=mach * 340, alpha_deg=alpha)
         return asb.AeroBuildup(
-            make_wing_airplane(sweep=sweep), op_point, **kwargs
+            make_wing_airplane(sweep=sweep, taper=taper), op_point, **kwargs
         ).run()
 
     straight, swept = run(0.8, 1), run(0.8, 1, sweep=30)
@@ -447,6 +447,19 @@ def test_wave_drag_and_analysis_confidence():
     low_speed, stalled = run(0.2, 4), run(0.2, 40)
     assert low_speed["D_wave"] < 1e-6 * low_speed["D"]
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
+
+    # It is a smooth minimum of the strips' confidences, at most 0.01 below the lowest. Here, the root and the tip
+    # become the lowest in turn, where the lowest has a kink in its slope, which the smooth minimum doesn't have.
+    aero = run(0.2, np.linspace(2, 4, 201), taper=0.3)
+    [wing] = aero["wing_aero_components"]
+    strips = np.array(wing.sectional_analysis_confidences)
+    assert len(strips) == len(wing.sectional_loads)
+    lowest = np.min(strips, axis=0)
+    assert len(set(np.argmin(strips, axis=0))) > 1
+    assert np.all(lowest - 0.01 <= aero["analysis_confidence"])
+    assert np.all(aero["analysis_confidence"] <= lowest)
+    kink = np.max(np.abs(np.diff(lowest, 2)))
+    assert np.max(np.abs(np.diff(aero["analysis_confidence"], 2))) < 0.1 * kink
 
 
 def test_results_have_the_shape_of_the_operating_point():
