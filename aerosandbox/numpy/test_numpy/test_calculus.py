@@ -97,6 +97,40 @@ def test_jacobian_by_forward_mode():
         assert jacobian[(...,) + i] == pytest.approx(difference, rel=1e-6, abs=1e-6)
 
 
+@pytest.mark.parametrize("library", ["numbers", "Opti", "torch", "torch.vmap", "jax"])
+def test_jacobian_with_aux(library):
+    """With `has_aux`, one run of the function gives the derivatives and its other results, as values; strings stay."""
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    runs = []
+
+    def f(x):
+        runs.append(1)
+        y = np.stack([x[0] * x[1], np.sin(x[1])])
+        return y, {"y": y, "x": [x, 2.0], "name": "f"}
+
+    x, like = onp.array([2.0, 3.0]), None
+    if library == "Opti":
+        like = asb.Opti().variable(onp.zeros(2))
+    elif library == "jax":
+        x = pytest.importorskip("jax").numpy.asarray(x)
+    elif library != "numbers":
+        x = pytest.importorskip("torch").tensor(x)
+
+    def get(x):
+        jacobian, aux = jacobian_of(f, x, like=like, has_aux=True)
+        assert aux["x"][1] == 2.0 and aux["name"] == "f"
+        return jacobian, aux["y"]
+
+    if library == "torch.vmap":
+        jacobian, y = [i[0] for i in pytest.importorskip("torch").vmap(get)(x[None])]
+    else:
+        jacobian, y = get(x)
+    assert np.get_value(jacobian).ravel() == pytest.approx([3, 2, 0, onp.cos(3)])
+    assert np.get_value(y) == pytest.approx([6, onp.sin(3)])
+    assert len(runs) == (2 if library == "torch" else 1)  # PyTorch's own forward mode: once for each input
+
+
 def test_forward_mode_keeps_single_precision():
     """A product of single-precision arrays keeps the precision of its derivatives, too."""
     from aerosandbox.numpy._dual import Dual
