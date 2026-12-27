@@ -707,7 +707,7 @@ def _contract(a, a_letters, b, b_letters, needed):
     return _sum_letters(a * b, "".join(letters), needed)
 
 
-def _tensordot(a, b, axes=2):
+def _tensordot(a, b, axes: Any = 2):
     n, m = np.ndim(a), np.ndim(b)
     if np.ndim(axes) == 0:
         axes = range(n - axes, n), range(axes)
@@ -962,7 +962,7 @@ def _pad(a, pad_width, mode="constant", constant_values=0):
     if mode not in ("constant", "edge", "reflect", "symmetric", "wrap"):
         raise NotImplementedError(f"np.pad() with {mode=}")
     numbers = np.arange(np.size(a)).reshape(np.shape(a))
-    kwargs = {"constant_values": -1} if mode == "constant" else {}
+    kwargs: dict[str, Any] = {"constant_values": -1} if mode == "constant" else {}
     numbers = np.pad(numbers, pad_width, mode, **kwargs)
     return np.where(numbers < 0, constant_values, np.ravel(a)[numbers])
 
@@ -1000,7 +1000,7 @@ def _trunc(x):
     return np.sign(x) * np.floor(np.abs(x))
 
 
-COMPOSITES = {
+COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.linspace: _linspace,
     np.logspace: lambda a, b, num=50: 10 ** _linspace(a, b, num),
     np.geomspace: lambda a, b, num=50: a * np.exp(_linspace(0, np.log(b / a), num)),

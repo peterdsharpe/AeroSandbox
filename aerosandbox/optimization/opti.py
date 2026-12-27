@@ -952,6 +952,16 @@ class Opti:
         self._stores[var.node] = value, to_symbol
         return var, log_var, scale
 
+    @overload
+    def subject_to(
+        self, constraint: list | tuple | Iterator, _stacklevel: int = 1
+    ) -> list: ...
+
+    @overload
+    def subject_to(
+        self, constraint: Vectorizable | bool, _stacklevel: int = 1
+    ) -> Unsolved | None: ...
+
     def subject_to(
         self,
         constraint: Vectorizable
@@ -3257,9 +3267,12 @@ class OptiSol:
     def __deepcopy__(self, memo: dict) -> "OptiSol":
         return copy.copy(self)  # The keys of the values are the user's arrays
 
-    # An unknown, or a list, tuple, set or dictionary that may contain some: its values
+    # An unknown, or a list, tuple, set or dictionary that may contain some: its values. (None, as for the dual of a
+    # constraint without variables, stays.)
     @overload
-    def __call__(self, x: Unsolved | list | tuple | set | frozenset | dict) -> Any: ...
+    def __call__(
+        self, x: Unsolved | list | tuple | set | frozenset | dict | None
+    ) -> Any: ...
 
     # Anything else is a copy of the same type (an airplane, a dataclass, a number, a NumPy array)
     @overload

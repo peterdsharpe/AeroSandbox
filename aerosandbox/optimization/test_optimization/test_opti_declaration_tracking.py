@@ -8,8 +8,8 @@ off by one, the reported location falls back to the helper's *caller*, which the
 (At module level, an off-by-one is masked by stacklevel truncation.)
 """
 
-import inspect
 import re
+import sys
 from pathlib import Path
 
 import aerosandbox as asb
@@ -31,7 +31,7 @@ def test_constraint_declaration_single():
     x = opti.variable(init_guess=0)
 
     def declare(opti, x):
-        lineno = inspect.currentframe().f_lineno + 1
+        lineno = sys._getframe().f_lineno + 1
         opti.subject_to(x >= 1)
         return lineno
 
@@ -52,7 +52,7 @@ def test_constraint_declaration_list():
     x = opti.variable(init_guess=0)
 
     def declare(opti, x):
-        lineno = inspect.currentframe().f_lineno + 1
+        lineno = sys._getframe().f_lineno + 1
         opti.subject_to([x >= 2, x <= 10])
         return lineno
 
@@ -70,7 +70,7 @@ def test_variable_declaration():
     opti = asb.Opti()
 
     def declare(opti):
-        lineno = inspect.currentframe().f_lineno + 1
+        lineno = sys._getframe().f_lineno + 1
         opti.variable(init_guess=0, n_vars=3)
         return lineno
 
@@ -107,7 +107,7 @@ def test_derivative_of_variable_declaration():
     time = np.linspace(0, 1, 10)
 
     def declare(opti):
-        lineno = inspect.currentframe().f_lineno + 1
+        lineno = sys._getframe().f_lineno + 1
         opti.derivative_of(position, with_respect_to=time, derivative_init_guess=0)
         return lineno
 

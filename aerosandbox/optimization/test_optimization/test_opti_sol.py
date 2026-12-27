@@ -6,6 +6,7 @@ import sys
 import weakref
 from collections import namedtuple
 from dataclasses import dataclass
+from typing import Any
 
 import casadi as cas
 import numpy as onp
@@ -186,7 +187,9 @@ def test_values_of_objects_that_cannot_be_converted(solved):
 
 def test_value_of_objects_that_refer_to_each_other(solved):
     class Node:
-        pass
+        child: Any
+        parent: Any
+        x: Any
 
     sol, _, x = solved
     parent, child = Node(), Node()
@@ -217,7 +220,8 @@ def test_value_of_temporary_objects(solved):
 
 def test_value_leaves_iterators_alone(solved, tmp_path):
     class Log:
-        pass
+        x: Any
+        file: Any
 
     sol, _, x = solved
     (tmp_path / "log.txt").write_text("line 1")

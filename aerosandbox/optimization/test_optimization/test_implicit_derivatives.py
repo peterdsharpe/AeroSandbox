@@ -5,6 +5,7 @@ So do the results of all analyses that contain a solver, see also `test_pytorch.
 """
 
 import warnings
+from typing import Any, Callable
 
 import numpy as onp
 import pytest
@@ -64,7 +65,7 @@ def integrate(p, method="LSODA"):
     def get_rates(t, y):
         return np.stack([y[1], 20 * p[0] * (1 - y[0] ** 2) * y[1] - y[0] * np.cos(t)])
 
-    options = dict(method=method, rtol=1e-9, atol=1e-9)
+    options: dict[str, Any] = dict(method=method, rtol=1e-9, atol=1e-9)
     y0 = np.stack([p[1], 0 * p[1]])
     return np.solve_ivp(get_rates, (0.1 * p[1], 2 + p[2]), y0, **options).y[0, -1]
 
@@ -154,7 +155,7 @@ def test_ode_in_a_problem():
     p = torch.tensor(P, dtype=torch.float64, requires_grad=True)
     opti = asb.Opti()
     start = opti.variable(init_guess=0.5)
-    options = {"t_eval": [0, 1.5], "rtol": 1e-10, "atol": 1e-10}
+    options: dict[str, Any] = {"t_eval": [0, 1.5], "rtol": 1e-10, "atol": 1e-10}
     y = np.solve_ivp(lambda t, y: -p[0] * y**2, (0, 1.5), np.stack([start]), **options)
     opti.subject_to(y.y[0, -1] == p[2] / 2)
     result = opti.solve(verbose=False)(start)
@@ -255,14 +256,15 @@ def test_solutions_without_derivatives():
     """They have values. The error comes if somebody asks for derivatives."""
     torch = pytest.importorskip("torch")
     p = torch.tensor(1.0, requires_grad=True)
-    for equations, options, message in [
+    cases: list[tuple[Callable, dict[str, Any], str]] = [
         (lambda x: x[0] == p, {}, "no unique derivatives"),
         (
             lambda x: x**2 == p + 3,
             {"max_iter": 1, "behavior_on_failure": "return_last"},
             "the solver failed",
         ),
-    ]:
+    ]
+    for equations, options, message in cases:
         opti = asb.Opti()
         x = opti.variable(init_guess=[1, 5])
         opti.subject_to(equations(x))

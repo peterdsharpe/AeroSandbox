@@ -140,7 +140,7 @@ def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
             **kwargs,
         )
 
-    opti.solve = solve
+    opti.solve = solve  # ty: ignore[invalid-assignment]  # Only for this test
     parameters = [lower, lower_vector, upper, lower_double, upper_double, target]
     parameters += [lower_var, lower_log, upper_log]
     sol = assert_sensitivities_match_resolves(opti, f, parameters)
@@ -316,7 +316,7 @@ def test_sensitivity_errors():
     sol = opti.solve(verbose=False)
     for not_a_parameter in (x, 3.0, 2 * x_min, x_min[0], asb.Opti().parameter(3)):
         with pytest.raises(ValueError, match="must be exactly what"):
-            sol.sensitivity(not_a_parameter)
+            sol.sensitivity(not_a_parameter)  # ty: ignore[invalid-argument-type]  # On purpose
 
     opti.subject_to(x <= 1)
     with pytest.warns(UserWarning):

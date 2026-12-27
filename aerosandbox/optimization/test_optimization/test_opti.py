@@ -10,6 +10,7 @@ import signal
 import threading
 import time
 import warnings
+from typing import Any
 import weakref
 
 import casadi as cas
@@ -89,7 +90,7 @@ def test_variable_scale():
 def test_variable_with_invalid_options():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
-    for error, message, kwargs in [
+    cases: list[tuple[type[Exception], str, dict[str, Any]]] = [
         (
             ValueError,
             "length 2, but `n_vars` is 3",
@@ -99,11 +100,17 @@ def test_variable_with_invalid_options():
         (ValueError, "scale", {"init_guess": 1, "scale": 0}),
         (ValueError, "positive", {"init_guess": -1, "log_transform": True}),
         (TypeError, "existing Opti variable", {"init_guess": 2 * x}),
-    ]:
+    ]
+    for error, message, kwargs in cases:
         with pytest.raises(error, match=message):
             opti.variable(**kwargs)
     # These used to give NaN in a constraint, and an unclear error of the solver.
-    for bounds in ({"lower_bound": -1}, {"upper_bound": -1}, {"upper_bound": 0}):
+    all_bounds: list[dict[str, Any]] = [
+        {"lower_bound": -1},
+        {"upper_bound": -1},
+        {"upper_bound": 0},
+    ]
+    for bounds in all_bounds:
         with pytest.raises(ValueError, match="log-transformed"):
             opti.variable(init_guess=1, log_transform=True, **bounds)
 
@@ -215,7 +222,7 @@ def test_frozen_variables(by, freeze_style):
 
 
 def test_invalid_freeze_style():
-    opti = asb.Opti(freeze_style="nope")
+    opti = asb.Opti(freeze_style="nope")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match="freeze_style"):
         opti.variable(init_guess=1, freeze=True)
 
@@ -382,7 +389,7 @@ def test_parameters():
     with pytest.raises(RuntimeError, match="2 element.* 5 element"):
         opti.solve({vector: np.ones(5)}, verbose=False)
     with pytest.raises(TypeError, match="`parameter_mapping` must be parameters"):
-        opti.solve({"p": 1}, verbose=False)
+        opti.solve({"p": 1}, verbose=False)  # ty: ignore[invalid-argument-type]  # On purpose
 
     # As for any array, this changes only what `vector` stands for from here on
     vector[0] = 3
@@ -455,7 +462,7 @@ def test_failed_solves():
     with pytest.raises(
         ValueError, match="behavior_on_failure"
     ):  # Was: UnboundLocalError
-        opti.solve(verbose=False, behavior_on_failure="return-last")
+        opti.solve(verbose=False, behavior_on_failure="return-last")  # ty: ignore[invalid-argument-type]
 
 
 def test_solver_limits_and_options():
@@ -534,7 +541,8 @@ def test_other_forms_of_the_problem(option):
     opti.minimize(np.sum(np.exp(-x * np.array([1, 2, 3]))))
     expected = opti.solve(verbose=False)(x)
     assert np.max(expected) <= 2 + 1e-6
-    assert opti.solve(verbose=False, **{option: True})(x) == pytest.approx(expected)
+    settings: dict[str, Any] = {option: True}
+    assert opti.solve(verbose=False, **settings)(x) == pytest.approx(expected)
 
 
 def test_verbose(capfd):
