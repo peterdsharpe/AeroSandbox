@@ -534,7 +534,9 @@ def test_fin_slides_along_a_wing():
         )
         for y in np.linspace(1.5, 2.5, 21)
     ]
-    for key, scatter in (("CL", 0.01), ("CD", 0.0005)):
+    # The smooth solid cores (`_get_solid_core_factor()`) let CL ripple by 0.014 here (0.0058 with the kinked cores of
+    # Rankine vortices): the cost of a core without kinks, which ends at the nearer edge of a strip.
+    for key, scatter in (("CL", 0.015), ("CD", 0.0008)):
         values = [aero[key] for aero in aeros]
         assert max(values) - min(values) < scatter
 

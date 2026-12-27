@@ -3,13 +3,35 @@ from aerosandbox.numpy.typing import Vectorizable
 
 
 def _get_solid_core_factor(
-    distance_squared: Vectorizable, radius: Vectorizable
+    distance_squared: Vectorizable,
+    radius: Vectorizable | tuple[Vectorizable, ...],
 ) -> Vectorizable:
     """
-    Compute by what factor a core that rotates like a solid body (a Rankine vortex) reduces the velocity that a vortex
-    induces, at some distance from the vortex. Outside of the core, nothing changes.
+    Compute by what factor a core reduces the velocity that a vortex induces, at some distance from the vortex.
+
+    With q = distance^2 / radius^2, the factor is the smooth step S(q) = 1 / (1 + exp(1 / q - 1 / (1 - q))) within the
+    core (0 < q < 1), 0 on its axis, and exactly 1 outside of it, so that nothing changes there: outside of the core,
+    all is as with a core that rotates like a solid body (a Rankine vortex), whose factor is min(q, 1). That one has a
+    kink at the edge of the core, where the slope of the velocity jumps, which misleads an optimizer as a vortex of
+    another wing passes a control point. S has no kink: at both ends, all of its derivatives vanish, so the factor is
+    smooth everywhere (infinitely differentiable, though not analytic). As S(q) + S(1 - q) = 1, its mean over the core
+    is 1/2, as Rankine's is, so that a control point feels about as much of a vortex that runs across its strip. An
+    infinite radius gives 0.
+
+    Several radii give a core whose edge is at the least of them: 1 minus the factor is the product of those of each
+    radius. This is smooth where two of them cross, as their minimum is not.
     """
-    return np.minimum(np.multiply(distance_squared, 1 / radius**2), 1)
+    product = 1
+    for r in radius if isinstance(radius, tuple) else (radius,):
+        q = np.multiply(distance_squared, 1 / r**2)
+        inside = (q > 0) & (q < 1)
+        q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
+        # 1 - S(q), in a form whose exponentials can underflow, but not overflow
+        outer = np.exp(-1 / (1 - q_inside))
+        product = product * np.where(
+            inside, outer / (np.exp(-1 / q_inside) + outer), np.where(q > 0, 0, 1)
+        )
+    return 1 - product
 
 
 def calculate_induced_velocity_horseshoe(
@@ -26,8 +48,8 @@ def calculate_induced_velocity_horseshoe(
     trailing_vortex_direction: np.ndarray | None = None,
     vortex_core_radius: float = 0,
     trailing_vortex_core_radius: Vectorizable | None = None,
-    solid_core_radius: Vectorizable | None = None,
-    bound_solid_core_radius: Vectorizable | None = None,
+    solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
+    bound_solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
 ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity due to a horseshoe vortex in a 3D potential-flow flowfield.
@@ -88,13 +110,14 @@ def calculate_induced_velocity_horseshoe(
         separately for each field point and vortex, pass an array with the shape of the outputs.
         The core of a trailing leg widens downstream: at a distance x from the vertex, its
         effective radius is about sqrt(2 * x * trailing_vortex_core_radius).
-    solid_core_radius : Vectorizable | None
-        The radius of a second core of the trailing legs, which rotates like a solid body (a Rankine
-        vortex). Within this distance from the line that a leg lies on, the velocity that the leg
-        induces falls to zero linearly. This core can be wide, because it changes nothing outside of
-        it. To set it separately for each field point, pass an array that broadcasts to the shape of
-        the outputs. By default, there is no such core.
-    bound_solid_core_radius : Vectorizable | None
+    solid_core_radius : Vectorizable | tuple[Vectorizable, ...] | None
+        The radius of a second core of the trailing legs, which takes the place of one that rotates like a
+        solid body (a Rankine vortex). Within this distance from the line that a leg lies on, the velocity
+        that the leg induces falls smoothly to zero (see `_get_solid_core_factor()`). This
+        core can be wide, because it changes nothing outside of it. To set it separately for each field
+        point, pass an array that broadcasts to the shape of the outputs. A tuple of radii gives a core
+        whose edge is at the least of them, smoothly. By default, there is no such core.
+    bound_solid_core_radius : Vectorizable | tuple[Vectorizable, ...] | None
         The same, for the bound leg: within this distance from the leg.
 
     Returns

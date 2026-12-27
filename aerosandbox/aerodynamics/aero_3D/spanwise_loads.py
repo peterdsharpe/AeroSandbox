@@ -435,13 +435,13 @@ class _SpanwiseLoads:
         )
         return np.maximum(joints, joints.T)
 
-    def _get_solid_core_radii(self, spans: np.ndarray) -> np.ndarray:
+    def _get_solid_core_radii(self, spans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
-        Get the radius of the solid core that each control point sees in all trailing vortices [m], as an Nx1 array.
+        Get the radii of the solid core that each control point sees in all trailing vortices [m], as two Nx1 arrays.
 
-        This is the distance from the control point to the nearer edge of its strip, as seen along the wake. The
-        vortices of its own strip, of the neighbors, and of any wing that is joined to an edge of the strip are not
-        closer than this, so nothing changes for them. But a trailing vortex of another wing may run across the
+        These are the distances from the control point to the two edges of its strip, as seen along the wake. The core
+        ends at the nearer one, smoothly (`_get_solid_core_factor()`). The vortices of its own strip, of the neighbors,
+        and of any wing that is joined to an edge of the strip are not closer than this, so nothing changes for them. But a trailing vortex of another wing may run across the
         strip, such as from a wing to a tail at the same height. It drives the flow on one side of the strip up, and
         on the other side down. The control point should feel the mean of the two, and not the velocity next to a line
         vortex, which has no limit. This core comes close to that.
@@ -453,11 +453,11 @@ class _SpanwiseLoads:
         """
         widths = (np.sum(spans**2, axis=1) - (spans @ self._wake_direction) ** 2) ** 0.5
         centers = self._get_panel_centers()
-        return np.reshape(widths * np.minimum(centers, 1 - centers), (-1, 1))
+        return tuple(np.reshape(widths * c, (-1, 1)) for c in (centers, 1 - centers))
 
     def _get_vortex_cores(
         self, wing_indices: np.ndarray, spans: np.ndarray
-    ) -> dict[str, float | np.ndarray]:
+    ) -> dict[str, float | np.ndarray | tuple[np.ndarray, ...]]:
         """
         Get the vortex cores for the influence of all vortices on all control points, as arguments of
         `calculate_induced_velocity_horseshoe()`.
@@ -566,10 +566,14 @@ class _SpanwiseLoads:
             )
             / 2
         ) ** 0.5
-        is_same_wing = 1.0 * np.equal.outer(lifting_lines, lifting_lines)
-        bound_core_radii = np.multiply(
-            is_same_wing, self._get_solid_core_radii(spans)
-        ) + (1 - is_same_wing) * (0.25 * mean_chords)
+        is_same_wing = np.equal.outer(lifting_lines, lifting_lines)
+        # For the same wing, the core ends at the nearer edge of the strip; for others, at the core of the chord.
+        bound_core_radii = tuple(
+            np.where(is_same_wing, radii, other)
+            for radii, other in zip(
+                self._get_solid_core_radii(spans), (0.25 * mean_chords, np.inf)
+            )
+        )
 
         influences = calculate_induced_velocity_horseshoe(
             *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],

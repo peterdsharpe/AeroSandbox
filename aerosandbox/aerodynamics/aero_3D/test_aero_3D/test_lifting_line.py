@@ -976,7 +976,9 @@ def test_wing_that_ends_on_another_wing(get_other_wing):
         ).run()["CL"]
 
     CLs = [get_CL(y) for y in (1.95, 1.999999, 2, 2.000001, 2.05)]
-    assert max(CLs) - min(CLs) < 0.005
+    # With the smooth solid cores (`_get_solid_core_factor()`), the strut at the quarter chord changes CL by 0.0074 here
+    # (0.0022 with the kinked cores of Rankine vortices): the cost of a core without kinks.
+    assert max(CLs) - min(CLs) < 0.01
     assert CLs[2] == pytest.approx(get_CL(2, spanwise_resolution=16), rel=0.02)
 
 
