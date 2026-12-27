@@ -26,8 +26,8 @@ class PropellerSlipstream(AeroSandboxObject):
       the annuli), and both zero on the axis, since the hub sheds no vorticity (no root vortex). Each load, and so the
       field, has a continuous slope everywhere, also at the slipstream's edge. Prandtl's tip loss goes as sqrt(R - r)
       towards the tip, so no such profile follows it there: the profile is too low over the outer few percent of the
-      radius, and a little too high elsewhere, so that the thrust stays. The default `n_terms` is where the lift slope
-      of a wing behind two propellers (`studies/PropellerSlipstream`) changes by less than 1% with more terms.
+      radius, and a little too high elsewhere, so that the thrust stays. So the results depend on `n_terms` (see
+      there).
 
     * The axial and radial velocities grow from upstream to far downstream as in the linearized solution of an actuator
       disk with this load (by the method of Conway, "Analytical solutions for the actuator disk with variable radial
@@ -42,7 +42,9 @@ class PropellerSlipstream(AeroSandboxObject):
     * The slipstream contracts by the momentum theory of a uniform disk, with the mean axial velocity at the disk (Veldhuis,
       "Propeller wing aerodynamic interference", PhD thesis, TU Delft, 2005,
       https://resolver.tudelft.nl/uuid:8ffbde9c-b483-40de-90e0-97095202fbe3): its radius far downstream is R / sqrt(2) in
-      hover. All stream tubes contract by the same ratio, which is right for a uniform load only.
+      hover. All stream tubes contract by the same ratio, which is right for a uniform load only, and the contracted field
+      is divergence-free only to that order: its divergence is up to 3% of its velocity gradient in cruise, and 9% in
+      hover.
 
     * The swirl is K / r along each stream tube, so the angular momentum stays. It starts at the disk over the same depth
       h, as (1 + z / (h log(2 cosh(z / h)))) / 2.
@@ -61,7 +63,11 @@ class PropellerSlipstream(AeroSandboxObject):
       not curve with the airplane's rotation.
 
     * A prescribed jet in potential flow, as here, gives too much lift on a wing whose chord is large compared with the
-      propeller's radius. See the guide on vortex lattices and lifting lines for a comparison with wind tunnel data.
+      propeller's radius, and near static thrust: against NACA TR 1263, the vortex lattice's lift slope is within 5% up
+      to Tc'' = 0.71, but 39% too high at Tc'' = 0.91 (V / (V + dV) = 0.3). See the guide on vortex lattices and lifting
+      lines.
+
+    * Accurate to about 1e-6 of the velocity at the disk within 1e4 radii of it; further away, rounding grows.
 
     * As in `BladeElementMomentum`, only the freestream along the axis counts for the propeller's load: its normal force
       and 1P loads at an angle of attack are neglected.
@@ -104,9 +110,13 @@ class PropellerSlipstream(AeroSandboxObject):
         results : dict[str, Vectorizable]
             The results of `BladeElementMomentum(propeller, op_point, ...).run()`, for this one operating point.
         n_terms : int
-            The number of terms of the radial profiles of axial velocity and swirl, at most the number of stations.
-            With 10, the lift slope of the wing of NACA TR 1263 behind its two propellers changes by less than 1% with
-            more (`studies/PropellerSlipstream`). Fewer than about half the stations, so that each term spans several.
+            The number of terms of the radial profiles of axial velocity and swirl, at most the number of stations;
+            fewer than about half, so that each term spans several. With more, the profiles follow Prandtl's tip loss
+            more closely, which has an infinite slope at the tip, so loads converge only partly: from 10 terms on, the
+            lift slope of the wing of NACA TR 1263 behind its two propellers changes by less than 1%
+            (`studies/PropellerSlipstream`), but with one propeller ahead of a wing, the lift that it adds and the
+            rolling moment of its swirl change by up to 12% and 25% between 10 and 22 terms (the most near static
+            thrust). The cost of the field grows in proportion to the number of terms.
         """
         if len(np.shape(results["thrust_per_length"])) != 1:
             raise ValueError(
@@ -151,8 +161,17 @@ class PropellerSlipstream(AeroSandboxObject):
         interpolate = np.zeros((n_stations, n_sections + 1))
         interpolate[stations, section] = 1 - fraction
         interpolate[stations, section + 1] = fraction
-        outer_edges = interpolate @ np.array([xsec.radius for xsec in propeller.xsecs])
-        widths = 2 * (outer_edges - r)
+        difference = np.zeros((n_stations, n_sections + 1))
+        difference[stations, section] = -1
+        difference[stations, section + 1] = 1
+        radii = np.array([xsec.radius for xsec in propeller.xsecs])
+        outer_edges = interpolate @ radii
+        widths = (difference @ radii) / resolution
+        if not np.is_symbolic([r, radii]) and not np.allclose(outer_edges - widths / 2, r, rtol=1e-9, atol=0):
+            raise ValueError(
+                "`results` do not fit the stations of this propeller: they must be those of "
+                "`BladeElementMomentum(propeller, ...)` for this same propeller."
+            )
         tip_radius = propeller.xsecs[-1].radius
         hub_radius = propeller.xsecs[0].radius
 
@@ -280,7 +299,7 @@ def _cap(rho2: Array, z: Array, s: Array, radius: Array) -> tuple[Array, Array]:
     mu = np.where(is_inside, larger**0.5, s / larger**0.5)
     lam = np.where(is_inside, s / larger**0.5, larger**0.5)
 
-    arccot = np.pi / 2 - np.arctan(lam)
+    arccot = np.arctan2(1 + 0 * lam, lam)  # To full relative precision, also far away
     l2, m2 = lam**2, mu**2
     q0, dq0 = arccot, -1 / (1 + l2)
     q2 = (3 * l2 + 1) / 2 * arccot - 1.5 * lam

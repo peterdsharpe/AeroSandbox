@@ -189,6 +189,13 @@ def test_field_is_smooth(propeller):
         assert jacobians[0] == pytest.approx(jacobians[1], abs=1e-3 * np.max(np.abs(jacobians[0]))), (z, y)
 
 
+def test_results_of_another_propeller_fail(propeller):
+    _, results = _analyze(propeller, 10.0)
+    other = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.13)  # As many stations, at other radii
+    with pytest.raises(ValueError, match="do not fit"):
+        asb.PropellerSlipstream(other, asb.OperatingPoint(velocity=10), results)(np.zeros((1, 3)))
+
+
 def test_rotation_sense_and_mirror_image(propeller):
     """A symmetric pair turns in opposite senses, and their slipstreams are mirror images."""
     airplane = asb.Airplane(parts=[asb.Group(parts=[propeller], symmetric=True)])

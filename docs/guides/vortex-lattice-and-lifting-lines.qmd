@@ -231,14 +231,14 @@ The swirl raises the angle of attack on one side of the propeller and lowers it 
 
 The model is linearized momentum theory: each annulus of the disk carries the thrust and the torque that `BladeElementMomentum` gives it, and the slipstream grows from the disk as Conway's solution for the actuator disk. It has no mixing at its edge and no single blades, and the wing does not bend it. A jet of this kind in potential flow gives too much lift when the propeller is small compared with the chord, and near static thrust. Against the wind tunnel data of NACA TR 1263 (a wing of aspect ratio 4.6 behind two propellers that cover most of its span), the lift slope comes out as follows:
 
-| Thrust coefficient $T_c''$ | 0 (no propellers) | 0.50 | 0.71 | 0.91 |
+| Thrust coefficient $T_c''$ | 0 (propellers removed) | 0.50 | 0.71 | 0.91 |
 |:--|--:|--:|--:|--:|
 | Measured $\partial C_L''/\partial \alpha$, per degree | 0.0656 | 0.0471 | 0.0340 | 0.0149 |
 | `VortexLatticeMethod` | +3% | −1% | +5% | +39% |
 | `LiftingLine` | +15% | +10% | +17% | +65% |
 | `NonlinearLiftingLine` | +13% | +8% | +16% | +65% |
 
-The coefficients are based on the dynamic pressure in the slipstream, $q'' = q + T / (\pi D^2/4)$, and $T_c'' = T / (q'' \pi D^2/4)$ is 1 in hover. The measured slope still contains the propellers' own normal force, which the model leaves out. The lifting lines are too high already without the propellers, as lifting-line theory is for a wing this short. The script is in `studies/PropellerSlipstream`.
+The coefficients are based on the dynamic pressure in the slipstream, $q'' = q + T / (\pi D^2/4)$, and $T_c'' = T / (q'' \pi D^2/4)$ is 1 in hover. The measured slope still contains the propellers' own normal force, which the model leaves out, so its excess is, if anything, larger than shown. The lifting lines are too high already without the propellers, as lifting-line theory is for a wing this short. The script is in `studies/PropellerSlipstream`.
 
 ## A wing that stalls: lifting lines {#sec-aircraft-aero-liftingline}
 
