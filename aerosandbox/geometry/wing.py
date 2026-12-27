@@ -682,19 +682,21 @@ class Wing(AeroSandboxObject):
             Mean twist angle (in degrees).
         """
 
-        sectional_twists = [
-            (inner_xsec.twist + outer_xsec.twist) / 2
-            for inner_xsec, outer_xsec in zip(self.xsecs[1:], self.xsecs[:-1])
-        ]
-        sectional_areas = self.area(_sectional=True)
-
+        # The surface between two cross-sections is straight, so the product of chord and twist (not the twist itself)
+        # varies linearly along the span.
         sectional_twist_area_products = [
-            twist * area for twist, area in zip(sectional_twists, sectional_areas)
+            span
+            * (
+                inner_xsec.chord * inner_xsec.twist
+                + outer_xsec.chord * outer_xsec.twist
+            )
+            / 2
+            for span, inner_xsec, outer_xsec in zip(
+                self.span(type="yz", _sectional=True), self.xsecs[1:], self.xsecs[:-1]
+            )
         ]
 
-        mean_twist = sum(sectional_twist_area_products) / sum(sectional_areas)
-
-        return mean_twist
+        return sum(sectional_twist_area_products) / sum(self.area(_sectional=True))
 
     def mean_sweep_angle(self, x_nondim=0.25) -> float:
         """
