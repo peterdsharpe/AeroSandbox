@@ -199,7 +199,8 @@ class RotorNoise(ExplicitAnalysis):
     rule that results be C^1. It is BPM's form exactly outside that cone, and the mean over Phi_e on the line itself.
     Within BPM's model, its regime switches (the sides' roles at zero angle, the stall) are blended over
     1 degree of the angle of attack, also a choice: exactly BPM's outside that degree, and a blend of BPM's two regimes
-    inside it (of their inputs at zero angle); its continuous joins are within 0.1 dB of the published pieces. See `airfoil_self_noise()`.
+    inside it (of their inputs at zero angle); its continuous joins are within 0.1 dB of the published pieces. See
+    `airfoil_self_noise()`.
 
     Assumptions and limits
     ----------------------

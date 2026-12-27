@@ -11,10 +11,10 @@ give exact derivatives with NumPy, PyTorch, JAX and the unknowns of an `Opti`:
   softness is tied to the same width. `studies/AirfoilSelfNoise/smooth_forms.py` finds the widths and prints the
   largest errors.
 * BPM's regime switches are blends over 1 degree of the angle of attack, by a step that is C-infinity and exactly 0
-  and 1 outside the degree, centred on BPM's switch: of the inputs at the swap of the sides' roles at 0 (BPM's
-  symmetry), so that BPM is evaluated once, and of mean-square pressures at the stall at alpha*_0. The ellipse of the separation-noise level ends with vertical tangents at
-  gamma_0 -+ gamma, where BPM cuts it off; there the degree lies inside the ellipse, so that the step, flat to all
-  orders, takes the tangents away.
+  and 1 outside the degree, centred on BPM's switch: of BPM's inputs at the swap of the sides' roles at 0 (BPM's
+  symmetry), so that BPM is evaluated once, and of mean-square pressures at the stall at alpha*_0. The ellipse of the
+  separation-noise level ends with vertical tangents at gamma_0 -+ gamma, where BPM cuts it off; there the degree lies
+  inside the ellipse, so that the step, flat to all orders, takes the tangents away.
 * The listing's cap of the bluntness shape G5 (at its shape for h / delta*_avg = 0.25) is a soft minimum that is exact
   where the two are equal, as at the peak, and within 0.1 dB elsewhere.
 
@@ -560,13 +560,13 @@ def airfoil_self_noise(
 
     Smooth forms, and what they change: where BPM's published model jumps between regimes (the swap of the sides' roles
     at zero angle, the stall at alpha*_0, the ends of the separation-noise ellipse), this blends the two regimes (their
-    inputs at zero angle, as above, else their mean-square pressures) over a width of 1 degree of the angle of attack. The width is a choice: the result is exactly BPM's
-    outside that degree (0.5 degree to either side of the swap and of the stall; for the ellipse, the degree lies just
-    inside each end), and inside the blend it differs from the published jump (by up to
-    18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's pieces join continuously, the
-    joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
-    Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
-    width.
+    inputs at zero angle, as above, else their mean-square pressures) over a width of 1 degree of the angle of attack.
+    The width is a choice: the result is exactly BPM's outside that degree (0.5 degree to either side of the swap and of
+    the stall; for the ellipse, the degree lies just inside each end), and inside the blend it differs from the
+    published jump (by up to 18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's
+    pieces join continuously, the joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10
+    logarithm of a length, Strouhal or Reynolds number), and approach the pieces exponentially away from the joins; see
+    the module's docstring for each width.
     Given as a `direction`, the high-frequency directivity is also smoothed within 1 degree of the chord line, where
     BPM's form has no limit, and is BPM's exactly outside: see `direction`.
 
