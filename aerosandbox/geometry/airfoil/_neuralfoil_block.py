@@ -547,8 +547,9 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
         shift @ _core.THICKNESS_MATRIX + _core.CROSSING_TOLERANCE,
     )
     # The factor is the exponential of that, for the confidence, and 1 for the other outputs
-    m.crossing = np.zeros((_spec.N_BL_POINTS, N_OUTPUTS))
-    m.crossing[:, 0] = -1 / _core.CROSSING_STANDARD_DEVIATION**2
+    m.crossing = np.full(
+        (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
+    )
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
@@ -560,6 +561,7 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     m.cos[19] = 1 / 0.0005
     m.sin[26] = np.r_[-x_c, x_c] / 0.0005
 
+    m.confidence = np.eye(N_OUTPUTS, 1)
     m.Cpmin, m.Cp_crest = -0.01 * np.eye(N_OUTPUTS)[6:, None]
     return m
 
@@ -670,7 +672,9 @@ def _run(
         np.where(is_negative, 2 * t, 0.0),
         np.where(is_negative, 2.0, 0.0),
     )
-    crossing_factors = s.exp(s.linear(squares, m.crossing))
+    e = s.linear(squares, m.crossing)
+    f = np.exp(e.value)
+    factor_minus_one = s.elementwise(e, np.expm1(e.value), f, f, f)
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
@@ -702,7 +706,12 @@ def _run(
         x[:, 4:6], np.array([[0.0], [1.0]]), m.limit_width, inside=True
     )
     y[:, 4:6] += change
-    return s.multiply(s.elementwise(outputs, y, dy, ddy, dddy), crossing_factors), s
+    outputs = s.elementwise(outputs, y, dy, ddy, dddy)
+    # The confidence times the factor of the crossing, as the change of the confidence by it
+    confidence = s.linear(outputs, m.confidence)
+    return s.add(
+        outputs, s.linear(s.multiply(confidence, factor_minus_one), m.confidence.T)
+    ), s
 
 
 def _tensors(X: bytes, n: int, model_size: str, active: tuple, D: bytes) -> tuple:
