@@ -246,6 +246,16 @@ def _bound_velocity(
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
+def _regularized(M: Array, N: Array) -> Array:
+    """
+    M plus 1e-9 times the diagonal of N (each panel's influence on itself). The equal or opposite loads of a symmetric wing
+    whose halves lie on each other (a V at 90 degrees of dihedral) have no unique solution without it; it changes others
+    by about 1e-9 of their size. Every solve has it, row by row, so that a wing drawn from tip to tip, solved whole, gives
+    the same as drawn symmetric, and wings apart give the same in one solve as each alone.
+    """
+    return M + 1e-9 * N * np.eye(np.shape(N)[0])
+
+
 def _smooth_step(t: Array) -> Array:
     """0 below 0, 1 above 1, and 3 t^2 - 2 t^3 between: C1, and flat at both ends."""
     t = np.clip(t, 0, 1)
@@ -493,6 +503,9 @@ class AirplaneWake:
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             D = assemble([[panels[i].D if i == j else onp.zeros((panels[i].D.shape[0], panels[j].n)) for j in members] for i in members])
             N = bound + trailing @ D
+            # Each panel's influence on itself, for `_regularized` (not of the bridges, whose rows are replaced below)
+            if not symmetric:
+                self_influence = N * np.eye(n_p) * tall(1 - joined("is_bridge", members))
             # Each wing alone, for the 3D factors below (each with the bridge that it has alone)
             N_alone = N * (rows_of[:, None] == columns_of[None, :]) if len(members) > 1 else None
             # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart
@@ -539,8 +552,8 @@ class AirplaneWake:
                         N_RR, N_RL, N_RB = N[:, :k], N[:, k : 2 * k], N[:, 2 * k :]
                         share = panels[members[0]].bridge_share
                         e_s, e_a = (E[:k] + E[k : 2 * k]) / 2, (E[:k] - E[k : 2 * k]) / 2
-                        sym = np.linalg.solve(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), e_s)
-                        anti = np.linalg.solve(N_RR - N_RL, e_a)
+                        sym = np.linalg.solve(_regularized(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), N_RR), e_s)
+                        anti = np.linalg.solve(_regularized(N_RR - N_RL, N_RR), e_a)
                         G = np.concatenate([sym + anti, sym - anti, share * sym[:1]], axis=0)
                     else:
                         roots = onp.cumsum([0] + k_of[:-1])  # Of each wing, among the rows
@@ -549,11 +562,11 @@ class AirplaneWake:
                         of_roots = tall(share) * _placement(roots, len(on_right)).T
                         N_RR, N_RL, N_RB = N @ S_R.T, N @ S_L.T, N @ S_B.T
                         E_R, E_L = S_R @ E, S_L @ E
-                        sym = np.linalg.solve(N_RR + N_RL + N_RB @ of_roots, (E_R + E_L) / 2)
-                        anti = np.linalg.solve(N_RR - N_RL, (E_R - E_L) / 2)
+                        sym = np.linalg.solve(_regularized(N_RR + N_RL + N_RB @ of_roots, N_RR), (E_R + E_L) / 2)
+                        anti = np.linalg.solve(_regularized(N_RR - N_RL, N_RR), (E_R - E_L) / 2)
                         G = S_R.T @ (sym + anti) + S_L.T @ (sym - anti) + S_B.T @ (of_roots @ sym)
                 else:
-                    G = np.linalg.solve(N, E)  # Panels x strips of this group
+                    G = np.linalg.solve(_regularized(N, self_influence), E)  # Panels x strips of this group
                 return G
 
             G = solve(N)
