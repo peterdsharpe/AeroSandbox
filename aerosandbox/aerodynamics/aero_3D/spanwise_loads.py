@@ -176,6 +176,8 @@ def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
         if np.library_of(y) == "unsolved":  # Where the solver starts, held (see `hold()`)
             message = "to which side a wing leaves the plane of symmetry, which decides the halves of a lifting line"
             sign = hold(np.sign, y, message=message)
+            if np.is_symbolic(sign):  # A formula, of bare symbols of CasADi
+                sign = np.known_value(sign)
         else:
             sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
         return 0 if sign is None else int(np.all(sign > 0)) - int(np.all(sign < 0))
