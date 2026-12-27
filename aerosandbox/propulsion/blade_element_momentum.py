@@ -254,22 +254,10 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "optimization problem that they belong to. Pass `opti=opti` as well."
             )
 
-        ##### Discretize the blade: stations are in the middle of equal parts of each section.
-        n_sections = len(xsecs) - 1
+        ##### Discretize the blade
         resolution = self.radial_resolution
-        n_stations = n_sections * resolution
-
-        stations = np.arange(n_stations)
-        section = stations // resolution
-        fraction = (stations % resolution + 0.5) / resolution
-
-        # These matrices give station quantities from cross-section quantities
-        interpolate = np.zeros((n_stations, n_sections + 1))
-        interpolate[stations, section] = 1 - fraction
-        interpolate[stations, section + 1] = fraction
-        difference = np.zeros((n_stations, n_sections + 1))
-        difference[stations, section] = -1 / resolution
-        difference[stations, section + 1] = 1 / resolution
+        interpolate, difference = self._station_matrices()
+        n_stations = len(interpolate)
 
         radii = np.reshape(np.array([xsec.radius for xsec in xsecs]), (-1, 1))
         chords = np.reshape(np.array([xsec.chord for xsec in xsecs]), (-1, 1))
@@ -283,13 +271,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         tip_radius = xsecs[-1].radius
 
         ##### Gather the operating points. In what follows, each column of a matrix is one of them.
-        u, v, w = self.op_point.convert_axes(
-            -1, 0, 0, from_axes="wind", to_axes="geometry"
-        )  # Direction the wind is going to
-        normal = propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)
-        axial_velocity = -self.op_point.velocity * (
-            u * normal[0] + v * normal[1] + w * normal[2]
-        )
+        axial_velocity = self._axial_velocity()
         atmosphere = self.op_point.atmosphere
 
         broadcaster = 0 * (axial_velocity + self.rpm + atmosphere.density())
@@ -571,6 +553,37 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "torque_per_length": finalize_stations(torque_per_length),
             }
         )
+
+    def _station_matrices(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the matrices that give the quantities of the stations from those of the cross-sections: their
+        interpolation, and their difference per station (so that `difference @ radii` is the width of each station).
+
+        The stations are in the middle of equal parts of each section.
+        """
+        n_sections = len(self.propeller.xsecs) - 1
+        resolution = self.radial_resolution
+        n_stations = n_sections * resolution
+
+        stations = np.arange(n_stations)
+        section = stations // resolution
+        fraction = (stations % resolution + 0.5) / resolution
+
+        interpolate = np.zeros((n_stations, n_sections + 1))
+        interpolate[stations, section] = 1 - fraction
+        interpolate[stations, section + 1] = fraction
+        difference = np.zeros((n_stations, n_sections + 1))
+        difference[stations, section] = -1 / resolution
+        difference[stations, section + 1] = 1 / resolution
+        return interpolate, difference
+
+    def _axial_velocity(self):
+        """Return the speed of the air along the propeller's axis, towards its back [m/s]."""
+        u, v, w = self.op_point.convert_axes(
+            -1, 0, 0, from_axes="wind", to_axes="geometry"
+        )  # Direction the wind is going to
+        normal = self.propeller.xyz_normal / np.linalg.norm(self.propeller.xyz_normal)
+        return -self.op_point.velocity * (u * normal[0] + v * normal[1] + w * normal[2])
 
     @staticmethod
     def _solve_for_inflow_angles(get_residual, twist: np.ndarray) -> np.ndarray:
