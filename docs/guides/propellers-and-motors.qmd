@@ -230,6 +230,46 @@ With this motor, no. A larger propeller with more pitch is more efficient, but i
 
 Two more functions are in the same module. `motor_electric_performance()` treats the motor alone: give it two of voltage, current, rpm, and torque (but not current with torque), and it returns the rest. `electric_propeller_propulsion_analysis()` does the whole chain for several motors with actuator disk theory, so it needs no blades.
 
+## Battery cells
+
+The battery above has a fixed voltage. A real one has less as it empties, and its voltage sags more when it is cold, and the longer a high current lasts. `BatteryCell` models a lithium-ion cell as a circuit: an open-circuit voltage that depends on the state of charge, a series resistance, and a resistance with a capacitor in parallel for the slow sag. The resistances fall as the cell warms up, and its temperature follows from its heat. `LG_M50` is a 21700 cell of 5 A h, fitted to measured discharges. Here, three of them in series give the propeller its 2 N on a cold day, as they empty:
+
+```{python}
+from aerosandbox.library.power_battery import LG_M50
+
+installation = dict(ambient_temperature=273.15 + 5, heat_conductance=0.064)  # K, W/K
+
+print("Charge   Throttle   Cell voltage   Heat per cell")
+for state_of_charge in [0.9, 0.6, 0.35]:
+    states = dict(
+        state_of_charge=state_of_charge, temperature=273.15 + 5, rc_voltages=[0]
+    )
+    at_rest = LG_M50.performance(current=0, **states, **installation)
+    pack = motor_propeller_battery_performance(
+        propeller=propeller,
+        op_point=flight,
+        thrust=thrust,
+        **{
+            **motor_and_battery,
+            "battery_voltage": 3 * at_rest["open_circuit_voltage"],
+            "battery_resistance": 3 * at_rest["series_resistance"],
+        },
+    )
+    cell = LG_M50.performance(current=pack["battery current"], **states, **installation)
+    print(
+        f"{state_of_charge:6.0%} {pack['throttle']:10.0%} "
+        f"{cell['voltage']:12.2f} V {cell['heat']:13.2f} W"
+    )
+```
+
+With less charge, the throttle has to rise. Below about a third, this cold pack can't give 2 N any more: it would need a throttle of more than 100%.
+
+The open-circuit voltage and the series resistance don't depend on the current, so get them first, with a current of zero, and then the cell's results at the pack's current. For a pack of `n_series` cells in series and `n_parallel` in parallel, give `n_series` times the voltage and `n_series / n_parallel` times the resistance, and divide the current by `n_parallel`.
+
+Over a flight, the state of charge, the temperature and the voltage of the capacitor are states: in an `asb.Opti`, make each a variable at each time, and give `opti.constrain_derivative()` its rate, such as `cell["state_of_charge_rate"]`. Write the cell's limits as constraints, for example `cell["voltage"] >= 3`: the model clips nothing. The cell's heat conductance belongs to how it is installed and cooled, so it is an argument, not part of `LG_M50`.
+
+On the three cells that it was fitted to, from C/2 to 1.5C, the voltage of `LG_M50` is within 20 mV (RMS), and the temperature rise within 5 K. Another LG M50 cell, from other tests, is 190 mV off: it has more resistance and 4.5% less charge. Cells of one type can differ that much, so fit your own cells for an accurate model, with [the study](https://github.com/peterdsharpe/AeroSandbox/tree/HEAD/studies/BatteryCellFits) as a start.
+
 ## Mass of the motor
 
 The mass of a motor follows from its torque, so for the same power, a slow motor is heavier. The default method of `mass_motor_electric()` looks only at the power, and assumes the usual speed of hobby motors. If an optimizer may choose the rotation speed, use `method="ndarc"`, which calculates the torque:

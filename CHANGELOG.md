@@ -82,6 +82,7 @@ It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and
 - **Static margin over a range of angles of attack:** `trim.get_static_margin(alpha_step_deg=2)` is `-ΔCm/ΔCL` between 2 degrees below and above the trim. At Reynolds numbers below about 100,000, lift curves can jump, and the local margin (`trim.static_margin`, unchanged) can change sign between nearby speeds.
 - **A variable equal to a formula:** `opti.variable(equal_to=formula)` adds a variable with the shape and value of the formula, and the constraint that they are equal. A result that many parts of a model share then makes a smaller problem: see the guide "Speed up a solve".
 - `asb.mass_properties_of_rod(mass, start, end)`: a slender rod between two points.
+- **Battery cells:** `aerosandbox.library.power_battery.BatteryCell` gives a lithium-ion cell's voltage, heat, and the rates of its state of charge, temperature, and RC voltages, from an equivalent circuit (open-circuit voltage, series resistance, RC pairs) whose resistances follow the temperature, with a lumped heat balance. The states go into `opti.constrain_derivative()`, and the pack's voltage and resistance into `motor_propeller_battery_performance()`. `LG_M50` is an example cell, fitted to measured discharges (`studies/BatteryCellFits`).
 
 ### What can change a model without an error
 
