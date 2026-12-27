@@ -34,6 +34,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
+
+-----
+
+# Released versions
+
+## 4.6.0
+
 This version prepares for AeroSandbox 5.0. Scripts for 4.5 run unchanged, with the same results, except for what is listed under "What changes from 4.5 without a warning" below. `.asb` files and pickles that 4.6 writes can't be used by 4.5, so upgrade together with everyone you share them with.
 
 Scripts print warnings, though: at each line where 5.0 would raise an error or give other results, as far as 4.6 can detect, an `AeroSandboxFutureWarning` (a `FutureWarning`) says what to write instead. An older script can print many, such as one for each `alpha=`, `twist=` and `deflection=`. Apart from the changes listed below, nothing has to change until you move to 5.0. A script that runs on 4.6 without these warnings gives the same results on 5.0, except for the few cases marked **Not warned** below. To find each place to change, put `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` at the top of your script, or run your tests with `pytest -W error::aerosandbox.AeroSandboxFutureWarning`. (Python's own `-W` can't name it, but `python -W error::FutureWarning` works, though it also stops at the FutureWarnings of other libraries.) To hide the warnings for now, use `"ignore"` instead of `"error"`. If your tests turn all warnings into errors, add `ignore::aerosandbox.AeroSandboxFutureWarning` to pytest's `filterwarnings`, after `error`.
@@ -77,12 +85,6 @@ Scripts print warnings, though: at each line where 5.0 would raise an error or g
 - **Diffuse light on tilted solar panels:** `solar_flux()` takes the view factor of a uniformly bright sky, (1 + cos(tilt)) / 2, in place of 1 − tilt / 180 ([#205](https://github.com/peterdsharpe/AeroSandbox/pull/205), by Egbertjing). Horizontal and vertical panels don't change. Panels tilted by 15° to 45° get about 1% to 2% more energy over a day, and up to 10.4% more if they get little or no direct light (14% with `albedo=0`). Panels tilted past vertical, which face the ground, get up to 24% less with the default albedo, at a tilt of about 150°. The old form also had a kink at a tilt of 0.
 - **`AeroBuildup`'s second derivatives of the lift by the sweep of an unswept wing** (a usual first guess), drawn symmetric or on one side, were almost zero, so IPOPT's exact Hessian was wrong there. Values don't change, but optimizations of the sweep can take another path. (The induced drag still has a kink at a sweep of 0: 4.x gives forward-swept wings the span efficiency of an unswept one.)
 - **Files that 4.6 writes can't be used by 4.5 and earlier.** `.asb` files and pickles load there, but fail at their first use, such as `AttributeError: 'WingXSec' object has no attribute 'twist'`, since those versions don't know the new names. Files of earlier versions load and work in 4.6.
-
-<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
-
------
-
-# Released versions
 
 ## 4.5.0
 
