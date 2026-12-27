@@ -168,6 +168,32 @@ def test_control_surface_deflection_is_differentiable():
     assert sol(aero["CL"]) == pytest.approx(0.5, abs=1e-6)
 
 
+@pytest.mark.parametrize("chordwise_resolution", [10, 30])
+def test_lift_does_not_depend_on_the_size_of_the_wing(chordwise_resolution):
+    """
+    The bound vortices have a core of `vortex_core_radius`. It was about 7e-5 m whatever this was, as it smoothed an
+    area by a length, so that short panels lost part of their own influence: with a chord of 2 cm and 30 panels along it,
+    CL was 1.4% too high.
+    """
+
+    def get_CL(chord):
+        airfoil = asb.Airfoil("naca0012")
+        xsecs = [
+            asb.WingXSec([0, y, 0], chord, airfoil=airfoil) for y in (0, 4 * chord)
+        ]
+        airplane = asb.Airplane(
+            wings=[asb.Wing(symmetric=True, xsecs=xsecs)], s_ref=8 * chord**2
+        )
+        return asb.VortexLatticeMethod(
+            airplane,
+            asb.OperatingPoint(velocity=10, alpha_deg=5),
+            spanwise_resolution=4,
+            chordwise_resolution=chordwise_resolution,
+        ).run()["CL"]
+
+    assert get_CL(0.02) == pytest.approx(get_CL(1), rel=1e-4)
+
+
 @pytest.mark.parametrize("symmetric", [False, True])
 def test_flat_plate(symmetric):
     """

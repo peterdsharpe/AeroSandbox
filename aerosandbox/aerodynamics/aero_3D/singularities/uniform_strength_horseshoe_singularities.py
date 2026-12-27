@@ -169,7 +169,10 @@ def calculate_induced_velocity_horseshoe(
 
     ### Calculate Vij
 
-    term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(norm_a * norm_b + a_dot_b)
+    # |a||b| + a.b is about 2 d^2 at a distance d from the middle of the bound leg: an area, so its core is the square
+    term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(
+        norm_a * norm_b + a_dot_b, vortex_core_radius**2
+    )
     term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
     term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
     if bound_solid_core_radius is not None:
