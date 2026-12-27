@@ -751,6 +751,44 @@ def _tee_weights(end: Array, pn: "_WingPanels") -> tuple[onp.ndarray, Array, Arr
     return _taking(onp.arange(2 * k + 2), weights, weights * (1 - at_roots) + root * at_roots)
 
 
+def _vertex_directions(panels: list["_WingPanels"]) -> list[Array]:
+    """
+    Of each wing, the direction (y, z) of each vertex in the y-z plane: the mean of the directions of its panels, and
+    across the junction of a wing drawn as two halves, of the other half's panel there too, by the pair's weight w (as
+    one wing, `_WingPanels.junction_bridges`).
+    """
+    def unit(d: Array) -> Array:
+        return d / tall((np.sum(d**2, axis=1) + 1e-30) ** 0.5)
+
+    of_panels = [unit((pn.right - pn.left)[:, 1:]) * tall(1 - pn.is_bridge) for pn in panels]
+    at_vertices = [onp.abs(pn.D) @ d for pn, d in zip(panels, of_panels)]
+    for i, pn in enumerate(panels):
+        for w, j in pn.junction_bridges:  # This half's root, its first vertex, at the other's last
+            last = panels[j].n_real - 1
+            at_vertices[i] = at_vertices[i] + tall(onp.eye(np.shape(at_vertices[i])[0])[0]) * wide(w * of_panels[j][last])
+            at_vertices[j] = at_vertices[j] + tall(onp.eye(np.shape(at_vertices[j])[0])[last + 1]) * wide(w * of_panels[i][0])
+    return [unit(d) for d in at_vertices]
+
+
+def _direction_at_ends(pn: "_WingPanels", at_vertices: Array, pn_end: "_WingPanels", on_it: list) -> tuple[Scalar, Scalar]:
+    """
+    The direction (y, z) of a wing in the y-z plane where the ends of another wing (`pn_end`) meet it between its ends
+    (a T), each by how far it lies on it (`on_it`, `_junctions`' T of each end): its vertices' directions
+    (`_vertex_directions`), taken at each end by the C-infinity weights of `_tee_weights` (the roots of a symmetric wing
+    by the weight of both). So a fin on a tail's root takes the mean of both halves (horizontal on a tail with dihedral,
+    as the airplane is symmetric), and one on a half that half's own direction, in between C-infinity.
+    """
+    total = onp.zeros(2)
+    for m, weight in enumerate(on_it):
+        if are_known_to_be_equal(weight, 0.0):
+            continue
+        vertex = (0 if m == 0 else (pn_end.n - 1) // 2 + 1) if pn_end.bridge_row is not None else (0 if m == 0 else pn_end.n_real)
+        indices, _, seen = _tee_weights(pn_end.vertices[vertex], pn)
+        total = total + weight * (seen @ at_vertices[indices])
+    size = (np.sum(total**2) + 1e-30) ** 0.5
+    return total[0] / size, total[1] / size
+
+
 def _taking(indices: onp.ndarray, weights: Array, seen: Array) -> tuple[onp.ndarray, Array, Array]:
     """Of `_tee_weights` in numbers, only the vertices with a weight (the columns of the others would change by 0)."""
     if not (np.is_number(weights) and np.is_number(seen)):
@@ -1721,6 +1759,7 @@ class _Wake:
         # Each panel's right and left vertex (the +1 and -1 of its column of D): products with D are differences of these
         right_of, left_of = onp.argmax(ap.D, axis=0), onp.argmin(ap.D, axis=0)
 
+        vertex_directions = _vertex_directions(panels)  # For the loads of fins on the wings they stand on (section 1)
         ### 1. Load shape: Weissinger (normal wash at the 3/4-chord points) on each group of touching wings
         R: list[list[tuple[Array, Array] | None]] = [  # Blocks (panels of wing i) x (2 strips of wing j)
             [None] * n_wings for _ in range(n_wings)
@@ -2043,10 +2082,10 @@ class _Wake:
                         F_ratios[i] = tuple(1 + kept[a] * (r - 1) for r in F_ratios[i])
                 strip_offsets = onp.cumsum([0] + [len(strips_list[i]["side"]) for i in members])
                 for a, i in enumerate(members):
-                    t_y, t_z = -means[a][1], means[a][0]  # i's mean direction in the y-z plane
                     for b, j in enumerate(members):
                         if a == b or are_known_to_be_equal(shares[a][b], 0.0) or are_known_to_be_equal(tee[j][i], 0.0):
                             continue
+                        t_y, t_z = _direction_at_ends(panels[i], vertex_directions[i], panels[j], tee_ends[j][i])  # i's, at j's ends
                         on_j = slice(strip_offsets[b], strip_offsets[b + 1])
                         along = np.pi * c[on_j] * (n_y[on_j] * strip_side[on_j] * t_y + n_z[on_j] * t_z)  # pi c (n_j . t_i)
                         # (i's strips take the panels' loads as its own load shape does, by the section's share and first moment

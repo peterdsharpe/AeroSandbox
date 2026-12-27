@@ -2972,3 +2972,38 @@ def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
     at_vertex = CD(y_vertex)
     second = [CD(y_vertex + h) - 2 * at_vertex + CD(y_vertex - h) for h in (1e-4, 5e-5)]
     assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+
+
+def _dihedral_tail_and_fins(dihedral_deg, ys):
+    """A tail with dihedral and fins on it at each of `ys`, each fin's root on the tail."""
+    airfoil = asb.Airfoil("naca0010")
+    slope = np.tan(np.radians(dihedral_deg))
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, y * slope], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fins = [
+        asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, abs(y) * slope], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, y, 0.6], chord=0.35, airfoil=airfoil)])
+        for y in ys
+    ]
+    return asb.Airplane(wings=[tail, *fins], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+
+
+@pytest.mark.parametrize("dihedral_deg", [5.0, 10.0])
+def test_central_fin_on_a_tail_with_dihedral_is_symmetric(dihedral_deg):
+    """
+    A fin's load on the tail it stands on (`trefftz_wake._Wake`, the cross loads) takes the flow along the tail's
+    direction where the fin's root is (`_direction_at_ends`): at a central fin, the mean of both halves. Before, it was the
+    right half's for every fin: with a central fin on a tail with 5 (10) degrees of dihedral, this symmetric airplane
+    rolled at beta 0 (Cl -6.1e-4, -1.3e-3), and at exactly y = 0, where AeroBuildup analyzes one side for both, CL jumped
+    by 1.2% (2.5%).
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=5)
+    at_zero = asb.AeroBuildup(_dihedral_tail_and_fins(dihedral_deg, [0.0]), op).run()
+    for y in (1e-9, -1e-9):
+        aero = asb.AeroBuildup(_dihedral_tail_and_fins(dihedral_deg, [y]), op).run()
+        assert aero["Cl"] == pytest.approx(0, abs=1e-12)
+        assert aero["CL"] == pytest.approx(at_zero["CL"], rel=1e-9)
+
+
+def test_twin_fins_on_a_tail_with_dihedral_are_symmetric():
+    """Twin fins at +-0.5 on a tail with 5 degrees of dihedral, at beta 0: no roll (before, Cl -6.0e-4)."""
+    aero = asb.AeroBuildup(_dihedral_tail_and_fins(5.0, [0.5, -0.5]), asb.OperatingPoint(velocity=40, alpha_deg=5)).run()
+    assert aero["Cl"] == pytest.approx(0, abs=1e-12)
