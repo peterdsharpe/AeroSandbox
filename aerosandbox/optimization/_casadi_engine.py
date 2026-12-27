@@ -29,6 +29,7 @@ import math
 import operator
 import warnings
 import weakref
+from typing import Sequence
 
 import casadi as cas
 import numpy as np
@@ -937,7 +938,7 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         )
 
     step = u.Operation("expression of CasADi", compute, make_graph, refuse)
-    inputs = [u.Unsolved(node) for node in inputs]
+    inputs = [u.Unsolved(node) for node in inputs if node is not None]  # (All of them)
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
 
@@ -1015,7 +1016,7 @@ def solve_ode(
 ##### The engine
 
 
-def _get_columns(arrays: list) -> list[cas.MX]:
+def _get_columns(arrays: Sequence) -> list[cas.MX]:
     return [
         _dense(to_casadi(x, flat=True))
         if type(x) is u.Unsolved
@@ -1220,7 +1221,7 @@ class CasadiEngine(Engine):
         return _get_values(self.problem, result["x"], result["lam_g"]), stats
 
     @staticmethod
-    def evaluate(arrays: list[u.Unsolved], values: Values) -> list[np.ndarray]:
+    def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:
         columns = _get_columns(arrays)
         symbols = cas.symvar(_join(columns))
         inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
@@ -1229,7 +1230,7 @@ class CasadiEngine(Engine):
                 name = symbol.name() if node is None else node.name
                 raise u.NoValueYet(u.NO_VALUE_HERE.format(name))
         function = cas.Function("evaluate", symbols, columns)
-        points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs]
+        points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs if node is not None]  # (All, see above)
         results = function.call(points)
         _block.forget_runs()
         return [
@@ -1238,7 +1239,7 @@ class CasadiEngine(Engine):
         ]
 
     @staticmethod
-    def jacobian(y: u.Unsolved, x: list[u.Unsolved]) -> tuple:
+    def jacobian(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
         symbols = _get_symbols(x)
         derivatives = cas.jacobian(
