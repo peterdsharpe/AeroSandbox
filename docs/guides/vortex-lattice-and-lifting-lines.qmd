@@ -193,6 +193,25 @@ print(f"Induced drag for the same lift: {drag_near / drag_far:.0%}")
 
 **For a hydrofoil,** use an [`asb.UniformFluid`](atmosphere-and-flight-conditions.qmd) with the properties of water as the atmosphere of the operating point. Set `free_surface_height` to the $z$ position of the water surface above the wing. This leaves out the waves that the foil makes, which is a good approximation only at high speed.
 
+## In a slipstream or a gust {#sec-aircraft-aero-added-velocity}
+
+The air behind a propeller is faster than the freestream, a gust can rise more at one wing tip than at the other, and in a formation, the wake of the airplane ahead lifts the next one's wing. All three analyses take this as `added_velocity`: a function of points in the coordinates of the airplane, an array of shape (..., 3) in meters, that gives the velocity of the air there in addition to the freestream, in m/s. Its $x$ points aft, so a slipstream has a positive $x$, and an upwash a positive $z$. Here, a propeller on the nose blows a jet 4 m/s faster than the flight speed over the root of the wing:
+
+```{python}
+def slipstream(points):
+    distance = np.sqrt(points[..., 1] ** 2 + points[..., 2] ** 2)  # m, from the axis
+    speed = 4 * np.exp(-((distance / 0.15) ** 2))  # m/s
+    return np.stack([speed, 0 * speed, 0 * speed], axis=-1)
+
+for field in (None, slipstream):
+    aero = asb.VortexLatticeMethod(glider, op_point, added_velocity=field).run()
+    print(f"CL: {aero['CL']:.3f}")
+```
+
+The coefficients keep the dynamic pressure of `op_point`, so the faster air shows as more lift. The field counts wherever the freestream does: in the angle of attack and the dynamic pressure of each strip, in `get_spanwise_loads()`, and in the profile drag. Only the trailing vortices keep their direction, and the fuselages of `LiftingLine` don't feel it. A uniform field gives the same loads as the same change of the freestream. The function is yours: this one leaves out the swirl of the propeller and the narrowing of its jet.
+
+The derivatives through the function are exact, also by the variables of an `Opti` in it, such as the strength of a gust. Give `NonlinearLiftingLine` that `opti`, since it can't see into the function. With tensors of PyTorch or JAX in it, write it with the functions of `aerosandbox.numpy`, such as `np.multiply()` and `np.add()`: NumPy's arrays and tensors don't mix in `*` and `+`.
+
 ## A wing that stalls: lifting lines {#sec-aircraft-aero-liftingline}
 
 []{#sec-aircraft-aero-ll}
