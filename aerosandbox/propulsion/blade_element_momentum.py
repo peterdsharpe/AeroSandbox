@@ -157,7 +157,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             default of XFoil and NeuralFoil; XFoil's manual suggests 12 to 14 for a sailplane, 9 for
             an average wind tunnel, and 4 to 8 for a dirty one. Lower values give earlier transition:
             at Reynolds numbers below about 100,000, laminar separation bubbles are then shorter,
-            which gives more thrust.
+            which gives more thrust. Fitted to measured transition, smooth unswept wings above a
+            Reynolds number of 1 million give about 7 to 8.5 on this scale; see
+            `Airfoil.get_aero_from_neuralfoil()`.
         model_size : str
             The size of the NeuralFoil model to use for the airfoils. See
             `Airfoil.get_aero_from_neuralfoil()`. Larger ones are no closer to the wind tunnel data

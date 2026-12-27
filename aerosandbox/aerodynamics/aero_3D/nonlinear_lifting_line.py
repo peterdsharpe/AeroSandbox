@@ -153,7 +153,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             The e^N criterion of transition of the boundary layer, for NeuralFoil. 9 is the default of XFoil and
             NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a
             dirty one. Lower values give earlier transition. This adds drag, except at low Reynolds numbers, where
-            it can shorten laminar separation bubbles.
+            it can shorten laminar separation bubbles. Fitted to measured transition, smooth unswept wings above a
+            Reynolds number of 1 million give about 7 to 8.5 on this scale; see `Airfoil.get_aero_from_neuralfoil()`.
         xtr_upper : Scalar
             Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
