@@ -947,18 +947,21 @@ def make_wing_and_tail(x_tail, z_tail, scale=1):
 @pytest.mark.parametrize(
     "x_tail, z_tail, avl",
     [
-        (4, 0, 0.464),
-        (4, 0.5, 0.477),
-        (4, 1.5, 0.523),
-        (-3, 0, -0.556),
-        (-3, 0.3, -0.551),
+        (4, 0, 0.4581),
+        (4, 0.5, 0.4719),
+        (4, 1.5, 0.5180),
+        (-3, 0, -0.5517),
+        (-3, 0.3, -0.5465),
     ],
 )
 def test_neutral_point_with_a_tail_or_a_canard(x_tail, z_tail, avl):
     """
-    Compares x_np with AVL 3.40, at alpha = 3 deg. (32 or 24 spanwise by 8 chordwise panels, uniformly spaced.)
-    AeroBuildup is within 0.04 chords. Without the flow that the wings induce on each other, it is off by 0.16 with the
-    first tail.
+    Compares x_np with AVL 3.40 (`cl_alpha_factor=1`), at alpha = 3 deg, converged: 32 x 8, 64 x 12 and 96 x 8 cosine
+    spaced panels per half wing agree within 3e-4 chords. (The earlier pins, from 32 or 24 by 8 uniformly spaced panels,
+    were 0.004 to 0.006 chords farther from the wing.) With AVL's vortex core off, the tails at z 0.5 and 1.5 and the canard at
+    0.3 move by at most 0.002; in the plane of the wing, core-off AVL does not converge (the tail: 0.454, 0.450, 0.469
+    over the three meshes; the canard breaks down). AeroBuildup is within 0.04 chords. Without the flow that the wings
+    induce on each other, it is off by 0.16 with the first tail.
     """
     aero = asb.AeroBuildup(
         make_wing_and_tail(x_tail, z_tail), asb.OperatingPoint(velocity=50, alpha_deg=3)
@@ -1168,8 +1171,10 @@ def test_measured_vee_tail():
 
 def test_vee_tail_behind_a_wing():
     """
-    Compares the static margin and the directional stability with AVL 3.40, for a wing with a V-tail at 35 degrees of
-    dihedral. With one effective aspect ratio for all loads, they were 0.157 and 0.079.
+    Compares the static margin and the directional stability with AVL 3.40 (`cl_alpha_factor=1`), for a wing with a
+    V-tail at 35 degrees of dihedral, converged: 32 x 8, 64 x 12 and 96 x 8 cosine spaced panels per half wing give
+    0.1907, 0.1905 and 0.1910, and Cnb 0.0447 (with the vortex core off, 0.186 and 0.0441). With one effective aspect
+    ratio for all loads, they were 0.157 and 0.079.
     """
 
     def make_wing(xyz_les, chords, airfoil):
@@ -1187,7 +1192,7 @@ def test_vee_tail_behind_a_wing():
         asb.Airplane(wings=[wing, tail], xyz_ref=[0.3, 0, 0]),
         asb.OperatingPoint(velocity=60, alpha_deg=3),
     ).run_with_stability_derivatives(p=False, q=False, r=False)
-    assert -aero["Cma"] / aero["CLa"] == pytest.approx(0.188, abs=0.015)
+    assert -aero["Cma"] / aero["CLa"] == pytest.approx(0.191, abs=0.015)
     assert aero["Cnb"] == pytest.approx(0.0447, rel=0.15)
 
 
@@ -2585,19 +2590,20 @@ def test_wing_with_variables_on_both_or_one_side(init_guess, get_ends, tolerance
 @pytest.mark.parametrize(
     "points, chords, CD_induced, Cl",
     [
-        ([(-2.31, -4, 0), (2.31, 4, 0)], [0.8, 0.8], 0.0031, -0.0370),
-        ([(0, -5, 0), (0, 0, 0), (0, 3, 0)], [1, 1, 1], 0.0032, -0.0232),
-        ([(0, -4, 0), (0, 0, 0), (0, 3.6, 1.7)], [1, 1, 1], 0.0042, -0.0386),
-        ([(0, -4, 0), (0, 4, 0), (0.3, 4.1, 1.2)], [1, 1, 0.7], 0.0046, -0.0562),
-        ([(0, -4, -1.5), (0, 4, 1.5)], [1, 1], 0.0049, -0.0522),
+        ([(-2.31, -4, 0), (2.31, 4, 0)], [0.8, 0.8], 0.00314, -0.0369),
+        ([(0, -5, 0), (0, 0, 0), (0, 3, 0)], [1, 1, 1], 0.00314, -0.0229),
+        ([(0, -4, 0), (0, 0, 0), (0, 3.6, 1.7)], [1, 1, 1], 0.00415, -0.0384),
+        ([(0, -4, 0), (0, 4, 0), (0.3, 4.1, 1.2)], [1, 1, 0.7], 0.00458, -0.0551),
+        ([(0, -4, -1.5), (0, 4, 1.5)], [1, 1], 0.00490, -0.0519),
     ],
     ids=["oblique", "longer left", "dihedral right", "winglet right", "banked"],
 )
 def test_roll_damping_of_wings_whose_halves_differ(points, chords, CD_induced, Cl):
     """
     The rolling moment and the induced drag of wings that roll, from AVL 3.40 (with `cl_alpha_factor=1`, from the
-    Trefftz plane). AeroBuildup gives up to 21% more, as for symmetric wings. It gave up to 100% more moment, and only 34%
-    to 62% of the induced drag, when it did not tell the equal and the opposite loads of the two halves apart.
+    Trefftz plane), converged: 16, 32 and 64 spanwise by 8 chordwise panels agree within 0.3%, and 1.5% for the winglet
+    (these are the 64). Each wing is one AVL surface, so AVL's vortex core does not act. It gave up to 100% more moment,
+    and only 34% to 62% of the induced drag, when it did not tell the equal and the opposite loads of the two halves apart.
     """
     airfoil = asb.Airfoil("naca0012")
     airplane = asb.Airplane(
@@ -2616,7 +2622,7 @@ def test_roll_damping_of_wings_whose_halves_differ(points, chords, CD_induced, C
     )
     op_point = asb.OperatingPoint(velocity=50, alpha_deg=3, p=1)
     aero = asb.AeroBuildup(airplane, op_point).run()
-    assert aero["Cl"] == pytest.approx(1.1 * Cl, rel=0.12)
+    assert aero["Cl"] == pytest.approx(Cl, rel=0.12)
     assert aero["D_induced"] / op_point.dynamic_pressure() / 8 == pytest.approx(
         CD_induced, rel=0.1
     )
