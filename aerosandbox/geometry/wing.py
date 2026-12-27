@@ -1906,14 +1906,13 @@ class Wing(AeroSandboxObject):
     def _warn_if_upside_down(self) -> None:
         """
         Warn, once per wing, if it is upside down here but upright in AeroSandbox 5.0, so that its results differ: if it
-        is not symmetric, runs toward -y from its first cross-section to its last (or toward -z, if y stays the same),
+        runs toward -y from its first cross-section to its last (or toward -z, if y stays the same), symmetric or not,
         and has twist, a cambered airfoil or a control surface. (Here, the frames of its cross-sections follow the order
         of these, see `_compute_frame_of_WingXSec()`.) A direction that depends on variables doesn't warn.
         """
         reference = _warned_upside_down.get(id(self))
         if (
-            self.symmetric
-            or len(self.xsecs) < 2  # The analysis raises its own error
+            len(self.xsecs) < 2  # The analysis raises its own error
             or (reference is not None and reference() is self)
         ):
             return
@@ -1923,24 +1922,30 @@ class Wing(AeroSandboxObject):
             y < 0 or (y == 0 and not np.is_symbolic(z) and z < 0)
         ):
             return
-        can_differ = lambda x: np.is_symbolic(x) or np.any(x != 0)
+
+        def is_cambered(airfoil) -> bool:
+            # Below 1e-4 of the chord, it is noise in the coordinates of a symmetric airfoil, such as sd8020's 5e-6
+            camber = airfoil.local_camber()
+            return np.is_symbolic(camber) or np.max(np.abs(camber)) > 1e-4
+
         if not any(
-            can_differ(xsec.twist_deg)
+            np.is_symbolic(xsec.twist_deg)
+            or np.any(xsec.twist_deg != 0)
             or xsec.control_surfaces
-            or can_differ(xsec.airfoil.max_camber())
+            or is_cambered(xsec.airfoil)
             for xsec in self.xsecs
         ):
             return
         _warned_upside_down[id(self)] = weakref.ref(self)
         towards = "-y" if y < 0 else "-z"
         _version5.warn(
-            f"Wing '{self.name}' is not symmetric and runs toward {towards}, from its first cross-section to its last, "
-            f"so here it is upside down: a positive `twist_deg` turns its nose down, and its camber and control "
-            f"surfaces act upside down too. In AeroSandbox 5.0, it is upright whatever the order of its cross-sections, "
-            f"which changes its results. For the same wing in both versions, give its cross-sections in the other "
-            f"order, so that it runs toward {towards.replace('-', '+')}: for a left wing, from tip to root. To keep "
-            f"the results of this version, flip the signs as well: negate `twist_deg` and `deflection_deg`, and turn "
-            f"the airfoils over with `airfoil.scale(1, -1)`."
+            f"Wing '{self.name}' runs toward {towards}, from its first cross-section to its last, so here it is upside "
+            f"down: a positive `twist_deg` turns its nose down, and its camber and control surfaces act upside down "
+            f"too. In AeroSandbox 5.0, it is upright whatever the order of its cross-sections, which changes its "
+            f"results. For the same wing in both versions, give its cross-sections in the other order, so that it runs "
+            f"toward {towards.replace('-', '+')}: for a left wing, from tip to root; for a symmetric wing, from root to "
+            f"tip. To keep the results of this version, flip the signs as well: negate `twist_deg` and "
+            f"`deflection_deg`, and turn the airfoils over with `airfoil.scale(1, -1)`."
         )
 
     def _compute_frame_of_WingXSec(

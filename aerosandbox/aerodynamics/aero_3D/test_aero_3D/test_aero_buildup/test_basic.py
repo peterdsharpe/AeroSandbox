@@ -1340,7 +1340,17 @@ def test_gradients_of_twin_fins_with_a_fuselage():
 
 
 @pytest.mark.parametrize("bend", [0, 5])
-@pytest.mark.parametrize("dihedral", [88, 90, 92])
+@pytest.mark.parametrize(
+    "dihedral",
+    [
+        88,
+        90,
+        # Past 90 degrees, the fins run toward -y, so they are upside down here, but not in AeroSandbox 5.0
+        pytest.param(
+            92, marks=pytest.mark.filterwarnings("ignore:Wing .* upside down")
+        ),
+    ],
+)
 def test_induced_drag_of_toed_twin_fins(dihedral, bend):
     """
     Compares CDi with AVL 3.40, for twin fins that are toed by 4 degrees, with a distance of twice their height. The fins

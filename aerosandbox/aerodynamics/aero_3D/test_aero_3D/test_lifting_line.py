@@ -1005,6 +1005,8 @@ def test_angles_of_attack_do_not_wind_around(monkeypatch):
     assert np.max(np.abs(all_alphas[-1])) < 90  # The air comes from the front
 
 
+# Its upper part, drawn as a separate wing, runs toward -y: upside down here, but not in AeroSandbox 5.0
+@pytest.mark.filterwarnings("ignore:Wing .* upside down")
 def test_wing_that_folds_back_over_itself():
     """
     A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as

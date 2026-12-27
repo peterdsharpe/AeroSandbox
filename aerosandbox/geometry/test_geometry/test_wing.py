@@ -873,18 +873,21 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
 
 def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
     """
-    A wing that is not symmetric and runs toward -y (or -z) is upside down here, but upright in AeroSandbox 5.0. With
+    A wing that runs toward -y (or -z), symmetric or not, is upside down here, but upright in AeroSandbox 5.0. With
     twist, camber or a control surface, its results differ, so the first analysis of it warns. Given in the other
     order, it is upright in both; with flipped signs as well, it gives the results of the first one.
     """
     from aerosandbox._version5 import Version5Warning
 
-    def make_wing(ys, twist=3.0, airfoil=Airfoil("naca0012"), zs=(0, 0)):
+    def make_wing(
+        ys, twist=3.0, airfoil=Airfoil("naca0012"), zs=(0, 0), symmetric=False
+    ):
         return Wing(
+            symmetric=symmetric,
             xsecs=[
                 WingXSec(xyz_le=[0, y, z], chord=0.1, twist_deg=twist, airfoil=airfoil)
                 for y, z in zip(ys, zs)
-            ]
+            ],
         )
 
     def CL(wing):
@@ -904,10 +907,17 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
         assert CL(upright) == pytest.approx(-CL_here, rel=1e-9) and CL_here < 0
         assert CL(flipped) == pytest.approx(CL_here, rel=1e-9)
         CL(make_wing([0, -0.3], twist=0))  # Nothing that differs
-        wing = make_wing([0, -0.3])
-        wing.symmetric = True
-        CL(wing)
+        sd8020 = Airfoil("sd8020")  # Symmetric, up to the noise of its coordinates
+        CL(make_wing([0, -0.3], twist=0, airfoil=sd8020))
+        CL(make_wing([0, 0.3], symmetric=True))
         opti = asb.Opti()
         CL(make_wing([0, opti.variable(init_guess=-0.3)]))  # Can't tell
     with pytest.warns(Version5Warning, match="toward -z"):  # A fin, drawn downward
         CL(make_wing([0, 0], twist=0, airfoil=Airfoil("naca2412"), zs=(0, -0.3)))
+    with pytest.warns(Version5Warning, match="upside down"):  # Its camber is below zero
+        CL(make_wing([0, -0.3], twist=0, airfoil=Airfoil("naca2412").scale(1, -1)))
+    with pytest.warns(Version5Warning, match="upside down"):  # From tip to root
+        assert CL(make_wing([0.3, 0], symmetric=True)) == pytest.approx(
+            -CL(make_wing([0, 0.3], symmetric=True)), rel=1e-9
+        )
+
