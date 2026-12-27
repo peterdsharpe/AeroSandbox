@@ -30,7 +30,7 @@ class _Libraries(dict):
                 self[cls] = "jax"
             elif "casadi" in packages:  # `Opti` turns these into its own arrays
                 self[cls] = "unsolved"
-        if self[cls] is None and cls not in (list, tuple, dict):
+        if self[cls] is None and not issubclass(cls, (list, tuple, dict)):  # Subclasses too, such as namedtuples
             _plain.add(cls)
         return self[cls]
 
