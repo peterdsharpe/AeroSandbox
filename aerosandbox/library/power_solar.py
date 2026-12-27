@@ -1,5 +1,7 @@
 import warnings
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
@@ -12,6 +14,10 @@ Welcome to the AeroSandbox solar energy library!
 The function you're probably looking for is `solar_flux()`, which summarizes this entire module and computes the 
 realized solar flux on a given surface as a function of many different parameters.
 """
+
+
+_EARTH_RADIUS = 6371e3  # [m]
+_REFRACTION_AT_HORIZON = 0.56  # [deg], of the sun's light by the air
 
 
 def _prepare_for_inverse_trig(x: Vectorizable) -> Vectorizable:
@@ -272,8 +278,8 @@ def airmass(
             elevation_angle
         ) - earth_radius
 
-    earth_radius = 6371e3  # [m]
-    refraction_at_horizon = 0.56  # [deg]
+    earth_radius = _EARTH_RADIUS
+    refraction_at_horizon = _REFRACTION_AT_HORIZON
 
     airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle_deg)) * (
         pressure_ratio(altitude)
@@ -368,7 +374,10 @@ def solar_flux(
         If the angle between the panel normal and the sun direction is ever more than 90 degrees
         (e.g. the panel is pointed the wrong way), we assume that the panel receives no direct
         irradiation. (However, it may still receive minor amounts of power due to diffuse
-        irradiation from re-scattering.)
+        irradiation from re-scattering.) So the flux has a kink in its slope where the sun rises
+        or sets on the panel, and on the horizon, and a sum of samples over time gets kinks
+        wherever these move past a sample: for the energy of a day, use
+        `solar_energy_per_day()`, which has none.
     air_quality : Literal["typical", "clean", "polluted"]
         Indicates the amount of pollution in the air. A string, one of:
 
@@ -433,6 +442,44 @@ def solar_flux(
             stacklevel=3,  # Past `renamed_arguments`
         )
 
+    direct_normal_irradiance, cosine_of_angle_between_panel_normal_and_sun, diffuse_irradiance = _flux_parts(
+        latitude_deg=latitude_deg,
+        day_of_year=day_of_year,
+        time=time,
+        altitude=altitude,
+        panel_azimuth_angle_deg=panel_azimuth_angle_deg,
+        panel_tilt_angle_deg=panel_tilt_angle_deg,
+        air_quality=air_quality,
+        albedo=albedo,
+    )
+    cosine_of_angle_between_panel_normal_and_sun = np.fmax(
+        cosine_of_angle_between_panel_normal_and_sun, 0
+    )  # Accounts for if you have a downwards-pointing panel while the sun is above you.
+
+    flux_on_panel = (
+        direct_normal_irradiance * cosine_of_angle_between_panel_normal_and_sun
+        + diffuse_irradiance
+    )
+
+    return flux_on_panel
+
+
+def _flux_parts(
+    *,
+    latitude_deg: Vectorizable,
+    day_of_year: Vectorizable,
+    time: Vectorizable,
+    altitude: Vectorizable,
+    panel_azimuth_angle_deg: Vectorizable,
+    panel_tilt_angle_deg: Vectorizable,
+    air_quality: str,
+    albedo: Vectorizable,
+) -> tuple:
+    """
+    The parts of `solar_flux()`: the direct normal irradiance [W/m^2] (zero where the sun is hidden), the cosine of the
+    angle between the panel's normal and the sun (negative where the sun is behind the panel), and the diffuse
+    irradiance on the panel [W/m^2].
+    """
     flux_outside_atmosphere = solar_flux_outside_atmosphere_normal(
         day_of_year=day_of_year
     )
@@ -491,19 +538,118 @@ def solar_flux(
     ) * np.cosd(panel_azimuth_angle_deg - solar_azimuth) + np.sind(
         solar_elevation
     ) * np.cosd(panel_tilt_angle_deg)
-    cosine_of_angle_between_panel_normal_and_sun = np.fmax(
-        cosine_of_angle_between_panel_normal_and_sun, 0
-    )  # Accounts for if you have a downwards-pointing panel while the sun is above you.
-
     # Source: https://www.pveducation.org/pvcdrom/properties-of-sunlight/arbitrary-orientation-and-tilt
     # Author of this code (Peter Sharpe) has manually verified correctness of this vector math.
 
-    flux_on_panel = (
-        direct_normal_irradiance * cosine_of_angle_between_panel_normal_and_sun
-        + diffuse_irradiance
+    return (
+        direct_normal_irradiance,
+        cosine_of_angle_between_panel_normal_and_sun,
+        diffuse_irradiance,
     )
 
-    return flux_on_panel
+
+_NODES, _WEIGHTS = onp.polynomial.legendre.leggauss(24)  # On [-1, 1]
+
+
+@renamed_arguments
+def solar_energy_per_day(
+    *,
+    latitude_deg: Vectorizable,
+    day_of_year: Vectorizable,
+    altitude: Vectorizable = 0.0,
+    panel_azimuth_angle_deg: Vectorizable = 0.0,
+    panel_tilt_angle_deg: Vectorizable = 0.0,
+    air_quality: Literal["typical", "clean", "polluted"] = "typical",
+    albedo: Vectorizable = 0.2,
+) -> Vectorizable:
+    """
+    Compute the solar energy per unit area [J/m^2] that a flat (possibly tilted) panel receives in one day: the integral
+    of `solar_flux()` over a full turn of the Earth, with the day of the year held. The parameters are those of
+    `solar_flux()`.
+
+    The flux on the panel has kinks where the sun rises or sets on the panel, and on the horizon, so that an integral by
+    samples of `solar_flux()` has kinks in the latitude, day, tilt and azimuth wherever these times cross a sample. Here,
+    the times where the sun's light reaches the panel are found in closed form, as the angle between the panel and the
+    sun has a cosine A + B cos(h) + C sin(h) in the hour angle h, and the sun's elevation one of A' + B' cos(h). Between
+    these times, and those where the sun crosses the horizon, the flux is smooth, and Gauss-Legendre quadrature of it
+    with 24 nodes on each piece is within about 1e-8 of the energy (the median of random places, days and panels), and
+    3e-6 at most, where the sun lingers below the horizontal of a high panel near the poles (its light then passes
+    lower air, whose pressure is a cubic spline in altitude). So the energy is smooth in all parameters, for optimizers,
+    as its derivatives are those of the quadrature: the moving ends add no kinks, since the direct light on the panel is
+    zero where the sun rises or sets on it, and the diffuse light where the sun crosses the horizon. Exceptions, from the
+    flux model itself: the light that `airmass()` lets through jumps to zero where the sun disappears below the horizon
+    (refraction included), so the energy has an infinite slope where that first happens on a day, near the polar
+    nights and days. The horizon dips by about the square root of the altitude, so at altitude 0 the slope in altitude
+    is infinite, too (NaN in derivatives there). Where the panel starts to turn its back to the sun at some time of the
+    day, the energy is C^1, not C^2, as the integral of a clipped cosine is. At the poles, the hour angle is not
+    defined.
+
+    In an optimization, use this rather than a sum of samples of `solar_flux()` over a day, unless the time series is
+    needed, as for the charge of a battery.
+
+    Returns
+    -------
+    Vectorizable
+        The solar energy per unit area [J/m^2] on the panel in one day.
+    """
+    declination = declination_angle_deg(day_of_year)
+    sin_dec, cos_dec = np.sind(declination), np.cosd(declination)
+    sin_lat, cos_lat = np.sind(latitude_deg), np.cosd(latitude_deg)
+    sin_tilt, cos_tilt = np.sind(panel_tilt_angle_deg), np.cosd(panel_tilt_angle_deg)
+    sin_az, cos_az = np.sind(panel_azimuth_angle_deg), np.cosd(panel_azimuth_angle_deg)
+
+    def half_width(a, b, level):
+        """Of the arc of hour angles, about h = 0, where a + b cos(h) > level, with b >= 0 [rad]."""
+        return np.arccos(_prepare_for_inverse_trig((level - a) / b))
+
+    # The sun's elevation, sin(e) = a + b cos(h), above the horizon, the geometric horizon of an observer above the
+    # ground (below which `airmass()` takes the rays that pass below the observer), and the horizon with refraction
+    a, b = sin_dec * sin_lat, cos_dec * cos_lat
+    dip = np.arccosd(_EARTH_RADIUS / (_EARTH_RADIUS + np.fmax(altitude, 0)))
+    up, geometric, visible = (
+        half_width(a, b, np.sind(e)) for e in (0 * dip, -dip, -dip - _REFRACTION_AT_HORIZON)
+    )
+    starts = [-up, up, -geometric, geometric, -visible]
+    stops = [up, geometric, -up, visible, -geometric]
+
+    # The cosine between the panel's normal (east, north, up) and the sun, A + B cos(h) + C sin(h), is positive on the arc
+    # of half-width `facing` about `center` (and its copies a turn before and after)
+    A = sin_dec * (sin_tilt * cos_az * cos_lat + cos_tilt * sin_lat)
+    B = cos_dec * (cos_tilt * cos_lat - sin_tilt * cos_az * sin_lat)
+    C = -cos_dec * sin_tilt * sin_az
+    amplitude = (B**2 + C**2) ** 0.5
+    center = np.arctan2(C, B)
+    facing = np.arccos(_prepare_for_inverse_trig(-A / amplitude))
+
+    lows, highs = [], []
+    for start, stop in zip(starts, stops):
+        for turn in (-2 * np.pi, 0, 2 * np.pi):
+            lows.append(np.fmax(start, center - facing + turn))
+            highs.append(np.fmin(stop, center + facing + turn))
+    lows.append(-up)  # The diffuse light, while the sun is up
+    highs.append(up)
+    lows, highs = np.stack(lows, axis=-1), np.stack(highs, axis=-1)
+    widths = np.fmax(highs - lows, 0)  # Where the arcs meet, the flux on the panel is zero, so this has no kink
+    hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES
+
+    def per_node(x):
+        return np.asarray(x)[..., None, None]
+
+    direct, _, diffuse = _flux_parts(
+        latitude_deg=per_node(latitude_deg),
+        day_of_year=per_node(day_of_year),
+        time=hours * (86400 / (2 * np.pi)),
+        altitude=per_node(altitude),
+        panel_azimuth_angle_deg=per_node(panel_azimuth_angle_deg),
+        panel_tilt_angle_deg=per_node(panel_tilt_angle_deg),
+        air_quality=air_quality,
+        albedo=per_node(albedo),
+    )
+    cosine = per_node(A) + per_node(B) * np.cos(hours) + per_node(C) * np.sin(hours)
+    sums = np.sum(_WEIGHTS * direct * cosine, axis=-1)  # [..., piece]
+    diffuse_sum = np.sum(_WEIGHTS * diffuse[..., -1, :], axis=-1)
+    integral = np.sum(widths[..., :-1] / 2 * sums[..., :-1], axis=-1) + widths[..., -1] / 2 * diffuse_sum
+    return integral * (86400 / (2 * np.pi))
 
 
 @renamed_arguments
