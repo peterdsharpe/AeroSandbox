@@ -436,10 +436,12 @@ class Trim(ImplicitAnalysis):
             state = ", ".join(f"{k} = {v:.1f} deg" for k, v in zip(unknowns, first_x))
             names = ["lift", "pitching moment", "rolling moment", "yawing moment"]
             names = [*names, "side force"][: len(unknowns) - (thrust is not None)]
-            names += [] if thrust is None else ["thrust"]
             remaining = ", ".join(f"{k}: {v:.2g}" for k, v in zip(names, first_errors))
+            if thrust is not None:
+                remaining += f", and of the thrust, in degrees of flight path angle, {first_errors[-1]:.2g}"
 
-            if thrust is not None and abs(first_errors[-1]) > 1e-3:  # [deg]
+            # The thrust error is in degrees: by more than one weight, no flight path angle balances it
+            if thrust is not None and abs(first_errors[-1]) > 180 / _onp.pi:
                 cause = "The thrust differs from the drag by more than the weight: no flight path angle balances it."
             elif (
                 first_errors[0] < -1e-3
@@ -480,7 +482,10 @@ class Trim(ImplicitAnalysis):
             raise error
 
     class TrimError(RuntimeError):
-        """There is no trim at some operating points. `trim` holds the others, with NaN for these."""
+        """
+        There is no trim at some operating points. `trim` holds the others, with NaN for these. (Not in the lists
+        `trim.aero["wing_aero_components"]` and `["fuselage_aero_components"]`, which are those of the last iteration.)
+        """
 
         trim: "Trim"
 

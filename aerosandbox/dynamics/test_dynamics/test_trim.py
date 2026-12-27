@@ -722,6 +722,8 @@ def test_the_error_holds_the_trims_without_running_the_analysis_again():
     assert onp.isnan(error.value.trim.thrust)
 
     kwargs["analysis"] = SimpleAero
+    with pytest.raises(asb.Trim.TrimError, match=r"\(stall\)"):  # A glide, too
+        asb.Trim(op_point=asb.OperatingPoint(velocity=5.0), thrust=0, **kwargs)
     with pytest.raises(asb.Trim.TrimError, match="no flight path angle balances"):
         asb.Trim(
             op_point=asb.OperatingPoint(velocity=np.array([15.0, 15.0])),
