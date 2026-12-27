@@ -1288,6 +1288,21 @@ class Airplane(AeroSandboxObject):
           split_ends=True)`, three constraints that are smooth there (see `Wing.signed_distance()`); this method
           doesn't take it, as the union of parts can't be split. See the guide "Does it fit?".
 
+        * The distance is the smallest of those of its parts, so it also has a kink where two parts are equally near a
+          point, such as a point between a wing and the fuselage, or between the two halves of a tail. To keep things
+          away from the airplane, constrain each part instead, which says the same and is smooth there:
+
+            >>> tips = np.array([[-0.25, 0.15, 0.0], [-0.25, -0.15, 0.0]])  # Of a propeller
+            >>> parts = [*airplane.wings, *airplane.fuselages, *airplane.propulsors]
+            >>> opti.subject_to([part.signed_distance(tips) >= 0.05 for part in parts])
+
+          To fit a thing inside, choose the part that holds it, and constrain the distance to that part only, as for
+          `wing` in the example below: inside the union of parts is inside of one of them, a choice that the optimizer
+          can't make. A symmetric wing whose halves are apart, such as a V-tail with a gap at its root, has the same
+          kink on the XZ plane between its halves. To constrain each half, take `half = wing.copy()`, set
+          `half.symmetric = False`, and use `half.signed_distance(points)` and `half.signed_distance(points *
+          np.array([1, -1, 1]))`.
+
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
           both of shape (n, 3):
