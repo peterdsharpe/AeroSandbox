@@ -686,7 +686,6 @@ def _find_maximum_of_lift(
     values = [np.stop_derivatives(CL) for CL in CLs]
     n = len(values)
     lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
-    is_numbers = np.library_of(values[0]) is None
 
     ### The local maxima of the samples, from their values, unless given
     if peaks is not None:

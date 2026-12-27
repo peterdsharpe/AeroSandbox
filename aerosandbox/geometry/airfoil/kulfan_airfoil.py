@@ -329,7 +329,7 @@ class _Taylor2:
     after NeuralFoil: each operation carries them by its own formula, on whole arrays.
     """
 
-    __slots__ = ("value", "d1", "d2")
+    __slots__ = ("d1", "d2", "value")
     __array_ufunc__ = None  # So that NumPy arrays defer to these operators
 
     def __init__(self, value, d1, d2):

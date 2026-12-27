@@ -8,8 +8,8 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
-    _has_own_aerodynamics,
     _get_airfoils_of_strips,
+    _has_own_aerodynamics,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
