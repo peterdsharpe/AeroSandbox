@@ -123,6 +123,51 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
     return errors
 
 
+broadband = pd.read_csv(
+    Path(__file__).parent / "zawodny2016_apcsf_broadband.csv", comment="#"
+)
+overall = pd.read_csv(
+    Path(__file__).parent / "zawodny2016_apcsf_oaspl.csv", comment="#"
+)
+
+
+def compare_broadband(rotor: asb.Propeller) -> dict:
+    """Print and return the errors [dB] of the broadband spectrum at -45 degrees, and of the OASPL and dBA."""
+    below = np.radians(-45)
+    microphone = [[distance * np.cos(below), 0, distance * np.sin(below)]]
+    errors = {"spectrum": [], "OASPL": [], "dBA": []}
+    for rpm in (3600, 4200, 4800):
+        analysis = asb.BladeElementMomentum(
+            propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm
+        )
+        aero = analysis.run()
+        spectrum = asb.RotorNoise(
+            analysis=analysis,
+            analysis_results=aero,
+            observer_positions=microphone,
+            band_frequencies=broadband["band_Hz"].to_numpy(),
+        ).run()["broadband_SPL"][0]
+        error = spectrum - broadband[f"SPL_{rpm}rpm"].to_numpy()
+        noise = asb.RotorNoise(
+            analysis=analysis, analysis_results=aero, observer_positions=observers
+        ).run()
+        errors["spectrum"].append(error)
+        errors["OASPL"].append(noise["OASPL"] - overall[f"OASPL_{rpm}rpm"].to_numpy())
+        errors["dBA"].append(noise["dBA"] - overall[f"dBA_{rpm}rpm"].to_numpy())
+        print(
+            f"  {rpm} rpm, broadband at -45 deg, calculated - measured [dB] from "
+            f"{broadband['band_Hz'].iloc[0]} Hz: "
+            + " ".join(f"{e:+.1f}" for e in error)
+        )
+    for key, value in errors.items():
+        value = np.concatenate(value)
+        print(
+            f"  {key}: mean {np.mean(value):+.1f} dB, from {np.min(value):+.1f} to {np.max(value):+.1f} dB, "
+            f"RMS {np.sqrt(np.mean(value**2)):.1f} dB"
+        )
+    return errors
+
+
 if __name__ == "__main__":
     for name, rotor in rotors.items():
         for at_measured_thrust in (False, True):
@@ -135,3 +180,5 @@ if __name__ == "__main__":
                 )
             )
             compare(rotor, at_measured_thrust)
+        print(f"{name} blades, broadband (BPM)")
+        compare_broadband(rotor)

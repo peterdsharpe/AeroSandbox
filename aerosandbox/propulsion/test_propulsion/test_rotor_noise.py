@@ -428,6 +428,7 @@ def test_number_of_harmonics():
             analysis=analysis,
             analysis_results=aero,
             observer_positions=observers,
+            azimuth_resolution=2,  # The broadband noise isn't tested here
             **options,
         ).run()["tonal_OASPL"]
         for options in ({}, {"n_harmonics": 40})
@@ -460,7 +461,8 @@ def test_many_operating_points_at_once():
             n_harmonics=4,
         ).run()
         for key, value in one.items():
-            assert both[key][..., i] == pytest.approx(value, rel=1e-9)
+            if key != "band_frequency":
+                assert both[key][..., i] == pytest.approx(value, rel=1e-9)
 
 
 # The derivatives by the rpm and by the chord, through `BladeElementMomentum`, with PyTorch: see the case "rotor_noise" of

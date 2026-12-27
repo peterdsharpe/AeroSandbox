@@ -1,11 +1,18 @@
-"""Tonal noise of propellers and rotors, from the loads of a blade element momentum analysis."""
+"""Noise of propellers and rotors, tonal and broadband, from a blade element momentum analysis."""
 
 import math
 from typing import Any
 
 import numpy as onp
 
-from aerosandbox.common import ExplicitAnalysis
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
+from aerosandbox.common import ExplicitAnalysis, are_known_to_be_equal
+from aerosandbox.library.aeroacoustics import (
+    a_weighting_dB,
+    airfoil_self_noise,
+    third_octave_band_centers,
+    third_octave_band_weights,
+)
 from aerosandbox.numpy.typing import Array, ArrayLike
 from aerosandbox.propulsion.blade_element_momentum import BladeElementMomentum
 import aerosandbox.numpy as np
@@ -167,7 +174,7 @@ class RotorNoise(ExplicitAnalysis):
     """
 
     # Counts, which fix the layout of the model
-    _decides_the_model = ("n_harmonics",)
+    _decides_the_model = ("n_harmonics", "azimuth_resolution")
 
     def __init__(
         self,
@@ -175,6 +182,8 @@ class RotorNoise(ExplicitAnalysis):
         observer_positions: ArrayLike,
         *,
         n_harmonics: int = 10,
+        azimuth_resolution: int = 64,
+        band_frequencies: ArrayLike | None = None,
         analysis_results: dict[str, Any] | None = None,
     ):
         """
@@ -204,6 +213,12 @@ class RotorNoise(ExplicitAnalysis):
         self.analysis = analysis
         self.observer_positions = observer_positions
         self.n_harmonics = n_harmonics
+        self.azimuth_resolution = azimuth_resolution
+        self.band_frequencies = (
+            third_octave_band_centers(20, 20000)
+            if band_frequencies is None
+            else band_frequencies
+        )
         self.analysis_results = analysis_results
 
     def __repr__(self):
@@ -399,10 +414,42 @@ class RotorNoise(ExplicitAnalysis):
             / (2 * np.pi)
         )
 
+        ##### Broadband noise, and the bands
+        bands = np.reshape(np.array(self.band_frequencies), -1)
+        broadband = self._broadband(
+            results=results,
+            results_at_stations=results_at_stations,
+            interpolate=interpolate,
+            dr=dr,
+            observer=(x, y1, y2),
+            omega=omega,
+            Mx=Mx,
+            speed_of_sound=speed_of_sound,
+            bands=bands,
+        )  # Axes: observer, band, point
+        tones = np.reshape(mean_square, (*np.shape(mean_square), 1))  # A last axis for the bands
+        weights = third_octave_band_weights(np.reshape(frequency, (1, *np.shape(frequency))), bands)
+        band_mean_square = broadband + np.transpose(np.sum(tones * weights, axis=1), (0, 2, 1))
+        a_weights = 10 ** (a_weighting_dB(bands) / 10)
+        a_weighted = np.sum(broadband * np.reshape(a_weights, (1, -1, 1)), axis=1) + np.sum(
+            mean_square * 10 ** (a_weighting_dB(frequency) / 10)[None], axis=1
+        )
+        overall = np.sum(broadband, axis=1) + np.sum(mean_square, axis=1)
+
         def finalize(x):  # Without the axis of the points, if there is a single one
             return x[..., 0] if has_scalar_inputs else x
 
+        def level(x):
+            return finalize(10 * np.log10(x / _REFERENCE_PRESSURE**2))
+
         return {
+            "band_frequency": bands,
+            "broadband_mean_square": finalize(broadband),
+            "broadband_SPL": level(broadband),
+            "band_mean_square": finalize(band_mean_square),
+            "band_SPL": level(band_mean_square),
+            "OASPL": level(overall),
+            "dBA": level(a_weighted),
             "tone_frequency": finalize(frequency),
             "tone_mean_square": finalize(mean_square),
             "tone_mean_square_loading": finalize(mean_square_loading),
@@ -412,3 +459,160 @@ class RotorNoise(ExplicitAnalysis):
                 10 * np.log10(np.sum(mean_square, axis=1) / _REFERENCE_PRESSURE**2)
             ),
         }
+
+    def _broadband(
+        self,
+        *,
+        results,
+        results_at_stations,
+        interpolate,
+        dr,
+        observer,
+        omega,
+        Mx,
+        speed_of_sound,
+        bands,
+    ):
+        """
+        Return the mean-square pressure of the broadband noise in each band [Pa^2], with axes observer, band, point.
+
+        Axes here: observer, band, station, azimuth, point.
+        """
+        analysis = self.analysis
+        propeller = analysis.propeller
+        atmosphere = analysis.op_point.atmosphere
+        n_stations = len(interpolate)
+
+        def expand(a):  # From the axes (observer, harmonic, station, point) of `run()`
+            return np.reshape(a, (np.shape(a)[0], 1, np.shape(a)[2], 1, np.shape(a)[3]))
+
+        def at_stations(key):
+            return np.reshape(results_at_stations(key), (1, 1, n_stations, 1, -1))
+
+        x, y1, y2 = (expand(a) for a in observer)
+        omega, Mx, speed_of_sound = (expand(a) for a in (omega, Mx, speed_of_sound))
+        span = expand(dr)
+        r = np.reshape(results["r"], (1, 1, -1, 1, 1))
+        chord = np.reshape(results["chord"], (1, 1, -1, 1, 1))
+        twist = np.radians(np.reshape(results["twist_deg"], (1, 1, -1, 1, 1)))
+        azimuth = np.reshape(
+            2 * onp.pi * onp.arange(self.azimuth_resolution) / self.azimuth_resolution,
+            (1, 1, 1, -1, 1),
+        )
+        cos_azimuth, sin_azimuth = onp.cos(azimuth), onp.sin(azimuth)
+
+        ##### The sound that reaches the observer from the trailing edge of each station, at each azimuth when it left
+        # The chord, from the leading to the trailing edge, is -(cos(twist) e_phi + sin(twist) e_axis), as the blade moves
+        # along e_phi, with e_r = (cos, sin) and e_phi = (-sin, cos) in the disk. The load acts at the quarter chord, on
+        # the radius.
+        aft = 0.75 * chord * np.cos(twist)
+        X_axis = x + 0.75 * chord * np.sin(twist)
+        X_1 = y1 - (r * cos_azimuth + aft * sin_azimuth)
+        X_2 = y2 - (r * sin_azimuth - aft * cos_azimuth)
+        # In the air, the hub moves forwards at Mx: the sound travels R = c0 (t - tau) from where the trailing edge was
+        R = (
+            Mx * X_axis
+            + (Mx**2 * X_axis**2 + (1 - Mx**2) * (X_axis**2 + X_1**2 + X_2**2)) ** 0.5
+        ) / (1 - Mx**2)
+        n_axis, n_1, n_2 = (X_axis + Mx * R) / R, X_1 / R, X_2 / R
+        n_phi = -sin_azimuth * n_1 + cos_azimuth * n_2
+        n_chord = -np.sin(twist) * n_axis - np.cos(twist) * n_phi  # RP-1218's x_e, downstream
+        n_span = cos_azimuth * n_1 + sin_azimuth * n_2  # y_e
+        n_normal = np.cos(twist) * n_axis - np.sin(twist) * n_phi  # z_e, towards the suction side
+        theta_deg = np.arctan2d((n_span**2 + n_normal**2) ** 0.5, n_chord)
+        phi_deg = np.arctan2d(n_normal, n_span)
+        # Doppler: the source moves at Mx e_axis + Omega r / c0 e_phi through the air, the observer at Mx e_axis. A
+        # band at the observer comes from one at this factor times its frequency, and an interval of the observer's time
+        # is this factor times one of the source's.
+        doppler = (1 - Mx * n_axis - omega * r / speed_of_sound * n_phi) / (1 - Mx * n_axis)
+
+        ##### The boundary layers at the trailing edge, from NeuralFoil, as in `BladeElementMomentum`
+        airfoils = []  # Pairs of an airfoil and its share at each station
+        for i, xsec in enumerate(propeller.xsecs):
+            for j, (airfoil, share) in enumerate(airfoils):
+                if are_known_to_be_equal(xsec.airfoil, airfoil):
+                    airfoils[j] = (airfoil, share + interpolate[:, i])
+                    break
+            else:
+                airfoils.append((xsec.airfoil, interpolate[:, i]))
+        keys = ("upper_bl_theta_31", "upper_bl_H_31", "lower_bl_theta_31", "lower_bl_H_31")
+        layers = {key: 0 for key in keys}
+        n_points = np.shape(results_at_stations("Re"))[1]
+        for airfoil, share in airfoils:
+            rows = onp.nonzero(share)[0]
+
+            def flatten(key):
+                return np.reshape(results_at_stations(key)[rows, :], -1)
+
+            aero = airfoil.get_aero_from_neuralfoil(
+                alpha_deg=flatten("alpha_deg"),
+                Re=flatten("Re"),
+                mach=flatten("mach"),
+                n_crit=analysis.n_crit,
+                **_without_default_transition(
+                    {"xtr_upper": analysis.xtr_upper, "xtr_lower": analysis.xtr_lower}
+                ),
+                model_size=analysis.model_size,
+            )
+            scatter = onp.eye(n_stations)[:, rows] * share[rows]
+            for key in keys:
+                layers[key] = layers[key] + scatter @ np.reshape(
+                    aero[key], (len(rows), n_points)
+                )
+
+        def thicknesses(side):  # Displacement and boundary layer thicknesses [m]
+            theta = np.reshape(layers[f"{side}_bl_theta_31"], (1, 1, n_stations, 1, -1)) * chord
+            H = np.reshape(layers[f"{side}_bl_H_31"], (1, 1, n_stations, 1, -1))
+            # delta from Green's correlation, as in XFoil (BLVAR), without its cap at 12 theta, which is a kink and
+            # only acts for H below about 1.2
+            return H * theta, theta * (3.15 + 1.72 / (H - 1)) + H * theta
+
+        displacement_suction, boundary_layer_suction = thicknesses("upper")
+        displacement_pressure, boundary_layer_pressure = thicknesses("lower")
+
+        ##### The angle of attack: that of a thin symmetric airfoil with the same lift, CL / (2 pi)
+        alpha_deg = np.degrees(at_stations("CL") / (2 * np.pi))
+        tip = onp.zeros((1, 1, n_stations, 1, 1))
+        tip[:, :, -1] = 1
+
+        # A blunt trailing edge, if all cross-sections have one
+        TE_thickness = np.stack([xsec.airfoil.TE_thickness for xsec in propeller.xsecs])
+        if onp.all(onp.asarray(np.get_value(TE_thickness)) > 0):
+            bluntness = {
+                "trailing_edge_thickness": np.reshape(interpolate @ TE_thickness, (1, 1, -1, 1, 1)) * chord,
+                "trailing_edge_angle_deg": np.reshape(
+                    interpolate @ np.stack([xsec.airfoil.TE_angle_deg() for xsec in propeller.xsecs]),
+                    (1, 1, -1, 1, 1),
+                ),
+            }
+        else:
+            bluntness = {}
+
+        noise = airfoil_self_noise(
+            np.reshape(bands, (1, -1, 1, 1, 1)) * doppler,
+            velocity=at_stations("velocity"),
+            chord=chord,
+            span=span,
+            alpha_deg=alpha_deg,
+            displacement_thickness_pressure=displacement_pressure,
+            displacement_thickness_suction=displacement_suction,
+            boundary_layer_thickness_pressure=boundary_layer_pressure,
+            boundary_layer_thickness_suction=boundary_layer_suction,
+            distance=R,
+            theta_deg=theta_deg,
+            phi_deg=phi_deg,
+            tripped=True,
+            tip_alpha_deg=alpha_deg * tip,
+            speed_of_sound=speed_of_sound,
+            kinematic_viscosity=expand(
+                np.reshape(np.ones(n_points) * atmosphere.kinematic_viscosity(), (1, 1, 1, -1))
+            ),
+            **bluntness,
+        )
+        mean_square = noise["mean_square_pressure"]["total"] * doppler
+        # All blades, by the periodic trapezoid rule over the azimuth, and all stations
+        return (
+            propeller.n_blades
+            * np.sum(np.sum(mean_square, axis=3), axis=2)
+            / self.azimuth_resolution
+        )
