@@ -556,19 +556,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             batch. Each strip of a wing meets it at its aerodynamic center, as it meets the rotation of `op_point`
             there: its angle of attack, sideslip and dynamic pressure follow, and its Reynolds number and Mach number
             follow the wind that it meets without the rotation, as before. Its induced drag is along that wind, too. A
-            fuselage meets the mean of the field along its axis. So a uniform field gives the same loads as the same
-            change of the freestream. The rotation acts like the field
+            fuselage meets the mean of the field along its axis. A uniform field gives nearly the same loads as the same
+            change of the freestream, but not exactly (about 1.5% of the side force in sideslip): the wakes trail along
+            the freestream, and the induced side force takes its direction. The rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)` in the angles and the speed of each strip, but
-            not in its Reynolds number, Mach number and induced drag. The wakes, which give the downwash on the other
-            wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`.
-            The stability derivatives hold the field fixed. Each strip meets the field on its own: the lift that it adds
-            to a strip does not spread to the strips beside it, as in `VortexLatticeMethod` and `LiftingLine`, and the
-            downwash pairs each strip with its mirror image on the other side. Fields that change slowly along the span,
-            such as gusts and wide wakes, give changes of lift close to those of `LiftingLine`. But for a propeller's
-            slipstream, the results are rough: it raises the lift of a wing by a quarter to a half of what
-            `VortexLatticeMethod` gives, its swirl can give the wing up to about ten times the thrust (a negative drag)
-            that `VortexLatticeMethod` gives, which an optimizer would use, and the rolling moment can have the wrong
-            sign. For slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a field, both sides of the
+            not in its Reynolds number, Mach number and induced drag, nor at the strip's three-quarter chord point and
+            on its trailing legs, where only the rotation acts. The wakes, which give the downwash on the other wings,
+            keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`. The
+            stability derivatives hold the field fixed. The incidence that the field adds to the strips is spread along
+            the span by the wake's lifting line, as other incidences are, but its dynamic pressure is not. For a
+            propeller's slipstream, the results are rough: near static thrust, it raises the lift of a wing by about two
+            thirds of what `VortexLatticeMethod` gives, and lowers the lift of the other side's tip, which
+            `VortexLatticeMethod` raises slightly. For slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a
+            field, both sides of the
             airplane are analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in
             symmetric flight. The derivatives are exact,
             also by the variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it

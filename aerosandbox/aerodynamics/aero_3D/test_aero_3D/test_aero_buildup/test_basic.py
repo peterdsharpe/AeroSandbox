@@ -3447,7 +3447,8 @@ def uniform(velocity):
 @pytest.mark.xfail(
     strict=True,
     reason="AeroBuildup's Trefftz wake trails along the freestream, and its induced side force takes the freestream's "
-    "direction, so a uniform field does not turn them as a change of the freestream does: a fault, for "
+    "direction, so a uniform field does not turn them as a change of the freestream does (side force -64.85 N against "
+    "-63.95 N, 0.9 N of 1,663 N in all): a fault, for "
     "the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md): the wake along the mean onset flow, and the field's dynamic pressure in the coupled loads",
 )
 @pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
@@ -3507,9 +3508,10 @@ def test_added_velocity_like_a_change_of_the_freestream():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="AeroBuildup takes the rates at each strip's three-quarter chord point, on its trailing legs and spread by the "
-    "lifting line; a field meets each strip at its aerodynamic center only, so a rotation's field does not give the "
-    "rates' loads: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
+    reason="AeroBuildup takes the rates also at each strip's three-quarter chord point and on its trailing legs; a field "
+    "meets each strip at its aerodynamic center only, so a rotation's field does not give the rates' loads (the wing's "
+    "side force -3.27 N against -0.39 N, its lift 4% more); with the field at the three-quarter chord point and the "
+    "rotation on the legs, they agree to 2e-7: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
 )
 def test_added_velocity_of_a_rotation():
     """
@@ -3628,9 +3630,9 @@ def test_derivatives_by_the_added_velocity(library):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="The slipstream raises this wing's CL by 0.8%, against more than 3% in 5.0 (whose own gain is a quarter to a "
-    "half of VortexLatticeMethod's); the wake trails along the freestream and the coupled loads leave out the field's "
-    "dynamic pressure: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
+    reason="The slipstream raises this wing's CL by 11.8% (5.0: 5.0%, VortexLatticeMethod 17.8%), but lowers the lift "
+    "of the other side's tip by 4.3% (its strips by up to 9%), where VortexLatticeMethod raises it by 0.9% and the test "
+    "allows 1%; the wake trails along the freestream and the coupled loads leave out the field's dynamic pressure: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
 )
 def test_wing_in_a_slipstream():
     """

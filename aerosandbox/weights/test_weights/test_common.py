@@ -376,6 +376,7 @@ def test_load_in_new_session(tmp_path):
 # analysis, should inherit from `asb.AeroSandboxObject` instead.
 _NOT_OBJECTS = {
     "AeroSandboxFutureWarning",
+    "AirplaneWake",  # AeroBuildup's wakes, made again by each analysis
     "Array",
     "BlackBox",
     "CasadiEngine",
