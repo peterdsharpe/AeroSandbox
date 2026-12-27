@@ -30,6 +30,13 @@ def _use_methods(np, x):
     return x.mT.compress([True, False, True], axis=2)
 
 
+def _use_zeros(np, x):
+    """Steps that keep the zeros of constants as structural zeros in CasADi, and steps that need them stored"""
+    v = np.stack([x, onp.zeros(T), -x, onp.ones(T)], axis=-1) / (2 + np.cos(x))[..., None]
+    v[:, 0, 3] = 0
+    return np.cumsum(np.sin(v) * [1, 5, 2, 3], axis=1) @ onp.array([[1.0], [0], [0], [4]])
+
+
 CASES = {
     "slices": (lambda np, x: x[..., None, ::-2], T),
     "index lists": (lambda np, x: x[[1, 0], :, [2, 0]], T),
@@ -88,6 +95,7 @@ CASES = {
         T,
     ),
     "sliding windows": (lambda np, x: sliding_window_view(x, 2, axis=1), T),
+    "zeros of numbers among unknowns": (_use_zeros, T),
     "apply_along_axis": (lambda np, x: np.apply_along_axis(np.cumsum, 1, x), T),
     **{
         f"einsum {subscripts}": (
@@ -182,6 +190,63 @@ def test_zeros_of_a_constant_leave_out_what_they_multiply():
     v = from_casadi(x, onp.zeros((2, 3)))
     for y in (v * onp.array([0, 1, 1]), onp.array([[0, 1, 0], [0, 0, 2]]) @ v.T):
         assert cas.jacobian(to_casadi(y), x).nnz() == 4
+
+
+def test_zeros_among_unknowns_stay_out_of_the_derivatives():
+    """
+    The zeros of `np.array([a, 0, 0])` are followed through the steps that CasADi computes exactly there: a result that is
+    all zeros is the constant zero, as a single zero is, and sums leave such parts out. So in symmetric flight, a fuselage
+    has no side force in the graph.
+    """
+    x = cas.MX.sym("x", 2)
+    a, b = from_casadi(x, onp.ones(2))
+    v, w = np.array([a, 0, 0]), np.array([a, 1.0, 0])
+    w[1] = b
+    w[0] = 0
+    y = np.cross(v, w) * b + np.sum(v * w) + v / b + onp.eye(3) @ v
+    assert to_casadi(np.sum(v * w)).is_zero() and to_casadi(np.cross(v, w)[:2]).is_zero()
+    assert cas.jacobian(to_casadi(np.sum(y * w)), x).nnz() == 0  # [a / b + a, 0, a b^2] * [0, b, 0]
+    e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
+    assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
+
+    opti = asb.Opti()
+    nose, alpha = opti.variable(init_guess=-0.5), opti.variable(init_guess=3.0)
+    xsecs = [asb.FuselageXSec(np.array([x, 0, 0]), radius=r) for x, r in [(nose, 0), (nose + 0.3, 0.08), (1.8, 0)]]
+    fuselage = asb.Fuselage(xsecs=xsecs)
+    aero = asb.AeroBuildup(
+        asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
+    ).fuselage_aerodynamics(fuselage)
+    assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+
+
+SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])
+STEPS = "add subtract negative positive multiply divide maximum minimum fmax fmin less greater absolute fabs sqrt square "
+STEPS += "power float_power hypot arctan2 sin tan sinh tanh arcsin arctan arcsinh arctanh floor ceil sign deg2rad radians "
+STEPS += "rad2deg degrees exp log cos fmod less_equal"
+
+
+@pytest.mark.parametrize("name", [*STEPS.split(), "where"])
+def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
+    """Also 0 * inf, 0 / 0, log(0): NaN, -inf, where CasADi's structural zeros would give zero."""
+    x = cas.MX.sym("x", 2)
+    a, b = from_casadi(x, onp.array([2.0, -3.0]))
+    arrays = [np.array([a, 0, b, 0, 0, 1, 0]), np.array([b, 0, 0, a, 0, 0, 1])]
+    zeros, special = arrays[0][[1, 3, 4]], SPECIAL[[0, 4, 6]]  # Known to be zero; 0, inf, NaN
+    if name == "where":
+        cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special)]
+    elif getattr(onp, name).nin == 1:
+        cases = [arrays[:1], [zeros]]
+    else:
+        cases = [(arrays[0], SPECIAL), (SPECIAL, arrays[0]), (arrays[0], a), (b, arrays[0]), arrays]
+        cases += [(zeros, special), (special, zeros), (zeros, arrays[1][[1, 3, 4]]), (zeros, arrays[1][[1, 2, 4]])]
+        cases += [(np.log(arrays[0]), arrays[1]), (zeros, np.log(arrays[0][[1, 3, 4]])), (zeros, b)]
+    for args in cases:
+        with onp.errstate(all="ignore"):
+            result = getattr(np, name)(*args)
+            expected = getattr(onp, name)(*[np.get_value(i) if np.is_symbolic(i) else i for i in args])
+        y, total = cas.Function("y", [x], [to_casadi(result, flat=True), to_casadi(np.sum(result))])([2, -3])
+        onp.testing.assert_array_equal(onp.ravel(y), expected)
+        onp.testing.assert_array_equal(float(total), onp.sum(expected))  # (A sum leaves out the parts known to be zero.)
 
 
 def test_distances_of_all_pairs():
