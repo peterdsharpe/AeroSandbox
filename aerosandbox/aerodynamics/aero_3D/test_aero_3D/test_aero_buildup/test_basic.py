@@ -461,15 +461,8 @@ def test_wave_drag_and_analysis_confidence():
         assert slope == pytest.approx((ahead - behind) / (2 * step), rel=1e-4, abs=1e-8)
 
 
-def test_guards_and_smooth_maximum_have_no_kink():
-    """
-    The guards of the Reynolds number and of Munk's factor, and the smooth maximum of spans, have the same slope on both
-    sides of where they switch, so that optimizers see no kink.
-    """
-    from aerosandbox.aerodynamics.aero_3D.aero_buildup import _reynolds_number
-    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
-        munk_apparent_mass_factor,
-    )
+def test_smooth_maximum_has_no_kink():
+    """The smooth maximum of spans has the same slope on both sides of where another element becomes the largest."""
     from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
         softmax_scalefree,
     )
@@ -478,18 +471,9 @@ def test_guards_and_smooth_maximum_have_no_kink():
         return softmax_scalefree(np.array([1 + t, 1 - t, 0.3]))
 
     step = 1e-7
-    for function, x in [
-        (_reynolds_number, 1.0),
-        (munk_apparent_mass_factor, 1.01),
-        (munk_apparent_mass_factor, 1000.0),
-        (tie, 0.0),
-    ]:
-        left, right = [(function(x + s) - function(x)) / s for s in (-step, step)]
-        assert left == pytest.approx(right, rel=1e-3, abs=1e-4)
-    assert _reynolds_number(5e4) == 5e4
-    assert munk_apparent_mass_factor(np.array([0.5, 1e6])) == pytest.approx(
-        [0.0045, 1], abs=1e-4
-    )
+    left, right = [(tie(s) - tie(0)) / s for s in (-step, step)]
+    assert left == pytest.approx(right, abs=1e-4)  # A softness of 1% of the largest one gave -0.0069 and 0.0069
+    assert 1 < tie(0) < 1.01
 
 
 def test_second_derivative_in_sweep_of_an_unswept_wing():

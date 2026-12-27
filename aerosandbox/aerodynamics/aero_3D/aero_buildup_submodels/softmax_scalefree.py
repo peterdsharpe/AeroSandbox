@@ -31,4 +31,6 @@ def softmax_scalefree(x: np.ndarray) -> float:
     x = x / softness
     # Shifted by the largest one, whose terms cancel exactly in the value and in its derivatives
     largest = np.max(x)
-    return softness * (largest + np.log(np.sum(np.exp(x - largest))))
+    # Far below the largest one, the exponent is limited, so that nothing underflows
+    exponents = np.maximum(x - largest, -500)
+    return softness * (largest + np.log(np.sum(np.exp(exponents))))

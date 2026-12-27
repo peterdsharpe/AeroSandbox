@@ -124,15 +124,6 @@ def _lowest_confidence(confidences: list[Scalar | Array]) -> Scalar | Array:
     return np.softmin(*confidences, softness=0.01 / np.log(len(confidences)))
 
 
-def _reynolds_number(Re: Array) -> Array:
-    """
-    Return a Reynolds number for NeuralFoil and the friction, which take its logarithm: unchanged from 1 on, and below,
-    which only airspeeds of about zero or less give, `1 / (2 - Re)`. This is positive, with the same value and slope at
-    1, so the slope has no kink there. (`np.minimum` keeps the branch that is not taken finite, also its derivatives.)
-    """
-    return np.where(Re > 1, Re, 1 / (2 - np.minimum(Re, 1)))
-
-
 def _stack_vector(vector) -> np.ndarray:
     """Turn an [x, y, z] list into an array of shape (n, 3). Each component is a number, or has n values."""
     return np.stack(np.broadcast_arrays(*[np.reshape(x, -1) for x in vector]), axis=1)
@@ -610,9 +601,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + np.maximum(root[0] - x[-1], 0) ** 2
             )
             attachment = (1 - np.minimum(gap_squared / nonzero(radius) ** 2, 1)) ** 2
-            # Above 1, the tip would be inside the fuselage. There, this bends smoothly towards 2, with no kink at 1.
-            ratio = radius / nonzero(tip_distance)
-            ratio = np.where(ratio < 1, ratio, 2 - 1 / np.maximum(ratio, 1))
+            ratio = np.minimum(radius / nonzero(tip_distance), 1)
             factor = factor + np.where(
                 tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
             )
@@ -684,7 +673,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point = self.op_point
         if strips is None:
             strips = self._get_wing_strips(wings)
-        assert strips is not None  # As there are wings
         density = op_point.atmosphere.density()
         mach = op_point.mach()
         Re_per_length = op_point.reynolds(1)
@@ -785,7 +773,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 strips.airfoils,
                 indices=strips.zero_lift_strips[group],
                 alpha_deg=np.zeros(len(group)),
-                Re=_reynolds_number(Re * strips.zero_lift_chord[group]),
+                Re=np.maximum(Re * strips.zero_lift_chord[group], 1),
                 mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
@@ -831,7 +819,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             vel_dir_g, of_strips(strips.quarter_chord_direction)
         )
         # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed.
-        Re = _reynolds_number(of_points(Re_per_length) * of_strips(strips.chord))
+        Re = np.maximum(of_points(Re_per_length) * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
         # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
@@ -1224,7 +1212,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # From the same study as the `fuselage_form_factor` function above. This is done on purpose
             # as the form factor in this particular paper is a fit that correlates best using this precise
             # definition of C_f_ideal.
-            3.46 * np.log10(_reynolds_number(Re_per_length * length)) - 5.6
+            3.46 * np.log10(np.maximum(Re_per_length * length, 1)) - 5.6
         ) ** -2
         C_f = C_f_ideal * form_factor
         drag_skin = C_f * fuselage.area_wetted() * q

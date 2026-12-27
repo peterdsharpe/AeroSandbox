@@ -177,23 +177,14 @@ def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.
     Parameters
     ----------
     fineness_ratio : float | np.ndarray
-        The length of the body divided by its maximum diameter [-]. Outside of a range of 1.01 to 1000, where the
-        formula loses precision, it is bent smoothly towards 1.005 and 2000, with no kink at the ends of the range.
+        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000.
 
     Returns
     -------
     float | np.ndarray
         The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
     """
-    # Each end of the range continues with the same value and slope, and the branches not taken stay finite.
-    low, high = 1.01, 1000
-    x = fineness_ratio
-    x = np.where(
-        x < low,
-        low - 0.005 * (1 - np.exp((np.minimum(x, low) - low) / 0.005)),
-        np.where(x > high, 2 * high - high**2 / np.maximum(x, high), x),
-    )
-    e = (1 - 1 / x**2) ** 0.5  # Eccentricity
+    e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity
     log_term = np.log((1 + e) / (1 - e))
     alpha_0 = 2 * (1 - e**2) / e**3 * (log_term / 2 - e)
     beta_0 = 1 / e**2 - (1 - e**2) / (2 * e**3) * log_term
