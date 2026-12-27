@@ -1303,7 +1303,7 @@ def _tee_blend(
     cross = None
     if any(x.cross is not None for x in wakes):
         zeros = (onp.zeros(np.shape(wakes[0].wash)[1:] * 2),) * 3
-        cross = tuple(mix(parts) for parts in zip(*[x.cross or zeros for x in wakes]))
+        cross = tuple(mix(terms) for terms in zip(*[x.cross or zeros for x in wakes]))
     return SimpleNamespace(
         R=np.concatenate([x.R for x in wakes], axis=0),
         TR=np.concatenate([x.TR for x in wakes], axis=0),
@@ -1315,7 +1315,7 @@ def _tee_blend(
         spread_ruled=mix([x.spread_ruled for x in wakes]),
         cross=cross,
         pair_spread=[
-            (of_all[0][0], of_all[0][1], tuple(mix(parts) for parts in zip(*[entry[2] for entry in of_all])))
+            (of_all[0][0], of_all[0][1], tuple(mix(terms) for terms in zip(*[entry[2] for entry in of_all])))
             for of_all in zip(*[x.pair_spread for x in wakes])
         ],
         panel_folds=np.concatenate([x.panel_folds for x in wakes]),
