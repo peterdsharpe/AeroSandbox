@@ -15,7 +15,7 @@ def analyze(AnalysisClass, airplane, spanwise_resolution=2, **kwargs):
         "xyz_ref",
         "align_trailing_vortices_with_wind",
         "added_velocity",
-        "opti",
+        "include_profile_drag",
     ):
         if name in kwargs:
             options[name] = kwargs.pop(name)
@@ -500,9 +500,17 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         "alpha_deg": np.arctan2d(w, u),
         "beta_deg": np.arcsind(-v / speed),
     }
-    expected = get_loads(analyze(AnalysisClass, airplane, **{**state, **changed}).run())
+    # In the vortex lattice, also the profile drag of each strip
+    options = (
+        {"include_profile_drag": True}
+        if AnalysisClass is asb.VortexLatticeMethod
+        else {}
+    )
+    expected = get_loads(
+        analyze(AnalysisClass, airplane, **{**state, **changed}, **options).run()
+    )
     aero = analyze(
-        AnalysisClass, airplane, **state, added_velocity=uniform(change)
+        AnalysisClass, airplane, **state, added_velocity=uniform(change), **options
     ).run()
     assert get_loads(aero) == pytest.approx(
         expected, rel=1e-12, abs=1e-12 * np.max(np.abs(expected))
@@ -514,6 +522,7 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         airplane,
         **{**state, "alpha_deg": np.array([4, 6])},
         added_velocity=uniform(change),
+        **options,
     )
     in_batch = batch.run()
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
@@ -591,7 +600,7 @@ def test_spanwise_gust_on_an_elliptic_wing():
     2 b V A_3 sin(3 theta), with y = b / 2 cos(theta) and A_3 = mu g / (1 + 3 mu), mu = 2 / AR; no lift; and a thrust,
     CD = -pi AR A_3 g / (1 + 3 mu), as its lift tilts forward where the air rises. (Glauert, "The Elements of Aerofoil
     and Airscrew Theory", 1926, ch. 11: the Fourier series of the lift.) The vortex lattice gets there as the aspect ratio
-    grows: at 20, the thrust is 3% lower, and the peaks of the lift 4%.
+    grows: at 20, the thrust is 3.4% lower, and the peaks of the lift 5.4%.
     """
     AR, span, V, g = 20, 10, 20, 0.02
     root_chord = 4 * span / (np.pi * AR)
@@ -633,6 +642,57 @@ def test_spanwise_gust_on_an_elliptic_wing():
     )
 
 
+def test_added_velocity_in_still_air():
+    """
+    In still air, as in a hover, a uniform field of speed u gives the loads of flight at u. Where the air at a panel
+    stands still, also where a field cancels the freestream, the direction of its drag from the wake has no kink and no
+    NaN: at u = 0, the lift has the slope zero.
+    """
+    torch = pytest.importorskip("torch")
+    airplane = make_single_wing()
+    fluid = asb.UniformFluid(  # The Mach number is that of `op_point`: zero
+        density=1.2, dynamic_viscosity=1.8e-5, speed_of_sound=np.inf, pressure=1e5
+    )
+
+    def run(speed, alpha_deg=0.0):
+        return analyze(
+            asb.VortexLatticeMethod,
+            airplane,
+            atmosphere=fluid,
+            velocity=0,
+            alpha_deg=alpha_deg,
+            added_velocity=lambda points: np.stack(
+                [np.add(0 * points[:, 0], speed), 0 * points[:, 0], 0 * points[:, 0]],
+                axis=1,
+            ),
+        ).run()
+
+    # The field stays in geometry axes, whatever the angle of attack of `op_point`
+    flight = analyze(asb.VortexLatticeMethod, airplane, atmosphere=fluid, velocity=12)
+    expected = get_loads(flight.run())
+    assert get_loads(run(12.0, alpha_deg=3)) == pytest.approx(
+        expected, rel=1e-12, abs=1e-12 * np.max(np.abs(expected))
+    )
+
+    # Flight with a tailwind of the same speed: the field cancels the freestream, and nothing is NaN
+    point = asb.OperatingPoint(velocity=20, alpha_deg=7.3, beta_deg=1.7)
+    tailwind = -point.compute_freestream_velocity_geometry_axes()
+    aero = analyze(
+        asb.VortexLatticeMethod,
+        airplane,
+        velocity=20,
+        alpha_deg=7.3,
+        beta_deg=1.7,
+        added_velocity=uniform(tailwind),
+    ).run()
+    assert get_loads(aero) == pytest.approx(0, abs=1e-9)
+
+    speed = torch.tensor(0.0, requires_grad=True)
+    lift = run(speed)["L"]
+    (slope,) = torch.autograd.grad(lift, speed)
+    assert float(lift) == 0 and float(slope) == 0
+
+
 def make_gust(amplitude, y, width):
     """An upwash around y = `y`, whose numbers may be variables or tensors."""
 
@@ -650,21 +710,19 @@ def test_derivatives_by_the_added_velocity_in_an_optimization(AnalysisClass):
     """The derivative of the roll moment by the strength of a gust (a parameter) equals central differences."""
     airplane = make_single_wing()
 
-    def roll(amplitude, **options):
+    def roll(amplitude):
         aero = analyze(
             AnalysisClass,
             airplane,
             alpha_deg=3,
             added_velocity=make_gust(amplitude, 1, 0.8),
-            **options,
         ).run()
         return aero["Cl"]
 
     opti = asb.Opti()
     amplitude = opti.parameter(1.5)
-    # A solver within the problem needs to know it: the function's variables are hidden from it
-    options = {"opti": opti} if AnalysisClass is asb.NonlinearLiftingLine else {}
-    Cl = roll(amplitude, **options)
+    # The solver of `NonlinearLiftingLine` finds the problem in the values of the field
+    Cl = roll(amplitude)
     opti.minimize(Cl)
     sol = opti.solve(verbose=False)
     step = 1e-5

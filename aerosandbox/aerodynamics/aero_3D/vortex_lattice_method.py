@@ -768,18 +768,22 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 )
             ]
             if self.added_velocity is not None:
-                # Along the wind that each panel meets. With a field of zero, this is the freestream's direction, bit
-                # for bit, as the square root of a square is exact.
+                # Along the wind that each panel meets. Its speed is a sum of squares, along the freestream and across
+                # it, which can't round below zero where the field cancels the freestream. With a field of zero, this
+                # is the freestream's direction, bit for bit above 1e-7 m/s, as the square root of a square is exact.
+                # The added number keeps it smooth where the air stands still, as in a hover with a slipstream.
                 field = _add_velocity_field(
                     [np.zeros((len(self.vortex_centers), 1))] * 3,
                     self.added_velocity,
                     self.vortex_centers,
                 )
                 speed = _wide(op_point.velocity, op_point)
+                along = _dot(field, drag_direction)
+                across = [
+                    y - np.multiply(along, x) for x, y in zip(drag_direction, field)
+                ]
                 onset_speed = np.sqrt(
-                    speed**2
-                    + 2 * np.multiply(speed, _dot(field, drag_direction))
-                    + _dot(field, field)
+                    (speed + along) ** 2 + _dot(across, across) + 1e-30
                 )
                 drag_direction = [
                     np.multiply(x, speed / onset_speed) + y / onset_speed
