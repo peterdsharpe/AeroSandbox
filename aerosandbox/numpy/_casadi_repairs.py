@@ -1,6 +1,9 @@
 """Repairs of CasADi's own types, where these silently give something else than NumPy does.
 
 They change the types themselves, since the variables of `asb.Opti`, and all that is calculated from them, have these.
+So from the first import of `aerosandbox.numpy` on (NeuralFoil imports it when it first gets CasADi inputs), all CasADi
+code in the same program gets the repaired results: a boolean mask, as in `x[[True, False, True]]`, selects elements
+instead of indexing by 1 and 0 (casadi/casadi#4568), and `(x - c) - x` keeps the shape of `x` (casadi/casadi#4569).
 """
 
 import functools
