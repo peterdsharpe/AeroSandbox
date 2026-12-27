@@ -197,7 +197,7 @@ def test_solid_core_is_smooth():
     exactly 1 outside, and all of its derivatives vanish at the edge and on the axis. Its mean over q is 1/2, as for
     a Rankine core. Several radii end the core at the least of them, smoothly. No library gives NaN at the ends.
     """
-    import torch
+    torch = pytest.importorskip("torch")
 
     def factor_and_derivatives(q, radius=1.0):
         q = torch.tensor(q, dtype=torch.float64, requires_grad=True)

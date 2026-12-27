@@ -1,6 +1,7 @@
 from aerosandbox.common import _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
+import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
@@ -135,9 +136,9 @@ class Fuselage(AeroSandboxObject):
               The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
               the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
               analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
-              per interval. `volume()` and `area_wetted()` integrate along the curve itself, by Gauss quadrature with
-              5 points per interval, which gives the volume exactly where the normal and the `shape` are the same
-              along an interval. `mass_properties()` and `area_projected()` are those of the pieces.
+              per interval. `volume()` and `area_wetted()` integrate along the curve itself, converged to rounding (by
+              Gauss quadrature with 16 points per interval), and so does `mass_properties()` for the inside, exactly
+              as `volume()`; its skin and line, and `area_projected()`, are those of the pieces.
               `signed_distance()` is exact: in the intervals that curve, for the surface the pieces approach (as
               1 / n^2 for n pieces), where the cross-sections around them have one `shape` (else it raises an error);
               in a straight interval (next to a crease), for the ruled surface of `loft="straight"`.
@@ -509,7 +510,9 @@ class Fuselage(AeroSandboxObject):
         Returns
         -------
         float | np.ndarray
-            The computed volume.
+            The computed volume, with the cross-sections' areas of `xsec_area()`. Of a smooth loft, where it curves,
+            that of its curved surface (to rounding; see `_moments_of_curve()`), as `mass_properties(density=1).mass`;
+            not that of the 4 straight pieces per section that `mesh_body()` draws.
         """
         xsecs = self._stack_xsecs()
         xg, yg, zg = self._compute_frames()
@@ -532,11 +535,11 @@ class Fuselage(AeroSandboxObject):
             )
             / 3
         )
-        sectional_volumes = self._integrate_on_curve(
-            sectional_volumes,
-            lambda xsec, w: xsec.xsec_area()
-            * np.sum(xsec.compute_frame()[0] * blend(w, xsecs.xyz_c), axis=-1),
-        )
+        moments = self._moments_of_curve() if self.loft == "smooth" else {}
+        if moments:  # The sections that curve: of the curved surface (along the normals, as the others)
+            sectional_volumes = np.stack(
+                [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
+            )
         volume = np.sum(sectional_volumes)
 
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
@@ -544,7 +547,7 @@ class Fuselage(AeroSandboxObject):
         sign = np.where(volume < 0, -1, 1)
         return sign * (sectional_volumes if _sectional else volume)
 
-    @on_pieces
+    @on_curve
     def mass_properties(
         self,
         density: Scalar = 0.0,
@@ -556,7 +559,10 @@ class Fuselage(AeroSandboxObject):
 
         The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
         skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
-        shape has straight lines between the cross-sections.
+        shape has straight lines between the cross-sections, and polygons of 360 points as cross-sections. For a
+        smooth loft, the inside is that of its curved surface where it curves, with the volume of `volume()` (to
+        rounding; the areas of `xsec_area()`) and the polygons' second moments, and the skin and the line are those of
+        its straight pieces (4 per section, as `mesh_body()` draws them).
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
@@ -594,7 +600,39 @@ class Fuselage(AeroSandboxObject):
         )
 
         # The small offset keeps the derivative with respect to the `shape` finite.
-        theta = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
+        theta = _THETA
+        moments = self._moments_of_curve() if self.loft == "smooth" else {}
+        if moments:  # The inside, of the curved surface where it curves; the skin and the line, of the pieces
+            from aerosandbox.geometry._loft import PIECES
+            from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_from_moments
+
+            parts = []
+            if not (np.is_number(density) and np.all(density == 0)):
+                totals = [sum(m[k] for m in moments.values()) for k in range(10)]
+                sign = np.where(totals[0] < 0, -1, 1)  # Positive, however the cross-sections run
+                parts.append(_mass_properties_from_moments([density * sign * f for f in totals], self.xsecs[0].xyz_c))
+                outlines = self._get_outlines(theta)
+                runs, run = [], []  # The straight sections, in runs, as a straight loft
+                for i in range(len(self.xsecs) - 1):
+                    if i in moments:
+                        runs, run = runs + [run], []
+                    else:
+                        run.append(i)
+                for run in runs + [run]:
+                    if run and not all(np.is_number(d) and np.all(d == 0) for d in (
+                        self.xsecs[i + 1].xyz_c - self.xsecs[i].xyz_c for i in run
+                    )):
+                        parts.append(_mass_properties_of_loft(
+                            outlines=outlines[run[0] : run[-1] + 2],
+                            center_line=[xsec.xyz_c for xsec in self.xsecs[run[0] : run[-1] + 2]],
+                            density=density, areal_density=0.0, linear_density=0.0, name=f"Fuselage '{self.name}'",
+                        ))
+            if not parts or not all(np.is_number(x) and np.all(x == 0) for x in (areal_density, linear_density)):
+                parts.append(self.subdivide_sections(PIECES).mass_properties(
+                    density=0.0, areal_density=areal_density, linear_density=linear_density
+                ))
+            return sum(parts[1:], parts[0])
+
         return _mass_properties_of_loft(
             outlines=self._get_outlines(theta),
             center_line=[xsec.xyz_c for xsec in self.xsecs],
@@ -1121,7 +1159,7 @@ class Fuselage(AeroSandboxObject):
         A value for each section, as `sectional`, but for the sections of a smooth loft that curve, the integral of
         `integrand(xsec, w)` along them by the fraction of the section, where `xsec` is the cross-section at a point
         of the curve, and `w` the weights of the cross-sections in its derivative by that fraction. By Gauss
-        quadrature with 5 points, exact for polynomials of degree 9.
+        quadrature (`_loft.GAUSS_NODES`), converged to rounding.
         """
         curve = self._curve_of_loft()
         if curve is None or not any(curve[1]):
@@ -1139,6 +1177,75 @@ class Fuselage(AeroSandboxObject):
             w = weights(*curve, i, GAUSS_NODES, derivative=True)
             values.append(np.sum(GAUSS_WEIGHTS * integrand(xsecs, w)))
         return np.stack(values)
+
+    def _moments_of_curve(self, n_nodes: int = 0) -> dict[int, list]:
+        """
+        For each section of a smooth loft that curves, the integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the
+        volume that its curved surface encloses, relative to the center of the first cross-section, as {section: [the
+        10]}, of either sign. The surface is that of `signed_distance()` (see `_signed_distance._Curve`), the limit of
+        the straight pieces of `subdivide_sections()`, whose cross-sections are superellipses of the blended shape:
+        their area is that of `xsec_area()` (as in `volume()`), and their other moments those of the polygons of 360
+        points of `mass_properties()`. As `Wing._moments_of_curve()` integrates them, by `_loft.section_integrals()`.
+        """
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, polygon_moments, section_integrals, unit, weights
+
+        loft_curve = self._curve_of_loft()
+        assert loft_curve is not None
+        h2, bends = loft_curve
+        xsecs = self._stack_xsecs()
+        steps = [np.known_value(xsecs.xyz_c[i + 1] - xsecs.xyz_c[i]) for i in range(len(self.xsecs) - 1)]
+        curved = [c and (k is None or bool(np.any(k != 0))) for c, k in zip(loft_curve[1], steps)]
+        if not any(curved):
+            return {}
+        normals = xsecs.compute_frame()[0]
+        origin = xsecs.xyz_c[0]
+        centers = [xsecs.xyz_c[:, k] - origin[k] for k in range(3)]
+        normals = [normals[:, k] for k in range(3)]
+        ups = None if xsecs.xyz_up is None else [xsecs.xyz_up[:, k] for k in range(3)]
+        shapes = xsecs.shape * np.ones(len(self.xsecs))
+        nodes, node_weights = GAUSS_NODES, GAUSS_WEIGHTS
+        if n_nodes:  # (To check the convergence)
+            nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes)
+            nodes, node_weights = (nodes + 1) / 2, node_weights / 2
+
+        def outline(shape):
+            return np.stack([_superellipse(c, shape) for c in (np.cos(_THETA), np.sin(_THETA))], axis=1)
+
+        def integrals(i: int) -> list:
+            w = [weights(h2, bends, i, nodes, derivative=d) for d in range(2)]
+            o, x = ([[blend(w[d], c) for c in values] for d in range(2)] for values in (centers, normals))
+            x = unit(*x)
+            if ups is None:  # Horizontal, as in `_compute_frame_from_normal()`
+                y = [[-a[1], a[0], 0 * a[0]] for a in x]
+                vertical = dot(y[0], y[0]) < 1e-20
+                y = list(unit(*([np.where(vertical, float(k == 1), a[k]) for k in range(3)] for a in y)))
+                y[1] = [np.where(vertical, 0.0, a) for a in y[1]]
+                z = cross(x[0], y[0]), [a + b for a, b in zip(cross(x[1], y[0]), cross(x[0], y[1]))]
+            else:
+                up = [[blend(w[d], c) for c in ups] for d in range(2)]
+                along = dot(up[0], x[0]), dot(up[1], x[0]) + dot(up[0], x[1])
+                z = unit(
+                    [a - along[0] * b for a, b in zip(up[0], x[0])],
+                    [a - along[1] * b - along[0] * c for a, b, c in zip(up[1], x[0], x[1])],
+                )
+                y = cross(z[0], x[0]), [a + b for a, b in zip(cross(z[1], x[0]), cross(z[0], x[1]))]
+            (hw, hw1), (hh, hh1) = ([blend(w[d], size) / 2 for d in range(2)] for size in (xsecs.width, xsecs.height))
+            u = [hw * a for a in y[0]], [hw1 * a + hw * b for a, b in zip(*y)]
+            v = [hh * a for a in z[0]], [hh1 * a + hh * b for a, b in zip(*z)]
+            ### The moments of the cross-section: of one shape, kept; of a blend, at each node. Its area is that of
+            ### `xsec_area()`, and its other moments those of the polygon of `mass_properties()`
+            around = [np.known_value(shapes[j]) for j in w[0]]
+            if all(a is not None for a in around) and all(a == around[0] for a in around):
+                m = [0 * nodes + f for f in _moments_of_shape(float(around[0]), lambda n: polygon_moments(outline(n)))]
+                m[0] = 0 * nodes + 4 * _area_shape_factor(float(around[0]))
+            else:
+                shape = blend(w[0], shapes)
+                at_nodes = [polygon_moments(outline(shape[g])) for g in range(len(nodes))]
+                m = [np.stack([a[k] for a in at_nodes]) for k in range(len(at_nodes[0]))]
+                m[0] = 4 * _area_shape_factor(shape)
+            return section_integrals((o[0], o[1]), u, v, m, node_weights)
+
+        return {int(i): integrals(int(i)) for i in onp.flatnonzero(curved)}
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -1208,6 +1315,30 @@ def _without_jumps(
     signs = 1 - 2 * np.mod(np.cumsum(jumps), 2)
     signs = np.concatenate([np.ones(1), signs])[:, None]
     return xg, signs * yg, signs * zg
+
+
+_THETA = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9  # The angles of the points of `mass_properties()`'s outlines
+_SHAPE_MOMENTS: dict = {}  # Of `_moments_of_shape()`
+
+
+def _area_shape_factor(shape):
+    """The ratio of the area of a superellipse to `width * height`; see `FuselageXSec.xsec_area()`."""
+    u = 1 / shape
+    return np.exp(-(u**2) / (6 / np.pi**2 + 0.8347679390349367 * u**0.9671618128218699))
+
+
+def _superellipse(c, shape):
+    """A coordinate of a point of a superellipse of unit size, from the cosine or sine of its angle."""
+    return np.abs(c) ** (2 / shape) * np.where(c > 0, 1, -1)
+
+
+def _moments_of_shape(shape: float, compute: Callable) -> list:
+    """`compute(shape)`, the moments of the outline of a shape that is a number, kept for the next calls."""
+    if shape not in _SHAPE_MOMENTS:
+        if len(_SHAPE_MOMENTS) > 256:
+            _SHAPE_MOMENTS.pop(next(iter(_SHAPE_MOMENTS)))
+        _SHAPE_MOMENTS[shape] = [float(f) for f in compute(shape)]
+    return _SHAPE_MOMENTS[shape]
 
 
 def _compute_frame_from_normal(
@@ -1458,10 +1589,7 @@ class FuselageXSec(AeroSandboxObject):
         """
         Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`.
         """
-        u = 1 / self.shape
-        return np.exp(
-            -(u**2) / (6 / np.pi**2 + 0.8347679390349367 * u**0.9671618128218699)
-        )
+        return _area_shape_factor(self.shape)
 
     def xsec_perimeter(self):
         """
