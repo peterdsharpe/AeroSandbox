@@ -43,6 +43,22 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
     cas.GlobalOptions.setNumpyMode(-1)
 
 
+# Steps whose derivatives by an argument are constant. If it is a single number and the other one a vector, CasADi up to 3.8.2
+# gets them wrong in reverse mode with several directions (see `_spread()`).
+WRONG_WITH_ONE_NUMBER = {getattr(cas, f"OP_{name}") for name in "ADD SUB FMOD REMAINDER IF_ELSE_ZERO".split()}
+
+
+def _has_steps_with_one_number(expression: cas.MX) -> bool:
+    """Return whether an expression has such steps: not from the translation, but from a graph of CasADi of the user."""
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    for k in range(f.n_instructions()):
+        if f.instruction_id(k) in WRONG_WITH_ONE_NUMBER:
+            x, y = (f.instruction_MX(k).dep(i) for i in range(2))
+            if any(a.numel() == 1 < b.numel() and not a.is_constant() for a, b in ((x, y), (y, x))):
+                return True
+    return False
+
+
 def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     """
     Return the Jacobian of some columns, one below the other, by x: the rows with the most entries in reverse mode, the
@@ -55,6 +71,9 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
 
     The rows that contain derivatives of a block, such as stability derivatives from NeuralFoil, are split on their own:
     each direction needs second derivatives of the block there, which cost far more than the other steps.
+
+    Reverse mode takes several directions at once, unless the user's own graph has a step that CasADi gets wrong then.
+    Remove that once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
     """
     g = cas.vertcat(*columns)
     pattern = cas.jacobian_sparsity(g, x)
@@ -76,12 +95,13 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     # Each part takes the rows of each column, so that the other columns are not in its graph
     starts = np.cumsum([0, *[c.numel() for c in columns]])
     parts, order = [], []
-    for mode, selected in ((0, ~is_reverse), (1, is_reverse)):
-        rows = [np.flatnonzero(selected[i:j]) for i, j in zip(starts, starts[1:])]
-        part = [c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, rows) if len(r)]
-        if part:
-            parts.append(cas.jacobian(cas.vertcat(*part), x, {"helper_options": {"ad_weight": mode}}))
-            order += [i + r for i, r in zip(starts, rows)]
+    for is_selected, mode in ((~is_reverse, 0), (is_reverse, 1)):
+        chosen = [np.flatnonzero(is_selected[i:j]) for i, j in zip(starts, starts[1:])]
+        part = cas.vertcat(*[c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, chosen) if len(r)])
+        if part.numel():
+            options = {"ad_weight": mode, **({"max_num_dir": 1} if mode and _has_steps_with_one_number(part) else {})}
+            parts.append(cas.jacobian(part, x, {"helper_options": options}))
+            order += [i + r for i, r in zip(starts, chosen)]
     if len(parts) <= 1:  # (Then with all rows in their order)
         return parts[0] if parts else cas.MX(0, x.numel())
     return cas.vertcat(*parts)[np.argsort(np.concatenate(order)).tolist(), :]

@@ -2,12 +2,14 @@
 
 import math
 
+import casadi as cas
 import numpy as onp
 import pytest
 from scipy import optimize
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization._casadi_engine import _get_jacobian
 
 
 def test_rosenbrock_in_a_circle():
@@ -79,6 +81,15 @@ def test_vector_limited_by_one_number(options):
     assert opti.solve(verbose=False, options=options)(drag) == pytest.approx(
         optimize.minimize_scalar(least_drag, bounds=(0.2, 10), method="bounded").fun,
         rel=1e-6,
+    )
+
+
+def test_vector_limited_by_one_number_in_a_graph_of_casadi():
+    """The same limit in a graph of CasADi that a user made, which the translation cannot change: reverse mode, but right."""
+    a, b = cas.MX.sym("a", 2), cas.MX.sym("b", 4)
+    jacobian = _get_jacobian([a - cas.sum1(b)], cas.vertcat(a, b))
+    assert onp.array(cas.Function("j", [a, b], [jacobian])(1, 1)) == pytest.approx(
+        onp.array([[1, 0, -1, -1, -1, -1], [0, 1, -1, -1, -1, -1]])
     )
 
 
