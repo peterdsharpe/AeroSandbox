@@ -33,7 +33,7 @@ import os
 import time
 import warnings
 import weakref
-from typing import Sequence
+from typing import Any, Sequence
 
 import casadi as cas
 import numpy as np
@@ -1223,7 +1223,8 @@ class CasadiEngine(Engine):
 
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
-        self._nlp, self._options = {"x": x, "p": p, "f": f, "g": g}, {**all_options, **options}
+        self._nlp = {"x": x, "p": p, "f": f, "g": g}
+        self._options: dict[str, Any] = {**all_options, **options}
         try:
             self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
         except (
