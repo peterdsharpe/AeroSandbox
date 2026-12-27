@@ -121,8 +121,10 @@ class Fuselage(AeroSandboxObject):
               mean of the slopes on both sides, each weighted by its squared length (on even spacing, the central
               difference). Its tangent is continuous across each
               section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the curve
-              leaves the straight line between two sections by less than 2/3 of the range of the values of the 4
-              sections around it. A section with `crease=True` makes the intervals next to it straight: at an end,
+              leaves the straight line between two sections by less than 0.56 of the range of the values of the 4
+              sections around it. Grade the spacing gently: next to a much shorter interval, a tangent follows the
+              longer one. Through sections of an ellipsoid of revolution, a nose interval a quarter as long as the
+              next gives a volume 4.3% low, against 1.1% on even spacing (and 7.5% for a straight loft). A section with `crease=True` makes the intervals next to it straight: at an end,
               the interval next to it; inside, a kink between two straight intervals. The curves beyond meet a
               straight interval tangentially. Give a step (two sections close together, with different sizes)
               `crease=True` on both of its sections, or the curves next to it round it off. Two sections at the same

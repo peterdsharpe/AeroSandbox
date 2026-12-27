@@ -969,7 +969,7 @@ def test_curve_of_a_smooth_loft():
     """
     The weights of the curve: 1 and 0 at the sections, a sum of 1, C1 inside, the direction of a straight interval at
     a crease next to it (G1), quadratic data reproduced exactly on even knots, also at the ends, and for any spacing,
-    also steps, a curve within 4 (3 + sqrt(2)) / 27 of the range of the 4 sections' values from the straight line.
+    also steps, a curve within (3 + sqrt(2)) / 8 of the range of the 4 sections' values from the straight line.
     """
     from aerosandbox.geometry._loft import curved_intervals, weights, blend
 
@@ -1031,7 +1031,7 @@ def test_curve_of_a_smooth_loft():
             line = (1 - u) * q[i] + u * q[i + 1]
             around = q[max(i - 1, 0) : i + 3]
             assert np.all(np.isfinite(blend(w, q)))
-            assert np.max(np.abs(blend(w, q) - line)) <= 4 * (3 + 2**0.5) / 27 * np.ptp(
+            assert np.max(np.abs(blend(w, q) - line)) <= (3 + 2**0.5) / 8 * np.ptp(
                 around
             ) + 1e-12
 

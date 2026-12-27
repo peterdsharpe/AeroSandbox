@@ -17,9 +17,17 @@ the end and its neighbour with the tangent there. A curved interval with two suc
 
 The tangents enter as h * m, the knot length of the interval times the tangent, a blend of changes of the values whose
 weights are at most 1. So for any spacing of the sections, also a step, the curve leaves the straight line between two
-sections by at most 4 (3 + sqrt(2)) / 27 < 2/3 of the range of the values of the 4 sections around it: the cubic
-Hermite basis functions of the tangents are at most 4/27 in size, and h * m differs from the interval's own change by
-at most (1 + sqrt(2)) / 2 of that range inside, (3 + sqrt(2)) / 2 next to a straight interval. (Bessel's tangent, that
+sections by at most (3 + sqrt(2)) / 8 < 0.552 of the range R of the values of the 4 sections around it. Proof: the
+curve minus that line is h10(u) a + h11(u) b, where a and b are h * m at both ends minus the interval's own change, and
+h10 = u (1 - u)^2, h11 = -u^2 (1 - u) are the Hermite basis functions of the tangents, so |h10| + |h11| = u (1 - u)
+<= 1/4. And |a|, |b| <= (3 + sqrt(2)) / 2 R: inside, h * m minus the change is (h_i h_k dy_k - h_k^2 dy_i) / (h_i^2 +
+h_k^2), at most (r + r^2) / (1 + r^2) <= (1 + sqrt(2)) / 2 times R with r = h_k / h_i; next to a straight interval, the
+factor of its change is (h_i^2 + h_i h_k) / (h_i^2 + h_k^2) <= (1 + sqrt(2)) / 2, plus 1 for the interval's own change;
+and at an end, a is minus the b of the other end.
+
+The weights are smooth in the squared knot lengths, but the products h_i h_k are not, where a gap between sections
+passes through zero (as |x| is not at 0): second derivatives jump there, and at a gap of exactly 0, the Hessians of JAX
+and PyTorch are NaN, as they are for a straight loft. (Bessel's tangent, that
 of the parabola through a section and its neighbours, is more accurate on uneven spacing, but unbounded next to a
 step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 """

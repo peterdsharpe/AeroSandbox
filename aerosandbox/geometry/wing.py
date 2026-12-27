@@ -139,7 +139,7 @@ class Wing(AeroSandboxObject):
               is the mean of the slopes on both sides, each weighted by its squared length (on even spacing, the
               central difference). Its tangent is continuous across
               each section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the
-              curve leaves the straight line between two sections by less than 2/3 of the range of the values of the
+              curve leaves the straight line between two sections by less than 0.56 of the range of the values of the
               4 sections around it. A section with `crease=True` makes the intervals next to it straight: at the root
               or the tip, the interval next to it (a straight panel before a blended winglet); inside, a kink between
               two straight intervals. The curves beyond meet a straight interval tangentially. Give a step (two
@@ -154,8 +154,9 @@ class Wing(AeroSandboxObject):
               with its weight in the curve, times its chord. The analyses, meshes, drawings and exports see the
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
               drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
-              curve, but at least 4: below 4 (1, 2 or 3), it gets the 4 pieces themselves, the coarsest that
-              follow the curve, so its panels are as many as with 4. For fewer, use `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
+              curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
+              `np.cosspace`); with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer, use
+              `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
               interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
               not implemented yet.
