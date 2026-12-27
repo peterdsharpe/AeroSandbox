@@ -1029,6 +1029,35 @@ def test_neutral_point_with_a_tail_or_a_canard(x_tail, z_tail, avl):
     assert aero["x_np"] == pytest.approx(avl, abs=0.04)
 
 
+def test_canard_wash_on_a_wing_drawn_in_sections():
+    """
+    The canard of `test_neutral_point_with_a_tail_or_a_canard`, whose tip vortices cross the wing behind it, with the
+    same wing drawn in 1, 2 and 4 sections per side. The wash on each strip is its mean over the strip's half of its
+    section: so the strips tile the wing, and the wash next to the tip vortices counts once, wherever the sections end.
+    (Over intervals centered on the strips' Gauss points, the drawings' x_np spread over 0.036 chords, and one section
+    put it 0.033 chords ahead of AVL.) Converged AVL as in that test: -0.5517.
+    """
+
+    def make_wing(x, half_span, chord, n):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[x - 0.25 * chord, y, 0], chord=chord, airfoil=asb.Airfoil("naca0012"))
+                for y in np.linspace(0, half_span, n + 1)
+            ],
+        )
+
+    x_np = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=[make_wing(0, 4, 1, n), make_wing(-3, 1.5, 0.6, 1)], s_ref=8, c_ref=1, b_ref=8, xyz_ref=[0, 0, 0]),
+            asb.OperatingPoint(velocity=50, alpha_deg=3),
+        ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["x_np"]
+        for n in (1, 2, 4)
+    ]
+    assert max(x_np) - min(x_np) < 0.006
+    assert x_np == pytest.approx([-0.5517] * 3, abs=0.02)
+
+
 def test_wing_with_a_step_and_a_tail():
     """
     A step in the chord of a wing (two cross-sections at the same place) must change the flow at the tail as a very

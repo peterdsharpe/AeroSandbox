@@ -1807,14 +1807,18 @@ class _Wake:
         to_panels = _placement(wing_of_panel, n_wings)
         same = _placement(wing_of_panel, n_wings).T @ pair @ to_panels
         same_strip = _placement(wing_of_strip, n_wings).T @ pair @ to_panels
-        st = {key: np.concatenate([s[key] for s in strips_list]) for key in ("aerodynamic_center", "chord", "xg", "zg", "span", "quarter_chord_direction")}
+        st = {key: np.concatenate([s[key] for s in strips_list]) for key in ("aerodynamic_center", "chord", "xg", "zg", "span", "quarter_chord_direction", "gauss_fraction", "outer")}
         n_r = len(wing_of_strip)
-        # The strips in the y-z plane (section 3): centered on their points, as wide as their span
+        # The strips in the y-z plane (section 3): each is the half of its section that holds its Gauss point (the inner or
+        # the outer half), as wide as its span, so that the two strips of a section tile it. (Centered on its point, a strip
+        # reached past the section's ends by 0.077 of its span, and left a gap of 0.155 of it between the two: a wash
+        # that changes over a short span, such as at another wing's tip vortex, counted twice or not at all.)
         center = st["aerodynamic_center"]
         direction = st["quarter_chord_direction"] * onp.array([0.0, 1.0, 1.0])
         direction = direction / tall(np.sum(direction**2, axis=1) ** 0.5)
-        q1 = center - tall(0.5 * st["span"]) * direction
-        q2 = center + tall(0.5 * st["span"]) * direction
+        half_middle = center + tall((0.5 + 0.25 * st["outer"] - st["gauss_fraction"]) * 2 * st["span"]) * direction
+        q1 = half_middle - tall(0.5 * st["span"]) * direction
+        q2 = half_middle + tall(0.5 * st["span"]) * direction
         # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets
         # (section 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
         is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
