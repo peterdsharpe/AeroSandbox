@@ -717,6 +717,7 @@ def _tees_at_vertices(matrix: Array, rows: list, members: list, tee_moves: dict,
                 column, columns = rows[b][1] + vertex, rows[a][1] + indices
                 at_vertices, at_end = original[:, columns], original[:, column : column + 1]
                 if kernel is not None:  # The end's vortex at i's vertices in y-z, and theirs at the end, each from its own x
+                    assert vertices is not None  # (Given with `kernel`)
                     on_i, end = vertices[columns], vertices[column]
                     at_vertices = kernel(np.concatenate([tall(end[0] + 0 * on_i[:, 0]), on_i[:, 1:]], axis=1))
                     at_end = kernel(np.concatenate([on_i[:, :1], wide(end[1:]) + 0 * on_i[:, 1:]], axis=1))
@@ -1193,7 +1194,7 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
                 # Its place along this wing: on the nearest panel, in the y-z plane
                 a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
                 t = onp.clip(onp.sum((end[1:] - a) * d, axis=1) / (onp.sum(d**2, axis=1) + 1e-300), 0, 1)
-                p = onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1))
+                p = int(onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1)))
                 fraction = (positions[p] + t[p] * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
                 u_f = float(pn.angle_of(fraction))
                 if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
@@ -1579,7 +1580,7 @@ class _Wake:
         self.pair_response: list = []  # The same, with the lifting line's K over both (`_spread`), for the linear input
         response: list = [None] * n_wings  # Of each wing: the lifting line's K for the linear input (`_spread`)
         # Blocks (strips of wing i) x (strips of wing j): the load on i per strip-theory load g of j, within a group
-        cross: list[list[tuple[Array, Array] | None]] = [[None] * n_wings for _ in range(n_wings)]
+        cross: list[list[tuple[Array, Array, Array] | None]] = [[None] * n_wings for _ in range(n_wings)]
         R_of_groups = []  # Of each group: R's rows of its panels and columns of its strips (both parts), without the zeros
         for members in self.groups:
             left, right, chord = joined("left", members), joined("right", members), joined("chord", members)
