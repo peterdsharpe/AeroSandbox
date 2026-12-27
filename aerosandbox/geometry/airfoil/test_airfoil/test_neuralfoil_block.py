@@ -103,6 +103,11 @@ def sides_starting_to_cross(opti, x):
     return crossing_sides(opti, x)
 
 
+def sides_just_crossing(opti, x):
+    """Where the crossing starts to count, smoothly."""
+    return crossing_sides(opti, x)
+
+
 def crossing_and_not_in_one_block(opti, x):
     """Two airfoils in one block, of which only the second one's sides cross, as in `sides_starting_to_cross`."""
     inputs = [cas.vertcat(x[i], x[18 + i]) for i in range(18)]
@@ -185,7 +190,8 @@ def derivatives_in_the_model(opti, x):
 
 rng = np.random.default_rng(0)
 naca2412 = asb.KulfanAirfoil("naca2412")
-# From NeuralFoil's tests: the lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord
+# From NeuralFoil's tests: the lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord. This
+# is the wing airfoil of Feather's 2026 design at its commit 5870a07, rounded. NeuralFoil 0.4.7's crossing factor is 0.00096.
 CROSSING_KULFAN = np.array(
     [
         *(0.1518, 0.3294, -0.2472, 0.4964, -0.2469, 0.2826, -0.1394, 0.4847),
@@ -208,8 +214,10 @@ CASES = {
     just_beyond_the_limits: np.array([-0.0001, 3.0, -0.02, -0.005, 1.005]),
     transition_near_the_ends: np.array([7.0, 0.005, 0.995]),
     crossing_sides: np.r_[CROSSING_KULFAN, 4.0],
-    # A confidence of about 0.4: the upper side higher by 0.11 times the class function
+    # The upper side higher by 0.11 times the class function: a crossing by 0.26% of the chord, and a factor of 0.71
     sides_starting_to_cross: np.r_[CROSSING_KULFAN + 0.11 * (np.arange(18) < 8), 4.0],
+    # And by 0.115: by 0.15%, just beyond NeuralFoil's tolerance of 0.1%, and a factor of 0.9995
+    sides_just_crossing: np.r_[CROSSING_KULFAN + 0.115 * (np.arange(18) < 8), 4.0],
     crossing_and_not_in_one_block: np.r_[
         naca2412.upper_weights,
         naca2412.lower_weights,
@@ -269,6 +277,21 @@ def compare(monkeypatch, model, x_value):
 def test_equals_graph_of_neuralfoil(monkeypatch, model):
     results = compare(monkeypatch, model, CASES[model])
     assert all(np.all(np.isfinite(result)) for result in results)
+
+
+def test_deep_crossing_keeps_a_slope():
+    """
+    The confidence of an airfoil whose sides cross by 2.8% of the chord is small, but not 0, and it rises as the upper side
+    rises, so that a floor on it leads an optimizer back to shapes that don't cross.
+    """
+    opti = cas.Opti()
+    x = opti.variable(18)
+    confidence = crossing_sides(opti, cas.vertcat(x, 4.0))["analysis_confidence"]
+    assert _neuralfoil_block.is_in_graph(confidence)
+    f = cas.Function("f", [x], [confidence, cas.gradient(confidence, x)])
+    value, gradient = (np.array(y).ravel() for y in f(CROSSING_KULFAN))
+    assert 0 < value[0] < 0.001
+    assert np.all(gradient[:8] > 0)
 
 
 def test_far_beyond_a_limit():
