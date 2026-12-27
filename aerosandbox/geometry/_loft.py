@@ -19,6 +19,7 @@ from typing import Callable, ParamSpec, Sequence, TypeVar
 
 import numpy as onp
 
+import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 
 P = ParamSpec("P")
@@ -65,12 +66,13 @@ def weights(
     curved: Sequence[bool],
     has_length: Sequence[bool],
     i: int,
-    u: float,
+    u: "float | onp.ndarray",
     derivative: bool = False,
 ) -> dict[int, Scalar]:
     """
     The weights of the sections in the point of the curve at the fraction `u` of interval i (from section i to i + 1),
-    as {section: weight}, or with `derivative`, those of its derivative by `u`.
+    as {section: weight}, or with `derivative`, those of its derivative by `u`. For an array of fractions, each weight
+    is an array of them.
 
     Parameters
     ----------
@@ -107,8 +109,14 @@ def weights(
 
 
 def blend(w: dict, values: Sequence):
-    """The sum of the weights times the values of the sections."""
-    return sum(c * values[j] for j, c in w.items())
+    """The sum of the weights times the values of the sections; for arrays of weights, their axes lead."""
+    total = 0.0
+    for j, c in w.items():
+        value = values[j]
+        if np.ndim(c) and np.ndim(value):
+            c = np.reshape(c, np.shape(c) + (1,) * np.ndim(value))
+        total = total + c * value
+    return total
 
 
 def on_pieces(method: Callable[P, R]) -> Callable[P, R]:

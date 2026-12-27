@@ -337,7 +337,7 @@ class Fuselage(AeroSandboxObject):
             slope = blend(w, xsecs.xyz_c)
             normal = xsec.compute_frame()[0]
             return xsec.xsec_perimeter() * square_root(
-                (np.sum(normal * slope) ** 2 + np.sum(slope**2)) / 2
+                (np.sum(normal * slope, axis=-1) ** 2 + np.sum(slope**2, axis=-1)) / 2
                 + blend(w, radii) ** 2
             )
 
@@ -525,7 +525,7 @@ class Fuselage(AeroSandboxObject):
         sectional_volumes = self._integrate_on_curve(
             sectional_volumes,
             lambda xsec, w: xsec.xsec_area()
-            * np.sum(xsec.compute_frame()[0] * blend(w, xsecs.xyz_c)),
+            * np.sum(xsec.compute_frame()[0] * blend(w, xsecs.xyz_c), axis=-1),
         )
         volume = np.sum(sectional_volumes)
 
@@ -970,6 +970,7 @@ class Fuselage(AeroSandboxObject):
         normals = stacked.compute_frame()[0]
         ups = stacked.xyz_up
         curve = self._curve_of_loft()
+        stacked.xyz_normal = normals
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
@@ -978,7 +979,7 @@ class Fuselage(AeroSandboxObject):
                     continue
 
                 if curve is not None and curve[1][i]:
-                    new_xsecs.append(self._xsec_on_curve(curve, i, s))
+                    new_xsecs.append(self._xsec_on_curve(curve, i, s, stacked))
                     continue
 
                 a_weight = 1 - s
@@ -1037,15 +1038,20 @@ class Fuselage(AeroSandboxObject):
         h = [np.linalg.norm(step) if l else 1.0 for step, l in zip(steps, has_length)]
         return h, curved, has_length
 
-    def _xsec_on_curve(self, curve: tuple, index: int, u: float) -> "FuselageXSec":
-        """The cross-section at the fraction `u` of the section `index` of a smooth loft; see `_curve_of_loft()`."""
+    def _xsec_on_curve(
+        self, curve: tuple, index: int, u, stacked: "FuselageXSec"
+    ) -> "FuselageXSec":
+        """
+        The cross-section at the fraction `u` of the section `index` of a smooth loft (see `_curve_of_loft()`); for an
+        array of fractions, one whose numbers are arrays with a value or a row for each. `stacked`: the
+        cross-sections, stacked by `_stack_xsecs()`, with their unit normals.
+        """
         from aerosandbox.geometry._loft import weights
 
         w = weights(*curve, index, u)
-        stacked = self._stack_xsecs()
         return FuselageXSec(
             xyz_c=blend(w, stacked.xyz_c),
-            xyz_normal=blend(w, stacked.compute_frame()[0]),
+            xyz_normal=blend(w, stacked.xyz_normal),
             width=blend(w, stacked.width),
             height=blend(w, stacked.height),
             shape=blend(w, stacked.shape),
@@ -1065,16 +1071,16 @@ class Fuselage(AeroSandboxObject):
             return sectional
         from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, weights
 
+        stacked = self._stack_xsecs()
+        stacked.xyz_normal = stacked.compute_frame()[0]
         values = []
         for i, curved in enumerate(curve[1]):
             if not curved:
                 values.append(sectional[i])
                 continue
-            total = 0.0
-            for u, g in zip(GAUSS_NODES, GAUSS_WEIGHTS):
-                w = weights(*curve, i, u, derivative=True)
-                total = total + g * integrand(self._xsec_on_curve(curve, i, u), w)
-            values.append(total)
+            xsecs = self._xsec_on_curve(curve, i, GAUSS_NODES, stacked)
+            w = weights(*curve, i, GAUSS_NODES, derivative=True)
+            values.append(np.sum(GAUSS_WEIGHTS * integrand(xsecs, w)))
         return np.stack(values)
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

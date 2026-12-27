@@ -872,9 +872,9 @@ class Wing(AeroSandboxObject):
         if self.loft == "smooth":  # The centroid of the points at the chord fraction, by the chord
             points = self._compute_points(chord_fraction)
             sectional_ACs = self._integrate_on_curve(
-                sectional_ACs, lambda w: blend(w, chords) * blend(w, points)
+                sectional_ACs, lambda w: blend(w, chords)[:, None] * blend(w, points)
             ) / self._integrate_on_curve(
-                0 * sectional_ACs + 1, lambda w: blend(w, chords) * np.ones(3)
+                0 * sectional_ACs + 1, lambda w: blend(w, chords)[:, None] * np.ones(3)
             )
         if _sectional:
             return sectional_ACs
@@ -1780,17 +1780,20 @@ class Wing(AeroSandboxObject):
             if not curved:
                 values.append(sectional[i])
                 continue
-            total = 0.0
-            for u, g in zip(GAUSS_NODES, GAUSS_WEIGHTS):
-                slope = blend(weights(*curve, i, u, derivative=True), quarter_chords)
-                if span_type == "yz" and self._x_axis is not None:
-                    slope = self._project_on_span_plane(slope)
-                else:
-                    slope = np.stack([slope["xyz".index(axis)] for axis in span_type])
-                total = total + g * square_root(np.sum(slope**2)) * integrand(
-                    weights(*curve, i, u)
+            slopes = blend(
+                weights(*curve, i, GAUSS_NODES, derivative=True), quarter_chords
+            )  # (node, xyz)
+            if span_type == "yz" and self._x_axis is not None:
+                slopes = self._project_on_span_plane(slopes)
+            else:
+                slopes = np.stack(
+                    [slopes[:, "xyz".index(axis)] for axis in span_type], axis=-1
                 )
-            values.append(total)
+            lengths = GAUSS_WEIGHTS * square_root(np.sum(slopes**2, axis=-1))
+            at_nodes = integrand(weights(*curve, i, GAUSS_NODES))
+            if np.ndim(at_nodes) > 1:
+                lengths = lengths[:, None]
+            values.append(np.sum(lengths * at_nodes, axis=0))
         return np.stack(values)
 
     def _with_deflected_shape(self) -> list["Wing"]:
