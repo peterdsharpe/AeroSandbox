@@ -1939,10 +1939,12 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     assert len(cases) <= max_calls
     assert sum(cases) <= max_cases * 7
 
+    # Compared from 30 points on: at 7, a sum of 8 parts of 7 elements is written in its other exact form, which changes the
+    # size of the graph by 1.5% without growing with the points.
     if with_derivatives:  # A single wing is enough for what these add, and faster
         airplane = make_wing_airplane(airfoil="naca2412")
-        n_nodes = get_n_nodes(airplane, n_points=7)
-    assert get_n_nodes(airplane, n_points=30) == pytest.approx(n_nodes, rel=0.01)
+    n_nodes = get_n_nodes(airplane, n_points=30)
+    assert get_n_nodes(airplane, n_points=60) == pytest.approx(n_nodes, rel=0.01)
 
 
 @pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])

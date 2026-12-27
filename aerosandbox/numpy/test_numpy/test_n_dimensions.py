@@ -306,3 +306,18 @@ def test_whole_axes_need_no_lists_of_numbers():
     steps = f.str(True).split("Algorithm:")[1]
     assert "repmat" in steps and "repsum" in steps
     assert "[" not in steps.replace("input[0][0]", "").replace("output[0][0]", "")
+
+
+@pytest.mark.parametrize("shape, axis", [((8, 101), 0), ((3, 8, 101), 1)])
+def test_derivatives_of_sums_over_an_axis_keep_their_zeros(shape, axis):
+    """
+    In forward mode, the derivatives by each variable of a sum over the variables' axis, as of the coordinates of an airfoil
+    over its Kulfan weights, need only that variable's part of the array: no step stores the whole array again.
+    """
+    x = asb.Opti().variable(init_guess=onp.ones(shape[:-1]))
+    y = to_casadi(np.sum(x[..., None] * make_input(shape, seed=0), axis=axis), flat=True)
+    (variables,) = cas.symvar(y)
+    jacobian = cas.jacobian(y, variables, {"helper_options": {"ad_weight": 0}})  # Forward mode
+    f = cas.Function("f", [variables], [jacobian])
+    steps = [f.instruction_MX(i) for i in range(f.n_instructions()) if f.instruction_id(i) == cas.OP_PROJECT]
+    assert max((step.nnz() for step in steps), default=0) < onp.prod(shape) / 2

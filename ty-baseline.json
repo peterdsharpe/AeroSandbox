@@ -3227,18 +3227,6 @@
         "startColumn": 12,
         "endColumn": 59,
         "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 17,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 28,
-        "endColumn": 44,
-        "lineCount": 1
       }
     ],
     "aerosandbox/geometry/airplane.py": [
@@ -5878,14 +5866,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 22,
         "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
-    "aerosandbox/library/aerodynamics/test_aerodynamics/test_propulsion_turbofan.py": [
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 55,
-        "endColumn": 64,
         "lineCount": 1
       }
     ],

@@ -695,6 +695,13 @@ def _sum(column, n, after, zeros=None):
         return cas.sum1(column)
     if after == 1:
         return cas.sum1(cas.reshape(column, n, -1)).T
+    # Few long parts, as the coordinates of an airfoil, one part for each Kulfan weight: the sum of the parts. Its derivatives
+    # keep the zeros of each part's derivatives in both modes, while those of `cas.repsum()` store all parts in forward mode,
+    # and those of a product with ones in reverse mode.
+    if n <= after and before == 1:
+        return functools.reduce(_add, cas.vertsplit(column, after))
+    if n <= after:  # Parts that are not next to each other: a product, which adds them without moving them first
+        return cas.mtimes(cas.reshape(column, after, -1), cas.kron(cas.DM.eye(before), cas.DM.ones(n, 1)))
     return cas.repsum(cas.reshape(column, n * after, -1).T, 1, n).T
 
 

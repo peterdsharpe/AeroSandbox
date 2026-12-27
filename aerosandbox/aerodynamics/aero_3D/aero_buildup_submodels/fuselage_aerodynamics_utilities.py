@@ -177,7 +177,9 @@ def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.
     Parameters
     ----------
     fineness_ratio : float | np.ndarray
-        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000.
+        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000. The kinks
+        are at bodies about as thick as long, near a sphere where the formula fails, and 1000 times longer than thick,
+        where `1 - e` gets too small for floats: outside of the range of fuselages.
 
     Returns
     -------
