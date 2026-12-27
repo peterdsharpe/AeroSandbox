@@ -845,12 +845,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 24,
-        "endColumn": 83,
-        "lineCount": 1
-      },
-      {
         "rule": "missing-attribute",
         "startColumn": 31,
         "endColumn": 54,
@@ -872,12 +866,6 @@
         "rule": "missing-attribute",
         "startColumn": 40,
         "endColumn": 53,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 29,
-        "endColumn": 43,
         "lineCount": 1
       },
       {
@@ -1533,24 +1521,6 @@
         "startColumn": 16,
         "endColumn": 17,
         "lineCount": 5
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 17,
-        "lineCount": 4
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 26,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 26,
-        "endColumn": 41,
-        "lineCount": 1
       },
       {
         "rule": "unsupported-operator",
@@ -5026,24 +4996,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 56,
         "endColumn": 74,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 33,
-        "endColumn": 41,
         "lineCount": 1
       },
       {
