@@ -1110,6 +1110,37 @@ def test_panels_take_the_mean_incidence_of_the_strips_under_them():
     assert np.sum(_hat_weights(at, nodes)[0] == 0) >= 2 and np.all(M[0][:4] > 0.05)
 
 
+def test_mean_ln_between_sheets_far_apart():
+    """
+    The mean ln distance between two sheets of the wake (`trefftz_wake._mean_ln_between_sheets`) that are short against
+    the distance between them, (L1 + L2) / 2 from 1e-4 to 0.05 of it, where it takes its series in full, against the mean
+    by 16 x 16 Gauss-Legendre points, which is exact to rounding there. The closed form alone, whose four corners cancel
+    by L1 L2 / distance^2, was off by up to 3e-6 there (and by percents in float32).
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _mean_ln_between_sheets
+
+    rng = onp.random.default_rng(0)
+    n = 60
+    rho, ratio = 10 ** rng.uniform(-4, onp.log10(0.05), n), 10 ** rng.uniform(-3, 0, n)  # (L1 + L2) / (2 distance), L1 / L2
+    distance, direction = rng.uniform(0.1, 6, n), rng.uniform(0, 2 * onp.pi, (3, n))
+    middle_1 = rng.uniform(-3, 3, (n, 2))
+    middle_2 = middle_1 + distance[:, None] * onp.stack([onp.cos(direction[0]), onp.sin(direction[0])], axis=1)
+    L1 = 2 * rho * distance * ratio / (1 + ratio)
+    L2 = 2 * rho * distance - L1
+    halves = [L[:, None] / 2 * onp.stack([onp.cos(d), onp.sin(d)], axis=1) for L, d in ((L1, direction[1]), (L2, direction[2]))]
+    a = onp.concatenate([middle_1 - halves[0], middle_2 - halves[1]])
+    b = onp.concatenate([middle_1 + halves[0], middle_2 + halves[1]])
+    mean = _mean_ln_between_sheets(onp.insert(a, 0, 0.0, axis=1), onp.insert(b, 0, 0.0, axis=1), 0.0, onp.arange(n), n + onp.arange(n))
+    s, w = onp.polynomial.legendre.leggauss(16)
+    p = middle_1[:, None, :] + s[None, :, None] * halves[0][:, None, :]  # Pairs x points x (y, z)
+    q = middle_2[:, None, :] + s[None, :, None] * halves[1][:, None, :]
+    distances = onp.linalg.norm(p[:, :, None, :] - q[:, None, :, :], axis=-1)
+    expected = onp.einsum("i,j,kij->k", w, w, onp.log(distances)) / 4
+    assert mean == pytest.approx(expected, rel=0, abs=1e-14)
+
+
 def test_wing_with_a_step_and_a_tail():
     """
     A step in the chord of a wing (two cross-sections at the same place) must change the flow at the tail as a very
