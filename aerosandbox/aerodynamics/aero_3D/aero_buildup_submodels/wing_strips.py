@@ -258,11 +258,10 @@ class WingStrips:
             middle, strip_end = (start + end) / 2, np.where(is_outer, end, start)
             mean_side = (np.abs(strip_end) - np.abs(middle)) / (strip_end - middle)
 
-        # The mean of both strips, weighted by area, is the aerodynamic center of the section.
+        # The mean of both strips, weighted by area, is the aerodynamic center of the section (moved along the chord below).
         aerodynamic_center = (
             aerodynamic_centers[section]
             + (fractions - MAC_fractions[section])[:, None] * vectors[section]
-            + properties["neutral_point_deviation"] * _chord_axis(wing)
         )
         # The normal of the straight surface between the cross-sections, at the quarter chord of each strip. So the twist
         # counts as it is there, and two cross-sections give the same as many on the same surface.
@@ -280,6 +279,11 @@ class WingStrips:
         zg = zg / np.linalg.norm(zg, axis=1, keepdims=True)
         yg = yg[section]
         xg = np.cross(yg, zg)
+        # The neutral point moves along each strip's own chord: so a wing that a frame turned is the same as that wing
+        # twisted, and the wake measures each strip's leading edge back from this point along the same chord.
+        aerodynamic_center = (
+            aerodynamic_center + properties["neutral_point_deviation"] * xg
+        )
         direction = directions[section]
 
         # Both sides of a strip share its airfoil
