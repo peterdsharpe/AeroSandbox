@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import aerosandbox as asb
+import aerosandbox.numpy as anp
 from aerosandbox.geometry.airfoil import _neuralfoil_block
 from aerosandbox.optimization import _block
 
@@ -261,9 +262,7 @@ def test_fourth_derivatives():
             alpha_deg=alpha, Re=1e6, model_size="xsmall"
         )["CL"]
 
-    curvature = asb.numpy.gradient_of(
-        lambda alpha: asb.numpy.gradient_of(get_CL, alpha), alpha
-    )
+    curvature = anp.gradient_of(lambda alpha: anp.gradient_of(get_CL, alpha), alpha)
     opti.subject_to(curvature <= 1)
     opti.minimize((alpha - 4) ** 2)
     with pytest.raises(NotImplementedError, match="fourth derivatives of neuralfoil"):
