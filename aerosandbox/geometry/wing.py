@@ -19,6 +19,7 @@ from aerosandbox.numpy._dispatch import hold, varies_in_batch
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 from aerosandbox.geometry._signed_distance import _cross
 import copy
+import threading
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 
 if TYPE_CHECKING:
@@ -2220,11 +2221,18 @@ class Wing(AeroSandboxObject):
             x = np.linspace(0, 1, n)
             return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
 
+        def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)
+            key = _airfoil_key(airfoil)
+            return _cached(
+                None if key is None else ("repanel", key, n_per_side),
+                lambda: airfoil.repanel(n_per_side, spacing).coordinates,
+            )
+
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
-            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
+            coordinates = [repanel(x.airfoil) for x in wing.xsecs]
             return wing._skin_points(
-                np.stack([airfoil.x() for airfoil in airfoils], axis=1),
-                np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+                np.stack([c[:, 0] for c in coordinates], axis=1),
+                np.stack([c[:, 1] for c in coordinates], axis=1),
             )
 
         ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
@@ -2818,26 +2826,30 @@ def _loft_volumes(points) -> np.ndarray:
 _CACHE: dict = {}  # Of `_cached()`: the most recently used last
 _CACHE_SIZE = 256
 _MOMENTS: dict = {}  # Of `_section_moments()` and `_box()`, by the ids of kept arrays (see `_keep()`)
+_CACHE_LOCK = threading.Lock()  # Threads share `_CACHE` and `_MOMENTS`: their evictions go under it
 
 
 def _keep(key, value) -> None:
     """Keep `value` in `_MOMENTS`, the oldest entry out where there are more than `_CACHE_SIZE`."""
-    _MOMENTS[key] = value
-    if len(_MOMENTS) > _CACHE_SIZE:
-        _MOMENTS.pop(next(iter(_MOMENTS)), None)
+    with _CACHE_LOCK:
+        _MOMENTS[key] = value
+        if len(_MOMENTS) > _CACHE_SIZE:
+            _MOMENTS.pop(next(iter(_MOMENTS)), None)
 
 
 def _cached(key, compute: Callable):
     """`compute()`, kept under `key` (None: not kept) for the next calls, as a read-only array."""
     if key is None:
         return compute()
-    value = _CACHE.pop(key, None)
-    if value is None:
+    with _CACHE_LOCK:
+        value = _CACHE.pop(key, None)
+    if value is None:  # Computed outside the lock, so that threads don't wait on each other's splines
         value = onp.array(compute(), dtype=float)  # A copy: the airfoil's own points stay as they are
         value.setflags(write=False)
-    _CACHE[key] = value
-    if len(_CACHE) > _CACHE_SIZE:
-        _CACHE.pop(next(iter(_CACHE)), None)
+    with _CACHE_LOCK:
+        _CACHE[key] = value
+        if len(_CACHE) > _CACHE_SIZE:
+            _CACHE.pop(next(iter(_CACHE)), None)
     return value
 
 
