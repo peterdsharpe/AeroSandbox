@@ -154,8 +154,8 @@ class RotorNoise(ExplicitAnalysis):
     3600, 4200 and 4800 rpm, 23, 21 and 19 of its 34 stations are within 0.5 degree of BPM's stall angle alpha*_0 (5 to
     9 degrees at these Mach numbers) or past it, which gives a warning; there, separation noise replaces the trailing-
     edge noise of attached flow. Against the measurements below, the geometric angle gives 11 to 13 such stations, and
-    CL / (2 pi), which falls again past the maximum lift, 19 to 21; their broadband spectra are 2.1 and 3.0 dB higher on
-    average, their overall levels 1.4 and 0.4 dB lower, and their A-weighted levels 2.4 and 0.7 dB lower.
+    CL / (2 pi), which falls again past the maximum lift, 19 to 21; their broadband spectra are 2.4 and 2.8 dB higher on
+    average, their overall levels 1.8 and 0.9 dB lower, and their A-weighted levels 2.2 and 1.1 dB lower.
 
     The observer is placed in each section's axes (RP-1218's: from its trailing edge, along the chord downstream, along
     the radius, and normal to the chord towards the suction side) when the sound it hears left the section, at
@@ -170,13 +170,12 @@ class RotorNoise(ExplicitAnalysis):
     counts broadband noise only within `band_frequencies`) and of the tones' (at any frequency), and the A-weighted
     level weights each band at its centre and each tone at its own frequency (IEC 61672-1).
 
-    Smoothness: this composition adds no blends of its own. BPM's high-frequency directivity, n_z^2 / (1 + n_x) in the
-    section's axes, has no limit on the ray ahead of the leading edge (n_x = -1), where it goes from 0 to 2 by the
-    direction from which an observer comes near it, and that ray moves with the twist; `airfoil_self_noise()` takes
-    n_z^2 / (1 + n_x + 1 / (k c)) there instead, with the band's wavenumber k and the chord c, which is C-infinity and BPM's
-    form as k c grows: a choice, for Peter's rule that results be C^1. It lowers the levels by 10 log10(1 + 1 / (k c
-    (1 + n_x))) dB, so by 0.4 dB beside a section at k c = 10, 1.3 dB at k c = 3, and more at lower frequencies and
-    near that ray. Within BPM's model, its regime switches (the sides' roles at zero angle, the stall) are blended over
+    Smoothness: this composition adds no blends of its own. BPM's high-frequency directivity, (1 - n_x) sin(Phi_e)^2
+    in the section's axes with sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), has no limit on the chord line, ahead of the
+    leading edge and behind the trailing edge, and that line moves with the twist; `airfoil_self_noise()` blends
+    sin(Phi_e)^2 with its mean over Phi_e, 1/2, within 1 degree of the line, by a C-infinity step: a choice, for Peter's
+    rule that results be C^1. It is BPM's form exactly outside that cone, and the mean over Phi_e on the line itself.
+    Within BPM's model, its regime switches (the sides' roles at zero angle, the stall) are blended over
     1 degree of the angle of attack, also a choice: exactly BPM's outside that degree, and between BPM's two regimes
     inside it; its continuous joins are within 0.1 dB of the published pieces. See `airfoil_self_noise()`.
 
@@ -210,12 +209,12 @@ class RotorNoise(ExplicitAnalysis):
       torque partly cancel. See `studies/RotorTonalNoise`.
 
       The broadband spectrum 45 degrees below the plane (630 Hz to 31.5 kHz, of the paper's broadband-extracted signal)
-      is 11.2 dB too low on average (RMS 14.9 dB, from -32.3 to +4.4 dB): 1.8 dB too low from 3.15 to 12.5 kHz, around
-      its peak; 21.5 dB below 2 kHz, where the paper notes tonal content left in the extracted signal, and where
+      is 9.3 dB too low on average (RMS 14.2 dB, from -32.1 to +7.7 dB): 1.1 dB too high from 3.15 to 12.5 kHz, around
+      its peak; 20.4 dB too low below 2 kHz, where the paper notes tonal content left in the extracted signal, and where
       turbulence ingested from the chamber's recirculation and the motor's broadband noise, which are not modelled, may
-      add; and 13.0 dB from 16 kHz, where laminar trailing edges (above) and the blades' real trailing edges are
-      candidates. The overall levels, with the motor's noise in the measurements, are 4.7 dB too low on average (from
-      -6.4 to -2.7 dB), and the A-weighted ones 7.7 dB too low (from -15.4 to -1.3 dB).
+      add; and 12.0 dB too low from 16 kHz, where laminar trailing edges (above) and the blades' real trailing edges are
+      candidates. The overall levels, with the motor's noise in the measurements, are 2.4 dB too low on average (from
+      -4.4 to +0.7 dB), and the A-weighted ones 3.2 dB too low (from -7.7 to +2.3 dB).
 
     Examples
     --------

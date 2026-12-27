@@ -594,10 +594,10 @@ def test_broadband_on_the_axis_against_one_section():
 @pytest.mark.parametrize("ahead", [True, False])
 def test_directivity_smooth_on_the_chord_line(ahead):
     """
-    BPM's high-frequency directivity in terms of the direction, n_z^2 / (1 + n_x): C-infinity behind the trailing edge,
-    and, with the chord's scale, ahead of the leading edge too, where BPM's own form has no limit. Slopes across the
-    chord line from both sides agree, and the PyTorch slope equals them; and the curvature stays bounded on a path that
-    passes 1e-4 radians from the chord line, where that of BPM's own form is of order 1e8.
+    BPM's high-frequency directivity in terms of the direction, (1 - n_x) sin(Phi_e)^2, with sin(Phi_e)^2 blended with
+    its mean within 1 degree of the chord line, where it has no limit: C1 across the line, ahead of the leading edge and
+    behind the trailing edge. Slopes from both sides agree, the PyTorch slope equals them, and the curvature stays
+    bounded on a path that passes 1e-4 radians from the line, where that of BPM's own form is of order 1e3 times more.
     """
     torch = pytest.importorskip("torch")
     sign = -1.0 if ahead else 1.0
@@ -632,6 +632,53 @@ def test_directivity_smooth_on_the_chord_line(ahead):
         assert left == pytest.approx(right, rel=1e-3, abs=1e-4 * scale)
         assert slope.item() == pytest.approx(
             (left + right) / 2, rel=1e-3, abs=1e-4 * scale
+        )
+
+
+def test_directivity_exactly_bpm_outside_the_cone():
+    """Outside 1 degree of the chord line, the directivity from the direction is BPM's published one, from the angles."""
+    rng = onp.random.default_rng(0)
+    n = rng.normal(size=(3, 400))
+    n = n / onp.linalg.norm(n, axis=0)
+    n = n[:, n[1] ** 2 + n[2] ** 2 > onp.radians(1.0) ** 2]
+    n = onp.concatenate(  # And just outside the cone, ahead and behind
+        [
+            n,
+            [
+                [-onp.cos(0.0175), onp.cos(0.0175)],
+                [0, 0.3 * onp.sin(0.0175)],
+                [onp.sin(0.0175), 0.95 * onp.sin(0.0175)],
+            ],
+        ],
+        axis=1,
+    )
+    n = n / onp.linalg.norm(n, axis=0)
+    options: dict[str, Any] = dict(
+        velocity=40.0,
+        chord=0.05,
+        span=0.1,
+        alpha_deg=4.0,
+        displacement_thickness_pressure=4e-4,
+        displacement_thickness_suction=8e-4,
+        boundary_layer_thickness_pressure=3e-3,
+        boundary_layer_thickness_suction=5e-3,
+        distance=1.0,
+        trailing_edge_thickness=5e-4,
+        trailing_edge_angle_deg=10.0,
+    )
+    frequency = onp.array([[500.0], [4000.0], [16000.0]])
+    from_direction = aeroacoustics.airfoil_self_noise(
+        frequency, direction=tuple(n), **options
+    )
+    from_angles = aeroacoustics.airfoil_self_noise(
+        frequency,
+        theta_deg=onp.degrees(onp.arccos(n[0])),
+        phi_deg=onp.degrees(onp.arctan2(n[2], n[1])),
+        **options,
+    )
+    for key, value in from_angles["mean_square_pressure"].items():
+        assert from_direction["mean_square_pressure"][key] == pytest.approx(
+            value, rel=1e-12, abs=0
         )
 
 
@@ -883,11 +930,11 @@ def test_broadband_against_zawodny_2016():
             band_frequencies=aeroacoustics.third_octave_band_centers(630, 31500),
         ).run()["broadband_SPL"][0]
     error = spectrum - measured_spectrum
-    assert np.mean(error) == pytest.approx(-11.2, abs=0.1)
-    assert np.sqrt(np.mean(error**2)) == pytest.approx(14.9, abs=0.1)
+    assert np.mean(error) == pytest.approx(-9.3, abs=0.1)
+    assert np.sqrt(np.mean(error**2)) == pytest.approx(14.2, abs=0.1)
     with pytest.warns(UserWarning, match="stall angle"):
         noise = asb.RotorNoise(
             analysis, observer_positions=observers, analysis_results=aero
         ).run()
-    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-4.7, abs=0.1)
-    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-7.7, abs=0.1)
+    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-2.4, abs=0.1)
+    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-3.2, abs=0.1)

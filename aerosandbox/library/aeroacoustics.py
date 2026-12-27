@@ -467,18 +467,21 @@ def _directivity_low(mach, theta_deg, phi_deg):
     ) ** 4
 
 
-def _directivities_from_direction(mach, direction, frequency, chord, speed_of_sound):
+def _directivities_from_direction(mach, direction):
     """
     RP-1218 eqs. B1 and B2 in terms of the direction (n_x, n_y, n_z) to the observer in the section's axes: with
-    cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (1 - n_x^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = n_z^2 / (1 + n_x)
-    exactly, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. The first has no limit on the ray ahead of the leading edge, n_x =
-    -1, so it is regularized there by the chord's scale, 1 / (k c), with k the acoustic wavenumber of the band.
+    cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = (1 - n_x)
+    sin(Phi_e)^2, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. Only sin(Phi_e)^2 has no limit on the chord line (n_y = n_z =
+    0), so within 1 degree of it (the width of the blends of regimes), it is blended with its mean over Phi_e, 1/2, by
+    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone.
     """
-    n_x, _, n_z = direction
-    wavenumber_times_chord = 2 * np.pi * frequency * chord / speed_of_sound
+    n_x, n_y, n_z = direction
+    transverse = n_y**2 + n_z**2
+    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
+    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
     high = (
-        n_z**2
-        / (1 + n_x + 1 / wavenumber_times_chord)
+        (1 - n_x)
+        * (beside * sin_phi_squared + (1 - beside) / 2)
         / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
     )
     low = n_z**2 / (1 + mach * n_x) ** 4
@@ -551,8 +554,8 @@ def airfoil_self_noise(
     joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
     Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
     width.
-    Given as a `direction`, the high-frequency directivity is also smoothed ahead of the leading edge, where BPM's form
-    has no limit: see `direction`.
+    Given as a `direction`, the high-frequency directivity is also smoothed within 1 degree of the chord line, where
+    BPM's form has no limit, and is BPM's exactly outside: see `direction`.
 
     Parameters
     ----------
@@ -586,15 +589,14 @@ def airfoil_self_noise(
     direction : tuple[ArrayLike, ArrayLike, ArrayLike] | None
         Instead of `theta_deg` and `phi_deg`, the unit vector (n_x, n_y, n_z) from the trailing edge to the observer in
         RP-1218's axes of the section: along the chord downstream, along the span, and normal to the chord, towards
-        the suction side at positive angles. BPM's directivities are then exactly n_z^2 / (1 + n_x) and n_z^2 (times
-        their convective factors), which are C-infinity in the direction, unlike the angles, except on the ray ahead of
-        the leading edge, n_x = -1, where the first has no limit: it goes from 0 to 2 by the direction from which the ray
-        is approached, and it is the loudest direction. There, this takes n_z^2 / (1 + n_x + 1 / (k c)), with the
-        acoustic wavenumber k = 2 pi f / c0 of the band and the chord c: a choice, for Peter's rule that results be
-        C^1, with the scale of a finite chord, which back-scatters from its leading edge where k c (1 + n_x) is not
-        large. It is C-infinity and BPM's form as k c grows. Its effect: 10 log10(1 + 1 / (k c (1 + n_x))) dB lower
-        than BPM's high-frequency directivity, so 0.4 dB lower beside the airfoil (n_x = 0) at k c = 10 (about 18 kHz
-        for a 3 cm chord), 1.3 dB at k c = 3, and much more within a few degrees of that ray.
+        the suction side at positive angles. BPM's directivities are then (1 - n_x) sin(Phi_e)^2 and n_z^2 (times their
+        convective factors), with sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2): C-infinity in the direction, unlike the
+        angles, except on the chord line itself (n_y = n_z = 0), ahead of the leading edge and behind the trailing edge,
+        where sin(Phi_e)^2 has no limit: it goes from 0 to 1 by the direction from which the line is approached. Within 1
+        degree of the chord line (the width of the blends of regimes), sin(Phi_e)^2 is blended with its mean over
+        Phi_e, 1/2, by the same C-infinity step, in the squared distance from the line: a choice, for Peter's rule that
+        results be C^1. Its effect: BPM's form exactly outside that cone; on the line itself, the mean over Phi_e;
+        behind the trailing edge, the factor 1 - n_x makes the change negligible anyway.
     phi_deg : ArrayLike
         The angle between the span and the observer's projection on the plane normal to the chord [deg]: 90 is in the
         plane of the section. RP-1218's Phi_e.
@@ -698,11 +700,7 @@ def airfoil_self_noise(
         directivity_low = _directivity_low(mach, theta_deg, phi_deg)
     else:
         directivity_high, directivity_low = _directivities_from_direction(
-            mach,
-            tuple(map(np.adopt, direction)),
-            frequency,
-            chord,
-            speed_of_sound,
+            mach, tuple(map(np.adopt, direction))
         )
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
