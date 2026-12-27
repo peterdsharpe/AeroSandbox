@@ -719,7 +719,7 @@ class KulfanAirfoil(Airfoil):
     ) -> tuple:
         """
         The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its derivatives by the angle
-        of attack up to the order 2 or 3 [1/degree, 1/degree^2, 1/degree^3], for numbers, from one run.
+        of attack up to the order 1, 2 or 3 [1/degree, 1/degree^2, 1/degree^3], for numbers, from one run.
 
         NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
         them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
@@ -761,7 +761,7 @@ class KulfanAirfoil(Airfoil):
         )
         T = _Taylor2
         value, d1, d2, d3 = cast(block._TaylorVariable, outputs)
-        d3 = onp.broadcast_to(d3, value.shape)
+        d2, d3 = onp.broadcast_to(d2, value.shape), onp.broadcast_to(d3, value.shape)
         CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i], d3[:, i]) for i in (1, 6, 7))
 
         ### After stall, as in `get_aero_from_neuralfoil()`

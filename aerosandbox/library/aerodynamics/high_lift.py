@@ -547,10 +547,9 @@ def _find_candidates(*rows) -> onp.ndarray:
     return onp.where(rank < counts, order, order[:1]).astype(float)
 
 
-def _quintics(y0, s0, c0, y1, s1, c1) -> list:
-    """The coefficients of t^0 ... t^5 of the quintics through the values, slopes and curvatures at 0 and 1."""
-    A, B, C = y1 - y0 - s0 - c0 / 2, s1 - s0 - c0, c1 - c0
-    return [y0, s0, c0 / 2, 10 * A - 4 * B + C / 2, -15 * A + 7 * B - C, 6 * A - 3 * B + C / 2]
+def _cubics(y0, s0, y1, s1) -> list:
+    """The coefficients of t^0 ... t^3 of the cubics through the values and slopes at 0 and 1 (Hermite's)."""
+    return [y0, s0, 3 * (y1 - y0) - 2 * s0 - s1, 2 * (y0 - y1) + s0 + s1]
 
 
 def _roots_in_unit_interval(q: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:
@@ -611,9 +610,10 @@ def _find_maximum_from_derivatives(
     else:
         if codes is None:
             elements = onp.tile(onp.arange(n_elements), n_samples)
-            Y, D1, D2 = (
+            # With slopes only, which costs a third less than with curvatures too
+            Y, D1 = (
                 onp.reshape(r, (n_samples, n_elements))
-                for r in get_lift(onp.repeat(_ALPHAS_FOR_CL_MAX.astype(float), n_elements), elements, 2)
+                for r in get_lift(onp.repeat(_ALPHAS_FOR_CL_MAX.astype(float), n_elements), elements, 1)
             )
             codes = _find_candidates(*Y, *D1)
         # The candidates, each once: [candidate] with their elements
@@ -623,16 +623,17 @@ def _find_maximum_from_derivatives(
         is_interval = code % 2 == 1
         j = onp.minimum(k + 1, n_samples - 1)
         if "Y" in locals():
-            (y0, s0, c0), (y1, s1, c1) = ([Z[i, element] for Z in (Y, D1, D2)] for i in (k, j))
+            (y0, s0), (y1, s1) = ([Z[i, element] for Z in (Y, D1)] for i in (k, j))
         else:  # Given the candidates, only the samples at their ends
             m = len(code)
-            Z = get_lift(onp.concatenate([k, j]).astype(float), onp.concatenate([element, element]), 2)
-            (y0, s0, c0), (y1, s1, c1) = ([z[:m] for z in Z], [z[m:] for z in Z])
+            Z = get_lift(onp.concatenate([k, j]).astype(float), onp.concatenate([element, element]), 1)
+            (y0, s0), (y1, s1) = ([z[:m] for z in Z], [z[m:] for z in Z])
+        c0 = c1 = onp.zeros(len(code))  # Not known: the first steps from samples bisect
 
-        ### The starts, in an interval from the quintic through the values, slopes and curvatures at its ends
-        q = onp.stack(_quintics(y0, s0, c0, y1, s1, c1), axis=1)
-        roots, is_root = _roots_in_unit_interval(q[:, 1:] * onp.arange(1, 6))  # Of its slope
-        bends = sum(i * (i - 1) * q[:, i, None] * roots ** (i - 2) for i in range(2, 6))
+        ### The starts, in an interval from the cubic through the values and slopes at its ends
+        q = onp.stack(_cubics(y0, s0, y1, s1), axis=1)
+        roots, is_root = _roots_in_unit_interval(q[:, 1:] * onp.arange(1, 4))  # Of its slope
+        bends = sum(i * (i - 1) * q[:, i, None] * roots ** (i - 2) for i in range(2, 4))
         is_maximum = is_root & (bends < 0)
         better_end = onp.where(y1 > y0, 1.0, 0.0)
         first = onp.where(is_maximum.any(axis=1), onp.where(is_maximum, roots, onp.inf).min(axis=1), better_end)
@@ -662,14 +663,14 @@ def _find_maximum_from_derivatives(
         at_second = is_interval & onp.where(kind < 2, y1 > y0, kind == 3)
         best = onp.where(at_second, j, k).astype(float)
         best_CL, best_slope, best_curvature = (onp.where(at_second, b, a) for a, b in ((y0, y1), (s0, s1), (c0, c1)))
-        best_third = onp.abs(c1 - c0)  # About the third derivative, until a run gives it
+        best_third = onp.full(len(best), onp.inf)  # Not known until a run gives it
         trial = onp.where(is_interval & (kind == 0), k + first, onp.where(is_interval & (kind == 1), k + last, best))
         is_done = ((best == lowest) & (best_slope < 0)) | ((best == highest) & (best_slope > 0))
         from_sample = ~(is_interval & (kind < 2))  # These start with a step from their sample
     low, high = state["low"].copy(), state["high"].copy()
     # Whether the edges of the window were tried: a step beyond the window goes to its edge first, as the maximum within
     # it can be there (where an `Opti` holds a candidate that the design has moved away from)
-    tried_low, tried_high = onp.zeros(len(low), bool), onp.zeros(len(high), bool)
+    tried_low, tried_high = onp.full(len(low), warm is None), onp.full(len(high), warm is None)  # Samples, without warm
 
     def next_trial():
         s, c, d = best_slope, best_curvature, best_third
