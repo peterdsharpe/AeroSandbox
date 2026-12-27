@@ -14,7 +14,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import Array, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -110,6 +110,18 @@ def _analyze_airfoils(
         results.append({key: aero[key] for key in keys})
 
     return {key: np.concatenate([r[key] for r in results]) for key in results[0]}
+
+
+def _lowest_confidence(confidences: list[Scalar | Array]) -> Scalar | Array:
+    """
+    Return a smooth minimum of the confidences of the strips [-]: never above the lowest one, and at most 0.01 below.
+
+    This is `-s * ln(sum_i exp(-c_i / s))`, with `s = 0.01 / ln(N)` for N strips, of which there are at least two.
+    Unlike a minimum, it has no kink where another strip becomes the lowest, so an optimization can constrain it: a
+    lower limit on it is one on each strip, too. The 0.01 is the 1% relative softness of `softmax_scalefree`, on the
+    range of the confidence from 0 to 1.
+    """
+    return np.softmin(*confidences, softness=0.01 / np.log(len(confidences)))
 
 
 def _stack_vector(vector) -> np.ndarray:
@@ -343,8 +355,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
         analysis_confidence: float | np.ndarray = 1.0
-        # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-]. As a minimum, it has a kink
-        # where another strip becomes the lowest: in an optimization, constrain `sectional_analysis_confidences` instead.
+        # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-], as a smooth minimum over the
+        # strips: never above the lowest strip's, and at most 0.01 below it. A lower limit on it in an optimization is one
+        # on every strip; constraining `sectional_analysis_confidences` instead is exact.
         sectional_analysis_confidences: list = field(default_factory=list)
         # For wings, the confidence of NeuralFoil in the analysis of each strip's airfoil [-], in the order of
         # `sectional_loads`
@@ -408,9 +421,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
             - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
               airfoil on the airplane, from 0 to 1. If it is low, a part of the airplane is probably
-              stalled, or outside of the range that NeuralFoil was trained on. As a minimum, it has a kink
-              where another airfoil becomes the lowest, so in an optimization, constrain the confidence of
-              each strip instead: `wing_aero_components[i].sectional_analysis_confidences`.
+              stalled, or outside of the range that NeuralFoil was trained on. It is a smooth minimum over
+              the strips of all wings: never above the lowest strip's confidence, and at most 0.01 below it,
+              so a lower limit on it in an optimization is one on every strip. Constraining the confidence of
+              each strip is exact: `wing_aero_components[i].sectional_analysis_confidences`.
             - 'wing_aero_components' and 'fuselage_aero_components', lists with the forces and
               moments on each wing and fuselage
 
@@ -511,11 +525,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g_total = [a + b for a, b in zip(F_g_total, F_g)]
             M_g_total = [a + b for a, b in zip(M_g_total, M_g)]
 
-        ##### Add the lowest confidence of any of the airfoil analyses
+        ##### Add the lowest confidence of any of the airfoil analyses, over the strips of all wings at once
         analysis_confidence = 1.0
-        for comp in wing_aero_components:
-            analysis_confidence = np.minimum(
-                analysis_confidence, comp.analysis_confidence
+        if len(wing_aero_components) > 0:
+            analysis_confidence = _lowest_confidence(
+                [
+                    c
+                    for comp in wing_aero_components
+                    for c in comp.sectional_analysis_confidences
+                ]
             )
 
         return get_loads(
@@ -979,6 +997,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         for columns, span_effective, oswalds_efficiency in zip(
             strips.slices, strips.spans_effective, strips.oswalds_efficiencies
         ):
+            confidences = by_strip(confidence[:, columns])
             components.append(
                 self.AeroComponentResults(
                     s_ref=self.airplane.s_ref,
@@ -999,8 +1018,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                         alpha_zero_lift[:, columns]
                     ),
                     D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
-                    analysis_confidence=finish(np.min(confidence[:, columns], axis=1)),
-                    sectional_analysis_confidences=by_strip(confidence[:, columns]),
+                    analysis_confidence=_lowest_confidence(confidences),
+                    sectional_analysis_confidences=confidences,
                 )
             )
         return components

@@ -1,3 +1,4 @@
 from aerosandbox.propulsion.propeller import Propeller, PropellerXSec
 from aerosandbox.propulsion.blade_element_momentum import BladeElementMomentum
 from aerosandbox.propulsion.rotor_noise import RotorNoise
+from aerosandbox.propulsion.propeller_slipstream import PropellerSlipstream

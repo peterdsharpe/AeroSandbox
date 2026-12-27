@@ -96,6 +96,34 @@ def has_callbacks(expression: cas.MX) -> bool:
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
 
 
+def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
+    """Return for each column whether it contains a derivative of a block, such as a stability derivative."""
+    if not _live or not columns:
+        return [False] * len(columns)
+    f = cas.Function("f", cas.symvar(cas.veccat(*columns)), columns)
+    is_derivative = set()
+    for g in f.find_functions():
+        block = _live.get(hash(g))
+        if block is not None and not (isinstance(block, _Block) and block.n_directions == 0 and not block.is_gradient):
+            is_derivative.add(hash(g))
+    if not is_derivative:
+        return [False] * len(columns)
+    # Follow them through the steps, whose results take the places of others in the memory of the function
+    marks, results = [False] * f.sz_w(), [False] * len(columns)
+    for k in range(f.n_instructions()):
+        op, inputs, outputs = f.instruction_id(k), f.instruction_input(k), f.instruction_output(k)
+        if op == cas.OP_OUTPUT:
+            results[outputs[0]] |= marks[inputs[0]]
+            continue
+        mark = op != cas.OP_INPUT and any(marks[i] for i in inputs if i >= 0)
+        if op == cas.OP_CALL and not mark:
+            mark = hash(f.instruction_MX(k).which_function()) in is_derivative
+        for i in outputs:
+            if i >= 0:
+                marks[i] = mark
+    return results
+
+
 def _get_block(*args, kind: type | None = None) -> "_Block":
     """
     Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them. A model with a
@@ -121,10 +149,9 @@ def apply(model, inputs: list) -> cas.MX:
     def column(x):
         """Return an input for each point. Constants are made with NumPy."""
         if type(x) is cas.MX:
-            # The step of `*`, without the time that CasADi needs to find its version for `MX`
-            return cas.MX.binary(
-                cas.OP_MUL, cas.vec(x) if x.size2() > 1 else x, cas.DM.ones(n)
-            )
+            # (Repeated, not multiplied by ones: see `_casadi_engine._spread()`)
+            x = cas.vec(x) if x.size2() > 1 else x
+            return cas.vec(cas.repmat(x, 1, n)) if x.numel() == 1 < n else x
         if isinstance(x, cas.DM):
             return cas.vec(x) * cas.DM.ones(n)
         return cas.DM(np.broadcast_to(np.ravel(x, "F"), n).astype(float).tolist())
@@ -246,15 +273,15 @@ class _Block(cas.Callback):
             needs_sweep = self.is_gradient and self.n_directions > 0
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
-            tensors = newest_runs.tensors.get((bytes(arg[0]), *self.key))
+            # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
+            X = bytes(arg[0])
+            tensors = newest_runs.tensors.get((X, *self.key)) if newest_runs.tensors else None
             if tensors is None and self.key in newest_runs.with_tensors:
-                tensors = newest_runs.get_tensors(bytes(arg[0]), *self.key)
+                tensors = newest_runs.get_tensors(X, *self.key)
             if tensors is not None:
                 Y, J, D2, _ = tensors
             else:
-                (Y, J, *_), sweep = newest_runs.get(
-                    bytes(arg[0]), *self.key, needs_sweep=needs_sweep
-                )
+                (Y, J, *_), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
