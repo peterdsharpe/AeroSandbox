@@ -659,7 +659,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     def _fins_on_fuselages(
         self, wing: Wing, fuselage_xsecs: list
-    ) -> tuple[Scalar, list[tuple]]:
+    ) -> tuple[Scalar, list[tuple], list[Scalar]]:
         """
         Model a wing on one side, such as a fin, on the fuselages by the method of the USAF DATCOM (1978), Sec. 5.3.1.1
         (Eq. 5.3.1.1-a and b): its panel is extended to the axis of the fuselage, and the fuselage and a horizontal tail

@@ -861,7 +861,7 @@ class _Wake:
         F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
         spread_equal: list = [None] * n_wings
         # Blocks (strips of wing i) x (strips of wing j): the load on i per strip-theory load g of j, within a group
-        cross: list[list[Array | None]] = [[None] * n_wings for _ in range(n_wings)]
+        cross: list[list[tuple[Array, Array] | None]] = [[None] * n_wings for _ in range(n_wings)]
         R_of_groups = []  # Of each group: R's rows of its panels and columns of its strips (both parts), without the zeros
         for members in self.groups:
             left, right, chord = joined("left", members), joined("right", members), joined("chord", members)
@@ -1151,7 +1151,7 @@ class _Wake:
         if any(block is not None for row in cross for block in row):
             self.cross = tuple(
                 assemble(
-                    [[cross[i][j][part] if cross[i][j] is not None else onp.zeros((n_s[i], n_s[j])) for j in range(n_wings)] for i in range(n_wings)]
+                    [[onp.zeros((n_s[i], n_s[j])) if (cross_ij := cross[i][j]) is None else cross_ij[part] for j in range(n_wings)] for i in range(n_wings)]
                 )
                 for part in (0, 1)
             )
