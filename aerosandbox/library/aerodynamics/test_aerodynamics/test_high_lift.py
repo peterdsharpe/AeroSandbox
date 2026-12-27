@@ -220,6 +220,33 @@ def test_Cl_max_where_the_lift_falls_off_a_cliff_or_peaks_at_an_end(get_airfoil)
     assert Cl_max_airfoil(airfoil, Re=1e4, mach=mach) == pytest.approx(at_25, abs=1e-12)
 
 
+def test_Cl_max_holds_its_peaks_in_an_optimization(get_airfoil):
+    """
+    In an `Opti`, which samples are local maxima is held from the initial guess, so Cl_max does not jump where they
+    change (the NACA 4412 at Mach 0.6 went 1.32810 -> 1.29544 between Reynolds numbers of 42,213 and 42,171). It is the
+    fine maximum there, and its derivatives are those of numbers also where the maximum is at the end of the range.
+    """
+    airfoil = get_airfoil("naca4412")
+    opti = asb.Opti()
+    Re = opti.parameter(42213.42)
+    Cl_max = Cl_max_airfoil(airfoil, Re=Re, mach=0.6)
+    alphas = onp.linspace(9, 12, 3001)
+    for value in (42213.42, 42170.55):
+        opti.set_value(Re, value)
+        fine = airfoil.get_aero_from_neuralfoil(alpha_deg=alphas, Re=value, mach=0.6)["CL"].max()
+        assert opti.value(Cl_max) == pytest.approx(fine, abs=1e-6)
+
+    # Built where the maximum is inside the range, evaluated where it is at 25 degrees
+    opti = asb.Opti()
+    log_Re = opti.parameter(onp.log(1e5))
+    Cl_max = Cl_max_airfoil(airfoil, Re=np.exp(log_Re))
+    slope = np.gradient_of(lambda x: Cl_max_airfoil(airfoil, Re=np.exp(x)), log_Re)
+    opti.set_value(log_Re, onp.log(1e4))
+    step = 1e-4
+    numbers = [Cl_max_airfoil(airfoil, Re=1e4 * onp.exp(sign * step)) for sign in (-1, 1)]
+    assert opti.value(slope) == pytest.approx((numbers[1] - numbers[0]) / (2 * step), rel=1e-3)
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
         get_airfoil("naca2412"),

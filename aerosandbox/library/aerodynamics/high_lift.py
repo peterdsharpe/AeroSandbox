@@ -558,19 +558,21 @@ def _fit_quartics(X: onp.ndarray, Y: onp.ndarray, vertex: onp.ndarray):
     return X[:, 2] + t * spacing, peak, (bend < 0) & (onp.abs(t) < 2)
 
 
-def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, samples: onp.ndarray) -> tuple:
+def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray) -> tuple:
     """
     `_find_maximum_of_lift()` for numbers, from plain runs of NeuralFoil only, all candidates in each: these cost about the
     same for any number of points, and much less than one with derivatives.
 
-    Each candidate, a local maximum of the samples, gets 9 points across the angles to its neighbours. Then, each run puts
-    5 points around the vertex of the parabola through the best point of the last run and its neighbours, closer together:
-    a sixteenth as far apart after the first run, and then by the square of the spacing in degrees, times 4, as the error
-    of the vertex falls about with the square of the spacing; from the second run on, the vertex is that of the quartic
-    through the 5 points. Where the best point is at the edge of a run, the maximum is beyond it, and the next run is
-    around it, as far apart. Once the spacing is below 0.002 degrees, the peak of the quartic has the maximum to rounding
-    errors of the lift (its error goes with the fifth power of the spacing). The result is the best of all lifts that were computed and
-    that peak: never below the sample, also where the lift falls off a cliff next to it. A maximum at 0 or 25 degrees is
+    Each candidate, a local maximum of the samples, gets 17 points across the angles to its neighbours, 0.125 degrees
+    apart, and each local maximum of these is a candidate of its own (two humps can lie between two samples). Then, each
+    run puts 5 points around the vertex of the parabola through the best point of the last run and its neighbours, closer
+    together: an eighth as far apart after the first run, and then by the square of the spacing in degrees, times 4, as
+    the error of the vertex falls about with the square of the spacing; from the second run on, the vertex is that of the
+    quartic through the 5 points. Where the best point is at the edge of a run, the maximum is beyond it, and the next run
+    is around it, as far apart. Once the spacing is below 0.002 degrees, the peak of the quartic has the maximum to
+    rounding errors of the lift (its error goes with the fifth power of the spacing). The result is the best of all lifts
+    that were computed and that peak: never below the sample, also where the lift falls off a cliff next to it. A hump
+    narrower than the first spacing can be missed. A maximum at 0 or 25 degrees is
     the lift there.
     """
     lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
@@ -581,13 +583,43 @@ def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, sample
         return onp.reshape(onp.stack([onp.asarray(c, float) for c in CLs]), X.shape)
 
     low, high = onp.fmax(peaks - 1, lowest), onp.fmin(peaks + 1, highest)
-    X = low[:, None] + (high - low)[:, None] * onp.linspace(0, 1, 9).reshape((1, 9, *extra))
-    spacing = (high - low) / 8
-    best_alpha = peaks
-    best_CL = onp.take_along_axis(samples, peaks.astype(int), axis=0)
-    is_done = onp.zeros(peaks.shape, bool)
+    X = low[:, None] + (high - low)[:, None] * onp.linspace(0, 1, 17).reshape((1, 17, *extra))
+    Y = run(X)
+
+    ### Each local maximum of these 17 points is a candidate of its own: two humps can lie between two samples. A point at
+    # the edge counts only at an end of the range, as beyond the other edges the samples are lower.
+    edge = onp.full((m, 1, *peaks.shape[1:]), -onp.inf)
+    is_peak = (Y >= onp.concatenate([edge, Y[:, :-1]], axis=1)) & (Y > onp.concatenate([Y[:, 1:], edge], axis=1))
+    is_peak[:, 0] &= X[:, 0] == lowest
+    is_peak[:, -1] &= X[:, -1] == highest
+    counts = onp.sum(is_peak, axis=1)
+    k = max(1, int(onp.max(counts)))
+    order = onp.argsort(~is_peak, axis=1, kind="stable")[:, :k]
+    rank = onp.arange(k).reshape((1, k, *extra))
+    order = onp.where(rank < counts[:, None], order, onp.argmax(Y, axis=1)[:, None])
+    index = onp.concatenate([order[:, r] for r in range(k)])  # [candidate, ...], each window k times
+    X, Y = onp.concatenate([X] * k), onp.concatenate([Y] * k)
+    m = m * k
+    middle = onp.clip(index, 1, X.shape[1] - 2)[:, None]
+    (x0, x1, x2), (y0, y1, y2) = (
+        [onp.take_along_axis(Z, middle + i, axis=1)[:, 0] for i in (-1, 0, 1)] for Z in (X, Y)
+    )
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        bend = y0 - 2 * y1 + y2
+        vertex = x1 + (x1 - x0) * (y0 - y2) / (2 * bend)
+    is_inside = (bend < 0) & (vertex > x0) & (vertex < x2)
+    best_alpha, best_CL = (onp.take_along_axis(Z, index[:, None], axis=1)[:, 0] for Z in (X, Y))
+    vertex = onp.where(is_inside, vertex, best_alpha)
+    is_done = (best_alpha == lowest) | (best_alpha == highest)  # A maximum at an end of the range
+    spacing = onp.concatenate([(high - low) / 16] * k)
     offsets = (onp.arange(5) - 2).reshape((1, 5, *extra))
+    alpha_here, at_edge = best_alpha, onp.zeros(spacing.shape, bool)
     for i in range(30):  # It ends long before
+        shrinks = ~at_edge
+        spacing = onp.where(shrinks, spacing / 8 if i == 0 else onp.fmax(4 * spacing**2, 0.5e-5), spacing)
+        centre = onp.where(shrinks, vertex, alpha_here)
+        centre = onp.clip(centre, lowest + 2 * spacing, highest - 2 * spacing)
+        X = centre[:, None] + spacing[:, None] * offsets
         Y = run(X)
         index = onp.argmax(Y, axis=1)
         alpha_here, CL_here, vertex, peak, is_inside = _fit_parabolas(X, Y)
@@ -595,26 +627,21 @@ def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, sample
         best_CL = onp.fmax(best_CL, CL_here)
         at_edge = (index == 0) | (index == X.shape[1] - 1)
         at_end = at_edge & ((alpha_here == lowest) | (alpha_here == highest))
-        if i > 0:  # The maximum of the quartic through the 5 points, more accurate
-            vertex, peak, is_quartic = _fit_quartics(X, Y, vertex)
-            is_inside = is_inside & is_quartic
+        # The maximum of the quartic through the 5 points, more accurate
+        vertex, peak, is_quartic = _fit_quartics(X, Y, vertex)
+        is_inside = is_inside & is_quartic
         is_final = is_inside & ~at_edge & (spacing < 2e-3)
         best_alpha = onp.where(is_final & ~is_done & (peak > best_CL), vertex, best_alpha)
         best_CL = onp.where(is_final & ~is_done, onp.fmax(best_CL, peak), best_CL)
         is_done = is_done | is_final | at_end
         if onp.all(is_done):
             break
-        shrinks = ~at_edge
-        spacing = onp.where(shrinks, spacing / 16 if i == 0 else onp.fmax(4 * spacing**2, 0.5e-5), spacing)
-        centre = onp.where(shrinks, vertex, alpha_here)
-        centre = onp.clip(centre, lowest + 2 * spacing, highest - 2 * spacing)
-        X = centre[:, None] + spacing[:, None] * offsets
     choice = onp.argmax(best_CL, axis=0)[None]
     return (onp.take_along_axis(best_alpha, choice, axis=0)[0], onp.take_along_axis(best_CL, choice, axis=0)[0])
 
 
 def _find_maximum_of_lift(
-    get_CLs: Callable[[list], list], CLs: list[Vectorizable]
+    get_CLs: Callable[[list], list], CLs: list[Vectorizable], peaks: list | None = None
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Find the maximum of the lift coefficient of airfoils over the angle of attack, from 0 to 25 degrees, and its angle.
@@ -642,6 +669,8 @@ def _find_maximum_of_lift(
         `CLs`, as a list of such arrays, in one pass. Each lift depends only on its own angle.
     CLs : list
         The lift coefficients at `_ALPHAS_FOR_CL_MAX`.
+    peaks : list, optional
+        The indices of the samples to refine from, as `_find_local_maxima()` gives them, if they were decided already.
 
     Returns
     -------
@@ -653,8 +682,10 @@ def _find_maximum_of_lift(
     lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
     is_numbers = np.library_of(values[0]) is None
 
-    ### The local maxima of the samples, from their values
-    if np.any(np.isnan(np.get_value(values[0]))):  # Traced by JAX: from all samples
+    ### The local maxima of the samples, from their values, unless given
+    if peaks is not None:
+        pass
+    elif np.any(np.isnan(np.get_value(values[0]))):  # Traced by JAX: from all samples
         peaks = [0 * values[0] + i for i in range(n)]
     else:
         peaks = list(
@@ -667,7 +698,7 @@ def _find_maximum_of_lift(
         )
 
     if is_numbers:
-        return _zoom_to_maximum(get_CLs, onp.stack(peaks), onp.stack(values))
+        return _zoom_to_maximum(get_CLs, onp.stack(peaks))
 
     ### The maximum of the natural cubic spline through the samples, next to each of them
     shape = np.shape(values[0])
@@ -802,7 +833,20 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
             return list(onp.reshape(CL, (m, n)))
 
         CLs = get_CLs([onp.full(n, a) for a in _ALPHAS_FOR_CL_MAX])
-        return _find_maximum_of_lift(get_CLs, CLs)[0]
+        return _find_maximum_of_lift(get_CLs, CLs, peaks=peaks)[0]
+
+    # Which samples are local maxima: a choice from the values of the arrays themselves, so that in an `Opti` it is held
+    # at the initial guess (and the `Opti` warns if it changed by the solution), not made anew in each evaluation
+    k = len(_ALPHAS_FOR_CL_MAX)
+    samples = np.reshape(get_CL(np.repeat(_ALPHAS_FOR_CL_MAX, n)), (k, n))
+    peaks = list(
+        hold(
+            _find_local_maxima,
+            *[np.stop_derivatives(samples[i]) for i in range(k)],
+            message="which samples of the lift are local maxima, from which its maximum is found",
+            same=lambda held, new, *_: onp.array_equal(held, new),
+        )
+    )
 
     if np.library_of(inputs) == "unsolved":
         from aerosandbox.modeling.black_box import black_box
@@ -830,7 +874,10 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
         angle = np.reshape(angle, -1) * onp.ones(n)
     else:
         angle = solve(*[np.get_value(x) for x in inputs])
-    inside = (np.get_value(angle) > lowest) & (np.get_value(angle) < highest)
+    # Decided at each evaluation, from the solution itself (which has no derivatives of its own). Where the maximum
+    # reaches an end of the range, the slope of the lift there is zero, so the value and the slope of the maximum match on
+    # both sides: the switch is C1 by construction.
+    inside = (angle > lowest) & (angle < highest)
     angle = np.differentiate_root(
         lambda x: np.where(
             inside,
