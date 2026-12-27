@@ -748,6 +748,7 @@ class AirplaneWake:
         self.spread_equal, self.spread_ruled = plain.spread_equal, plain.spread_ruled
         self.cross = plain.cross
         self.pair_spread = plain.pair_spread
+        self.spread_opposite = None
         # With several groups of touching wings, the blocks of R, TR (rows) and owners of each group, which are 0 elsewhere:
         # (its strips, R, TR, owners), for products with fewer zeros
         self.of_groups = None
@@ -775,6 +776,20 @@ class AirplaneWake:
         self.F_ratio_opposite = (1 - of_strips) * plain.F_ratio_opposite + of_strips * split.F_ratio_opposite
         self.spread_equal = tall(1 - of_strips) * plain.spread_equal + tall(of_strips) * split.spread_equal
         self.spread_ruled = tall(1 - of_strips) * plain.spread_ruled + tall(of_strips) * split.spread_ruled
+        # The loads that are opposite on both sides of a wing that folds take the lifting line's response, as the fold
+        # weight says: alpha_eff = F (I + w (K / F_0 - I)) alpha, with alpha the opposite part of the strips' circulation
+        # per unit of their speed (as the strips' own opposite downwash takes it, `aero_buildup`), K the split panels' response to the strips'
+        # incidences (strips x strips, `_spread`) and F_0 the strips' own 3D factor for opposite loads at Mach 0 (so K
+        # keeps the strips' compressibility). A strip's own aspect ratio is that of the whole wing; across a fold, it is
+        # no measure of the surface: a winglet in sideslip took the wing's (+11% in its side force), and its side force
+        # put none of the end-plate load on the wing (half of the winglets' Clb). The lifting line has both. The loads
+        # equal on both sides already get its shape (`_spread`); straight wings (w = 0) keep their strips' own response.
+        from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
+
+        F_0 = np.concatenate(
+            [CL_over_Cl(aspect_ratio=p["AR_opposite"], mach=0.0, sweep_deg=p["sweep_deg"]) * np.ones(m) for p, m in zip(wing_properties, n_s)]
+        ) * self.F_ratio_opposite
+        self.spread_opposite = tall(of_strips) * (split.response / tall(F_0) - np.eye(len(of_strips)))
         if plain.cross is not None or split.cross is not None:  # By the fold weight of the wing that takes the load
             zeros = (onp.zeros((len(of_strips), len(of_strips))),) * 2
             self.cross = tuple(
@@ -922,6 +937,7 @@ class _Wake:
         F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
         spread_equal: list = [None] * n_wings
         self.pair_spread: dict = {}
+        response: list = [None] * n_wings  # Of each wing: the lifting line's K for the linear input (`_spread`)
         # Blocks (strips of wing i) x (strips of wing j): the load on i per strip-theory load g of j, within a group
         cross: list[list[tuple[Array, Array] | None]] = [[None] * n_wings for _ in range(n_wings)]
         R_of_groups = []  # Of each group: R's rows of its panels and columns of its strips (both parts), without the zeros
@@ -1055,6 +1071,7 @@ class _Wake:
                 both = _spread(K, onp.ones(len(s["side"])), s["area"])
                 m = len(s["side"])
                 spread_equal[i] = (both[:, :m], both[:, m:] - both[:, :m])
+                response[i] = K[:, :m]
             # Of each pair of wings on one side each in this group, the spread over both, as for one wing drawn from tip to
             # tip: `WingStrips` blends it in by the weight of their being the halves of one wing. (i, j) -> blocks
             # [[ii, ij], [ji, jj]] of both parts.
@@ -1203,6 +1220,13 @@ class _Wake:
                     offset_s += m
                 offset_p += k
         n_s = [len(s["side"]) for s in strips_list]
+        # Of all strips (block diagonal, by wing): the lifting line's own response K, for the opposite loads of wings that
+        # fold (`AirplaneWake`, from the split panels only)
+        self.response = (
+            assemble([[response[i] if i == j else np.zeros((n_s[i], n_s[j])) for j in range(n_wings)] for i in range(n_wings)])
+            if split
+            else None
+        )
         # Of all strips (block diagonal, by wing): the spread of the incidences equal on both sides. (Spreading the
         # opposite ones as well, with the antisymmetric uniform load as the one kept, fixes the roll damping of
         # untapered wings, but then the strips' opposite 3D factor, which does not depend on taper, is up to 17% below the

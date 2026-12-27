@@ -1303,6 +1303,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * (circulation - on_other_side(circulation))
                 / (speed_in_plane + on_other_side(speed_in_plane))
             )
+            # A wing that folds: its opposite loads take the lifting line's response (`AirplaneWake.spread_opposite`), to
+            # the same opposite angle as above
+            spread_opposite = 0.0
+            if strips.wake.spread_opposite is not None:
+                opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
+                spread_opposite = influence(strips.wake.spread_opposite, opposite)
+                downwash_opposite = downwash_opposite - (1 - downwash_per_alpha_lift_opposite) * spread_opposite
             alpha = alpha - downwash_equal - downwash_opposite
 
             cases = np.flatnonzero(analyze)
@@ -1340,7 +1347,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The wake takes the strips' loads before the spread (`angle_like`), since its own lifting-line solve
             # spreads them: this is the difference of the circulation / F, in thin-airfoil theory (`get_circulation`).
             # Zero where the airfoils are not analyzed.
-            airfoil_aero["circulation_unspread"] = (equal - spread_equal) * speed_in_plane * (
+            airfoil_aero["circulation_unspread"] = (equal - spread_equal - spread_opposite) * speed_in_plane * (
                 of_strips(np.pi**2 / 180 * strips.area / strips.span * strips.lift_gain)
                 * (analyze | analyze[mirrored_cases])
             )
