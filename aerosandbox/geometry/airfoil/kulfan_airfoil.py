@@ -1,4 +1,6 @@
 import functools
+
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import _float_results, _Results
@@ -14,7 +16,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -288,6 +290,123 @@ def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
     modes.append(x * (1 - x) ** 8.5)
     return np.stack(modes, axis=1)
+
+
+def _deflect(control_surfaces: list) -> tuple:
+    """
+    For `get_aero_from_neuralfoil()`: the vector from the new leading edge to the new trailing edge of the airfoil with its
+    control surfaces deflected (y downwards), that from the old leading edge to the new one (y upwards), and what they add
+    to the 9 weights of the camber line, each a scalar, or a vector if a deflection or hinge point is one.
+    """
+    # Vector from the new LE to the new TE (y is downwards-positive):
+    dx_chord, dy_chord = 1.0, 0.0
+    # Vector from the old LE to the new LE (y is upwards-positive):
+    dx_LE, dy_LE = 0.0, 0.0
+    camber_weights = np.zeros((9, 1))
+
+    for surf in control_surfaces:
+        sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
+        moving_length = 1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
+
+        dx_chord = dx_chord - moving_length * (1 - cos_d)
+        dy_chord = dy_chord + moving_length * sin_d
+
+        if not surf.trailing_edge:
+            dx_LE = dx_LE + moving_length * (1 - cos_d)
+            dy_LE = dy_LE + moving_length * sin_d
+
+        camber_weights = camber_weights + _hinged_camber_weights(surf)
+
+    camber_weights = [
+        camber_weights[i, 0] if camber_weights.shape[1] == 1 else np.reshape(camber_weights[i, :], -1) for i in range(9)
+    ]
+    return dx_chord, dy_chord, dx_LE, dy_LE, camber_weights
+
+
+class _Taylor2:
+    """
+    Numbers with their first, second and third derivatives along one input, for the few steps of
+    `_get_lift_with_derivatives()` after NeuralFoil: each operation carries them by its own formula, on whole arrays.
+    """
+
+    __slots__ = ("d1", "d2", "d3", "value")
+    __array_ufunc__ = None  # So that NumPy arrays defer to these operators
+
+    def __init__(self, value, d1, d2, d3=0.0):
+        self.value, self.d1, self.d2, self.d3 = value, d1, d2, d3
+
+    @staticmethod
+    def _of(x):
+        return x if isinstance(x, _Taylor2) else _Taylor2(x, 0.0, 0.0, 0.0)
+
+    def _apply(self, y, dy, ddy, dddy):  # f(self), for f with these derivatives there
+        d1, d2 = self.d1, self.d2
+        return _Taylor2(y, dy * d1, dy * d2 + ddy * d1 * d1, dy * self.d3 + 3 * ddy * d1 * d2 + dddy * d1 * d1 * d1)
+
+    def __add__(self, other):
+        o = self._of(other)
+        return _Taylor2(self.value + o.value, self.d1 + o.d1, self.d2 + o.d2, self.d3 + o.d3)
+
+    __radd__ = __add__
+
+    def __neg__(self):
+        return _Taylor2(-self.value, -self.d1, -self.d2, -self.d3)
+
+    def __sub__(self, other):
+        return self + -self._of(other)
+
+    def __rsub__(self, other):
+        return -self + other
+
+    def __mul__(self, other):
+        if not isinstance(other, _Taylor2):
+            return _Taylor2(self.value * other, self.d1 * other, self.d2 * other, self.d3 * other)
+        v, w, o = self.value, other.value, other
+        return _Taylor2(
+            v * w,
+            self.d1 * w + o.d1 * v,
+            self.d2 * w + 2 * self.d1 * o.d1 + o.d2 * v,
+            self.d3 * w + 3 * self.d2 * o.d1 + 3 * self.d1 * o.d2 + o.d3 * v,
+        )
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return self * self._of(other) ** -1.0
+
+    def __rtruediv__(self, other):
+        return self**-1.0 * other
+
+    def __pow__(self, p):
+        v = self.value
+        return self._apply(v**p, p * v ** (p - 1), p * (p - 1) * v ** (p - 2), p * (p - 1) * (p - 2) * v ** (p - 3))
+
+    def sin(self):
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(s, c, -s, -c)
+
+    def cos(self):
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(c, -s, -c, s)
+
+    def tanh(self):
+        t = onp.tanh(self.value)
+        u = 1 - t * t
+        return self._apply(t, u, -2 * t * u, u * (6 * t * t - 2))
+
+    @staticmethod
+    def softmax(a, b, softness):
+        """`np.softmax(a, b, softness=softness)`: softness times log(exp(a / softness) + exp(b / softness))."""
+        a, b = _Taylor2._of(a) * (1 / softness), _Taylor2._of(b) * (1 / softness)
+        top = onp.fmax(a.value, b.value)
+        p, q = onp.exp(onp.maximum(a.value - top, -500)), onp.exp(onp.maximum(b.value - top, -500))
+        total = p + q
+        p, q = p / total, q / total  # The weights of a and b
+        e1, e2 = a.d1 - b.d1, a.d2 - b.d2
+        d1 = p * a.d1 + q * b.d1
+        d2 = p * a.d2 + q * b.d2 + p * q * e1 * e1
+        d3 = p * a.d3 + q * b.d3 + 3 * p * q * e1 * e2 + p * q * (q - p) * e1 * e1 * e1
+        return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness, d3 * softness)
 
 
 class KulfanAirfoil(Airfoil):
@@ -586,6 +705,104 @@ class KulfanAirfoil(Airfoil):
         """
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
 
+    def _get_lift_with_derivatives(
+        self,
+        alpha_deg: np.ndarray,
+        Re: np.ndarray,
+        mach: np.ndarray,
+        model_size: str = "medium",
+        n_crit=9.0,
+        xtr_upper=1.0,
+        xtr_lower=1.0,
+        control_surfaces: list | None = None,
+        order: int = 2,
+    ) -> tuple:
+        """
+        The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its derivatives by the angle
+        of attack up to the order 1, 2 or 3 [1/degree, 1/degree^2, 1/degree^3], for numbers, from one run.
+
+        NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
+        them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
+        stall, and, above Mach 0.2, the loss of lift by buffet, which depends on the pressures.
+        """
+        from aerosandbox.geometry.airfoil import _neuralfoil_block as block
+
+        dx_chord, dy_chord, _, _, camber_weights = _deflect(control_surfaces or [])
+        chord = (dx_chord**2 + dy_chord**2) ** 0.5
+        alpha = onp.asarray(alpha_deg, float) + np.arctan2d(dy_chord, dx_chord)
+        alpha = onp.mod(alpha + 180, 360) - 180
+        n = alpha.size
+        Re = onp.broadcast_to(Re * chord, (n,)).astype(float)
+        mach = onp.broadcast_to(mach, (n,)).astype(float)
+        include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+        columns = [
+            *onp.asarray(self.upper_weights, float),
+            *onp.asarray(self.lower_weights, float),
+            self.leading_edge_weight,
+            self.TE_thickness,
+            alpha,
+            Re,
+            n_crit,
+            xtr_upper,
+            xtr_lower,
+            *camber_weights,
+            *[0.0] * (1 + block.N_INPUTS),  # No blend
+        ]
+        X = onp.empty((len(columns), n))
+        for i, x in enumerate(columns):
+            X[i] = x
+        outputs, _ = block._run(
+            X.tobytes(),
+            n,
+            model_size,
+            (18,),
+            recorder=functools.partial(block._Taylor, order=order),
+            pressures=include_pressures,
+        )
+        T = _Taylor2
+        value, d1, d2, d3 = cast(block._TaylorVariable, outputs)
+        d2, d3 = onp.broadcast_to(d2, value.shape), onp.broadcast_to(d3, value.shape)
+        CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i], d3[:, i]) for i in (1, 6, 7))
+
+        ### After stall, as in `get_aero_from_neuralfoil()`
+        a = T(alpha, onp.ones(n), onp.zeros(n), onp.zeros(n))
+        sin, cos = (a * (onp.pi / 180)).sin(), (a * (onp.pi / 180)).cos()
+        Cd90 = 2.08 + 8.36e-2 * cos + 4.06e-1 * cos * cos
+        CT = (9.00e-2 + -1.78e-1 * cos + -2.98e-1 * cos * cos * cos) * sin * sin
+        CL_if_separated = Cd90 * sin * cos + CT * sin
+        is_separated = T.softmax(a - 20, -20 - a, 1.0) * (1 / 3)
+        weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
+        CL = CL_if_separated * weight + CL * (1 - weight)
+        if not include_pressures:  # Then the buffet factor does not depend on the angle
+            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+        else:
+            Cp_if_separated = -1 - 0.5 * sin * sin
+            Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
+            Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
+
+        ### Compressibility
+        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+        Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
+        Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
+
+        def get_sonic_mach(Cp_0):
+            return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
+
+        mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+        mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
+        mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
+        mach_buffet = -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+        beta_squared_ideal = 1 - mach**2
+        beta = (
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / np.softmax(1, -1, softness=0.5)
+        ) ** 0.5
+        high = np.blend((mach - 1) / 0.1, 1, 0.5)
+        weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
+        buffet_factor = weight * high + (1 - weight)
+        cla_supersonic_ratio_factor = np.blend((mach - 1) / 0.1, 4 / (2 * onp.pi), 1)
+        CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta * chord)
+        return (CL.value, CL.d1, CL.d2, CL.d3)[: order + 1]
+
     @renamed_arguments
     @_takes_batches
     def get_aero_from_neuralfoil(
@@ -671,39 +888,11 @@ class KulfanAirfoil(Airfoil):
         # is done relative to that, and the results are converted back at the end.
         geometric_alpha = alpha
 
-        # Vector from the new LE to the new TE (y is downwards-positive):
-        dx_chord, dy_chord = 1.0, 0.0
-        # Vector from the old LE to the new LE (y is upwards-positive):
-        dx_LE, dy_LE = 0.0, 0.0
-        camber_weights = np.zeros((9, 1))
-
-        for surf in control_surfaces:
-            sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
-            moving_length = (
-                1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
-            )
-
-            dx_chord = dx_chord - moving_length * (1 - cos_d)
-            dy_chord = dy_chord + moving_length * sin_d
-
-            if not surf.trailing_edge:
-                dx_LE = dx_LE + moving_length * (1 - cos_d)
-                dy_LE = dy_LE + moving_length * sin_d
-
-            camber_weights = camber_weights + _hinged_camber_weights(surf)
-
+        dx_chord, dy_chord, dx_LE, dy_LE, camber_weights = _deflect(control_surfaces)
         chord = (dx_chord**2 + dy_chord**2) ** 0.5
         alpha = alpha + np.arctan2d(dy_chord, dx_chord)
         alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
         Re = Re * chord
-
-        # Each is a scalar here, or a vector if a deflection or hinge point is one
-        camber_weights = [
-            camber_weights[i, 0]
-            if camber_weights.shape[1] == 1
-            else np.reshape(camber_weights[i, :], -1)
-            for i in range(9)
-        ]
 
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
