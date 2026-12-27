@@ -429,6 +429,10 @@ def test_wave_drag_and_analysis_confidence():
     low_speed, stalled = run(0.2, 4), run(0.2, 40)
     assert low_speed["D_wave"] < 1e-6 * low_speed["D"]
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
+    # Each strip's confidence, which an optimization can constrain smoothly, has the wing's as its minimum
+    [wing] = stalled["wing_aero_components"]
+    assert len(wing.sectional_analysis_confidences) == len(wing.sectional_loads)
+    assert min(wing.sectional_analysis_confidences) == stalled["analysis_confidence"]
 
 
 def test_results_have_the_shape_of_the_operating_point():

@@ -776,7 +776,12 @@ class Wing(AeroSandboxObject):
 
     def mean_twist_angle_deg(self) -> float:
         """
-        Return the mean twist angle (in degrees) of the wing, weighted by area.
+        Return the mean twist angle (in degrees) of the wing, weighted by area: the integral of chord times twist along
+        the span, over that of the chord.
+
+        Between two cross-sections of a straight loft, the surface is ruled, so chord times twist varies linearly
+        there (for small twists), and a longer chord counts more: the mean does not change when the wing is
+        subdivided.
 
         Returns
         -------
@@ -784,8 +789,13 @@ class Wing(AeroSandboxObject):
             Mean twist angle (in degrees).
         """
         twists = stack_attribute(self.xsecs, "twist_deg")
-        areas = self.area(_sectional=True)
-        return np.sum((twists[1:] + twists[:-1]) / 2 * areas) / np.sum(areas)
+        chords = stack_attribute(self.xsecs, "chord")
+        spans = self.span(type="yz", _sectional=True)
+        moments = spans * (chords[1:] * twists[1:] + chords[:-1] * twists[:-1]) / 2
+        moments = self._integrate_on_curve(
+            moments, lambda w: blend(w, chords) * blend(w, twists)
+        )
+        return np.sum(moments) / np.sum(self.area(_sectional=True))
 
     def mean_sweep_angle_deg(self, x_nondim=0.25) -> float:
         """
