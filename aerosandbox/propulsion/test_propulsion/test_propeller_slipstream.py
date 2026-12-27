@@ -392,6 +392,19 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
     assert np.asarray(gradients[0]) == pytest.approx(by_points, rel=1e-8, abs=1e-10)
     assert np.asarray(gradients[1]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
 
+    # Also by the loads in the object, as a tree of the library: the field follows its attributes
+    numbers = {k: np.asarray(v, dtype=float) if np.asarray(v).dtype.kind in "fi" else v for k, v in results.items()}
+    slipstream = asb.PropellerSlipstream(propeller, slipstream.op_point, numbers, n_terms=N_TERMS)
+    if library == "torch":
+        from torch.utils import _pytree
+
+        tree = _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), slipstream)
+        by_tree = torch.func.grad(lambda s: torch.as_tensor(np.sum(np.multiply(s(POINTS), WEIGHTS))))(tree)
+    else:
+        with jax.enable_x64(True):
+            by_tree = jax.grad(lambda s: jax.numpy.asarray(np.sum(np.multiply(s(POINTS), WEIGHTS))))(slipstream)
+    assert np.asarray(by_tree.results["thrust_per_length"]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
+
 
 def test_values_and_derivatives_in_opti(propeller):
     """Through `BladeElementMomentum` in an `Opti`, by the rpm, against central differences."""

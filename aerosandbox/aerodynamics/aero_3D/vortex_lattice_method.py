@@ -10,6 +10,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _add_velocities,
     _add_velocity_field,
     _components,
     _compute_chordwise_leg_loads,
@@ -650,25 +651,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         normals = _components(self.normal_directions)
 
-        def evaluated_at(points):
-            """`added_velocity` as a field that gives its values at these points, which it takes once for all uses."""
-            if self.added_velocity is None:
-                return None
-            added = self.added_velocity(points)
-            return lambda _: added
-
-        at_collocation_points = evaluated_at(self.collocation_points)
-        at_vortex_centers = evaluated_at(self.vortex_centers)
+        # The values of `added_velocity` at the collocation points and at the vortex centers, once for all uses
+        added_at_collocation_points, added_at_vortex_centers = (
+            None if self.added_velocity is None else self.added_velocity(points)
+            for points in (self.collocation_points, self.vortex_centers)
+        )
 
         # The freestream velocity, and its normal component, at each collocation point (rows), for all operating points
         freestream_velocities = [
-            _add_velocity_field(
+            _add_velocities(
                 _compute_freestream_velocities(
                     op_point,
                     np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
                 ),
-                at_collocation_points,
-                self.collocation_points,
+                added_at_collocation_points,
             )
             for op_point in op_points
         ]
@@ -777,7 +773,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 vortex_strengths=strengths,
                 centers=self.vortex_centers,
                 induced_velocities=[x[:, start:stop] for x in induced_velocities],
-                added_velocity=at_vortex_centers,
+                added_at_centers=added_at_vortex_centers,
             )
 
             # The drag that each wing causes by itself is more accurate in its wake far downstream. But
@@ -803,10 +799,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 # it, which can't round below zero where the field cancels the freestream. With a field of zero, this
                 # is the freestream's direction, bit for bit above 1e-7 m/s, as the square root of a square is exact.
                 # The added number keeps it smooth where the air stands still, as in a hover with a slipstream.
-                field = _add_velocity_field(
+                field = _add_velocities(
                     [np.zeros((len(self.vortex_centers), 1))] * 3,
-                    at_vortex_centers,
-                    self.vortex_centers,
+                    added_at_vortex_centers,
                 )
                 speed = _wide(op_point.velocity, op_point)
                 along = _dot(field, drag_direction)

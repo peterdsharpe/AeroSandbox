@@ -143,8 +143,16 @@ class PropellerSlipstream(AeroSandboxObject):
         self.results = results
         self.n_terms = n_terms
 
-        ##### What doesn't depend on the points, once
-        results = {k: np.adopt(v) for k, v in results.items()}
+    def _terms(self) -> tuple:
+        """
+        Return what doesn't depend on the points: the coefficients of the axial and swirl profiles and of the field, the
+        mean added velocity at the disk, the blades' depth, the axis downstream, the axial speed at the disk, and the skew.
+
+        Each call computes them anew from the attributes, so that derivatives by them, also through the object as a tree
+        of JAX or PyTorch, and changes to them, reach the field.
+        """
+        propeller, op_point, n_terms = self.propeller, self.op_point, self.n_terms
+        results = {k: np.adopt(v) for k, v in self.results.items()}
         r = results["r"]
         n_stations = np.length(r)
 
@@ -213,19 +221,20 @@ class PropellerSlipstream(AeroSandboxObject):
             excess = flux @ projection - np.sum(weights * values)
             return projection - flux * excess / (flux @ flux)
 
-        self._axial_terms, self._swirl_terms = fit(disk_velocity, 2), fit(angular_momentum, 1)
+        axial_terms, swirl_terms = fit(disk_velocity, 2), fit(angular_momentum, 1)
         integrals, field = _field_of_profiles(n_terms)
-        self._mean_disk_velocity = integrals @ self._axial_terms
-        self._field_terms = field.T @ self._axial_terms
-        self._depth = np.sum(results["chord"] * np.sind(results["twist_deg"]) * widths) / np.sum(widths)
+        mean_disk_velocity = integrals @ axial_terms
+        field_terms = field.T @ axial_terms
+        depth = np.sum(results["chord"] * np.sind(results["twist_deg"]) * widths) / np.sum(widths)
 
         ##### The propeller's axes, and the freestream
-        self._axis = -propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)  # Downstream
+        axis = -propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)  # Downstream
         u, v, w = op_point.convert_axes(-1, 0, 0, from_axes="wind", to_axes="geometry")
         freestream = op_point.velocity * np.stack([u, v, w])  # Of the air, relative to the airplane
-        axial_freestream = np.sum(freestream * self._axis)
-        self._disk_speed = axial_freestream + self._mean_disk_velocity
-        self._skew = (freestream - axial_freestream * self._axis) / self._disk_speed  # Coleman's tan(chi), in the disk
+        axial_freestream = np.sum(freestream * axis)
+        disk_speed = axial_freestream + mean_disk_velocity
+        skew = (freestream - axial_freestream * axis) / disk_speed  # Coleman's tan(chi), as a vector in the disk
+        return axial_terms, swirl_terms, field_terms, mean_disk_velocity, depth, axis, disk_speed, skew
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(propeller={self.propeller})"
@@ -244,33 +253,34 @@ class PropellerSlipstream(AeroSandboxObject):
         Array
             The added velocities, in geometry axes [m/s], as an array of shape (..., 3).
         """
-        propeller, axis, disk_speed = self.propeller, self._axis, self._disk_speed
+        axial_terms, swirl_terms, field_terms, mean_disk_velocity, depth, axis, disk_speed, skew = self._terms()
+        propeller = self.propeller
         tip_radius = propeller.xsecs[-1].radius
 
         ##### Each point, relative to the slipstream's axis
         vectors = _as_points(points) - np.array(propeller.xyz_c)
         z = np.sum(vectors * axis, axis=-1)[..., None]
-        offsets = vectors - z * axis - z * self._skew  # From the skewed axis, in the disk's plane
+        offsets = vectors - z * axis - z * skew  # From the skewed axis, in the disk's plane
         r2 = np.sum(offsets**2, axis=-1)[..., None]
         contraction2 = disk_speed / (
-            disk_speed + self._mean_disk_velocity * z / (z**2 + tip_radius**2) ** 0.5
+            disk_speed + mean_disk_velocity * z / (z**2 + tip_radius**2) ** 0.5
         )  # Of the radius of the stream tubes, squared
         rho2 = r2 / contraction2  # Radius at the disk of the stream tube through the point, squared
 
         # Smoothly over the blade's axial depth: s is |z| beyond a few depths, to exp(-2 |z| / depth)
-        smooth_distance = np.softmax(z, -z, softness=self._depth)
+        smooth_distance = np.softmax(z, -z, softness=depth)
         x = rho2 / tip_radius**2
         outside = np.maximum(1 - x, 0) ** 1.5  # Its value and slope are zero at the edge, from both sides
         # The polynomials, also beyond the edge, where they are multiplied by zero, from x = 1 on
         x_inside = np.where(x < 1, x, 1)
-        profile = zip(self._axial_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 2)))
+        profile = zip(axial_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 2)))
         load = x * outside * sum(c * J for c, J in profile)
-        axial, radial = _field(rho2, z, smooth_distance, tip_radius, self._field_terms, load)
+        axial, radial = _field(rho2, z, smooth_distance, tip_radius, field_terms, load)
         onset = (1 + z / smooth_distance) / 2  # Of the swirl
         # The swirl is K / r along each stream tube, so K / r^2 = K / x / R^2 / contraction^2, smooth on the axis
         swirl = (
             outside
-            * sum(c * J for c, J in zip(self._swirl_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 1))))
+            * sum(c * J for c, J in zip(swirl_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 1))))
             / tip_radius**2
             * onset
             / contraction2
