@@ -968,43 +968,65 @@ def test_sizes_that_are_vectors_raise(name, shape, analysis):
 def test_curve_of_a_smooth_loft():
     """
     The weights of the curve: 1 and 0 at the sections, a sum of 1, C1 inside, the direction of a straight interval at
-    a crease next to it (G1), and quadratic data reproduced exactly, also on uneven knots and at the ends.
+    a crease next to it (G1), quadratic data reproduced exactly on even knots, also at the ends, and for any spacing,
+    also steps, a curve within 4 (3 + sqrt(2)) / 27 of the range of the 4 sections' values from the straight line.
     """
     from aerosandbox.geometry._loft import curved_intervals, weights, blend
 
+    def value(h, curved, q, i, u, derivative=False):
+        return blend(weights(h, curved, [True] * len(h), i, u, derivative), q)
+
     h = [1.0, 0.5, 2.0, 1.5]
-    x = np.concatenate([[0], np.cumsum(h)])
-
-    def parabola(x):
-        return 3 - x + 0.7 * x**2
-
-    q = parabola(x)
-    lengths = [True] * 4
-
-    def value(curved, i, u, derivative=False):
-        return blend(weights(h, curved, lengths, i, u, derivative), q)
-
-    curved = curved_intervals([False] * 5, lengths)
+    q = np.array([0.3, -1.0, 2.0, 0.5, 1.2])
+    curved = curved_intervals([False] * 5, [True] * 4)
     assert curved == [True] * 4
     for i in range(4):
         for u, at in ((0.0, i), (1.0, i + 1)):  # Rows of the identity at the sections
-            w = weights(h, curved, lengths, i, u)
+            w = weights(h, curved, [True] * 4, i, u)
             assert {j: c for j, c in w.items() if c != 0} == {at: 1.0}
         for u in (0.3, 0.8):
-            assert sum(weights(h, curved, lengths, i, u).values()) == pytest.approx(1)
-            assert value(curved, i, u) == pytest.approx(parabola(x[i] + u * h[i]))
+            assert sum(weights(h, curved, [True] * 4, i, u).values()) == pytest.approx(1)
     for i in range(3):  # C1: the same slope by the knots on both sides of a section
-        assert value(curved, i, 1.0, True) / h[i] == pytest.approx(
-            value(curved, i + 1, 0.0, True) / h[i + 1]
+        assert value(h, curved, q, i, 1.0, True) / h[i] == pytest.approx(
+            value(h, curved, q, i + 1, 0.0, True) / h[i + 1]
         )
+    x = np.arange(5.0)
+    parabola = 3 - x + 0.7 * x**2
+    for i in range(4):
+        for u in (0.3, 0.8):
+            assert value([1.0] * 4, curved, parabola, i, u) == pytest.approx(
+                3 - (i + u) + 0.7 * (i + u) ** 2
+            )
+
     # A crease at section 1: intervals 0 and 1 are straight, and interval 2 starts in the direction of interval 1
-    curved = curved_intervals([False, True, False, False, False], lengths)
+    points = np.array([[0, 0], [1, 0.2], [2, 0.6], [2.5, 1.5], [2.6, 2.5]])
+    curved = curved_intervals([False, True, False, False, False], [True] * 4)
     assert curved == [False, False, True, True]
-    assert value(curved, 0, 0.5) == pytest.approx((q[0] + q[1]) / 2)
-    assert value(curved, 2, 0.0, True) / h[2] == pytest.approx((q[2] - q[1]) / h[1])
-    assert value(curved, 2, 1.0, True) / h[2] == pytest.approx(
-        value(curved, 3, 0.0, True) / h[3]
+    assert value(h, curved, points, 0, 0.5) == pytest.approx(points[:2].mean(axis=0))
+    start, straight = value(h, curved, points, 2, 0.0, True), points[2] - points[1]
+    assert start[0] * straight[1] - start[1] * straight[0] == pytest.approx(0, abs=1e-12)
+    assert np.dot(start, straight) > 0
+    assert value(h, curved, points, 2, 1.0, True) / h[2] == pytest.approx(
+        value(h, curved, points, 3, 0.0, True) / h[3]
     )
+
+    # Any spacing, also a step of 1e-9 or nothing between two sections of different values
+    rng = np.random.default_rng(0)
+    u = np.linspace(0, 1, 101)
+    for trial in range(300):
+        h = list(10.0 ** rng.uniform(-9, 1, 5))
+        h[rng.integers(5)] = 0.0 if trial % 3 == 0 else h[0]
+        q = rng.normal(size=6)
+        creases = list(rng.random(6) < 0.2)
+        curved = curved_intervals(creases, [True] * 5)
+        for i in range(5):
+            w = weights(h, curved, [True] * 5, i, u)
+            line = (1 - u) * q[i] + u * q[i + 1]
+            around = q[max(i - 1, 0) : i + 3]
+            assert np.all(np.isfinite(blend(w, q)))
+            assert np.max(np.abs(blend(w, q) - line)) <= 4 * (3 + 2**0.5) / 27 * np.ptp(
+                around
+            ) + 1e-12
 
 
 def elliptic_wing(loft: Literal["straight", "smooth"], n: int = 5) -> Wing:
@@ -1058,6 +1080,12 @@ def test_smooth_loft_of_an_elliptic_wing():
     assert placed.area(_sectional=True) == pytest.approx(pieces.area(_sectional=True))
     with pytest.raises(NotImplementedError, match="subdivide_sections"):
         placed.signed_distance([0, 0, 0])
+    # A resolution of an analysis counts per section of the curve, but at least its 4 pieces
+    assert len(placed.subdivide_sections(8).xsecs) == 33
+    assert len(placed.subdivide_sections(2).xsecs) == 17
+    assert [x.chord for x in placed.subdivide_sections(8).xsecs] == pytest.approx(
+        [x.chord for x in smooth.subdivide_sections(8).xsecs], abs=1e-14
+    )
     aero = asb.VortexLatticeMethod(
         airplane, asb.OperatingPoint(velocity=10, alpha_deg=4), spanwise_resolution=1
     ).run()
@@ -1069,6 +1097,32 @@ def test_smooth_loft_of_an_elliptic_wing():
         ).run()["CL"],
         rel=1e-12,
     )
+
+
+def test_smooth_loft_of_a_step_in_chord():
+    """
+    A chord step: two sections close together, or at the same place. The curve stays between the chords nearby, as
+    the weights are bounded for any spacing; at the same place, given as numbers, the curve ends there. Under
+    `jax.jit()`, where that place is unknown, it stays finite.
+    """
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+
+    def wing(gap, span=2.0):
+        return Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                WingXSec(xyz_le=np.array([0, y, 0]) * span / 2, chord=c, airfoil=Airfoil("naca0012"))
+                for y, c in ((0, 1.0), (1, 1.0), (1 + gap, 0.6), (2, 0.5))
+            ],
+        )
+
+    for gap in (0.0, 1e-3, 1e-1):
+        chords = [x.chord for x in wing(gap).subdivide_sections(8).xsecs]
+        assert 0.4 < min(chords) and max(chords) < 1.15, gap
+    assert wing(0.0).area() == pytest.approx(3.1, rel=1e-12)  # Both sides straight
+    assert np.isfinite(jax.jit(lambda span: wing(0.0, span).area())(2.0))
 
 
 def test_a_straight_loft_and_creases_are_ruled():
@@ -1092,7 +1146,7 @@ def test_a_straight_loft_and_creases_are_ruled():
 def test_smooth_loft_of_a_blended_winglet():
     """
     A 4 m panel, a blend of 0.6 m radius and a 0.8 m winglet, as 5 sections: with creases at the root and the tip,
-    the panel and the winglet stay straight, and the leading edge is within 3.4 mm of the true shape (not 343 mm).
+    the panel and the winglet stay straight, and the leading edge is within 1.2 mm of the true shape (not 39 mm).
     """
     R, Y0, H = 0.6, 4.0, 0.8
     angles = np.array([0, np.pi / 4, np.pi / 2])
@@ -1127,8 +1181,8 @@ def test_smooth_loft_of_a_blended_winglet():
         )
 
     creased = winglet((0, 4))
-    assert off_true_shape(creased) == pytest.approx(3.4e-3, abs=0.1e-3)
-    assert off_true_shape(winglet(())) > 0.3
+    assert off_true_shape(creased) < 1.2e-3
+    assert off_true_shape(winglet(())) > 0.03
     pieces = creased.subdivide_sections(4).xsecs
     assert all(x.xyz_le[2] == 0 for x in pieces[:5])  # The panel is straight
     assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet

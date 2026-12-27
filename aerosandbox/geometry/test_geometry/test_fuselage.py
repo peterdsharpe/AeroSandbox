@@ -535,7 +535,7 @@ def test_volume_and_wetted_area_match_mesh(seed):
 
 def test_smooth_loft_of_an_ellipsoid():
     """
-    Through 7 sections of an ellipsoid of revolution, a smooth loft has a volume 36 times closer to the ellipsoid's
+    Through 7 sections of an ellipsoid of revolution, a smooth loft has a volume 16 times closer to the ellipsoid's
     than a straight one, and a wetted area 7 times closer. They are the curve's: its pieces converge on them. The analyses see the
     pieces, also of a mirror image on a turned frame.
     """
@@ -561,7 +561,7 @@ def test_smooth_loft_of_an_ellipsoid():
         x[0],
         x[-1],
     )[0]
-    for method, exact, ratio in (("volume", volume, 30), ("area_wetted", area, 6)):
+    for method, exact, ratio in (("volume", volume, 15), ("area_wetted", area, 6)):
         error = getattr(smooth, method)() - exact
         assert abs(error) < abs(getattr(straight, method)() - exact) / ratio, method
         errors = [
@@ -581,3 +581,24 @@ def test_smooth_loft_of_an_ellipsoid():
     assert left.xsecs[3].xyz_c == pytest.approx(right.xsecs[3].xyz_c * [1, -1, 1])
     with pytest.raises(NotImplementedError, match="subdivide_sections"):
         smooth.signed_distance([0, 0, 0])
+
+
+def test_smooth_loft_behind_a_flat_nose():
+    """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, also where its length is unknown."""
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+
+    def body(cap, length=2.0):
+        return asb.Fuselage(
+            loft="smooth",
+            xsecs=[
+                asb.FuselageXSec(xyz_c=np.array([x, 0.0, 0.0]) * length, radius=r)
+                for x, r in ((0, 0), (cap, 0.3), (0.3, 0.36), (0.6, 0.33), (1, 0.15))
+            ],
+        )
+
+    for cap in (0.0, 1e-3):
+        widths = [x.width for x in body(cap).subdivide_sections(8).xsecs]
+        assert max(widths) < 0.8 and min(widths) >= 0, cap
+        assert body(cap).volume() == pytest.approx(0.63, rel=0.05), cap
+    assert np.isfinite(jax.jit(lambda length: body(0.0, length).volume())(2.0))

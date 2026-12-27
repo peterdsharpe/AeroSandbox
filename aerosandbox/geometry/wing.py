@@ -135,20 +135,25 @@ class Wing(AeroSandboxObject):
               surface), with a crease at each cross-section.
 
             * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
-              of the sections, whose tangent at a section is that of the parabola through it and its two neighbours,
-              on knots spaced by the distances between the leading edges. Its tangent is continuous across each
-              section (C1, no crease), and each point depends on the 4 nearest sections. A section with
-              `crease=True` makes the intervals next to it straight: at the root or the tip, the interval next to
-              it (a straight panel before a blended winglet); inside, a kink between two straight intervals. The
-              curves beyond meet a straight interval tangentially. The root of a symmetric wing is an end of the
-              curve, as a tip is: the curve is not smoothed across the mirror plane, so the two halves can meet at an
-              angle (dihedral), and the interval next to the root still curves.
+              of the sections, on knots spaced by the distances between the leading edges, whose tangent at a section
+              is the central difference from the section before to the one after. Its tangent is continuous across
+              each section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the
+              curve leaves the straight line between two sections by less than 2/3 of the range of the values of the
+              4 sections around it. A section with `crease=True` makes the intervals next to it straight: at the root
+              or the tip, the interval next to it (a straight panel before a blended winglet); inside, a kink between
+              two straight intervals. The curves beyond meet a straight interval tangentially. Give a step (two
+              sections close together, with different chords or airfoils) `crease=True` on both of its sections, or
+              the curves next to it round it off. Two sections at the same place are an end of the curve, as a tip
+              is. The root of a symmetric wing is an end of the curve, too: the curve is not smoothed across the
+              mirror plane, so the two halves can meet at an angle (dihedral), and the interval next to the root still
+              curves. At an end, the curve is the parabola through the end and its neighbour, with the tangent there.
 
               The leading edge and the chord vector (chord and twist as chord * [cos(twist), sin(twist)], in the
               section's axes) follow the curve, and the airfoils are blended as the points of the surface are: each
               with its weight in the curve, times its chord. The analyses, meshes, drawings and exports see the
-              straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 0.1% of 8 in the
-              drag of `AeroBuildup`). `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
+              straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
+              drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
+              curve, but at least 4. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
               interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
               not implemented yet.
@@ -1643,7 +1648,9 @@ class Wing(AeroSandboxObject):
         Splits each section into N=`ratio` smaller sub-sections by inserting new cross-sections
         (xsecs) as needed. For a smooth loft, the new cross-sections lie on its curve, and the new wing has straight
         pieces between them (`loft="straight"`). Control surfaces stay on their sections: each piece has those of
-        the section that it is a part of.
+        the section that it is a part of. A placed smooth wing (in `airplane.wings`) is the 4 pieces of each section
+        of the curve; it splits each section of the curve into `ratio` pieces, but at least 4, so that an analysis's
+        `spanwise_resolution` counts per section as given.
 
         This can allow for finer aerodynamic resolution of sectional properties in certain
         analyses.
@@ -1668,6 +1675,10 @@ class Wing(AeroSandboxObject):
         """
         if not (ratio >= 2 and isinstance(ratio, int)):
             raise ValueError("`ratio` must be an integer greater than or equal to 2.")
+        if self._curve is not None:  # The pieces of a placed smooth wing: as many per interval of its curve
+            from aerosandbox.geometry._loft import PIECES
+
+            return self._curve.subdivide_sections(max(ratio, PIECES), spacing_function)
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
@@ -1756,7 +1767,7 @@ class Wing(AeroSandboxObject):
         has_span = [self._section_has_span(i) for i in range(len(self.xsecs) - 1)]
         curved = curved_intervals([xsec.crease for xsec in self.xsecs], has_span)
         h = [
-            np.linalg.norm(b.xyz_le - a.xyz_le) if span else 1.0
+            square_root(np.sum((b.xyz_le - a.xyz_le) ** 2)) if span else 1.0
             for a, b, span in zip(self.xsecs[:-1], self.xsecs[1:], has_span)
         ]
         return h, curved, has_span

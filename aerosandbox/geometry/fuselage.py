@@ -117,12 +117,16 @@ class Fuselage(AeroSandboxObject):
               surface), with a crease at each cross-section.
 
             * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
-              of the sections, whose tangent at a section is that of the parabola through it and its two neighbours,
-              on knots spaced by the distances between the centers. Its tangent is continuous across each section (C1,
-              no crease), and each point depends on the 4 nearest sections. A section with `crease=True` makes the
-              intervals next to it straight: at an end, the interval next to it; inside, a kink between two straight
-              intervals. The curves beyond meet a straight interval tangentially. Intervals without length (two
-              sections at the same place, such as a flat end) are straight, too, and the curve ends there.
+              of the sections, on knots spaced by the distances between the centers, whose tangent at a section is the
+              central difference from the section before to the one after. Its tangent is continuous across each
+              section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the curve
+              leaves the straight line between two sections by less than 2/3 of the range of the values of the 4
+              sections around it. A section with `crease=True` makes the intervals next to it straight: at an end,
+              the interval next to it; inside, a kink between two straight intervals. The curves beyond meet a
+              straight interval tangentially. Give a step (two sections close together, with different sizes)
+              `crease=True` on both of its sections, or the curves next to it round it off. Two sections at the same
+              place (such as a flat end) are joined straight, and the curve ends there, as at the nose or the tail:
+              the parabola through the end and its neighbour, with the tangent there.
 
               The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
               the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
@@ -962,6 +966,10 @@ class Fuselage(AeroSandboxObject):
         """
         if not (ratio >= 2 and isinstance(ratio, int)):
             raise ValueError("`ratio` must be an integer greater than or equal to 2.")
+        if self._curve is not None:  # The pieces of a placed smooth fuselage: as many per interval of its curve
+            from aerosandbox.geometry._loft import PIECES
+
+            return self._curve.subdivide_sections(max(ratio, PIECES), spacing_function)
 
         new_xsecs = []
         length_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
@@ -1035,7 +1043,7 @@ class Fuselage(AeroSandboxObject):
         known = [np.known_value(step) for step in steps]
         has_length = [k is None or bool(np.any(k != 0)) for k in known]
         curved = curved_intervals([xsec.crease for xsec in self.xsecs], has_length)
-        h = [np.linalg.norm(step) if l else 1.0 for step, l in zip(steps, has_length)]
+        h = [square_root(np.sum(step**2)) if l else 1.0 for step, l in zip(steps, has_length)]
         return h, curved, has_length
 
     def _xsec_on_curve(
