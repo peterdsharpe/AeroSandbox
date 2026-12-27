@@ -1,3 +1,4 @@
+import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -518,6 +519,75 @@ def _find_local_maxima(*samples) -> onp.ndarray:
     return onp.where(rank < counts, order, onp.argmax(Y, axis=0)).astype(float)
 
 
+def _fit_parabolas(X: onp.ndarray, Y: onp.ndarray):
+    """
+    For angles X [candidate, point, ...] evenly spaced along axis 1, and the lift Y there: the angle of the best one, its
+    lift, and the vertex and peak of the parabola through it and its neighbours, if the vertex lies between these.
+    """
+    best = onp.argmax(Y, axis=1)[:, None]
+    middle = onp.clip(best, 1, X.shape[1] - 2)
+    x0, x1, x2 = (onp.take_along_axis(X, middle + i, axis=1)[:, 0] for i in (-1, 0, 1))
+    y0, y1, y2 = (onp.take_along_axis(Y, middle + i, axis=1)[:, 0] for i in (-1, 0, 1))
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        bend = y0 - 2 * y1 + y2
+        vertex = x1 + (x1 - x0) * (y0 - y2) / (2 * bend)
+        peak = y1 - (y0 - y2) ** 2 / (8 * bend)
+    is_inside = (bend < 0) & (vertex > x0) & (vertex < x2)
+    best_X, best_Y = (onp.take_along_axis(Z, best, axis=1)[:, 0] for Z in (X, Y))
+    return best_X, best_Y, onp.where(is_inside, vertex, best_X), onp.where(is_inside, peak, best_Y), is_inside
+
+
+def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, samples: onp.ndarray) -> tuple:
+    """
+    `_find_maximum_of_lift()` for numbers, from plain runs of NeuralFoil only, all candidates in each: these cost about the
+    same for any number of points, and much less than one with derivatives.
+
+    Each candidate, a local maximum of the samples, gets 9 points across the angles to its neighbours. Then, each run puts
+    5 points around the vertex of the parabola through the best point of the last run and its neighbours, closer together:
+    a sixteenth as far apart after the first run, and then by the square of the spacing in degrees, times 4, as the error
+    of the vertex falls about with the square of the spacing. Where the best point is at the edge of a run, the maximum is
+    beyond it, and the next run is around it, as far apart. Once the spacing is below 1e-5 degrees, the peak of the last
+    parabola has the maximum to rounding errors of the lift. The result is the best of all lifts that were computed and
+    that peak: never below the sample, also where the lift falls off a cliff next to it. A maximum at 0 or 25 degrees is
+    the lift there.
+    """
+    lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
+    m, extra = peaks.shape[0], (1,) * (peaks.ndim - 1)
+
+    def run(X):  # The lift at angles X [candidate, point, ...], in one run
+        CLs = get_CLs([X[j, i] for j in range(m) for i in range(X.shape[1])])
+        return onp.reshape(onp.stack([onp.asarray(c, float) for c in CLs]), X.shape)
+
+    low, high = onp.fmax(peaks - 1, lowest), onp.fmin(peaks + 1, highest)
+    X = low[:, None] + (high - low)[:, None] * onp.linspace(0, 1, 9).reshape((1, 9, *extra))
+    spacing = (high - low) / 8
+    best_alpha = peaks
+    best_CL = onp.take_along_axis(samples, peaks.astype(int), axis=0)
+    is_done = onp.zeros(peaks.shape, bool)
+    offsets = (onp.arange(5) - 2).reshape((1, 5, *extra))
+    for i in range(30):  # It ends long before
+        Y = run(X)
+        index = onp.argmax(Y, axis=1)
+        alpha_here, CL_here, vertex, peak, is_inside = _fit_parabolas(X, Y)
+        best_alpha = onp.where(CL_here > best_CL, alpha_here, best_alpha)
+        best_CL = onp.fmax(best_CL, CL_here)
+        at_edge = (index == 0) | (index == X.shape[1] - 1)
+        at_end = at_edge & ((alpha_here == lowest) | (alpha_here == highest))
+        is_final = is_inside & ~at_edge & (spacing < 1e-5)
+        best_alpha = onp.where(is_final & ~is_done & (peak > best_CL), vertex, best_alpha)
+        best_CL = onp.where(is_final & ~is_done, onp.fmax(best_CL, peak), best_CL)
+        is_done = is_done | is_final | at_end
+        if onp.all(is_done):
+            break
+        shrinks = ~at_edge
+        spacing = onp.where(shrinks, spacing / 16 if i == 0 else onp.fmax(4 * spacing**2, 0.5e-5), spacing)
+        centre = onp.where(shrinks, vertex, alpha_here)
+        centre = onp.clip(centre, lowest + 2 * spacing, highest - 2 * spacing)
+        X = centre[:, None] + spacing[:, None] * offsets
+    choice = onp.argmax(best_CL, axis=0)[None]
+    return (onp.take_along_axis(best_alpha, choice, axis=0)[0], onp.take_along_axis(best_CL, choice, axis=0)[0])
+
+
 def _find_maximum_of_lift(
     get_CLs: Callable[[list], list], CLs: list[Vectorizable]
 ) -> tuple[Vectorizable, Vectorizable]:
@@ -567,6 +637,9 @@ def _find_maximum_of_lift(
                 same=lambda held, new, *_: onp.array_equal(held, new),
             )
         )
+
+    if is_numbers:
+        return _zoom_to_maximum(get_CLs, onp.stack(peaks), onp.stack(values))
 
     ### The maximum of the natural cubic spline through the samples, next to each of them
     shape = np.shape(values[0])
@@ -687,6 +760,78 @@ def _find_maximum_of_lift(
     return alpha, CL_max
 
 
+def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> Vectorizable:
+    """
+    `Cl_max_airfoil()` for arrays of an `Opti`, PyTorch or JAX with values: the angle of the maximum is found with numbers,
+    at each evaluation (in an `Opti`, as a black box without derivatives of its own), and gets its derivatives from the
+    implicit function theorem (`np.differentiate_root()`), from the slope of the lift there. So the maximum has exact first
+    and second derivatives, and the first ones are those of the lift at that angle (the envelope theorem). Where the maximum
+    is at 0 or 25 degrees, the angle stays there.
+
+    `inputs` are the 18 Kulfan parameters, the rotation and scale of a normalized airfoil, the Reynolds numbers and the
+    Mach numbers; `get_CL` gives the lift at angles, of these inputs.
+    """
+    n = np.length(inputs[-1])
+    lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
+
+    def solve(*numbers):  # The angles of the maxima, for numbers of the inputs
+        numbers = [onp.asarray(x, float) for x in numbers]
+        airfoil = copy.copy(kulfan_airfoil)
+        airfoil._blend = None
+        airfoil.upper_weights, airfoil.lower_weights = numbers[:8], numbers[8:16]
+        airfoil.leading_edge_weight, airfoil.TE_thickness = numbers[16], numbers[17]
+        delta_alpha, scale, Re, mach = numbers[18:]
+        Re, mach = onp.ravel(Re) * onp.ones(n), onp.ravel(mach) * onp.ones(n)
+
+        def get_CLs(angles):
+            alpha = onp.concatenate([onp.reshape(a, -1) for a in angles])
+            m = len(angles)
+            CL = airfoil.get_aero_from_neuralfoil(
+                alpha_deg=alpha + delta_alpha, Re=onp.tile(Re / scale, m), mach=onp.tile(mach, m)
+            )["CL"]
+            return list(onp.reshape(CL, (m, n)))
+
+        CLs = get_CLs([onp.full(n, a) for a in _ALPHAS_FOR_CL_MAX])
+        return _find_maximum_of_lift(get_CLs, CLs)[0]
+
+    if np.library_of(inputs) == "unsolved":
+        from aerosandbox.modeling.black_box import black_box
+
+        solutions = {}
+
+        def solve_vectors(scalars, conditions):  # The 20 scalar inputs, and the Reynolds and Mach numbers
+            # The solver evaluates the values, gradient and Hessian at the same point, each with this: solve once
+            key = onp.asarray(scalars, float).tobytes() + onp.asarray(conditions, float).tobytes()
+            if key not in solutions:
+                if len(solutions) > 8:
+                    solutions.clear()
+                solutions[key] = solve(*scalars, conditions[:n], conditions[n:])
+            return solutions[key]
+
+        angle = black_box(
+            solve_vectors,
+            n_in=[20, 2 * n],
+            n_out=n,
+            jacobian=lambda *_: [onp.zeros((n, 20)), onp.zeros((n, 2 * n))],
+        )(
+            np.stack([np.reshape(x, ()) for x in inputs[:20]]),
+            np.concatenate([np.reshape(x, -1) for x in inputs[20:]]),
+        )
+        angle = np.reshape(angle, -1) * onp.ones(n)
+    else:
+        angle = solve(*[np.get_value(x) for x in inputs])
+    inside = (np.get_value(angle) > lowest) & (np.get_value(angle) < highest)
+    angle = np.differentiate_root(
+        lambda x: np.where(
+            inside,
+            np.gradient_of(lambda a: np.sum(get_CL(a)), x, like=inputs[-2]),
+            x - np.stop_derivatives(x),
+        ),
+        angle,
+    )
+    return get_CL(angle)
+
+
 def Cl_max_airfoil(
     airfoil: "Airfoil",
     Re: Vectorizable,
@@ -737,6 +882,15 @@ def Cl_max_airfoil(
         normalized = airfoil._normalize_to_kulfan_airfoil()
         kulfan_airfoil = normalized["airfoil"]
         delta_alpha, scale = normalized["rotation_angle_deg"], normalized["scale_factor"]
+    # Only the lift is needed: NeuralFoil leaves out the pressures where the Mach number is known to be low
+    kulfan_airfoil = copy.copy(kulfan_airfoil)
+    kulfan_airfoil._only_forces = True
+    parameters = [
+        *(kulfan_airfoil.upper_weights[i] for i in range(8)),
+        *(kulfan_airfoil.lower_weights[i] for i in range(8)),
+        kulfan_airfoil.leading_edge_weight,
+        kulfan_airfoil.TE_thickness,
+    ]
 
     def get_Cl_max_from_neuralfoil(Re, mach):
         def get_CL(alpha):  # For n angles, or k angles for each of the n cases
@@ -751,6 +905,9 @@ def Cl_max_airfoil(
             CLs = np.reshape(get_CL(np.concatenate([np.reshape(a, -1) for a in angles])), (len(angles), n))
             return [CLs[i] for i in range(len(angles))]
 
+        inputs = [*parameters, delta_alpha, scale, Re * np.ones(n), mach * np.ones(n)]
+        if np.library_of(inputs) is not None and not np.any(np.isnan(np.get_value(np.ones(n) * Re))):
+            return _get_Cl_max_from_numbers(kulfan_airfoil, inputs, get_CL)
         CLs = np.reshape(get_CL(np.repeat(alphas, n)), (k, n))
         return _find_maximum_of_lift(get_CLs, [CLs[i] for i in range(k)])[1]
 
