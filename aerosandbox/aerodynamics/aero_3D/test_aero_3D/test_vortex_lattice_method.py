@@ -169,6 +169,52 @@ def test_control_surface_deflection_is_differentiable():
     assert sol(aero["CL"]) == pytest.approx(0.5, abs=1e-6)
 
 
+def test_hinge_moves_without_a_kink():
+    """
+    A chordwise node of the lattice is on each hinge line, so the lift changes smoothly as the hinge moves: on either side
+    of a node of the cosine spacing, its slope by the hinge's x/c was -0.27 and -0.40, where the panel that the hinge
+    crossed was deflected in part. Its derivatives are exact in an optimization, in PyTorch and in JAX. A hinge on a node
+    leaves the lattice as it is.
+    """
+    torch = pytest.importorskip("torch")
+    jax = pytest.importorskip("jax")
+
+    def analyze(hinge):
+        surface = asb.ControlSurface(hinge_point=hinge, deflection_deg=5)
+        return asb.VortexLatticeMethod(
+            _control_surface_airplane([surface] if hinge is not None else []),
+            asb.OperatingPoint(velocity=10, alpha_deg=2),
+            spanwise_resolution=2,
+            chordwise_resolution=10,
+        )
+
+    def get_CL(hinge):
+        return analyze(hinge).run()["CL"]
+
+    node = float(np.cosspace(0, 1, 11)[7])
+    step = 1e-6
+    slopes = []
+    for h0 in (node - 1e-3, node, node + 1e-3):
+        expected = (get_CL(h0 + step) - get_CL(h0 - step)) / (2 * step)
+        slopes.append(expected)
+        opti = asb.Opti()
+        h = opti.variable(init_guess=h0)
+        assert opti.debug.value(np.gradient_of(get_CL, h)) == pytest.approx(expected, rel=1e-5)
+        h = torch.tensor(h0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(h), h)
+        assert float(slope) == pytest.approx(expected, rel=1e-5)
+        with jax.enable_x64(True):
+            slope = jax.jit(jax.grad(get_CL))(h0)
+        assert float(slope) == pytest.approx(expected, rel=1e-5)
+    assert slopes[0] == pytest.approx(slopes[2], rel=0.02)
+
+    with_hinge, without = analyze(node), analyze(None)
+    with_hinge.run()
+    without.run()
+    for name in ("collocation_points", "vortex_centers", "areas"):
+        assert np.array_equal(getattr(with_hinge, name), getattr(without, name))
+
+
 @pytest.mark.parametrize("symmetric", [False, True])
 def test_flat_plate(symmetric):
     """
