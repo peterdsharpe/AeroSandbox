@@ -78,7 +78,7 @@ def _get_Cp_at_crest(
     side: str,
     kulfan_parameters: dict[str, Vectorizable],
     alpha: Vectorizable,
-    Cp: list[Vectorizable],
+    Cp: Vectorizable,
 ) -> Vectorizable:
     """
     Compute the pressure coefficient at the crest of one side of an airfoil: its point that is farthest from the chord
@@ -92,8 +92,8 @@ def _get_Cp_at_crest(
         The shape of the airfoil, as in `KulfanAirfoil.kulfan_parameters`. Each weight is a number, or a vector.
     alpha : Vectorizable
         Angle of attack [degrees].
-    Cp : list[Vectorizable]
-        The pressure coefficients on this side, at each `nf.bl_x_points`.
+    Cp : Vectorizable
+        The pressure coefficients on this side, at each `nf.bl_x_points` (the last axis), as NeuralFoil gives them.
     """
     import neuralfoil as nf
 
@@ -103,22 +103,23 @@ def _get_Cp_at_crest(
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
-    ys = _kulfan_mode_shapes(np.array(nf.bl_x_points)) @ np.concatenate(
-        [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
-    )  # A row for each x, and a column for each airfoil
+    x = np.array(nf.bl_x_points)
+    y = np.transpose(
+        _kulfan_mode_shapes(x)
+        @ np.concatenate(
+            [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
+        )
+    )  # A row for each airfoil, and a column for each x
+    y = (y[0] if n == 1 else y) + sign * x * np.expand_dims(
+        kulfan_parameters["TE_thickness"], -1
+    ) / 2
 
-    sin_alpha, cos_alpha = np.sind(alpha), np.cosd(alpha)
-    heights = []
-    for i, x in enumerate(nf.bl_x_points):
-        y = ys[i, 0] if n == 1 else np.reshape(ys[i, :], -1)
-        y = y + sign * x * kulfan_parameters["TE_thickness"] / 2
-        heights.append(sign * (y * cos_alpha - x * sin_alpha))
+    def by_x(value):  # A column, to go with each x
+        return np.expand_dims(value, -1)
 
-    crest_height = np.softmax(*heights, softness=0.0005)
-    return sum(
-        np.exp((height - crest_height) / 0.0005) * Cp_i
-        for height, Cp_i in zip(heights, Cp)
-    )
+    heights = sign * (y * by_x(np.cosd(alpha)) - x * by_x(np.sind(alpha)))
+    crest_height = np.softmax(heights, softness=0.0005, axis=-1)
+    return np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
 
 
 def _evaluate_neuralfoil(
@@ -162,12 +163,16 @@ def _evaluate_neuralfoil(
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
 
     if include_boundary_layer:
-        Cp_0 = {}  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
-        for side in ("upper", "lower"):
-            Cp = 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
-            Cp_0[side] = _split_stations(Cp)
-
-        aero["Cpmin"] = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
+        # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points` (the last axis)
+        Cp_0 = {
+            side: 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
+            for side in ("upper", "lower")
+        }
+        aero["Cpmin"] = np.softmin(
+            np.concatenate([Cp_0["upper"], Cp_0["lower"]], axis=-1),
+            softness=0.01,
+            axis=-1,
+        )
         aero["Cp_crest"] = np.softmin(
             *(
                 _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
