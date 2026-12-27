@@ -36,6 +36,33 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
     assert kulfan.max_camber() == pytest.approx(airfoil.max_camber(), abs=1e-5)
 
 
+def test_maxima_are_those_of_the_smooth_curves():
+    """
+    The maximum thickness and camber are the crests of the curves, so their slopes are continuous also where the
+    largest of the samples moves to the next point (here, at a shift of 0.0272).
+    """
+    kulfan = asb.KulfanAirfoil("naca2412")
+    dense = np.linspace(0, 1, 100001)
+    assert kulfan.max_thickness() == pytest.approx(
+        np.max(kulfan.local_thickness(dense)), abs=1e-10
+    )
+    assert kulfan.max_camber() == pytest.approx(
+        np.max(kulfan.local_camber(dense)), abs=1e-10
+    )
+
+    def max_thickness(shift):
+        weights = kulfan.upper_weights + np.array([0, shift, 0, 0, 0, 0, 0, 0])
+        parameters = {**kulfan.kulfan_parameters, "upper_weights": weights}
+        return asb.KulfanAirfoil(**parameters).max_thickness()
+
+    h = 1e-6
+    left, right = [
+        (max_thickness(0.0272 + h * i) - max_thickness(0.0272 + h * (i - 1))) / h
+        for i in (0, 1)
+    ]
+    assert left == pytest.approx(right, rel=1e-4)
+
+
 def test_operations_agree_with_those_on_coordinates():
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)

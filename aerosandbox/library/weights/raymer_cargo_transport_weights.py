@@ -26,6 +26,19 @@ import aerosandbox.tools.units as u
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
+def _thinnest(thickness_to_chord_ratios: list) -> float:
+    """
+    Return a smooth minimum of thickness-to-chord ratios: their mean, weighted by exp(-t / s), with s = 1% of their
+    mean. It is exact when all are equal, whatever their number, and lies between the thinnest and the mean: within a
+    few s of the thinnest, and closer the more the others are thicker than s. A hard minimum would have a kink where
+    two of them cross.
+    """
+    t = np.array(thickness_to_chord_ratios)
+    mean = np.mean(t)
+    weights = np.exp((mean - t) / (0.01 * mean))  # At most exp(100), for the thinnest
+    return np.sum(weights * t) / np.sum(weights)
+
+
 def _has_control_surfaces(wing: asb.Wing) -> bool:
     # Those of the last cross-section do not count, as in `Wing.control_surface_area()`.
     return any(len(xsec.control_surfaces) > 0 for xsec in wing.xsecs[:-1])
@@ -60,7 +73,8 @@ def mass_wing(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
         you can get from `wing.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum of those of the cross-sections: exact if they are all equal, and
+        otherwise close to the thinnest, which gives the highest mass.
     control_surface_area : float | None
         Total area of the control surfaces on the wing, including flaps [m^2]. If None, this is the
         area of the wing's `ControlSurface` objects, or, if it has none, 10% of the wing area. (The
@@ -73,7 +87,7 @@ def mass_wing(
         Wing mass [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
+        thickness_to_chord = _thinnest(
             [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
         )
 
@@ -201,7 +215,8 @@ def mass_vstab(
     thickness_to_chord : float | None
         Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
         you can get from `vstab.xsecs[0].airfoil.max_thickness()`.
-        If None, this uses the thinnest cross-section, which gives the highest mass.
+        If None, this uses a smooth minimum of those of the cross-sections: exact if they are all equal, and
+        otherwise close to the thinnest, which gives the highest mass.
 
     Returns
     -------
@@ -209,7 +224,7 @@ def mass_vstab(
         The mass of the vertical stabilizer [kg].
     """
     if thickness_to_chord is None:
-        thickness_to_chord = np.min(
+        thickness_to_chord = _thinnest(
             [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
         )
 
