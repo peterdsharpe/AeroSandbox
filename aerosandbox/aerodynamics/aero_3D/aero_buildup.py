@@ -260,6 +260,23 @@ def _evaluate_once(atmosphere: Atmosphere) -> Atmosphere:
     return atmosphere
 
 
+def _in_frame_order(airplane: Airplane) -> Airplane:
+    """
+    Return the airplane with each wing whose frames run against the order of its cross-sections
+    (`Wing._is_turned_over()`) given in the other order (`Wing._reversed()`). Positive twist is nose-up whatever the order
+    of a wing's cross-sections, so this is the same wing; the strips, the wake and the fins take a wing from its first
+    cross-section to its last, and a symmetric wing from its root. So a wing gives the same results in either order,
+    and a left panel is the left half of a symmetric wing.
+    """
+    wings = airplane.wings
+    turned_over = [wing._is_turned_over() for wing in wings]
+    if not any(turned_over):
+        return airplane
+    airplane = copy.copy(airplane)
+    airplane.wings = [wing._reversed() if t else wing for wing, t in zip(wings, turned_over)]
+    return airplane
+
+
 def _sum_induced_drag(D: list, sectional_loads: list, drag_direction_g) -> tuple:
     """Return the induced drag of a component, given for each section, and its force and moment in geometry axes."""
     D = np.stack(D)
@@ -565,8 +582,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis = copy.copy(self)
         analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
+        analysis.airplane = _in_frame_order(self.airplane)
         wing_aero_components = analysis._wings_aerodynamics(
-            self.airplane.wings, strips=self._wing_strips
+            analysis.airplane.wings, strips=self._wing_strips
         )
         fuselage_aero_components = [
             analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
