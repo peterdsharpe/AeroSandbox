@@ -184,8 +184,19 @@ class _Sweep:
             for i, g_i in pull_back(g):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                H = H + np.vecdot(((g * c)[:, None] * dx)[:, :, None], dy[:, None])
+                H = H + _outer_products((g * c)[:, None] * dx, dy)
         return H
+
+
+def _outer_products(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """
+    Return x @ y.T for each point, [point, input, input]. With more of these products than terms in each, a matrix product
+    takes less time than one dot product for each.
+    """
+    _, a, e = x.shape
+    if e <= a * a:
+        return x @ y.transpose(0, 2, 1)
+    return np.vecdot(x[:, :, None], y[:, None])
 
 
 class _JetVariable(NamedTuple):
