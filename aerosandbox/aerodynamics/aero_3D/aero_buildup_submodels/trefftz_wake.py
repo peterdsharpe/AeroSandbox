@@ -1331,9 +1331,9 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     # Its place along this wing: on the nearest panel, in the y-z plane
                     t_0 = onp.clip(onp.sum((end_0[1:] - a_0) * d_0, axis=1) / (onp.sum(d_0**2, axis=1) + 1e-300), 0, 1)
                     p = int(onp.argmin(onp.sum((a_0 + t_0[:, None] * d_0 - end_0[1:]) ** 2, axis=1)))
-                    t = np.clip(
-                        ((end[1] - a[p, 0]) * d[p, 0] + (end[2] - a[p, 1]) * d[p, 1]) / (d[p, 0] ** 2 + d[p, 1] ** 2 + 1e-300), 0, 1
-                    )
+                    # Along panel p's line, not clipped to the panel: where an optimizer takes the end past the panel's
+                    # end (p holds), u_f goes on with it, and the guard of the moves (below) returns the vertex smoothly
+                    t = ((end[1] - a[p, 0]) * d[p, 0] + (end[2] - a[p, 1]) * d[p, 1]) / (d[p, 0] ** 2 + d[p, 1] ** 2 + 1e-300)
                     fraction = (positions[p] + t * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
                     u_f = pn.angle_of(fraction)
                     if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move

@@ -2876,14 +2876,14 @@ def test_fin_off_the_plane_of_symmetry_on_a_tail():
     assert aero["Cl"] == pytest.approx(-0.00379, rel=0.12)
 
 
-def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x, z_fin=0.0):
+def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x, z_fin=0.0, semi_span=1.0):
     """A tail with a fin on it, as in `test_fin_off_the_plane_of_symmetry_on_a_tail`; `v` makes the fin's chord a variable."""
     airfoil = asb.Airfoil("naca0010")
     tail = asb.Wing(
         symmetric=True,
         xsecs=[
             asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, twist_deg=twist_deg, airfoil=airfoil),
-            asb.WingXSec(xyz_le=[0, 1, 0], chord=0.5 * taper, twist_deg=twist_deg, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0, semi_span, 0], chord=0.5 * taper, twist_deg=twist_deg, airfoil=airfoil),
         ],
     )
     fin = asb.Wing(
@@ -2940,6 +2940,27 @@ def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     aero = asb.AeroBuildup(_tail_and_fin(y_fin, twist_deg=-1.0, taper=0.6, v=lambda x: opti.variable(init_guess=x)), op).run()
     for key in ("CL", "CY", "Cl", "Cm", "Cn"):
         assert opti.debug.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-10, abs=1e-12)
+
+
+def test_fin_on_a_tail_whose_span_is_a_parameter_past_the_panel_of_its_build():
+    """
+    With the tail's semi-span a parameter, built at 1, the fin at 0.3 lies between the tail's vertices 1 and 2, on its
+    panel 1; at the semi-span 0.3 / sin(pi / 8) it passes vertex 2, onto panel 2. The model holds the panel
+    (`trefftz_wake._tee_layouts`), and the fin's place goes on along its line, so on both sides of vertex 2 it is the model
+    of the same airplane with numbers. Before, its place was clipped to the panel's end: the moved vertex stayed while
+    the fin moved on, and the slope of CL in the semi-span was 0.66 on one side of the vertex and 0.08 on the other,
+    where NumPy's is 0.073 on both.
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    opti = asb.Opti()
+    semi_span = opti.parameter(1.0)
+    aero = asb.AeroBuildup(_tail_and_fin(0.3, twist_deg=-1.0, taper=0.6, semi_span=semi_span), op).run()
+    at_vertex = 0.3 / np.sin(np.pi / 8)
+    for b in (at_vertex - 1e-3, at_vertex, at_vertex + 1e-3):
+        opti.set_value(semi_span, b)
+        with_numbers = asb.AeroBuildup(_tail_and_fin(0.3, twist_deg=-1.0, taper=0.6, semi_span=b), op).run()
+        for key in ("CL", "CY", "Cl", "Cn"):
+            assert opti.value(aero[key]) == pytest.approx(with_numbers[key], rel=1e-9, abs=1e-12)
 
 
 def test_fins_on_two_tails_in_any_order():
