@@ -10,6 +10,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _add_velocity_field,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
@@ -134,6 +135,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        *,
+        added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
         Initialize a VortexLatticeMethod analysis.
@@ -225,6 +228,22 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
             only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
+        added_velocity : Callable[[np.ndarray], np.ndarray] | None
+            The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
+            in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function that takes
+            points, an array of shape (..., 3) in geometry axes [m], and returns the added velocity there, in the same
+            shape, in geometry axes [m/s]. (The freestream at a small angle of attack is about [velocity, 0, 0]; an
+            upwash has a positive z.) It is the same for all operating points of a batch. It counts wherever the
+            freestream does: in the boundary conditions at the collocation points, in the forces on the vortices, in
+            the direction of the drag from the wake (that of the wind each panel meets), and in the profile drag and
+            `get_spanwise_loads()`. So a uniform field gives the same loads as the same change of the freestream. The
+            rotation of `op_point` acts like the field `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`,
+            except that its drag from the wake keeps the direction of the freestream. The trailing vortices keep
+            their direction (see `align_trailing_vortices_with_wind`), and the Prandtl-Glauert factor follows the
+            Mach number of `op_point`. The derivatives are exact, also by the variables of an `Opti` and the tensors
+            of PyTorch or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such
+            as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By
+            default, there is none.
         """
         super().__init__()
 
@@ -239,6 +258,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.verbose = verbose
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
+        self.added_velocity = added_velocity
         self.chordwise_resolution = chordwise_resolution
         self.chordwise_spacing_function = chordwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
@@ -615,11 +635,16 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 sum(
                     np.multiply(velocity, normal)
                     for velocity, normal in zip(
-                        _compute_freestream_velocities(
-                            op_point,
-                            np.add(
-                                self.collocation_points, -wide(np.array(self.xyz_ref))
+                        _add_velocity_field(
+                            _compute_freestream_velocities(
+                                op_point,
+                                np.add(
+                                    self.collocation_points,
+                                    -wide(np.array(self.xyz_ref)),
+                                ),
                             ),
+                            self.added_velocity,
+                            self.collocation_points,
                         ),
                         normals,
                     )
@@ -721,6 +746,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 vortex_strengths=strengths,
                 centers=self.vortex_centers,
                 induced_velocities=[x[:, start:stop] for x in induced_velocities],
+                added_velocity=self.added_velocity,
             )
 
             # The drag that each wing causes by itself is more accurate in its wake far downstream. But
@@ -741,6 +767,28 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     -1, 0, 0, from_axes="wind", to_axes="geometry"
                 )
             ]
+            if self.added_velocity is not None:
+                # Along the wind that each panel meets. Its speed is a sum of squares, along the freestream and across
+                # it, which can't round below zero where the field cancels the freestream. With a field of zero, this
+                # is the freestream's direction, bit for bit above 1e-7 m/s, as the square root of a square is exact.
+                # The added number keeps it smooth where the air stands still, as in a hover with a slipstream.
+                field = _add_velocity_field(
+                    [np.zeros((len(self.vortex_centers), 1))] * 3,
+                    self.added_velocity,
+                    self.vortex_centers,
+                )
+                speed = _wide(op_point.velocity, op_point)
+                along = _dot(field, drag_direction)
+                across = [
+                    y - np.multiply(along, x) for x, y in zip(drag_direction, field)
+                ]
+                onset_speed = np.sqrt(
+                    (speed + along) ** 2 + _dot(across, across) + 1e-30
+                )
+                drag_direction = [
+                    np.multiply(x, speed / onset_speed) + y / onset_speed
+                    for x, y in zip(drag_direction, field)
+                ]
             near_field_drag = np.multiply(
                 strengths, _dot(near_field_drag_vectors, drag_direction)
             )
@@ -766,6 +814,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 left_trailing_edge_vertices=self._left_wake_vertices,
                 right_trailing_edge_vertices=self._right_wake_vertices,
                 vortex_strengths=strengths,
+                added_velocity=self.added_velocity,
             )
 
             solutions.append(
@@ -989,11 +1038,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             for speed in (1, self.op_point.velocity)
         ]  # Direction the wind is GOING TO, in geometry axes coordinates
         self.freestream_velocities = pack(
-            _compute_freestream_velocities(
-                self.op_point,
-                np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+            _add_velocity_field(
+                _compute_freestream_velocities(
+                    self.op_point,
+                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+                ),
+                self.added_velocity,
+                self.collocation_points,
             )
-        )  # The freestream velocity at each panel's collocation point
+        )  # The freestream velocity at each panel's collocation point, with `added_velocity`
         self.forces_geometry = pack(forces)
         self.moments_geometry = pack(moments)
 
@@ -1129,8 +1182,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         V_induced = self.get_induced_velocity_at_points(points)
 
         freestream_velocities = np.concatenate(
-            _compute_freestream_velocities(
-                self.op_point, np.add(points, -wide(np.array(self.xyz_ref)))
+            _add_velocity_field(
+                _compute_freestream_velocities(
+                    self.op_point, np.add(points, -wide(np.array(self.xyz_ref)))
+                ),
+                self.added_velocity,
+                points,
             ),
             axis=1,
         )
