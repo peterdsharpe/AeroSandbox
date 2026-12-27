@@ -118,15 +118,17 @@ class Fuselage(AeroSandboxObject):
 
             * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
               of the sections, on knots spaced by the distances between the centers, whose tangent at a section is the
-              central difference from the section before to the one after. Its tangent is continuous across each
+              mean of the slopes on both sides, each weighted by its squared length (on even spacing, the central
+              difference). Its tangent is continuous across each
               section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the curve
               leaves the straight line between two sections by less than 2/3 of the range of the values of the 4
               sections around it. A section with `crease=True` makes the intervals next to it straight: at an end,
               the interval next to it; inside, a kink between two straight intervals. The curves beyond meet a
               straight interval tangentially. Give a step (two sections close together, with different sizes)
               `crease=True` on both of its sections, or the curves next to it round it off. Two sections at the same
-              place (such as a flat end) are joined straight, and the curve ends there, as at the nose or the tail:
-              the parabola through the end and its neighbour, with the tangent there.
+              place (such as a flat end) make a flat face, and the curves on its sides end there, each in its own
+              direction (by the same formula: no special case). At the nose and the tail, the curve is the
+              parabola through the end and its neighbour, with the tangent there.
 
               The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
               the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
@@ -1049,19 +1051,16 @@ class Fuselage(AeroSandboxObject):
 
     def _curve_of_loft(self) -> tuple | None:
         """
-        For a smooth loft, the knot length of each section (interval), which sections curve, and which have a length,
-        the arguments of `aerosandbox.geometry._loft.weights()`; None for a straight one.
+        For a smooth loft, the squared knot length of each section (interval) and which sections curve, the arguments
+        of `aerosandbox.geometry._loft.weights()`; None for a straight one.
         """
         if self.loft != "smooth":
             return None
         from aerosandbox.geometry._loft import curved_intervals
 
-        steps = [b.xyz_c - a.xyz_c for a, b in zip(self.xsecs[:-1], self.xsecs[1:])]
-        known = [np.known_value(step) for step in steps]
-        has_length = [k is None or bool(np.any(k != 0)) for k in known]
-        curved = curved_intervals([xsec.crease for xsec in self.xsecs], has_length)
-        h = [square_root(np.sum(step**2)) if l else 1.0 for step, l in zip(steps, has_length)]
-        return h, curved, has_length
+        curved = curved_intervals([xsec.crease for xsec in self.xsecs])
+        h2 = [np.sum((b.xyz_c - a.xyz_c) ** 2) for a, b in zip(self.xsecs[:-1], self.xsecs[1:])]
+        return h2, curved
 
     def _xsec_on_curve(
         self, curve: tuple, index: int, u, stacked: "FuselageXSec"

@@ -333,14 +333,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         """
         wings = []
         for i, wing in enumerate(self.airplane.wings):
-            n_sections = len(wing.xsecs) - 1
+            # A smooth wing (as placed, its straight pieces) is divided along its curve, by its own cross-sections
+            n_sections = len((wing if wing._curve is None else wing._curve).xsecs) - 1
             ratio = -(-self.spanwise_resolution // n_sections)  # Rounded up
             if ratio > 1:
                 wing = wing.subdivide_sections(ratio)
             wings.append(wing)
             if i == self.wing:
                 n_xsecs = n_sections + 1
-                beam_ratio = max(ratio, 1)
+                beam_ratio = (len(wing.xsecs) - 1) // n_sections  # Strips per cross-section given
         wing = wings[self.wing]
         n = len(wing.xsecs) - 1
 

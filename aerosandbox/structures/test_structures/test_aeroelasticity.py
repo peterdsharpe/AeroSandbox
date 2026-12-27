@@ -193,6 +193,40 @@ def test_natural_frequencies():
     assert frequencies[:3] == pytest.approx(exact, rel=0.02)
 
 
+def test_smooth_wing_gets_the_strips_it_asks_for():
+    """
+    A smooth wing, given by 3 cross-sections, is divided along its curve into as many strips as asked for (and at
+    least its 4 pieces per section), and takes a stiffness for each cross-section given. Its shape is straight here,
+    so it vibrates as the straight wing does.
+    """
+
+    def analysis(loft, resolution):
+        wing = asb.Wing(
+            symmetric=True,
+            loft=loft,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=symmetric_airfoil)
+                for y in (0, 2.5, 5)
+            ],
+        )
+        return asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=[1e5, 1e5, 1e5],
+            GJ=4e4,
+            axis_x_over_c=0.4,
+            mass_per_length=8.0,
+            pitch_inertia_per_length=0.5,
+            spanwise_resolution=resolution,
+        )
+
+    for resolution, strips in ((16, 16), (2, 8)):
+        beam = analysis("smooth", resolution)._make_beam()
+        assert beam.n == strips and beam.xsecs == [0, strips // 2, strips]
+    smooth, straight = (analysis(loft, 16)._make_flutter_model()[1] for loft in ("smooth", "straight"))
+    assert smooth[:3] == pytest.approx(straight[:3], rel=1e-9)
+
+
 @pytest.mark.parametrize("sweep", [0, 40])
 def test_vibration_in_slow_air(sweep):
     """

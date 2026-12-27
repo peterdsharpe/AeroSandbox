@@ -2,24 +2,26 @@
 The curve of a smooth loft (`Wing(loft="smooth")`, `Fuselage(loft="smooth")`) through the cross-sections.
 
 Each number of a cross-section's placement follows a cubic Hermite curve through the sections, on knots spaced by the
-distances between their origins. The tangent at a section is the central difference over the intervals on both sides
-(the change from the section before to the one after, over their knot distance), so the curve is C1 and local: a point
-between sections i and i + 1 is a blend of sections i - 1 to i + 2. The blend is linear in the sections' values, with
-weights that sum to 1 and are 1 and 0 at the sections, so the curve passes through each section, and the weights are
-formulas of the distances, smooth in them: exact derivatives in every array library, without a branch on a value.
+distances between their origins. The tangent at a section is the mean of the slopes of the intervals on both sides,
+each weighted by its squared length: m = (h_a^2 d_a + h_b^2 d_b) / (h_a^2 + h_b^2), with h the knot lengths and d the
+slopes. On even knots, this is the central difference; next to an interval that shrinks to nothing (a step), it tends to
+the other interval's own slope, so a step becomes a flat face, where each side ends in its own direction, by the same
+formula in every library. The curve is C1 and local: a point between sections i and i + 1 is a blend of sections i - 1
+to i + 2. The blend is linear in the sections' values, with weights that sum to 1 and are 1 and 0 at the sections, so
+the curve passes through each section, and the weights are formulas of the squared distances, smooth in them: exact
+derivatives in every array library, without a branch on a value.
 
-An interval curves only if it has a length and neither of its sections is a crease. Where a curved interval meets a
-straight one, it takes its direction (G1). At an end of the part (a tip, the root of a symmetric wing, or next to an
-interval without length), the curved interval is the parabola through the end and its neighbour with the tangent there.
-A curved interval with two such ends is straight.
+An interval curves unless one of its sections is a crease. Where a curved interval meets a straight one, it takes its
+direction (G1). At an end of the part (a tip, the root of a symmetric wing), the curved interval is the parabola through
+the end and its neighbour with the tangent there. A curved interval with two such ends is straight.
 
-The tangents enter as h * m, the knot length of the interval times the tangent, and each is a blend of changes of the
-values with weights of at most 1 (at most (1 + sqrt(2)) / 2 next to a straight interval). So for any spacing of the
-sections, also a step (two sections close together, with different sizes), the curve leaves the straight line between
-two sections by at most 4 (3 + sqrt(2)) / 27 < 2/3 of the range of the values of the 4 sections around it: the cubic
-Hermite basis functions of the tangents are at most 4/27 in size. (Bessel's tangent, that of the parabola through a
-section and its neighbours, is more accurate on uneven spacing, but unbounded next to a step: a chord of 100 m from one
-of 1 m and 0.6 m, 1 mm apart.)
+The tangents enter as h * m, the knot length of the interval times the tangent, a blend of changes of the values whose
+weights are at most 1. So for any spacing of the sections, also a step, the curve leaves the straight line between two
+sections by at most 4 (3 + sqrt(2)) / 27 < 2/3 of the range of the values of the 4 sections around it: the cubic
+Hermite basis functions of the tangents are at most 4/27 in size, and h * m differs from the interval's own change by
+at most (1 + sqrt(2)) / 2 of that range inside, (3 + sqrt(2)) / 2 next to a straight interval. (Bessel's tangent, that
+of the parabola through a section and its neighbours, is more accurate on uneven spacing, but unbounded next to a
+step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 """
 
 import functools
@@ -28,7 +30,7 @@ from typing import Any, Callable, ParamSpec, Sequence, TypeVar
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry.common import nonzero
+from aerosandbox.geometry.common import nonzero, square_root
 from aerosandbox.numpy.typing import Scalar
 
 P = ParamSpec("P")
@@ -46,29 +48,29 @@ GAUSS_NODES, GAUSS_WEIGHTS = onp.polynomial.legendre.leggauss(5)
 GAUSS_NODES, GAUSS_WEIGHTS = (GAUSS_NODES + 1) / 2, GAUSS_WEIGHTS / 2
 
 
-def curved_intervals(
-    creases: Sequence[bool], has_length: Sequence[bool]
-) -> list[bool]:
-    """Which intervals curve: those with a length, whose sections are not creases."""
-    return [
-        bool(length) and not (a or b)
-        for a, b, length in zip(creases[:-1], creases[1:], has_length)
-    ]
+def curved_intervals(creases: Sequence[bool]) -> list[bool]:
+    """Which intervals curve: those whose sections are not creases."""
+    return [not (a or b) for a, b in zip(creases[:-1], creases[1:])]
 
 
-def _tangent(i, j, h, curved, has_length) -> dict | None:
+def _tangent(i, j, h2, curved) -> dict | None:
     """
     The tangent at section j, an end of the curved interval i, times the knot length of interval i, as weights of the
-    sections (on the change of a value, so that a step is bounded); None at an end of the curve.
+    sections (on the change of a value, so that a step is bounded); None at an end of the part. `h2`: the squared knot
+    length of each interval.
     """
     k = i - 1 if j == i else i + 1  # The interval on the other side of section j
-    if not 0 <= k < len(curved) or not (curved[k] or has_length[k]):
+    if not 0 <= k < len(curved):
         return None
-    if curved[k]:  # The central difference over both intervals
-        f = h[i] / nonzero(h[i] + h[k])
-        return {j + 1: f, j - 1: -f}
+    both = square_root(h2[i] * h2[k])  # The product of the two knot lengths
+    total = nonzero(h2[i] + h2[k])
+    if curved[k]:  # The slopes of both intervals, each weighted by its squared length
+        tangent = {i + 1: h2[i] / total, i: -h2[i] / total}
+        tangent[k + 1] = tangent.get(k + 1, 0.0) + both / total
+        tangent[k] = tangent.get(k, 0.0) - both / total
+        return tangent
     # The direction of the straight interval (G1), as fast as it is (C1) where it is as long or much longer
-    f = h[i] * (h[i] + h[k]) / nonzero(h[i] ** 2 + h[k] ** 2)
+    f = (h2[i] + both) / total
     return {k + 1: f, k: -f}
 
 
@@ -81,9 +83,8 @@ def _other_end_of_parabola(tangent: dict, i: int) -> dict:
 
 
 def weights(
-    h: Sequence[Scalar],
+    h2: Sequence[Scalar],
     curved: Sequence[bool],
-    has_length: Sequence[bool],
     i: int,
     u: "float | onp.ndarray",
     derivative: bool = False,
@@ -95,12 +96,10 @@ def weights(
 
     Parameters
     ----------
-    h : Sequence[Scalar]
-        The knot length of each interval: the distance between the origins of its sections.
+    h2 : Sequence[Scalar]
+        The squared knot length of each interval: the squared distance between the origins of its sections.
     curved : Sequence[bool]
         Which intervals curve; see `curved_intervals()`.
-    has_length : Sequence[bool]
-        Which intervals have a length.
     """
     if derivative:
         h00, h10, h01, h11 = 6 * u * u - 6 * u, 3 * u * u - 4 * u + 1, 6 * u - 6 * u * u, 3 * u * u - 2 * u
@@ -109,7 +108,7 @@ def weights(
         h01, h11 = 3 * u**2 - 2 * u**3, u**3 - u**2
     if not curved[i]:
         return {i: -1.0, i + 1: 1.0} if derivative else {i: 1 - u, i + 1: u}
-    start, end = (_tangent(i, j, h, curved, has_length) for j in (i, i + 1))
+    start, end = (_tangent(i, j, h2, curved) for j in (i, i + 1))
     line = {i + 1: 1.0, i: -1.0}
     if start is None:
         start = line if end is None else _other_end_of_parabola(end, i)

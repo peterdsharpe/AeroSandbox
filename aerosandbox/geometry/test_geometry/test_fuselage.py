@@ -535,7 +535,7 @@ def test_volume_and_wetted_area_match_mesh(seed):
 
 def test_smooth_loft_of_an_ellipsoid():
     """
-    Through 7 sections of an ellipsoid of revolution, a smooth loft has a volume 16 times closer to the ellipsoid's
+    Through 7 sections of an ellipsoid of revolution, a smooth loft has a volume 12 times closer to the ellipsoid's
     than a straight one, and a wetted area 7 times closer. They are the curve's: its pieces converge on them. The analyses see the
     pieces, also of a mirror image on a turned frame.
     """
@@ -561,7 +561,7 @@ def test_smooth_loft_of_an_ellipsoid():
         x[0],
         x[-1],
     )[0]
-    for method, exact, ratio in (("volume", volume, 15), ("area_wetted", area, 6)):
+    for method, exact, ratio in (("volume", volume, 12), ("area_wetted", area, 6)):
         error = getattr(smooth, method)() - exact
         assert abs(error) < abs(getattr(straight, method)() - exact) / ratio, method
         errors = [
@@ -584,7 +584,7 @@ def test_smooth_loft_of_an_ellipsoid():
 
 
 def test_smooth_loft_behind_a_flat_nose():
-    """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, also where its length is unknown."""
+    """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, the same in every library."""
     jax = pytest.importorskip("jax")
     jax.config.update("jax_enable_x64", True)
 
@@ -599,6 +599,12 @@ def test_smooth_loft_behind_a_flat_nose():
 
     for cap in (0.0, 1e-3):
         widths = [x.width for x in body(cap).subdivide_sections(8).xsecs]
-        assert max(widths) < 0.8 and min(widths) >= 0, cap
-        assert body(cap).volume() == pytest.approx(0.63, rel=0.05), cap
-    assert np.isfinite(jax.jit(lambda length: body(0.0, length).volume())(2.0))
+        assert max(widths) < 0.73 and min(widths) >= 0, cap
+        assert body(cap).volume() == pytest.approx(0.61, rel=0.01), cap
+    # The same where the length of the nose is not known in advance
+    volume = body(0.0).volume()
+    assert jax.jit(lambda length: body(0.0, length).volume())(2.0) == pytest.approx(volume, rel=1e-12)
+    opti = asb.Opti()
+    length = opti.variable(init_guess=2.0)
+    opti.subject_to(length == 2.0)
+    assert opti.solve(verbose=False)(body(0.0, length).volume()) == pytest.approx(volume, rel=1e-12)

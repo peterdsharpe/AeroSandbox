@@ -973,19 +973,19 @@ def test_curve_of_a_smooth_loft():
     """
     from aerosandbox.geometry._loft import curved_intervals, weights, blend
 
-    def value(h, curved, q, i, u, derivative=False):
-        return blend(weights(h, curved, [True] * len(h), i, u, derivative), q)
+    def value(h, curved, q, i, u, derivative=False):  # From the knot lengths h
+        return blend(weights([x**2 for x in h], curved, i, u, derivative), q)
 
     h = [1.0, 0.5, 2.0, 1.5]
     q = np.array([0.3, -1.0, 2.0, 0.5, 1.2])
-    curved = curved_intervals([False] * 5, [True] * 4)
+    curved = curved_intervals([False] * 5)
     assert curved == [True] * 4
     for i in range(4):
         for u, at in ((0.0, i), (1.0, i + 1)):  # Rows of the identity at the sections
-            w = weights(h, curved, [True] * 4, i, u)
+            w = weights([x**2 for x in h], curved, i, u)
             assert {j: c for j, c in w.items() if c != 0} == {at: 1.0}
         for u in (0.3, 0.8):
-            assert sum(weights(h, curved, [True] * 4, i, u).values()) == pytest.approx(1)
+            assert sum(weights([x**2 for x in h], curved, i, u).values()) == pytest.approx(1)
     for i in range(3):  # C1: the same slope by the knots on both sides of a section
         assert value(h, curved, q, i, 1.0, True) / h[i] == pytest.approx(
             value(h, curved, q, i + 1, 0.0, True) / h[i + 1]
@@ -1000,7 +1000,7 @@ def test_curve_of_a_smooth_loft():
 
     # A crease at section 1: intervals 0 and 1 are straight, and interval 2 starts in the direction of interval 1
     points = np.array([[0, 0], [1, 0.2], [2, 0.6], [2.5, 1.5], [2.6, 2.5]])
-    curved = curved_intervals([False, True, False, False, False], [True] * 4)
+    curved = curved_intervals([False, True, False, False, False])
     assert curved == [False, False, True, True]
     assert value(h, curved, points, 0, 0.5) == pytest.approx(points[:2].mean(axis=0))
     start, straight = value(h, curved, points, 2, 0.0, True), points[2] - points[1]
@@ -1010,6 +1010,13 @@ def test_curve_of_a_smooth_loft():
         value(h, curved, points, 3, 0.0, True) / h[3]
     )
 
+    # Next to an interval without length, the slope of the interval itself: a step ends the curve, with no special case
+    curved = curved_intervals([False] * 5)
+    stepped = [1.0, 0.0, 2.0, 1.5]
+    assert value(stepped, curved, q, 2, 0.0, True) == pytest.approx(q[3] - q[2])
+    assert value(stepped, curved, q, 0, 1.0, True) == pytest.approx(q[1] - q[0])
+    assert value(stepped, curved, q, 1, 0.5) == pytest.approx((q[1] + q[2]) / 2)
+
     # Any spacing, also a step of 1e-9 or nothing between two sections of different values
     rng = np.random.default_rng(0)
     u = np.linspace(0, 1, 101)
@@ -1018,9 +1025,9 @@ def test_curve_of_a_smooth_loft():
         h[rng.integers(5)] = 0.0 if trial % 3 == 0 else h[0]
         q = rng.normal(size=6)
         creases = list(rng.random(6) < 0.2)
-        curved = curved_intervals(creases, [True] * 5)
+        curved = curved_intervals(creases)
         for i in range(5):
-            w = weights(h, curved, [True] * 5, i, u)
+            w = weights([x**2 for x in h], curved, i, u)
             line = (1 - u) * q[i] + u * q[i + 1]
             around = q[max(i - 1, 0) : i + 3]
             assert np.all(np.isfinite(blend(w, q)))
@@ -1101,9 +1108,9 @@ def test_smooth_loft_of_an_elliptic_wing():
 
 def test_smooth_loft_of_a_step_in_chord():
     """
-    A chord step: two sections close together, or at the same place. The curve stays between the chords nearby, as
-    the weights are bounded for any spacing; at the same place, given as numbers, the curve ends there. Under
-    `jax.jit()`, where that place is unknown, it stays finite.
+    A chord step: two sections close together, or at the same place. The curve stays within the chords nearby, as
+    the weights are bounded for any spacing, and at the same place, each side ends there in its own direction: the
+    same in NumPy, `jax.jit()` and `Opti`, where that place is not known in advance.
     """
     jax = pytest.importorskip("jax")
     jax.config.update("jax_enable_x64", True)
@@ -1120,9 +1127,14 @@ def test_smooth_loft_of_a_step_in_chord():
 
     for gap in (0.0, 1e-3, 1e-1):
         chords = [x.chord for x in wing(gap).subdivide_sections(8).xsecs]
-        assert 0.4 < min(chords) and max(chords) < 1.15, gap
-    assert wing(0.0).area() == pytest.approx(3.1, rel=1e-12)  # Both sides straight
-    assert np.isfinite(jax.jit(lambda span: wing(0.0, span).area())(2.0))
+        assert 0.5 - 1e-12 < min(chords) and max(chords) < 1.02, gap
+    area = wing(0.0).area()
+    assert area == pytest.approx(3.1, rel=1e-12)  # Both sides take their own straight direction
+    assert jax.jit(lambda span: wing(0.0, span).area())(2.0) == pytest.approx(area, rel=1e-12)
+    opti = asb.Opti()
+    span = opti.variable(init_guess=2.0)
+    opti.subject_to(span == 2.0)
+    assert opti.solve(verbose=False)(wing(0.0, span).area()) == pytest.approx(area, rel=1e-12)
 
 
 def test_a_straight_loft_and_creases_are_ruled():
@@ -1146,7 +1158,7 @@ def test_a_straight_loft_and_creases_are_ruled():
 def test_smooth_loft_of_a_blended_winglet():
     """
     A 4 m panel, a blend of 0.6 m radius and a 0.8 m winglet, as 5 sections: with creases at the root and the tip,
-    the panel and the winglet stay straight, and the leading edge is within 1.2 mm of the true shape (not 39 mm).
+    the panel and the winglet stay straight, and the leading edge is within 1.2 mm of the true shape (not 19 mm).
     """
     R, Y0, H = 0.6, 4.0, 0.8
     angles = np.array([0, np.pi / 4, np.pi / 2])
@@ -1182,7 +1194,7 @@ def test_smooth_loft_of_a_blended_winglet():
 
     creased = winglet((0, 4))
     assert off_true_shape(creased) < 1.2e-3
-    assert off_true_shape(winglet(())) > 0.03
+    assert off_true_shape(winglet(())) > 0.015
     pieces = creased.subdivide_sections(4).xsecs
     assert all(x.xyz_le[2] == 0 for x in pieces[:5])  # The panel is straight
     assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet

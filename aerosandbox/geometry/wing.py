@@ -136,15 +136,16 @@ class Wing(AeroSandboxObject):
 
             * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
               of the sections, on knots spaced by the distances between the leading edges, whose tangent at a section
-              is the central difference from the section before to the one after. Its tangent is continuous across
+              is the mean of the slopes on both sides, each weighted by its squared length (on even spacing, the
+              central difference). Its tangent is continuous across
               each section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the
               curve leaves the straight line between two sections by less than 2/3 of the range of the values of the
               4 sections around it. A section with `crease=True` makes the intervals next to it straight: at the root
               or the tip, the interval next to it (a straight panel before a blended winglet); inside, a kink between
               two straight intervals. The curves beyond meet a straight interval tangentially. Give a step (two
               sections close together, with different chords or airfoils) `crease=True` on both of its sections, or
-              the curves next to it round it off. Two sections at the same place are an end of the curve, as a tip
-              is. The root of a symmetric wing is an end of the curve, too: the curve is not smoothed across the
+              the curves next to it round it off. Two sections at the same place make a flat step, and the curves
+              on its sides end there, each in its own direction (by the same formula: no special case). The root of a symmetric wing is an end of the curve, too: the curve is not smoothed across the
               mirror plane, so the two halves can meet at an angle (dihedral), and the interval next to the root still
               curves. At an end, the curve is the parabola through the end and its neighbour, with the tangent there.
 
@@ -1775,20 +1776,16 @@ class Wing(AeroSandboxObject):
 
     def _curve_of_loft(self) -> tuple | None:
         """
-        For a smooth loft, the knot length of each section (interval), which sections curve, and which have a span,
-        the arguments of `aerosandbox.geometry._loft.weights()`; None for a straight one.
+        For a smooth loft, the squared knot length of each section (interval) and which sections curve, the arguments
+        of `aerosandbox.geometry._loft.weights()`; None for a straight one.
         """
         if self.loft != "smooth":
             return None
         from aerosandbox.geometry._loft import curved_intervals
 
-        has_span = [self._section_has_span(i) for i in range(len(self.xsecs) - 1)]
-        curved = curved_intervals([xsec.crease for xsec in self.xsecs], has_span)
-        h = [
-            square_root(np.sum((b.xyz_le - a.xyz_le) ** 2)) if span else 1.0
-            for a, b, span in zip(self.xsecs[:-1], self.xsecs[1:], has_span)
-        ]
-        return h, curved, has_span
+        curved = curved_intervals([xsec.crease for xsec in self.xsecs])
+        h2 = [np.sum((b.xyz_le - a.xyz_le) ** 2) for a, b in zip(self.xsecs[:-1], self.xsecs[1:])]
+        return h2, curved
 
     def _integrate_on_curve(
         self, sectional, integrand: Callable[[dict], Any], span_type: str = "yz"
