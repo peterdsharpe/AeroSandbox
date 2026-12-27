@@ -1278,12 +1278,16 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
     The structure (which end, on which wing, on which of its panels, in which interval k) is decided from the values: in
     an optimization, from the initial guess, and it holds (as `Wing._span_sign`). The place u_f, x and w follow the
     geometry by formulas, so that a model with variables gives the same results as with their values. A moved vertex
-    moves by 1 - S(6 |d| - 5) of the way to u_f, with d = N u_f - (its own index): all the way wherever its layout has
-    weight (|d| <= 5/6), and not at all from a panel away, where an optimizer may take the end: so no layout ever has a
-    panel narrower than a sixth of its width.
+    moves by T (1 - S(6 |d| - 5)) of the way to u_f, with T the T's weight (how far the end is on the wing, `_junctions`)
+    and d = N u_f - (its own index): all the way wherever its layout has weight (|d| <= 5/6) and the end is on the wing,
+    and not at all from a panel away, where an optimizer may take the end, or where the end leaves the wing (as its
+    vortices move by T, `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width, and the
+    results are C-infinity where an end leaves the wing (T is C-infinity, and 0 with all its derivatives there). A T is
+    left out only where its weight is known to be 0.
 
     Returns, for each wing with a T, (layout A, layout B, w); a layout is ({wing: [(vertex, u), ...]}, (wing,)) for moved
-    vertices and moved vortices. On each wing, of its T's, the one nearest to its first vertex in u (both drawings
+    vertices and moved vortices. On each wing, of its T's (of those with weight at the values, if any), the one nearest
+    to its first vertex in u (both drawings
     of twin fins on a symmetric tail are one T; the others keep today's layout): so the result is the same in any order of
     the wings. Only for today's (plain) panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
     plane of symmetry keeps today's layout.
@@ -1317,7 +1321,7 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     u_f = 0.0  # On the plane of symmetry: at the root (its moves are by the T's weight, whatever it is)
                 else:
                     end_0 = onp.asarray(np.get_value(end), dtype=float).ravel()
-                    if not (float(np.get_value(weight)) > 0 and onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
+                    if not (onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
                         continue
                     if symmetric:
                         side = onp.array([1.0, onp.sign(end_0[1]) or 1.0, 1.0])  # Onto the right side
@@ -1336,8 +1340,8 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                 k = min(int(onp.floor(n * u_0)), n - 1)
                 x = n * u_f - k
 
-                def move(v: int, u_f=u_f) -> tuple[dict, tuple]:
-                    u = v / n + (1 - _flat_step(6 * np.abs(n * u_f - v) - 5)) * (u_f - v / n)  # (Of a side, from the root)
+                def move(v: int, u_f=u_f, weight=weight) -> tuple[dict, tuple]:
+                    u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) - 5)) * (u_f - v / n)  # (Of a side, from the root)
                     return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ()
 
                 if k == 0:
@@ -1346,9 +1350,9 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     layouts = (move(n - 1), ({}, (i,)), _flat_step(6 * x - 4))
                 else:
                     layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
-                candidates.append((u_0, layouts))
-        if candidates:
-            tees.append(min(candidates, key=lambda c: c[0])[1])
+                candidates.append((not float(np.get_value(weight)) > 0, u_0, layouts))
+        if candidates:  # Of those with weight (in an optimization: at its initial guess), if any, the nearest
+            tees.append(min(candidates, key=lambda c: c[:2])[2])
     return tees
 
 

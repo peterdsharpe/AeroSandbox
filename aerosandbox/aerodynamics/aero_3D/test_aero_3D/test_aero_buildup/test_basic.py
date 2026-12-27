@@ -2876,7 +2876,7 @@ def test_fin_off_the_plane_of_symmetry_on_a_tail():
     assert aero["Cl"] == pytest.approx(-0.00379, rel=0.12)
 
 
-def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x):
+def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x, z_fin=0.0):
     """A tail with a fin on it, as in `test_fin_off_the_plane_of_symmetry_on_a_tail`; `v` makes the fin's chord a variable."""
     airfoil = asb.Airfoil("naca0010")
     tail = asb.Wing(
@@ -2888,11 +2888,27 @@ def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x):
     )
     fin = asb.Wing(
         xsecs=[
-            asb.WingXSec(xyz_le=[0, y_fin, 0], chord=v(0.5), airfoil=airfoil),
-            asb.WingXSec(xyz_le=[0.15, y_fin, 0.6], chord=0.35, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0, y_fin, z_fin], chord=v(0.5), airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.15, y_fin, z_fin + 0.6], chord=0.35, airfoil=airfoil),
         ]
     )
     return asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+
+
+def test_fin_leaving_a_tail_is_smooth():
+    """
+    A fin at 0.3 of the tail's semi-span, lifted off the tail: how far its root is on the tail (the T's weight,
+    `trefftz_wake._touching`) falls from 1 to 0 between 1% and 2% of its chord, C-infinity, and the tail's vertex at the
+    fin's root (`_tee_layouts`) moves back by that weight. Second differences at h and h / 2 have a ratio of 4 where the
+    weight reaches 0 (z 0.00987). Before, the vertex moved all the way for any weight above 0, and back at once at 0: CD
+    jumped by 0.1% and Cn by 0.15% there (a ratio of 1).
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    z = 0.00987
+    results = {dz: asb.AeroBuildup(_tail_and_fin(0.3, z_fin=z + dz), op).run() for dz in (-4e-5, -2e-5, 0.0, 2e-5, 4e-5)}
+    for key in ("CD", "Cn"):
+        second = [results[h][key] - 2 * results[0.0][key] + results[-h][key] for h in (4e-5, 2e-5)]
+        assert second[0] / second[1] == pytest.approx(4, abs=0.2)
 
 
 def test_fin_on_the_root_of_a_twisted_tail():
