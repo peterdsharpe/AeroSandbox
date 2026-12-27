@@ -42,7 +42,7 @@ def summary(name, error):
 
 if __name__ == "__main__":
     bl = aa.naca0012_boundary_layer_thicknesses(Re, alpha, chord=chord, tripped=True)
-    delta_star_bpm = bpm.boundary_layer_thicknesses(Re, alpha, chord, True)
+    delta_star_bpm = bpm.boundary_layer_thicknesses(Re, alpha, chord, True)[:3]
     print(
         "BPM's tripped delta*_s against the data's: largest ratio - 1:",
         f"{onp.abs(delta_star_bpm[1] / delta_star_s_data - 1).max():.1e} (piecewise),",
@@ -57,7 +57,10 @@ if __name__ == "__main__":
     attached = alpha < bpm.alpha0(M)
     gamma0, gamma = 23.43 * M + 4.651, 27.094 * M + 3.31
     in_blends = (
-        ((alpha > bpm.alpha0(M) - 1) & (alpha < bpm.alpha0(M)))
+        ((alpha > bpm.alpha0(M) - 0.5) & (alpha < bpm.alpha0(M) + 0.5))
+        | (
+            (alpha > -0.5) & (alpha < 0.5) & (alpha != 0)
+        )  # At 0, both sides are the same
         | ((alpha > gamma0 - gamma) & (alpha < gamma0 - gamma + 1))
         | ((alpha > gamma0 + gamma - 1) & (alpha < gamma0 + gamma))
     )
@@ -91,10 +94,9 @@ if __name__ == "__main__":
             thickness[f"displacement_thickness_{name}"] = (H * theta * cases[2])[
                 index.ravel()
             ]
-            if name == "pressure":
-                thickness["boundary_layer_thickness_pressure"] = (
-                    (theta * (3.15 + 1.72 / (H - 1)) + H * theta) * cases[2]
-                )[index.ravel()]
+            thickness[f"boundary_layer_thickness_{name}"] = (
+                (theta * (3.15 + 1.72 / (H - 1)) + H * theta) * cases[2]
+            )[index.ravel()]
         for key, value in thickness.items():
             ratio = value / bl[key]
             print(

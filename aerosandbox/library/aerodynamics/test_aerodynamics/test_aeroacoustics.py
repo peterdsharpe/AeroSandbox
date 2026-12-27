@@ -167,7 +167,7 @@ def test_scaling():
 
     def overall(velocity=50.0, span=0.5, distance=2.0):
         spl = aa.airfoil_self_noise(
-            f, velocity, 1.0, span, 0.0, 2e-3, 2e-3, 1e-2, distance=distance
+            f, velocity, 1.0, span, 0.0, 2e-3, 2e-3, 1e-2, 1e-2, distance=distance
         )
         return 10 * onp.log10(onp.sum(10 ** (spl["total"] / 10)))
 
@@ -181,13 +181,22 @@ def test_scaling():
     )
 
 
-@pytest.mark.parametrize("library", ["numbers", "opti", "torch", "jax"])
-@pytest.mark.parametrize(  # At Mach 0.147: separation noise begins at 0.80 deg, stall at 8.09 deg
-    "alpha",
-    [1.3, 6.0, 7.6, 12.0],
-    ids=["separation blend", "attached", "stall blend", "stalled"],
+ANGLES = {  # At Mach 0.147: the sides swap at 0 deg, separation noise begins at 0.80 deg, and stall is at 8.09 deg
+    "negative": -3.0,
+    "sign blend": 0.2,
+    "separation blend": 1.3,
+    "attached": 6.0,
+    "stall blend": 8.0,
+    "stalled": 12.0,
+}
+
+
+@pytest.mark.parametrize(
+    "library, angle",
+    [(library, angle) for library in ("numbers", "opti") for angle in ANGLES]
+    + [("torch", "stall blend"), ("jax", "stall blend")],
 )
-def test_exact_derivatives(library, alpha, request):
+def test_exact_derivatives(library, angle, request):
     """The overall level of all mechanisms, against central differences, also within the blends of regimes."""
     f = aa.third_octave_band_centers(200, 20000)
 
@@ -201,17 +210,32 @@ def test_exact_derivatives(library, alpha, request):
             x[3],
             x[4],
             x[5],
+            x[6],
             distance=1.5,
-            theta_deg=x[6],
+            theta_deg=x[7],
             phi_deg=80.0,
             tripped=False,
-            tip_alpha_deg=x[7],
-            trailing_edge_thickness=x[8],
-            trailing_edge_angle_deg=x[9],
+            tip_alpha_deg=x[8],
+            trailing_edge_thickness=x[9],
+            trailing_edge_angle_deg=x[10],
         )
         return 10 * np.log10(np.sum(10 ** (spl["total"] / 10)))
 
-    x0 = onp.array([50.0, 0.12, alpha, 1.2e-3, 2.5e-3, 6e-3, 110.0, 5.0, 1.5e-3, 10.0])
+    x0 = onp.array(
+        [
+            50.0,
+            0.12,
+            ANGLES[angle],
+            1.2e-3,
+            2.5e-3,
+            6e-3,
+            9e-3,
+            110.0,
+            5.0,
+            1.5e-3,
+            10.0,
+        ]
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # Near stall
         step = 1e-6 * x0
@@ -296,21 +320,25 @@ BREAKS: dict[
         [log10(3e5)],
     ),
     **{
-        f"delta_star_suction_{'tripped' if tripped else 'untripped'}": (
-            lambda alpha, tripped=tripped: log10(
+        f"delta{star}_suction_{'tripped' if tripped else 'untripped'}": (
+            lambda alpha, tripped=tripped, key=key: log10(
                 aa.naca0012_boundary_layer_thicknesses(
                     1e6, alpha, chord=1.0, tripped=tripped
-                )["displacement_thickness_suction"]
+                )[key]
             ),
             [5.0 if tripped else 7.5, 12.5],
         )
         for tripped in (True, False)
+        for star, key in (
+            ("_star", "displacement_thickness_suction"),
+            ("", "boundary_layer_thickness_suction"),
+        )
     },
 }
 
 
 def total_level_of_alpha(alpha, mach=0.2):
-    """The overall level of a tripped section, as a function of the angle of attack."""
+    """The overall level of a tripped section with a tip, as a function of the angle of attack (also the tip's)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         spl = aa.airfoil_self_noise(
@@ -322,7 +350,9 @@ def total_level_of_alpha(alpha, mach=0.2):
             1e-3,
             3e-3,
             5e-3,
+            8e-3,
             distance=2.0,
+            tip_alpha_deg=alpha,
         )["total"]
     return 10 * onp.log10(onp.sum(10 ** (spl / 10)))
 
@@ -331,8 +361,11 @@ gamma0, gamma = 23.43 * 0.2 + 4.651, 27.094 * 0.2 + 3.31
 BREAKS["regimes"] = (
     total_level_of_alpha,
     [
-        gamma0 - 1,
-        gamma0,
+        -0.5,
+        0.0,
+        0.5,
+        gamma0 - 0.5,
+        gamma0 + 0.5,
         gamma0 - gamma,
         gamma0 - gamma + 1,
         gamma0 + gamma - 1,
@@ -350,6 +383,63 @@ def test_no_kinks(name):
         left = (function(b) - function(b - h)) / h
         right = (function(b + h) - function(b)) / h
         assert right == pytest.approx(left, rel=1e-3, abs=1e-3), b
+
+
+@pytest.mark.parametrize("name", [name for name in BREAKS if name != "regimes"])
+def test_curvature_near_joins(name):
+    """Near each join, the second derivative is at most max|slope| / width, as for a logistic switch between two lines
+    (a quarter of the change of slope over the width): no feature sharper than the join, such as a floor."""
+    function, breaks = BREAKS[name]
+    width = aa._WIDTHS[name.split(" ")[0]]
+    for b in breaks:
+        x = b + onp.linspace(-8 * width, 8 * width, 1601)
+        h = width / 100
+        before, here, after = function(x - h), function(x), function(x + h)
+        slope = onp.abs(after - before).max() / (2 * h)
+        assert onp.abs(after - 2 * here + before).max() / h**2 <= slope / width, b
+
+
+def test_negative_angles():
+    """BPM's symmetry: at -alpha, the result at alpha with the sides exchanged, beyond the blend over +-0.5 deg; the tip's
+    noise is even in its angle. And the mean-square pressures give the levels and add up to the total."""
+    f = aa.third_octave_band_centers(100, 20000)
+    thicknesses = [1.2e-3, 2.5e-3, 6e-3, 9e-3]
+    for alpha in (0.5, 4.0, 9.0):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Near stall
+            positive = aa.airfoil_self_noise(
+                f,
+                50.0,
+                0.12,
+                0.3,
+                alpha,
+                *thicknesses,
+                tip_alpha_deg=alpha,
+                distance=1.22,
+                tripped=False,
+            )
+            negative = aa.airfoil_self_noise(
+                f,
+                50.0,
+                0.12,
+                0.3,
+                -alpha,
+                *[thicknesses[i] for i in (1, 0, 3, 2)],
+                tip_alpha_deg=-alpha,
+                distance=1.22,
+                tripped=False,
+            )
+        for key in positive["mean_square_pressure"]:
+            assert negative["mean_square_pressure"][key] == pytest.approx(
+                positive["mean_square_pressure"][key], rel=1e-12, abs=0
+            ), (alpha, key)
+    squares = positive["mean_square_pressure"]
+    assert 10 * onp.log10(squares["separation"] / 20e-6**2) == pytest.approx(
+        positive["separation"], rel=1e-14
+    )
+    assert sum(v for k, v in squares.items() if k != "total") == pytest.approx(
+        squares["total"], rel=1e-14
+    )
 
 
 def test_a_weighting():

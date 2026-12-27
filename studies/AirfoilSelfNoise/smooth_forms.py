@@ -6,7 +6,9 @@ A least-squares fit can't choose that width: the hard switch, of zero width, fit
 each width is the largest for which the smooth form stays within a budget of the published function, on a fine grid
 over the function's whole range: 0.1 dB for levels, 0.001 for base-10 logarithms of lengths, Strouhal and Reynolds
 numbers (0.1 dB at 100 dB per decade, the steepest slope of BPM's spectral shapes, except for the slope m of the
-bluntness shape, see below), and 0.01 degrees for the stall angle. Where the published function jumps, half of the jump adds to the budget.
+bluntness shape, see below), and 0.01 degrees for the stall angle. Where the published function jumps, half of the
+jump adds to the budget. The soft floors that keep square roots finite off their pieces scale with the same width, so
+that their errors are part of the search.
 
 Run from the repository's root: `python studies/AirfoilSelfNoise/smooth_forms.py`. It prints the widths, to paste into
 `_WIDTHS`, and the largest error of each smooth form with the widths in the module.
@@ -26,6 +28,8 @@ log10 = onp.log10
 a = onp.linspace(-1.5, 1.5, 300001)
 Rc = 10 ** onp.linspace(4, 8, 200001)
 alpha = onp.linspace(0, 25, 250001)
+# Below 0.5 degrees, the boundary layers blend into those at negative angles
+alpha_positive = alpha[alpha >= 0.5]
 mach = onp.linspace(0.01, 0.8, 200001)
 x = onp.linspace(-1.5, 1.5, 300001)
 xb = onp.linspace(-3, 2, 200001)  # log10(h / delta*_avg)
@@ -93,24 +97,24 @@ cases = {
             / bpm.boundary_layer_thicknesses(Rc, 0.0, 1.0, True)[0]
         ),
     ),
-    "delta_star_suction_tripped": (
-        0.001,
-        lambda: log10(
-            aa.naca0012_boundary_layer_thicknesses(1e6, alpha, chord=1.0, tripped=True)[
-                "displacement_thickness_suction"
-            ]
-            / bpm.boundary_layer_thicknesses(1e6, alpha, 1.0, True)[1]
-        ),
-    ),
-    "delta_star_suction_untripped": (
-        0.001,
-        lambda: log10(
-            aa.naca0012_boundary_layer_thicknesses(
-                1e6, alpha, chord=1.0, tripped=False
-            )["displacement_thickness_suction"]
-            / bpm.boundary_layer_thicknesses(1e6, alpha, 1.0, False)[1]
-        ),
-    ),
+    **{
+        f"delta{star}_suction_{'tripped' if tripped else 'untripped'}": (
+            0.001,
+            lambda tripped=tripped, key=key, index=index: log10(
+                aa.naca0012_boundary_layer_thicknesses(
+                    1e6, alpha_positive, chord=1.0, tripped=tripped
+                )[key]
+                / bpm.boundary_layer_thicknesses(1e6, alpha_positive, 1.0, tripped)[
+                    index
+                ]
+            ),
+        )
+        for tripped in (True, False)
+        for star, key, index in (
+            ("_star", "displacement_thickness_suction", 1),
+            ("", "boundary_layer_thickness_suction", 3),
+        )
+    },
 }
 
 

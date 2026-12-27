@@ -7,15 +7,22 @@ give exact derivatives with NumPy, PyTorch, JAX and the unknowns of an `Opti`:
 * Each of BPM's piecewise functions keeps its published pieces, joined by logistic switches. Each function has one
   transition width: the largest for which the smooth form stays within 0.1 dB of the published function, or within 0.001
   in the base-10 logarithm of a length, Strouhal or Reynolds number (0.1 dB at 100 dB per decade, the steepest slope of
-  BPM's spectral shapes). `studies/AirfoilSelfNoise/smooth_forms.py` finds the widths and prints the largest errors.
-* BPM's regime switches, the stall at an angle of attack alpha*_0 and the ends of the ellipse of the separation-noise
-  level at gamma_0 -+ gamma, are blends in mean-square pressure over 1 degree of the angle of attack, by a step that is
-  C-infinity and exactly 0 and 1 outside the degree. This also takes away the vertical tangents of the ellipse.
+  BPM's spectral shapes). Square roots and denominators are kept positive off their pieces by soft floors whose
+  softness is tied to the same width. `studies/AirfoilSelfNoise/smooth_forms.py` finds the widths and prints the
+  largest errors.
+* BPM's regime switches are blends in mean-square pressure over 1 degree of the angle of attack, by a step that is
+  C-infinity and exactly 0 and 1 outside the degree, centred on BPM's switch: the swap of the sides' roles at 0 (BPM's
+  symmetry) and the stall at alpha*_0. The ellipse of the separation-noise level ends with vertical tangents at
+  gamma_0 -+ gamma, where BPM cuts it off; there the degree lies inside the ellipse, so that the step, flat to all
+  orders, takes the tangents away.
+* The listing's cap of the bluntness shape G5 (at its value for h / delta*_avg = 0.25) is a soft minimum, within 0.1 dB.
 
 Against BPM's piecewise model, whole spectra are within 0.27 dB on the 1,503 bands of the UCI data (outside the blends
-of regimes, which change 11 of its 106 spectra by up to 22 dB), and within 0.2 dB of the tables of RP-1218's own code
-(tables D2 and D3) where a mechanism is within 30 dB of the total. Bluntness noise is within 0.1 dB of the pieces
-within 30 dB of its peak. Everything is C-infinity in all inputs where they are physical (positive lengths, speeds and angles of attack).
+of regimes, which change 11 of its 106 spectra by up to 18 dB), and within 0.2 dB of the tables of RP-1218's own code
+(tables D2 and D3) where a mechanism is within 30 dB of the total (0.1 dB but for the tip, 0.19 dB at 100 Hz, which has
+no smooth pieces: a 0.3% Strouhal offset against the listing, cause not found). Bluntness noise is within 0.22 dB of
+the pieces within 30 dB of its peak. Everything is C-infinity in all inputs where they are physical (positive lengths
+and speeds).
 
 References
 ----------
@@ -26,6 +33,7 @@ References
 """
 
 import warnings
+from typing import Any
 
 import numpy as onp
 
@@ -35,10 +43,10 @@ from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 ### Transition widths of the smooth forms (see the module's docstring), in the units of the variable each function is
 ### joined in. Found by `studies/AirfoilSelfNoise/smooth_forms.py`, which also gives their largest errors.
 _WIDTHS = {
-    "A_min": 0.0352,  # in log10(St / St_peak)
-    "A_max": 0.0425,
-    "B_min": 0.00731,
-    "B_max": 0.0262,
+    "A_min": 0.0239,  # in log10(St / St_peak)
+    "A_max": 0.0341,
+    "B_min": 0.00476,
+    "B_max": 0.0156,
     "a0": 0.0231,  # in log10(Re_c)
     "b0": 0.0231,
     "K1": 0.0372,  # in log10(Re_c)
@@ -46,22 +54,22 @@ _WIDTHS = {
     "St2": 0.0284,  # in degrees
     "St1_prime": 0.00813,  # in log10(Re_c)
     "Rc0": 0.0376,  # in degrees
-    "G1": 0.00442,  # in log10(St' / St'_peak)
+    "G1": 0.0025,  # in log10(St' / St'_peak)
     "G2": 0.0262,  # in log10(Re_c / Re_c0)
     "alpha0": 0.00153,  # in Mach number
-    "St3_peak": 0.0317,  # in log10(h / delta*_avg)
+    "St3_peak": 0.0115,  # in log10(h / delta*_avg)
     "G4": 0.019,
     "mu": 0.0132,
     "m": 0.000625,
     "G5": 0.000353,  # in log10(St''' / St'''_peak)
     "delta_star_0": 0.0126,  # in log10(Re_c)
     "delta_star_suction_tripped": 0.0136,  # in degrees
+    "delta_suction_tripped": 0.0287,
+    "delta_suction_untripped": 0.0163,
     "delta_star_suction_untripped": 0.0127,
 }
 
-_REGIME_BLEND_DEG = (
-    1.0  # Width of the blends at the stall and at the cut-off of separation noise [deg]
-)
+_REGIME_BLEND_DEG = 1.0  # Width of the blends of regimes [deg]
 
 
 def _joined(x, pieces, breaks, width):
@@ -77,13 +85,19 @@ def _joined(x, pieces, breaks, width):
     return sum(weight * piece for weight, piece in zip(weights, pieces))
 
 
-def _sqrt_of_positive(x, smallest):
+def _positive(x, slope, width):
     """
-    `sqrt(x)` where `x >= smallest > 0`, and finite with finite derivatives elsewhere, as `_joined()` needs: the square
-    root of a soft maximum of `x` and `smallest / 2`, which is `x` on `x >= smallest` to exp(-40).
+    `x` on a piece that `_joined()` joins over `width`, kept positive off it, as roots and logarithms there need: a
+    soft maximum of `x` and 0 whose softness is how much `x` changes over `width` where it reaches zero (`slope` is
+    |dx/d(variable)| there), so that it is as smooth as the join. The smooth forms' widths include its error.
     """
-    scale = smallest / 80
-    return (scale * np.logaddexp(x / scale, 40.0)) ** 0.5
+    scale = slope * width
+    return scale * np.logaddexp(x / scale, 1.0)
+
+
+def _sqrt_of_positive(x, slope, width):
+    """`sqrt(_positive(x, slope, width))`."""
+    return _positive(x, slope, width) ** 0.5
 
 
 def _smoothstep(t):
@@ -112,7 +126,10 @@ def _A_min(a):
         return -32.665 * a + 3.981
 
     peak = (
-        _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.204**2) - 8.219
+        _sqrt_of_positive(
+            67.552 - 886.788 * a**2, 2 * (67.552 * 886.788) ** 0.5, _WIDTHS["A_min"]
+        )
+        - 8.219
     )
     return _joined(
         a,
@@ -132,7 +149,10 @@ def _A_max(a):
         return -15.901 * a + 1.098
 
     peak = (
-        _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.13**2) - 8.219
+        _sqrt_of_positive(
+            67.552 - 886.788 * a**2, 2 * (67.552 * 886.788) ** 0.5, _WIDTHS["A_max"]
+        )
+        - 8.219
     )
     return _joined(
         a,
@@ -152,7 +172,10 @@ def _B_min(b):
         return -83.607 * b + 8.138
 
     peak = (
-        _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.13**2) - 4.109
+        _sqrt_of_positive(
+            16.888 - 886.788 * b**2, 2 * (16.888 * 886.788) ** 0.5, _WIDTHS["B_min"]
+        )
+        - 4.109
     )
     return _joined(
         b,
@@ -172,7 +195,10 @@ def _B_max(b):
         return -31.330 * b + 1.854
 
     peak = (
-        _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.10**2) - 4.109
+        _sqrt_of_positive(
+            16.888 - 886.788 * b**2, 2 * (16.888 * 886.788) ** 0.5, _WIDTHS["B_max"]
+        )
+        - 4.109
     )
     return _joined(
         b,
@@ -286,7 +312,7 @@ def _log10_Rc0(alpha_deg):
 def _G1(x):
     """RP-1218 eq. 57, of x = log10(St' / St'_peak)."""
     peak = -5.076 + _sqrt_of_positive(
-        2.484 - 506.25 * x**2, 2.484 - 506.25 * np.log10(0.8545) ** 2
+        2.484 - 506.25 * x**2, 2 * (2.484 * 506.25) ** 0.5, _WIDTHS["G1"]
     )
     return _joined(
         x,
@@ -325,10 +351,10 @@ def _G2(x):
 def _log10_St3_peak(x, psi_deg):
     """RP-1218 eq. 72: the peak of St''' = f h / U."""
     ratio = 10**x
-    denominator = (
-        1 + 0.235 / ratio - 0.0132 / ratio**2
-    )  # At least 1 on its piece, ratio >= 0.2
-    denominator = np.logaddexp(80 * denominator, 40.0) / 80  # Kept positive off it
+    # At least 1 on its piece, ratio >= 0.2; zero at ratio = 0.0468, with a slope of 16.16 per decade
+    denominator = _positive(
+        1 + 0.235 / ratio - 0.0132 / ratio**2, 16.16, _WIDTHS["St3_peak"]
+    )
     return _joined(
         x,
         [
@@ -353,7 +379,8 @@ def _mu(x):
     ratio = 10**x
     return _joined(
         x,
-        [0.1221, -0.2175 * ratio + 0.1755, -0.0308 * ratio + 0.0596, 0.0242],
+        # 0.1211 as in RP-1218's listing: the text's 0.1221 is a typo, since 0.1211 makes eq. 78 continuous at 0.25
+        [0.1211, -0.2175 * ratio + 0.1755, -0.0308 * ratio + 0.0596, 0.0242],
         [np.log10(0.25), np.log10(0.62), np.log10(1.15)],
         _WIDTHS["mu"],
     )
@@ -384,14 +411,14 @@ def _G5_shape(eta, m, mu):
         -m * mu**2 / (6.25 + m_mu_squared) ** 0.5
     )  # Where the line is tangent to the ellipse
     k = 2.5 * (6.25 / (6.25 + m_mu_squared)) ** 0.5 - 2.5 - m * eta0
-    ellipse = (
-        2.5 * _sqrt_of_positive(1 - (eta / mu) ** 2, 6.25 / (6.25 + m_mu_squared)) - 2.5
-    )
-    # This ellipse ends with a vertical tangent where the line begins: its argument is floored over the width of the join
-    scale = 2 * 1194.99 * 0.03616 * _WIDTHS["G5"]
+    ellipse = 2.5 * _sqrt_of_positive(1 - (eta / mu) ** 2, 2 / mu, _WIDTHS["G5"]) - 2.5
+    # This ellipse ends with a vertical tangent where the line begins
     right = (
-        scale * np.logaddexp((1.5625 - 1194.99 * eta**2) / scale, 1.0)
-    ) ** 0.5 - 1.25
+        _sqrt_of_positive(
+            1.5625 - 1194.99 * eta**2, 2 * (1.5625 * 1194.99) ** 0.5, _WIDTHS["G5"]
+        )
+        - 1.25
+    )
     return _joined(
         eta,
         [m * eta + k, ellipse, right, -155.543 * eta + 4.375],
@@ -401,12 +428,18 @@ def _G5_shape(eta, m, mu):
 
 
 def _G5(eta, x, psi_deg):
-    """RP-1218 eqs. 75 and 82 [dB]: between the shapes for psi = 0 and 14 degrees."""
+    """RP-1218 eqs. 75 and 82 [dB]: between the shapes for psi = 0 and 14 degrees, capped as in RP-1218's listing."""
     ratio = 10**x
     x_psi0 = np.log10(6.724 * ratio**2 - 4.019 * ratio + 1.107)
     G5_psi0 = _G5_shape(eta, _m(x_psi0), _mu(x_psi0))
     G5_psi14 = _G5_shape(eta, _m(x), _mu(x))
-    return G5_psi0 + 0.0714 * psi_deg * (G5_psi14 - G5_psi0)
+    G5 = G5_psi0 + 0.0714 * psi_deg * (G5_psi14 - G5_psi0)
+    # RP-1218's listing (which made its figs. 98 and 99) caps G5 at its value for h / delta*_avg = 0.25: a soft minimum,
+    # within 0.1 dB where the two are equal
+    x_cap = np.log10(0.25)
+    G5_cap = _G5_shape(eta, _m(x_cap), _mu(x_cap))
+    softness = 0.1 / np.log(2)
+    return -softness * np.logaddexp(-G5 / softness, -G5_cap / softness)
 
 
 def _directivity_high(mach, theta_deg, phi_deg):
@@ -437,6 +470,7 @@ def airfoil_self_noise(
     displacement_thickness_pressure: ArrayLike,
     displacement_thickness_suction: ArrayLike,
     boundary_layer_thickness_pressure: ArrayLike,
+    boundary_layer_thickness_suction: ArrayLike,
     *,
     distance: ArrayLike,
     theta_deg: ArrayLike = 90.0,
@@ -447,7 +481,7 @@ def airfoil_self_noise(
     trailing_edge_angle_deg: ArrayLike | None = None,
     speed_of_sound: ArrayLike = 340.46,
     kinematic_viscosity: ArrayLike = 1.4529e-5,
-) -> dict[str, Vectorizable]:
+) -> dict[str, Any]:
     """
     Compute the broadband self-noise of an airfoil section in a uniform flow, in 1/3-octave bands at an observer.
 
@@ -455,9 +489,8 @@ def airfoil_self_noise(
     (see the docstring of this module): turbulent-boundary-layer trailing-edge noise from the pressure and the suction
     sides, separation noise, which grows with the angle of attack and is all that remains past stall, laminar vortex
     shedding (with `tripped=False`), tip-vortex noise (with `tip_alpha_deg`) and vortex shedding from a blunt trailing edge
-    (with `trailing_edge_thickness`). Each is a mean-square pressure, so
-    levels of several sections, mechanisms or blades add as `10 * log10(sum(10 ** (SPL / 10)))`: B equal blades are
-    10 log10(B) dB louder than one.
+    (with `trailing_edge_thickness`). Each is a mean-square pressure, so those of several sections, mechanisms or blades
+    add: B equal blades are 10 log10(B) dB louder than one.
 
     BPM was fitted to NACA 0012 sections of 2.5 to 30.5 cm chord at speeds up to 71.3 m/s (Mach 0.21) and chord Reynolds
     numbers up to 1.5e6. Its levels scale with the fifth power of the speed (50 log10 U dB) at fixed Strouhal number
@@ -472,12 +505,17 @@ def airfoil_self_noise(
     displacement thicknesses are about half of BPM's correlations (BPM's trip, grit from the leading edge to 20% of
     the chord, thickened the boundary layers), which lowers the predictions by about 6 dB.
 
-    Angles of attack are positive, as in BPM: the pressure side is the side the flow comes from. At angles above
-    alpha*_0 (gamma_0 of RP-1218 eq. 50, about 9.3 degrees at Mach 0.2, or 12.5 degrees, whichever is less), the flow
-    is stalled: the pressure- and suction-side terms vanish, and separation noise has the low-frequency directivity.
-    Between alpha*_0 - 1 degree and alpha*_0, the mean-square pressures of the two regimes are blended smoothly, and
-    numeric inputs there or past it give a warning. In an optimization, constrain the angle below alpha*_0 - 1 degree to
-    stay in BPM's attached regime.
+    Angles of attack: the sides named "pressure" and "suction" in the arguments are those at positive angles, where the
+    flow comes from the pressure side. At negative angles they swap roles, by BPM's symmetry, which it was fitted for
+    on the symmetric NACA 0012: the result at -alpha is that at alpha with the two sides' thicknesses exchanged, and its
+    "pressure_side" and "suction_side" are of the sides in those roles. Between -0.5 and 0.5 degrees, the mean-square
+    pressures of the two are blended (C-infinity), so that the result is BPM's beyond 0.5 degrees either way.
+
+    At angles above alpha*_0 (gamma_0 of RP-1218 eq. 50, about 9.3 degrees at Mach 0.2, or 12.5 degrees, whichever is
+    less), the flow is stalled: the pressure- and suction-side terms vanish, and separation noise has the low-frequency
+    directivity. The two regimes are blended over 1 degree centred on alpha*_0, as each regime switch here is, and
+    numeric inputs above alpha*_0 - 0.5 degree give a warning. In an optimization, constrain the angle below
+    alpha*_0 - 0.5 degree to stay in BPM's attached regime.
 
     Parameters
     ----------
@@ -490,15 +528,19 @@ def airfoil_self_noise(
     span : ArrayLike
         The span of the section [m], which the observer sees at `distance`.
     alpha_deg : ArrayLike
-        The effective angle of attack alpha* [deg], positive. In a wind tunnel with an open jet, this is less than the
-        geometric angle (RP-1218 eq. 1).
+        The effective angle of attack alpha* [deg], of either sign. In a wind tunnel with an open jet, this is less than
+        the geometric angle (RP-1218 eq. 1).
     displacement_thickness_pressure : ArrayLike
-        The displacement thickness of the pressure side's boundary layer at the trailing edge [m].
+        The displacement thickness at the trailing edge of the boundary layer on the side that is the pressure side at
+        positive angles [m].
     displacement_thickness_suction : ArrayLike
-        The displacement thickness of the suction side's boundary layer at the trailing edge [m].
+        The displacement thickness at the trailing edge of the boundary layer on the other side [m].
     boundary_layer_thickness_pressure : ArrayLike
-        The thickness of the pressure side's boundary layer at the trailing edge [m]. Only laminar vortex shedding uses
-        it.
+        The thickness of the boundary layer at the trailing edge on the side that is the pressure side at positive angles
+        [m]. Only laminar vortex shedding uses it, and the next.
+    boundary_layer_thickness_suction : ArrayLike
+        The thickness of the boundary layer at the trailing edge on the other side [m], which laminar vortex shedding
+        uses at negative angles.
     distance : ArrayLike
         The distance from the trailing edge to the observer [m]. BPM's measurements were at 1.22 m.
     theta_deg : ArrayLike
@@ -514,7 +556,8 @@ def airfoil_self_noise(
     tip_alpha_deg : ArrayLike | None
         If given, the section ends at a rounded tip with this angle of attack [deg] (RP-1218's alpha'_TIP, eq. 66: for
         a rotor blade, the geometric angle of the tip scaled by its lift slope dL'/dy over that of a large-aspect-ratio
-        wing), and the result also has tip-vortex noise. Must be positive. RP-1218's form for flat tips (eq. 67) was
+        wing), and the result also has tip-vortex noise. Of either sign: the noise is even in it, and goes to zero at
+        zero angle (smoothly, by the same blend over 1 degree centred on 0). RP-1218's form for flat tips (eq. 67) was
         never confirmed by measurements, and isn't given.
     trailing_edge_thickness : ArrayLike | None
         If given, the thickness h of a blunt trailing edge [m], and the result also has its vortex-shedding noise
@@ -529,7 +572,7 @@ def airfoil_self_noise(
 
     Returns
     -------
-    dict[str, Vectorizable]
+    dict[str, Any]
         The sound pressure levels in the 1/3-octave bands at `frequency` [dB re 20 uPa], broadcast over the inputs:
 
         * "pressure_side", "suction_side" and "separation": turbulent-boundary-layer trailing-edge noise.
@@ -537,6 +580,12 @@ def airfoil_self_noise(
         * "tip_vortex", with `tip_alpha_deg`.
         * "bluntness", with `trailing_edge_thickness`.
         * "total": all of them.
+        * "mean_square_pressure": a dict of the mean-square pressures [Pa^2] that these levels are of, with the same
+          keys. These add over sections, blades and mechanisms.
+
+        A mechanism that is absent, such as separation noise at small angles or the pressure side past stall, has a
+        mean-square pressure of zero and a level of -inf dB, whose derivatives are NaN: differentiate mean-square
+        pressures, or the total.
 
     Examples
     --------
@@ -551,7 +600,7 @@ def airfoil_self_noise(
     >>> spl = airfoil_self_noise(
     ...     f, velocity=71.3, chord=0.3048, span=0.4572, alpha_deg=0, **bl, distance=1.22)
     >>> np.round(spl["total"][[0, 5, 10]], 1)
-    array([62.6, 59. , 50. ])
+    array([62.7, 59. , 50. ])
     """
     frequency, velocity, chord, span, alpha_deg = map(
         np.adopt, (frequency, velocity, chord, span, alpha_deg)
@@ -559,7 +608,9 @@ def airfoil_self_noise(
     displacement_thickness_pressure, displacement_thickness_suction = map(
         np.adopt, (displacement_thickness_pressure, displacement_thickness_suction)
     )
-    boundary_layer_thickness_pressure = np.adopt(boundary_layer_thickness_pressure)
+    boundary_layer_thickness_pressure, boundary_layer_thickness_suction = map(
+        np.adopt, (boundary_layer_thickness_pressure, boundary_layer_thickness_suction)
+    )
     distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity = map(
         np.adopt, (distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity)
     )
@@ -578,10 +629,10 @@ def airfoil_self_noise(
     if (
         np.is_number(alpha_deg)
         and np.is_number(mach)
-        and np.any(np.asarray(alpha_deg) > alpha0_deg - _REGIME_BLEND_DEG)
+        and onp.any(onp.abs(alpha_deg) > alpha0_deg - _REGIME_BLEND_DEG / 2)
     ):
         warnings.warn(
-            "The angle of attack is within 1 degree of BPM's stall angle alpha*_0, or past it: the noise is "
+            "The angle of attack is within 0.5 degree of BPM's stall angle alpha*_0, or past it: the noise is "
             "blended into, or is, that of BPM's model of stalled flow.",
             stacklevel=2,
         )
@@ -590,109 +641,142 @@ def airfoil_self_noise(
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
-    ### Turbulent boundary layer, trailing edge: eqs. 24 to 50, as mean-square pressures relative to (20 uPa)^2
-    St_pressure = frequency * displacement_thickness_pressure / velocity
-    St_suction = frequency * displacement_thickness_suction / velocity
-    log10_St1 = np.log10(0.02) - 0.6 * np.log10(mach)
-    log10_St2 = log10_St1 + _log10_St2_over_St1(alpha_deg)
-    log10_St1_mean = np.log10((10**log10_St1 + 10**log10_St2) / 2)
-    K1 = _K1(reynolds_number)
-    delta_K1 = _delta_K1(
-        alpha_deg, velocity * displacement_thickness_pressure / kinematic_viscosity
-    )
-    pressure = (
-        displacement_thickness_pressure
-        * scale
-        * directivity_high
-        * 10
-        ** (
-            (_A(np.log10(St_pressure) - log10_St1, reynolds_number) + K1 - 3 + delta_K1)
-            / 10
-        )
-    )
-    suction = (
-        displacement_thickness_suction
-        * scale
-        * directivity_high
-        * 10
-        ** ((_A(np.log10(St_suction) - log10_St1_mean, reynolds_number) + K1 - 3) / 10)
-    )
-
-    ### K2 - K1 of eq. 49, as a factor of mean-square pressure. Its ellipse ends with vertical tangents at
-    ### gamma_0 -+ gamma, where BPM jumps to no separation noise below and to -12 dB above: blends over 1 degree, whose
-    ### steps are flat to all orders at those ends, so that the product is C-infinity there.
-    gamma = 27.094 * mach + 3.31
-    gamma0 = 23.43 * mach + 4.651
-    beta = 72.65 * mach + 10.74
-    beta0 = -34.19 * mach - 13.82
-    q = 1 - ((alpha_deg - gamma0) / gamma) ** 2
-    inside = q > 0
-    ellipse = 10 ** (
-        (np.where(inside, np.where(inside, q, 1) ** 0.5, 0) * beta + beta0) / 10
-    )
-    above = _smoothstep((alpha_deg - (gamma0 + gamma)) / _REGIME_BLEND_DEG + 1)
-    K2_minus_K1_energy = _smoothstep(
-        (alpha_deg - (gamma0 - gamma)) / _REGIME_BLEND_DEG
-    ) * ((1 - above) * ellipse + above * 10**-1.2)
-    log10_St_suction_over_St2 = np.log10(St_suction) - log10_St2
-    separation_attached = (
-        displacement_thickness_suction
-        * scale
-        * directivity_high
-        * 10 ** ((_B(log10_St_suction_over_St2, reynolds_number) + K1) / 10)
-        * K2_minus_K1_energy
-    )
-    separation_stalled = (
-        displacement_thickness_suction
-        * scale
-        * directivity_low
-        * 10 ** ((_A(log10_St_suction_over_St2, 3 * reynolds_number) + K1) / 10)
-        * K2_minus_K1_energy
-    )
-    stalled = _smoothstep((alpha_deg - alpha0_deg) / _REGIME_BLEND_DEG + 1)
-    mean_squares = {
-        "pressure_side": (1 - stalled) * pressure,
-        "suction_side": (1 - stalled) * suction,
-        "separation": (1 - stalled) * separation_attached
-        + stalled * separation_stalled,
-    }
-
-    ### Laminar boundary layer, vortex shedding: eqs. 53 to 60
-    if not tripped:
-        log10_St_peak = _log10_St1_prime(reynolds_number) - 0.04 * alpha_deg
-        mean_squares["laminar_vortex_shedding"] = (
-            boundary_layer_thickness_pressure
+    def boundary_layer_noise(alpha, delta_star_p, delta_star_s, delta_p):
+        """
+        The mean squares of the mechanisms whose sides are those of a positive angle `alpha`, relative to (20 uPa)^2.
+        """
+        ### Turbulent boundary layer, trailing edge: eqs. 24 to 50
+        St_pressure = frequency * delta_star_p / velocity
+        St_suction = frequency * delta_star_s / velocity
+        log10_St1 = np.log10(0.02) - 0.6 * np.log10(mach)
+        log10_St2 = log10_St1 + _log10_St2_over_St1(alpha)
+        log10_St1_mean = np.log10((10**log10_St1 + 10**log10_St2) / 2)
+        K1 = _K1(reynolds_number)
+        delta_K1 = _delta_K1(alpha, velocity * delta_star_p / kinematic_viscosity)
+        pressure = (
+            delta_star_p
             * scale
             * directivity_high
             * 10
             ** (
                 (
-                    _G1(
-                        np.log10(
-                            frequency * boundary_layer_thickness_pressure / velocity
-                        )
-                        - log10_St_peak
-                    )
-                    + _G2(np.log10(reynolds_number) - _log10_Rc0(alpha_deg))
-                    + 171.04
-                    - 3.03 * alpha_deg
+                    _A(np.log10(St_pressure) - log10_St1, reynolds_number)
+                    + K1
+                    - 3
+                    + delta_K1
                 )
                 / 10
             )
         )
+        suction = (
+            delta_star_s
+            * scale
+            * directivity_high
+            * 10
+            ** (
+                (_A(np.log10(St_suction) - log10_St1_mean, reynolds_number) + K1 - 3)
+                / 10
+            )
+        )
 
-    ### Tip vortex, rounded tip: eqs. 61 to 65
+        ### K2 - K1 of eq. 49, as a factor of mean-square pressure. Its ellipse ends with vertical tangents at
+        ### gamma_0 -+ gamma, where BPM jumps to no separation noise below and to -12 dB above: blends over 1 degree
+        ### within the ellipse, whose steps are flat to all orders at its ends, so that the product is C-infinity there.
+        gamma = 27.094 * mach + 3.31
+        gamma0 = 23.43 * mach + 4.651
+        beta = 72.65 * mach + 10.74
+        beta0 = -34.19 * mach - 13.82
+        q = 1 - ((alpha - gamma0) / gamma) ** 2
+        inside = q > 0
+        ellipse = 10 ** (
+            (np.where(inside, np.where(inside, q, 1) ** 0.5, 0) * beta + beta0) / 10
+        )
+        above = _smoothstep((alpha - (gamma0 + gamma)) / _REGIME_BLEND_DEG + 1)
+        K2_minus_K1_energy = _smoothstep(
+            (alpha - (gamma0 - gamma)) / _REGIME_BLEND_DEG
+        ) * ((1 - above) * ellipse + above * 10**-1.2)
+        log10_St_suction_over_St2 = np.log10(St_suction) - log10_St2
+        separation_attached = (
+            delta_star_s
+            * scale
+            * directivity_high
+            * 10 ** ((_B(log10_St_suction_over_St2, reynolds_number) + K1) / 10)
+            * K2_minus_K1_energy
+        )
+        separation_stalled = (
+            delta_star_s
+            * scale
+            * directivity_low
+            * 10 ** ((_A(log10_St_suction_over_St2, 3 * reynolds_number) + K1) / 10)
+            * K2_minus_K1_energy
+        )
+        stalled = _smoothstep((alpha - alpha0_deg) / _REGIME_BLEND_DEG + 0.5)
+        mean_squares = {
+            "pressure_side": (1 - stalled) * pressure,
+            "suction_side": (1 - stalled) * suction,
+            "separation": (1 - stalled) * separation_attached
+            + stalled * separation_stalled,
+        }
+
+        ### Laminar boundary layer, vortex shedding: eqs. 53 to 60
+        if not tripped:
+            log10_St_peak = _log10_St1_prime(reynolds_number) - 0.04 * alpha
+            mean_squares["laminar_vortex_shedding"] = (
+                delta_p
+                * scale
+                * directivity_high
+                * 10
+                ** (
+                    (
+                        _G1(np.log10(frequency * delta_p / velocity) - log10_St_peak)
+                        + _G2(np.log10(reynolds_number) - _log10_Rc0(alpha))
+                        + 171.04
+                        - 3.03 * alpha
+                    )
+                    / 10
+                )
+            )
+        return mean_squares
+
+    ### At negative angles, the sides swap roles: a blend over 1 degree centred on 0
+    positive = _smoothstep(alpha_deg / _REGIME_BLEND_DEG + 0.5)
+    at_positive = boundary_layer_noise(
+        alpha_deg,
+        displacement_thickness_pressure,
+        displacement_thickness_suction,
+        boundary_layer_thickness_pressure,
+    )
+    at_negative = boundary_layer_noise(
+        -alpha_deg,
+        displacement_thickness_suction,
+        displacement_thickness_pressure,
+        boundary_layer_thickness_suction,
+    )
+    mean_squares = {
+        key: positive * at_positive[key] + (1 - positive) * at_negative[key]
+        for key in at_positive
+    }
+
+    ### Tip vortex, rounded tip: eqs. 61 to 65, even in the tip's angle, which goes into them as |alpha| by a blend
+    ### over 1 degree centred on 0: zero only at 0, where the mean square goes to zero flat to all orders
     if tip_alpha_deg is not None:
-        vortex_size = 0.008 * tip_alpha_deg * chord
-        mach_max = (1 + 0.036 * tip_alpha_deg) * mach
+        tip_angle = tip_alpha_deg * (
+            2 * _smoothstep(tip_alpha_deg / _REGIME_BLEND_DEG + 0.5) - 1
+        )
+        lifting = tip_angle > 0
+        tip_angle = np.where(lifting, tip_angle, 1)
+        vortex_size = 0.008 * tip_angle * chord
+        mach_max = (1 + 0.036 * tip_angle) * mach
         St_tip = frequency * vortex_size / (mach_max * speed_of_sound)
-        mean_squares["tip_vortex"] = (
+        mean_squares["tip_vortex"] = np.where(
+            lifting,
             mach**2
             * mach_max**3
             * vortex_size**2
             * directivity_high
             / distance**2
-            * 10 ** ((126 - 30.5 * (np.log10(St_tip) + 0.3) ** 2) / 10)
+            * 10 ** ((126 - 30.5 * (np.log10(St_tip) + 0.3) ** 2) / 10),
+            0,
         )
 
     ### Blunt trailing edge, vortex shedding: eqs. 70 to 82
@@ -718,10 +802,18 @@ def airfoil_self_noise(
         )
 
     mean_squares["total"] = sum(mean_squares.values())
+    reference_pressure = 20e-6  # [Pa]
+    mean_square_pressure = {
+        key: value * reference_pressure**2 for key, value in mean_squares.items()
+    }
     with onp.errstate(
         divide="ignore"
-    ):  # A mechanism that is absent, as past stall, is at -inf dB
-        return {key: 10 * np.log10(value) for key, value in mean_squares.items()}
+    ):  # An absent mechanism, as past stall, is at -inf dB
+        levels = {
+            key: 10 * np.log10(value / reference_pressure**2)
+            for key, value in mean_square_pressure.items()
+        }
+    return {**levels, "mean_square_pressure": mean_square_pressure}
 
 
 def naca0012_boundary_layer_thicknesses(
@@ -738,12 +830,16 @@ def naca0012_boundary_layer_thicknesses(
     smooth forms (see the docstring of this module). With `airfoil_self_noise()`, they give BPM's own predictions. A
     tripped boundary layer is BPM's heavy trip (grit from the leading edge to 20% of the chord).
 
+    The section is symmetric: at a negative angle, the side that is the pressure side at positive angles (named so in
+    the result, as in `airfoil_self_noise()`) has the suction side's boundary layer, and the other way round. The two
+    are blended over 1 degree centred on 0, as in `airfoil_self_noise()`, and are BPM's beyond 0.5 degrees.
+
     Parameters
     ----------
     reynolds_number : ArrayLike
         The chord Reynolds number.
     alpha_deg : ArrayLike
-        The effective angle of attack alpha* [deg], positive.
+        The effective angle of attack alpha* [deg].
     chord : ArrayLike
         The chord [m].
     tripped : bool
@@ -753,7 +849,7 @@ def naca0012_boundary_layer_thicknesses(
     -------
     dict[str, Vectorizable]
         The keywords of `airfoil_self_noise()`, in meters: "displacement_thickness_pressure",
-        "displacement_thickness_suction" and "boundary_layer_thickness_pressure".
+        "displacement_thickness_suction", "boundary_layer_thickness_pressure" and "boundary_layer_thickness_suction".
 
     Examples
     --------
@@ -774,36 +870,72 @@ def naca0012_boundary_layer_thicknesses(
             [np.log10(0.3e6)],
             _WIDTHS["delta_star_0"],
         )
-        log10_suction = _joined(
-            alpha_deg,
-            [
-                0.0679 * alpha_deg,
-                np.log10(0.381) + 0.1516 * alpha_deg,
-                np.log10(14.296) + 0.0258 * alpha_deg,
-            ],
-            [5.0, 12.5],
-            _WIDTHS["delta_star_suction_tripped"],
-        )
     else:
         log10_delta0 = 1.6569 - 0.9045 * x + 0.0596 * x**2
         log10_delta_star0 = 3.0187 - 1.5397 * x + 0.1059 * x**2
-        log10_suction = _joined(
-            alpha_deg,
+
+    def suction(alpha):
+        """log10 of the suction side's delta / delta_0 and delta* / delta*_0, eqs. 11, 12, 14 and 15."""
+        if tripped:
+            return _joined(
+                alpha,
+                [
+                    0.0311 * alpha,
+                    np.log10(0.3468) + 0.1231 * alpha,
+                    np.log10(5.718) + 0.0258 * alpha,
+                ],
+                [5.0, 12.5],
+                _WIDTHS["delta_suction_tripped"],
+            ), _joined(
+                alpha,
+                [
+                    0.0679 * alpha,
+                    np.log10(0.381) + 0.1516 * alpha,
+                    np.log10(14.296) + 0.0258 * alpha,
+                ],
+                [5.0, 12.5],
+                _WIDTHS["delta_star_suction_tripped"],
+            )
+        return _joined(
+            alpha,
             [
-                0.0679 * alpha_deg,
-                np.log10(0.0162) + 0.3066 * alpha_deg,
-                np.log10(52.42) + 0.0258 * alpha_deg,
+                0.03114 * alpha,
+                np.log10(0.0303) + 0.2336 * alpha,
+                np.log10(12.0) + 0.0258 * alpha,
+            ],
+            [7.5, 12.5],
+            _WIDTHS["delta_suction_untripped"],
+        ), _joined(
+            alpha,
+            [
+                0.0679 * alpha,
+                np.log10(0.0162) + 0.3066 * alpha,
+                np.log10(52.42) + 0.0258 * alpha,
             ],
             [7.5, 12.5],
             _WIDTHS["delta_star_suction_untripped"],
         )
+
+    def sides(alpha):
+        """(delta*, delta) of the pressure side, then of the suction side, at a positive angle, eqs. 8, 9 and above."""
+        log10_delta_suction, log10_delta_star_suction = suction(alpha)
+        return (
+            chord * 10 ** (log10_delta_star0 - 0.0432 * alpha + 0.00113 * alpha**2),
+            chord * 10 ** (log10_delta0 - 0.04175 * alpha + 0.00106 * alpha**2),
+        ), (
+            chord * 10 ** (log10_delta_star0 + log10_delta_star_suction),
+            chord * 10 ** (log10_delta0 + log10_delta_suction),
+        )
+
+    positive = _smoothstep(alpha_deg / _REGIME_BLEND_DEG + 0.5)
+    (p_plus, s_plus), (p_minus, s_minus) = sides(alpha_deg), sides(-alpha_deg)[::-1]
+    p = [positive * a + (1 - positive) * b for a, b in zip(p_plus, p_minus)]
+    s = [positive * a + (1 - positive) * b for a, b in zip(s_plus, s_minus)]
     return {
-        "displacement_thickness_pressure": chord
-        * 10 ** (log10_delta_star0 - 0.0432 * alpha_deg + 0.00113 * alpha_deg**2),
-        "displacement_thickness_suction": chord
-        * 10 ** (log10_delta_star0 + log10_suction),
-        "boundary_layer_thickness_pressure": chord
-        * 10 ** (log10_delta0 - 0.04175 * alpha_deg + 0.00106 * alpha_deg**2),
+        "displacement_thickness_pressure": p[0],
+        "displacement_thickness_suction": s[0],
+        "boundary_layer_thickness_pressure": p[1],
+        "boundary_layer_thickness_suction": s[1],
     }
 
 

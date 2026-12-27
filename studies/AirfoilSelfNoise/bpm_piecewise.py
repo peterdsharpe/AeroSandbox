@@ -6,8 +6,9 @@ This is the reference for the smooth forms of `aerosandbox.library.aeroacoustics
 against it, and the tests and `uci_validation.py` compare with it. Where RP-1218's text and its Fortran listing
 (appendix D) differ, this follows the text: the suction side's shape A peaks at the mean of St1 and St2 (eq. 26), the
 pressure- and suction-side terms vanish past stall (eqs. 28, 29), and the tripped boundary layer thickness has the
-constant 1.892 (eq. 2); its bluntness noise has mu = 0.1221 below h / delta*_avg = 0.25 (eq. 78; the listing has
-0.1211), and none of the listing's caps on G5 (at 0 dB, and at its value for h / delta*_avg = 0.25).
+constant 1.892 (eq. 2). For bluntness noise it follows the listing: mu = 0.1211 below h / delta*_avg = 0.25 (eq. 78's
+0.1221 is a typo: 0.1211 makes it continuous), and G5 is capped at 0 and at its value for h / delta*_avg = 0.25, as for
+RP-1218's figs. 98 and 99. Angles of attack are positive, as RP-1218 has them.
 """
 
 import numpy as np
@@ -227,7 +228,7 @@ def mu(hd):
         hd,
         [0.25, 0.62, 1.15],
         [
-            lambda h: 0.1221 + 0 * h,
+            lambda h: 0.1211 + 0 * h,
             lambda h: -0.2175 * h + 0.1755,
             lambda h: -0.0308 * h + 0.0596,
             lambda h: 0.0242 + 0 * h,
@@ -271,10 +272,13 @@ def G5_shape(eta, m, mu):
 
 
 def G5(eta, hd, psi):
-    """Eqs. 75 and 82."""
+    """Eqs. 75 and 82, with the caps of the listing."""
     hd_psi0 = 6.724 * hd**2 - 4.019 * hd + 1.107
     G5_psi0 = G5_shape(eta, m(hd_psi0), mu(hd_psi0))
-    return G5_psi0 + 0.0714 * psi * (G5_shape(eta, m(hd), mu(hd)) - G5_psi0)
+    G5 = G5_psi0 + 0.0714 * psi * (G5_shape(eta, m(hd), mu(hd)) - G5_psi0)
+    return np.minimum(
+        np.minimum(G5, 0), G5_shape(eta, m(0.25), mu(0.25))
+    )  # The listing's caps
 
 
 def directivity_high(M, theta_deg, phi_deg):
@@ -293,7 +297,7 @@ def directivity_low(M, theta_deg, phi_deg):
 
 
 def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
-    """Eqs. 2 to 16: (delta*_p, delta*_s, delta_p) [m]."""
+    """Eqs. 2 to 16: (delta*_p, delta*_s, delta_p, delta_s) [m]."""
     x = log10(Rc)
     if tripped:
         delta0 = 10 ** (1.892 - 0.9045 * x + 0.0596 * x**2)
@@ -303,6 +307,15 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
             [
                 lambda R: 0.0601 * R**-0.114,
                 lambda R: 10 ** (3.411 - 1.5397 * log10(R) + 0.1059 * log10(R) ** 2),
+            ],
+        )
+        delta_suction = piecewise(
+            alpha,
+            [5.0, 12.5],
+            [
+                lambda a: 10 ** (0.0311 * a),
+                lambda a: 0.3468 * 10 ** (0.1231 * a),
+                lambda a: 5.718 * 10 ** (0.0258 * a),
             ],
         )
         suction = piecewise(
@@ -317,6 +330,15 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
     else:
         delta0 = 10 ** (1.6569 - 0.9045 * x + 0.0596 * x**2)
         delta_star0 = 10 ** (3.0187 - 1.5397 * x + 0.1059 * x**2)
+        delta_suction = piecewise(
+            alpha,
+            [7.5, 12.5],
+            [
+                lambda a: 10 ** (0.03114 * a),
+                lambda a: 0.0303 * 10 ** (0.2336 * a),
+                lambda a: 12 * 10 ** (0.0258 * a),
+            ],
+        )
         suction = piecewise(
             alpha,
             [7.5, 12.5],
@@ -330,6 +352,7 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
         chord * delta_star0 * 10 ** (-0.0432 * alpha + 0.00113 * alpha**2),
         chord * delta_star0 * suction,
         chord * delta0 * 10 ** (-0.04175 * alpha + 0.00106 * alpha**2),
+        chord * delta0 * delta_suction,
     )
 
 
