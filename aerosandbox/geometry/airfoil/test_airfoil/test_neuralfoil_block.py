@@ -225,7 +225,7 @@ def test_many_points(monkeypatch):
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     expected = compare(monkeypatch, model, x_value)
     runs = _block.newest_runs.results
-    runs.clear()
+    _block.forget_runs()
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     _, function = differentiate(model, x_value)
     assert [n for _, n, *_ in runs] == [5, 5, 2]

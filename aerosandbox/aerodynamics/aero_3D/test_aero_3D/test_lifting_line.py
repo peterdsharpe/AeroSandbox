@@ -1209,7 +1209,8 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
 def test_second_derivatives_of_lifting_line_with_a_variable():
     """
     With variables, the solution gets its derivatives from two Newton steps, whose Jacobian must be exact, with the exact
-    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem.
+    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem. Each derivative that is taken
+    adds a step, so that the Hessian of a limit on a stability derivative is exact, too.
     """
     airplane = asb.Airplane(
         wings=[
@@ -1233,8 +1234,14 @@ def test_second_derivatives_of_lifting_line_with_a_variable():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=8.0)
     curvature = np.gradient_of(get_slope, alpha)
+    third = np.gradient_of(lambda alpha: np.gradient_of(get_slope, alpha), alpha)
     opti.subject_to(alpha == 8.0)
     sol = opti.solve(verbose=False)
     step = 1e-4
     difference = (get_slope(8 + step) - get_slope(8 - step)) / (2 * step)
     assert sol(curvature) == pytest.approx(difference, rel=1e-7)
+    step = 1e-2
+    difference = (
+        get_slope(8 + step) - 2 * get_slope(8) + get_slope(8 - step)
+    ) / step**2
+    assert sol(third) == pytest.approx(difference, rel=1e-4)

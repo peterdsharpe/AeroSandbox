@@ -11,6 +11,7 @@ from aerosandbox.numpy._dispatch import (
     numpy as _onp,
     stop_derivatives,
 )
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
 
@@ -207,7 +208,9 @@ def differentiate_root(
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
     This takes two Newton steps, with a fixed Jacobian: the first gives the right first derivatives, and the second one the
-    second derivatives. Third and higher ones are wrong. The values stay those of the solver.
+    second derivatives. Third and higher ones are wrong, except for unknowns of an `Opti` within `gradient_of()` or
+    `jacobian_of()`, such as stability derivatives: then each of these adds a step, for the second derivatives that the
+    optimizer needs of them. The values stay those of the solver.
 
     Parameters
     ----------
@@ -225,14 +228,15 @@ def differentiate_root(
         The same root, as an array of that library. For plain NumPy, `root` itself.
     """
     residual = get_residual(root)
-    if library_of(residual) is None:
+    library = library_of(residual)
+    if library is None:
         return root
     if jacobian is None:
         slopes = gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual)
         inverse = 1 / stop_derivatives(slopes)
     else:
         inverse = _onp.linalg.inv(jacobian)
-    for _ in range(2):
+    for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
         residual = get_residual(root)
         change = residual - stop_derivatives(residual)
         if jacobian is None:

@@ -32,6 +32,7 @@ class _NewestRuns(threading.local):
     def __init__(self):
         self.results = {}
         self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
+        self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
         """
@@ -44,6 +45,17 @@ class _NewestRuns(threading.local):
             self._free_memory()
             results[key] = model.run(X, n, active)
         return results[key]
+
+    def get_tensors(self, X, n, model, active) -> tuple:
+        """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
+        tensors, key = self.tensors, (X, n, model, active)
+        if key not in tensors:
+            if len(tensors) >= 8:
+                del tensors[next(iter(tensors))]
+            with np.errstate(all="ignore"):
+                tensors[key] = model.tensors(X, n, active)
+            self.with_tensors.add(key[1:])
+        return tensors[key]
 
     def _free_memory(self):
         """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
@@ -74,6 +86,7 @@ def forget_runs():
     """Free the memory of the results of the last evaluations."""
     newest_runs.results.clear()
     newest_runs.tensors.clear()
+    newest_runs.with_tensors.clear()
 
 
 def has_callbacks(expression: cas.MX) -> bool:
@@ -230,9 +243,12 @@ class _Block(cas.Callback):
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
-            # If the third derivatives were needed here, the second ones are known already
+            # If the third derivatives were needed here, the second ones are known already. If they were needed at other
+            # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
             tensors = newest_runs.tensors.get((bytes(arg[0]), *self.key))
-            if needs_sweep and tensors is not None:
+            if tensors is None and self.key in newest_runs.with_tensors:
+                tensors = newest_runs.get_tensors(bytes(arg[0]), *self.key)
+            if tensors is not None:
                 Y, J, D2, _ = tensors
             else:
                 (Y, J, *_), sweep = newest_runs.get(
@@ -331,13 +347,6 @@ class _Tensor(cas.Callback):
 
     def eval_buffer(self, arg, res):
         n, model, active = self.key
-        key = bytes(arg[0]), n, model, active
-        tensors = newest_runs.tensors
-        if key not in tensors:
-            if len(tensors) >= 8:
-                del tensors[next(iter(tensors))]
-            with np.errstate(all="ignore"):
-                tensors[key] = model.tensors(*key[:2], active)
-        D = tensors[key][self.order]
+        D = newest_runs.get_tensors(bytes(arg[0]), n, model, active)[self.order]
         np.frombuffer(res[0])[:] = np.reshape(D, (n, self.width)).T.ravel()
         return 0
