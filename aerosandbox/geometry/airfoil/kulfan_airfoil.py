@@ -1,4 +1,6 @@
 import functools
+
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import _float_results, _Results
@@ -14,7 +16,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -23,6 +25,10 @@ if TYPE_CHECKING:
 # Up to this Mach number, the transonic model in `KulfanAirfoil.get_aero_from_neuralfoil()` typically changes the
 # coefficients by less than 3e-5, and CM by up to about 1e-3 for airfoils with a very strong suction peak.
 _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
+
+# The compressibility model's beta^2, softened (softness 0.5, empirically tuned to data), at Mach 0: dividing by it
+# makes beta 1 there
+_BETA_SQUARED_AT_MACH_0 = np.softmax(1, -1, softness=0.5)
 
 
 def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
@@ -234,6 +240,9 @@ def _evaluate_neuralfoil(
     return aero
 
 
+_CRESTS: dict = {}  # Of `KulfanAirfoil._crest()` for numbers, the most recently used last
+
+
 @functools.cache
 def _crest_mode_shapes() -> tuple[np.ndarray, np.ndarray]:
     """Return `nf.bl_x_points`, and `_kulfan_mode_shapes()` there."""
@@ -288,6 +297,151 @@ def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
     modes.append(x * (1 - x) ** 8.5)
     return np.stack(modes, axis=1)
+
+
+def _deflect(control_surfaces: list) -> tuple:
+    """
+    For `get_aero_from_neuralfoil()`: the vector from the new leading edge to the new trailing edge of the airfoil with its
+    control surfaces deflected (y downwards), that from the old leading edge to the new one (y upwards), and what they add
+    to the 9 weights of the camber line, each a scalar, or a vector if a deflection or hinge point is one.
+    """
+    # Vector from the new LE to the new TE (y is downwards-positive):
+    dx_chord, dy_chord = 1.0, 0.0
+    # Vector from the old LE to the new LE (y is upwards-positive):
+    dx_LE, dy_LE = 0.0, 0.0
+    camber_weights = np.zeros((9, 1))
+
+    for surf in control_surfaces:
+        sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
+        moving_length = 1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
+
+        dx_chord = dx_chord - moving_length * (1 - cos_d)
+        dy_chord = dy_chord + moving_length * sin_d
+
+        if not surf.trailing_edge:
+            dx_LE = dx_LE + moving_length * (1 - cos_d)
+            dy_LE = dy_LE + moving_length * sin_d
+
+        camber_weights = camber_weights + _hinged_camber_weights(surf)
+
+    camber_weights = [
+        camber_weights[i, 0] if camber_weights.shape[1] == 1 else np.reshape(camber_weights[i, :], -1) for i in range(9)
+    ]
+    return dx_chord, dy_chord, dx_LE, dy_LE, camber_weights
+
+
+class _Taylor2:
+    """
+    Numbers with their first, second and third derivatives along one input, for the few steps of
+    `_get_lift_with_derivatives()` after NeuralFoil: each operation carries them by its own formula, on whole arrays.
+    """
+
+    __slots__ = ("d1", "d2", "d3", "value")
+    __array_ufunc__ = None  # So that NumPy arrays defer to these operators
+
+    def __init__(self, value, d1, d2, d3=0.0):
+        self.value, self.d1, self.d2, self.d3 = value, d1, d2, d3
+
+    @staticmethod
+    def _of(x):
+        return x if isinstance(x, _Taylor2) else _Taylor2(x, 0.0, 0.0, 0.0)
+
+    def _apply(self, y, dy, ddy, dddy):  # f(self), for f with these derivatives there
+        d1, d2 = self.d1, self.d2
+        return _Taylor2(y, dy * d1, dy * d2 + ddy * d1 * d1, dy * self.d3 + 3 * ddy * d1 * d2 + dddy * d1 * d1 * d1)
+
+    def __add__(self, other):
+        o = self._of(other)
+        return _Taylor2(self.value + o.value, self.d1 + o.d1, self.d2 + o.d2, self.d3 + o.d3)
+
+    __radd__ = __add__
+
+    def __neg__(self):
+        return _Taylor2(-self.value, -self.d1, -self.d2, -self.d3)
+
+    def __sub__(self, other):
+        return self + -self._of(other)
+
+    def __rsub__(self, other):
+        return -self + other
+
+    def __mul__(self, other):
+        if not isinstance(other, _Taylor2):
+            return _Taylor2(self.value * other, self.d1 * other, self.d2 * other, self.d3 * other)
+        v, w, o = self.value, other.value, other
+        return _Taylor2(
+            v * w,
+            self.d1 * w + o.d1 * v,
+            self.d2 * w + 2 * self.d1 * o.d1 + o.d2 * v,
+            self.d3 * w + 3 * self.d2 * o.d1 + 3 * self.d1 * o.d2 + o.d3 * v,
+        )
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return self * self._of(other) ** -1.0
+
+    def __rtruediv__(self, other):
+        return self**-1.0 * other
+
+    def __pow__(self, p):
+        v = self.value
+        return self._apply(v**p, p * v ** (p - 1), p * (p - 1) * v ** (p - 2), p * (p - 1) * (p - 2) * v ** (p - 3))
+
+    def sin(self):
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(s, c, -s, -c)
+
+    def cos(self):
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(c, -s, -c, s)
+
+    def tanh(self):
+        t = onp.tanh(self.value)
+        u = 1 - t * t
+        return self._apply(t, u, -2 * t * u, u * (6 * t * t - 2))
+
+    @staticmethod
+    def softmax(a, b, softness):
+        """`np.softmax(a, b, softness=softness)`: softness times log(exp(a / softness) + exp(b / softness))."""
+        a, b = _Taylor2._of(a) * (1 / softness), _Taylor2._of(b) * (1 / softness)
+        top = onp.fmax(a.value, b.value)
+        p, q = onp.exp(onp.maximum(a.value - top, -500)), onp.exp(onp.maximum(b.value - top, -500))
+        total = p + q
+        p, q = p / total, q / total  # The weights of a and b
+        e1, e2 = a.d1 - b.d1, a.d2 - b.d2
+        d1 = p * a.d1 + q * b.d1
+        d2 = p * a.d2 + q * b.d2 + p * q * e1 * e1
+        d3 = p * a.d3 + q * b.d3 + 3 * p * q * e1 * e2 + p * q * (q - p) * e1 * e1 * e1
+        return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness, d3 * softness)
+
+
+def _buffet_mach(Cpmin_0: _Taylor2, Cp_crest_0: _Taylor2) -> _Taylor2:
+    """The Mach number of buffet in `KulfanAirfoil._get_lift_with_derivatives()`, from the incompressible pressures."""
+    T = _Taylor2
+    n = len(Cpmin_0.value)
+    zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+    Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
+    Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
+
+    def get_sonic_mach(Cp_0):
+        return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
+
+    mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+    mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
+    mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
+    return -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+
+
+@functools.lru_cache(maxsize=64)
+def _buffet_mach_without_suction(n: int) -> _Taylor2:
+    """`_buffet_mach()` of n points without suction (where the pressures are left out), the same for every airfoil and
+    angle: so computed once for each n, in read-only arrays."""
+    zeros = [onp.zeros(n) for _ in range(4)]
+    result = _buffet_mach(_Taylor2(*zeros), _Taylor2(*zeros))
+    for x in (result.value, result.d1, result.d2, result.d3):
+        cast(onp.ndarray, x).setflags(write=False)
+    return result
 
 
 class KulfanAirfoil(Airfoil):
@@ -586,6 +740,93 @@ class KulfanAirfoil(Airfoil):
         """
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
 
+    def _get_lift_with_derivatives(
+        self,
+        alpha_deg: np.ndarray,
+        Re: np.ndarray,
+        mach: np.ndarray,
+        model_size: str = "medium",
+        n_crit=9.0,
+        xtr_upper=1.0,
+        xtr_lower=1.0,
+        control_surfaces: list | None = None,
+        order: int = 2,
+    ) -> tuple:
+        """
+        The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its derivatives by the angle
+        of attack up to the order 1, 2 or 3 [1/degree, 1/degree^2, 1/degree^3], for numbers, from one run.
+
+        NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
+        them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
+        stall, and, above Mach 0.2, the loss of lift by buffet, which depends on the pressures.
+        """
+        from aerosandbox.geometry.airfoil import _neuralfoil_block as block
+
+        dx_chord, dy_chord, _, _, camber_weights = _deflect(control_surfaces or [])
+        chord = (dx_chord**2 + dy_chord**2) ** 0.5
+        alpha = onp.asarray(alpha_deg, float) + np.arctan2d(dy_chord, dx_chord)
+        alpha = onp.mod(alpha + 180, 360) - 180
+        n = alpha.size
+        Re = onp.broadcast_to(Re * chord, (n,)).astype(float)
+        mach = onp.broadcast_to(mach, (n,)).astype(float)
+        include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+        columns = [
+            *onp.asarray(self.upper_weights, float),
+            *onp.asarray(self.lower_weights, float),
+            self.leading_edge_weight,
+            self.TE_thickness,
+            alpha,
+            Re,
+            n_crit,
+            xtr_upper,
+            xtr_lower,
+            *camber_weights,
+            *[0.0] * (1 + block.N_INPUTS),  # No blend
+        ]
+        X = onp.empty((len(columns), n))
+        for i, x in enumerate(columns):
+            X[i] = x
+        outputs, _ = block._run(
+            X.tobytes(),
+            n,
+            model_size,
+            (18,),
+            recorder=functools.partial(block._Taylor, order=order),
+            pressures=include_pressures,
+        )
+        T = _Taylor2
+        value, d1, d2, d3 = cast(block._TaylorVariable, outputs)
+        d2, d3 = onp.broadcast_to(d2, value.shape), onp.broadcast_to(d3, value.shape)
+        CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i], d3[:, i]) for i in (1, 6, 7))
+
+        ### After stall, as in `get_aero_from_neuralfoil()`
+        a = T(alpha, onp.ones(n), onp.zeros(n), onp.zeros(n))
+        sin, cos = (a * (onp.pi / 180)).sin(), (a * (onp.pi / 180)).cos()
+        Cd90 = 2.08 + 8.36e-2 * cos + 4.06e-1 * cos * cos
+        CT = (9.00e-2 + -1.78e-1 * cos + -2.98e-1 * cos * cos * cos) * sin * sin
+        CL_if_separated = Cd90 * sin * cos + CT * sin
+        is_separated = T.softmax(a - 20, -20 - a, 1.0) * (1 / 3)
+        weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
+        CL = CL_if_separated * weight + CL * (1 - weight)
+        ### Compressibility
+        if not include_pressures:  # Then the buffet factor does not depend on the angle
+            mach_buffet = _buffet_mach_without_suction(n)
+        else:
+            Cp_if_separated = -1 - 0.5 * sin * sin
+            Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
+            Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
+            mach_buffet = _buffet_mach(Cpmin_0, Cp_crest_0)
+        beta_squared_ideal = 1 - mach**2
+        beta = (
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0
+        ) ** 0.5
+        high = np.blend((mach - 1) / 0.1, 1, 0.5)
+        weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
+        buffet_factor = weight * high + (1 - weight)
+        cla_supersonic_ratio_factor = np.blend((mach - 1) / 0.1, 4 / (2 * onp.pi), 1)
+        CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta * chord)
+        return (CL.value, CL.d1, CL.d2, CL.d3)[: order + 1]
+
     @renamed_arguments
     @_takes_batches
     def get_aero_from_neuralfoil(
@@ -671,39 +912,11 @@ class KulfanAirfoil(Airfoil):
         # is done relative to that, and the results are converted back at the end.
         geometric_alpha = alpha
 
-        # Vector from the new LE to the new TE (y is downwards-positive):
-        dx_chord, dy_chord = 1.0, 0.0
-        # Vector from the old LE to the new LE (y is upwards-positive):
-        dx_LE, dy_LE = 0.0, 0.0
-        camber_weights = np.zeros((9, 1))
-
-        for surf in control_surfaces:
-            sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
-            moving_length = (
-                1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
-            )
-
-            dx_chord = dx_chord - moving_length * (1 - cos_d)
-            dy_chord = dy_chord + moving_length * sin_d
-
-            if not surf.trailing_edge:
-                dx_LE = dx_LE + moving_length * (1 - cos_d)
-                dy_LE = dy_LE + moving_length * sin_d
-
-            camber_weights = camber_weights + _hinged_camber_weights(surf)
-
+        dx_chord, dy_chord, dx_LE, dy_LE, camber_weights = _deflect(control_surfaces)
         chord = (dx_chord**2 + dy_chord**2) ** 0.5
         alpha = alpha + np.arctan2d(dy_chord, dx_chord)
         alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
         Re = Re * chord
-
-        # Each is a scalar here, or a vector if a deflection or hinge point is one
-        camber_weights = [
-            camber_weights[i, 0]
-            if camber_weights.shape[1] == 1
-            else np.reshape(camber_weights[i, :], -1)
-            for i in range(9)
-        ]
 
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
@@ -879,10 +1092,9 @@ class KulfanAirfoil(Airfoil):
 
         ### Step 2: adjust CL, CD, CM, Cpmin by compressibility effects
         beta_squared_ideal = 1 - mach**2
-        softness = 0.5  # Empirically tuned to data
         beta = (
-            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=softness)
-            / np.softmax(1, -1, softness=softness)  # Makes beta = 1 at Mach 0
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5)
+            / _BETA_SQUARED_AT_MACH_0  # Makes beta = 1 at Mach 0
         ) ** 0.5
 
         CL = CL / beta
@@ -921,8 +1133,12 @@ class KulfanAirfoil(Airfoil):
         )
         CL = CL * buffet_factor * cla_supersonic_ratio_factor
 
-        # Step 4: Account for wave drag
-        t_over_c = self.max_thickness()
+        # Step 4: Account for wave drag. The thickness sets it from drag divergence on only, so it is not needed where
+        # every Mach number is below that: then, for numbers, also with their derivatives, `np.where()` never takes it.
+        is_below_dd = np.library_of([mach, mach_dd]) in (None, "dual") and onp.all(
+            np.get_value(mach) < np.get_value(mach_dd)
+        )
+        t_over_c = 0.0 if is_below_dd else self.max_thickness()
 
         CD_wave = np.where(
             mach < mach_drag_rise,
@@ -1257,7 +1473,25 @@ class KulfanAirfoil(Airfoil):
         """
         Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
         to where its slope is zero. If that sample is the first or the last one, return it.
+
+        For numbers, the results are kept for the next calls, by the values of the parameters and the samples.
         """
+        inputs = [self.upper_weights, self.lower_weights, self.leading_edge_weight, self.TE_thickness, self.N1, self.N2]
+        inputs.append(x_over_c_sample)
+        if not np.is_number(inputs):
+            return self._crest_steps(factors, x_over_c_sample)
+        arrays = [onp.asarray(x, float) for x in inputs]
+        key = (factors, *((a.shape, a.tobytes()) for a in arrays))
+        value = _CRESTS.pop(key, None)
+        if value is None:
+            value = self._crest_steps(factors, x_over_c_sample)
+        _CRESTS[key] = value
+        if len(_CRESTS) > 256:
+            _CRESTS.pop(next(iter(_CRESTS)), None)
+        return np.copy(value)
+
+    def _crest_steps(self, factors: tuple, x_over_c_sample) -> float:
+        """`_crest()`, computed."""
         c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
         x = np.reshape(np.array(x_over_c_sample), (-1,))
         values = powers @ c + constant_slope * x

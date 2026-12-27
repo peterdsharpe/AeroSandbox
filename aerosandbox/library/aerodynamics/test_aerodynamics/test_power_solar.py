@@ -10,6 +10,7 @@ from aerosandbox.library.power_solar import (
     peak_sun_hours_per_day_on_horizontal,
     solar_azimuth_angle_deg,
     solar_elevation_angle_deg,
+    solar_energy_per_day,
     solar_flux,
     solar_flux_outside_atmosphere_normal,
 )
@@ -359,6 +360,58 @@ def test_peak_sun_hours_per_day_on_horizontal():
     )
     assert hours == pytest.approx(expected, rel=1e-3)
     assert 8 < hours < 9.5
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        dict(latitude_deg=35, day_of_year=172, altitude=18e3),  # Horizontal, high
+        dict(latitude_deg=35, day_of_year=172, panel_tilt_angle_deg=60, panel_azimuth_angle_deg=90),
+        dict(latitude_deg=-20, day_of_year=10, altitude=5e3, panel_tilt_angle_deg=120, panel_azimuth_angle_deg=200),
+        dict(latitude_deg=75, day_of_year=172, panel_tilt_angle_deg=80),  # The sun never sets
+    ],
+)
+def test_solar_energy_per_day_is_the_integral_of_the_flux(place):
+    """The day's energy equals the integral of `solar_flux()` by fine samples (whose error is ~1e-7, from the jump where
+    the sun disappears)."""
+    time = np.linspace(-43200, 43200, 200_001)
+    sampled = np.trapezoid(solar_flux(time=time, **place), time)
+    assert solar_energy_per_day(**place) == pytest.approx(sampled, rel=1e-6)
+
+
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_solar_energy_per_day_has_exact_derivatives(library, request):
+    """Its derivatives in latitude, day, tilt, azimuth and altitude equal central differences, in each library."""
+    import numpy as onp
+
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    x0 = onp.array([50.0, 120.0, 40.0, 200.0, 15e3])
+    x, like = x0, None
+    if library == "opti":
+        like = asb.Opti().variable(onp.zeros(5))
+    elif library == "torch":
+        x = pytest.importorskip("torch").tensor(x0)
+    else:
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        x = jax.numpy.asarray(x0)
+
+    def energy(x):  # [MJ/m^2]
+        return solar_energy_per_day(
+            latitude_deg=x[0],
+            day_of_year=x[1],
+            panel_tilt_angle_deg=x[2],
+            panel_azimuth_angle_deg=x[3],
+            altitude=x[4],
+        ) / 1e6
+
+    steps = 1e-5 * onp.maximum(onp.abs(x0), 1)
+    differences = [(energy(x0 + step) - energy(x0 - step)) / (2 * step[i]) for i, step in enumerate(onp.diag(steps))]
+    gradient = np.get_value(gradient_of(energy, x, like=like))
+    assert onp.asarray(gradient, dtype=float) == pytest.approx(differences, rel=1e-6)
 
 
 if __name__ == "__main__":

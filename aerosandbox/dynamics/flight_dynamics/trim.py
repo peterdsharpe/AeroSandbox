@@ -424,7 +424,29 @@ class Trim(ImplicitAnalysis):
                     is_active[:, None, None], get_jacobian(x, errors), jacobian
                 )
 
-        errors = get_errors(x)  # Also sets the state
+        # One Newton step from where the loop stopped. The loop stops on the size of the errors, which can leave an
+        # unknown 1e-4 degrees from the trim where a control is weak (dCm/dflap of -0.004 per degree); the step leaves
+        # about the square of that. It costs no run of the analysis, which runs at the end anyway to set the state.
+        is_done = get_size(errors) <= tolerance
+        transposed = jacobian.transpose(0, 2, 1)
+        newton = -_onp.linalg.solve(
+            transposed @ jacobian + 1e-20 * _onp.eye(len(unknowns)),
+            transposed @ errors[:, :, None],
+        )[:, :, 0]
+        new_x = _onp.where(
+            is_done[:, None],
+            _onp.clip(
+                x + newton, list(lower_bound.values()), list(upper_bound.values())
+            ),
+            x,
+        )
+        new_errors = get_errors(new_x)  # Also sets the state
+        is_better = get_size(new_errors) <= get_size(errors)
+        x = _onp.where(is_better[:, None], new_x, x)
+        if _onp.all(is_better):
+            errors = new_errors
+        else:  # Where the step made the errors larger, which a Jacobian of differences (AVL) may: back, and set the state
+            errors = get_errors(x)
 
         ##### Check the solution
         is_trimmed = get_size(errors) <= tolerance

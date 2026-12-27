@@ -535,6 +535,40 @@ def test_centerline_distance_only_applies_to_symmetric_wings():
     assert wing.area(include_centerline_distance=True) == pytest.approx(6)
 
 
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_effective_aspect_ratio_is_smooth_where_the_root_crosses_the_plane(library, request):
+    """
+    The fictitious center of a symmetric wing comes from the y of its root, not the smallest |y| of its cross-sections,
+    whose kink an optimizer would meet where the root crosses y = 0 (Peter Sharpe's rule, 2026-12-27). The slope is the
+    same on both sides, and equals central differences in each library. (The minimum gave -5.32 and 0.013.)
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    def effective_aspect_ratio(r):
+        xyz_le = [np.stack([0.5 * y + 0 * r, y + r * (1 - y / 3), 0.1 * y + 0 * r]) for y in (0, 3)]
+        wing = Wing(xsecs=[WingXSec(xyz, 1 - y / 6, airfoil=Airfoil("naca0012")) for xyz, y in zip(xyz_le, (0, 3))], symmetric=True)
+        return wing.aspect_ratio("effective")
+
+    like = None
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        like = torch.tensor(0.0, dtype=torch.float64)
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        like = jax.numpy.asarray(0.0)
+    h = 1e-6
+    slopes = []
+    for r in (-1e-3, 1e-3):
+        difference = (effective_aspect_ratio(r + h) - effective_aspect_ratio(r - h)) / (2 * h)
+        slope = float(np.get_value(gradient_of(effective_aspect_ratio, r, like=like)))
+        assert slope == pytest.approx(difference, rel=1e-6)
+        slopes.append(slope)
+    assert slopes[0] == pytest.approx(slopes[1], abs=1e-4)
+
+
 def test_projected_spans_and_areas_are_positive():
     """
     Projected spans and areas do not depend on the direction in which a wing is given, and the

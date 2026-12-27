@@ -247,6 +247,17 @@ def test_Cl_max_holds_its_peaks_in_an_optimization(get_airfoil):
     assert opti.value(slope) == pytest.approx((numbers[1] - numbers[0]) / (2 * step), rel=1e-3)
 
 
+def test_Cl_max_finds_a_peak_between_samples(get_airfoil):
+    """
+    The lift of the NACA 4412 at Mach 0.6 and a Reynolds number of 42,100 peaks at 10.7 degrees, between samples at
+    whole degrees of which neither is a local maximum. The slopes at the samples show it (it was 3% low).
+    """
+    airfoil = get_airfoil("naca4412")
+    alphas = onp.linspace(9, 12, 3001)
+    fine = airfoil.get_aero_from_neuralfoil(alpha_deg=alphas, Re=42100, mach=0.6)["CL"].max()
+    assert Cl_max_airfoil(airfoil, Re=42100, mach=0.6) == pytest.approx(fine, abs=1e-6)
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
         get_airfoil("naca2412"),

@@ -342,6 +342,7 @@ reference:
           summary: {name: library.power_solar, desc: "Sunlight on a panel at any place and time, and the electronics behind the panel."}
           contents:
             - library.power_solar.solar_flux
+            - library.power_solar.solar_energy_per_day
             - library.power_solar.solar_elevation_angle_deg
             - library.power_solar.solar_azimuth_angle_deg
             - library.power_solar.length_day

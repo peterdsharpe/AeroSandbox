@@ -11,8 +11,9 @@ the inputs of a blend, and the pressures.
 
 import functools
 import re
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import casadi as cas
 import numpy as np
@@ -52,6 +53,18 @@ N_OUTPUTS = len(OUTPUTS)
 # The most points in one block. With more, arrays can exceed 32 MB. Then, Linux provides new memory for each of them, which
 # takes longer than the computation.
 N_POINTS = 300
+
+
+def _any(x) -> bool:
+    """
+    `np.any(x)`, also true for NaN, for the curvatures of a step: at once if the first entry is not 0, as in most arrays of
+    them, and from all entries only otherwise.
+    """
+    if type(x) is float:
+        return x != 0
+    if isinstance(x, np.ndarray) and x.size:
+        return bool(x.flat[0]) or bool(x.any())
+    return bool(np.any(x))
 
 
 def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -165,7 +178,7 @@ class _Sweep:
             y,
             self._times(x.slopes, dy[:, None]),
             lambda s, g: [(i, s._times(g, dy))],
-            [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
+            [(ddy, x.slopes, x.slopes)] if _any(ddy) else [],  # (Also for NaN)
         )
 
     def exp(self, x: _Variable) -> _Variable:
@@ -323,12 +336,12 @@ class _Jet(_Sweep):
         new_d2, new_d3 = self._times(d2, dy), self._times(d3, dy)
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
-        if np.any(ddy):
+        if _any(ddy):
             new_d2 += self._times(outer, ddy)
             products = self._times(d1[:, None], d2).reshape(-1, d2[0].size)
             terms = self._left_multiply(c.singles_and_pairs, products)
             new_d3 += self._times(terms.reshape(new_d3.shape), ddy)
-        if np.any(dddy):
+        if _any(dddy):
             products = self._times(outer[:, None], d1).reshape(-1, d1[0].size)
             terms = self._left_multiply(c.pairs_and_singles, products)
             new_d3 += self._times(terms.reshape(new_d3.shape), dddy)
@@ -350,6 +363,75 @@ class _Jet(_Sweep):
 
     def add(self, *terms: _JetVariable) -> _JetVariable:
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
+
+
+class _TaylorVariable(NamedTuple):
+    """
+    Values [point, entry] in a `_Taylor`, with their first, second and third derivatives along one input, each
+    [point, entry]; each is 0 above the order.
+    """
+
+    value: np.ndarray
+    d1: np.ndarray
+    d2: np.ndarray | float
+    d3: np.ndarray | float
+
+
+class _Taylor:
+    """
+    The computation of `_Sweep`, with the derivatives along one input only, up to the second order (or the first or the
+    third, with `order`), carried forward: for the lift and its slope and curvature along the angle of attack, at many points, at
+    little more than the cost of the values.
+    """
+
+    # The steps that `_Sweep` makes of the others
+    exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
+
+    def __init__(self, zero_rule=False, order=2):
+        self.zero_rule = zero_rule  # As in `_Sweep`
+        self.order = order
+        self.has_third_derivatives = order >= 3
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
+        zero = np.zeros_like(value)
+        return _TaylorVariable(value, slopes[:, 0], zero if self.order >= 2 else 0.0, zero if self.order >= 3 else 0.0)
+
+    def linear(self, x: _TaylorVariable, W: np.ndarray, b=0.0) -> _TaylorVariable:
+        # In one product, which takes less time than several small ones
+        n, k = len(x.value), self.order + 1
+        y = self._multiply(np.concatenate(x[:k]), W)
+        return _TaylorVariable(
+            y[:n] + b, y[n : 2 * n], y[2 * n : 3 * n] if k > 2 else 0.0, y[3 * n :] if k > 3 else 0.0
+        )
+
+    def elementwise(self, x: _TaylorVariable, y, dy, ddy, dddy=None) -> _TaylorVariable:
+        t = self._times
+        d2 = d3 = 0.0
+        if self.order >= 2:
+            d2 = t(x.d2, dy) + t(t(x.d1, x.d1), ddy)
+        if self.order >= 3:
+            d3 = t(x.d3, dy) + 3 * t(t(x.d1, x.d2), ddy) + (t(t(t(x.d1, x.d1), x.d1), dddy) if dddy is not None else 0.0)
+        return _TaylorVariable(y, t(x.d1, dy), d2, d3)
+
+    def multiply(self, x: _TaylorVariable, y: _TaylorVariable) -> _TaylorVariable:
+        v, w, t = x.value, y.value, self._times
+        d2 = d3 = 0.0
+        if self.order >= 2:
+            d2 = t(x.d2, w) + 2 * t(x.d1, y.d1) + t(y.d2, v)
+        if self.order >= 3:
+            d3 = t(x.d3, w) + 3 * t(x.d2, y.d1) + 3 * t(x.d1, y.d2) + t(y.d3, v)
+        return _TaylorVariable(t(v, w), t(x.d1, w) + t(y.d1, v), d2, d3)
+
+    def add(self, *terms: _TaylorVariable) -> _TaylorVariable:
+        return _TaylorVariable(*[sum(parts) for parts in zip(*terms)])
 
 
 def _neuralfoil_inputs(x: list) -> list:
@@ -399,20 +481,22 @@ def _run(
     n: int,
     model_size: str,
     active: tuple,
-    recorder: type = _Sweep,
+    recorder: Callable[..., Any] = _Sweep,
+    pressures: bool = True,
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
-    `recorder=_Jet`, the result has all derivatives up to the third order along these. Where a result has inf or NaN,
+    `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
+    (1 to 3) along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
-    outputs, s = _record(X, n, model_size, active, recorder())
+    outputs, s = _record(X, n, model_size, active, recorder(), pressures)
     if not all(np.isfinite(part).all() for part in outputs):
-        outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True))
+        outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True), pressures)
     return outputs, s
 
 
-def _record(data: bytes, n: int, model_size: str, active: tuple, s):
+def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: bool = True):
     m = _load_matrices()
     X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
@@ -425,8 +509,10 @@ def _record(data: bytes, n: int, model_size: str, active: tuple, s):
     inputs = s.input(
         s._multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
     )
-    latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=True)
+    latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=pressures)
     outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
+    if not pressures:
+        return s.linear(outputs, m.scalars), s
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.

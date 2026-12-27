@@ -19,6 +19,7 @@ from aerosandbox.numpy._dispatch import hold, varies_in_batch
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 from aerosandbox.geometry._signed_distance import _cross
 import copy
+import threading
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 
 if TYPE_CHECKING:
@@ -522,21 +523,20 @@ class Wing(AeroSandboxObject):
             is not coincident with the centerline plane (i.e., XZ plane). Has no effect if the
             wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we first figure out which WingXSec has its quarter-chord point closest
-              to the centerline plane (i.e., XZ plane). Then, we compute the distance from that
-              quarter-chord point directly to the centerline plane (along Y). We then add that
-              distance to the span calculation. In other words, the fictitious span connecting
-              the left and right root cross-sections is included.
+            * If True, we compute the y of the root WingXSec's quarter-chord point, i.e., its
+              distance to the centerline plane (along Y), and add it to the span calculation. In
+              other words, the fictitious span connecting the left and right root cross-sections
+              is included (negative where the two halves overlap).
 
             * If False, this distance is ignored. In other words, the fictitious span
               connecting the left and right root cross-sections is not included. This is the
               default behavior.
 
-            Note: For computation, either the root WingXSec (i.e., index=0) or the tip WingXSec
-            (i.e., index=-1) is used, whichever is closer to the centerline plane. This will
-            almost-always be the root WingXSec, but some weird edge cases (e.g., a half-wing
-            defined on the left-hand-side of the airplane, rather than the conventional
-            right-hand side) will result in the tip WingXSec being used.
+            Note: The root WingXSec is the first one (i.e., index=0), or the last one (i.e.,
+            index=-1) for a symmetric wing whose cross-sections run toward -y (given from its
+            tip), as elsewhere for symmetric wings. It is not the one nearest the centerline
+            plane: that minimum would have a kink where the root crosses the plane in an
+            optimization.
         _sectional : bool
             A boolean. If False, returns the total span. If True, returns an array of spans for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
@@ -572,7 +572,7 @@ class Wing(AeroSandboxObject):
         half_span = np.sum(sectional_spans)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_span = half_span + np.min(np.abs(quarter_chords[:, 1]))
+            half_span = half_span + self._root_y()
 
         if self.symmetric:
             span = 2 * half_span
@@ -625,8 +625,8 @@ class Wing(AeroSandboxObject):
             wing is not coincident with the centerline plane (i.e., XZ plane). Has no effect if
             the wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we first figure out which WingXSec is closest to the centerline plane
-              (i.e., XZ plane). Then, we imagine that this WingXSec is extruded along the Y
+            * If True, we take the root WingXSec (as in `span()`). Then, we imagine that this
+              WingXSec is extruded along the Y
               axis to the centerline plane (assuming a straight extrusion to produce a
               rectangular mid-camber surface). In doing so, we use the wing geometric chord as
               the extrusion width. We then add the area of this fictitious surface to the area
@@ -674,9 +674,7 @@ class Wing(AeroSandboxObject):
         half_area = np.sum(sectional_areas)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_area = half_area + self.mean_geometric_chord() * np.min(
-                np.abs(self._compute_points(0.25)[:, 1])
-            )
+            half_area = half_area + self.mean_geometric_chord() * self._root_y()
 
         if self.symmetric:  # Returns the total area of both the left and right wing halves on mirrored wings.
             area = 2 * half_area
@@ -2223,11 +2221,18 @@ class Wing(AeroSandboxObject):
             x = np.linspace(0, 1, n)
             return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
 
+        def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)
+            key = _airfoil_key(airfoil)
+            return _cached(
+                None if key is None else ("repanel", key, n_per_side),
+                lambda: airfoil.repanel(n_per_side, spacing).coordinates,
+            )
+
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
-            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
+            coordinates = [repanel(x.airfoil) for x in wing.xsecs]
             return wing._skin_points(
-                np.stack([airfoil.x() for airfoil in airfoils], axis=1),
-                np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+                np.stack([c[:, 0] for c in coordinates], axis=1),
+                np.stack([c[:, 1] for c in coordinates], axis=1),
             )
 
         ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
@@ -2778,6 +2783,18 @@ class Wing(AeroSandboxObject):
         )
         return float(sign) if np.library_of(sign) is None else sign
 
+    def _root_y(self) -> Scalar:
+        """
+        The y of the root's quarter-chord point: of the first cross-section, or of the last for a symmetric wing given
+        from its tip (`_span_sign()` < 0, as in `_get_roots_and_tips()`). The distance from the root of a symmetric
+        wing to the XZ plane, which `span()` and `area()` add with `include_centerline_distance=True`: negative where the
+        two halves overlap, and smooth where the root crosses y = 0 in an optimization (Peter Sharpe's rule,
+        2026-12-27: no minimum of |y| over the cross-sections, whose kink an optimizer would meet).
+        """
+        y = self._compute_points(0.25)[:, 1]
+        sign = self._span_sign()  # Exactly 1 or -1, so this is y[0] or y[-1] to the last bit
+        return (1 + sign) / 2 * y[0] + (1 - sign) / 2 * y[-1]
+
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
         such as the order of the corners of faces: from the values of the geometry, as `np.get_value()` gives them."""
@@ -2821,26 +2838,30 @@ def _loft_volumes(points) -> np.ndarray:
 _CACHE: dict = {}  # Of `_cached()`: the most recently used last
 _CACHE_SIZE = 256
 _MOMENTS: dict = {}  # Of `_section_moments()` and `_box()`, by the ids of kept arrays (see `_keep()`)
+_CACHE_LOCK = threading.Lock()  # Threads share `_CACHE` and `_MOMENTS`: their evictions go under it
 
 
 def _keep(key, value) -> None:
     """Keep `value` in `_MOMENTS`, the oldest entry out where there are more than `_CACHE_SIZE`."""
-    _MOMENTS[key] = value
-    if len(_MOMENTS) > _CACHE_SIZE:
-        _MOMENTS.pop(next(iter(_MOMENTS)), None)
+    with _CACHE_LOCK:
+        _MOMENTS[key] = value
+        if len(_MOMENTS) > _CACHE_SIZE:
+            _MOMENTS.pop(next(iter(_MOMENTS)), None)
 
 
 def _cached(key, compute: Callable):
     """`compute()`, kept under `key` (None: not kept) for the next calls, as a read-only array."""
     if key is None:
         return compute()
-    value = _CACHE.pop(key, None)
-    if value is None:
+    with _CACHE_LOCK:
+        value = _CACHE.pop(key, None)
+    if value is None:  # Computed outside the lock, so that threads don't wait on each other's splines
         value = onp.array(compute(), dtype=float)  # A copy: the airfoil's own points stay as they are
         value.setflags(write=False)
-    _CACHE[key] = value
-    if len(_CACHE) > _CACHE_SIZE:
-        _CACHE.pop(next(iter(_CACHE)), None)
+    with _CACHE_LOCK:
+        _CACHE[key] = value
+        if len(_CACHE) > _CACHE_SIZE:
+            _CACHE.pop(next(iter(_CACHE)), None)
     return value
 
 
