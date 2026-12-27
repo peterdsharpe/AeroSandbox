@@ -45,6 +45,8 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 
 It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
 
+It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and `aerosandbox[full]` no longer installs `sympy`, which only scripts for deriving formulas used. If your own code imports one of them, install it yourself.
+
 ### What is new
 
 - **Variables are arrays.** The variables of `Opti`, and all formulas with them, have the shapes, indices, and functions of NumPy's arrays, with any number of dimensions. For example, `opti.variable(init_guess=np.ones((5, 20)))` is a table, and `for row in A:`, `np.vstack()`, and `np.median()` work. If you print one, you see its shape and its initial guess. Most functions of plain NumPy work with them, too.
