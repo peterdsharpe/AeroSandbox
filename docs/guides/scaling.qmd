@@ -90,9 +90,9 @@ _common.card(ax, (2e5, 0.25, "scale too small", "C3"), (1e10, 2.2, "large enough
 
 The scale can be wrong by a factor of ten or a hundred, and nothing changes. (Don't build this airplane: two thirds of its mass is battery, and the model has no structure that grows with it.)
 
-## A slow solve
+## A slow or unfinished solve
 
-In problems with many variables, bad scaling costs time first. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
+In problems with many variables, bad scaling costs time, or ends the solve before the optimum. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
 
 ```{python}
 def solve_rocket(guesses, scales=(None, None, None, None)):
@@ -112,10 +112,12 @@ def solve_rocket(guesses, scales=(None, None, None, None)):
         mass >= 0, thrust >= 0,
     ])
     opti.minimize(-mass[-1])
-    return opti.solve(verbose=False).stats()["iter_count"]
+    sol = opti.solve(verbose=False)
+    stats = sol.stats()
+    return stats["return_status"], stats["iter_count"], sol(mass[-1])
 ```
 
-We compare guesses of zero, the same with rough scales, and realistic guesses:
+We compare guesses of zero (for all but the mass), the same with rough scales, and realistic guesses:
 
 ```{python}
 rough_scales = (1e5, 1e3, 5e5, 5e6)
@@ -124,14 +126,51 @@ with_scales = solve_rocket(guesses=(0, 0, 500e3, 0), scales=rough_scales)
 climb = np.linspace(0, 100e3, 100)  # m
 with_guesses = solve_rocket(guesses=(climb, 1e3, 500e3, 5e6))
 
-print("Guesses of zero:               ", from_zero, "iterations")
-print("Guesses of zero, with scales:  ", with_scales, "iterations")
-print("Realistic guesses, no scales:  ", with_guesses, "iterations")
+for name, (status, iterations, final_mass) in {
+    "Guesses of zero:": from_zero,
+    "Guesses of zero, with scales:": with_scales,
+    "Realistic guesses, no scales:": with_guesses,
+}.items():
+    print(f"{name:29} {status:26} {iterations:3} iterations {final_mass:9,.0f} kg left")
 ```
 
-All three find the same flight, but the first one needs `{python} f"{from_zero / with_scales:.0f}"` times as many iterations as the second. Both start at the same point, so only the scales make the difference. Realistic guesses are best: they give a good start and good scales at once.
+```{python}
+#| echo: false
+from IPython.display import Markdown as _Markdown  # Inline results with `code`
 
-Bad scaling can also stop a solve too early. When we wrote the same equations in a slightly different way, the solve without scales needed only half as many iterations, but ended with 8% more propellant than necessary. The only sign was its status, `Solved_To_Acceptable_Level` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
+
+def _result(result):
+    status, iterations, final_mass = result
+    return _Markdown(
+        f"`{status}` after {iterations} iterations, with {final_mass:,.0f} kg left"
+    )
+
+
+_best = max(result[2] for result in (from_zero, with_scales, with_guesses))
+_status, _iterations, _final_mass = from_zero
+if _final_mass < _best * (1 - 1e-6):  # Not the best flight
+    _extra = (500e3 - _final_mass) / (500e3 - _best) - 1  # More propellant burned
+    _from_zero = (
+        "From the same guesses without scales, it stops with "
+        f"{_result(from_zero).data}: "
+        f"it burned {500e3 - _final_mass:,.0f} kg of propellant, {_extra:.0%} more than the {500e3 - _best:,.0f} kg necessary"
+        + (", and only its status shows it" if _status != "Solve_Succeeded" else "")
+        + ". Both start at the same point, so the scales decide whether the solver "
+        "gets to the best flight at all."
+    )
+else:
+    _from_zero = (
+        "From the same guesses without scales, it finds the same flight, but ends with "
+        f"`{_status}` only after {_iterations} iterations, "
+        f"{_iterations / with_scales[1]:.0f} times as many. "
+        "Both start at the same point, so only the scales make the difference."
+    )
+_from_zero = _Markdown(_from_zero)
+```
+
+With rough scales, the solve from guesses of zero ends with `{python} _result(with_scales)`. `{python} _from_zero` Realistic guesses are best: they give a good start and good scales at once, and the solve ends with `{python} _result(with_guesses)`.
+
+`Solved_To_Acceptable_Level` raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
 
 ## What to scale, and how
 
