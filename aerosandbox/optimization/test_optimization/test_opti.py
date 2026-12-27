@@ -87,6 +87,42 @@ def test_variable_scale():
         assert get_initial_guess(opti, x) == pytest.approx(value)
 
 
+def test_variable_equal_to_an_expression():
+    """
+    `equal_to=` gives the problem that one writes by hand (as in the guide "Speed up a solve"), with the shape, the
+    initial guess and the scale of the expression.
+    """
+
+    def stiffen_spar(by_hand: bool):
+        opti = asb.Opti()
+        thickness = opti.variable(init_guess=np.ones(50), lower_bound=0.1)
+        deflection = np.mean(1 / thickness**3)
+        if by_hand:
+            tip = opti.variable(init_guess=1)
+            opti.subject_to(tip == deflection)
+        else:
+            tip = opti.variable(equal_to=deflection)
+        opti.minimize(
+            np.mean(thickness) - 2 * np.mean(np.cos(np.linspace(0, 1, 50) * tip))
+        )
+        sol = opti.solve(verbose=False)
+        return sol(tip), sol.stats()["iter_count"]
+
+    assert stiffen_spar(by_hand=False) == stiffen_spar(by_hand=True)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2 * np.ones((2, 3)))
+    y = opti.variable(equal_to=10 * x**2 + 1, lower_bound=0)
+    z = opti.variable(equal_to=np.sum(x), init_guess=1)
+    assert y.shape == (2, 3) and z.shape == ()
+    assert get_initial_guess(opti, y) == pytest.approx(41 * onp.ones((2, 3)))
+    assert get_initial_guess(opti, opti.x)[6:] == pytest.approx([1] * 6 + [1])  # Scaled
+    opti.minimize(np.sum(y) + np.sum((x - 0.5) ** 2) + z)
+    sol = opti.solve(verbose=False)
+    assert sol(y) == pytest.approx(sol(10 * x**2 + 1))
+    assert sol(z) == pytest.approx(sol(np.sum(x)))
+
+
 def test_variable_with_invalid_options():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)

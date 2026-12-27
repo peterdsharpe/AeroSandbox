@@ -567,3 +567,183 @@ def test_bad_input_raises_an_error():
             opti=asb.Opti(),
             **(kwargs | dict(analysis=asb.AVL)),
         )
+
+
+@pytest.mark.parametrize(
+    "controls, bank_angle", [(["Elevator"], 0), (["Elevator", "Aileron"], 30)]
+)
+def test_flight_path_angle_from_the_thrust(controls, bank_angle):
+    """
+    With `thrust=`, `Trim` finds the flight path angle: the same as with the angle as a variable of an `Opti` and a
+    constraint on the thrust, with numbers, batches, and `opti=`.
+    """
+    velocity = np.array([12.0, 16.0, 25.0])
+    thrust = np.array([0.0, 0.5, -0.5])  # [N]; 0 is a glide
+    kwargs = dict(
+        airplane=make_airplane(),
+        mass_props=mass_props,
+        controls=controls,
+        bank_angle_deg=bank_angle,
+        analysis=SimpleAero,
+    )
+
+    opti = asb.Opti()
+    angle = opti.variable(init_guess=-3 * np.ones(3))
+    trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=velocity),
+        flight_path_angle_deg=angle,
+        opti=opti,
+        **kwargs,
+    )
+    opti.subject_to((trim.thrust - thrust) / weight == 0)
+    expected = opti.solve(verbose=False, tolerance=1e-12)(angle)
+    assert np.all(expected < 0)
+
+    trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=velocity), thrust=thrust, **kwargs
+    )
+    assert trim.flight_path_angle_deg == pytest.approx(expected, abs=1e-8)
+    assert trim.thrust == pytest.approx(thrust, abs=1e-9 * weight)
+    scalar_trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=velocity[0]), thrust=0, **kwargs
+    )
+    assert scalar_trim.flight_path_angle_deg == pytest.approx(expected[0], abs=1e-8)
+
+    opti = asb.Opti()
+    trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=velocity),
+        thrust=thrust,
+        opti=opti,
+        **kwargs,
+    )
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    assert sol(trim.flight_path_angle_deg) == pytest.approx(expected, abs=1e-8)
+
+    with pytest.raises(ValueError, match="not both"):
+        asb.Trim(
+            op_point=asb.OperatingPoint(velocity=12.0),
+            flight_path_angle_deg=-3,
+            thrust=0,
+            **kwargs,
+        )
+
+
+def test_derivatives_of_a_glide_and_of_the_static_margin():
+    """By the speed, the bank angle, and the center of gravity, against central differences."""
+    torch = pytest.importorskip("torch")
+
+    def glide(velocity, bank_angle, x_cg):
+        trim = asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg, Ixx=0.1, Iyy=0.1),
+            controls=["Elevator", "Aileron"],
+            bank_angle_deg=bank_angle,
+            thrust=0,
+            analysis=SimpleAero,
+        )
+        return trim.flight_path_angle_deg, trim.get_static_margin(alpha_step_deg=1)
+
+    x0 = onp.array([16.0, 30.0, 0.08])
+    x = torch.tensor(x0, requires_grad=True)
+    h = onp.array([1e-4, 1e-4, 1e-6])
+    for i, result in enumerate(glide(*x)):
+        (gradient,) = torch.autograd.grad(result, x, retain_graph=True)
+        differences = [
+            (glide(*(x0 + step))[i] - glide(*(x0 - step))[i]) / (2 * step @ [1, 1, 1])
+            for step in onp.diag(h)
+        ]
+        assert gradient.numpy() == pytest.approx(
+            onp.array(differences, dtype=float), rel=1e-5, abs=1e-8
+        )
+
+
+@pytest.mark.parametrize("thrust", [None, 0.0])
+def test_a_batch_in_which_some_points_have_no_trim(thrust):
+    """The error holds the trims of the other points, bit for bit as without the points that have none."""
+    kwargs = dict(
+        airplane=make_airplane(),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        thrust=thrust,
+        analysis=SimpleAero,
+    )
+    message = r"2 of 4 operating point\(s\): those at the index\(es\) \[1, 3\], at velocity = \[5., 3.\]"
+    with pytest.raises(asb.Trim.TrimError, match=message) as error:
+        asb.Trim(
+            op_point=asb.OperatingPoint(velocity=np.array([14.0, 5.0, 20.0, 3.0])),
+            **kwargs,
+        )
+    partial = error.value.trim
+    trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=np.array([14.0, 20.0])), **kwargs
+    )
+    for name in ("op_point.alpha_deg", "flight_path_angle_deg", "thrust", "aero"):
+        result, expected = partial, trim
+        for part in name.split("."):
+            result, expected = getattr(result, part), getattr(expected, part)
+        result, expected = (
+            (result["CD"], expected["CD"]) if name == "aero" else (result, expected)
+        )
+        result = onp.broadcast_to(result, 4)
+        assert onp.array_equal(result[[0, 2]], onp.broadcast_to(expected, 2)), name
+        if name != "flight_path_angle_deg" or thrust is not None:
+            assert onp.all(onp.isnan(result[[1, 3]])), name
+    assert onp.array_equal(
+        partial.deflections_deg["Elevator"][[0, 2]], trim.deflections_deg["Elevator"]
+    )
+
+
+def test_static_margin_over_a_range_of_angles_of_attack():
+    """
+    On a smooth case, it tends to the local margin as the range shrinks. At a low Reynolds number, it is that of two
+    runs of `AeroBuildup` at angles of attack below and above the trim. With `opti=`, it is the same.
+    """
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=np.array([15.0, 30.0])),
+        mass_props=mass_props,
+        controls=["Elevator"],
+    )
+    differences = [
+        onp.abs(trim.get_static_margin(alpha_step_deg=step) - trim.static_margin)
+        for step in (1, 0.1, 0.01)
+    ]
+    assert onp.all(differences[1] < differences[0] / 50)
+    assert onp.all(differences[2] < differences[1] / 50)
+
+    ### A light glider, at Reynolds numbers of 60,000 to 90,000
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=np.array([4.0, 5.0, 6.0])),
+        mass_props=asb.MassProperties(mass=0.35, x_cg=0.08, z_cg=0.01),
+        controls=["Elevator"],
+    )
+    low, high = [
+        asb.AeroBuildup(
+            trim.airplane,
+            asb.OperatingPoint(
+                velocity=trim.op_point.velocity,
+                alpha_deg=trim.op_point.alpha_deg + step,
+            ),
+        ).run()
+        for step in (-2, 2)
+    ]
+    assert trim.airplane.xyz_ref == pytest.approx([0.08, 0, 0.01])
+    assert trim.get_static_margin(alpha_step_deg=2) == pytest.approx(
+        -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]), rel=1e-12
+    )
+
+    kwargs = dict(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=np.array([12.0, 20.0])),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        bank_angle_deg=30,
+        analysis=SimpleAero,
+    )
+    opti = asb.Opti()
+    in_opti = asb.Trim(opti=opti, **kwargs)
+    margin = in_opti.get_static_margin(alpha_step_deg=2)
+    expected = asb.Trim(**kwargs).get_static_margin(alpha_step_deg=2)
+    assert opti.solve(verbose=False)(margin) == pytest.approx(expected, rel=1e-6)

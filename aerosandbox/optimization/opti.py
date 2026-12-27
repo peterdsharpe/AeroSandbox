@@ -598,6 +598,7 @@ class Opti:
         category: str = "Uncategorized",
         lower_bound: Vectorizable | None = None,
         upper_bound: Vectorizable | None = None,
+        equal_to: Vectorizable | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved:
         """
@@ -760,6 +761,16 @@ class Opti:
         upper_bound : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable below a given value.
+        equal_to : Vectorizable | None
+            [Optional] An expression that the variable is constrained to equal. Then it has the
+            shape of the expression, and its initial guess is, if not given, the value of the
+            expression at the initial guesses of the other variables. The problem stays the same,
+            but a result that many parts of a model share, such as the deflection of a wing, is
+            then one variable: see the guide "Speed up a solve".
+
+            >>> opti = asb.Opti()
+            >>> thickness = opti.variable(init_guess=np.ones(100), lower_bound=0.1)
+            >>> deflection = opti.variable(equal_to=np.mean(1 / thickness**3))
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where variables are declared in the event that they are subclassing
@@ -773,6 +784,8 @@ class Opti:
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`, which works in the same places.)
         """
+        if equal_to is not None and init_guess is None:
+            init_guess = self.initial()(equal_to)
         is_manually_frozen = freeze
         categories = self.variable_categories_to_freeze
         freeze = freeze or category in categories or categories in (category, "all")
@@ -863,6 +876,10 @@ class Opti:
         self.variables_categorized.setdefault(category, []).append(var)
         if is_manually_frozen and type(var) is Unsolved:
             self._manually_frozen.add(var.node)
+        if equal_to is not None:
+            self.subject_to(
+                var / scale == equal_to / scale, _stacklevel=_stacklevel + 1
+            )
 
         ### Apply the bounds
         if freeze and self.ignore_violated_parametric_constraints:
