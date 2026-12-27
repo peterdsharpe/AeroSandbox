@@ -738,13 +738,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             Only their values count, not their derivatives.
             """
             try:
-                if isinstance(alphas, cas.MX):
-                    a = cas.MX.sym("alphas", alphas.shape)
-                    CL = get_section_aerodynamics(a)[
-                        "CL"
-                    ]  # Each CL depends on its alpha
+                if np.is_symbolic(CLs):  # Each CL depends on its own alpha
+                    a = cas.MX.sym("alphas", cas.MX(alphas).shape)
+                    CL = get_section_aerodynamics(a)["CL"]
                     slopes = cas.jtimes(CL, a, cas.DM.ones(a.shape))
-                    return cas.graph_substitute(slopes, [a], [alphas])
+                    return cas.graph_substitute(slopes, [a], [cas.MX(alphas)])
                 a = _dual.make(_dual.values(alphas), _onp.ones((1, *np.shape(CLs))))
                 CL = get_section_aerodynamics(a, of=_dual.values)["CL"]
                 return _dual.tangent_of(CL, 1)[0]
