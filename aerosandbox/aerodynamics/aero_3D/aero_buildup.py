@@ -371,13 +371,16 @@ def _sum_induced_drag(
     drag_direction_g,
     speed: Scalar | Array | None = None,
     added_velocities: Array | None = None,
+    turns: list | None = None,
 ) -> tuple:
     """
     Return the induced drag of a component, given for each section, and its force and moment in geometry axes.
 
     With `added_velocities`, the added velocity at each section, of shape (n, 3) [m/s], each section's drag is along the
     wind that it meets: the freestream, of `speed` along `drag_direction_g`, plus the added velocity. This adds the
-    changes of the directions, so that a field of zero changes nothing, bit for bit.
+    changes of the directions, so that a field of zero changes nothing, bit for bit. `turns` are the changes of the rest
+    of the induced force of each section that come with these directions (`AeroComponentResults._induced_turns`), or
+    None.
     """
     D = np.stack(D)
     xyz = [np.stack([xyz[..., i] for _, xyz in sectional_loads]) for i in range(3)]
@@ -398,7 +401,18 @@ def _sum_induced_drag(
             m + np.sum(D * x, axis=0)
             for m, x in zip(M_g, np.cross(xyz, changes, manual=True))
         ]
+    if turns is not None:
+        F_turns, M_turns = _sum_turns(turns, sectional_loads)
+        F_g = [f + t for f, t in zip(F_g, F_turns)]
+        M_g = [m + t for m, t in zip(M_g, M_turns)]
     return D_total, F_g, M_g
+
+
+def _sum_turns(turns: list, sectional_loads: list) -> tuple[list, list]:
+    """The force and moment in geometry axes of a wing's `AeroComponentResults._induced_turns`, as lists of x, y, z."""
+    xyz = [np.stack([xyz[..., i] for _, xyz in sectional_loads]) for i in range(3)]
+    turns = [np.stack([turn[..., i] for turn in turns]) for i in range(3)]
+    return [np.sum(t, axis=0) for t in turns], [np.sum(x, axis=0) for x in np.cross(xyz, turns, manual=True)]
 
 
 class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
@@ -553,27 +567,29 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             airplane: a function that takes points, an array of shape (..., 3) in geometry axes [m], and returns the
             added velocity there, in the same shape, in geometry axes [m/s]. (The freestream at a small angle of
             attack is about [velocity, 0, 0]; an upwash has a positive z.) It is the same for all operating points of a
-            batch. Each strip of a wing meets it at its aerodynamic center, as it meets the rotation of `op_point`
-            there: its angle of attack, sideslip and dynamic pressure follow, and its Reynolds number and Mach number
-            follow the wind that it meets without the rotation, as before. Its induced drag is along that wind, too. A
-            fuselage meets the mean of the field along its axis. A uniform field gives nearly the same loads as the same
-            change of the freestream, but not exactly (about 1.5% of the side force in sideslip): the wakes trail along
-            the freestream, and the induced side force takes its direction. The rotation acts like the field
-            `lambda points: -np.cross([-p, q, -r], points - xyz_ref)` in the angles and the speed of each strip, but
-            not in its Reynolds number, Mach number and induced drag, nor at the strip's three-quarter chord point and
-            on its trailing legs, where only the rotation acts. The wakes, which give the downwash on the other wings,
-            keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`. The
-            stability derivatives hold the field fixed. The incidence that the field adds to the strips is spread along
-            the span by the wake's lifting line, as other incidences are, but its dynamic pressure is not. For a
-            propeller's slipstream, the results are rough: near static thrust, it raises the lift of a wing by about two
-            thirds of what `VortexLatticeMethod` gives, and lowers the lift of the other side's tip, which
-            `VortexLatticeMethod` raises slightly. For slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a
-            field, both sides of the
-            airplane are analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in
-            symmetric flight. The derivatives are exact,
-            also by the variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it
-            with the functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy
-            and tensors don't mix in `+` and `*`. By default, there is none.
+            batch. Each strip of a wing meets it where it meets the rotation of `op_point`: at its aerodynamic center
+            (its angle of attack, sideslip and dynamic pressure follow), at its three-quarter chord point, and at the
+            ends of its trailing legs. Its Reynolds number and Mach number follow the wind that it meets without the
+            rotation, as before; its wake leaves along that wind, and its induced drag acts along it. A fuselage meets
+            the mean of the field along its axis, and its crossflow at the wings takes the field at their strips. So a
+            uniform field gives the same loads as the same change of the freestream, to rounding, and the rotation acts
+            like the field `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except in the Reynolds and Mach
+            numbers and in the direction of the induced drag, which follow the freestream. The wakes, which give the
+            downwash on the other wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are
+            those of `op_point`. The stability derivatives hold the field fixed. The incidence that the field adds to
+            the loads equal on both sides is spread along the span by the wake's lifting line, as other incidences are;
+            the loads opposite on both sides keep each strip's own response, with its mirror image. So a field on one
+            side changes the other side's strips at its mirror image too, and slipstreams are rough: behind a propeller
+            near static thrust (8 m/s, 10 N, on a wing of 2 m span), the wing's lift rises by 12%, as in
+            `LiftingLine` (12%) and `VortexLatticeMethod` (15%), but the other side's tip loses 5% of its lift, where
+            they add 0.2 to 0.9%, and the swirl gives 3 to 6 times their thrust (with two propellers turning opposite
+            ways, the lift rises by 43%, against their 24 to 31%, and the swirl gives half their thrust). For
+            slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a field, both sides of the airplane are
+            analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in symmetric flight,
+            and the field is called once, at four points of each strip. The derivatives are exact, also by the
+            variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it with the
+            functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors
+            don't mix in `+` and `*`. By default, there is none.
         """
         super().__init__()
 
@@ -649,6 +665,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _added_velocities: np.ndarray | None = None
         # With `added_velocity`, its value at each strip [m/s], in the order of `sectional_loads`, of shape (n, 3); for a
         # fuselage, its mean along the axis. The induced drag of each is along the freestream plus this.
+        _induced_turns: list | None = None
+        # For wings with `added_velocity`, the change of each strip's induced force other than its drag, as its wake leaves
+        # along the freestream plus the field instead of the freestream [N], in the order of `sectional_loads`
 
         def __repr__(self):
             F_w = self.F_w
@@ -760,6 +779,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         M_g_total = [
             sum([comp.M_g[..., i] for comp in aero_components]) for i in range(3)
         ]
+        # With `added_velocity`, the change of the wings' induced forces from the direction of their wakes, before the
+        # fuselages take the wings' lift for their induced drag
+        for comp in wing_aero_components:
+            if comp._induced_turns is not None:
+                F_turns, M_turns = _sum_turns(comp._induced_turns, comp.sectional_loads)
+                F_g_wings = [a + b for a, b in zip(F_g_wings, F_turns)]
+                F_g_total = [a + b for a, b in zip(F_g_total, F_turns)]
+                M_g_total = [a + b for a, b in zip(M_g_total, M_turns)]
 
         ##### Add in the induced drag
         dynamic_pressure = analysis.op_point.dynamic_pressure()
@@ -1080,6 +1107,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 drag_direction_g,
                 self.op_point.velocity,
                 component._added_velocities,
+                component._induced_turns,
             )
             component.F_g = component.F_g + as_vectors(F_g)
             component.M_g = component.M_g + as_vectors(M_g)
@@ -1402,8 +1430,23 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Re_per_length_of_cases = of_points(Re_per_length)
         added_velocities = None
         if self.added_velocity is not None:
-            added_velocities = self.added_velocity(strips.aerodynamic_center)
+            # The field is also taken where the rotation acts besides the aerodynamic center (below): at the
+            # three-quarter chord point, and at both ends of the trailing legs on the wing, at the middle of their length
+            # from the quarter chord to the trailing edge. One call, for all of these points.
+            n = strips.n_strips
+            center = strips.aerodynamic_center
+            legs = center + (0.375 * strips.chord)[:, None] * strips.xg
+            half_vortex = (0.5 * strips.span / strips.cos_sweep)[:, None] * strips.bound_vortex_direction
+            field = self.added_velocity(
+                np.concatenate(
+                    [center, center + (0.5 * strips.chord)[:, None] * strips.xg, legs - half_vortex, legs + half_vortex],
+                    axis=0,
+                )
+            )
+            added_velocities = field[:n]
             added = of_strips(added_velocities)
+            added_at_three_quarter_chord = of_strips(field[n : 2 * n] - added_velocities)
+            added_across_legs = of_strips(field[3 * n :] - field[2 * n : 3 * n])
             freestream_direction = of_points(
                 _stack_vector(
                     op_point.convert_axes(
@@ -1411,7 +1454,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     )
                 )
             )
-            onset_speed, _ = _onset_flow(
+            onset_speed, onset_direction = _onset_flow(
                 of_points(np.reshape(op_point.velocity, -1)),
                 [freestream_direction[:, i] for i in range(3)],
                 [added[:, i] for i in range(3)],
@@ -1489,6 +1532,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         velocity_of_rate_at_three_quarter_chord = np.cross(
             (of_strips(strips.chord) / 2)[:, None] * xg, of_points(rotation_g)
         )
+        if self.added_velocity is not None:  # And of the field, as it is there
+            velocity_of_rate_at_three_quarter_chord = np.add(
+                velocity_of_rate_at_three_quarter_chord, added_at_three_quarter_chord
+            )
 
         def magnitude_normal_to(vector, axis):
             return length(vector - dot(vector, axis)[:, None] * axis)
@@ -1688,6 +1735,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         if self.airplane.fuselages:
             crossflow = of_strips(strips.body_crossflow)
             v_y = of_points(velocity_g)[:, 1]
+            if self.added_velocity is not None:  # Of the wind that the strip meets, without the rotation
+                v_y = np.add(v_y, added[:, 1])
             velocity_from_wings_g = np.stack(
                 [
                     0 * crossflow[:, 0] * v_y,
@@ -1801,6 +1850,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             of_strips(strips.bound_vortex_dot_chord)[:, None] * omega
             - dot(omega, xg)[:, None] * bound_vortex
         )
+        if self.added_velocity is not None:
+            # The field's velocities at the two legs differ by Delta v, which is cross(s, omega) |s| in a rotation, so the
+            # force is rho Gamma l cross(Delta v, x), with |s| = span / cos(sweep), the length of the bound vortex
+            F_legs = F_legs + (leg_couple / speed * of_strips(strips.cos_sweep / strips.span))[:, None] * np.cross(
+                added_across_legs, xg
+            )
 
         ##### Compute the induced drag of each strip, in the Trefftz plane, from the load that the wake carries. The wake
         # follows from the circulation, not from the lift: with rotation, the local speed of a strip changes its lift but
@@ -1847,6 +1902,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             D_per_wake * dot(induced_force_axis, drag_direction_g)
             + D_pressure_per_nu * dot(vel_dir_g, span_axis)
         )[:, None] * span_axis
+        # With `added_velocity`, the wake of each strip leaves along the wind that it meets without the rotation, d', as its
+        # induced drag acts along d' (`_sum_induced_drag`). The change of the rest of the induced force from d to d' is
+        # added there with the induced drag, so that the rotation acts on it as before, with the freestream's direction.
+        induced_turns = None
+        if self.added_velocity is not None:
+
+            def induced_side(direction: Array) -> Array:
+                per_wake = D_induced / length(direction - dot(direction, span_axis)[:, None] * span_axis)
+                return (per_wake - D_induced)[:, None] * direction - (
+                    per_wake * dot(induced_force_axis, direction)
+                )[:, None] * span_axis
+
+            induced_turns = induced_side(np.stack(onset_direction, axis=1)) - induced_side(drag_direction_g)
 
         ##### Compute the force and moment vectors in geometry axes. The drag is aligned with the freestream. The pitching
         # moment of the airfoil is about the spanwise axis of its strip, at any angle of attack and sideslip. The couple
@@ -1885,6 +1953,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 airfoil_aero["analysis_confidence"],
             )
         ]
+        if induced_turns is not None:
+            induced_turns = table(induced_turns)
 
         def finish(values):
             """Give numbers for one operating point, unless it was given as an array."""
@@ -1924,6 +1994,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     _added_velocities=None
                     if added_velocities is None
                     else added_velocities[columns],
+                    _induced_turns=None
+                    if induced_turns is None
+                    else [finish(induced_turns[:, i]) for i in range(columns.start, columns.stop)],
                 )
             )
         for component, count in zip(components, strips.counts):

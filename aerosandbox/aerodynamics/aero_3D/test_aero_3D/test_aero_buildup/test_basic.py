@@ -3434,13 +3434,6 @@ def uniform(velocity):
 
 
 # The coefficients in still air divide by zero
-@pytest.mark.xfail(
-    strict=True,
-    reason="AeroBuildup's Trefftz wake trails along the freestream, and its induced side force takes the freestream's "
-    "direction, so a uniform field does not turn them as a change of the freestream does (side force -64.85 N against "
-    "-63.95 N, 0.9 N of 1,663 N in all): a fault, for "
-    "the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md): the wake along the mean onset flow, and the field's dynamic pressure in the coupled loads",
-)
 @pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
 def test_added_velocity_like_a_change_of_the_freestream():
     """
@@ -3496,19 +3489,15 @@ def test_added_velocity_like_a_change_of_the_freestream():
         assert np.all(np.array(with_zeros[key]) == np.array(aero[key])), key
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="AeroBuildup takes the rates also at each strip's three-quarter chord point and on its trailing legs; a field "
-    "meets each strip at its aerodynamic center only, so a rotation's field does not give the rates' loads (the wing's "
-    "side force -3.27 N against -0.39 N, its lift 4% more); with the field at the three-quarter chord point and the "
-    "rotation on the legs, they agree to 2e-7: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
-)
 def test_added_velocity_of_a_rotation():
     """
-    The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, and so
-    the same loads, except for those that follow the wind without the rotation: the Reynolds and Mach
-    numbers, which an airfoil of thin-airfoil theory and an incompressible fluid leave out here, and the induced drag,
-    whose dynamic pressure and direction follow the field but not the rates.
+    The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, also at
+    its three-quarter chord point and on its trailing legs, and so the same loads, except for those that follow the wind
+    without the rotation: the Reynolds and Mach numbers, which an airfoil of thin-airfoil theory and an incompressible
+    fluid leave out here, and the induced drag, whose dynamic pressure and direction follow the field but not the rates.
+    The circulations are the same to rounding. The loads differ by the friction of the strips' drag in spanwise flow,
+    0.148 Re^-0.2, whose Reynolds number follows the field (4.6e-7 of the largest load; 0 with the Reynolds number of the
+    freestream there).
     """
 
     class ThinAirfoil(asb.Airfoil):  # At any Reynolds number
@@ -3555,13 +3544,13 @@ def test_added_velocity_of_a_rotation():
     for wing, expected_wing in zip(
         aero["wing_aero_components"], expected["wing_aero_components"]
     ):  # Without the induced drag
-        for key in ("F_g", "M_g", "sectional_circulations"):
+        for key, tolerance in (("F_g", 1e-6), ("M_g", 1e-6), ("sectional_circulations", 1e-12)):
             value, expected_value = (
                 np.array(getattr(wing, key)),
                 np.array(getattr(expected_wing, key)),
             )
             assert value == pytest.approx(
-                expected_value, rel=1e-12, abs=1e-12 * np.max(np.abs(expected_value))
+                expected_value, rel=tolerance, abs=tolerance * np.max(np.abs(expected_value))
             )
     assert aero["D_induced"] == pytest.approx(expected["D_induced"], rel=0.03)
 
@@ -3620,16 +3609,17 @@ def test_derivatives_by_the_added_velocity(library):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="The slipstream raises this wing's CL by 11.8% (5.0: 5.0%, VortexLatticeMethod 17.8%), but lowers the lift "
-    "of the other side's tip by 4.3% (its strips by up to 9%), where VortexLatticeMethod raises it by 0.9% and the test "
-    "allows 1%; the wake trails along the freestream and the coupled loads leave out the field's dynamic pressure: for the follow-up lane on added_velocity after integrate7 (lanes14/integrate7/design.md)",
+    reason="The slipstream raises this wing's CL by 12.1% (5.0: 5.0%; LiftingLine 11.9%, VortexLatticeMethod 14.9%), "
+    "but lowers the lift of the other side's tip by 4.9% (its strips by 2.6 to 8.9%), where LiftingLine and "
+    "VortexLatticeMethod raise it by 0.2% and 0.9%, and the test allows 1%. It is the swirl (alone: -4.4%, the VLM "
+    "+1.1%): the loads opposite on both sides keep each strip's own response, paired with its mirror image, and the "
+    "lifting line spreads incidences, not normal velocities (lanes15/field15/design.md)",
 )
 def test_wing_in_a_slipstream():
     """
     A propeller's slipstream raises the lift of the wing behind it, and leaves that of the tip of the other side. In it,
     the swirl adds lift on one side of the propeller's axis and takes it away on the other. (Here, near static thrust,
-    the raise of lift is about a quarter of that of `VortexLatticeMethod`, as the strips meet the field on their own,
-    while a vortex lattice spreads it to its neighbors.)
+    the raise of lift is between those of `LiftingLine` and `VortexLatticeMethod`.)
     """
     airfoil = asb.Airfoil("naca0012")
     wing = asb.Wing(
