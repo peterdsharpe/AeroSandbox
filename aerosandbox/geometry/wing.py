@@ -985,11 +985,10 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         float | np.ndarray
-            The computed volume: of a straight loft, that of its skin (`mesh_body()`, `closed_surface()`), exactly,
-            as `mass_properties(density=1).mass`. Of a smooth loft, where it curves, an integral along the curve of
-            the blended size of its cross-sections (by Gauss quadrature): within about 0.1% of the volume of the
-            curved surface (+7e-4 to +9e-4 on a winglet of 4 cross-sections), and not that of the 4 straight pieces
-            per section that `mesh_body()` draws and `mass_properties()` integrates (0.13% to 0.15% less there).
+            The computed volume, as `mass_properties(density=1).mass`: of a straight loft, that of its skin
+            (`mesh_body()`, `closed_surface()`), exactly. Of a smooth loft, where it curves, that of its curved
+            surface, which `signed_distance()` describes (to rounding; see `_moments_of_curve()`), not that of the 4
+            straight pieces per section that `mesh_body()` draws (6e-4 less on a winglet of 4 cross-sections).
         """
         directions = self._get_span_directions()
         coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
@@ -1000,23 +999,11 @@ class Wing(AeroSandboxObject):
             x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
             sectional_volumes = _loft_volumes(self._skin_points(x, z, frames))
 
-        curve = self._curve_of_loft()
-        if curve is not None:  # The sections that curve: from the curve
-            areas = np.array([xsec.airfoil.area() for xsec in self.xsecs])
-            roots = stack_attribute(self.xsecs, "chord") * square_root(areas)  # The size of the sections, blended
-            sectional_volumes = self._integrate_on_curve(
-                sectional_volumes, lambda w: blend(w, roots) ** 2
-            )
-            first = int(np.flatnonzero(self._get_span_directions()[1])[0])
-            if curve[1][first] and self._root_cut() is not None:  # Its root's cut, on the first of its pieces
-                from aerosandbox.geometry._loft import PIECES
-
-                pieces = self.subdivide_sections(PIECES)
-                change = [_loft_volumes(pieces._skin_outlines(cut)[0])[first * PIECES] for cut in (True, False)]
-                sectional_volumes = np.where(
-                    np.arange(len(self.xsecs) - 1) == first,
-                    sectional_volumes + change[0] - change[1],
-                    sectional_volumes,
+        if self.loft == "smooth":  # The sections that curve: of the curved surface
+            moments = self._moments_of_curve()
+            if moments:
+                sectional_volumes = np.stack(
+                    [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
                 )
         if _sectional:
             return sectional_volumes
@@ -1024,7 +1011,7 @@ class Wing(AeroSandboxObject):
         volume = np.sum(sectional_volumes)
         return 2 * volume if self.symmetric else volume
 
-    @on_pieces
+    @on_curve
     def mass_properties(
         self,
         density: Scalar = 0.0,
@@ -1037,9 +1024,9 @@ class Wing(AeroSandboxObject):
         The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
         skin, and a line along the span (e.g., a spar). The shape is that of the airfoils with their
         chord and twist, with straight lines between the cross-sections, and without deflections of
-        the control surfaces. If the wing is symmetric, both sides are included. For a smooth loft, the shape is
-        that of its straight pieces (4 per section, as `mesh_body()` draws them), exactly; its `volume()` is that of
-        the curve instead, about 0.1% more (see there).
+        the control surfaces. If the wing is symmetric, both sides are included. For a smooth loft, the inside is
+        that of its curved surface, as in `volume()` and `signed_distance()` (to rounding), and the skin and the line
+        are those of its straight pieces (4 per section, as `mesh_body()` draws them).
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
@@ -1074,8 +1061,46 @@ class Wing(AeroSandboxObject):
         """
         points, _ = self._skin_outlines()
         from aerosandbox.weights.mass_properties_of_shapes import (
+            _mass_properties_from_moments,
             _mass_properties_of_loft,
         )
+
+        moments = self._moments_of_curve() if self.loft == "smooth" else {}
+        if moments:  # The inside, of the curved surface where it curves; the skin and the line, of the pieces
+            from aerosandbox.geometry._loft import PIECES
+
+            parts = []
+            if not (np.is_number(density) and np.all(density == 0)):
+                parts.append(_mass_properties_from_moments(
+                    [density * sum(m[k] for m in moments.values()) for k in range(10)], self.xsecs[0].xyz_le
+                ))
+                ### The straight sections, in runs, as a straight loft (not steps alone, which have no volume)
+                runs, run = [], []
+                for i in range(len(self.xsecs) - 1):
+                    if i in moments:
+                        runs, run = runs + [run], []
+                    else:
+                        run.append(i)
+                for run in runs + [run]:
+                    if any(self._section_has_span(i) for i in run):
+                        parts.append(_mass_properties_of_loft(
+                            outlines=[points[:, i] for i in range(run[0], run[-1] + 2)],
+                            center_line=self._compute_points(0.25)[run[0] : run[-1] + 2],
+                            density=density, areal_density=0.0, linear_density=0.0, name=f"Wing '{self.name}'",
+                        ))
+                mass_props = sum(parts[1:], parts[0])
+                if self.symmetric:
+                    mirrored = mass_props.copy()
+                    mirrored.y_cg = -mirrored.y_cg
+                    mirrored.Ixy = -mirrored.Ixy
+                    mirrored.Iyz = -mirrored.Iyz
+                    mass_props = mass_props + mirrored
+                parts = [mass_props]
+            if not parts or not all(np.is_number(x) and np.all(x == 0) for x in (areal_density, linear_density)):
+                parts.append(self.subdivide_sections(PIECES).mass_properties(
+                    density=0.0, areal_density=areal_density, linear_density=linear_density
+                ))
+            return sum(parts[1:], parts[0])
 
         mass_props = _mass_properties_of_loft(
             outlines=[points[:, i] for i in range(len(self.xsecs))],
@@ -1163,17 +1188,7 @@ class Wing(AeroSandboxObject):
         if loft_curve is None or not any(c and h for c, h in zip(loft_curve[1], has_span)):
             xg, yg, zg = self._compute_frames()
         else:
-            ### The frames of the cross-sections follow the curve of the leading edges on both sides of each
-            from aerosandbox.geometry._loft import weights
-
-            curved = [bool(c and h) for c, h in zip(loft_curve[1], has_span)]
-            tangents = [
-                self._get_span_directions(
-                    np.stack([blend(weights(*loft_curve, i, u, derivative=1), xyz_le) for i in range(len(curved))])
-                )[0]
-                for u in (1.0, 0.0)
-            ]
-            xg, yg, zg = self._compute_frames(tangents)
+            curved, (xg, yg, zg) = self._frames_of_curve()  # They follow the curve of the leading edges
             x_axis = np.array([1.0, 0, 0]) if self._x_axis is None else self._x_axis
             ### The chord vectors in the frames' own terms, as the pieces turn them: xg = cos x - sin (x cross yg)
             cosines = np.sum(xg * x_axis, axis=1, keepdims=True)
@@ -1941,6 +1956,147 @@ class Wing(AeroSandboxObject):
                 lengths = lengths[:, None]
             values.append(np.sum(lengths * at_nodes, axis=0))
         return np.stack(values)
+
+    def _frames_of_curve(self, span_directions: tuple | None = None) -> tuple[list[bool], tuple]:
+        """
+        For a smooth loft, which sections curve (and have a span), and the frames (xg, yg, zg) of the cross-sections
+        that follow its curve: their span directions are the tangents of the curve of the leading edges on both sides.
+        """
+        from aerosandbox.geometry._loft import weights
+
+        loft_curve = self._curve_of_loft()
+        assert loft_curve is not None
+        directions = self._get_span_directions() if span_directions is None else span_directions
+        curved = [bool(c and h) for c, h in zip(loft_curve[1], directions[1])]
+        if not any(curved):
+            return curved, self._compute_frames(span_directions=directions)
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        tangents = [
+            self._get_span_directions(
+                np.stack([blend(weights(*loft_curve, i, u, derivative=1), xyz_le) for i in range(len(curved))])
+            )[0]
+            for u in (1.0, 0.0)
+        ]
+        return curved, self._compute_frames(tangents)
+
+    def _moments_of_curve(self, n_nodes: int = 0) -> dict[int, list]:
+        """
+        For each section of a smooth loft that curves, the integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the
+        volume that its curved surface encloses, with (x, y, z) relative to the leading edge of the first cross-section, as
+        {section: [the 10]}. The surface is that of `signed_distance()` (see `_signed_distance._Curve`), the limit of
+        the straight pieces of `subdivide_sections()`, with the points of `_outline_coordinates()` in each
+        cross-section, blended as `_get_airfoil_of_curve()` blends the airfoils, and cut at the root as
+        `_skin_frames()` cuts it. The cross-section at the fraction t of a section is P = O + x U + z V, with (x, z)
+        its outline; by Reynolds' transport theorem, the integral of f over the volume grows along t by the integral
+        of f(P) (dP/dt . N) over the cross-section, N = U x V, which needs its moments up to the third order
+        (`_polygon_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
+        (default `_CURVE_NODES`; the first piece of a cut root on its own), converged to rounding.
+        """
+        from aerosandbox.geometry._loft import PIECES, weights
+
+        loft_curve = self._curve_of_loft()
+        assert loft_curve is not None
+        directions = self._get_span_directions()
+        curved, (xg, yg, zg) = self._frames_of_curve(directions)
+        if not any(curved):
+            return {}
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        chords = stack_attribute(self.xsecs, "chord")
+        x_axis = onp.array([1.0, 0, 0]) if self._x_axis is None else self._x_axis
+        sign = self._span_sign()
+        cosines = np.sum(xg * x_axis, axis=1)  # The chord vectors in the frames' terms, as in `signed_distance()`
+        sines = -np.sum(xg * np.cross(0 * yg + x_axis, yg), axis=1)
+        skin = self._skin_frames((xg, yg, zg), span_directions=directions)
+        origin = xyz_le[0]
+        columns = [[xyz_le[:, k] - origin[k] for k in range(3)], [chords * cosines], [chords * sines]]
+        cuts = None
+        first = int(np.flatnonzero(directions[1])[0])
+        if curved[first] and self._root_cut(directions) is not None:  # As `_curve_frames()` cuts the first piece
+            cuts = [xyz_le[first] - skin[0][first], (xg[first] - skin[1][first]) * chords[first],
+                    (zg[first] - skin[3][first]) * chords[first]]
+
+        coordinates = self._outline_coordinates()
+        numbers = np.is_number(coordinates)
+        nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes or _CURVE_NODES)
+        nodes, node_weights = (nodes + 1) / 2, node_weights / 2
+
+        def cross(a, b):
+            return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+        def dot(a, b):
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+        def integrals(i: int, start: float, stop: float) -> list:
+            t = start + (stop - start) * nodes
+            w = [weights(*loft_curve, i, t, derivative=d) for d in range(3)]
+
+            def mix(d, values):
+                return blend(w[d], values)
+
+            o = [[mix(d, c) for c in columns[0]] for d in range(3)]
+            cx, cz = ([mix(d, c[0]) for d in range(2)] for c in columns[1:])
+            ### The span direction: the tangent of the leading edges, normal to x; its derivative, of a unit vector
+            s = [[a[k] - dot(a, x_axis) * x_axis[k] for k in range(3)] for a in o[1:]]
+            r = square_root(dot(s[0], s[0]))
+            span = [sign * a / r for a in s[0]]
+            along = dot(span, s[1])
+            span1 = [(sign * b - a * along) / r for a, b in zip(span, s[1])]
+            n, n1 = cross(x_axis, span), cross(x_axis, span1)
+            u = [cx[0] * x - cz[0] * m for x, m in zip(x_axis, n)]
+            u1 = [cx[1] * x - cz[1] * m - cz[0] * m1 for x, m, m1 in zip(x_axis, n, n1)]
+            v = [cx[0] * m + cz[0] * x for x, m in zip(x_axis, n)]
+            v1 = [cx[1] * m + cx[0] * m1 + cz[1] * x for x, m, m1 in zip(x_axis, n, n1)]
+            p, p1 = o[0], o[1]
+            if cuts is not None and i == first and stop <= 1 / PIECES:  # Moved by (1 - PIECES t) times the cut
+                fraction = 1 - PIECES * t
+                p, u, v = ([a - fraction * c for a, c in zip(axis, cut)] for axis, cut in zip((p, u, v), cuts))
+                p1, u1, v1 = ([a + PIECES * c for a, c in zip(axis, cut)] for axis, cut in zip((p1, u1, v1), cuts))
+
+            ### The moments of the cross-section, of the airfoils' outlines blended by their shares
+            slots = sorted(w[0])
+            groups: dict[int, list] = {}  # Of the cross-sections with the same outline
+            for j in slots:
+                groups.setdefault(id(coordinates[j]), []).append(j)
+            if len(groups) == 1:
+                outline = coordinates[slots[0]]
+                m = [0 * t + f for f in _blended_moments([outline])[0]] if numbers else _polygon_moments(outline)
+            else:
+                size = mix(0, chords)
+                shares = [sum(w[0][j] * chords[j] for j in group) / size for group in groups.values()]
+                outlines = [coordinates[group[0]] for group in groups.values()]
+                if numbers:
+                    m = _evaluate_moments(_blended_moments(outlines)[1], shares)
+                else:  # Formulas of the points: at each node
+                    at_nodes = [
+                        _polygon_moments(sum(f[g] * c for f, c in zip(shares, outlines))) for g in range(len(nodes))
+                    ]
+                    m = [np.stack([a[k] for a in at_nodes]) for k in range(len(_POWERS))]
+            m00, m10, m01, m20, m11, m02, m30, m21, m12, m03 = m
+
+            normal = cross(u, v)
+            a, b, c = dot(p1, normal), dot(u1, normal), dot(v1, normal)
+            g0 = a * m00 + b * m10 + c * m01
+            gx, gz = a * m10 + b * m20 + c * m11, a * m01 + b * m11 + c * m02
+            gxx, gxz, gzz = a * m20 + b * m30 + c * m21, a * m11 + b * m21 + c * m12, a * m02 + b * m12 + c * m03
+            first_moments = [p[k] * g0 + u[k] * gx + v[k] * gz for k in range(3)]
+            second_moments = [
+                p[k] * p[l] * g0 + (p[k] * u[l] + u[k] * p[l]) * gx + (p[k] * v[l] + v[k] * p[l]) * gz
+                + u[k] * u[l] * gxx + (u[k] * v[l] + v[k] * u[l]) * gxz + v[k] * v[l] * gzz
+                for k, l in ((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2))
+            ]
+            quadrature = (stop - start) * node_weights
+            return [np.sum(quadrature * value) for value in (g0, *first_moments, *second_moments)]
+
+        moments = {}
+        for i in onp.flatnonzero(curved):
+            if cuts is not None and i == first:
+                parts = [integrals(i, 0.0, 1 / PIECES), integrals(i, 1 / PIECES, 1.0)]
+                values = [a + b for a, b in zip(*parts)]
+            else:
+                values = integrals(i, 0.0, 1.0)
+            orientation = np.where(values[0] < 0, -1, 1)  # Positive, however the outlines and sections run
+            moments[int(i)] = [orientation * value for value in values]
+        return moments
 
     def _with_deflected_shape(self) -> list["Wing"]:
         """
@@ -2767,6 +2923,79 @@ def _loft_volumes_by_moments(coordinates: list, frames: tuple, chords) -> np.nda
 def _next(points):
     """The next point of each outline, (point, ...): the last one's is the first one."""
     return np.concatenate([points[1:], points[:1]], axis=0)
+
+
+_CURVE_NODES = 12
+"""Gauss-Legendre points per section of a smooth loft's curve in `Wing._moments_of_curve()`: converged to rounding."""
+
+# The moments of an outline that the volume and mass of a smooth loft need, the integrals of x^p z^q over its area
+_POWERS = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3)]
+# Gauss-Legendre quadrature on [0, 1] with 3 points, exact for polynomials up to degree 5
+_EDGE_NODES = onp.array([0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5])
+_EDGE_WEIGHTS = onp.array([5.0, 8.0, 5.0]) / 18
+
+
+def _polygon_moments(points) -> list:
+    """
+    The integrals of x^p z^q (`_POWERS`) over the area inside an outline (point, 2) of straight edges,
+    counterclockwise positive: by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along the edges, exactly.
+    """
+    x, z = points[:, 0], points[:, 1]
+    dx, dz = _next(x) - x, _next(z) - z
+    return [
+        sum(w * np.sum((x + s * dx) ** (p + 1) * (z + s * dz) ** q * dz) for s, w in zip(_EDGE_NODES, _EDGE_WEIGHTS))
+        / (p + 1)
+        for p, q in _POWERS
+    ]
+
+
+def _blended_moments(outlines: list) -> tuple[list, list]:
+    """
+    For the outlines of K airfoils (numbers, (point, 2) each, whose points correspond), blended as the sum of f_k
+    times outline k, with shares f that sum to 1: the moments of `_polygon_moments()` of the blend, each a
+    homogeneous polynomial of degree p + q + 2 in f, as (its value for K = 1, [(monomials, factors)] of each moment),
+    a monomial being a sorted tuple of the indices k. Kept for the arrays of `_cached()`.
+    """
+    import itertools
+
+    key = ("blend",) + tuple(id(o) for o in outlines)
+    kept = _MOMENTS.get(key)
+    if kept is not None and all(a is b for a, b in zip(kept[0], outlines)):
+        return kept[1]
+    k = len(outlines)
+    c = onp.stack([onp.asarray(o, float) for o in outlines])  # (K, point, 2)
+    x, z = c[..., 0], c[..., 1]
+    dx, dz = onp.roll(x, -1, axis=1) - x, onp.roll(z, -1, axis=1) - z
+    s = _EDGE_NODES[:, None, None]
+    xs, zs = ((a[None] + s * d[None]).transpose(1, 0, 2).reshape(k, -1) for a, d in ((x, dx), (z, dz)))
+    ds = onp.broadcast_to(dz[None], s.shape[:1] + dz.shape).transpose(1, 0, 2).reshape(k, -1)
+    edge_weights = onp.repeat(_EDGE_WEIGHTS, x.shape[1])
+    polynomials = []
+    for p, q in _POWERS:
+        products = (edge_weights / (p + 1))[:, None]  # (edge point, the products of the indices so far)
+        for factor in [xs] * (p + 1) + [zs] * q + [ds]:
+            products = (products[:, :, None] * factor.T[:, None, :]).reshape(len(edge_weights), -1)
+        terms: dict[tuple, float] = {}
+        for indices, value in zip(itertools.product(range(k), repeat=p + q + 2), products.sum(axis=0)):
+            monomial = tuple(sorted(indices))
+            terms[monomial] = terms.get(monomial, 0.0) + value
+        polynomials.append((list(terms), onp.array(list(terms.values()))))
+    value = ([float(f[0]) for _, f in polynomials] if k == 1 else [], polynomials)
+    if all(not onp.asarray(o).flags.writeable for o in outlines):  # Arrays of `_cached()`
+        _keep(key, (outlines, value))
+    return value
+
+
+def _evaluate_moments(polynomials: list, shares: list) -> list:
+    """The moments of `_blended_moments()` for these shares (numbers, or arrays of any library)."""
+    products: dict[tuple, Any] = {(): 1.0}
+
+    def product(monomial):
+        if monomial not in products:
+            products[monomial] = product(monomial[:-1]) * shares[monomial[-1]]
+        return products[monomial]
+
+    return [sum(f * product(m) for m, f in zip(monomials, factors)) for monomials, factors in polynomials]
 
 
 def _cannot_fold(has_span, xyz_le, xg, zg, directions, chords, coordinates) -> onp.ndarray:
