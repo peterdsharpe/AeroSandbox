@@ -1190,6 +1190,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed.
         Re = np.maximum(of_points(Re_per_length) * of_strips(strips.chord), 1)
 
+        # Each strip's incidence to the x axis, in the plane of its airfoil [deg] (its twist)
+        incidence_of_strips = of_strips(np.arctan2d(strips.zg[:, 0], strips.xg[:, 0]))
+
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
         # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
         # vortices that form over the leading edges and the tips: measured delta wings have 23% to 32% more lift at an
@@ -1211,7 +1214,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
         ]
         CL_max_factor = AR_3D_factor**0.2
-        downwash_per_alpha_lift = 1 - AR_3D_factor / CL_max_factor
+        lift_per_alpha_lift = AR_3D_factor / CL_max_factor
         downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor
 
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray) -> dict:
@@ -1251,11 +1254,23 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
             # The lift of the airfoil, as the angle of attack with the same lift in thin-airfoil theory. The sine makes
             # this valid at any angle of attack.
-            alpha_lift = np.degrees(np.sind(2 * (alpha - alpha_zero_lift)) / 2)
+            twice_alpha_of_zero_lift = 2 * (alpha - alpha_zero_lift)
+            alpha_lift = np.degrees(np.sind(twice_alpha_of_zero_lift) / 2)
 
-            downwash_equal = (
-                downwash_per_alpha_lift * (alpha_lift + on_other_side(alpha_lift)) / 2
-            )
+            # An incidence that varies along the span, equal on both sides (twist, camber, flaps, pitch rate, other
+            # wings' wash) is spread by the lifting line's load shape; a uniform one keeps each strip's own 3D factor
+            # (`trefftz_wake._spread`). The opposite loads keep the strips' own response: see `AirplaneWake`.
+            # The lifting line takes the incidence at its own panels. The part of the operating point (freestream, rates,
+            # other wings' wash) is linear along a straight section, and is interpolated linearly between the strips.
+            # The part of the ruled surface (the strip's incidence to the x axis less its zero-lift angle, to first
+            # order in alpha_lift) has a load c alpha that is linear along a section, and is interpolated by its load
+            # (`trefftz_wake`). So the lifting line spreads the same incidence however many cross-sections draw the
+            # same surface.
+            equal = (alpha_lift + on_other_side(alpha_lift)) / 2
+            ruled = np.cosd(twice_alpha_of_zero_lift) * (incidence_of_strips - alpha_zero_lift)
+            ruled = (ruled + on_other_side(ruled)) / 2
+            spread_equal = influence(strips.wake.spread_equal, equal) + influence(strips.wake.spread_ruled, ruled)
+            downwash_equal = equal - lift_per_alpha_lift * spread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
             speed_in_plane = speed * velocity_in_plane
@@ -1299,6 +1314,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * of_strips(strips.lift_gain)
             )
             airfoil_aero["velocity_in_plane"] = velocity_in_plane
+            # The wake takes the strips' loads before the spread (`angle_like`), since its own lifting-line solve
+            # spreads them: this is the difference of the circulation / F, in thin-airfoil theory (`get_circulation`).
+            # Zero where the airfoils are not analyzed.
+            airfoil_aero["circulation_unspread"] = (equal - spread_equal) * speed_in_plane * (
+                of_strips(np.pi**2 / 180 * strips.area / strips.span * strips.lift_gain)
+                * (analyze | analyze[mirrored_cases])
+            )
             airfoil_aero["CM"] = (
                 airfoil_aero["CM"] * velocity_in_plane**2
                 - np.pi
@@ -1344,12 +1366,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ) / (2 * AR_3D_factor_opposite)
 
         if len(wings) > 1 and np.any(analyze_in_first_pass):
-            circulation = get_circulation(
-                analyze_airfoils(velocity_from_wings_g, analyze_in_first_pass)
-            )
-            circulation = influence(strips.coupling, circulation)
+            first = analyze_airfoils(velocity_from_wings_g, analyze_in_first_pass)
+            circulation = influence(strips.coupling, get_circulation(first))
             wash = np.concatenate(
-                [table(circulation), table(angle_like(circulation))], axis=1
+                [table(circulation), table(angle_like(circulation) + first["circulation_unspread"])],
+                axis=1,
             ) @ wake.wash
             velocity_from_wings_g = (
                 velocity_from_wings_g + np.reshape(wash, -1, order="F")[:, None] * zg
@@ -1423,7 +1444,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # follows from the circulation, not from the lift: with rotation, the local speed of a strip changes its lift but
         # not its circulation, and so does sweep in sideslip.
         airspeed = of_points(length(velocity_g))
-        loads = np.concatenate([table(circulation), table(angle_like(circulation))], axis=1)
+        loads = np.concatenate(
+            [table(circulation), table(angle_like(circulation) + airfoil_aero["circulation_unspread"])],
+            axis=1,
+        )
         if wake.of_groups is None:
             D_panels = 0.5 * (loads @ wake.R.T) * (loads @ wake.TR.T)
             D_strips = D_panels @ wake.owners

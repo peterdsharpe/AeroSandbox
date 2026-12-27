@@ -299,8 +299,10 @@ class WingStrips:
         return {
             "side": side,
             "position": start + fractions * (end - start),
+            # The section of each strip along the wing, and whether the strip is its outer (1) or inner (-1) one
             "xsec": sections[section],
             "gauss_fraction": fractions,
+            "outer": 2.0 * is_outer - 1,
             "mean_side": mean_side,
             "airfoils": [airfoils[key] for key in zip(sections[section], fractions)],
             "surfaces": [
