@@ -547,6 +547,37 @@ def _find_candidates(*rows) -> onp.ndarray:
     return onp.where(rank < counts, order, order[:1]).astype(float)
 
 
+def _maxima_of_quintics(y0, s0, c0, y1, s1, c1) -> onp.ndarray:
+    """
+    The local maxima in [0, 1] of the quintics through the values, slopes and curvatures at 0 and 1 [2, ...]: the first
+    and the last one, or the one twice. Where it has none inside, the better end. From the roots of its slope (the
+    eigenvalues of its companion matrix), each made exact by Newton steps on the polynomial.
+    """
+    A, B, C = y1 - y0 - s0 - c0 / 2, s1 - s0 - c0, c1 - c0
+    p = [y0, s0, c0 / 2, 10 * A - 4 * B + C / 2, -15 * A + 7 * B - C, 6 * A - 3 * B + C / 2]  # Of t^0 ... t^5
+    q = onp.stack([i * p[i] for i in range(1, 6)], axis=-1).reshape(-1, 5)  # The slope, t^0 ... t^4
+    lead = q[:, 4:]
+    lead = onp.where(lead == 0, onp.finfo(float).tiny, lead)
+    companion = onp.zeros((len(q), 4, 4))
+    companion[:, 1:, :3] = onp.eye(3)
+    companion[:, :, 3] = -q[:, :4] / lead
+    with onp.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        roots = onp.linalg.eigvals(companion)
+        t = onp.clip(roots.real, 0, 1)
+        for _ in range(3):  # Newton steps on the polynomial, which cost nothing next to a run of NeuralFoil
+            dq = sum(i * q[:, i, None] * t ** (i - 1) for i in range(1, 5))
+            t = onp.clip(t - sum(q[:, i, None] * t**i for i in range(5)) / dq, 0, 1)
+        slope = sum(q[:, i, None] * t**i for i in range(5))
+        bend = sum(i * q[:, i, None] * t ** (i - 1) for i in range(1, 5))
+    scale = onp.abs(q).sum(axis=1, keepdims=True)
+    is_maximum = (t > 0) & (t < 1) & (bend < 0) & (onp.abs(slope) <= 1e3 * onp.finfo(float).eps * scale)
+    end = onp.where((y1 > y0).reshape(-1, 1), 1.0, 0.0)
+    first = onp.where(is_maximum, t, onp.inf).min(axis=1, keepdims=True)
+    last = onp.where(is_maximum, t, -onp.inf).max(axis=1, keepdims=True)
+    first, last = onp.where(onp.isfinite(first), first, end), onp.where(onp.isfinite(last), last, end)
+    return onp.stack([first.reshape(onp.shape(y0)), last.reshape(onp.shape(y0))])
+
+
 def _find_maximum_from_derivatives(
     get_lift: Callable[[onp.ndarray], tuple], shape: tuple, codes: onp.ndarray | None = None
 ) -> tuple[onp.ndarray, onp.ndarray]:
@@ -555,8 +586,8 @@ def _find_maximum_from_derivatives(
     `get_lift` gives for an array of angles [degrees] of shape (k, *shape), in one run.
 
     The samples at whole degrees, with their slopes, give the candidates (`_find_candidates()`, unless `codes` gives
-    them). Each starts at its sample, or in an interval where the slope changes sign, at the maximum of the cubic through
-    the values and slopes at its ends. Newton steps on the slope then only climb: a trial where the lift is lower than at
+    them). Each starts at its sample, or in an interval where the slope changes sign, at the maximum of the quintic through
+    the values, slopes and curvatures at its ends, and from each of these ends (two maxima can share an interval). Newton steps on the slope then only climb: a trial where the lift is lower than at
     the best angle so far is not taken, and the next one is halfway from the best angle toward it, as is a step outside
     the angles where the lift rises (`low`) and falls (`high`), or where the curvature is not below zero. A candidate is
     done where another step would add less than the rounding of the lift, as would any angle in its bracket, or where a
@@ -582,22 +613,25 @@ def _find_maximum_from_derivatives(
         Z = get_lift(onp.concatenate([k, j]).astype(float))
         (y0, s0, c0), (y1, s1, c1) = ([z[:m] for z in Z], [z[m:] for z in Z])
 
-    ### The start: the sample, or the better end of the interval, and in an interval the maximum of the quintic through the
-    # values, slopes and curvatures at its ends (1 degree apart), by Newton steps on that polynomial, from its middle
-    second = is_interval & (y1 > y0)
-    best = onp.where(second, j, k).astype(float)
-    best_CL, best_slope, best_curvature = (onp.where(second, b, a) for a, b in ((y0, y1), (s0, s1), (c0, c1)))
+    ### The start: the sample, or the better end of the interval, and in an interval a maximum of the quintic through the
+    # values, slopes and curvatures at its ends (1 degree apart)
     # The angles to search: the neighbouring intervals too, as a maximum that an `Opti` holds moves with the design
     low = onp.fmax(k - 1, lowest).astype(float)
     high = onp.fmin(onp.where(is_interval, k + 2, k + 1), highest).astype(float)
-    A, B, C = y1 - y0 - s0 - c0 / 2, s1 - s0 - c0, c1 - c0
-    p = [y0, s0, c0 / 2, 10 * A - 4 * B + C / 2, -15 * A + 7 * B - C, 6 * A - 3 * B + C / 2]  # Of t^0 ... t^5
-    t = onp.full(codes.shape, 0.5)
-    with onp.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        for _ in range(8):  # On a polynomial, which costs nothing next to a run of NeuralFoil
-            dp = sum(i * p[i] * t ** (i - 1) for i in range(1, 6))
-            ddp = sum(i * (i - 1) * p[i] * t ** (i - 2) for i in range(2, 6))
-            t = onp.clip(t - dp / onp.where(ddp < 0, ddp, -onp.inf), 0, 1)
+    t = _maxima_of_quintics(y0, s0, c0, y1, s1, c1)[0]
+    # An interval can hold two maxima, and the quintic may not show both: two more candidates climb from its ends, which
+    # find the first maximum from the left and the last from the right
+    copy = onp.repeat(onp.arange(3), len(codes)).reshape((3 * len(codes),) + (1,) * (codes.ndim - 1))
+    t = onp.concatenate([t, t, t])
+    k, j, codes, is_interval, low, high, y0, s0, c0, y1, s1, c1 = (
+        onp.concatenate([x, x, x]) for x in (k, j, codes, is_interval, low, high, y0, s0, c0, y1, s1, c1)
+    )
+    second = is_interval & onp.where(copy == 0, y1 > y0, copy == 2)
+    # Those from the ends search the interval only
+    high = onp.where(is_interval & (copy == 1), j, high).astype(float)
+    low = onp.where(is_interval & (copy == 2), k, low).astype(float)
+    best = onp.where(second, j, k).astype(float)
+    best_CL, best_slope, best_curvature = (onp.where(second, b, a) for a, b in ((y0, y1), (s0, s1), (c0, c1)))
     # The change of the curvature per degree, for the error of a Newton step: from the samples, then from the trials
     third = onp.abs(c1 - c0)
     eps = onp.finfo(float).eps
@@ -610,7 +644,7 @@ def _find_maximum_from_derivatives(
         return onp.where(is_newton, step, (best + toward) / 2), is_newton
 
     trial, _ = next_trial()
-    trial = onp.where(is_interval, k + t, trial)
+    trial = onp.where(is_interval & (copy == 0), k + t, trial)
     is_done = ((best == lowest) & (best_slope < 0)) | ((best == highest) & (best_slope > 0))
     for _ in range(100):  # It ends long before: each step at least halves the bracket, or is a Newton step
         CL, slope, curvature = get_lift(trial)
