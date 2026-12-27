@@ -1118,9 +1118,9 @@ def _get_smf_options() -> dict:
     return {f"ipopt.{name}": value for name, value in options.items()}
 
 
-# smf's results that MUMPS can turn into a solution: those where IPOPT's step computation failed, and those where IPOPT can't
-# use smf ("Invalid_Option": an IPOPT with HSL built in has no option `hsllib`). Not those where IPOPT finds the problem
-# infeasible, or reaches a limit that the user set: MUMPS solved none of 122 such problems, and would double the time.
+# Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves of 1,727 recorded problems from
+# up to 5 starts), and where IPOPT can't use smf ("Invalid_Option": an IPOPT with HSL built in has no option `hsllib`). Not where
+# IPOPT finds the problem infeasible or reaches a limit that the user set: MUMPS solved 4 of 326, and smf 5 where MUMPS failed so.
 _FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected", "Invalid_Option"}
 
 
