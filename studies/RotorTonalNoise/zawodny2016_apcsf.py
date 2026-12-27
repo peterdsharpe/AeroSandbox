@@ -49,21 +49,32 @@ def make_rotor(airfoils) -> asb.Propeller:
         n_blades=2,
         xyz_normal=[0, 0, 1],  # Thrust upwards
         xsecs=[
-            asb.PropellerXSec(radius=r * radius, chord=c * radius, twist_deg=twist, airfoil=airfoils(r))
+            asb.PropellerXSec(
+                radius=r * radius,
+                chord=c * radius,
+                twist_deg=twist,
+                airfoil=airfoils(r),
+            )
             for r, c, twist in geometry
         ],
     )
 
 
-e63, clark_y = asb.Airfoil("e63").to_kulfan_airfoil(), asb.Airfoil("clarky").to_kulfan_airfoil()
+e63, clark_y = (
+    asb.Airfoil("e63").to_kulfan_airfoil(),
+    asb.Airfoil("clarky").to_kulfan_airfoil(),
+)
 rotors = {
     "NACA 4412": make_rotor(lambda r: asb.Airfoil("naca4412")),
-    "E63 to Clark Y": make_rotor(lambda r: e63.blend_with_another_airfoil(clark_y, (r - 0.15) / 0.85)),
+    "E63 to Clark Y": make_rotor(
+        lambda r: e63.blend_with_another_airfoil(clark_y, (r - 0.15) / 0.85)
+    ),
 }
 
 theta = np.radians(data["theta_deg"].to_numpy())
-observers = np.stack([distance * np.cos(theta), 0 * theta, distance * np.sin(theta)], axis=1)
-
+observers = np.stack(
+    [distance * np.cos(theta), 0 * theta, distance * np.sin(theta)], axis=1
+)
 
 
 def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
@@ -72,14 +83,21 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
     acoustics alone."""
     errors = []
     for rpm in (3600, 4200, 4800):
-        analysis = asb.BladeElementMomentum(propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm)
+        analysis = asb.BladeElementMomentum(
+            propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm
+        )
         aero = dict(analysis.run())
         thrust = aero["thrust"]
         if at_measured_thrust:
             factor = measured_thrust[rpm] / thrust
             for key in ("thrust", "torque", "thrust_per_length", "torque_per_length"):
                 aero[key] = aero[key] * factor
-        noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=observers, n_harmonics=2).run()
+        noise = asb.RotorNoise(
+            analysis=analysis,
+            analysis_results=aero,
+            observer_positions=observers,
+            n_harmonics=2,
+        ).run()
         error = noise["tone_SPL"][:, 0] - data[f"SPL_{rpm}rpm"].to_numpy()
         errors.append(error)
         thickness = 10 * np.log10(noise["tone_mean_square_thickness"][:, 0] / 20e-6**2)
@@ -102,5 +120,12 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
 if __name__ == "__main__":
     for name, rotor in rotors.items():
         for at_measured_thrust in (False, True):
-            print(f"{name} blades, " + ("loads scaled to the measured thrust" if at_measured_thrust else "as computed"))
+            print(
+                f"{name} blades, "
+                + (
+                    "loads scaled to the measured thrust"
+                    if at_measured_thrust
+                    else "as computed"
+                )
+            )
             compare(rotor, at_measured_thrust)

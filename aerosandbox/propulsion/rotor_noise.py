@@ -58,7 +58,9 @@ def _bessel(order: ArrayLike, x: Array, y: Array) -> tuple[Array, Array]:
     def with_points(a):  # A last axis for the points
         return np.reshape(a, (*np.shape(a), 1))
 
-    angle = order[..., None] * t - with_points(x) * onp.cos(t) - with_points(y) * onp.sin(t)
+    angle = (
+        order[..., None] * t - with_points(x) * onp.cos(t) - with_points(y) * onp.sin(t)
+    )
     return (
         np.sum(np.cos(angle), axis=-1) / n_points,
         np.sum(np.sin(angle), axis=-1) / n_points,
@@ -226,7 +228,9 @@ class RotorNoise(ExplicitAnalysis):
         """
         analysis = self.analysis
         propeller = analysis.propeller
-        results = analysis.run() if self.analysis_results is None else self.analysis_results
+        results = (
+            analysis.run() if self.analysis_results is None else self.analysis_results
+        )
         n_blades = propeller.n_blades
 
         ##### Stations along the blade, with one column per operating point
@@ -241,7 +245,9 @@ class RotorNoise(ExplicitAnalysis):
             return np.reshape(x, (1, 1, n_stations, -1))
 
         def as_points(x):
-            return np.reshape(np.ones((1, n_points)) * np.reshape(x, (1, -1)), (1, 1, 1, n_points))
+            return np.reshape(
+                np.ones((1, n_points)) * np.reshape(x, (1, -1)), (1, 1, 1, n_points)
+            )
 
         radii = np.reshape(np.array([xsec.radius for xsec in propeller.xsecs]), (-1, 1))
         r = as_stations(np.reshape(results["r"], (-1, 1)))
@@ -273,7 +279,8 @@ class RotorNoise(ExplicitAnalysis):
             return np.reshape(a, (-1, 1, 1, 1))
 
         x = as_observers(positions @ normal)  # Along the axis, forwards
-        y1 = as_observers(positions @ first)  # In the disk. The distance from the axis would have a kink on it.
+        # In the disk: two coordinates, as the distance from the axis would have a kink on it
+        y1 = as_observers(positions @ first)
         y2 = as_observers(positions @ second)
 
         S0 = (x**2 + (1 - Mx**2) * (y1**2 + y2**2)) ** 0.5  # Zero only at the hub
@@ -307,13 +314,16 @@ class RotorNoise(ExplicitAnalysis):
         weights = onp.pi / 2 * weights * onp.sin(u) / 2  # Times dx/du
         thickness = interpolate @ np.stack(
             [
-                np.reshape(xsec.airfoil.local_thickness(x_over_c=(1 - onp.cos(u)) / 2), -1)
+                np.reshape(
+                    xsec.airfoil.local_thickness(x_over_c=(1 - onp.cos(u)) / 2), -1
+                )
                 for xsec in propeller.xsecs
             ]
         )
         thickness = np.reshape(thickness * weights, (1, 1, n_stations, 1, -1))
         k_x = order * omega * chord / ((Vx**2 + (omega * r) ** 2) ** 0.5 * doppler)
-        phase = k_x[..., None] * (-onp.cos(u) / 2)  # From mid-chord, towards the trailing edge
+        # From mid-chord, towards the trailing edge
+        phase = k_x[..., None] * (-onp.cos(u) / 2)
         factor = (
             -density
             * harmonic**2
@@ -326,19 +336,29 @@ class RotorNoise(ExplicitAnalysis):
         spectrum_real = np.sum(thickness * np.cos(phase), axis=-1)
         spectrum_imaginary = np.sum(thickness * np.sin(phase), axis=-1)
         thickness_real = np.sum(
-            factor * (spectrum_real * bessel_real - spectrum_imaginary * bessel_imaginary), axis=2
+            factor
+            * (spectrum_real * bessel_real - spectrum_imaginary * bessel_imaginary),
+            axis=2,
         )
         thickness_imaginary = np.sum(
-            factor * (spectrum_real * bessel_imaginary + spectrum_imaginary * bessel_real), axis=2
+            factor
+            * (spectrum_real * bessel_imaginary + spectrum_imaginary * bessel_real),
+            axis=2,
         )
 
         ##### Levels. The loading noise is i times its sum.
         mean_square = 2 * (
-            (thickness_real - loading_imaginary) ** 2 + (thickness_imaginary + loading_real) ** 2
+            (thickness_real - loading_imaginary) ** 2
+            + (thickness_imaginary + loading_real) ** 2
         )
         mean_square_loading = 2 * (loading_real**2 + loading_imaginary**2)
         mean_square_thickness = 2 * (thickness_real**2 + thickness_imaginary**2)
-        frequency = np.reshape(harmonic, (-1, 1)) * n_blades * np.reshape(omega, (1, -1)) / (2 * np.pi)
+        frequency = (
+            np.reshape(harmonic, (-1, 1))
+            * n_blades
+            * np.reshape(omega, (1, -1))
+            / (2 * np.pi)
+        )
 
         def finalize(x):  # Without the axis of the points, if there is a single one
             return x[..., 0] if has_scalar_inputs else x
