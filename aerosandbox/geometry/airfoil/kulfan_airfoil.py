@@ -513,7 +513,8 @@ class KulfanAirfoil(Airfoil):
             towards Mach 1, where the exact rule gives infinite values: at Mach 0.5, they are 1.142 times
             their values at Mach 0 (exact rule: 1.155).
         n_crit : Vectorizable
-            Critical amplification factor for boundary-layer transition (e^N method).
+            Critical amplification factor for boundary-layer transition (e^N method); see
+            `Airfoil.get_aero_from_neuralfoil()` for what measurements show.
         xtr_upper : Vectorizable
             Forced transition location on the upper surface, as a fraction of chord (x/c).
         xtr_lower : Vectorizable
