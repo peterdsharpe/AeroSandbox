@@ -129,6 +129,15 @@ def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
     return ends
 
 
+def _get_known_value(x: Vectorizable) -> np.ndarray | None:
+    """
+    Get the value of `x` for a decision about the geometry: as `np.get_value()` gives it, or, where that is NaN (in a
+    batch of `jax.vmap()` or `torch.vmap()`), from `np.known_value()`. None if it is not known.
+    """
+    value = np.get_value(x)
+    return np.known_value(x) if np.any(np.isnan(value)) else value
+
+
 def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     """
     Return whether two places, such as cross-sections from `_get_ends()`, are the same for all values of the variables.
@@ -137,7 +146,7 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     all values of the variables (`np.known_value()`).
     """
     gap = sum(np.sum((p - q) ** 2) for p, q in zip(a, b))
-    if not np.sum(np.get_value(gap)) <= 1e-16:
+    if np.sum(np.get_value(gap)) > 1e-16:  # Not NaN, as under `jax.vmap()`, where `np.known_value()` can tell
         return False
     known = np.known_value(gap)
     return known is not None and bool(np.sum(known) <= 1e-16)
@@ -148,31 +157,36 @@ def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
     Two wings that are not symmetric are the halves of one wing if an end of each lies at the same place (`_coincide()`)
-    on the plane of symmetry, and no other end does. The lifting-line solvers then see one lifting line, which runs on
-    through the joint, as for the halves of a symmetric wing, with the later of the two wings as its left half. So both
-    give the same results. Where the two ends are at the same place only at the initial guess of an `Opti`, the wings
-    stay two that are joined, which gives nearly the same results.
+    on the plane of symmetry, they leave it to opposite sides, and no other end there does. The lifting-line solvers
+    then see one lifting line, which runs on through the joint, as for the halves of a symmetric wing, with the later
+    of the two wings as its left half. So both give the same results. Wings that stay on the plane, such as a fin and a
+    ventral fin, are not halves, and do not count as other ends. Where the two ends are at the same place only at the initial guess of an `Opti`, or under
+    `jax.jit()`, where no value is known, the wings stay two that are joined, which gives nearly the same results.
 
     Returns
     -------
     tuple[int, ...]
         For each wing, the index of the wing whose left half it is, or its own index.
     """
+
+    def get_side(y: Vectorizable) -> int:
+        """The side to which a wing leaves the plane of symmetry, from a place on it: 1, -1, or 0 if not known."""
+        sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
+        return 0 if sign is None else int(np.all(sign > 0)) - int(np.all(sign < 0))
+
     ends = [
-        (i, wing.symmetric, (x, side * y, z, chord))
+        (i, wing.symmetric, (x, side * y, z, chord), get_side(side * further[1]))
         for i, wing in enumerate(wings)
-        for (x, y, z, chord), _ in _get_ends(wing)
+        for (x, y, z, chord), further in _get_ends(wing)
         for side in ((1, -1) if wing.symmetric else (1,))
     ]
-    ends = [end for end in ends if _coincide(end[2][1:2], (0,))]
+    ends = [end for end in ends if end[3] != 0 and _coincide(end[2][1:2], (0,))]
     halves, paired = list(range(len(wings))), set()
-    for _, _, place in ends:
-        meeting = [
-            (i, symmetric) for i, symmetric, there in ends if _coincide(place, there)
-        ]
-        if len(meeting) == 2 and not any(symmetric for _, symmetric in meeting):
-            (a, _), (b, _) = meeting
-            if a != b and not {a, b} & paired:  # A wing has only two halves
+    for _, _, place, _ in ends:
+        meeting = [(i, symmetric, side) for i, symmetric, there, side in ends if _coincide(place, there)]
+        if len(meeting) == 2 and not any(symmetric for _, symmetric, _ in meeting):
+            (a, _, side_a), (b, _, side_b) = meeting
+            if a != b and side_a != side_b and not {a, b} & paired:  # A wing has only two halves
                 halves[max(a, b)] = min(a, b)
                 paired |= {a, b}
     return tuple(halves)

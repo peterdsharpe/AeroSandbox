@@ -347,7 +347,7 @@ def test_wings_drawn_as_two_panels(AnalysisClass):
     They once differed by up to 1.5%, as two wings joined at the root.
     """
 
-    def get_wings(symmetric):
+    def get_wings(symmetric):  # With a fin at the root of the V-tail, which is not one of its halves
         def get_wing(xsecs, airfoil, surface):
             return [
                 asb.Wing(
@@ -375,7 +375,14 @@ def test_wings_drawn_as_two_panels(AnalysisClass):
             [(0, 0, 0, 0.3, 3), (0.1, 0.6, 0.06, 0.25, 1), (0.3, 1.2, 0.15, 0.12, -2)],
             "naca4412",
             surface=1,
-        ) + get_wing([(1.2, 0, 0.05, 0.18, 0), (1.4, 0.35, 0.3, 0.1, 0)], "naca0010", 0)
+        ) + get_wing([(1.2, 0, 0.05, 0.18, 0), (1.4, 0.35, 0.3, 0.1, 0)], "naca0010", 0) + [
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le, 0.18, airfoil=asb.Airfoil("naca0010"))
+                    for xyz_le in ([1.2, 0, 0.05], [1.35, 0, 0.35])
+                ]
+            )
+        ]
 
     symmetric, panels = [
         AnalysisClass(
@@ -402,6 +409,29 @@ def test_wings_drawn_as_two_panels(AnalysisClass):
             assert np.array(of_panel[key]) == pytest.approx(
                 np.array(loads[key]), rel=1e-9, abs=1e-12
             )
+
+
+def test_fin_and_ventral_fin_in_any_order():
+    """A fin and a ventral fin that meet at y = 0 stay on the plane of symmetry, so they are two wings, not halves."""
+
+    def get_CY(fin_order, ventral_order):
+        fin, ventral = [
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le, chord, airfoil=asb.Airfoil("naca0010"))
+                    for xyz_le, chord in ([[1.2, 0, 0], 0.2], [[1.3, 0, z], 0.1])
+                ][::order]
+            )
+            for z, order in ((0.4, fin_order), (-0.25, ventral_order))
+        ]
+        return asb.LiftingLine(
+            airplane=asb.Airplane(wings=[fin, ventral], s_ref=0.6),
+            op_point=asb.OperatingPoint(velocity=20, beta_deg=3),
+        ).run()["CY"]
+
+    CY = get_CY(1, 1)
+    assert get_CY(-1, 1) == pytest.approx(CY, rel=1e-9)
+    assert get_CY(1, -1) == pytest.approx(CY, rel=1e-9)
 
 
 def test_wake_core_does_not_affect_a_single_wing():
