@@ -187,6 +187,19 @@ def test_derivatives():
         assert onp.asarray(volume(jax.numpy.array([9.0, 0.8]))) == pytest.approx(
             gradients[1], rel=1e-9
         )
+
+    # By the thickness of the wing's airfoil: the repaneled airfoils kept for numbers (`_cached()`) leave unknowns alone
+    naca = onp.asarray(asb.Airfoil("naca2412").coordinates)
+
+    def thickened(factor):
+        airfoil = asb.Airfoil(coordinates=np.stack([naca[:, 0], np.multiply(naca[:, 1], factor)], axis=1))
+        return with_points_of(surface, make_airplane(airfoil=airfoil)).volume()
+
+    factor = torch.tensor(1.2, dtype=torch.float64, requires_grad=True)
+    derivative = torch.autograd.grad(thickened(factor), factor)[0].item()
+    volumes = [thickened(f) for f in (1.2 + h, 1.2 - h)]
+    assert derivative == pytest.approx((volumes[0] - volumes[1]) / (2 * h), rel=1e-6)
+    assert derivative > 0.01
     opti = asb.Opti()
     span = opti.variable(init_guess=9.0, lower_bound=8.5, upper_bound=9.5)
     surface = ClosedSurface(make_airplane(span), size=0.4)

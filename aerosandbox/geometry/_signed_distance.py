@@ -41,6 +41,8 @@ _CONVERGED = 1e-13
 # before one is smaller than it
 _HALVINGS = int(onp.ceil(-onp.log2(_CONVERGED)))
 _STEPS = (_HALVINGS + 1) ** 2
+# Numbers of the search's largest arrays per block of points, about: points times patches times (data + samples)
+_BLOCK = 2**22
 
 
 def _dot(a, b):
@@ -1072,16 +1074,27 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         if curve is not None:  # Its coefficients and values, and the data of its curves
             *values, coefficients, curve_numbers = values
             curve_values = (coefficients, curve_numbers, values[5 if curve.shared else 7])
+        ### Each point's row depends on that point only: in blocks, as the candidates hold copies of their patches'
+        ### data (thousands of numbers each, for an airfoil of coordinates), so at most _BLOCK numbers of those
+        flat_points, rest = values[0], values[1:]
+        per_point = np.shape(first)[0] * np.shape(first)[1] * (np.shape(first)[2] + _SAMPLES)
+        block = max(1, _BLOCK // per_point)
         with onp.errstate(
             all="ignore"
         ):  # Of branches of `np.where()` that do not count
-            return _search(
-                loft.curves,
-                *values,
-                loft.has_length,
-                with_ends=not split_ends,
-                curve=curve,
-                curve_values=curve_values,
+            return onp.concatenate(
+                [
+                    _search(
+                        loft.curves,
+                        flat_points[i : i + block],
+                        *rest,
+                        loft.has_length,
+                        with_ends=not split_ends,
+                        curve=curve,
+                        curve_values=curve_values,
+                    )
+                    for i in range(0, max(len(flat_points), 1), block)
+                ]
             )
 
     inputs = [

@@ -147,6 +147,31 @@ def test_level_flight_at_many_speeds():
     )
 
 
+def test_trim_is_at_the_root_of_its_equations():
+    """
+    The solver stops on the size of the errors, which leaves a weak control (this elevator, at a low Reynolds number)
+    up to 3e-6 degrees from the trim; its last Newton step leaves about 2e-8.
+    """
+    from aerosandbox.dynamics.flight_dynamics.trim import _get_jacobian_of_points
+
+    op_point = asb.OperatingPoint(velocity=np.array([14.0, 20.0, 30.0]))
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=op_point,
+        mass_props=mass_props,
+        controls=["Elevator"],
+    )
+    unknowns = onp.stack(
+        [trim.op_point.alpha_deg, trim.deflections_deg["Elevator"]], axis=1
+    ).astype(float)
+    get_errors = functools.partial(trim._get_errors_at, make_airplane(), op_point)
+    root = unknowns.copy()
+    for _ in range(3):
+        jacobian = _get_jacobian_of_points(get_errors, root)
+        root -= onp.linalg.solve(jacobian, get_errors(root)[:, :, None])[:, :, 0]
+    assert unknowns == pytest.approx(root, rel=0, abs=1e-7)
+
+
 def test_modes_of_an_array_of_trimmed_speeds():
     """
     The modes over an array of trimmed speeds are those of one speed after another. Also, neither

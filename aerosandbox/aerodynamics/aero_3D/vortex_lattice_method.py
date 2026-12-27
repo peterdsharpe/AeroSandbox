@@ -11,6 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _add_velocities,
     _add_velocity_field,
     _components,
     _compute_chordwise_leg_loads,
@@ -644,7 +645,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     def _solve(
         self, op_points: list[OperatingPoint]
-    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]:
+    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]:
         """
         Solve for the flow at some operating points, with one influence matrix for each Mach number.
 
@@ -656,9 +657,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         Returns
         -------
-        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]
-            For each of `op_points`, the vortex strengths [m^2/s], and the force [N] on each panel and
-            its moment about `xyz_ref` [Nm], both as a list of the components in geometry axes. Each
+        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]
+            For each of `op_points`, the vortex strengths [m^2/s], the force [N] on each panel and its
+            moment about `xyz_ref` [Nm], and the freestream velocity at each collocation point, with
+            `added_velocity` [m/s], the last three as lists of the components in geometry axes. Each
             is an N x K array, for N panels and an operating point of length K.
         """
         ##### Setup Operating Point
@@ -667,27 +669,30 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         normals = _components(self.normal_directions)
 
-        # The normal velocity of the freestream at each collocation point (rows), for all operating points
+        # The values of `added_velocity` at the collocation points and at the vortex centers, once for all uses
+        added_at_collocation_points, added_at_vortex_centers = (
+            None if self.added_velocity is None else self.added_velocity(points)
+            for points in (self.collocation_points, self.vortex_centers)
+        )
+
+        # The freestream velocity, and its normal component, at each collocation point (rows), for all operating points
+        freestream_velocities = [
+            _add_velocities(
+                _compute_freestream_velocities(
+                    op_point,
+                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+                ),
+                added_at_collocation_points,
+            )
+            for op_point in op_points
+        ]
         freestream_influences = np.concatenate(
             [
                 sum(
                     np.multiply(velocity, normal)
-                    for velocity, normal in zip(
-                        _add_velocity_field(
-                            _compute_freestream_velocities(
-                                op_point,
-                                np.add(
-                                    self.collocation_points,
-                                    -wide(np.array(self.xyz_ref)),
-                                ),
-                            ),
-                            self.added_velocity,
-                            self.collocation_points,
-                        ),
-                        normals,
-                    )
+                    for velocity, normal in zip(velocities, normals)
                 )
-                for op_point in op_points
+                for velocities in freestream_velocities
             ],
             axis=1,
         )
@@ -772,7 +777,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         solutions = []
         stop = 0
-        for op_point in op_points:
+        for op_point, freestream_velocities_of_point in zip(
+            op_points, freestream_velocities
+        ):
             start, stop = stop, stop + len(op_point)
             strengths = vortex_strengths[:, start:stop]
 
@@ -784,7 +791,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 vortex_strengths=strengths,
                 centers=self.vortex_centers,
                 induced_velocities=[x[:, start:stop] for x in induced_velocities],
-                added_velocity=self.added_velocity,
+                added_at_centers=added_at_vortex_centers,
             )
 
             # The drag that each wing causes by itself is more accurate in its wake far downstream. But
@@ -810,10 +817,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 # it, which can't round below zero where the field cancels the freestream. With a field of zero, this
                 # is the freestream's direction, bit for bit above 1e-7 m/s, as the square root of a square is exact.
                 # The added number keeps it smooth where the air stands still, as in a hover with a slipstream.
-                field = _add_velocity_field(
+                field = _add_velocities(
                     [np.zeros((len(self.vortex_centers), 1))] * 3,
-                    self.added_velocity,
-                    self.vortex_centers,
+                    added_at_vortex_centers,
                 )
                 speed = _wide(op_point.velocity, op_point)
                 along = _dot(field, drag_direction)
@@ -860,6 +866,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     strengths,
                     [sum(x) for x in zip(bound_forces, leg_forces, force_changes)],
                     [sum(x) for x in zip(bound_moments, leg_moments, moment_changes)],
+                    freestream_velocities_of_point,
                 )
             )
 
@@ -1055,14 +1062,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         return [u, v, w]
 
     def _save_solution(
-        self, solution: tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]
+        self,
+        solution: tuple[
+            np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]
+        ],
     ) -> dict[str, Any]:
         """
         Save the solution at `op_point` to the instance, and compute the total loads.
 
         Takes one element of the output of `_solve()`, and returns the output of `run()`.
         """
-        vortex_strengths, forces, moments = solution
+        vortex_strengths, forces, moments, freestream_velocities = solution
 
         if self.include_profile_drag:
             profile_forces, profile_moments = self._compute_profile_drag(forces)
@@ -1088,14 +1098,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             for speed in (1, self.op_point.velocity)
         ]  # Direction the wind is GOING TO, in geometry axes coordinates
         self.freestream_velocities = pack(
-            _add_velocity_field(
-                _compute_freestream_velocities(
-                    self.op_point,
-                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
-                ),
-                self.added_velocity,
-                self.collocation_points,
-            )
+            freestream_velocities
         )  # The freestream velocity at each panel's collocation point, with `added_velocity`
         self.forces_geometry = pack(forces)
         self.moments_geometry = pack(moments)
