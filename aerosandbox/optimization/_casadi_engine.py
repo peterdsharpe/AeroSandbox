@@ -240,7 +240,8 @@ def _column(x):
         return x.translation
     column = _dense_columns.get(x)
     if column is None:
-        is_join = x.fn.__name__ in MOVES_AND_JOINS and not any(_is_sparse(n.translation) for n in u.nodes_of(x.args))
+        is_move = getattr(x.fn, "__name__", None) in MOVES_AND_JOINS  # (Not an expression of CasADi with structural zeros)
+        is_join = is_move and not any(_is_sparse(n.translation) for n in u.nodes_of(x.args))
         column = _translate(x, sparse=False) if is_join else cas.densify(x.translation)
         _dense_columns[x] = column
     return column

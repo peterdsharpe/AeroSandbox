@@ -204,6 +204,8 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     w[0] = 0
     y = np.cross(v, w) * b + np.sum(v * w) + v / b + onp.eye(3) @ v
     assert cas.jacobian(to_casadi(y), x).nnz() == 4  # [a / b + a, 0, a b^2]
+    e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
+    assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
 
     opti = asb.Opti()
     nose, alpha = opti.variable(init_guess=-0.5), opti.variable(init_guess=3.0)
