@@ -3494,8 +3494,8 @@ def test_added_velocity_of_a_rotation():
     The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, also at
     its three-quarter chord point and on its trailing legs, and so the same loads, except for those that follow the wind
     without the rotation: the Reynolds and Mach numbers, which an airfoil of thin-airfoil theory and an incompressible
-    fluid leave out here, and the induced drag, whose dynamic pressure and direction follow the field but not the rates.
-    The circulations are the same to rounding. The loads differ by the friction of the strips' drag in spanwise flow,
+    fluid leave out here, and the direction of the induced drag, which follows the field but not the rates. The
+    circulations, and so the induced drag of the wake, are the same to rounding. The loads differ by the friction of the strips' drag in spanwise flow,
     0.148 Re^-0.2, whose Reynolds number follows the field (4.6e-7 of the largest load; 0 with the Reynolds number of the
     freestream there).
     """
@@ -3552,7 +3552,7 @@ def test_added_velocity_of_a_rotation():
             assert value == pytest.approx(
                 expected_value, rel=tolerance, abs=tolerance * np.max(np.abs(expected_value))
             )
-    assert aero["D_induced"] == pytest.approx(expected["D_induced"], rel=0.03)
+    assert aero["D_induced"] == pytest.approx(expected["D_induced"], rel=1e-12)
 
 
 def make_gust(amplitude, y, width, headwind):
