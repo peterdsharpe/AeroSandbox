@@ -144,6 +144,72 @@ plt.show()
 _common.card(ax, axes=False)
 ```
 
+## Wave drag at supersonic speeds
+
+`surface.wave_drag_area(mach)` gives the zero-lift wave drag of the airplane by the supersonic area rule, as a drag area D/q in m². At each roll angle, planes inclined at the Mach angle cut the airplane, and the areas of the cuts make an equivalent body, whose drag slender-body theory gives; the wave drag is the mean over the roll angles. At Mach 1, the planes are normal to the flow, and this is the transonic area rule. Parts that overlap count once, since the surface is their union.
+
+No cuts are made: the drag comes from integrals over the triangles, exact for them, so it is a smooth function of the airplane's dimensions, with exact derivatives. So it can be the objective of an optimization. At a given length and volume, the body of least wave drag is the Sears-Haack body. Let's find it with 15 radii, on a new surface from each solution, as above:
+
+```{python}
+import numpy as np
+
+from aerosandbox.library.aerodynamics.transonic import sears_haack_drag_from_volume
+
+length, volume = 10.0, 4.0  # m, m³
+stations = 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, 17))  # Along the length
+
+
+def make_body(radii):
+    radii = [0, *(radii[i] for i in range(15)), 0]
+    return asb.Airplane(fuselages=[asb.Fuselage(xsecs=[
+        asb.FuselageXSec([length * x, 0, 0], radius=r) for x, r in zip(stations, radii)
+    ])])
+
+
+radii = 2 * stations[1:-1] * (1 - stations[1:-1])  # A spindle, as a first guess [m]
+for _ in range(3):
+    opti = asb.Opti()
+    unknowns = opti.variable(init_guess=radii, lower_bound=0)
+    body = make_body(unknowns).closed_surface(triangles=3000)
+    drag = body.wave_drag_area(1.2, n_roll_angles=1, n_terms=32)  # A body needs one roll angle
+    opti.subject_to(body.volume() == volume)
+    opti.minimize(drag / 0.1)
+    solution = opti.solve(verbose=False, max_runtime=60)
+    radii = solution(unknowns)
+
+print(f"Least wave drag: {solution(drag):.4f} m², "
+      f"of a Sears-Haack body: {sears_haack_drag_from_volume(volume, length):.4f} m²")
+```
+
+The body has only 17 cross-sections, and the kinks between them add a bit of drag:
+
+```{python}
+#| label: fig-sears-haack
+#| fig-cap: "The radii of least wave drag at Mach 1.2, and those of the Sears-Haack body of the same length and volume."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+x = np.linspace(0, 1, 201)
+radius = (16 * volume / (3 * np.pi**2 * length)) ** 0.5
+fig, ax = plt.subplots(figsize=(7, 2.5))
+ax.plot(length * x, radius * (4 * x * (1 - x)) ** 0.75, label="Sears-Haack body")
+ax.plot(length * stations, [0, *radii, 0], "o", label="Least wave drag, 15 radii")
+ax.set(xlabel="x [m]", ylabel="Radius [m]", ylim=(0, 0.6))
+ax.legend(loc="lower center")
+plt.show()
+```
+
+Its two resolutions, `n_roll_angles` and `n_terms`, have defaults from a convergence test, 16 and 64; see their docstrings. Fewer terms always give less drag, and the drag with half as many terms tells how far it is from converged: `surface.wave_drag_area(mach)` against `surface.wave_drag_area(mach, n_terms=32)`.
+
+The wave drag leaves out the drag due to lift, the friction, and the air that flows through nacelles: they count as solid. Slender-body theory gives too much drag for short, thick bodies at high Mach numbers (Harris and Landrum, NASA TN D-3163, 1966). And it is for airplanes made for supersonic flight:
+
+- **Blunt edges where the flow across them is supersonic,** such as the round leading edge and the blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory. Then the drag grows with `n_terms` without converging. Use sharp trailing edges (`airfoil.set_TE_thickness(0)`), and leading edges swept behind the Mach cone.
+- **Straight wings** need many roll angles, about 256 for 6%, even with sharp edges: the drag has a sharp peak at the roll angle where the Mach planes contain the leading and trailing edges.
+- **At Mach 1,** the cross-sections of the fuselages lie in the Mach planes, and the kinks of the surface between them make the drag grow with `n_terms`, too: by 7% from 64 to 128 terms for a Sears-Haack body of 20,000 triangles.
+- **Noses and tails must be sharper than the Mach cone,** as in linear theory. In an optimization, start from a slender first guess: from a blunt one, the solver can stop at a body of ten times the drag.
+- **The Mach number** must be a number of 1 or more, not an unknown of the optimization: the drag has an infinite slope by it at Mach 1.
+
 ## What can go wrong
 
 - **The triangles stay the same during a solve,** and so do the seams. This is right only for small changes: a span 1% longer can already make the surface cut itself, and a solve can stop short of the optimum. So make a new surface from the solution and solve again, until the result stops changing. The same holds for `surface.points_of(airplane)`, the points for other dimensions with the same triangles: never export them.

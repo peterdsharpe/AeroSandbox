@@ -495,12 +495,12 @@ def test_wave_drag_sears_haack():
     surface = sears_haack_airplane().closed_surface(triangles=8000)
     assert surface._symmetric
     expected = sears_haack_drag(0.5, 10.0)
-    assert surface.wave_drag_area(1.0) == pytest.approx(expected, rel=1e-2)
+    assert surface.wave_drag_area(1.0, n_roll_angles=1) == pytest.approx(expected, rel=1e-2)
     A = surface.area_series(2.0, onp.linspace(0, 360, 12, endpoint=False), 64)[0]
     drags = wave_drag_area_from_series(A)
     assert drags == pytest.approx(expected, rel=1e-2)
     assert onp.ptp(drags) < 3e-3 * expected  # Different only by the mesh
-    assert surface.wave_drag_area(2.0) == pytest.approx(onp.mean(drags), rel=3e-3)
+    assert surface.wave_drag_area(2.0, n_roll_angles=3) == pytest.approx(drags[0], rel=3e-3)
     with pytest.raises(ValueError, match="Mach"):
         surface.wave_drag_area(0.9)
 
@@ -610,7 +610,7 @@ def test_wave_drag_symmetry():
     assert surface._symmetric
     half = surface.wave_drag_area(1.4, n_roll_angles=8, n_terms=32)
     surface._symmetric = False  # The same angles, and their mirror images
-    assert surface.wave_drag_area(1.4, n_roll_angles=16, n_terms=32) == pytest.approx(
+    assert surface.wave_drag_area(1.4, n_roll_angles=8, n_terms=32) == pytest.approx(
         half, rel=1e-3
     )
     airplane = make_airplane()

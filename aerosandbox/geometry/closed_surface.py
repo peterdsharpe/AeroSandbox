@@ -249,7 +249,7 @@ class ClosedSurface:
         Parameters
         ----------
         mach : float
-            The Mach number, 1 or more.
+            The Mach number, 1 or more: a number, as in `wave_drag_area()`.
         roll_angles_deg : ArrayLike
             The roll angles theta of the Mach planes [deg]. At 0, the planes are inclined along y; at 90, along z.
         n_terms : int
@@ -298,39 +298,55 @@ class ClosedSurface:
         return coefficients, start, length
 
     def wave_drag_area(
-        self, mach: float, *, n_roll_angles: int = 13, n_terms: int = 64
+        self, mach: float, *, n_roll_angles: int = 16, n_terms: int = 64
     ) -> Array:
         """
         Return the zero-lift wave drag area D/q of the airplane, by the supersonic area rule [m^2].
 
         For each roll angle, the equivalent body has the areas of the cuts by Mach planes (see `area_series()`), and the
         drag of slender-body theory, `wave_drag_area_from_series()`. The drag is their mean over the roll angles (Lomax,
-        NACA RM A55A18, 1955; Harris, NASA TM X-947, 1964), by the trapezoid rule: from -90 to 90 degrees if the
-        airplane is symmetric, else around the whole circle. Overlapping parts count once, since the surface is their
-        union. It is a smooth function of the points, so it can be an objective of an optimization; then make a new
-        surface from the solution and solve again, as for `area()`.
+        NACA RM A55A18, 1955; Harris, NASA TM X-947, 1964), by the midpoint rule, from -90 to 90 degrees. For an
+        airplane that is not symmetric (by `Airplane.is_entirely_symmetric()`, and its fuselages), the mean is over the
+        whole circle, with twice as many angles. Overlapping parts count once, since the surface is their union.
+
+        It is a smooth function of the points, with exact derivatives, so it can be the objective of an optimization:
+        then make a new surface from the solution and solve again, as for `area()`. It costs about n_roll_angles *
+        n_terms passes over the triangles: about 1 s for 20,000 triangles at the defaults, with NumPy. With fewer
+        triangles, the surface has less volume, and so less drag: 11% less with 2,000 than with 50,000 triangles for a
+        delta-wing airplane.
 
         It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
         Slender-body theory gives too much drag for short bodies at high Mach numbers (Harris and Landrum, NASA TN
-        D-3163, 1966), and a body that starts or ends bluntly has an infinite drag.
+        D-3163, 1966). Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the
+        blunt trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
+        grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages' cross-sections.
 
         Parameters
         ----------
         mach : float
-            The Mach number, 1 or more.
+            The Mach number, 1 or more: a number, not an unknown of an optimization, as the drag has an infinite
+            slope by the Mach number at 1 (it depends on beta = sqrt(mach^2 - 1)). At Mach 1, this is the transonic
+            area rule, with all roll angles alike.
         n_roll_angles : int
-            The number of roll angles. A resolution: the default comes from a convergence test.
+            The number of roll angles from -90 to 90 degrees. A resolution, whose default comes from a convergence test
+            (`studies/WaveDragAreaRule/convergence.py`): 16 angles are within 0.5% of 64 for a delta-wing airplane, and
+            a body needs 1. A straight wing with supersonic edges needs many more: the drag has a peak, about chord /
+            (beta * span) wide, where the Mach planes contain an edge, and converges as 1 / n_roll_angles.
         n_terms : int
-            The number of terms of each series. A resolution: the default comes from a convergence test. Fewer terms
-            give less drag; the drag with half as many terms tells how far it is from converged.
+            The number of terms of each series. A resolution, whose default comes from the same convergence test: 64
+            terms give 0.1% less drag than 128 for a Sears-Haack body, and 1% to 5% less for a delta-wing airplane.
+            Fewer terms always give less drag, and the drag with half as many terms tells how far it is from
+            converged.
 
         Returns
         -------
         Array
             The drag area D/q [m^2]. To get the drag force, multiply by the dynamic pressure.
         """
-        span = 180 if self._symmetric else 360  # A symmetric airplane has D(theta) = D(180 - theta)
-        angles = -90 + (onp.arange(n_roll_angles) + 0.5) * span / n_roll_angles
+        if self._symmetric:  # Then D(theta) = D(180 deg - theta)
+            angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
+        else:
+            angles = -90 + (onp.arange(2 * n_roll_angles) + 0.5) * 180 / n_roll_angles
         coefficients = self.area_series(mach, angles, n_terms)[0]
         return np.mean(wave_drag_area_from_series(coefficients))
 
