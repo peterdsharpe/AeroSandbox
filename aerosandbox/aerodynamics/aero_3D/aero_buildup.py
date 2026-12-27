@@ -45,6 +45,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
 from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 
@@ -138,16 +139,61 @@ def _evaluate_once(atmosphere: Atmosphere) -> Atmosphere:
     return atmosphere
 
 
-def _sum_induced_drag(D: list, sectional_loads: list, drag_direction_g) -> tuple:
-    """Return the induced drag of a component, given for each section, and its force and moment in geometry axes."""
-    D = np.stack(D)
-    arms = [
-        np.sum(D * np.stack([xyz[..., i] for _, xyz in sectional_loads]), axis=0)
-        for i in range(3)
+def _onset_flow(
+    speed: Scalar | Array, direction: Sequence, added: Sequence
+) -> tuple[Array, list]:
+    """
+    Return the speed [m/s] and the direction (x, y, z, in geometry axes) of the wind that meets a point: the freestream, of
+    `speed` along `direction`, plus the `added` velocity of `added_velocity` there [m/s].
+
+    The speed is a sum of squares, along the freestream and across it, which can't round below zero where the field
+    cancels the freestream. The added number keeps it smooth where the air stands still, as in a hover in a slipstream.
+    With a field of zero, these are `speed` and `direction`, bit for bit above 1e-7 m/s, as the square root of a square
+    is exact.
+    """
+    along = sum(np.multiply(a, d) for a, d in zip(added, direction))
+    across = [np.add(a, -np.multiply(along, d)) for a, d in zip(added, direction)]
+    onset_speed = np.sqrt((speed + along) ** 2 + sum(x**2 for x in across) + 1e-30)
+    return onset_speed, [
+        np.multiply(d, speed / onset_speed) + a / onset_speed
+        for d, a in zip(direction, added)
     ]
-    D = np.sum(D, axis=0)
-    F_g = [D * x for x in drag_direction_g]
-    return D, F_g, np.cross(arms, drag_direction_g, manual=True)
+
+
+def _sum_induced_drag(
+    D: list,
+    sectional_loads: list,
+    drag_direction_g,
+    speed: Scalar | Array | None = None,
+    added_velocities: Array | None = None,
+) -> tuple:
+    """
+    Return the induced drag of a component, given for each section, and its force and moment in geometry axes.
+
+    With `added_velocities`, the added velocity at each section, of shape (n, 3) [m/s], each section's drag is along the
+    wind that it meets: the freestream, of `speed` along `drag_direction_g`, plus the added velocity. This adds the
+    changes of the directions, so that a field of zero changes nothing, bit for bit.
+    """
+    D = np.stack(D)
+    xyz = [np.stack([xyz[..., i] for _, xyz in sectional_loads]) for i in range(3)]
+    arms = [np.sum(D * x, axis=0) for x in xyz]
+    D_total = np.sum(D, axis=0)
+    F_g = [D_total * x for x in drag_direction_g]
+    M_g = np.cross(arms, drag_direction_g, manual=True)
+    if added_velocities is not None:
+        shape = (-1,) + (1,) * (np.ndim(D) - 1)  # Sections, and then operating points
+        _, directions = _onset_flow(
+            speed,
+            drag_direction_g,
+            [np.reshape(added_velocities[:, i], shape) for i in range(3)],
+        )
+        changes = [np.add(x, -d) for x, d in zip(directions, drag_direction_g)]
+        F_g = [f + np.sum(D * x, axis=0) for f, x in zip(F_g, changes)]
+        M_g = [
+            m + np.sum(D * x, axis=0)
+            for m, x in zip(M_g, np.cross(xyz, changes, manual=True))
+        ]
+    return D_total, F_g, M_g
 
 
 class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
@@ -186,7 +232,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       `Wing`. Their lift is 20% to 35% too high, and a ring gets 30% too little induced drag. It is better to draw the
       part that folds back as a separate `Wing`.
     - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
-    - Propulsors, ground effect, and interference drag.
+    - Propulsors, ground effect, and interference drag. Slipstreams and gusts can be given as `added_velocity`.
 
     `VortexLatticeMethod`, `LiftingLine` and `AVL` solve for the distribution of lift.
 
@@ -220,6 +266,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     n_crit = 9.0
     xtr_upper = 1.0
     xtr_lower = 1.0
+    added_velocity = None
 
     default_analysis_specific_options = {
         Fuselage: dict(
@@ -248,6 +295,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        *,
+        added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
         Initialize a new AeroBuildup analysis as an object.
@@ -293,6 +342,28 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
             only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
+        added_velocity : Callable[[np.ndarray], np.ndarray] | None
+            The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
+            in the slipstream of a propeller (see `asb.PropellerSlipstream`), in a gust, or in the wake of another
+            airplane: a function that takes points, an array of shape (..., 3) in geometry axes [m], and returns the
+            added velocity there, in the same shape, in geometry axes [m/s]. (The freestream at a small angle of
+            attack is about [velocity, 0, 0]; an upwash has a positive z.) It is the same for all operating points of a
+            batch. Each strip of a wing meets it at its aerodynamic center, as it meets the rotation of `op_point`
+            there: its angle of attack and sideslip follow, and its Reynolds number, Mach number and dynamic pressure
+            follow the wind that it meets without the rotation, as before. Its induced drag is along that wind, too. A
+            fuselage meets the mean of the field along its axis. So a uniform field gives the same loads as the same
+            change of the freestream. The rotation acts like the field
+            `lambda points: -np.cross([-p, q, -r], points - xyz_ref)` in the angles and the speed of each strip, but
+            not in its Reynolds number, Mach number and induced drag. The wakes, which give the downwash on the other
+            wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`.
+            The stability derivatives hold the field fixed. Each strip meets the field on its own: the lift that it adds
+            to a strip does not spread to the strips beside it, as in `VortexLatticeMethod` and `LiftingLine`, and the
+            downwash pairs each strip with its mirror image on the other side. So a propeller's slipstream raises the
+            lift of a wing by a quarter to a half of what `VortexLatticeMethod` gives, and its swirl changes the lift
+            of the mirrored strips, too; for the lift that a slipstream adds, use those. The derivatives are exact,
+            also by the variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it
+            with the functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy
+            and tensors don't mix in `+` and `*`. By default, there is none.
         """
         super().__init__()
 
@@ -304,6 +375,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self.airplane = airplane
         self.op_point = op_point
         self.xyz_ref = xyz_ref
+        self.added_velocity = added_velocity
         self.model_size = model_size
         self.include_wave_drag = include_wave_drag
         self.n_crit = n_crit
@@ -364,6 +436,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         sectional_D_induced: list = field(default_factory=list)
         # For wings, the induced drag of each strip [N], in the order of `sectional_loads`. This includes the drag due to
         # the wakes of the other wings of the airplane.
+        _added_velocities: np.ndarray | None = None
+        # With `added_velocity`, its value at each strip [m/s], in the order of `sectional_loads`, of shape (n, 3); for a
+        # fuselage, its mean along the axis. The induced drag of each is along the freestream plus this.
 
         def __repr__(self):
             F_w = self.F_w
@@ -483,31 +558,49 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
         D_profile = np.dot(F_g_total, drag_direction_g, manual=True)
 
-        def get_lift(F_g):  # The part of a force that is normal to the freestream
-            drag = np.dot(F_g, drag_direction_g, manual=True)
-            return [F_g[i] - drag * drag_direction_g[i] for i in range(3)]
+        # The part of a force that is normal to the freestream
+        def get_lift(F_g, direction=drag_direction_g):
+            drag = np.dot(F_g, direction, manual=True)
+            return [F_g[i] - drag * direction[i] for i in range(3)]
 
         # Of each section. For the wings, it includes the drag that they cause on each other.
         sectional_D_induced = [c.sectional_D_induced for c in wing_aero_components]
         # The fuselages add their lift to the wake with the largest span
         if len(fuselage_aero_components) > 0:
-            D_per_lift_squared = 1 / (
-                nonzero(dynamic_pressure)
-                * np.pi
-                * softmax_scalefree(
-                    np.array(
-                        [
-                            comp.span_effective**2 * comp.oswalds_efficiency
-                            for comp in aero_components
-                        ]
-                    )
+            wake = softmax_scalefree(
+                np.array(
+                    [
+                        comp.span_effective**2 * comp.oswalds_efficiency
+                        for comp in aero_components
+                    ]
                 )
             )
-            lift = [
-                total + wings
-                for total, wings in zip(get_lift(F_g_total), get_lift(F_g_wings))
-            ]
+
+            def get_drag_per_lift_squared_and_lift(dynamic_pressure, direction):
+                D_per_lift_squared = 1 / (nonzero(dynamic_pressure) * np.pi * wake)
+                lift = [
+                    total + wings
+                    for total, wings in zip(
+                        get_lift(F_g_total, direction), get_lift(F_g_wings, direction)
+                    )
+                ]
+                return D_per_lift_squared, lift
+
+            D_per_lift_squared, lift = get_drag_per_lift_squared_and_lift(
+                dynamic_pressure, drag_direction_g
+            )
             for component in fuselage_aero_components:
+                added = component._added_velocities
+                if added is not None:  # Of the wind that the fuselage meets
+                    speed, direction = _onset_flow(
+                        analysis.op_point.velocity,
+                        drag_direction_g,
+                        [added[0, i] for i in range(3)],
+                    )
+                    D_per_lift_squared, lift = get_drag_per_lift_squared_and_lift(
+                        0.5 * analysis.op_point.atmosphere.density() * speed**2,
+                        direction,
+                    )
                 sectional_D_induced.append(
                     [
                         np.dot(np.unstack(F_g, axis=-1), lift, manual=True)
@@ -519,7 +612,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         D_induced = 0
         for component, D in zip(aero_components, sectional_D_induced):
             D, F_g, M_g = _sum_induced_drag(
-                D, component.sectional_loads, drag_direction_g
+                D,
+                component.sectional_loads,
+                drag_direction_g,
+                analysis.op_point.velocity,
+                component._added_velocities,
             )
             D_induced = D_induced + D
             F_g_total = [a + b for a, b in zip(F_g_total, F_g)]
@@ -640,6 +737,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 component.sectional_D_induced,
                 component.sectional_loads,
                 drag_direction_g,
+                self.op_point.velocity,
+                component._added_velocities,
             )
             component.F_g = component.F_g + as_vectors(F_g)
             component.M_g = component.M_g + as_vectors(M_g)
@@ -673,6 +772,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point = self.op_point
         if strips is None:
             strips = self._get_wing_strips(wings)
+        assert strips is not None  # As there are wings
         density = op_point.atmosphere.density()
         mach = op_point.mach()
         Re_per_length = op_point.reynolds(1)
@@ -745,6 +845,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             is_symmetric_point = is_symmetric_point & (
                 np.equal(x, 0) if np.is_number(x) else False
             )
+        if self.added_velocity is not None:  # It may differ between the sides
+            is_symmetric_point = np.zeros(n_points, dtype=bool)
         is_symmetric_case = is_symmetric_point[point_of_case]
         mirrored_cases = strips.mirror[strip_of_case] * n_points + point_of_case
         is_one_sided = mirrored_cases == np.arange(len(mirrored_cases))
@@ -753,6 +855,31 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analyze_in_first_pass = analyze & ~(is_one_sided & is_symmetric_case)
 
         control_surfaces = _stack_control_surfaces(strips.control_surfaces, n_points)
+
+        ##### With `added_velocity`, find the speed of the wind that each strip meets at its aerodynamic center, without
+        # the rotation. Its Reynolds number, Mach number and dynamic pressure follow that, as they follow the freestream.
+        Re_per_length_of_cases = of_points(Re_per_length)
+        added_velocities = None
+        if self.added_velocity is not None:
+            added_velocities = self.added_velocity(strips.aerodynamic_center)
+            added = of_strips(added_velocities)
+            freestream_direction = of_points(
+                _stack_vector(
+                    op_point.convert_axes(
+                        -1, 0, 0, from_axes="wind", to_axes="geometry"
+                    )
+                )
+            )
+            onset_speed, _ = _onset_flow(
+                of_points(np.reshape(op_point.velocity, -1)),
+                [freestream_direction[:, i] for i in range(3)],
+                [added[:, i] for i in range(3)],
+            )
+            Re_per_length_of_cases = (
+                of_points(density)
+                * onset_speed
+                / of_points(op_point.atmosphere.dynamic_viscosity())
+            )
 
         ##### Compute the zero-lift angle of attack, by extrapolation from alpha = 0 with the lift slope of thin-airfoil
         # theory. This is done once for each group of strips with the same airfoil and flaps.
@@ -763,12 +890,23 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             if np.length(Re) > 1 or n_deflections > 1 or strips.needs_all_points
             else 1
         )
+        if self.added_velocity is not None:  # The Reynolds numbers follow the field
+            n_zero_lift = n_points
         CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
         n_groups = len(strips.zero_lift_strips)
         if n_groups > 0:
             group = np.repeat(np.arange(n_groups), n_zero_lift)
             if np.length(Re) > 1:
                 Re = Re[np.tile(np.arange(n_zero_lift), n_groups)]
+            # With `added_velocity`, by the mean change over the strips of each group
+            if self.added_velocity is not None:
+                is_member = strips.zero_lift_group == np.arange(n_groups)[:, None]
+                Re = Re + np.reshape(
+                    table(Re_per_length_of_cases - of_points(Re_per_length))
+                    @ (is_member / np.sum(is_member, axis=1, keepdims=True)).T,
+                    -1,
+                    order="F",
+                )
             airfoil_aero = _analyze_airfoils(
                 strips.airfoils,
                 indices=strips.zero_lift_strips[group],
@@ -794,6 +932,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xg, yg, zg = map(of_strips, (strips.xg, strips.yg, strips.zg))
         xyz = of_strips(strips.aerodynamic_center) - of_points(xyz_ref)
         vel_vector_g = of_points(velocity_g) + np.cross(xyz, of_points(rotation_g))
+        if self.added_velocity is not None:
+            vel_vector_g = np.add(vel_vector_g, added)
         speed = length(vel_vector_g)
         vel_dir_g = vel_vector_g / speed[:, None]
         vel_dot_x = dot(vel_dir_g, xg)
@@ -815,11 +955,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
 
         mach = of_points(mach)
+        if self.added_velocity is not None:
+            mach = onset_speed / of_points(op_point.atmosphere.speed_of_sound())
         mach_normal = mach * magnitude_normal_to(
             vel_dir_g, of_strips(strips.quarter_chord_direction)
         )
         # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed.
-        Re = np.maximum(of_points(Re_per_length) * of_strips(strips.chord), 1)
+        Re = np.maximum(Re_per_length_of_cases * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
         # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
@@ -955,14 +1097,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Compute the induced drag of each strip
         q_infinity = of_points(dynamic_pressure)
-        D_induced = L * influence(strips.self_drag, L) / q_infinity
+        lift = L
+        if self.added_velocity is not None:
+            # The induced drag of two strips on each other is inversely proportional to their dynamic pressures' mean
+            lift = L * np.sqrt(q_infinity / (0.5 * of_points(density) * onset_speed**2))
+        D_induced = lift * influence(strips.self_drag, lift) / q_infinity
         if not all(wing.symmetric for wing in wings):
             for direction in L_direction_g.T:
                 D_induced = (
                     D_induced
-                    + L
+                    + lift
                     * direction
-                    * influence(strips.self_drag_one_sided, L * direction)
+                    * influence(strips.self_drag_one_sided, lift * direction)
                     / q_infinity
                 )
         if len(wings) > 1:
@@ -1020,6 +1166,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
                     analysis_confidence=_lowest_confidence(confidences),
                     sectional_analysis_confidences=confidences,
+                    _added_velocities=None
+                    if added_velocities is None
+                    else added_velocities[columns],
                 )
             )
         return components
@@ -1092,6 +1241,27 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         velocity_direction = op_point.convert_axes(
             -1, 0, 0, from_axes="wind", to_axes="geometry"
         )
+        added_velocities = None
+        if self.added_velocity is not None:
+            # The fuselage meets the freestream plus the mean of the field along its axis, weighted by length
+            xyz_c = xsecs.xyz_c
+            lengths = square_root(np.sum((xyz_c[1:] - xyz_c[:-1]) ** 2, axis=1))
+            added = np.sum(
+                np.multiply(
+                    (lengths / nonzero(np.sum(lengths)))[:, None],
+                    self.added_velocity((xyz_c[1:] + xyz_c[:-1]) / 2),
+                ),
+                axis=0,
+            )
+            added_velocities = np.reshape(added, (1, 3))
+            velocity, velocity_direction = _onset_flow(
+                op_point.velocity, velocity_direction, [added[i] for i in range(3)]
+            )
+            density = op_point.atmosphere.density()
+            Re_per_length = density * velocity / op_point.atmosphere.dynamic_viscosity()
+            mach = velocity / op_point.atmosphere.speed_of_sound()
+            q = 0.5 * density * velocity**2
+            rho_V_squared = density * velocity**2
         inputs = [
             rho_V_squared,
             mach,
@@ -1290,6 +1460,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             oswalds_efficiency=oswalds_efficiency,
             sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
+            _added_velocities=added_velocities,
         )
 
 

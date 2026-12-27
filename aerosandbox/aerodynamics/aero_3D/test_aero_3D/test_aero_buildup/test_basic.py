@@ -1,4 +1,5 @@
 import functools
+from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -2602,3 +2603,227 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
     if not is_implicit:
         assert lift(0, 0.5) == pytest.approx(0, abs=1e-9)
         assert lift(20, 0) > 100
+
+
+##### An added velocity, such as the slipstream of a propeller
+
+
+def get_loads(aero: dict) -> np.ndarray:
+    return np.concatenate([np.ravel(aero["F_g"]), np.ravel(aero["M_g"])])
+
+
+def uniform(velocity):
+    return lambda points: np.ones_like(points) * velocity
+
+
+@pytest.mark.filterwarnings(
+    "ignore:divide by zero:RuntimeWarning"
+)  # The coefficients in still air
+def test_added_velocity_like_a_change_of_the_freestream():
+    """
+    A uniform `added_velocity` gives the loads of the same change of the freestream, on wings and a fuselage, with their
+    Reynolds and Mach numbers; also in still air, where it is the only wind, and where it cancels the freestream. A field
+    of zero changes nothing, bit for bit.
+    """
+    airplane = make_whole_airplane()
+    state: dict[str, Any] = dict(velocity=20, alpha_deg=4, beta_deg=3)
+    change = np.array([0.7, -0.4, 1.1])  # In geometry axes: aft, right, up
+    u, v, w = (
+        asb.OperatingPoint(**state).compute_freestream_velocity_geometry_axes() + change
+    )
+    speed = np.sqrt(u**2 + v**2 + w**2)
+    changed = asb.OperatingPoint(
+        velocity=speed, alpha_deg=np.arctan2d(w, u), beta_deg=np.arcsind(-v / speed)
+    )
+    expected = asb.AeroBuildup(airplane, changed).run()
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(**state), added_velocity=uniform(change)
+    ).run()
+    scale = np.max(np.abs(get_loads(expected)))
+    assert get_loads(aero) == pytest.approx(
+        get_loads(expected), rel=1e-12, abs=1e-12 * scale
+    )
+    assert aero["D_induced"] == pytest.approx(expected["D_induced"], rel=1e-12)
+
+    # In still air, the field is the wind, whatever the angle of attack of `op_point`
+    expected = get_loads(
+        asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=12)).run()
+    )
+    aero = asb.AeroBuildup(
+        airplane,
+        asb.OperatingPoint(velocity=0, alpha_deg=3),
+        added_velocity=uniform(np.array([12.0, 0, 0])),
+    ).run()
+    assert get_loads(aero) == pytest.approx(
+        expected, rel=1e-12, abs=1e-12 * np.max(np.abs(expected))
+    )
+
+    # A tailwind of the speed of flight: the field cancels the freestream, and nothing is NaN
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=7.3, beta_deg=1.7)
+    tailwind = -op_point.compute_freestream_velocity_geometry_axes()
+    aero = asb.AeroBuildup(airplane, op_point, added_velocity=uniform(tailwind)).run()
+    assert get_loads(aero) == pytest.approx(0, abs=1e-9)
+
+    op_point = asb.OperatingPoint(**state, p=0.1, q=0.2, r=-0.1)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    with_zeros = asb.AeroBuildup(
+        airplane, op_point, added_velocity=lambda points: 0 * points
+    ).run()
+    for key in ("F_g", "M_g", "CL", "CD", "Cl", "D_induced", "analysis_confidence"):
+        assert np.all(np.array(with_zeros[key]) == np.array(aero[key])), key
+
+
+def test_added_velocity_of_a_rotation():
+    """
+    The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, and so
+    the same loads, bit for bit, except for those that follow the wind without the rotation: the Reynolds and Mach
+    numbers, which an airfoil of thin-airfoil theory and an incompressible fluid leave out here, and the induced drag,
+    whose dynamic pressure and direction follow the field but not the rates.
+    """
+
+    class ThinAirfoil(asb.Airfoil):  # At any Reynolds number
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            alpha = np.radians(alpha_deg) + 0.03
+            return {
+                "CL": np.pi * np.sin(2 * alpha),
+                "CD": 0.01 + 0 * alpha,
+                "CM": -0.05,
+            }
+
+    airfoil = ThinAirfoil("naca2412")
+
+    def make_wing(points, chords, **kwargs):
+        return asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                for xyz_le, chord in zip(points, chords)
+            ],
+            **kwargs,
+        )
+
+    airplane = asb.Airplane(
+        wings=[
+            make_wing([[-0.25, 0, 0], [0.6, 2.5, 0.2]], [1, 0.5], symmetric=True),
+            make_wing([[3, 0, 0], [3.3, 0, 0.8]], [0.5, 0.3]),  # A fin
+        ],
+        xyz_ref=[0.3, 0, 0.1],
+    )
+    fluid = asb.UniformFluid(
+        density=1.2, dynamic_viscosity=1.8e-5, speed_of_sound=np.inf, pressure=1e5
+    )
+    state: dict[str, Any] = dict(velocity=20, alpha_deg=4, beta_deg=3, atmosphere=fluid)
+    p, q, r = 0.3, -0.2, 0.25
+    rotation = -np.array([-p, q, -r])  # In geometry axes
+    expected = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(**state, p=p, q=q, r=r)
+    ).run()
+    aero = asb.AeroBuildup(
+        airplane,
+        asb.OperatingPoint(**state),
+        added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
+    ).run()
+    for wing, expected_wing in zip(
+        aero["wing_aero_components"], expected["wing_aero_components"]
+    ):  # Without the induced drag
+        for key in ("F_g", "M_g", "sectional_circulations"):
+            value, expected_value = (
+                np.array(getattr(wing, key)),
+                np.array(getattr(expected_wing, key)),
+            )
+            assert value == pytest.approx(
+                expected_value, rel=1e-12, abs=1e-12 * np.max(np.abs(expected_value))
+            )
+    assert aero["D_induced"] == pytest.approx(expected["D_induced"], rel=0.03)
+
+
+def make_gust(amplitude, y, width, headwind):
+    """An upwash of `amplitude` around y = `y`, and a headwind. The numbers may be variables or tensors."""
+
+    def gust(points):
+        w = np.multiply(
+            amplitude, np.exp(-(np.multiply(np.add(points[:, 1], -y), 1 / width) ** 2))
+        )
+        return np.stack([np.add(0 * w, headwind), 0 * w, w], axis=1)
+
+    return gust
+
+
+@pytest.mark.parametrize("library", ["Opti", "torch", "jax"])
+def test_derivatives_by_the_added_velocity(library):
+    """The derivatives of the loads by the parameters of a field equal central differences, in each library."""
+    airplane = make_whole_airplane()
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2)
+    x = np.array([1.5, 1.0, 0.8, 2.0])
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+
+    def run(x):
+        aero = asb.AeroBuildup(airplane, op_point, added_velocity=make_gust(*x)).run()
+        return np.stack([aero[key] for key in keys])
+
+    if library == "Opti":
+        jacobian = np.zeros((len(keys), len(x)))
+        for i in range(len(keys)):  # The sensitivities of each result
+            opti = asb.Opti()
+            parameters = [opti.parameter(value) for value in x]
+            opti.minimize(run(parameters)[i])
+            sol = opti.solve(verbose=False)
+            jacobian[i] = [sol.sensitivity(parameter) for parameter in parameters]
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        jacobian = torch.autograd.functional.jacobian(
+            lambda x: run(list(x)), torch.tensor(x, dtype=torch.float64)
+        ).numpy()
+    else:
+        jax = pytest.importorskip("jax")
+        with jax.enable_x64(True):
+            jacobian = np.asarray(
+                jax.jit(jax.jacfwd(lambda x: run(list(x))))(jax.numpy.array(x))
+            )
+
+    step = 1e-6
+    differences = np.stack(
+        [(run(x + step * e) - run(x - step * e)) / (2 * step) for e in np.eye(len(x))],
+        axis=1,
+    )
+    assert jacobian == pytest.approx(differences, rel=1e-5, abs=1e-8)
+
+
+def test_wing_in_a_slipstream():
+    """
+    A propeller's slipstream raises the lift of the wing behind it, and leaves that of the tip of the other side. In it,
+    the swirl adds lift on one side of the propeller's axis and takes it away on the other. (Here, near static thrust,
+    the raise of lift is about a quarter of that of `VortexLatticeMethod`, as the strips meet the field on their own,
+    while a vortex lattice spreads it to its neighbors.)
+    """
+    airfoil = asb.Airfoil("naca0012")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0.05 * y, y, 0], chord=0.3 - 0.1 * y, airfoil=airfoil)
+            for y in np.linspace(0, 1, 11)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=8, alpha_deg=4)
+    propeller = asb.Propeller.from_diameter_and_pitch(
+        diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0]
+    )
+    results = asb.BladeElementMomentum(
+        propeller=propeller, op_point=op_point, rpm=6000
+    ).run()
+    slipstream = asb.PropellerSlipstream(propeller, op_point, results)
+
+    without, aero = [
+        asb.AeroBuildup(airplane, op_point, added_velocity=field).run()
+        for field in (None, slipstream)
+    ]
+    assert aero["CL"] > 1.03 * without["CL"]
+    lift, lift_without = [
+        np.array([F[2] for F, _ in a["wing_aero_components"][0].sectional_loads])
+        for a in (aero, without)
+    ]
+    y = np.array([xyz[1] for _, xyz in aero["wing_aero_components"][0].sectional_loads])
+    in_stream = np.abs(y - 0.4) < 0.15
+    assert np.sum(lift[in_stream]) > 1.2 * np.sum(lift_without[in_stream])
+    assert np.max(lift[in_stream]) > 5 * np.max(lift_without[in_stream])  # Of the swirl
+    assert lift[y < -0.6] == pytest.approx(lift_without[y < -0.6], rel=0.01)
