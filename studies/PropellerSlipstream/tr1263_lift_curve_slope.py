@@ -26,7 +26,10 @@ and of the wing and propeller separately at angles of attack up to 90 degrees", 
 
 The wing here is the right one of a symmetric wing (the ceiling as a plane of symmetry), so the mirror images of the
 propellers turn the other way. Run: python tr1263_lift_curve_slope.py [spanwise resolution] (a few minutes), or with
-"n_terms" for the convergence of the lift slope with the number of terms of `PropellerSlipstream`'s radial profiles.
+"n_terms" for the convergence with the number of terms of `PropellerSlipstream`'s radial profiles, which picks its
+default: of the lift slope here, and of the lift that one propeller adds to a wing behind it and the rolling moment of its
+swirl (a 12-inch propeller ahead of a tapered wing of 2 m, at alpha = 4 deg, in cruise and near static thrust), all with
+the vortex lattice.
 """
 
 import numpy as onp
@@ -101,7 +104,7 @@ def make_propeller(xyz_c, rotation, blade_angle):
     )
 
 
-def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution, n_terms=10):
+def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution, n_terms=48):
     """The lift coefficient based on q and the wing's area, and the thrust of one propeller [N]."""
     if thrust_coefficient == 0:
         airplane, rpm = asb.Airplane(wings=[wing]), None
@@ -136,7 +139,26 @@ def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution, n_terms=10
     return aero["CL"], thrust, rpm
 
 
-def slope(AnalysisClass, thrust_coefficient, resolution, n_terms=10):
+def one_propeller(velocity, rpm, n_terms):
+    """The lift that one propeller adds to a wing behind it, and the rolling moment, of the vortex lattice."""
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=asb.Airfoil("naca0012")),
+            asb.WingXSec(xyz_le=[0.05, 1.0, 0], chord=0.2, airfoil=asb.Airfoil("naca0012")),
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=velocity, alpha_deg=4)
+    propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0])
+    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=rpm, radial_resolution=4).run()
+    slipstream = asb.PropellerSlipstream(propeller, op_point, results, n_terms=n_terms)
+    without = asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=24).run()
+    aero = asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=24, added_velocity=slipstream).run()
+    return aero["CL"] - without["CL"], aero["Cl"]
+
+
+def slope(AnalysisClass, thrust_coefficient, resolution, n_terms=48):
     """dCL''/dalpha [1/deg], based on q'' = q / (1 - Tc''), by a central difference of 1 degree."""
     high, low = (
         analyze(AnalysisClass, thrust_coefficient, a, resolution, n_terms)[0] for a in (1.0, -1.0)
@@ -148,10 +170,12 @@ if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["n_terms"]:
-        print("n_terms  dCL''/dalpha of the vortex lattice at Tc'' = 0.50, 0.71, 0.91")
-        for n_terms in (4, 6, 8, 10, 11, 12, 14):
+        print("n_terms  dCL''/dalpha at Tc'' = 0.50, 0.71, 0.91 (spanwise resolution 24)   one propeller: dCL and Cl in")
+        print("                                                                     cruise (12 m/s)  near static (4 m/s)")
+        for n_terms in (6, 8, 10, 12, 16, 24, 32, 40, 48, 64, 96, 120):
             values = [slope(asb.VortexLatticeMethod, t, 24, n_terms) for t in (0.50, 0.71, 0.91)]
-            print(f"{n_terms:7d}  " + "  ".join(f"{v:.5f}" for v in values), flush=True)
+            values += [x for case in ((12.0, 5000), (4.0, 6000)) for x in one_propeller(*case, n_terms)]
+            print(f"{n_terms:7d}  " + "  ".join(f"{v:.5f}" for v in values[:3]) + "  " + "  ".join(f"{v:+.6f}" for v in values[3:]), flush=True)
         sys.exit()
 
     resolution = int(sys.argv[1]) if len(sys.argv) > 1 else 40
