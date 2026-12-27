@@ -751,3 +751,154 @@ def test_packing(guess):
     sol = opti.solve(verbose=False)
     assert sol(length) == pytest.approx(1.04, abs=2e-3)
     assert onp.all(sol(body.signed_distance(points)) <= -0.02 + 1e-6)
+
+
+### Smooth lofts: the curved patches
+
+
+def _smooth_fuselage(q=(1.0, 0.35)):
+    """A pointed nose, and a tail that sweeps up; q: a scale of the sizes, and the height of the tail."""
+    rows = ((0, 0, 0.0, 0.0), (0.3, 0.0, 0.4, 0.35), (1.0, 0.02, 0.6, 0.5), (2.0, 0.1, 0.5, 0.45), (2.8, 0.35, 0.15, 0.12))
+    return asb.Fuselage(
+        loft="smooth",
+        xsecs=[
+            asb.FuselageXSec(
+                xyz_c=np.stack([x, 0 * q[1], z + (q[1] - 0.35) * (x / 2.8) ** 2]),
+                width=w * q[0],
+                height=h * q[0],
+                shape=2.5,
+            )
+            for x, z, w, h in rows
+        ],
+    )
+
+
+def _smooth_wing(q=(1.0, 0.25), creases=()):
+    """Tapered, swept, twisted, with a dihedral that grows outboard, and two airfoils; q: a scale of the chords, and
+    the height of the tip."""
+    rows = (([0, 0, 0], 1.2, 2), ([0.15, 1.5, 0.0], 1.0, 1), ([0.3, 2.5, 0.08], 0.8, 0), ([0.5, 3.5, 0.25], 0.5, -2))
+    return asb.Wing(
+        symmetric=True,
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=np.stack([le[0], le[1], le[2] + (q[1] - 0.25) * (le[1] / 3.5) ** 2]),
+                chord=c * q[0],
+                twist_deg=twist,
+                airfoil=asb.KulfanAirfoil("naca0012" if i == 3 else "naca2412"),
+                crease=i in creases,
+            )
+            for i, (le, c, twist) in enumerate(rows)
+        ],
+    )
+
+
+def _near(part, n, seed=0):
+    """Points near the surface of a part, on both sides."""
+    mesh_points = onp.asarray(part.subdivide_sections(4).mesh_body()[0])
+    rng = onp.random.default_rng(seed)
+    return mesh_points[rng.integers(0, len(mesh_points), n)] + rng.normal(0, 0.03, (n, 3))
+
+
+@pytest.mark.parametrize("name", ["fuselage", "wing"])
+def test_smooth_loft_is_the_limit_of_its_pieces(name):
+    """
+    The straight pieces of a smooth part converge on its distance, as 1 / K^2 (with creases at the ends of a wing:
+    the end frames of its pieces turn with the last piece, as 1 / K), with the same signs.
+    """
+    part = _smooth_fuselage() if name == "fuselage" else _smooth_wing(creases=(0, 3))
+    points = _near(part, 150)
+    d = part.signed_distance(points)
+    assert 20 < onp.sum(d < 0) < 130
+    gaps = []
+    for k in (8, 16):
+        pieces = part.subdivide_sections(k)
+        for xsec in getattr(pieces, "xsecs"):  # Blends of one Kulfan airfoil, to its rounding
+            if isinstance(getattr(xsec, "airfoil", None), asb.KulfanAirfoil):
+                xsec.airfoil.N1, xsec.airfoil.N2 = 0.5, 1.0
+        d_k = pieces.signed_distance(points)
+        assert onp.all(onp.sign(d_k) == onp.sign(d))
+        gaps.append(onp.max(onp.abs(d_k - d)))
+    assert 0 < gaps[1] < 1e-3
+    assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15)
+
+
+def test_smooth_loft_derivatives():
+    """First and second derivatives by the points and the geometry: PyTorch against differences, and JAX, its `jit`,
+    and an `Opti` against PyTorch."""
+    torch = pytest.importorskip("torch")
+    expected = {}
+    for make in (_smooth_fuselage, _smooth_wing):
+        q0 = onp.array([1.0, 0.35 if make is _smooth_fuselage else 0.25])
+        points = _near(make(q0), 12, seed=1)
+        weights = onp.random.default_rng(2).normal(size=len(points))
+
+        def total(q, p):
+            return np.sum(make(q).signed_distance(p) * weights)
+
+        def grads(q, p):
+            q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
+            torch.as_tensor(total(np.adopt(q), np.adopt(p))).backward()
+            return q.grad.numpy(), p.grad.numpy()
+
+        g_q, g_p = grads(q0, points)
+        expected[make] = g_q, points, weights
+        h = 1e-6
+        by_q = [(total(q0 + h * e, points) - total(q0 - h * e, points)) / 2 / h for e in onp.eye(2)]
+        assert g_q == pytest.approx(by_q, abs=1e-7)
+        hessian = torch.autograd.functional.hessian(
+            lambda q: torch.as_tensor(total(np.adopt(q), points)), torch.tensor(q0)
+        ).numpy()
+        by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
+        assert hessian == pytest.approx(by_differences, abs=1e-6)
+        assert not onp.isnan(g_p).any()
+
+        opti = asb.Opti()
+        q = opti.variable(init_guess=q0, scale=1)
+        cas = pytest.importorskip("casadi")
+        expression = opti.casadi(total(q, points))
+        symbol = cas.symvar(opti.casadi(q))[0]
+        f = cas.Function("f", [symbol], [expression, cas.gradient(expression, symbol), cas.hessian(expression, symbol)[0]])
+        value, gradient, hessian_opti = (onp.asarray(x) for x in f(q0))
+        assert value.item() == pytest.approx(total(q0, points), abs=1e-12)
+        assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
+        assert hessian_opti == pytest.approx(hessian, abs=1e-10)
+    jax = pytest.importorskip("jax")
+    before = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    try:
+        by_torch, points, weights = expected[_smooth_fuselage]
+        by_jax = jax.jit(jax.grad(lambda q: np.sum(_smooth_fuselage(q).signed_distance(points) * weights)))(
+            jax.numpy.array([1.0, 0.35])
+        )
+    finally:
+        jax.config.update("jax_enable_x64", before)
+    assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
+
+
+def test_smooth_loft_split_ends_and_ties():
+    """split_ends inside is the distance, and a curve that bulges beyond an end's plane raises; at the centre of a
+    smooth ball, the depth has finite derivatives."""
+    for part in (_smooth_fuselage(), _smooth_wing()):
+        points = _near(part, 300, seed=4)
+        d = part.signed_distance(points)
+        split = part.signed_distance(points, split_ends=True)
+        assert split.max(axis=-1)[d < 0] == pytest.approx(d[d < 0], abs=1e-12)
+        assert onp.all(split.max(axis=-1)[d > 1e-12] > 0)
+    ### The curve through these centres passes x = 1.2 before it ends there; the sections themselves do not
+    bulge = [asb.FuselageXSec(xyz_c=[x, 0, z], radius=0.1) for x, z in ((0, 0), (1, 0), (1.2, 0.6))]
+    asb.Fuselage(xsecs=bulge).signed_distance([[0.5, 0, 0]], split_ends=True)
+    with pytest.raises(ValueError, match="one side of the plane"):
+        asb.Fuselage(loft="smooth", xsecs=bulge).signed_distance([[0.5, 0, 0]], split_ends=True)
+
+    torch = pytest.importorskip("torch")
+    angles = onp.linspace(0, onp.pi, 9)
+    ball = asb.Fuselage(
+        loft="smooth",
+        xsecs=[asb.FuselageXSec(xyz_c=[1 - onp.cos(a), 1, 1], radius=onp.sin(a)) for a in angles],
+    )
+    center = torch.tensor([[1.0, 1, 1]], dtype=torch.float64, requires_grad=True)
+    depth = torch.as_tensor(ball.signed_distance(np.adopt(center)))
+    (gradient,) = torch.autograd.grad(depth.sum(), center)
+    assert depth.item() == pytest.approx(-1, abs=0.01)
+    assert gradient.norm().item() == pytest.approx(1)

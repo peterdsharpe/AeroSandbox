@@ -158,8 +158,8 @@ class Wing(AeroSandboxObject):
               `np.cosspace`); with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer, use
               `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
-              interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
-              not implemented yet.
+              interval. `mass_properties()` is that of the pieces. `signed_distance()` is that of the surface the
+              pieces approach (as 1 / n^2 for n pieces), with its cross-sections placed along the curve as theirs.
         """
         ### Set defaults
         if name is None:

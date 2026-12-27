@@ -14,6 +14,12 @@ that to the closest point of this surface, exactly. It is found in two stages:
 
 A patch lies between two neighboring cross-sections, and between the ends of a piece of their curves: a function of a
 parameter, with derivatives in closed form (`_Airfoils`, `_Superellipses`).
+
+In a smooth loft (`loft="smooth"`), a patch between two cross-sections where the loft curves is not ruled: it is the
+surface that the loft's straight pieces approach, with the cross-sections placed, turned and sized along the curve
+(`_Curve`). Its points are a function P(p, t) of the parameter and of the fraction t between the cross-sections, with
+derivatives in closed form, too. Newton's method then runs in both (`_curved_candidates()`), and the last step in
+`_closest()` adds the curvature in t.
 """
 
 import threading
@@ -1121,6 +1127,11 @@ def _check_end_planes(loft, sections):
         samples,
     )
     points = onp.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)])
+    if loft.curve is not None:  # And of the curve between them, which can bulge beyond an end's plane
+        curve = loft.curve
+        data = first if curve.shared else loft.curves.xsec_data()
+        numbers = [onp.asarray(get_value(x), float) for x in (curve.coefficients, curve.values, data)]
+        points = onp.concatenate([points, _curved_samples(curve, loft.curves, *numbers, lo, hi)[4].reshape(-1, 3)])
     tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
     is_open = bool(onp.asarray(get_value(loft.is_open)))
     for i, j, which in (
@@ -1154,6 +1165,8 @@ def _precision(*arrays):
 
             if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
                 eps = max(eps, float(torch.finfo(dtype).eps))
+        except ValueError:  # Integers, which count as float64
+            pass
     return eps
 
 
@@ -1492,10 +1505,10 @@ def _curved_samples(curve, curves, coefficients, values, data, lo, hi):
     """
     Samples of the curved patches: for each curved section and piece, `_SAMPLES` parameters, and t at the sections of
     its `PIECES` pieces and halfway between them. Returns the sections, the parameters (section, piece, sample), the
-    points (section, piece, sample, t, 3), and a bound of how far a point of a patch can be from the closest straight
+    points at the sections of the pieces (section, piece, sample, t, 3), a bound of how far a point of a patch can be from the closest straight
     line between two neighbouring sections of samples at the same parameter: the largest distance between
     neighbouring samples at the same t, plus the largest sag of the curve in t between two sections, measured at
-    halfway (which is its largest for a parabola, and so to leading order).
+    halfway (which is its largest for a parabola, and so to leading order); and all the points.
     """
     from aerosandbox.geometry._loft import PIECES
 
@@ -1513,7 +1526,7 @@ def _curved_samples(curve, curves, coefficients, values, data, lo, hi):
     sag = onp.linalg.norm(halfway - (nodes[..., :-1, :] + nodes[..., 1:, :]) / 2, axis=-1)
     apart = onp.linalg.norm(onp.diff(points, axis=2), axis=-1)
     bound = onp.max(apart, axis=(2, 3)) + onp.max(sag, axis=(2, 3))
-    return sections, samples, nodes, bound
+    return sections, samples, nodes, bound, points
 
 
 def _curved_candidates(curve, curves, points, coefficients, values, data, entry, d2, reach, orientation, eps,
@@ -1526,7 +1539,7 @@ def _curved_candidates(curve, curves, points, coefficients, values, data, entry,
     """
     from aerosandbox.geometry._loft import PIECES
 
-    sections, samples, nodes, bound = entry
+    sections, samples, nodes, bound, _ = entry
     ### Starts: samples closer than their neighbours in p and in t
     local = onp.ones(d2.shape, bool)
     for axis in (3, 4):

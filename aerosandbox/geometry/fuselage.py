@@ -137,8 +137,9 @@ class Fuselage(AeroSandboxObject):
               analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
               per interval. `volume()` and `area_wetted()` integrate along the curve itself, by Gauss quadrature with
               5 points per interval, which gives the volume exactly where the normal and the `shape` are the same
-              along an interval. `mass_properties()` and `area_projected()` are those of the pieces, and
-              `signed_distance()` raises an error, as it is not implemented yet.
+              along an interval. `mass_properties()` and `area_projected()` are those of the pieces.
+              `signed_distance()` is that of the surface the pieces approach (as 1 / n^2 for n pieces), where the
+              cross-sections around a curved interval have one `shape` (else it raises an error).
         """
         ### Set defaults
         if xsecs is None:
