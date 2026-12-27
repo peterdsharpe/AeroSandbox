@@ -616,3 +616,8 @@ def test_wave_drag_symmetry():
     airplane = make_airplane()
     airplane.parts[4] = airplane.parts[4].translate([0, 0.1, 0])
     assert not airplane.closed_surface(triangles=3000)._symmetric
+    # A fin that an optimization may twist
+    airplane = make_airplane()
+    twist = asb.Opti().variable(init_guess=0.0)
+    airplane.parts[2].xsecs[0].twist_deg = twist
+    assert not airplane.closed_surface(triangles=2000)._symmetric

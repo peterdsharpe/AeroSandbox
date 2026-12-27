@@ -8,7 +8,6 @@ from scipy.spatial import cKDTree
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.geometry.common import square_root
-from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
@@ -335,14 +334,15 @@ class ClosedSurface:
         n_terms : int
             The number of terms of each series. A resolution, whose default comes from the same convergence test: 64
             terms give 0.1% less drag than 128 for a Sears-Haack body, and 1% to 5% less for a delta-wing airplane.
-            Fewer terms always give less drag, and the drag with half as many terms tells how far it is from
-            converged.
+            Fewer terms give less drag, and the drag with half as many terms tells how far it is from converged.
 
         Returns
         -------
         Array
             The drag area D/q [m^2]. To get the drag force, multiply by the dynamic pressure.
         """
+        from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
+
         if self._symmetric:  # Then D(theta) = D(180 deg - theta)
             angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
         else:
