@@ -151,6 +151,12 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     """
     if are_known_to_be_equal(weight, 0.0):
         return True
+    if np.library_of(weight) == "unsolved":
+        from aerosandbox.numpy import _unsolved
+
+        # Only from values that its inputs have: a bare symbol of CasADi has none (NaN), which a step may turn into 0
+        if not all(onp.all(onp.isfinite(onp.asarray(x.node.value, dtype=float))) for x in _unsolved.get_inputs([weight])):
+            return False
     value = onp.asarray(np.get_value(weight), dtype=float)
     return bool(onp.all(value == 0.0))
 
