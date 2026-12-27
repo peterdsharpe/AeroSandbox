@@ -192,6 +192,17 @@ def _ramp(x: ArrayLike, width: Scalar) -> Array:
     return (t + width) ** 2 / (4 * width) + np.maximum(x - width, 0)
 
 
+def _ramp_from_zero(x: ArrayLike, width: Scalar) -> Array:
+    """
+    max(x, 0), rounded within +-width so that it is C1, and exact at x = 0 as well as beyond +-width: (x + a) / 2, with
+    a = |x| (2 t - t^2) and t = min(|x| / width, 1), a soft |x| that is 0 with a slope of 0 at 0, and |x| beyond the
+    width. ramp(x) - ramp(-x) = x.
+    """
+    magnitude = np.abs(x)
+    t = np.minimum(magnitude / width, 1)
+    return (x + magnitude * (2 * t - t**2)) / 2
+
+
 def _soft_clip(
     x: ArrayLike, low: Scalar, high: Scalar, width: Scalar = 0.05
 ) -> Array:
@@ -1260,7 +1271,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         lift_per_alpha_lift = AR_3D_factor / CL_max_factor
         downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor
 
-        def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray) -> dict:
+        def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
             Analyze the airfoil of each strip at its angle of attack.
 
@@ -1273,12 +1284,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             analyze : np.ndarray
                 For each case, whether to analyze it. The others get the results of the other side of the airplane, or
                 zeros if that is not analyzed either.
+            cross_wash_g : np.ndarray | None
+                The velocity of the load that joined wings induce on each other (`AirplaneWake.cross`), or None. It
+                is a load of the lifting line's shape already, so it keeps each strip's own 3D factor: the lifting
+                line does not spread it again (below).
             """
             alpha_vel_g = (
                 vel_vector_g
                 + velocity_from_wings_g
                 + velocity_of_rate_at_three_quarter_chord
             )
+            if cross_wash_g is not None:
+                alpha_vel_g = alpha_vel_g + cross_wash_g
 
             # The angle of attack is that of the flow in the plane of the airfoil (normal to the span), by the
             # independence principle: the spanwise flow changes neither the angle nor the pressures, so the forces scale
@@ -1299,6 +1316,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # this valid at any angle of attack.
             twice_alpha_of_zero_lift = 2 * (alpha - alpha_zero_lift)
             alpha_lift = np.degrees(np.sind(twice_alpha_of_zero_lift) / 2)
+            # The incidence that the lifting line spreads (below) leaves the cross load out
+            twice_alpha_spread, alpha_lift_spread = twice_alpha_of_zero_lift, alpha_lift
+            if cross_wash_g is not None:
+                alpha_vel_spread = alpha_vel_g - cross_wash_g
+                alpha_spread = np.arctan2d(
+                    dot(alpha_vel_spread, zg), dot(alpha_vel_spread, xg) + 1e-30 / length(alpha_vel_spread)
+                )
+                alpha_spread = np.where(alpha_spread < -90, alpha_spread + 360, alpha_spread)
+                twice_alpha_spread = 2 * (alpha_spread - alpha_zero_lift)
+                alpha_lift_spread = np.degrees(np.sind(twice_alpha_spread) / 2)
 
             # An incidence that varies along the span, equal on both sides (twist, camber, flaps, pitch rate, other
             # wings' wash) is spread by the lifting line's load shape; a uniform one keeps each strip's own 3D factor
@@ -1310,9 +1337,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # (`trefftz_wake`). So the lifting line spreads the same incidence however many cross-sections draw the
             # same surface.
             equal = (alpha_lift + on_other_side(alpha_lift)) / 2
-            ruled = np.cosd(twice_alpha_of_zero_lift) * (incidence_of_strips - alpha_zero_lift)
+            equal_spread = equal if cross_wash_g is None else (alpha_lift_spread + on_other_side(alpha_lift_spread)) / 2
+            ruled = np.cosd(twice_alpha_spread) * (incidence_of_strips - alpha_zero_lift)
             ruled = (ruled + on_other_side(ruled)) / 2
-            spread_equal = influence(strips.wake.spread_equal, equal) + influence(strips.wake.spread_ruled, ruled)
+            spread_equal = influence(strips.wake.spread_equal, equal_spread)
+            spread_equal = spread_equal + influence(strips.wake.spread_ruled, ruled)
+            if cross_wash_g is not None:  # The cross load's own part keeps each strip's own 3D factor
+                spread_equal = spread_equal + (equal - equal_spread)
             downwash_equal = equal - lift_per_alpha_lift * spread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
@@ -1415,6 +1446,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 circulation - mirrored
             ) / (2 * AR_3D_factor_opposite)
 
+        cross_wash_g = None
         if len(wings) > 1 and np.any(analyze_in_first_pass):
             first = analyze_airfoils(velocity_from_wings_g, analyze_in_first_pass)
             circulation = influence(strips.coupling, get_circulation(first))
@@ -1434,10 +1466,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 # antisymmetric load reversed.)
                 flow = vel_vector_g + velocity_from_wings_g + velocity_of_rate_at_three_quarter_chord
                 induced = influence(wake.cross[0], flow[:, 1]) + influence(wake.cross[1], flow[:, 2])
-                velocity_from_wings_g = velocity_from_wings_g + (
-                    angle_like(induced) / (np.pi * of_strips(strips.chord))
-                )[:, None] * zg
-        airfoil_aero = analyze_airfoils(velocity_from_wings_g, analyze)
+                cross_wash_g = (angle_like(induced) / (np.pi * of_strips(strips.chord)))[:, None] * zg
+        airfoil_aero = analyze_airfoils(velocity_from_wings_g, analyze, cross_wash_g)
 
         ##### Go to dimensional quantities using the area.
         qS = 0.5 * of_points(density) * speed**2 * of_strips(strips.area)
@@ -1816,9 +1846,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         wings_on_fuselage = self._wings_on_fuselage(xsecs)
         if wings_on_fuselage is not None:
             attachment, ratio, _, roots = wings_on_fuselage
-            # 0.85 max(-ratio, 0) + 0.5 max(ratio, 0), rounded within +-0.1 (`_ramp`), with ramp(x) - ramp(-x) = x. The
-            # attachment is zero beyond 1.5 half heights, so no upper limit is needed.
-            gains = attachment * (1.35 * _ramp(-ratio, 0.1) + 0.5 * ratio)
+            # 0.85 max(-ratio, 0) + 0.5 max(ratio, 0), rounded within +-0.1 (`_ramp_from_zero`), with ramp(x) - ramp(-x)
+            # = x. The rounding keeps K_i = 1 at a mid wing (ratio 0), as DATCOM's figure has it; `_ramp` gave it 1.034
+            # there. The attachment is zero beyond 1.5 half heights, so no upper limit is needed.
+            gains = attachment * (1.35 * _ramp_from_zero(-ratio, 0.1) + 0.5 * ratio)
             # The gains of the wings compound: each one raises the side force with the gains of those before it. In
             # geometry only, the share of each wing in the added force, their sum, and the sum of the shares times the
             # roots, where the added forces act.
