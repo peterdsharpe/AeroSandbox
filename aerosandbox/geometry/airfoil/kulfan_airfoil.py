@@ -1131,8 +1131,10 @@ class KulfanAirfoil(Airfoil):
         CL = CL * buffet_factor * cla_supersonic_ratio_factor
 
         # Step 4: Account for wave drag. The thickness sets it from drag divergence on only, so it is not needed where
-        # every Mach number is below that.
-        is_below_dd = np.is_number([mach, mach_dd]) and onp.all(mach < mach_dd)
+        # every Mach number is below that: then, for numbers, also with their derivatives, `np.where()` never takes it.
+        is_below_dd = np.library_of([mach, mach_dd]) in (None, "dual") and onp.all(
+            np.get_value(mach) < np.get_value(mach_dd)
+        )
         t_over_c = 0.0 if is_below_dd else self.max_thickness()
 
         CD_wave = np.where(
