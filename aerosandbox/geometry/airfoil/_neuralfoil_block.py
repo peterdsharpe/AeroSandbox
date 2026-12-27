@@ -546,7 +546,7 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
         scale @ _core.THICKNESS_MATRIX,
         shift @ _core.THICKNESS_MATRIX + _core.CROSSING_TOLERANCE,
     )
-    # The factor is the exponential of that, for the confidence, and 1 for the other outputs
+    # The factor is the exponential of that
     m.crossing = np.full(
         (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
     )
