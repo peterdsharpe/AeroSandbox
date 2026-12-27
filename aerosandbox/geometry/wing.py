@@ -6,6 +6,7 @@ from aerosandbox.common import (
 )
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.common import (
@@ -44,6 +45,13 @@ class Wing(AeroSandboxObject):
 
     If the wing is symmetric across the XZ plane, just define the right half and supply
     `symmetric=True` in the constructor.
+
+    The two halves of a symmetric wing whose root lies on the XZ plane meet there without a gap: its skin
+    (`mesh_body()`, `volume()`, `signed_distance()`, `Airplane.closed_surface()`) is cut at the root by that plane, each
+    point of the root's cross-section moved along the span of the section next to it onto y = 0. This leaves the
+    twist of the root as it is (about that span, as the analyses and AVL take it; see `WingXSec.twist_deg`): in the
+    plane, the root airfoil is 1 / cos(dihedral) as thick, and with root twist, its chord line is tilted a little more
+    in side view. The analyses and the exports use the cross-sections as given.
 
     A wing may be a part of another (see `frame` and `parts`): it is given in its own axes, and placed in airplane axes
     when an airplane is analyzed.
@@ -229,6 +237,8 @@ class Wing(AeroSandboxObject):
     _x_axis = None
     # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
     _span_sign_given = None
+    # Of a body of `_get_bodies()` from tip to tip: the index of the cross-section where its halves meet; else None.
+    _seam: int | None = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -976,6 +986,7 @@ class Wing(AeroSandboxObject):
         float | np.ndarray
             The computed volume.
         """
+        self._check_folds("its volume would be wrong")
         chords = stack_attribute(self.xsecs, "chord")
         # The areas of the airfoils, for a chord of 1
         areas = np.array([xsec.airfoil.area() for xsec in self.xsecs])
@@ -995,6 +1006,34 @@ class Wing(AeroSandboxObject):
         sectional_volumes = self._integrate_on_curve(
             sectional_volumes, lambda w: blend(w, roots) ** 2
         )
+        root_cut, curve = self._root_cut(), self._curve_of_loft()
+        if root_cut is not None and not (curve is not None and curve[1][root_cut[1]]):
+            ### The root's cut by the plane of symmetry (`_skin_frames()`) changes the section next to it by a sliver:
+            ### by how much the volume of a ruled loft of its airfoil changes, exactly. (In t, the triple product is
+            ### quadratic, so Simpson's rule is exact.)
+            at_root, i, _ = root_cut
+            airfoil = self.xsecs[i if at_root[i] else i + 1].airfoil
+            x, z = airfoil.x(), airfoil.y()
+            cross = x * np.roll(z, -1) - np.roll(x, -1) * z
+            moments = [airfoil.area()] + [np.sum(cross * (a + np.roll(a, -1))) / 6 for a in (x, z)]  # First ones in x, z
+
+            def volume_of_section(xyz_le, xg, zg):
+                o, u, v = (a[i : i + 2] for a in (xyz_le, chords[:, None] * xg, chords[:, None] * zg))
+
+                def at(t):
+                    normal = np.cross(u[0] + t * (u[1] - u[0]), v[0] + t * (v[1] - v[0]))
+                    return sum(m * np.sum(normal * (w[1] - w[0])) for m, w in zip(moments, (o, u, v)))
+
+                return np.abs(at(0.0) + 4 * at(0.5) + at(1.0)) / 6
+
+            frames = self._compute_frames()
+            skin = self._skin_frames(frames)
+            change = volume_of_section(skin[0], skin[1], skin[3]) - volume_of_section(
+                stack_attribute(self.xsecs, "xyz_le"), frames[0], frames[2]
+            )
+            sectional_volumes = np.where(
+                np.arange(len(self.xsecs) - 1) == i, sectional_volumes + change, sectional_volumes
+            )
         if _sectional:
             return sectional_volumes
 
@@ -1059,7 +1098,7 @@ class Wing(AeroSandboxObject):
             # The points of different airfoils must correspond to each other
             airfoils = [_resample_airfoil(airfoil) for airfoil in airfoils]
 
-        points = self._compute_points(
+        points = self._skin_points(
             np.stack([airfoil.x() for airfoil in airfoils], axis=1),
             np.stack([airfoil.y() for airfoil in airfoils], axis=1),
         )
@@ -1122,6 +1161,12 @@ class Wing(AeroSandboxObject):
 
         if self._curve is not None:  # The pieces of a placed smooth wing: the distance to its curve
             return self._curve.signed_distance(points, split_ends)
+        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, which meets the mirror image
+            return self._reversed().signed_distance(points, split_ends)
+        self._check_folds(
+            "the sign of its signed distances is undefined inside the fold (the distances are those to its surface)",
+            error=False,
+        )
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)
@@ -1178,8 +1223,12 @@ class Wing(AeroSandboxObject):
                     f"The signed distance of the smooth wing '{self.name}' needs one airfoil, or Kulfan airfoils, "
                     "around a curved section (whose curves blend linearly). Convert them with "
                     "`airfoil.to_kulfan_airfoil()`, make the sections creases (`crease=True`), or use the straight "
-                    "pieces, `wing.subdivide_sections(n).signed_distance(points)`."
+                    "pieces, `wing.subdivide_sections(n).signed_distance(points)` (whose short pieces beside a crease "
+                    "fold if they are shorter than about half the airfoil's thickness: keep `n` small there, or make "
+                    "the crease gentler)."
                 )
+        if curve is None or not curve.curved[np.flatnonzero(has_span)[0]]:  # Cut at the root (`_skin_frames()`)
+            xyz_le, xg, yg, zg = self._skin_frames((xg, yg, zg))
         loft = _Loft(
             origins=xyz_le,
             u_axes=xg * chords,
@@ -1408,6 +1457,7 @@ class Wing(AeroSandboxObject):
                   face. The normal vectors of all faces point outward (by the right-hand rule).
         """
 
+        self._check_folds("its mesh and drawings show a skin that crosses itself", error=False)
         airfoil_nondim_coordinates = np.array(
             [
                 xsec.airfoil.repanel(
@@ -1418,7 +1468,7 @@ class Wing(AeroSandboxObject):
             ]
         )
 
-        points = self._compute_points(
+        points = self._skin_points(
             airfoil_nondim_coordinates[:, :, 0].T, airfoil_nondim_coordinates[:, :, 1].T
         )
         num_i = len(self.xsecs) - 1
@@ -2019,6 +2069,7 @@ class Wing(AeroSandboxObject):
         root = right.xsecs[0].copy()
         root.xyz_le = root.xyz_le * np.array([1, 0, 1])
         right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
+        right._seam = len(left.xsecs) - 1  # Its skin is cut there, as that of the symmetric wing (`_skin_frames()`)
         return [right]
 
     @on_pieces
@@ -2031,6 +2082,7 @@ class Wing(AeroSandboxObject):
         size : float
             About how far apart the points are along the chord, in its middle [m]. They are closer at both ends.
         """
+        self._check_folds("its closed surface would be wrong")
         skins = [body._closed_skin_of_body(size) for body in self._get_bodies()]
         starts = np.cumsum([0] + [np.max(faces) + 1 for faces, _ in skins])
 
@@ -2053,7 +2105,7 @@ class Wing(AeroSandboxObject):
 
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
             airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
-            return wing._compute_points(
+            return wing._skin_points(
                 np.stack([airfoil.x() for airfoil in airfoils], axis=1),
                 np.stack([airfoil.y() for airfoil in airfoils], axis=1),
             )
@@ -2143,6 +2195,143 @@ class Wing(AeroSandboxObject):
         xg, _, zg = self._compute_frames()
         chords = stack_attribute(self.xsecs, "chord")
         return stack_attribute(self.xsecs, "xyz_le") + (
+            (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
+        )
+
+    def _root_cut(self) -> tuple[np.ndarray, int, Any] | None:
+        """
+        Where the skin of a symmetric wing is cut at its root (see `_skin_frames()`): which cross-sections are cut (an
+        array of bools), the section next to them, along whose span they move, and whether they are (a bool, or an
+        array where JAX traces the geometry); or None if not.
+        """
+        n = len(self.xsecs)
+        if n < 2 or not (self.symmetric or self._seam is not None):
+            return None
+        sections = np.flatnonzero(self._get_span_directions()[1])
+        index = np.arange(n)
+        if self._seam is not None:  # A body from tip to tip, whose right half starts at the seam
+            root, section = self._seam, sections[sections >= self._seam][0]
+            at_root = (index >= root) & (index <= section)
+        elif self._is_turned_over():
+            root, section = n - 1, sections[-1]
+            at_root = index > section
+        else:
+            root, section = 0, sections[0]
+            at_root = index <= section
+
+        def decide(y, chords, span_y):
+            tolerance = 1e-3 * np.max(chords)
+            on_plane = self._seam is not None or (np.abs(y[root]) < tolerance) & ~np.all(np.abs(y) < tolerance)
+            return on_plane & (span_y != 0)  # Not where the section is vertical
+
+        cut = hold(
+            decide,
+            stack_attribute(self.xsecs, "xyz_le")[:, 1],
+            stack_attribute(self.xsecs, "chord"),
+            self._get_span_directions()[0][section, 1],
+            message=f"whether the root of the wing '{self.name}' lies on the plane of symmetry, where its skin meets its "
+            "mirror image",
+        )
+        if np.library_of(cut) is None and not cut:
+            return None
+        return at_root, int(section), cut
+
+    def _skin_frames(self, frames: tuple | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        The leading edges and the axes xg, yg, zg of the cross-sections for the skin, the closed body that `mesh_body()`,
+        `volume()`, `signed_distance()` and `closed_surface()` describe: those of `_compute_frames()` (or `frames`), but
+        at the root of a symmetric wing on the plane of symmetry (within 0.1% of its largest chord, as in
+        `_get_bodies()`), the cross-section is cut by that plane: each of its points moves along the span of the section
+        next to it onto y = 0, where it meets its mirror image. Its frame is still twisted about that span, as the
+        analyses and AVL twist it; the axes xg and zg are those of the frame, so moved, and yg is the plane's normal.
+        (So are the cross-sections between the root and the first section with a span, and the middle of a body of
+        `_get_bodies()`.) Where this depends on unknowns of an `Opti`, it is decided at their initial guess; where JAX
+        traces the geometry, by a formula.
+        """
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        xg, yg, zg = self._compute_frames() if frames is None else frames
+        root_cut = self._root_cut()
+        if root_cut is None:
+            return xyz_le, xg, yg, zg
+        at_root, section, cut = root_cut
+        span = self._span_sign() * self._get_span_directions()[0][section]
+        x_root, z_root = _twist_axes(0 * yg + span, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
+
+        def onto_plane(vectors):
+            return (vectors - vectors[:, 1:2] * (span / nonzero(span[1]))[None, :]) * np.array([1.0, 0.0, 1.0])
+
+        at_root = at_root[:, None] & cut
+        return (
+            np.where(at_root, onto_plane(xyz_le), xyz_le),
+            np.where(at_root, onto_plane(x_root), xg),
+            np.where(at_root, np.array([[0.0, 1.0, 0.0]]), yg),
+            np.where(at_root, onto_plane(z_root), zg),
+        )
+
+    def _check_folds(self, what: str, error: bool = True) -> None:
+        """
+        Raise a `ValueError` (or with `error=False`, warn) where the skin folds over, saying that `what` follows:
+        beside a kink in dihedral, the planes of the cross-sections bisect the kink, and where a section is shorter
+        than the airfoil reaches into the kink (about its half thickness), its surface runs backward on the inside.
+        For a smooth loft, on its straight pieces. Decided on the values of the geometry: for unknowns of an `Opti`, at
+        their initial guess (it warns after a solve if the answer changed); where JAX traces it, not at all.
+        """
+        if self.loft == "smooth" or self._curve is not None:
+            from aerosandbox.geometry._loft import PIECES
+
+            pieces = self.subdivide_sections(PIECES) if self._curve is None else self
+            return pieces._check_folds_of_pieces(what, error, self.name, PIECES)
+        return self._check_folds_of_pieces(what, error, self.name, 1)
+
+    def _check_folds_of_pieces(self, what: str, error: bool, name: str, per_section: int) -> None:
+        """Do what `_check_folds()` does, on this straight loft, whose sections are `per_section` of those named."""
+        x = onp.concatenate([onp.zeros(1), (1 - onp.cos(onp.linspace(0, onp.pi, 41)[1:])) / 2])
+        xyz_le, xg, _, zg = self._skin_frames()
+        directions, has_span = self._get_span_directions()
+        outlines = np.stack(
+            [
+                xsec.airfoil.local_camber(x) + sign * xsec.airfoil.local_thickness(x) / 2
+                for xsec in self.xsecs
+                for sign in (1, -1)
+            ]
+        )
+        arrays = (xyz_le, xg, zg, directions, stack_attribute(self.xsecs, "chord"), outlines)
+        if any(onp.any(onp.isnan(np.get_value(a))) for a in arrays):  # Traced by JAX: no values
+            return
+        args = (x, has_span, *arrays)
+
+        def decide(*values):  # The section that folds most, or -1
+            margins = _fold_margins(*values)
+            return int(onp.nanargmin(margins)) if onp.nanmin(margins) <= 0 else -1
+
+        folded = hold(decide, *args, message=f"whether the skin of the wing '{name}' folds over")
+        if folded < 0:
+            return
+        margin = _fold_margins(*(np.get_value(a) for a in args))[folded]
+        i = folded // per_section
+        length = onp.sum((np.get_value(xyz_le[folded + 1] - xyz_le[folded])) * np.get_value(directions[folded]))
+        message = (
+            f"The skin of the wing '{name}' folds over in section {i} (between cross-sections {i} and {i + 1}"
+            f"{', in one of its straight pieces' if per_section > 1 else ''}), so {what}. Beside a "
+            "kink in dihedral, the planes of the cross-sections bisect the kink; where a section is shorter than the "
+            "airfoil reaches into the kink (about half its thickness, more with twist), its surface runs backward on "
+            f"the inside: its shortest line across those planes is {margin:.3g} times its length (1 for parallel "
+            f"planes). Make the section longer than about {length * (1 - margin):.3g} m (it is {length:.3g} m), or "
+            "the kink gentler"
+            + (" (in a smooth loft: a bend of a larger radius, or a crease there)" if per_section > 1 else "")
+            + ", or leave out the cross-section between two kinks."
+        )
+        if error:
+            raise ValueError(message)
+        import warnings
+
+        warnings.warn(message, stacklevel=3)
+
+    def _skin_points(self, x_nondim, z_nondim=0) -> np.ndarray:
+        """Compute points in the planes of the cross-sections, as `_compute_points()`, for the skin: see `_skin_frames()`."""
+        xyz_le, xg, _, zg = self._skin_frames()
+        chords = stack_attribute(self.xsecs, "chord")
+        return xyz_le + (
             (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
         )
 
@@ -2397,6 +2586,27 @@ class Wing(AeroSandboxObject):
         return tuple(axis[0] for axis in frames)
 
 
+def _fold_margins(x, has_span, xyz_le, xg, zg, directions, chords, outlines) -> onp.ndarray:
+    """
+    How much of each section of a straight loft is left on the inside of its kinks, from NumPy arrays (see
+    `Wing._check_folds()`): the smallest, over points of the airfoils (at `x`, with `outlines` (xsec * 2, x): upper and
+    lower side) and along the section, of the length of its line from cross-section to cross-section across the plane
+    there (spanned by the chord and normal vectors, blended), as a fraction of the section's length: 1 for parallel
+    planes, 0 or less where it folds. NaN for steps.
+    """
+    c = chords[:, None, None]
+    z = onp.concatenate([outlines[0::2], outlines[1::2]], axis=1)  # (xsec, point)
+    points = xyz_le[:, None] + c * (onp.concatenate([x, x])[None, :, None] * xg[:, None] + z[..., None] * zg[:, None])
+    t = onp.linspace(0, 1, 21)[None, :, None]
+    u, v = chords[:, None] * xg, chords[:, None] * zg
+    normals = onp.cross((1 - t) * u[:-1, None] + t * u[1:, None], (1 - t) * v[:-1, None] + t * v[1:, None])
+    normals *= onp.sign(onp.sum(normals[:, 10] * directions, axis=-1))[:, None, None]  # Along the section
+    across = onp.einsum("spi,sti->spt", points[1:] - points[:-1], normals)
+    lengths = onp.linalg.norm(normals, axis=-1) * onp.sum((xyz_le[1:] - xyz_le[:-1]) * directions, axis=-1)[:, None]
+    with onp.errstate(all="ignore"):
+        return onp.where(has_span, onp.min(across / lengths[:, None], axis=(1, 2)), onp.nan)
+
+
 def _twist_axes(
     yg: np.ndarray, twist: np.ndarray, x_axis: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -2572,7 +2782,10 @@ class WingXSec(AeroSandboxObject):
             down) follow the same axes. So a left wing, given from root to tip, is the left half of a symmetric
             wing, and a fin is the same drawn upward or downward. (In 4.x, the axis ran from each section to the
             next, so a wing that ran toward -y was upside down.) A wing that a frame turns keeps the axes that it
-            has in its own axes, and so does a deformed wing.
+            has in its own axes, and so does a deformed wing. At the root of a symmetric wing, the axis is the span
+            of the first section, as in AVL, not the y-axis; where the skin is cut there by the plane of symmetry
+            (see `Wing`), its chord line in that plane has an incidence of atan(tan(twist) / cos(dihedral)) in side
+            view, the twist that `export_XFLR5_xml()` writes for XFLR5, which twists the root about the y-axis.
         airfoil : Airfoil | None
             Airfoil associated with this cross-section. [aerosandbox.Airfoil]
         control_surfaces : list["ControlSurface"] | None
