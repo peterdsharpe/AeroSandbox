@@ -1524,7 +1524,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 # other wings; it is no estimate of a strip's own load: behind a wing in a roll, it had the tail's
                 # antisymmetric load reversed.)
                 flow = vel_vector_g + velocity_from_wings_g + velocity_of_rate_at_three_quarter_chord
-                induced = influence(wake.cross[0], flow[:, 1]) + influence(wake.cross[1], flow[:, 2])
+                # With the strip's own incidence (toe, twist, camber, flaps: `AirplaneWake`): u = |v| sin(alpha - alpha_0)
+                # in thin-airfoil theory, which is v . z cos(alpha_0) - v . x sin(alpha_0) in the strip's axes
+                normal_velocity = dot(flow, zg) * np.cosd(alpha_zero_lift) - dot(flow, xg) * np.sind(alpha_zero_lift)
+                induced = (
+                    influence(wake.cross[0], flow[:, 1])
+                    + influence(wake.cross[1], flow[:, 2])
+                    + influence(wake.cross[2], normal_velocity)
+                )
                 cross_wash_g = (angle_like(induced) / (np.pi * of_strips(strips.chord)))[:, None] * zg
         airfoil_aero = analyze_airfoils(velocity_from_wings_g, analyze, cross_wash_g)
 

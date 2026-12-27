@@ -2746,3 +2746,28 @@ def test_wings_that_meet_at_their_ends_act_as_one_wing(one, other):
     coefficients = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
     for key in coefficients + tuple(k + v for k in coefficients for v in "abpqr"):
         assert results[1][key] == pytest.approx(results[0][key], rel=1e-8, abs=1e-8)
+
+
+def test_fin_off_the_plane_of_symmetry_on_a_tail():
+    """
+    A fin on a tail, 0.3 of the tail's semi-span from the plane of symmetry, in sideslip: the tail has a panel vertex at
+    the fin's root (`trefftz_wake._tee_layouts`), so the fin's root vortex passes no collocation point of the tail. Without
+    it, the cross load was near-singular, and the rolling moment was 3.8 times AVL's (and jumped with the number of
+    panels). The reference is AVL 3.40 with its vortex core off, the qualified reference for fins on tails (Riley, NACA
+    TN 2907), with a tail cross-section at the fin's root, 96 strips per half and 8 chordwise: CY -0.0583, Cl -0.00379
+    (64 strips: -0.0601, -0.00366).
+    """
+    airfoil = asb.Airfoil("naca0010")
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fin = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.5, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.15, 0.3, 0.6], chord=0.35, airfoil=airfoil),
+        ]
+    )
+    aero = asb.AeroBuildup(
+        asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0),
+        asb.OperatingPoint(velocity=40, beta_deg=5),
+    ).run()
+    assert aero["CY"] == pytest.approx(-0.0583, rel=0.12)
+    assert aero["Cl"] == pytest.approx(-0.00379, rel=0.12)
