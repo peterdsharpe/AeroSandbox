@@ -166,3 +166,14 @@ def test_gradient_of_a_function():
     assert sol(second) == pytest.approx(2 * 2 * 3 * 2)
     with pytest.raises(ValueError, match="take the sum"):
         np.gradient_of(lambda x: x**2, x)
+
+
+def test_gradient_with_symbols_of_casadi():
+    """Slopes of functions with the user's symbols of CasADi in them, and in `x`: those symbols alone stay free."""
+    x, m = cas.MX.sym("x"), cas.MX.sym("m", 2, 3)
+    slope = cas.MX(np.gradient_of(lambda a: a**2 * x, 3.0 + x))
+    f = cas.Function("f", [x], [slope, cas.jacobian(slope, x)])
+    assert [float(y) for y in f(2.0)] == pytest.approx([2 * 5 * 2, 2 * 2 + 2 * 5])
+    values = onp.arange(6.0).reshape(2, 3)
+    slopes = np.gradient_of(lambda a: np.sum(a**2 * m), values + 0 * m)
+    assert cas.Function("f", [m], [cas.MX(slopes)])(values).full() == pytest.approx(2 * values**2)
