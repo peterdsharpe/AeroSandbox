@@ -30,6 +30,7 @@ import itertools
 import math
 import operator
 import os
+import time
 import warnings
 import weakref
 from typing import Sequence
@@ -1098,12 +1099,8 @@ class _Callback(cas.Callback):
         return [0]
 
 
-# The functions that IPOPT 3.14 loads from `hsllib` for MA97 (IpMa97SolverInterface.cpp), in double precision
-_MA97 = ["default_control", "analyse", "factor", "factor_solve", "solve", "finalise", "free_akeep"]
-
-
 def _load_smf() -> dict:
-    """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't load."""
+    """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't work."""
     try:
         smf_solver = importlib.import_module("smf_solver")  # The extra `smf`
     except ImportError:
@@ -1113,39 +1110,34 @@ def _load_smf() -> dict:
     # saved no time.
     os.environ.setdefault("SMF_NUM_THREADS", "1")
     os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
+    options = {f"ipopt.{k}": v for k, v in smf_solver.ipopt_options(native=False).items()}  # (On Windows, it loads the DLLs.)
+    # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`.
+    x = cas.MX.sym("x")
+    quiet = {"ipopt.print_level": 0, "ipopt.sb": "yes", "print_time": False}
     try:
-        options = smf_solver.ipopt_options(native=False)  # On Windows, this also loads the libraries that it needs.
-        library = ctypes.CDLL(options["hsllib"])
-        for name in _MA97:  # Else IPOPT can't load it, and Python crashes when that solver is deleted.
-            library[f"ma97_{name}_d"]
-    except (OSError, AttributeError) as error:
-        warnings.warn(f"smf-solver is installed, but does not load, so IPOPT uses MUMPS: {error}", stacklevel=5)
+        trial = cas.nlpsol("smf_trial", "ipopt", {"x": x, "f": (x - 1) ** 2}, {**options, **quiet})
+    except RuntimeError as error:
+        warnings.warn(f"IPOPT can't use smf-solver, so it uses MUMPS: {str(error).splitlines()[-1]}", stacklevel=5)
         return {}
-    return {f"ipopt.{name}": value for name, value in options.items()}
+    trial(x0=0)
+    status = trial.stats()["return_status"]
+    if status != "Solve_Succeeded":
+        # If the library didn't load ("Invalid_Option"), Python crashes when this solver is deleted, even at its exit: it stays.
+        ctypes.pythonapi.Py_IncRef(ctypes.py_object(trial))
+        warnings.warn(f"smf-solver is installed, but IPOPT can't use it ({status}), so it uses MUMPS.", stacklevel=5)
+        return {}
+    return options
 
 
-_smf_options: dict | None = None  # Until the first problem; {} if this process doesn't use smf
-
-
+@functools.cache
 def _get_smf_options() -> dict:
-    global _smf_options
-    if _smf_options is None:
-        _smf_options = _load_smf()
-    return _smf_options
-
-
-def _stop_smf(reason: str) -> None:
-    """Use MUMPS from now on, in this process."""
-    global _smf_options
-    _smf_options = {}
-    warnings.warn(f"IPOPT can't use smf-solver ({reason}), so it uses MUMPS.", stacklevel=5)
+    return _load_smf()
 
 
 # Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves, in 1,727 recorded
-# problems from up to 5 starts each), and where IPOPT could not load smf ("Invalid_Option", or a mistake in the options). Not
-# where IPOPT finds the problem infeasible or reaches a limit that the user set, which would take twice as long: MUMPS solved 4
-# of 326 such solves, and smf 6 of 316 where MUMPS failed so.
-_FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected", "Invalid_Option"}
+# problems from up to 5 starts each). Not where IPOPT finds the problem infeasible or reaches a limit that the user set, which
+# would take twice as long: MUMPS solved 4 of 326 such solves, and smf 6 of 316 where MUMPS failed so.
+_FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected"}
 
 
 class CasadiEngine(Engine):
@@ -1233,14 +1225,7 @@ class CasadiEngine(Engine):
         # that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp, self._options = {"x": x, "p": p, "f": f, "g": g}, {**all_options, **options}
         try:
-            try:
-                self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
-            except RuntimeError as error:
-                if not any(f"No such IPOPT option: {name[6:]}" in str(error) for name in smf):
-                    raise
-                _stop_smf("an IPOPT with HSL built in has no option `hsllib`")
-                self.linear_solver = "mumps"
-                self._solver = cas.nlpsol("solver", "ipopt", self._nlp, self._options)
+            self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
         except (
             RuntimeError
         ) as error:  # CasADi puts the error of a block into its own message
@@ -1270,24 +1255,18 @@ class CasadiEngine(Engine):
         }
         linear_solver, solver = self.linear_solver, self._solver
         try:
+            start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             result = solver(**arguments)
             stats = solver.stats()
             if linear_solver == "smf" and stats["return_status"] in _FOR_MUMPS:
-                if stats["return_status"] == "Invalid_Option":  # Perhaps its library didn't load. Then deleting this solver
-                    ctypes.pythonapi.Py_IncRef(ctypes.py_object(solver))  # would crash Python, even at its exit: it stays.
-                # Again with MUMPS, within what is left of the limits
-                limits = {
+                limits = {  # Again with MUMPS, within what is left
                     "ipopt.max_iter": self._options["ipopt.max_iter"] - stats["iter_count"],
-                    "ipopt.max_wall_time": self._options["ipopt.max_wall_time"] - stats.get("t_wall_total", 0),
+                    "ipopt.max_wall_time": self._options["ipopt.max_wall_time"] - (time.perf_counter() - start_time),
                 }
                 if min(limits.values()) > 0:
                     linear_solver = "mumps"
                     solver = cas.nlpsol("solver", "ipopt", self._nlp, {**self._options, **limits})
                     result = solver(**arguments)
-                    if stats["return_status"] == "Invalid_Option" != solver.stats()["return_status"]:
-                        _stop_smf("its library did not load")
-                        self.linear_solver = "mumps"
-                        self._solver = cas.nlpsol("solver", "ipopt", self._nlp, self._options)
         except (SystemError, RuntimeError) as error:
             # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
             cause = error

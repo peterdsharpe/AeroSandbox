@@ -687,7 +687,7 @@ def test_linear_solver(monkeypatch):
 def test_smf_that_ipopt_cannot_use():
     """A library of the user's, an smf that IPOPT doesn't load, an IPOPT without `hsllib`: MUMPS, and no crash."""
     printed = run_python("""
-        import gc
+        import gc, sys, types
         import aerosandbox as asb, aerosandbox.numpy as np
         from aerosandbox.optimization import _casadi_engine
 
@@ -699,17 +699,17 @@ def test_smf_that_ipopt_cannot_use():
             print(stats["return_status"], stats["linear_solver"])
 
         solve(**{"ipopt.hsllib": "/no/such/library"})  # The user chose it, so no smf. MUMPS doesn't use it.
-        _casadi_engine._smf_options = {"ipopt.linear_solver": "ma97", "ipopt.hsllib": "/no/such/library"}
-        solve()
-        solve()
-        _casadi_engine._smf_options = {"ipopt.linear_solver": "ma97", "ipopt.hsllib_of_another_ipopt": "x"}
-        solve()
-        solve()
+        for options in [{"hsllib": "/no/such/library"}, {"hsllib_of_another_ipopt": "x"}]:  # As if IPOPT couldn't use smf
+            smf = types.SimpleNamespace(ipopt_options=lambda native, o=options: {"linear_solver": "ma97", **o})
+            sys.modules["smf_solver"] = smf
+            _casadi_engine._get_smf_options.cache_clear()
+            solve()
+            solve()
         gc.collect()
     """)
     assert printed.count("Solve_Succeeded mumps") == 5
-    assert "can't use smf-solver (its library did not load)" in printed
-    assert "can't use smf-solver (an IPOPT with HSL built in" in printed
+    assert "but IPOPT can't use it (Invalid_Option), so it uses MUMPS" in printed
+    assert "IPOPT can't use smf-solver, so it uses MUMPS: " in printed and "No such IPOPT option" in printed
 
 
 def test_smf_solver(monkeypatch):
@@ -731,7 +731,7 @@ def test_smf_solver(monkeypatch):
         "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
         SMF_MA97_LIB=smf_solver.c_library_path(),
     )
-    assert printed.startswith("{}") and "does not load, so IPOPT uses MUMPS" in printed
+    assert printed.startswith("{}") and "but IPOPT can't use it (Invalid_Option)" in printed
 
     for n in (300, 30, 100):
         (opti, x), (other, y) = make_trajectory(n), make_trajectory(n)
@@ -765,6 +765,12 @@ def test_smf_solver(monkeypatch):
     assert iterations == list(range(n_smf + 5))
     sol = opti.solve(verbose=False, max_iter=n_smf)  # Nothing left
     assert sol.stats()["linear_solver"] == "smf"
+    monkeypatch.setattr(_casadi_engine, "_FOR_MUMPS", {"Maximum_WallTime_Exceeded"})  # As if smf failed when the time was up
+    opti, x = make_trajectory(3000)
+    for verbose in (False, True):
+        with pytest.warns(UserWarning, match="Optimization failed"):
+            sol = opti.solve(verbose=verbose, max_runtime=0.01, behavior_on_failure="return_last")
+        assert sol.stats()["linear_solver"] == "smf"
 
 
 @pytest.fixture
