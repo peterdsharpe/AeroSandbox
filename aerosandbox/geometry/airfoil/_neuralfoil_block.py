@@ -501,16 +501,17 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     scale[23, 23], shift[23] = 1 / _spec.N_CRIT_SCALE, -_spec.N_CRIT_CENTER
     shift = shift @ scale[:-1]
     # The limits of the trailing-edge thickness, `n_crit` and the forced transitions, in these scaled units, as in
-    # `neuralfoil._core.encode_inputs()`: (column, scale, shift, lower, upper)
-    m.limits = [
-        (column, scale[column, column], shift[column], lower, upper)
-        for column, lower, upper in [
-            (17, 0.0, None),
-            (23, _core.N_CRIT_LIMIT, None),
-            (24, *_core.XTR_LIMITS),
-            (25, *_core.XTR_LIMITS),
+    # `neuralfoil._core.encode_inputs()`
+    m.limited = [17, 23, 24, 25]
+    m.limit_scale, m.limit_shift = scale[m.limited, m.limited], shift[m.limited]
+    xtr_lower, xtr_upper = _core.XTR_LIMITS
+    m.limits = np.array(
+        [
+            [0.0, _core.N_CRIT_LIMIT, xtr_lower, xtr_lower],
+            [np.inf, np.inf, xtr_upper, xtr_upper],
         ]
-    ]
+    )
+    m.limit_width = _core.LIMIT_WIDTH
 
     ### The network. Its first half takes the airfoil, and its second half the same airfoil upside down.
     layers = [(W.T.astype(float), np.tile(b, 2)) for W, b in model.layers]
@@ -545,10 +546,9 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
         scale @ _core.THICKNESS_MATRIX,
         shift @ _core.THICKNESS_MATRIX + _core.CROSSING_TOLERANCE,
     )
-    m.crossing = np.full(
-        (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
-    )
-    m.to_confidence = np.eye(1, N_OUTPUTS), np.r_[0.0, np.ones(N_OUTPUTS - 1)]
+    # The factor is the exponential of that, for the confidence, and 1 for the other outputs
+    m.crossing = np.zeros((_spec.N_BL_POINTS, N_OUTPUTS))
+    m.crossing[:, 0] = -1 / _core.CROSSING_STANDARD_DEVIATION**2
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
@@ -564,6 +564,41 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     return m
 
 
+def _limits(z: np.ndarray, limits: np.ndarray, width: float, inside: bool) -> tuple:
+    """
+    Return the change of each column of z by `neuralfoil._core.limit()` between the `limits` [lower or upper, column]
+    (inf for none), and the first three derivatives of the result. With u = z - lower, or upper - z, a cubic p(u) joins
+    the limit to z within `width`: outside the limit, p = u (u + width)^2 / width^2 for -width <= u < 0, which keeps valid
+    values exact, or inside it, p = u^2 (2 / width - u / width^2) for 0 <= u < width. NaN counts as in the cubic, as
+    in CasADi's graph. The two limits of a column are far apart, so their changes add up.
+    """
+    w, sign = width, np.array([1.0, -1.0])[:, None, None]
+    u = sign * (z - limits[:, None])
+    if inside:
+        is_unchanged, is_limit = u >= w, u < 0
+        v = np.clip(u, 0.0, w)
+        p, d1, d2, d3 = (
+            v**2 * (2 / w - v / w**2),
+            v * (4 / w - 3 * v / w**2),
+            4 / w - 6 * v / w**2,
+            -6 / w**2,
+        )
+    else:
+        is_unchanged, is_limit = u >= 0, u < -w
+        v = np.clip(u, -w, 0.0)
+        p, d1, d2, d3 = (
+            v * (v + w) ** 2 / w**2,
+            (v + w) * (3 * v + w) / w**2,
+            (6 * v + 4 * w) / w**2,
+            6 / w**2,
+        )
+    is_cubic = ~(is_unchanged | is_limit)
+    change = np.where(is_unchanged, 0.0, limits[:, None] + sign * p - z)
+    d1 = np.where(is_unchanged, 1.0, d1)
+    d2, d3 = np.where(is_cubic, sign * d2, 0.0), np.where(is_cubic, d3, 0.0)
+    return change.sum(axis=0), d1[0] + d1[1] - 1, d2.sum(axis=0), d3.sum(axis=0)
+
+
 def _run(
     X: bytes, n: int, model_size: str, active: tuple, D: bytes, recorder: type = _Sweep
 ) -> tuple[_Variable, _Sweep]:
@@ -573,9 +608,6 @@ def _run(
     """
     if isinstance(model_size, tuple):  # J(X) V, see `_run_tangent()`
         return _run_tangent(X, n, model_size[0], active, D)
-    from neuralfoil._casadi_block import _limit_derivatives
-    from neuralfoil._core import limit, limit_transitions
-
     m = _load_matrices(model_size)
     X = np.frombuffer(X).reshape(N_COLUMNS, n).T
     D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
@@ -608,11 +640,12 @@ def _run(
     y[:, 26], dy[:, 26], ddy[:, 26], dddy[:, 26] = sin, cos, -sin, -cos
     # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit,
     # joined to the valid values by a cubic with continuous slopes, see `neuralfoil._core.limit()`. Valid values stay exact.
-    for column, a, b, lower, upper in m.limits:
-        u = a * x[:, column] + b
-        d1, d2, d3 = _limit_derivatives(u, lower, upper)
-        y[:, column] = x[:, column] + (limit(u, lower, upper) - u) / a
-        dy[:, column], ddy[:, column], dddy[:, column] = d1, a * d2, a**2 * d3
+    a, columns = m.limit_scale, m.limited
+    change, d1, d2, d3 = _limits(
+        a * x[:, columns] + m.limit_shift, m.limits, m.limit_width, inside=False
+    )
+    y[:, columns] += change / a
+    dy[:, columns], ddy[:, columns], dddy[:, columns] = d1, a * d2, a**2 * d3
     directions = np.concatenate(
         [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
     )
@@ -637,7 +670,7 @@ def _run(
         np.where(is_negative, 2 * t, 0.0),
         np.where(is_negative, 2.0, 0.0),
     )
-    crossing_factor = s.exp(s.linear(squares, m.crossing))
+    crossing_factors = s.exp(s.linear(squares, m.crossing))
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
@@ -664,12 +697,12 @@ def _run(
     ddy[:, 0] = -tanh * (1 - tanh**2)
     dddy[:, 0] = -(1 - tanh**2) * (1 - 3 * tanh**2)
     y[:, 2] = dy[:, 2] = ddy[:, 2] = dddy[:, 2] = np.exp(x[:, 2])
-    y[:, 4:6] = limit_transitions(x[:, 4:6])
-    dy[:, 4:6], ddy[:, 4:6], dddy[:, 4:6] = _limit_derivatives(
-        x[:, 4:6], 0.0, 1.0, inside=True
+    # The transitions, within 0 and 1
+    change, dy[:, 4:6], ddy[:, 4:6], dddy[:, 4:6] = _limits(
+        x[:, 4:6], np.array([[0.0], [1.0]]), m.limit_width, inside=True
     )
-    outputs = s.elementwise(outputs, y, dy, ddy, dddy)
-    return s.multiply(outputs, s.linear(crossing_factor, *m.to_confidence)), s
+    y[:, 4:6] += change
+    return s.multiply(s.elementwise(outputs, y, dy, ddy, dddy), crossing_factors), s
 
 
 def _tensors(X: bytes, n: int, model_size: str, active: tuple, D: bytes) -> tuple:
