@@ -325,7 +325,8 @@ class _StabilityDerivatives:
             y = np.stack([results[key] for key in coefficients])
             return y, (results, analysis, changes, y)
 
-        jacobian, (results, analysis, changes, y) = _unsolved.jacobian(
+        # One array for each change, so that an optimizer differentiates only along those that a problem uses
+        columns, (results, analysis, changes, y) = _unsolved.jacobian_columns(
             run, np.zeros(len(radians)), has_aux=True
         )
         equations = analysis._get_equations(results)
@@ -339,7 +340,7 @@ class _StabilityDerivatives:
                 _unsolved.jacobian_formula(residuals, changes),
             )
             by_unknowns = _unsolved.jacobian_formula(y, inputs) @ changes_of_unknowns
-            jacobian = jacobian + np.reshape(by_unknowns, np.shape(jacobian))
+            columns = [c + np.reshape(by_unknowns[:, i], np.shape(c)) for i, c in enumerate(columns)]
         # What `run()` sets
         self.__dict__.update(
             {
@@ -349,7 +350,7 @@ class _StabilityDerivatives:
             }
         )
         derivatives = {
-            name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
+            name: {key: columns[i][j] for j, key in enumerate(coefficients)}
             for i, name in enumerate(radians)
         }
         return results, derivatives
