@@ -879,7 +879,7 @@ def test_left_wing_in_avl():
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
     left = _left_panel()
     right = left.copy()
-    for xsec in right.wings[0].xsecs:
+    for xsec in right.parts[0].xsecs:  # The wing as given: `airplane.wings` gives read-only copies
         xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
     avl_left, avl_right = (asb.AVL(a, op_point, timeout=60).run() for a in (left, right))
     vlm = asb.VortexLatticeMethod(left, op_point, spanwise_resolution=8).run()
