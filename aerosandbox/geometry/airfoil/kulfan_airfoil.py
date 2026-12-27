@@ -1277,8 +1277,9 @@ class KulfanAirfoil(Airfoil):
             + b_fraction * foil_b.leading_edge_weight,
             TE_thickness=a_fraction * foil_a.TE_thickness
             + b_fraction * foil_b.TE_thickness,
-            N1=a_fraction * foil_a.N1 + b_fraction * foil_b.N1,
-            N2=a_fraction * foil_a.N2 + b_fraction * foil_b.N2,
+            # (So that equal ones stay exact, also for fractions outside [0, 1], as on the curve of a smooth loft)
+            N1=foil_a.N1 + b_fraction * (foil_b.N1 - foil_a.N1),
+            N2=foil_a.N2 + b_fraction * (foil_b.N2 - foil_a.N2),
         )
 
 

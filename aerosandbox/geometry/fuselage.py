@@ -138,8 +138,9 @@ class Fuselage(AeroSandboxObject):
               per interval. `volume()` and `area_wetted()` integrate along the curve itself, by Gauss quadrature with
               5 points per interval, which gives the volume exactly where the normal and the `shape` are the same
               along an interval. `mass_properties()` and `area_projected()` are those of the pieces.
-              `signed_distance()` is that of the surface the pieces approach (as 1 / n^2 for n pieces), where the
-              cross-sections around a curved interval have one `shape` (else it raises an error).
+              `signed_distance()` is exact: in the intervals that curve, for the surface the pieces approach (as
+              1 / n^2 for n pieces), where the cross-sections around them have one `shape` (else it raises an error);
+              in a straight interval (next to a crease), for the ruled surface of `loft="straight"`.
         """
         ### Set defaults
         if xsecs is None:

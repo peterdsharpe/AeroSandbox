@@ -812,11 +812,7 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
     assert 20 < onp.sum(d < 0) < 130
     gaps = []
     for k in (8, 16):
-        pieces = part.subdivide_sections(k)
-        for xsec in getattr(pieces, "xsecs"):  # Blends of one Kulfan airfoil, to its rounding
-            if isinstance(getattr(xsec, "airfoil", None), asb.KulfanAirfoil):
-                xsec.airfoil.N1, xsec.airfoil.N2 = 0.5, 1.0
-        d_k = pieces.signed_distance(points)
+        d_k = part.subdivide_sections(k).signed_distance(points)
         assert onp.all(onp.sign(d_k) == onp.sign(d))
         gaps.append(onp.max(onp.abs(d_k - d)))
     assert 0 < gaps[1] < 1e-3
@@ -902,3 +898,38 @@ def test_smooth_loft_split_ends_and_ties():
     (gradient,) = torch.autograd.grad(depth.sum(), center)
     assert depth.item() == pytest.approx(-1, abs=0.01)
     assert gradient.norm().item() == pytest.approx(1)
+
+
+def test_smooth_loft_finds_the_closest_point():
+    """Near a pointed tail, where all of a cross-section is near, and in the tight bend of a C-wing, whose distance has
+    two valleys in t: the closest point, which its pieces approach."""
+    ends = [(0, 0, 0, 0, [0, 0, 1]), (0.1, 0, 0.3, 0.25, [0, 0.1, 1]), (0.9, 0.02, 0.6, 0.5, [0, 0.3, 1]),
+            (1.0, 0.03, 0.62, 0.5, [0, 0.4, 1]), (2.4, 0.3, 0.3, 0.2, [0, -0.2, 1]), (2.9, 0.5, 0.0, 0.0, [0, 0, 1])]
+    pointed = asb.Fuselage(
+        loft="smooth",
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0.1 * x, z], width=w, height=h, shape=3.0, xyz_up=up)
+            for x, z, w, h, up in ends
+        ],
+    )
+    on_surface = onp.array([[2.8702119010920346, 0.2985003242012192, 0.48916836806060443]])  # Was -6.9e-4
+    assert pointed.signed_distance(on_surface) == pytest.approx([0], abs=1e-9)
+    K = asb.KulfanAirfoil
+    c_wing = asb.Wing(
+        symmetric=True,
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K(name))
+            for le, c, twist, name in [
+                ([0, 0, 0], 1.0, 3, "naca0024"),
+                ([0.3, 2.0, 0.0], 0.8, 1, "naca0024"),
+                ([0.35, 2.05, 0.1], 0.7, 0, "naca0012"),
+                ([0.45, 2.2, 0.8], 0.5, 0, "naca0006"),
+                ([0.6, 1.6, 0.9], 0.4, 2, "naca0006"),
+            ]
+        ],
+    )
+    in_the_bend = onp.array([[0.93515546, 2.00560421, 0.03380843]])  # Was 4.98e-3
+    assert c_wing.signed_distance(in_the_bend) == pytest.approx(
+        c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
+    )
