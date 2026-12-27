@@ -11,6 +11,7 @@ from aerosandbox.geometry.common import (
     stack_attribute,
 )
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
@@ -33,7 +34,7 @@ class Fuselage(AeroSandboxObject):
     all needed information by lofting from the adjacent cross-sections. For example,
     section 0 (the first one) is a loft between cross-sections 0 and 1.
 
-    Fuselages are lofted linearly between cross-sections.
+    Between the cross-sections, the surface is straight (`loft="straight"`, the default) or smooth (`loft="smooth"`).
     """
 
     def __init__(
@@ -45,6 +46,7 @@ class Fuselage(AeroSandboxObject):
         frame: "Frame | None" = None,
         parts: Sequence | None = None,
         symmetric: bool | None = None,
+        loft: Literal["straight", "smooth"] = "straight",
         **kwargs,  # Only to allow for capturing of deprecated arguments, don't use this.
     ):
         """
@@ -108,6 +110,27 @@ class Fuselage(AeroSandboxObject):
             Whether the fuselage also has a mirror image about the airplane's XZ plane: a nacelle on each side. None
             (the default): as its parent part (a nacelle on a symmetric wing has one), which at the root of an airplane
             means no.
+        loft : Literal["straight", "smooth"]
+            The surface between the cross-sections.
+
+            * "straight" (the default): straight lines join the points of neighbouring cross-sections (a ruled
+              surface), with a crease at each cross-section.
+
+            * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
+              of the sections, whose tangent at a section is that of the parabola through it and its two neighbours,
+              on knots spaced by the distances between the centers. Its tangent is continuous across each section (C1,
+              no crease), and each point depends on the 4 nearest sections. A section with `crease=True` makes the
+              intervals next to it straight: at an end, the interval next to it; inside, a kink between two straight
+              intervals. The curves beyond meet a straight interval tangentially. Intervals without length (two
+              sections at the same place, such as a flat end) are straight, too, and the curve ends there.
+
+              The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
+              the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
+              analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
+              per interval. `volume()` and `area_wetted()` integrate along the curve itself, by Gauss quadrature with
+              5 points per interval, which gives the volume exactly where the normal and the `shape` are the same
+              along an interval. `mass_properties()`, `area_projected()` and `signed_distance()` are those of the
+              pieces.
         """
         ### Set defaults
         if xsecs is None:
@@ -123,6 +146,9 @@ class Fuselage(AeroSandboxObject):
         self.frame = frame
         self.parts = list(parts or [])
         self.symmetric = symmetric
+        if loft not in ("straight", "smooth"):
+            raise ValueError(f'`loft` must be "straight" or "smooth", not {loft!r}.')
+        self.loft = loft
 
         if "xyz_le" in kwargs:
             import warnings
@@ -141,6 +167,10 @@ class Fuselage(AeroSandboxObject):
     frame = None
     parts = ()
     symmetric = None
+    loft = "straight"
+    # A placed smooth fuselage is its straight pieces (see `subdivide_sections()`); this is the smooth fuselage as
+    # placed, for what uses the curve itself, such as `volume()`. None for any other fuselage.
+    _curve: "Fuselage | None" = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Fuselage"]:
         """
@@ -167,15 +197,24 @@ class Fuselage(AeroSandboxObject):
                 if pose.axes is not None:
                     _put(xsec, "xyz_up", pose.turn(ups[i]))
                     _put(xsec, "xyz_normal", pose.turn(given.xyz_normal))
-        if not mirror:
-            return [new]
-        image = _frozen_copy(new)
-        for xsec, placed in zip(image.xsecs, new.xsecs):
-            _put(xsec, "xyz_c", placed.xyz_c * _FLIP)
-            _put(xsec, "xyz_normal", placed.xyz_normal * _FLIP)
-            if placed.xyz_up is not None:
-                _put(xsec, "xyz_up", placed.xyz_up * _FLIP)
-        return [new, image]
+        copies = [new]
+        if mirror:
+            image = _frozen_copy(new)
+            for xsec, placed in zip(image.xsecs, new.xsecs):
+                _put(xsec, "xyz_c", placed.xyz_c * _FLIP)
+                _put(xsec, "xyz_normal", placed.xyz_normal * _FLIP)
+                if placed.xyz_up is not None:
+                    _put(xsec, "xyz_up", placed.xyz_up * _FLIP)
+            copies.append(image)
+        if self.loft == "straight":
+            return copies
+        # The analyses see its straight pieces
+        from aerosandbox.geometry._loft import PIECES
+
+        pieces = self.subdivide_sections(PIECES)._placed(pose, mirror, parent)
+        for piece, curve in zip(pieces, copies):
+            _put(piece, "_curve", curve)
+        return pieces
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -257,6 +296,7 @@ class Fuselage(AeroSandboxObject):
             )
         return stacked
 
+    @on_curve
     def area_wetted(self) -> float:
         """
         Return the wetted area of the fuselage.
@@ -291,8 +331,19 @@ class Fuselage(AeroSandboxObject):
         slant_lengths = square_root(
             (normal_separations_squared + separations_squared) / 2 + radius_changes**2
         )
-        return np.sum((perimeters[:-1] + perimeters[1:]) / 2 * slant_lengths)
+        areas = (perimeters[:-1] + perimeters[1:]) / 2 * slant_lengths
 
+        def skin(xsec, w):  # The same along the curve, where the radius changes as the curve blends it
+            slope = blend(w, xsecs.xyz_c)
+            normal = xsec.compute_frame()[0]
+            return xsec.xsec_perimeter() * square_root(
+                (np.sum(normal * slope) ** 2 + np.sum(slope**2)) / 2
+                + blend(w, radii) ** 2
+            )
+
+        return np.sum(self._integrate_on_curve(areas, skin))
+
+    @on_pieces
     def area_projected(
         self,
         type: Literal["XY", "XZ"] = "XY",
@@ -433,6 +484,7 @@ class Fuselage(AeroSandboxObject):
         """
         return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
+    @on_curve
     def volume(self, _sectional: bool = False) -> float | np.ndarray:
         """
         Compute the volume of the Fuselage.
@@ -470,6 +522,11 @@ class Fuselage(AeroSandboxObject):
             )
             / 3
         )
+        sectional_volumes = self._integrate_on_curve(
+            sectional_volumes,
+            lambda xsec, w: xsec.xsec_area()
+            * np.sum(xsec.compute_frame()[0] * blend(w, xsecs.xyz_c)),
+        )
         volume = np.sum(sectional_volumes)
 
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
@@ -477,6 +534,7 @@ class Fuselage(AeroSandboxObject):
         sign = np.where(volume < 0, -1, 1)
         return sign * (sectional_volumes if _sectional else volume)
 
+    @on_pieces
     def mass_properties(
         self,
         density: Scalar = 0.0,
@@ -553,6 +611,13 @@ class Fuselage(AeroSandboxObject):
             The distances [m], as an array of shape (...).
         """
 
+        if self.loft == "smooth" or self._curve is not None:
+            raise NotImplementedError(
+                f"The fuselage '{self.name}' has a smooth loft, whose signed distance is not implemented yet. Use that "
+                "of its straight pieces, `fuselage.subdivide_sections(n).signed_distance(points)`, which differs "
+                "from it by less as n grows (as 1 / n^2)."
+            )
+
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
@@ -581,6 +646,7 @@ class Fuselage(AeroSandboxObject):
         )
         return signed_distance_to_loft(points, loft)
 
+    @on_pieces
     def x_centroid_projected(
         self,
         type: Literal["XY", "XZ"] = "XY",
@@ -605,6 +671,7 @@ class Fuselage(AeroSandboxObject):
         area, x_moment = self._projected_area_and_x_moment(type)
         return x_moment / area
 
+    @on_pieces
     def mesh_body(
         self,
         method: Literal["quad", "tri"] = "quad",
@@ -677,6 +744,7 @@ class Fuselage(AeroSandboxObject):
 
         return points, faces
 
+    @on_pieces
     def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
         """
         Return triangles that cover this fuselage, and a function that computes their points; see `ClosedSurface`.
@@ -756,6 +824,7 @@ class Fuselage(AeroSandboxObject):
 
         return np.concatenate(faces), get_points
 
+    @on_pieces
     def mesh_line(
         self,
         y_nondim: float | Sequence[float] = 0.0,
@@ -900,11 +969,16 @@ class Fuselage(AeroSandboxObject):
         stacked = self._stack_xsecs()
         normals = stacked.compute_frame()[0]
         ups = stacked.xyz_up
+        curve = self._curve_of_loft()
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
                 if s == 0:
                     new_xsecs.append(xsec_a)
+                    continue
+
+                if curve is not None and curve[1][i]:
+                    new_xsecs.append(self._xsec_on_curve(curve, i, s))
                     continue
 
                 a_weight = 1 - s
@@ -946,6 +1020,62 @@ class Fuselage(AeroSandboxObject):
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         ).copy()  # So that it shares nothing with this one
+
+    def _curve_of_loft(self) -> tuple | None:
+        """
+        For a smooth loft, the knot length of each section (interval), which sections curve, and which have a length,
+        the arguments of `aerosandbox.geometry._loft.weights()`; None for a straight one.
+        """
+        if self.loft != "smooth":
+            return None
+        from aerosandbox.geometry._loft import curved_intervals
+
+        steps = [b.xyz_c - a.xyz_c for a, b in zip(self.xsecs[:-1], self.xsecs[1:])]
+        known = [np.known_value(step) for step in steps]
+        has_length = [k is None or bool(np.any(k != 0)) for k in known]
+        curved = curved_intervals([xsec.crease for xsec in self.xsecs], has_length)
+        h = [np.linalg.norm(step) if l else 1.0 for step, l in zip(steps, has_length)]
+        return h, curved, has_length
+
+    def _xsec_on_curve(self, curve: tuple, index: int, u: float) -> "FuselageXSec":
+        """The cross-section at the fraction `u` of the section `index` of a smooth loft; see `_curve_of_loft()`."""
+        from aerosandbox.geometry._loft import weights
+
+        w = weights(*curve, index, u)
+        stacked = self._stack_xsecs()
+        return FuselageXSec(
+            xyz_c=blend(w, stacked.xyz_c),
+            xyz_normal=blend(w, stacked.compute_frame()[0]),
+            width=blend(w, stacked.width),
+            height=blend(w, stacked.height),
+            shape=blend(w, stacked.shape),
+            xyz_up=None if stacked.xyz_up is None else blend(w, stacked.xyz_up),
+            analysis_specific_options=self.xsecs[index].analysis_specific_options,
+        )
+
+    def _integrate_on_curve(self, sectional, integrand: Callable):
+        """
+        A value for each section, as `sectional`, but for the sections of a smooth loft that curve, the integral of
+        `integrand(xsec, w)` along them by the fraction of the section, where `xsec` is the cross-section at a point
+        of the curve, and `w` the weights of the cross-sections in its derivative by that fraction. By Gauss
+        quadrature with 5 points, exact for polynomials of degree 9.
+        """
+        curve = self._curve_of_loft()
+        if curve is None or not any(curve[1]):
+            return sectional
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, weights
+
+        values = []
+        for i, curved in enumerate(curve[1]):
+            if not curved:
+                values.append(sectional[i])
+                continue
+            total = 0.0
+            for u, g in zip(GAUSS_NODES, GAUSS_WEIGHTS):
+                w = weights(*curve, i, u, derivative=True)
+                total = total + g * integrand(self._xsec_on_curve(curve, i, u), w)
+            values.append(total)
+        return np.stack(values)
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -1071,6 +1201,7 @@ class FuselageXSec(AeroSandboxObject):
         shape: float = 2.0,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
         xyz_up: np.ndarray | Sequence[float] | None = None,
+        crease: bool = False,
     ):
         """
         Define a new Fuselage cross-section.
@@ -1169,6 +1300,10 @@ class FuselageXSec(AeroSandboxObject):
             (only its part across the normal counts). None (the default): as close to the z-axis as the normal lets it
             be, with the `width` horizontal. A fuselage turned by a frame gets one, so that a cross-section of any
             outline turns with it: a nacelle on a wing with dihedral.
+        crease : bool
+            Whether the surface of a smooth loft (`Fuselage(loft="smooth")`) has a crease here: the intervals next to
+            this cross-section are straight, and the curves beyond meet them tangentially. In a straight loft, every
+            cross-section is a crease.
         """
         ### Set defaults
         if xyz_c is None:
@@ -1205,8 +1340,10 @@ class FuselageXSec(AeroSandboxObject):
         self.shape = shape
         self.analysis_specific_options = analysis_specific_options
         self.xyz_up = None if xyz_up is None else np.array(xyz_up)
+        self.crease = crease
 
-    xyz_up = None  # Objects from old files don't have it
+    xyz_up = None  # Objects from old files don't have these
+    crease = False
 
     def __repr__(self) -> str:
         return f"FuselageXSec (xyz_c: {self.xyz_c}, width: {self.width}, height: {self.height}, shape: {self.shape})"
