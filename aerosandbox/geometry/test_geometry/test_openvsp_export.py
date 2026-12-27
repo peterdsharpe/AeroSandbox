@@ -221,14 +221,17 @@ def test_wing(roll):
             [np.tand(sweep), np.cosd(dihedral), np.sind(dihedral)]
         )
         points.append(point)
+    # A wing that runs toward -y is written from its other end, as its frames run (in 4.x, it was upside down)
+    order = -1 if wing._is_turned_over() else 1
     assert np.stack(points) == pytest.approx(
-        np.stack([xsec.xyz_le for xsec in wing.xsecs])
+        np.stack([xsec.xyz_le for xsec in wing.xsecs[::order]])
     )
-    assert get("Dihedral") == pytest.approx([0, 90 - np.arctan2d(0.3, 2.8)])
-    assert get("Root_Chord") == [1.1, 0.8]
-    assert get("Tip_Chord") == [0.8, 0.3]
+    assert get("Dihedral") == pytest.approx([0, order * (90 - np.arctan2d(0.3, 2.8))])
+    chords = [1.1, 0.8, 0.3][::order]
+    assert get("Root_Chord") == chords[:-1]
+    assert get("Tip_Chord") == chords[1:]
     twists = _get_parm_vals(script, "Twist")
-    assert [twists[f"XSec_{i}"] for i in range(3)] == [3, 1, -2]
+    assert [twists[f"XSec_{i}"] for i in range(3)] == [3, 1, -2][::order]
     # Both are at the leading edge
     for parm in ("Twist_Location", "Sweep_Location"):
         assert set(_get_parm_vals(script, parm).values()) == {0}
@@ -240,7 +243,7 @@ def test_wing(roll):
         for block in re.findall(r"array<vec3d> \w+ = \{(.*?)\}", script, re.DOTALL)
     ]
     assert len(sides) == 2 * len(wing.xsecs)
-    for xsec, upper, lower in zip(wing.xsecs, sides[0::2], sides[1::2]):
+    for xsec, upper, lower in zip(wing.xsecs[::order], sides[0::2], sides[1::2]):
         assert upper[::-1] == pytest.approx(xsec.airfoil.upper_coordinates(), abs=1e-7)
         assert lower == pytest.approx(xsec.airfoil.lower_coordinates(), abs=1e-7)
 

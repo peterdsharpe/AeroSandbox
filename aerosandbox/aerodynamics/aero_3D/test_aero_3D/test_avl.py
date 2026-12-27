@@ -830,3 +830,60 @@ def test_neighboring_control_surfaces_in_avl():
         run([flap], [], [], []) + run([], [aileron], [], []) + run([], [], [], [flap]),
         abs=1e-4,
     )
+
+
+def _left_panel(order=1):
+    """A left wing with dihedral, a cambered airfoil, washout and a flap on its inner section."""
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=[0.1 * y, -y, 0.05 * y],
+            chord=0.2 - 0.1 * y,
+            twist_deg=3 - 4 * y,
+            airfoil=asb.Airfoil("naca4412"),
+        )
+        for y in (0, 0.5, 1)
+    ]
+    xsecs[0].control_surfaces = [asb.ControlSurface(name="flap", deflection_deg=5)]
+    return asb.Airplane(
+        wings=[asb.Wing(name="Left", xsecs=xsecs)], s_ref=0.15, c_ref=0.15, b_ref=1
+    )
+
+
+def test_left_wing_is_written_from_its_tip(tmp_path):
+    """
+    AVL turns the incidence (Ainc) and the controls about the axis from each section to the next, so a wing that runs
+    toward -y is written from its tip, toward +y. Then Ainc is the twist, and the file gives back the same wing.
+    """
+    airplane = _left_panel()
+    text = asb.AVL(airplane, op_point=None).write_avl()
+    lines = [line.split("!")[0].split() for line in text.split("\n") if line and line[0] != "#"]
+    sections = [lines[i + 1] for i, line in enumerate(lines) if line == ["SECTION"]]
+    assert [float(s[1]) for s in sections] == [-1, -0.5, 0]
+    assert [float(s[4]) for s in sections] == [-1, 1, 3]
+    controls = [i for i, line in enumerate(lines) if line == ["CONTROL"]]
+    starts = [i for i, line in enumerate(lines) if line == ["SECTION"]]
+    assert starts[1] < controls[0] < starts[2] < controls[1]  # On the inner section, now the last one
+
+    path = tmp_path / "left.avl"
+    airplane.export_AVL(path)
+    (wing,) = asb.Airplane.from_AVL(path).wings
+    (given,) = airplane.wings
+    assert wing.mesh_body()[0] == pytest.approx(given._reversed().mesh_body()[0], abs=1e-5)
+    assert [surf.deflection_deg for x in wing.xsecs for surf in x.control_surfaces] == [5]
+    assert wing.xsecs[1].control_surfaces[0].name == "flap"
+
+
+@requires_avl
+def test_left_wing_in_avl():
+    """In AVL, a left wing has the lift of the right one, and the opposite roll, as in `VortexLatticeMethod`."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
+    left = _left_panel()
+    right = left.copy()
+    for xsec in right.wings[0].xsecs:
+        xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
+    avl_left, avl_right = (asb.AVL(a, op_point, timeout=60).run() for a in (left, right))
+    vlm = asb.VortexLatticeMethod(left, op_point, spanwise_resolution=8).run()
+    assert avl_left["CL"] > 0.5
+    for key, sign in dict(CL=1, Cm=1, Cl=-1, Cn=-1).items():
+        assert avl_left[key] == pytest.approx(sign * avl_right[key], rel=1e-3, abs=1e-4), key
+        assert avl_left[key] == pytest.approx(vlm[key], rel=0.05, abs=0.005), key

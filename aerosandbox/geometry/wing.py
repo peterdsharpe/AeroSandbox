@@ -51,9 +51,13 @@ class Wing(AeroSandboxObject):
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
 
-    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
-    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
-    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
+    The upper side of the airfoils, the twist (positive nose-up) and the control deflections (positive trailing edge down)
+    do not depend on the order of the cross-sections: the wing's axes point the way that it runs from its first
+    cross-section to its last, or the opposite way if that is toward -y. So the upper side is up on a wing that runs to
+    either side, and on the left of a fin (one with no extent in y), drawn upward or downward. Along the wing, these axes
+    turn with its span: where it folds back (as on the upper wing of a box wing, drawn as one wing with the lower one),
+    the upper side is on the bottom. A wing whose direction passes through vertical (a fin whose cant passes 90
+    degrees) turns over there.
     """
 
     def __init__(
@@ -298,9 +302,13 @@ class Wing(AeroSandboxObject):
     def _in_file_axes(self, program: str) -> "Wing":
         """
         This wing as files (AVL, XFLR5, OpenVSP) describe wings: untwisted chords along the x-axis, twisted about the span
-        in the YZ plane. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie
-        in the planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
+        in the YZ plane, with its cross-sections in the order of the y-axes of its frames (from -y to +y, or upward), as
+        files take the twist (positive about the axis from each section to the next) and the side of the airfoil that is
+        up. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie in the
+        planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
         """
+        if self._is_turned_over():
+            return self._reversed()._in_file_axes(program)
         if self._x_axis is None:
             return self
         new = self.copy()
@@ -323,6 +331,20 @@ class Wing(AeroSandboxObject):
                 "back into these planes.",
                 stacklevel=3,
             )
+        return new
+
+    def _reversed(self) -> "Wing":
+        """
+        The same wing, with its cross-sections in the opposite order. A control surface moves to the cross-section where
+        its section now starts.
+        """
+        new = self.copy()
+        new.xsecs = new.xsecs[::-1]
+        surfaces = [xsec.control_surfaces for xsec in new.xsecs]
+        for xsec, surfs in zip(new.xsecs, surfaces[1:] + [[]]):
+            xsec.control_surfaces = surfs
+        if new._span_sign_given is not None:
+            new._span_sign_given = -new._span_sign_given
         return new
 
     def __repr__(self) -> str:
@@ -2461,18 +2483,16 @@ class WingXSec(AeroSandboxObject):
         chord : Scalar
             Chord of the wing at this cross-section.
         twist_deg : Scalar
-            Twist angle, in degrees, as defined about the leading edge.
+            Twist angle about the leading edge, positive nose-up [degrees], whatever the order of the cross-sections.
 
-            The twist axis is computed with the following procedure:
-
-            * The quarter-chord point of this WingXSec and the following one are identified.
-
-            * A line is drawn connecting them, and it is normalized to a unit direction
-              vector.
-
-            * That direction vector is projected onto the geometry Y-Z plane.
-
-            * That direction vector is now the twist axis.
+            The twist axis is the direction of the span there, in the Y-Z plane (halfway between the sections on
+            both sides), pointing toward +y: the way that the wing as a whole runs from its first cross-section to
+            its last, or the opposite way if that is toward -y (or, for a wing with no extent in y, such as a fin,
+            downward). The upper side of the airfoil and positive deflections of the control surfaces (trailing edge
+            down) follow the same axes. So a left wing, given from root to tip, is the left half of a symmetric
+            wing, and a fin is the same drawn upward or downward. (In 4.x, the axis ran from each section to the
+            next, so a wing that ran toward -y was upside down.) A wing that a frame turns keeps the axes that it
+            has in its own axes, and so does a deformed wing.
         airfoil : Airfoil | None
             Airfoil associated with this cross-section. [aerosandbox.Airfoil]
         control_surfaces : list["ControlSurface"] | None
@@ -2675,7 +2695,8 @@ class ControlSurface(AeroSandboxObject):
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
         deflection_deg : float
-            Control deflection, in degrees. Downwards-positive.
+            Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
+            (see `Wing`), whatever the order of the cross-sections.
         hinge_point : float
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.

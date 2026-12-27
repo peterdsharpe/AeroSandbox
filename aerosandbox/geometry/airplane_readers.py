@@ -768,11 +768,25 @@ def _build_AVL_surface(
                     f"the control '{name}' has no effect (also in AVL), as no neighboring SECTION has it.",
                 )
 
-    return Wing(
+    wing = Wing(
         name=part["name"],
         xsecs=xsecs,
         analysis_specific_options={analysis: part["options"]},
     )
+    if wing._is_turned_over():
+        # AVL turns the incidence and the controls about the axis from each section to the next, which runs toward
+        # -y here, and its camber is on the side of that axis's normal: so the surface is upside down in AeroSandbox's
+        # frames, whose y-axes run toward +y.
+        for xsec in xsecs:
+            xsec.twist_deg = -xsec.twist_deg
+            if abs(xsec.airfoil.max_camber()) > 1e-6:
+                xsec.airfoil = Airfoil(
+                    f"{xsec.airfoil.name} (upside down)",
+                    xsec.airfoil.coordinates[::-1] * np.array([1, -1]),
+                )
+            for surface in xsec.control_surfaces:
+                surface.deflection_deg = -surface.deflection_deg
+    return wing
 
 
 def _mirror_AVL_surface(
