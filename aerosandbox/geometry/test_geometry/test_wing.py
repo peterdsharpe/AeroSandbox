@@ -184,7 +184,7 @@ def test_a_left_wing_is_the_mirror_image_of_the_right_one():
         left_mass = wing.mass_properties(density=1, areal_density=1)
         assert left_mass.mass == pytest.approx(mass.mass)
         assert left_mass.xyz_cg == pytest.approx(np.array(mass.xyz_cg) * mirror)
-        faces, get_points = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
+        faces, get_points, _ = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
         a, b, c = (get_points(wing)[faces[:, i]] for i in range(3))
         assert np.sum(a * np.cross(b, c)) / 6 == pytest.approx(right.volume(), rel=2e-2)
 

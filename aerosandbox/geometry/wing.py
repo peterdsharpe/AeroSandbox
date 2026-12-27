@@ -2022,9 +2022,10 @@ class Wing(AeroSandboxObject):
         return [right]
 
     @on_pieces
-    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
+    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable, np.ndarray]:
         """
-        Return triangles that cover this wing, and a function that computes their points; see `ClosedSurface`.
+        Return triangles that cover this wing, a function that computes their points, and for each triangle 0, as a
+        wing has no open ends; see `ClosedSurface`.
 
         Parameters
         ----------
@@ -2038,7 +2039,8 @@ class Wing(AeroSandboxObject):
             bodies = wing._get_bodies()
             return np.concatenate([f(body) for (_, f), body in zip(skins, bodies)])
 
-        return np.concatenate([f + i for (f, _), i in zip(skins, starts)]), get_points
+        faces = np.concatenate([f + i for (f, _), i in zip(skins, starts)])
+        return faces, get_points, np.zeros(len(faces), dtype=int)
 
     def _closed_skin_of_body(self, size: float) -> tuple[np.ndarray, Callable]:
         """Do what `_closed_skin()` does, for one body."""
