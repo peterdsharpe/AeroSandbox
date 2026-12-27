@@ -1264,7 +1264,9 @@ def test_tapered_wing_with_changing_airfoils_and_twist():
     tip_chord = opti.variable(0.3, lower_bound=0.1, upper_bound=1)
     tip_twist = opti.variable(-4.0, lower_bound=-8, upper_bound=8)
     aero = run(make_airplane(tip_chord, tip_twist))
-    opti.subject_to(aero["CL"] == 0.4)
+    # CL 0.5 is reachable within the bounds: with washout's basic load spread by the lifting line, the lowest CL here
+    # is 0.42 (chord 1, twist -8; AVL 0.37), where the strips' own response gave 0.25
+    opti.subject_to(aero["CL"] == 0.5)
     opti.minimize(aero["CD"] + aero["Cm"] ** 2)
     solution = opti.solve(verbose=False)
     again = run(make_airplane(solution(tip_chord), solution(tip_twist)))
