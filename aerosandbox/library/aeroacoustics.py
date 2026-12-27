@@ -467,6 +467,24 @@ def _directivity_low(mach, theta_deg, phi_deg):
     ) ** 4
 
 
+def _directivities_from_direction(mach, direction, frequency, chord, speed_of_sound):
+    """
+    RP-1218 eqs. B1 and B2 in terms of the direction (n_x, n_y, n_z) to the observer in the section's axes: with
+    cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (1 - n_x^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = n_z^2 / (1 + n_x)
+    exactly, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. The first has no limit on the ray ahead of the leading edge, n_x =
+    -1, so it is regularized there by the chord's scale, 1 / (k c), with k the acoustic wavenumber of the band.
+    """
+    n_x, _, n_z = direction
+    wavenumber_times_chord = 2 * np.pi * frequency * chord / speed_of_sound
+    high = (
+        n_z**2
+        / (1 + n_x + 1 / wavenumber_times_chord)
+        / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
+    )
+    low = n_z**2 / (1 + mach * n_x) ** 4
+    return high, low
+
+
 def airfoil_self_noise(
     frequency: ArrayLike,
     velocity: ArrayLike,
@@ -481,6 +499,7 @@ def airfoil_self_noise(
     distance: ArrayLike,
     theta_deg: ArrayLike = 90.0,
     phi_deg: ArrayLike = 90.0,
+    direction: tuple[ArrayLike, ArrayLike, ArrayLike] | None = None,
     tripped: bool = True,
     tip_alpha_deg: ArrayLike | None = None,
     trailing_edge_thickness: ArrayLike | None = None,
@@ -532,6 +551,8 @@ def airfoil_self_noise(
     joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
     Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
     width.
+    Given as a `direction`, the high-frequency directivity is also smoothed ahead of the leading edge, where BPM's form
+    has no limit: see `direction`.
 
     Parameters
     ----------
@@ -562,6 +583,18 @@ def airfoil_self_noise(
     theta_deg : ArrayLike
         The angle between the chord line downstream of the trailing edge and the observer [deg]: 90 is beside the
         airfoil, 180 upstream. RP-1218's Theta_e (appendix B).
+    direction : tuple[ArrayLike, ArrayLike, ArrayLike] | None
+        Instead of `theta_deg` and `phi_deg`, the unit vector (n_x, n_y, n_z) from the trailing edge to the observer in
+        RP-1218's axes of the section: along the chord downstream, along the span, and normal to the chord, towards
+        the suction side at positive angles. BPM's directivities are then exactly n_z^2 / (1 + n_x) and n_z^2 (times
+        their convective factors), which are C-infinity in the direction, unlike the angles, except on the ray ahead of
+        the leading edge, n_x = -1, where the first has no limit: it goes from 0 to 2 by the direction from which the ray
+        is approached, and it is the loudest direction. There, this takes n_z^2 / (1 + n_x + 1 / (k c)), with the
+        acoustic wavenumber k = 2 pi f / c0 of the band and the chord c: a choice, for Peter's rule that results be
+        C^1, with the scale of a finite chord, which back-scatters from its leading edge where k c (1 + n_x) is not
+        large. It is C-infinity and BPM's form as k c grows. Its effect: 10 log10(1 + 1 / (k c (1 + n_x))) dB lower
+        than BPM's high-frequency directivity, so 0.4 dB lower beside the airfoil (n_x = 0) at k c = 10 (about 18 kHz
+        for a 3 cm chord), 1.3 dB at k c = 3, and much more within a few degrees of that ray.
     phi_deg : ArrayLike
         The angle between the span and the observer's projection on the plane normal to the chord [deg]: 90 is in the
         plane of the section. RP-1218's Phi_e.
@@ -577,7 +610,7 @@ def airfoil_self_noise(
         never confirmed by measurements, and isn't given.
     trailing_edge_thickness : ArrayLike | None
         If given, the thickness h of a blunt trailing edge [m], and the result also has its vortex-shedding noise
-        (RP-1218 eqs. 70 to 82). Must be positive: leave it out for a sharp trailing edge.
+        (RP-1218 eqs. 70 to 82). Zero gives no bluntness noise, which goes to zero smoothly (at least as h^3) as h does.
     trailing_edge_angle_deg : ArrayLike | None
         With `trailing_edge_thickness`, the angle between the upper and lower surfaces just upstream of the trailing
         edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form is between 0 and 14 degrees.
@@ -639,6 +672,14 @@ def airfoil_self_noise(
             )
         trailing_edge_thickness = np.adopt(trailing_edge_thickness)
         trailing_edge_angle_deg = np.adopt(trailing_edge_angle_deg)
+        if np.is_number(trailing_edge_angle_deg) and onp.any(
+            (onp.asarray(trailing_edge_angle_deg) < 0)
+            | (onp.asarray(trailing_edge_angle_deg) > 14)
+        ):
+            warnings.warn(
+                "The trailing edge angle is outside BPM's 0 to 14 degrees: its bluntness noise is extrapolated.",
+                stacklevel=2,
+            )
     mach = velocity / speed_of_sound
     reynolds_number = velocity * chord / kinematic_viscosity
     alpha0_deg = _alpha0_deg(mach)
@@ -652,8 +693,17 @@ def airfoil_self_noise(
             "blended into, or is, that of BPM's model of stalled flow.",
             stacklevel=2,
         )
-    directivity_high = _directivity_high(mach, theta_deg, phi_deg)
-    directivity_low = _directivity_low(mach, theta_deg, phi_deg)
+    if direction is None:
+        directivity_high = _directivity_high(mach, theta_deg, phi_deg)
+        directivity_low = _directivity_low(mach, theta_deg, phi_deg)
+    else:
+        directivity_high, directivity_low = _directivities_from_direction(
+            mach,
+            tuple(map(np.adopt, direction)),
+            frequency,
+            chord,
+            speed_of_sound,
+        )
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
@@ -797,16 +847,19 @@ def airfoil_self_noise(
 
     ### Blunt trailing edge, vortex shedding: eqs. 70 to 82
     if trailing_edge_thickness is not None:
+        # A sharp trailing edge (h = 0) has none: the mean square goes to zero at least as h^3, so 0 there matches its
+        # value and its slope. (The other branch takes h = 1 there, which keeps its derivatives finite.)
+        blunt = trailing_edge_thickness > 0
+        h = np.where(blunt, trailing_edge_thickness, 1)
         x = np.log10(
-            2
-            * trailing_edge_thickness
-            / (displacement_thickness_pressure + displacement_thickness_suction)
+            2 * h / (displacement_thickness_pressure + displacement_thickness_suction)
         )
-        eta = np.log10(
-            frequency * trailing_edge_thickness / velocity
-        ) - _log10_St3_peak(x, trailing_edge_angle_deg)
-        mean_squares["bluntness"] = (
-            trailing_edge_thickness
+        eta = np.log10(frequency * h / velocity) - _log10_St3_peak(
+            x, trailing_edge_angle_deg
+        )
+        mean_squares["bluntness"] = np.where(
+            blunt,
+            h
             * mach**0.5
             * scale
             * directivity_high
@@ -814,7 +867,8 @@ def airfoil_self_noise(
             ** (
                 (_G4(x, trailing_edge_angle_deg) + _G5(eta, x, trailing_edge_angle_deg))
                 / 10
-            )
+            ),
+            0,
         )
 
     mean_squares["total"] = sum(mean_squares.values())

@@ -431,7 +431,7 @@ def test_number_of_harmonics():
             analysis=analysis,
             analysis_results=aero,
             observer_positions=observers,
-            azimuth_resolution=2,  # The broadband noise isn't tested here
+            broadband=False,
             **options,
         ).run()["tonal_OASPL"]
         for options in ({}, {"n_harmonics": 40})
@@ -524,6 +524,144 @@ def test_broadband_derivatives(library):
             [np.gradient_of(lambda x: levels(x)[i], x0) for i in range(2)]
         )
     assert np.get_value(slopes) == pytest.approx(expected, rel=1e-6, abs=1e-8)
+
+
+@pytest.mark.filterwarnings("ignore:The angle of attack")
+def test_broadband_on_the_axis_against_one_section():
+    """
+    On the axis in hover, every azimuth has the same geometry, so the broadband noise is B times the sum over the
+    stations of `airfoil_self_noise()` at that geometry: a check of the section's axes, against a direct call.
+    """
+    analysis = hovering_rotor(3)
+    aero = analysis.run()
+    height = 2.0  # Below the rotor, which blows downwards
+    noise = asb.RotorNoise(
+        analysis, observer_positions=[[0, 0, -height]], analysis_results=aero
+    ).run()
+    atmosphere = asb.Atmosphere()
+    r, chord, twist = aero["r"], aero["chord"], np.radians(aero["twist_deg"])
+    # From the trailing edge, 0.75 chords behind the quarter chord along -(cos(twist) e_phi + sin(twist) e_axis), to
+    # the observer: components along e_axis, e_phi and e_r
+    to_observer = np.stack(
+        [-height + 0.75 * chord * np.sin(twist), 0.75 * chord * np.cos(twist), -r]
+    )
+    distance = np.linalg.norm(to_observer, axis=0)
+    n_axis, n_phi, n_r = to_observer / distance
+    doppler = 1 - analysis.rpm * np.pi / 30 * r / atmosphere.speed_of_sound() * n_phi
+    airfoil = analysis.propeller.xsecs[0].airfoil
+    interpolate, difference = analysis._station_matrices()
+    span = difference @ np.array([xsec.radius for xsec in analysis.propeller.xsecs])
+    alpha = aero["alpha_deg"] - rotor_noise._zero_lift_angle_deg(airfoil)
+    layers = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=aero["alpha_deg"],
+        Re=aero["Re"],
+        mach=aero["mach"],
+        model_size="small",
+    )
+    theta_u, H_u = layers["upper_bl_theta_31"] * chord, layers["upper_bl_H_31"]
+    theta_l, H_l = layers["lower_bl_theta_31"] * chord, layers["lower_bl_H_31"]
+    expected = 0
+    for i in range(len(r)):
+        section = aeroacoustics.airfoil_self_noise(
+            noise["band_frequency"] * doppler[i],
+            velocity=aero["velocity"][i],
+            chord=chord[i],
+            span=span[i],
+            alpha_deg=alpha[i],
+            displacement_thickness_pressure=H_l[i] * theta_l[i],
+            displacement_thickness_suction=H_u[i] * theta_u[i],
+            boundary_layer_thickness_pressure=theta_l[i] * (3.15 + 1.72 / (H_l[i] - 1))
+            + H_l[i] * theta_l[i],
+            boundary_layer_thickness_suction=theta_u[i] * (3.15 + 1.72 / (H_u[i] - 1))
+            + H_u[i] * theta_u[i],
+            distance=distance[i],
+            direction=(
+                -np.sin(twist[i]) * n_axis[i] - np.cos(twist[i]) * n_phi[i],
+                n_r[i],
+                np.cos(twist[i]) * n_axis[i] - np.sin(twist[i]) * n_phi[i],
+            ),
+            tripped=True,
+            tip_alpha_deg=alpha[i] * (i == len(r) - 1),
+            trailing_edge_thickness=airfoil.TE_thickness * chord[i],
+            trailing_edge_angle_deg=airfoil.TE_angle_deg(),
+            speed_of_sound=atmosphere.speed_of_sound(),
+            kinematic_viscosity=atmosphere.kinematic_viscosity(),
+        )
+        expected = expected + doppler[i] * section["mean_square_pressure"]["total"]
+    assert noise["broadband_mean_square"][0] == pytest.approx(3 * expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("ahead", [True, False])
+def test_directivity_smooth_on_the_chord_line(ahead):
+    """
+    BPM's high-frequency directivity in terms of the direction, n_z^2 / (1 + n_x): C-infinity behind the trailing edge,
+    and, with the chord's scale, ahead of the leading edge too, where BPM's own form has no limit. Slopes across the
+    chord line from both sides agree, and the PyTorch slope equals them; and the curvature stays bounded on a path that
+    passes 1e-4 radians from the chord line, where that of BPM's own form is of order 1e8.
+    """
+    torch = pytest.importorskip("torch")
+    sign = -1.0 if ahead else 1.0
+
+    def mean_square(s):
+        n = np.stack([sign + 0 * s, 1e-4 + 0 * s, s])
+        n = n / np.sum(n**2) ** 0.5
+        result = aeroacoustics.airfoil_self_noise(
+            np.array([2000.0, 8000.0]),
+            velocity=40.0,
+            chord=0.05,
+            span=0.1,
+            alpha_deg=4.0,
+            displacement_thickness_pressure=4e-4,
+            displacement_thickness_suction=8e-4,
+            boundary_layer_thickness_pressure=3e-3,
+            boundary_layer_thickness_suction=5e-3,
+            distance=1.0,
+            direction=(n[0], n[1], n[2]),
+        )
+        return np.sum(result["mean_square_pressure"]["total"])
+
+    h = 1e-6
+    scale = mean_square(0.1) / 0.1
+    curvature = (mean_square(1e-4) - 2 * mean_square(0.0) + mean_square(-1e-4)) / 1e-8
+    assert abs(curvature) < 100 * mean_square(0.1) / 0.1**2
+    for s in (0.0, 0.01):
+        left = (mean_square(s) - mean_square(s - h)) / h
+        right = (mean_square(s + h) - mean_square(s)) / h
+        x = torch.tensor(s, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(mean_square(x), x)
+        assert left == pytest.approx(right, rel=1e-3, abs=1e-4 * scale)
+        assert slope.item() == pytest.approx(
+            (left + right) / 2, rel=1e-3, abs=1e-4 * scale
+        )
+
+
+def test_bluntness_smooth_to_a_sharp_trailing_edge():
+    """Bluntness noise goes to zero with the trailing edge's thickness h, at least as h^3, with no NaN at h = 0."""
+    torch = pytest.importorskip("torch")
+
+    def mean_square(h):
+        result = aeroacoustics.airfoil_self_noise(
+            np.array([5000.0, 20000.0]),
+            velocity=40.0,
+            chord=0.05,
+            span=0.1,
+            alpha_deg=4.0,
+            displacement_thickness_pressure=4e-4,
+            displacement_thickness_suction=8e-4,
+            boundary_layer_thickness_pressure=3e-3,
+            boundary_layer_thickness_suction=5e-3,
+            distance=1.0,
+            trailing_edge_thickness=h,
+            trailing_edge_angle_deg=10.0,
+        )
+        return np.sum(result["mean_square_pressure"]["bluntness"])
+
+    assert mean_square(0.0) == 0
+    assert mean_square(1e-6) < 1e-6 * mean_square(1e-4)
+    assert mean_square(2e-6) / mean_square(1e-6) > 2**3
+    h = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+    (slope,) = torch.autograd.grad(mean_square(h), h)
+    assert slope.item() == 0
 
 
 def test_broadband_smooth_across_zero_angle():
@@ -705,7 +843,7 @@ def test_against_zawodny_2016():
         analysis=zawodny_2016_analysis(),
         observer_positions=observers,
         n_harmonics=1,
-        azimuth_resolution=2,  # The broadband noise isn't tested here
+        broadband=False,
     ).run()
     error = noise["tone_SPL"][:, 0, :].T - measured
     assert np.mean(error) == pytest.approx(-1.2, abs=0.1)
@@ -713,7 +851,6 @@ def test_against_zawodny_2016():
     assert np.max(error) == pytest.approx(0.2, abs=0.1)
 
 
-@pytest.mark.filterwarnings("ignore:The angle of attack")
 def test_broadband_against_zawodny_2016():
     """
     The broadband noise at 1.905 m and 45 degrees below the plane (Fig. 18), and the overall levels at the five
@@ -736,17 +873,21 @@ def test_broadband_against_zawodny_2016():
     aero = analysis.run()
     theta = np.radians([45, 22.5, 0, -22.5, -45])
     observers = 1.905 * np.stack([np.cos(theta), 0 * theta, np.sin(theta)], axis=1)
-    spectrum = asb.RotorNoise(
-        analysis,
-        observer_positions=observers[-1:],
-        analysis_results=aero,
-        band_frequencies=aeroacoustics.third_octave_band_centers(630, 31500),
-    ).run()["broadband_SPL"][0]
+    with pytest.warns(
+        UserWarning, match="stall angle"
+    ):  # Most of the blade is near or past BPM's stall
+        spectrum = asb.RotorNoise(
+            analysis,
+            observer_positions=observers[-1:],
+            analysis_results=aero,
+            band_frequencies=aeroacoustics.third_octave_band_centers(630, 31500),
+        ).run()["broadband_SPL"][0]
     error = spectrum - measured_spectrum
-    assert np.mean(error) == pytest.approx(-6.5, abs=0.1)
-    assert np.sqrt(np.mean(error**2)) == pytest.approx(9.0, abs=0.1)
-    noise = asb.RotorNoise(
-        analysis, observer_positions=observers, analysis_results=aero
-    ).run()
-    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-3.3, abs=0.1)
-    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-4.3, abs=0.1)
+    assert np.mean(error) == pytest.approx(-11.2, abs=0.1)
+    assert np.sqrt(np.mean(error**2)) == pytest.approx(14.9, abs=0.1)
+    with pytest.warns(UserWarning, match="stall angle"):
+        noise = asb.RotorNoise(
+            analysis, observer_positions=observers, analysis_results=aero
+        ).run()
+    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-4.7, abs=0.1)
+    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-7.7, abs=0.1)
