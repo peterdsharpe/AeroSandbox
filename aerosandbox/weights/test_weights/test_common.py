@@ -375,6 +375,7 @@ def test_load_in_new_session(tmp_path):
 # saved as data. Only list tools here. A class that holds a design or results, such as those of an
 # analysis, should inherit from `asb.AeroSandboxObject` instead.
 _NOT_OBJECTS = {
+    "AeroSandboxFutureWarning",
     "Array",
     "BlackBox",
     "CasadiEngine",
