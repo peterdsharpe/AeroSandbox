@@ -2908,3 +2908,19 @@ def test_fin_on_the_root_of_a_twisted_tail():
     for twist_deg, taper in ((-1.0, 1.0), (-1.0, 0.6), (2.0, 0.6)):
         aero = asb.AeroBuildup(_tail_and_fin(twist_deg=twist_deg, taper=taper), op).run()
         assert aero["CY"] == pytest.approx(flat["CY"], rel=0.02)
+
+
+@pytest.mark.parametrize("y_fin", [0.0, 0.3])
+def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
+    """
+    In an optimization, a fin on a tail has the same model as with numbers (`trefftz_wake._tee_layouts`: which panel of
+    the tail it sits on comes from the initial guess, and its place from the geometry): at the initial guess, the
+    results are those of the same airplane with numbers. Before, the tail kept its panels without a vertex at the fin's
+    root with geometry as variables: with the fin at 0.3 of the tail's semi-span, the lift was twice that with numbers.
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    with_numbers = asb.AeroBuildup(_tail_and_fin(y_fin, twist_deg=-1.0, taper=0.6), op).run()
+    opti = asb.Opti()
+    aero = asb.AeroBuildup(_tail_and_fin(y_fin, twist_deg=-1.0, taper=0.6, v=lambda x: opti.variable(init_guess=x)), op).run()
+    for key in ("CL", "CY", "Cl", "Cm", "Cn"):
+        assert opti.debug.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-10, abs=1e-12)

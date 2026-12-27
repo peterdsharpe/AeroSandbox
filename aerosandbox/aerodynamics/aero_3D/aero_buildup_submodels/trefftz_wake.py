@@ -188,9 +188,11 @@ class _WingPanels:
         self.angle_of = None
         sides = [1, -1] if wing.symmetric else [1]
         if not self.n_splits:  # Today's panels: cosine spacing over the whole wing, independent of its sections
-            u = onp.linspace(0, 1, n + 1)
-            for index, angle in tee or ():  # Vertices at a T, at these angles u (`_tee_layouts`)
-                u[index] = angle
+            u = u_0 = onp.linspace(0, 1, n + 1)
+            middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
+            if tee:  # Vertices at a T, at these angles u (`_tee_layouts`; formulas of the geometry, which may be variables)
+                angles = dict(tee)
+                u = _stack([angles.get(index, u[index]) for index in range(n + 1)], like=next(iter(angles.values())))
             middle_u = (u[1:] + u[:-1]) / 2
             fractions, middle_fractions = spacing(u), spacing(middle_u)
             k = n
@@ -202,9 +204,9 @@ class _WingPanels:
             mid = (n_xsecs - 1) // 2 if (not wing.symmetric and may_have_two_halves and half is None and n_xsecs % 2 == 1 and all_spans) else None
             if mid is not None:
                 m = positions[mid]
-                for name, v in (("edges", u), ("middles", middle_u)):
-                    left = (v <= 0.5) * 1.0
-                    f = left * m * (1 - onp.cos(onp.pi * v)) + (1 - left) * (m - (1 - m) * onp.cos(onp.pi * v))
+                for name, v, v_0 in (("edges", u, u_0), ("middles", middle_u, middle_u_0)):
+                    left = (v_0 <= 0.5) * 1.0  # (A moved vertex stays on its side: `_tee_layouts`)
+                    f = left * m * (1 - np.cos(onp.pi * v)) + (1 - left) * (m - (1 - m) * np.cos(onp.pi * v))
                     fractions, middle_fractions = (f, middle_fractions) if name == "edges" else (fractions, f)
             edge_positions = positions[0] + (positions[-1] - positions[0]) * fractions
             middle_positions = positions[0] + (positions[-1] - positions[0]) * middle_fractions
@@ -219,7 +221,7 @@ class _WingPanels:
                     ],
                     axis=0,
                 )
-                at_edges, at_middles = on_line(edge_positions, u), on_line(middle_positions, middle_u)
+                at_edges, at_middles = on_line(edge_positions, u_0), on_line(middle_positions, middle_u_0)
             else:
                 at = np.concatenate([edge_positions, middle_positions])
                 at_edges_and_middles = _hat_weights(at, positions) if all_spans else interpolation_matrix(at, positions)
@@ -231,9 +233,9 @@ class _WingPanels:
             self.per_side = n
             self.edge_positions = edge_positions
             if wing.symmetric and are_known_to_be_equal(chained, 0.0):
-                self.angle_of = lambda p: 2 / onp.pi * onp.arcsin(onp.clip(p, 0, 1))
+                self.angle_of = lambda p: 2 / onp.pi * np.arcsin(np.clip(p, 0, 1))
             elif not wing.symmetric and half is None and (two_halves is True or two_halves is False):
-                self.angle_of = lambda p: onp.arccos(1 - 2 * onp.clip(p, 0, 1)) / onp.pi
+                self.angle_of = lambda p: np.arccos(1 - 2 * np.clip(p, 0, 1)) / onp.pi
             self.two_halves = two_halves is True and not wing.symmetric  # Drawn from tip to tip: mirrored vertices
         else:
             # Panels of a wing that folds: n_per_side in each section, cosine spaced at both of its ends (with the
@@ -1153,9 +1155,9 @@ def _joined_plain(
     )
 
 
-def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
+def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]:
     """
-    A vertex of a wing's panels at each T on it (an end of another wing between its ends: a fin on a tail), so that the
+    A vertex of a wing's panels at a T on it (an end of another wing between its ends: a fin on a tail), so that the
     other wing's trailing vortices there meet a vertex and none passes close by a collocation point (a near-singular load,
     which jumped with the number of panels). The panels of a wing come from N panels per side, uniform in an angle u; the
     end is at u_f, between the vertices k and k + 1 (x = N u_f - k in [0, 1)). Two layouts, each with one vertex moved to
@@ -1166,19 +1168,28 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
     which stays, today's layout takes the place of a move, for x <= 1/6 next to the first end (w = S(6 x - 1)) and
     x >= 5/6 next to the last (w = S(6 x - 4)), with the end's trailing vortex at that end in the wing's own equations and
     the wing's at the end in the other's (`_tees_at_vertices`): a moved vertex would leave a narrow panel there, and a
-    fin's lowest collocation points would see the root's vortex next to it. (Where the end is at the vertex there, x = 0,
-    this is today's layout.)
-    Where a T on a symmetric wing's root sits is decided by symmetry: an end on the plane of symmetry is at the root
-    exactly (u_f = 0), whatever the wing's twist, taper or dihedral, with its vortices moved there as next to any end. (A
-    twisted root's quarter chord is off the fin's root in z: the two vortices were a near-singular pair of about 5e-4 of
-    the chord, and a central fin's side force on a tail of -1 degree of twist jumped by a factor of 3 with the number of
-    panels.) The same layout holds on both sides of the root, so the results are C-infinity there; for a flat tail the
-    moves change nothing.
+    fin's lowest collocation points would see the root's vortex next to it.
     A wing drawn from tip to tip counts from its middle, as a symmetric wing does, with both sides' vertices moved: so
-    both drawings have the same panels. Returns the two layouts ({wing: [(vertex, u), ...]}, or {wing: "first" or "last"} for today's layout with the vortices at
-    the vertices) and w; None without a T. Only for today's
-    (plain) panels of a wing whose vertices and ends are numbers (with geometry variables, today's layout stays), and one
-    T per airplane, the first found (more would need 2^n layouts; twin fins on a symmetric tail are one).
+    both drawings have the same panels.
+
+    Where a T on a symmetric wing's root sits is decided by symmetry: an end on the plane of symmetry (its y known to be 0)
+    is at the root exactly (u_f = 0), whatever the wing's twist, taper or dihedral, and its vortices are moved there as
+    next to any end. (A twisted root's quarter chord is off the fin's root in z: the two vortices were a near-singular pair
+    of about 5e-4 of the chord, and a central fin's side force on a tail of -1 degree of twist jumped by a factor of 3
+    with the number of panels.) The same layout holds on both sides of the root, so the results are C-infinity there; for
+    a flat tail the moves change nothing.
+
+    The structure (which end, on which wing, on which of its panels, in which interval k) is decided from the values: in
+    an optimization, from the initial guess, and it holds (as `Wing._span_sign`). The place u_f, x and w follow the
+    geometry by formulas, so that a model with variables gives the same results as with their values. A moved vertex
+    moves by 1 - S(6 |d| - 5) of the way to u_f, with d = N u_f - (its own index): all the way wherever its layout has
+    weight (|d| <= 5/6), and not at all from a panel away, where an optimizer may take the end: so no layout ever has a
+    panel narrower than a sixth of its width.
+
+    Returns [(layout A, layout B, w)] of the first T found, or []; a layout is ({wing: [(vertex, u), ...]}, (wing,)) for
+    moved vertices and moved vortices. One T per airplane (twin fins on a symmetric tail are one). Only for today's (plain)
+    panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
+    plane of symmetry keeps today's layout.
     """
     panels = plain.panels
     for i, pn in enumerate(panels):
@@ -1188,48 +1199,122 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
         n = pn.per_side // 2 if pn.two_halves else pn.per_side  # Per side
         vertices = pn.vertices[: pn.per_side + 1]
         positions = pn.edge_positions
-        if not (np.is_number(vertices) and np.is_number(positions)):
-            continue
-        vertices, positions = onp.asarray(vertices, dtype=float), onp.asarray(positions, dtype=float)
+        # The structure from values (of an optimization: at the initial guess; without values, as of a bare symbol or in
+        # `jax.jit()`, only what is known)
+        vertices_0 = onp.asarray(np.get_value(vertices), dtype=float)
+        a_0, d_0 = vertices_0[:-1, 1:], vertices_0[1:, 1:] - vertices_0[:-1, 1:]
+        a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
         for j, other in enumerate(panels):
             for m, weight in enumerate(plain.tee_ends[j][i]):
-                if are_known_to_be_equal(weight, 0.0) or not np.is_number(weight):
+                if are_known_to_be_equal(weight, 0.0):
                     continue
                 if other.bridge_row is not None:
                     vertex = 0 if m == 0 else (other.n - 1) // 2 + 1
                 else:
                     vertex = 0 if m == 0 else other.n_real
                 end = other.vertices[vertex]
-                if not np.is_number(end):
-                    continue
-                end = onp.asarray(end, dtype=float).ravel()
-                if symmetric and end[1] == 0:
-                    u_f = 0.0  # On the plane of symmetry: at the root
+                y = np.known_value(end[1])
+                if symmetric and y is not None and float(y) == 0.0:
+                    u_f = 0.0  # On the plane of symmetry: at the root (its moves are by the T's weight, whatever it is)
                 else:
+                    end_0 = onp.asarray(np.get_value(end), dtype=float).ravel()
+                    if not (float(np.get_value(weight)) > 0 and onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
+                        continue
                     if symmetric:
-                        end = end * onp.array([1.0, onp.sign(end[1]) or 1.0, 1.0])
+                        side = onp.array([1.0, onp.sign(end_0[1]) or 1.0, 1.0])  # Onto the right side
+                        end, end_0 = end * side, end_0 * side
                     # Its place along this wing: on the nearest panel, in the y-z plane
-                    a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
-                    t = onp.clip(onp.sum((end[1:] - a) * d, axis=1) / (onp.sum(d**2, axis=1) + 1e-300), 0, 1)
-                    p = int(onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1)))
-                    fraction = (positions[p] + t[p] * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
-                    u_f = float(pn.angle_of(fraction))
+                    t_0 = onp.clip(onp.sum((end_0[1:] - a_0) * d_0, axis=1) / (onp.sum(d_0**2, axis=1) + 1e-300), 0, 1)
+                    p = int(onp.argmin(onp.sum((a_0 + t_0[:, None] * d_0 - end_0[1:]) ** 2, axis=1)))
+                    t = np.clip(
+                        ((end[1] - a[p, 0]) * d[p, 0] + (end[2] - a[p, 1]) * d[p, 1]) / (d[p, 0] ** 2 + d[p, 1] ** 2 + 1e-300), 0, 1
+                    )
+                    fraction = (positions[p] + t * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
+                    u_f = pn.angle_of(fraction)
                     if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
-                        u_f = abs(2 * u_f - 1)
-                if pn.two_halves:
-                    move = lambda v: {i: [(n + v, (1 + u_f) / 2), (n - v, (1 - u_f) / 2)]}
-                else:
-                    move = lambda v: {i: [(v, u_f)]}
-                k = min(int(onp.floor(n * u_f)), n - 1)
+                        u_f = np.abs(2 * u_f - 1)
+                u_0 = float(np.get_value(u_f))
+                k = min(int(onp.floor(n * u_0)), n - 1)
                 x = n * u_f - k
+
+                def move(v: int, u_f=u_f) -> tuple[dict, tuple]:
+                    u = v / n + (1 - _flat_step(6 * np.abs(n * u_f - v) - 5)) * (u_f - v / n)  # (Of a side, from the root)
+                    return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ()
+
                 if k == 0:
-                    layouts = ({i: "first"}, move(1), _flat_step(6 * x - 1))
+                    layouts = (({}, (i,)), move(1), _flat_step(6 * x - 1))
                 elif k == n - 1:
-                    layouts = (move(n - 1), {i: "last"}, _flat_step(6 * x - 4))
+                    layouts = (move(n - 1), ({}, (i,)), _flat_step(6 * x - 4))
                 else:
                     layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
-                return layouts[0], layouts[1], float(layouts[2])
-    return None
+                return [layouts]
+    return []
+
+
+def _tee_combinations(layouts: list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]) -> list[tuple[dict, tuple, Scalar]]:
+    """Every combination of the T's layouts (`_tee_layouts`) that has weight, with the product of their weights:
+    (moved vertices, moved vortices, weight)."""
+    combinations = [({}, (), 1.0)]
+    for A, B, w in layouts:
+        combinations = [
+            ({**moves, **layout[0]}, vortices + layout[1], weight * share)
+            for moves, vortices, weight in combinations
+            for layout, share in ((A, 1 - w), (B, w))
+            if not are_known_to_be_equal(share, 0.0)
+        ]
+    return combinations if layouts else []
+
+
+def _tee_blend(
+    wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
+    halves: list | None, pairs: dict | None, chains: tuple | None, combinations: list, folds: list,
+) -> SimpleNamespace:
+    """
+    The plain wake of the layouts of the T's (`_tee_combinations`), blended by their weights as the fold blend does: the
+    induced drag of each strip from the panels of all layouts, each by its weight (R, TR and owners concatenated), and
+    everything else blended. With `panel_folds`, the fold weight of each of these panels, for `AirplaneWake`. With chains,
+    each layout's wake with the wings of all of their segments blended in (`_joined_plain`; whose own panels have today's
+    layout), so that where their weights are 0, as the values of variables may give, the results are those without.
+    """
+    parts = []
+    for moves, vortices, _ in combinations:
+        x = _Wake(
+            wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves, pairs=pairs,
+            chains=chains, tees=moves or None, tee_vortices=vortices or None,
+        )
+        joined = None
+        if chains is not None and chains[0]:
+            joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds)
+        parts.append(joined or SimpleNamespace(
+            R=x.R, TR=x.TR, owners=x.owners, wash=x.wash, F_ratio_equal=x.F_ratio_equal, F_ratio_opposite=x.F_ratio_opposite,
+            spread_equal=x.spread_equal, spread_ruled=x.spread_ruled, cross=x.cross, pair_spread=x.pair_spread,
+            panel_folds=np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, x.panels)]),
+        ))
+    if len(parts) == 1:  # (Its weight is 1)
+        return parts[0]
+    weights = [weight for _, _, weight in combinations]
+    wakes = parts
+    mix = lambda values: sum(weight * value for weight, value in zip(weights, values))
+    cross = None
+    if any(x.cross is not None for x in wakes):
+        zeros = (onp.zeros(np.shape(wakes[0].wash)[1:] * 2),) * 3
+        cross = tuple(mix(parts) for parts in zip(*[x.cross or zeros for x in wakes]))
+    return SimpleNamespace(
+        R=np.concatenate([x.R for x in wakes], axis=0),
+        TR=np.concatenate([x.TR for x in wakes], axis=0),
+        owners=np.concatenate([weight * x.owners for weight, x in zip(weights, wakes)], axis=0),
+        wash=mix([x.wash for x in wakes]),
+        F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
+        F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
+        spread_equal=mix([x.spread_equal for x in wakes]),
+        spread_ruled=mix([x.spread_ruled for x in wakes]),
+        cross=cross,
+        pair_spread=[
+            (of_all[0][0], of_all[0][1], tuple(mix(parts) for parts in zip(*[entry[2] for entry in of_all])))
+            for of_all in zip(*[x.pair_spread for x in wakes])
+        ],
+        panel_folds=np.concatenate([x.panel_folds for x in wakes]),
+    )
 
 
 class AirplaneWake:
@@ -1273,60 +1358,22 @@ class AirplaneWake:
                 for m in members:
                     folds[m] = folds[m] + w * (both - own_folds[m])
         no_folds = all(are_known_to_be_equal(f, 0.0) for f in folds)  # The split panels would have no weight
-        # The plain wake, which finds the T's (`_tee_layouts`) before its kernels; not with chains, whose joined wakes have
-        # today's layout
+        # A vertex at each T: the wakes of its two layouts, blended (`_tee_layouts`), in place of the plain wake. The plain
+        # wake stops where its T's are known, unless it has none or the T moves vortices only.
         plain = _Wake(
             wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves, pairs=pairs,
-            chains=chains, find_tees=no_folds and not (chains and chains[0]),
+            chains=chains, find_tees=True,
         )
-        layouts = plain.layouts
-        if layouts is not None:
-            # A vertex at a T: two layouts, blended (`_tee_layouts`)
-            tees_1, tees_2, w = layouts
-            run = lambda tees: _Wake(
-                wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves,
-                pairs=pairs, chains=chains, tees=None if isinstance(next(iter(tees.values())), str) else tees,
-                tee_vortices=tees if isinstance(next(iter(tees.values())), str) else None,
-            )
-            if w in (0.0, 1.0):  # One layout (with a moved vertex: the plain wake goes on with moved vortices only)
-                one = run(tees_1 if w == 0.0 else tees_2)
-                self.R, self.TR, self.owners, self.wash = one.R, one.TR, one.owners, one.wash
-                self.F_ratio_equal, self.F_ratio_opposite = one.F_ratio_equal, one.F_ratio_opposite
-                self.spread_equal, self.spread_ruled = one.spread_equal, one.spread_ruled
-                self.cross, self.pair_spread = one.cross, one.pair_spread
-                return
-            first, second = run(tees_1), run(tees_2)
-            self.R = np.concatenate([first.R, second.R], axis=0)
-            self.TR = np.concatenate([first.TR, second.TR], axis=0)
-            self.owners = np.concatenate([(1 - w) * first.owners, w * second.owners], axis=0)
-            mix = lambda a, b: (1 - w) * a + w * b
-            self.wash = mix(first.wash, second.wash)
-            self.F_ratio_equal, self.F_ratio_opposite = mix(first.F_ratio_equal, second.F_ratio_equal), mix(first.F_ratio_opposite, second.F_ratio_opposite)
-            self.spread_equal, self.spread_ruled = mix(first.spread_equal, second.spread_equal), mix(first.spread_ruled, second.spread_ruled)
-            self.cross = None
-            if first.cross is not None or second.cross is not None:
-                zeros = (onp.zeros(np.shape(first.wash)[1:] * 2),) * 3
-                self.cross = tuple(mix(a, b) for a, b in zip(first.cross or zeros, second.cross or zeros))
-            self.pair_spread = [
-                (members, w_pair, tuple(mix(a, b) for a, b in zip(a_parts, b_parts)))
-                for (members, w_pair, a_parts), (_, _, b_parts) in zip(first.pair_spread, second.pair_spread)
-            ]
-            return
-        self.R, self.TR, self.owners, self.wash = plain.R, plain.TR, plain.owners, plain.wash
-        self.F_ratio_equal, self.F_ratio_opposite = plain.F_ratio_equal, plain.F_ratio_opposite
-        self.spread_equal, self.spread_ruled = plain.spread_equal, plain.spread_ruled
-        self.cross = plain.cross
-        self.pair_spread = plain.pair_spread  # [((i, j), w, (spread, ruled))]
-        # The plain panels of the wing of all members of each chain, by its weight (`_joined_plain`)
         joined = None
-        if chains and chains[0]:
+        if plain.layouts:
+            joined = _tee_blend(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, plain.layouts, folds)
+        elif chains is not None and chains[0]:  # The plain panels of the wing of all members of each chain (`_joined_plain`)
             joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, plain, folds)
         P = plain if joined is None else joined
-        if joined is not None:
-            self.R, self.TR, self.owners, self.wash = P.R, P.TR, P.owners, P.wash
-            self.F_ratio_equal, self.F_ratio_opposite = P.F_ratio_equal, P.F_ratio_opposite
-            self.spread_equal, self.spread_ruled = P.spread_equal, P.spread_ruled
-            self.cross, self.pair_spread = P.cross, P.pair_spread
+        self.R, self.TR, self.owners, self.wash = P.R, P.TR, P.owners, P.wash
+        self.F_ratio_equal, self.F_ratio_opposite = P.F_ratio_equal, P.F_ratio_opposite
+        self.spread_equal, self.spread_ruled = P.spread_equal, P.spread_ruled
+        self.cross, self.pair_spread = P.cross, P.pair_spread  # pair_spread: [((i, j), w, (spread, ruled))]
         if no_folds:
             if joined is None and plain.blocks is not None:
                 n_r = np.shape(plain.owners)[1]
@@ -1418,7 +1465,7 @@ class _Wake:
         pairs: dict | None = None,
         chains: tuple | None = None,
         tees: dict | None = None,
-        tee_vortices: dict | None = None,
+        tee_vortices: tuple | None = None,
         find_tees: bool = False,
     ):
         halves = halves or [None] * len(wings)
@@ -1492,19 +1539,17 @@ class _Wake:
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
         self.groups, junction, root_touch, outside, gaps, tee, tee_ends = _junctions(panels, ends_outside, half_pairs, chain_list)
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
-        # The T's (`_tee_layouts`), found before the kernels: with a moved vertex, `AirplaneWake` builds the wakes of the
-        # layouts instead; with moved vortices only (an end next to an end of the wing), this wake goes on with them
-        self.layouts = _tee_layouts(self) if find_tees else None
-        if self.layouts is not None:
-            tees_1, tees_2, w = self.layouts
-            one = tees_1 if w == 0.0 else tees_2 if w == 1.0 else None
-            if one is None or not isinstance(next(iter(one.values())), str):
-                return
-            tee_vortices, self.layouts = one, None
+        # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes
+        # instead; with moved vortices only (an end next to a root, or a tip), this wake goes on with them
+        self.layouts = _tee_combinations(_tee_layouts(self)) if find_tees else []
+        if len(self.layouts) == 1 and not self.layouts[0][0]:
+            tee_vortices, self.layouts = self.layouts[0][1], []
+        if self.layouts:
+            return
         # With `tee_vortices` (`_tee_layouts`, next to an end of the wing at the T): each end at a T, and the vertices of the
         # wing there that take it (`_tees_at_vertices`). (i, j) -> [(the end's vertex among j's, T, i's vertices, weights)]
         tee_moves = {}
-        for i in tee_vortices or {}:
+        for i in tee_vortices or ():
             for j in range(n_wings):
                 for m, weight in enumerate(tee_ends[j][i]):
                     if are_known_to_be_equal(weight, 0.0):
