@@ -6,7 +6,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import hold, jacobian_of
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
@@ -692,8 +692,8 @@ def _find_maximum_of_lift(
     than the samples, 1 degree, can be missed. No candidate ends below its sample, also where the lift falls off a cliff
     next to it. At an end of the range, where the lift still rises there, a maximum is the lift at the end.
 
-    For numbers, each maximum is zoomed in on with plain runs of NeuralFoil (`_zoom_to_maximum()`). For other arrays (in
-    `Cl_max_airfoil()`, only those that JAX traces), each starts at the maximum of the natural cubic spline through the
+    `Cl_max_airfoil()` and `get_spanwise_loads()` take numbers to `_find_maximum_from_derivatives()` instead, except for
+    airfoils with their own aerodynamics. Here, each starts at the maximum of the natural cubic spline through the
     samples, in closed form, and a fixed number of Newton steps on the slope of the lift, which is zero at a maximum, that
     only climb, find it to rounding errors; the curvature of each step comes from the exact slopes at two angles of the
     same pass. The derivatives come from the implicit function theorem (`np.differentiate_root()`); by the envelope
@@ -776,6 +776,9 @@ def _find_maximum_of_lift(
         return [np.reshape(vector[i * size : (i + 1) * size], shape) for i in range(np.length(vector) // size)]
 
     def get_slopes(alphas, with_values=False):  # In one pass, for all angles
+        if np.library_of(values[0]) is None:  # In forward mode, with the values from the same run
+            slopes, CL = jacobian_of(lambda t: (np.stack(get_CLs([a + t for a in alphas])),) * 2, 0.0, has_aux=True)
+            return (list(slopes), list(CL)) if with_values else list(slopes)
         slopes = split(
             np.gradient_of(lambda x: sum(np.sum(c) for c in get_CLs(split(x))), join(alphas), like=values[0])
         )
