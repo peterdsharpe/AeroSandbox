@@ -698,6 +698,8 @@ def airfoil_self_noise(
             stacklevel=2,
         )
     if direction is None:
+        if _sin_phi_squared is not None:
+            raise ValueError("`_sin_phi_squared` needs `direction`.")
         directivity_high = _directivity_high(mach, theta_deg, phi_deg)
         directivity_low = _directivity_low(mach, theta_deg, phi_deg)
     else:

@@ -609,6 +609,7 @@ def test_broadband_azimuths_near_the_chord_lines(monkeypatch):
 
     default = noise()
     monkeypatch.setattr(rotor_noise, "_DIRECTIVITY_AZIMUTH_RESOLUTION", 1)
+    monkeypatch.setattr(rotor_noise, "_DIRECTIVITY_OVERSAMPLING", 1)
     reference, trapezoid = noise(azimuth_resolution=512), noise()
     audible = reference["broadband_SPL"] > np.max(reference["broadband_SPL"]) - 30
     error = np.abs(default["broadband_SPL"] - reference["broadband_SPL"])[audible]

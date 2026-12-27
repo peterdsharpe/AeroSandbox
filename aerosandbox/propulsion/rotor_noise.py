@@ -28,10 +28,13 @@ _CHORDWISE_RESOLUTION = 24
 _REFERENCE_PRESSURE = 20e-6  # [Pa]
 
 # Azimuths of a blade at which the sharp factor of the broadband directivity, sin(Phi_e)^2, is sampled for its
-# projection on the trigonometric polynomials that `azimuth_resolution` resolves (see `RotorNoise._broadband()`). With 16
-# of those, on the two rotors and the observers of the study in `azimuth_resolution`'s description, the worst band errs by
-# 0.020 dB with 256, 0.010 with 512, 0.0086 with 1,024 and 2,048 (then the 16 azimuths decide), against 4,096.
+# projection on the trigonometric polynomials that `azimuth_resolution` resolves (see `RotorNoise._broadband()`): the
+# greater of these two, the second per azimuth, so that the error keeps falling with `azimuth_resolution` (these samples
+# are of the direction alone, which is cheap). With 16 azimuths, on the two rotors and the observers of the study in
+# `azimuth_resolution`'s description, the worst band errs by 0.020 dB with 256 samples, 0.010 with 512, 0.0086 with
+# 1,024 and 2,048 (then the 16 azimuths decide), against 4,096.
 _DIRECTIVITY_AZIMUTH_RESOLUTION = 1024
+_DIRECTIVITY_OVERSAMPLING = 64
 
 
 def _bessel(order: ArrayLike, x: Array, y: Array) -> tuple[Array, Array]:
@@ -315,8 +318,11 @@ class RotorNoise(ExplicitAnalysis):
             0.28 m one of the tests, twist 27 to 7 degrees, at 5000 rpm, and Zawodny et al.'s APC 11x4.7 with NACA 4412
             sections, 22 to 4 degrees, at 4800 rpm) in hover, and at 15 m/s and 6000 rpm, at observers 1.9 m away from
             2 degrees below the least twist to 2 above the greatest, every 0.25 degree, against 4,096 azimuths, the worst
-            band within 30 dB of the peak errs by 0.089 dB with 8, 0.021 with 12, 0.0086 with 16, and 0.0047 with 24;
-            the overall level by 0.0017, 0.0009, 0.0003 and 0.0002 dB.
+            band within 30 dB of the peak errs by 0.089 dB with 8, 0.021 with 12, and 0.0086 with 16; the overall level
+            by 0.0017, 0.0009 and 0.0003 dB. At the worst elevations of three of those cases, against 8,192 azimuths,
+            it keeps falling: 0.0074 dB with 16, 0.0011 with 24, 0.0004 with 32, 0.00005 with 48, 0.00002 with 64, and
+            below 0.000005 from 96. At tip Mach 0.69 (the 0.28 m rotor at 16,000 rpm), in hover and at 60 m/s, the
+            worst band errs by at most 0.0006 dB with 16, against 2,048.
         band_frequencies : ArrayLike | None
             The centre frequencies of the 1/3-octave bands [Hz]. By default, those from 20 Hz to 20 kHz, the audible range:
             `third_octave_band_centers(20, 20000)` of `aerosandbox.library.aeroacoustics`.
@@ -680,7 +686,9 @@ class RotorNoise(ExplicitAnalysis):
         # polynomial of order n / 2 (half the top mode for an even n), so sin(Phi_e)^2 is replaced by its projection on
         # those, from many samples of the direction alone: the trapezoid rule's accuracy for A, with sin(Phi_e)^2
         # integrated exactly. A linear filter, so C-infinity and differentiable.
-        n_fine = max(_DIRECTIVITY_AZIMUTH_RESOLUTION, n_azimuths)
+        n_fine = max(
+            _DIRECTIVITY_AZIMUTH_RESOLUTION, _DIRECTIVITY_OVERSAMPLING * n_azimuths
+        )
         if n_fine == n_azimuths:  # The projection is the identity
             sin_phi_squared = _blended_sin_phi_squared(*direction[1:])
         else:
