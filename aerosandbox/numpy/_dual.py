@@ -510,7 +510,8 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 def _norm(x, ord=None, axis=None, keepdims=False):
     """`np.linalg.norm()`, only the 2-norm of vectors, or the Frobenius norm."""
     if not (
-        ord is None or (ord == 2 and np.ndim(values(x)) == 1 or isinstance(axis, int))
+        ord is None
+        or (ord == 2 and (np.ndim(values(x)) == 1 or isinstance(axis, int)))
     ):
         raise NoValue(f"np.linalg.norm() with ord={ord}")
     return np.sqrt(_sum(x * x, axis=axis, keepdims=keepdims))
