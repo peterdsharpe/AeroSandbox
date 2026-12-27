@@ -160,6 +160,9 @@ def refuse_derivatives(program: str, *inputs) -> None:
         raise NotImplementedError(reason)
 
 
+_NUMBERS = (float, int, bool, np.float64)  # Plain numbers: no unknown, no array
+
+
 def are_known_to_be_equal(a, b) -> bool:
     """
     Return whether two objects are the same or have equal values, so that one can stand for both.
@@ -168,6 +171,8 @@ def are_known_to_be_equal(a, b) -> bool:
     """
     if a is b:
         return True
+    if type(a) in _NUMBERS and type(b) in _NUMBERS:  # The common case, at once: the same as below
+        return bool(a == b)
     contents = [x.__dict__ if isinstance(x, AeroSandboxObject) else x for x in (a, b)]
     if not np.is_number(contents) or np.shape(a) != np.shape(b):
         return False

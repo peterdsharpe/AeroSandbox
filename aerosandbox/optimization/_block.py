@@ -273,15 +273,15 @@ class _Block(cas.Callback):
             needs_sweep = self.is_gradient and self.n_directions > 0
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
-            tensors = newest_runs.tensors.get((bytes(arg[0]), *self.key))
+            # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
+            X = bytes(arg[0])
+            tensors = newest_runs.tensors.get((X, *self.key)) if newest_runs.tensors else None
             if tensors is None and self.key in newest_runs.with_tensors:
-                tensors = newest_runs.get_tensors(bytes(arg[0]), *self.key)
+                tensors = newest_runs.get_tensors(X, *self.key)
             if tensors is not None:
                 Y, J, D2, _ = tensors
             else:
-                (Y, J, *_), sweep = newest_runs.get(
-                    bytes(arg[0]), *self.key, needs_sweep=needs_sweep
-                )
+                (Y, J, *_), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
