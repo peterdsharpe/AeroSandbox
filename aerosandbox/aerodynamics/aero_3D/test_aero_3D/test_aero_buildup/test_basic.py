@@ -1026,6 +1026,27 @@ def test_trim_in_optimization():
     assert -5 < sol(elevator) < 0
 
 
+def test_derivative_along_one_direction_is_differentiated_alone():
+    """
+    With all five derivatives asked for, a constraint on Cnb alone has in its graph the airfoil analyses' derivatives
+    along beta only: its Jacobian and Hessian then don't differentiate those along alpha, p, q and r.
+    """
+    opti = asb.Opti()
+    x_tail = opti.variable(init_guess=4, lower_bound=1, upper_bound=10)
+    alpha = opti.variable(init_guess=3)
+    aero = asb.AeroBuildup(
+        make_wing_and_tail(x_tail, 0.5),
+        asb.OperatingPoint(velocity=50, alpha_deg=alpha),
+        xyz_ref=[0.25, 0, 0],
+    ).run_with_stability_derivatives()
+    Cnb = to_casadi(aero["Cnb"])
+    f = cas.Function("f", cas.symvar(Cnb), [Cnb])
+    assert {g.name() for g in f.find_functions() if "neuralfoil" in g.name()} <= {
+        "neuralfoil",
+        "fwd1_neuralfoil",
+    }
+
+
 def make_vee(
     aspect_ratio, dihedral, airfoil="naca0010", taper=1, sweep=0, n_sections=1
 ):

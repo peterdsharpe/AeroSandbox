@@ -53,24 +53,28 @@ def _has_steps_with_one_number(expression: cas.MX) -> bool:
     f = cas.Function("f", cas.symvar(expression), [expression])
     for k in range(f.n_instructions()):
         if f.instruction_id(k) in WRONG_WITH_ONE_NUMBER:
-            x, y = (f.instruction_MX(k).dep(i) for i in range(2))
-            if any(a.numel() == 1 < b.numel() and not a.is_constant() for a, b in ((x, y), (y, x))):
+            step = f.instruction_MX(k)
+            x, y = step.dep(0), step.dep(1)
+            n_x, n_y = x.numel(), y.numel()
+            if n_x != n_y and not (x if n_x == 1 else y).is_constant():
                 return True
     return False
 
 
 def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     """
-    Return the Jacobian of some columns, one below the other, by x: the rows with the most entries in reverse mode, the
-    others in forward mode.
+    Return the Jacobian of some columns, one below the other, by x: in one mode, or with the rows with the most entries in
+    reverse mode and the others in forward mode.
 
     CasADi takes one mode for all rows, with one direction for each group of columns that share no row (forward), or of rows
     that share no column (reverse). If a few rows depend on all variables, such as a mean over the points of a trajectory,
     and each of the others on a few, both modes need about as many directions as there are points. Split, they need few.
-    The limit is the one with the fewest directions, where one in reverse mode counts twice, as in CasADi.
 
-    The rows that contain derivatives of a block, such as stability derivatives from NeuralFoil, are split on their own:
-    each direction needs second derivatives of the block there, which cost far more than the other steps.
+    One mode is chosen as before: forward, unless the fullest row has more than twice as many entries as the fullest
+    column, since a direction costs twice as much in reverse mode, as in CasADi. A split pays for a second Jacobian, so it
+    is taken only if it needs at most half as many directions, counted so. Each direction through rows that contain
+    derivatives of a block, such as stability derivatives from NeuralFoil, counts 10 times: it needs second derivatives of
+    the block there, which cost far more than the other steps.
 
     Reverse mode takes several directions at once, unless the user's own graph has a step that CasADi gets wrong then.
     Remove that once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
@@ -78,20 +82,39 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     g = cas.vertcat(*columns)
     pattern = cas.jacobian_sparsity(g, x)
     has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns), bool), [c.numel() for c in columns])
-    rows = np.array(pattern.get_triplet()[0], int)
+    rows, entry_columns = (np.array(i, int) for i in pattern.get_triplet())
     n_entries = np.bincount(rows, minlength=g.numel())
     every_column = range(pattern.size2())
 
-    def n_directions(rows, reverse=False) -> int:
-        part = pattern.sub(rows.tolist(), every_column)[0]
+    def n_directions(selected, reverse) -> int:
+        part = pattern if selected.all() else pattern.sub(np.flatnonzero(selected).tolist(), every_column)[0]
         return (part.T if reverse else part).uni_coloring().size2() if part.nnz() else 0
 
-    is_reverse = np.zeros(g.numel(), bool)
-    for group in (np.flatnonzero(~has_derivatives), np.flatnonzero(has_derivatives)):
-        limits = [0, *2 ** np.arange(int(np.max(n_entries[group], initial=0)).bit_length() + 1)]
-        limits = [n for i, n in enumerate(limits) if i == 0 or np.any((limits[i - 1] < n_entries[group]) & (n_entries[group] <= n))]  # fmt: skip
-        costs = [2 * n_directions(group[n_entries[group] > n], True) + n_directions(group[n_entries[group] <= n]) for n in limits]  # fmt: skip
-        is_reverse[group] = n_entries[group] > limits[int(np.argmin(costs))]
+    def fewest_directions(selected, reverse) -> int:
+        """At least this many: the entries of the fullest row (forward) or column (reverse)."""
+        counts = np.bincount(entry_columns[selected[rows]]) if reverse else n_entries[selected]
+        return int(np.max(counts, initial=0))
+
+    def cost(is_reverse) -> int:
+        total = 0
+        for weight, reverse in ((1, False), (2, True)):
+            selected = is_reverse == reverse
+            total += weight * n_directions(selected, reverse)
+            if np.any(selected & has_derivatives):
+                total += weight * 9 * n_directions(selected & has_derivatives, reverse)
+        return total
+
+    every_row = np.ones(g.numel(), bool)
+    is_reverse = np.full(g.numel(), fewest_directions(every_row, False) > 2 * fewest_directions(every_row, True))
+    best = cost(is_reverse) / 2
+    for n in 2 ** np.arange(int(np.max(n_entries, initial=0)).bit_length())[::-1]:  # From few rows in reverse mode to many
+        if not np.any((n < n_entries) & (n_entries <= 2 * n)):  # The same split as for 2 n
+            continue
+        split = n_entries > n
+        if 2 * fewest_directions(split, True) > best:  # (It only grows with more rows.)
+            break
+        if fewest_directions(~split, False) + 2 * fewest_directions(split, True) <= best and cost(split) <= best:
+            is_reverse, best = split, cost(split)
 
     # Each part takes the rows of each column, so that the other columns are not in its graph
     starts = np.cumsum([0, *[c.numel() for c in columns]])
@@ -100,7 +123,7 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
         chosen = [np.flatnonzero(is_selected[i:j]) for i, j in zip(starts, starts[1:])]
         part = cas.vertcat(*[c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, chosen) if len(r)])
         if part.numel():
-            is_safe = not mode or n_directions(np.flatnonzero(is_selected), True) <= 1 or not _has_steps_with_one_number(part)
+            is_safe = not mode or n_directions(is_selected, True) <= 1 or not _has_steps_with_one_number(part)
             options = {"ad_weight": mode, **({} if is_safe else {"max_num_dir": 1})}
             parts.append(cas.jacobian(part, x, {"helper_options": options}))
             order += [i + r for i, r in zip(starts, chosen)]
@@ -1232,9 +1255,17 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
         try:
-            # Our own Jacobian (see `_get_jacobian()`), unless CasADi changes the problem or compiles it: then CasADi's own
+            # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
+            # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
+            # that CasADi gets wrong with several.
             chosen = {**all_options, **options}
-            if not (any(map(chosen.get, ("detect_simple_bounds", "expand", "jit"))) or chosen.keys() & {"jac_g", "specific_options"}):  # fmt: skip
+            specific = chosen.get("specific_options", {})
+            if "jac_g" in chosen or "nlp_jac_g" in specific:
+                pass
+            elif any(map(chosen.get, ("detect_simple_bounds", "expand", "jit"))):
+                if _has_steps_with_one_number(g):
+                    options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
+            else:
                 jacobian = _get_jacobian(columns, x)
                 all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
             self._solver = cas.nlpsol(
@@ -1316,7 +1347,15 @@ class CasadiEngine(Engine):
     def jacobian(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
         symbols = _get_symbols(x)
-        derivatives = _get_jacobian([column], symbols)
+        n = symbols.numel()
+        if 1 < n <= 8:
+            # By a few numbers, such as the changes of the stability derivatives: one forward sweep for each, so that a problem
+            # that uses some of the derivatives (such as Cnb alone) differentiates only their sweeps. If it uses all, this
+            # costs about 1.3 times one sweep along all.
+            directions = cas.DM.eye(n)
+            derivatives = cas.horzcat(*[cas.jtimes(column, symbols, directions[:, i]) for i in range(n)])
+        else:
+            derivatives = _get_jacobian([column], symbols)
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
