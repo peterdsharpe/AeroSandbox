@@ -2294,8 +2294,8 @@ class Wing(AeroSandboxObject):
         y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
         known = np.known_value(y_or_z)
         if known is not None:
-            return 1.0 if known >= 0 else -1.0
-        return np.where(y_or_z >= 0, 1.0, -1.0)
+            return -1.0 if known < 0 else 1.0
+        return np.where(y_or_z < 0, -1.0, 1.0)  # With an unknown value (NaN), as `_is_turned_over()`
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
