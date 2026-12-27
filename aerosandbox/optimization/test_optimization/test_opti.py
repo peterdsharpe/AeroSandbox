@@ -6,6 +6,7 @@ Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_o
 
 import _thread
 import copy
+import importlib.util
 import os
 import signal
 import sys
@@ -617,13 +618,8 @@ def make_trajectory(n=100):
 
 def test_linear_solver(monkeypatch):
     """smf-solver if it is installed, else MUMPS; the user's choice wins."""
-    try:
-        import smf_solver  # noqa: F401
-
-        default = "smf"
-    except ImportError:
-        default = "mumps"
-    opti, x = make_trajectory()
+    default = "smf" if importlib.util.find_spec("smf_solver") else "mumps"
+    opti, _ = make_trajectory()
     assert opti.solve(verbose=False).stats()["linear_solver"] == default
     sol = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
     assert sol.stats()["linear_solver"] == "mumps"

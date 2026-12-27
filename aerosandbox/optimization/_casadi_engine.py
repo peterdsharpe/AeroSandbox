@@ -25,6 +25,7 @@ gives NaN instead of inf.
 import collections
 import ctypes
 import functools
+import importlib
 import itertools
 import math
 import operator
@@ -1101,7 +1102,7 @@ class _Callback(cas.Callback):
 def _get_smf_options() -> dict:
     """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't load."""
     try:
-        import smf_solver
+        smf_solver = importlib.import_module("smf_solver")  # The extra `smf`
     except ImportError:
         return {}
     # smf reads these once, when it loads. With more threads, the number of iterations changes from run to run. Its cache of
@@ -1110,7 +1111,7 @@ def _get_smf_options() -> dict:
     os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
     try:
         options = smf_solver.ipopt_options(native=False)  # On Windows, this also loads the libraries that it needs.
-        ctypes.CDLL(options["hsllib"]).ma97_factor_d  # If IPOPT can't load it, Python crashes later.
+        ctypes.CDLL(options["hsllib"])["ma97_factor_d"]  # Else IPOPT fails, and Python crashes when that solver is deleted.
     except (OSError, AttributeError) as error:
         warnings.warn(f"smf-solver is installed, but does not load, so IPOPT uses MUMPS: {error}", stacklevel=4)
         return {}
@@ -1219,7 +1220,7 @@ class CasadiEngine(Engine):
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
-        arguments = dict(x0=_to_vector(self.problem.variables, start), lam_g0=_to_vector(self._duals, start), p=p, lbg=lower, ubg=upper)
+        arguments = {"x0": _to_vector(self.problem.variables, start), "lam_g0": _to_vector(self._duals, start), "p": p, "lbg": lower, "ubg": upper}
         linear_solver, solver = self.linear_solver, self._solver
         try:
             result = solver(**arguments)
