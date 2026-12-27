@@ -36,7 +36,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 ## 4.6.1
 
-This version requires NeuralFoil 0.4.5, and gives its two changes to optimizations, too: AeroSandbox's fast copy of NeuralFoil, which optimizations use, now gives the same results as NeuralFoil there. All other results are unchanged.
+This version requires NeuralFoil 0.4.5, and gives its two changes to optimizations, too: AeroSandbox's fast copy of NeuralFoil, which optimizations use, now gives the same results as NeuralFoil there. Optimizations take about as long as before: in our transport study, the Hessian took 0.3% longer, and NeuralFoil's part of a small problem up to 11% longer. All other results are unchanged.
 
 - **Results change smoothly at NeuralFoil's limits,** so that an optimizer's slopes don't jump there. Inputs just beyond a limit, within 0.01 in NeuralFoil's scaled units (a trailing-edge thickness down to 0.0002 below zero, an `n_crit` down to 0.045 below zero, or an `xtr_upper` or `xtr_lower` within 0.01 before 0 or behind 1), now reach the results at the limit smoothly. So do the transitions `Top_Xtr` and `Bot_Xtr` within 0.01 of 0 or 1, which change by at most 0.0015 in x/c. Valid inputs, and inputs and transitions farther away, give the results of before.
 - **The confidence of an airfoil whose sides cross is about 0:** 0 for an airfoil whose lower side lies above the upper one by up to 2.8% of the chord, and 0.42 times the confidence of before where they cross by up to 0.24%. So a constraint such as `analysis_confidence >= 0.9` now keeps an optimizer away from such shapes. Crossings by less than 0.1% of the chord, as fits of thin trailing edges can have, don't count: the confidence of all other airfoils stays the same.
