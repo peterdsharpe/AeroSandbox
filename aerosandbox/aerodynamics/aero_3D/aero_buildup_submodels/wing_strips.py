@@ -299,6 +299,8 @@ class WingStrips:
         return {
             "side": side,
             "position": start + fractions * (end - start),
+            "xsec": sections[section],
+            "gauss_fraction": fractions,
             "mean_side": mean_side,
             "airfoils": [airfoils[key] for key in zip(sections[section], fractions)],
             "surfaces": [

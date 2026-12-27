@@ -105,6 +105,13 @@ class _WingPanels:
             n = 2 * n_per_side if may_have_two_halves else n_per_side
         sections = [int(i) for i in p["sections"]]  # Those with a span
         n_xsecs = len(positions)
+        length = positions[-1] - positions[0]
+        positions = _stack(
+            [0.0] + [(positions[i] - positions[0]) / length for i in range(1, n_xsecs - 1)] + [1.0], like=length
+        )
+        strip_xsecs, gauss = onp.asarray(strips["xsec"]), onp.asarray(strips["gauss_fraction"])
+        strip_start, strip_end = positions[strip_xsecs], positions[strip_xsecs + 1]
+        strip_positions = strip_start + gauss * (strip_end - strip_start)
         self.n_splits = n_xsecs - 2 if split else 0  # The cross-sections between the ends that are vertices
         sides = [1, -1] if wing.symmetric else [1]
         if not self.n_splits:  # Today's panels: cosine spacing over the whole wing, independent of its sections
@@ -161,7 +168,7 @@ class _WingPanels:
             middle_positions = _stack(middle_pos, like=positions[0])
             k = len(middle_rows)
             # The width of a panel in the middle of its section, for telling the narrow ones (`AirplaneWake`)
-            self.local_width = np.abs(positions[-1] - positions[0]) / k * onp.ones(k)
+            self.local_width = np.abs(length) / k * onp.ones(k)
 
             def weights_of(side: int) -> Array:
                 W = []
@@ -171,13 +178,13 @@ class _WingPanels:
                         W.append(onp.zeros((1, n_strips)))
                         continue
                     columns = [(number * 2 + outer) * len(sides) + sides.index(side) for outer in (0, 1)]
-                    W.append(_hat_weights(middle_positions[r : r + 1], strips["position"][columns]) @ _placement(onp.array(columns), n_strips).T)
+                    W.append(_hat_weights(middle_positions[r : r + 1], strip_positions[columns]) @ _placement(onp.array(columns), n_strips).T)
                 return np.concatenate(W, axis=0)
 
         if not self.n_splits:  # Today's weights: each side (or half) apart, over all its strips
             if wing.symmetric:
                 columns = onp.flatnonzero(strips["side"] == 1)
-                hat = _hat_weights(middle_positions, strips["position"][columns])
+                hat = _hat_weights(middle_positions, strip_positions[columns])
                 of_sides = [hat @ _placement(onp.flatnonzero(strips["side"] == s), n_strips).T for s in (1, -1)]
             else:
                 whole = [(onp.arange(k), onp.arange(n_strips))]
@@ -187,7 +194,7 @@ class _WingPanels:
 
                 def today_of(groups: list) -> Array:
                     return sum(
-                        _placement(rows, k) @ _hat_weights(middle_positions[rows], strips["position"][columns]) @ _placement(columns, n_strips).T
+                        _placement(rows, k) @ _hat_weights(middle_positions[rows], strip_positions[columns]) @ _placement(columns, n_strips).T
                         for rows, columns in groups
                     )
 
