@@ -332,7 +332,7 @@ class ClosedSurface:
         then make a new surface from the solution and solve again, as for `area()`. It costs about n_roll_angles *
         n_terms passes over the triangles: about 0.3 s for 20,000 triangles at the defaults, with NumPy on one core.
         Under automatic differentiation, memory is about 3 * n_terms * triangles * roll angles numbers (0.5 GB with
-        PyTorch at 20,000 triangles and the defaults; an `Opti` problem of 3,000 triangles takes 0.65 GB), so in an
+        PyTorch at 20,000 triangles and the defaults; an `Opti` problem of 3,000 triangles takes about 0.65 GB in all), so in an
         `Opti` problem, use a few thousand triangles. With fewer triangles, the surface has less volume, and so less drag:
         11% less with 2,000 than with 50,000 triangles for a delta-wing airplane. Whether the airplane is symmetric is
         judged when the surface is made, and holds for other points of the same surface, too.
