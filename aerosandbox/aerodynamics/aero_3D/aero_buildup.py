@@ -584,7 +584,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
         analysis.airplane = _in_frame_order(self.airplane)
         wing_aero_components = analysis._wings_aerodynamics(
-            analysis.airplane.wings, strips=self._wing_strips
+            list(analysis.airplane.wings), strips=self._wing_strips
         )
         fuselage_aero_components = [
             analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
