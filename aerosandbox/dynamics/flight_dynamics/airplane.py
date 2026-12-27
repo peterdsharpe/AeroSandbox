@@ -1,4 +1,7 @@
+import functools
 from itertools import combinations
+
+import numpy as onp
 
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
@@ -229,25 +232,12 @@ def get_linearized_dynamics(
     }
 
 
-def _factor_characteristic_polynomial(
+def _characteristic_polynomial(
     A: list[list[Vectorizable]],
-) -> list[tuple[Vectorizable, Vectorizable]]:
+) -> tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable]:
     """
-    Factor the characteristic polynomial of a real 4x4 matrix into two real quadratics.
-
-    Works elementwise on arrays, and in an optimization, unlike `np.linalg.eigvals()`.
-
-    Parameters
-    ----------
-    A : list[list[Vectorizable]]
-        The entries of the matrix, as nested lists.
-
-    Returns
-    -------
-    list[tuple[Vectorizable, Vectorizable]]
-        The coefficients (p, q) of the factors s^2 + p * s + q, in no particular order. Two
-        complex conjugate eigenvalues share a factor. If all four eigenvalues are real, the two
-        with the largest magnitudes share a factor.
+    Give the coefficients (a3, a2, a1, a0) of the characteristic polynomial s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0 of a
+    4x4 matrix, given as nested lists. They are the sums of its principal minors.
     """
 
     def minor(rows, cols):
@@ -258,26 +248,30 @@ def _factor_characteristic_polynomial(
             for i, col in enumerate(cols)
         )
 
-    # The polynomial is s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0. Its coefficients are the sums
-    # of the principal minors.
     a3, a2, a1, a0 = [
         (-1) ** n * sum(minor(rows, rows) for rows in combinations(range(4), n))
         for n in (1, 2, 3, 4)
     ]
+    return a3, a2, a1, a0
 
-    def sign(x):
-        return np.where(x >= 0, 1, -1)
 
-    def sqrt(
-        x, scale
-    ):  # A square root with bounded derivatives, accurate to 1e-8 * scale
-        return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-30)
+def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to 1e-8 * scale
+    return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-30)
 
-    ##### Ferrari's closed-form solution
-    # The factors s^2 + p1 * s + q1 and s^2 + p2 * s + q2 follow from y = q1 + q2, which is a root
-    # of the cubic y^3 - a2 * y^2 + (a1 * a3 - 4 * a0) * y + (4 * a0 * a2 - a0 * a3^2 - a1^2). Since
-    # q1 * q2 = a0 is fixed, its real root of the largest magnitude pairs the eigenvalues as
-    # promised above.
+
+def _resolvent_roots(a):
+    """
+    Give the real roots of the resolvent cubic of the polynomial with the coefficients `a`, by Ferrari's method.
+
+    The factors s^2 + p1 * s + q1 and s^2 + p2 * s + q2 follow from y = q1 + q2, which is a root of the cubic
+    y^3 - a2 * y^2 + (a1 * a3 - 4 * a0) * y + (4 * a0 * a2 - a0 * a3^2 - a1^2). Each real root pairs the eigenvalues in
+    another way.
+
+    Returns whether the cubic has one real root, that root (Cardano), and, for where it has three, these three (Viete):
+    the largest, the smallest, and the middle one. Each of these three keeps its place while the cubic has three, and
+    where it comes to have one, that one continues the largest if R > 0, and the smallest if R < 0.
+    """
+    a3, a2, a1, a0 = a
     c1 = a1 * a3 - 4 * a0
     c0 = 4 * a0 * a2 - a0 * a3**2 - a1**2
     P = (
@@ -285,30 +279,78 @@ def _factor_characteristic_polynomial(
     ) / 9  # With y = a2 / 3 + t, the cubic is t^3 - 3 * P * t - 2 * R
     R = (2 * a2**3 - 9 * a2 * c1 - 27 * c0) / 54
 
-    # If the cubic has one real root (Cardano):
-    root_cubed = np.abs(R) + sqrt(R**2 - P**3, scale=R)
+    # If the cubic has one real root (Cardano). Where P < 0, R can change sign, and this stays smooth there.
+    root_cubed = np.abs(R) + _sqrt(R**2 - P**3, scale=R)
     root = np.exp(np.log(root_cubed) / 3)
-    y_if_one = a2 / 3 + sign(R) * (root + P / root)
+    y_if_one = a2 / 3 + np.where(R >= 0, 1, -1) * (root + P / root)
 
-    # If the cubic has three real roots (Viete), take the largest or the smallest:
-    sqrt_P = sqrt(P, scale=a2)
+    # If it has three (Viete)
+    sqrt_P = _sqrt(P, scale=a2)
     angle = np.arccos(np.fmin(np.fmax(R / sqrt_P**3, -1 + 1e-12), 1 - 1e-12)) / 3
-    y_max = a2 / 3 + 2 * sqrt_P * np.cos(angle)
-    y_min = a2 / 3 + 2 * sqrt_P * np.cos(angle + 2 * np.pi / 3)
-    y_if_three = np.where(np.abs(y_max) >= np.abs(y_min), y_max, y_min)
+    y_if_three = [
+        a2 / 3 + 2 * sqrt_P * np.cos(angle + 2 * np.pi * k / 3) for k in range(3)
+    ]
 
-    y = np.where(R**2 >= P**3, y_if_one, y_if_three)
+    return R**2 >= P**3, R, y_if_one, y_if_three
 
-    q1 = (y + sign(y) * sqrt(y**2 - 4 * a0, scale=y)) / 2
-    q2 = a0 / q1
-    p_difference = sign((a3 * y - 2 * a1) * (q1 - q2)) * sqrt(
-        a3**2 - 4 * (a2 - y), scale=a3
+
+def _factor_characteristic_polynomial(
+    a: tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable],
+    choice: Vectorizable,
+    direction: tuple[Vectorizable, Vectorizable],
+) -> list[tuple[Vectorizable, Vectorizable]]:
+    """
+    Factor the polynomial s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0 into two real quadratics, in the way that `choice` and
+    `direction` give. `_decide_factors()` gives these.
+
+    Works elementwise on arrays, and in an optimization, unlike `np.linalg.eigvals()`. For fixed `choice` and
+    `direction`, the factors are smooth functions of the coefficients (C-infinity), through the points where a pair of
+    eigenvalues turns from complex to real, too.
+
+    Parameters
+    ----------
+    a : tuple
+        The coefficients (a3, a2, a1, a0).
+    choice : Vectorizable
+        Which root of the resolvent cubic, if it has three real ones: 0 for the largest, 1 for the smallest, 2 for the
+        middle one. See `_resolvent_roots()`.
+    direction : tuple[Vectorizable, Vectorizable]
+        (u_p, u_q): the first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0.
+
+    Returns
+    -------
+    list[tuple[Vectorizable, Vectorizable]]
+        The coefficients (p, q) of the factors s^2 + p * s + q.
+    """
+    a3, a2, a1, a0 = a
+    has_one, _, y_if_one, y_if_three = _resolvent_roots(a)
+    y = np.where(
+        has_one,
+        y_if_one,
+        np.where(
+            choice == 0,
+            y_if_three[0],
+            np.where(choice == 1, y_if_three[1], y_if_three[2]),
+        ),
     )
-    p1 = (a3 + p_difference) / 2
-    p2 = (a3 - p_difference) / 2
+
+    # The differences (p1 - p2, q1 - q2) are a vector v, known up to its sign: v v^T has the entries below. Then
+    # v v^T u / |v . u| is v, with the sign that `direction` gives, smoothly while v . u is not zero.
+    dp2 = a3**2 - 4 * (a2 - y)
+    dq2 = y**2 - 4 * a0
+    dpdq = a3 * y - 2 * a1
+    u_p, u_q = direction
+    length = _sqrt(
+        dp2 * u_p**2 + 2 * dpdq * u_p * u_q + dq2 * u_q**2,
+        scale=(np.abs(dp2) * u_p**2 + np.abs(dq2) * u_q**2) ** 0.5,
+    )
+    p_difference = (dp2 * u_p + dpdq * u_q) / length
+    q_difference = (dpdq * u_p + dq2 * u_q) / length
+    p1, p2 = (a3 + p_difference) / 2, (a3 - p_difference) / 2
+    q1, q2 = (y + q_difference) / 2, (y - q_difference) / 2
 
     ##### Polish with Newton's method (in this form, known as Bairstow's method)
-    # This removes the rounding errors, and makes the derivatives exact too.
+    # This removes the rounding errors, and makes the derivatives exact too: those of the starting point vanish.
     def newton_step(p, q, p_other, q_other, r3, r2, r1, r0):
         # The change of a factor F that removes the residual r3 * s^3 + r2 * s^2 + r1 * s + r0,
         # which is (residual) / (other factor), modulo F.
@@ -337,6 +379,123 @@ def _factor_characteristic_polynomial(
     return [(p1, q1), (p2, q2)]
 
 
+def _roots(p, q):
+    """
+    Give the two roots of s^2 + p * s + q as (real part, imaginary part), fastest first.
+    """
+    discriminant = p**2 / 4 - q
+    is_oscillatory = discriminant < 0
+    root = (np.abs(discriminant) + 1e-30) ** 0.5
+    fast = -p / 2 + np.where(p > 0, -root, root)  # If real
+    slow = q / fast  # If real
+    imag = np.where(is_oscillatory, root, 0)
+    return (
+        (np.where(is_oscillatory, -p / 2, fast), imag),
+        (np.where(is_oscillatory, -p / 2, slow), imag),
+    )
+
+
+def _magnitude(eigenvalue):
+    return (eigenvalue[0] ** 2 + eigenvalue[1] ** 2 + 1e-30) ** 0.5
+
+
+def _decide_factors(a, roll_damping=None):
+    """
+    Decide how to factor the characteristic polynomial, so that the first factor is the short period (if
+    `roll_damping` is None) or the Dutch roll, by the rules in the notes of `get_modes()`.
+
+    Takes numbers (or the arrays that JAX traces), and works elementwise.
+
+    Returns
+    -------
+    tuple
+        The `choice` and the `direction` for `_factor_characteristic_polynomial()`, and, for the lateral modes, the
+        sign of the square root in the roll subsidence, -p / 2 + sign * sqrt(p^2 / 4 - q), of the other factor.
+    """
+    has_one, R, _, y_if_three = _resolvent_roots(a)
+    # Where the cubic has three real roots, the largest one in magnitude pairs complex conjugates, or else the two
+    # largest eigenvalues. Where it has one, the root that would continue it.
+    choice = np.where(
+        has_one,
+        np.where(R > 0, 0, 1),
+        np.where(np.abs(y_if_three[0]) >= np.abs(y_if_three[1]), 0, 1),
+    )
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, (0, 1))
+    roots = [_roots(p1, q1), _roots(p2, q2)]
+    first_is_faster = _magnitude(roots[0][0]) >= _magnitude(roots[1][0])
+    roll_sign = None
+
+    if roll_damping is None:
+        first_is_mode = first_is_faster
+    else:
+        oscillates = [r[0][1] > 0 for r in roots]
+        fast_oscillates = np.where(first_is_faster, oscillates[0], oscillates[1])
+        slow_oscillates = np.where(first_is_faster, oscillates[1], oscillates[0])
+
+        # If all four are real: the spiral is the slowest, the roll subsidence the one closest to the roll damping of
+        # the others, and the Dutch roll the other two. These pair (Dutch roll)(roll subsidence, spiral).
+        reals = [roots[i][j][0] for i in (0, 1) for j in (0, 1)]
+
+        def is_least(x):
+            return [
+                functools.reduce(
+                    np.logical_and,
+                    [
+                        x[i] < x[j] if j < i else x[i] <= x[j]
+                        for j in range(4)
+                        if j != i
+                    ],
+                )
+                for i in range(4)
+            ]
+
+        is_spiral = is_least([np.abs(r) for r in reals])
+        is_roll = is_least(
+            [
+                np.where(s, np.inf, np.abs(r - roll_damping))
+                for r, s in zip(reals, is_spiral)
+            ]
+        )
+
+        def sum_of(is_it):
+            return sum(np.where(i, r, 0) for r, i in zip(reals, is_it))
+
+        roll, spiral = sum_of(is_roll), sum_of(is_spiral)
+        q_roll_and_spiral = roll * spiral
+        q_dutch_roll = q1 * q2 / np.where(q_roll_and_spiral == 0, 1, q_roll_and_spiral)
+        y = q_roll_and_spiral + q_dutch_roll
+        distances = [np.abs(y_k - y) for y_k in y_if_three]
+        closest = np.where(
+            np.logical_and(distances[0] <= distances[1], distances[0] <= distances[2]),
+            0,
+            np.where(distances[1] <= distances[2], 1, 2),
+        )
+        is_real = np.logical_not(np.logical_or(fast_oscillates, slow_oscillates))
+        choice = np.where(is_real, closest, choice)
+        (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, (0, 1))
+        roots = [_roots(p1, q1), _roots(p2, q2)]
+
+        first_is_mode = np.where(
+            is_real,
+            np.abs(q2 - q_roll_and_spiral) <= np.abs(q1 - q_roll_and_spiral),
+            np.where(fast_oscillates, first_is_faster, np.logical_not(first_is_faster)),
+        )
+        # The roll subsidence is the faster root of the other factor, or the one found above
+        other = [
+            np.where(first_is_mode, roots[1][j][0], roots[0][j][0]) for j in (0, 1)
+        ]
+        p_other = np.where(first_is_mode, p2, p1)
+        roll = np.where(is_real, roll, other[0])
+        roll_sign = np.where(roll >= -p_other / 2, 1.0, -1.0)
+
+    sign = np.where(first_is_mode, 1.0, -1.0)
+    direction = (
+        sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300),
+        sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300),
+    )
+    return choice, direction, roll_sign
+
+
 def get_modes(
     airplane: Airplane,
     op_point: OperatingPoint,
@@ -347,7 +506,7 @@ def get_modes(
     """
     Compute the standard rigid-body dynamic modes of an aircraft in steady, level flight.
 
-    These are the eigenvalues of the linearized equations of motion; see
+    These come from the eigenvalues of the linearized equations of motion; see
     `get_linearized_dynamics()` for the equations and their assumptions. Works with arrays of
     operating points, and in an optimization, so that the modes can be constrained within an
     optimization problem.
@@ -379,13 +538,38 @@ def get_modes(
         A nested dictionary. The top-level keys are the mode names:
         "phugoid", "short_period", "roll_subsidence", "dutch_roll", and "spiral".
 
-        Each value is itself a dictionary with keys:
+        The phugoid, the short period, and the Dutch roll are each a pair of eigenvalues, the
+        roots of a quadratic factor s^2 + p * s + q of the characteristic polynomial. Their
+        dictionaries have:
+
+        * "natural_frequency": sqrt(q) [rad/sec].
+        * "damping_ratio": p / (2 * sqrt(q)) [nondimensional]. Above 1 if the mode does not
+          oscillate.
+
+        Both are NaN if q < 0, where one of the two eigenvalues is real and positive (e.g., the
+        short period of an airplane that is statically unstable). For constraints in an
+        optimization, use these two: they are smooth (C-infinity) for q > 0, also where the mode
+        starts to oscillate.
+
+        The roll subsidence and the spiral are each one real eigenvalue. Their dictionaries
+        have:
+
+        * "eigenvalue_real": the eigenvalue [1/sec]. Negative indicates a stable mode. For
+          constraints in an optimization, use this one: it is smooth while it stays real and
+          does not meet the other one. If they merge into a slow oscillation (the "lateral
+          phugoid"), both entries give its eigenvalue.
+        * "damping_ratio": 1 if the mode is stable, -1 if not, as for any real eigenvalue.
+
+        All dictionaries also have, for analysis, not for constraints:
 
         * "eigenvalue_real": Real part of the mode's eigenvalue [1/sec]. Negative indicates a
           stable (damped) mode.
         * "eigenvalue_imag": Imaginary part of the mode's eigenvalue [rad/sec]. Nonzero indicates
           an oscillatory mode.
-        * "damping_ratio": The mode's damping ratio [nondimensional].
+
+        If a mode of two eigenvalues does not oscillate, these give the least stable one. Where a
+        mode starts or stops to oscillate, they have a kink of infinite slope, which no
+        formulation can avoid.
 
         The "phugoid" entry also includes "eigenvalue_imag_approx" and "damping_ratio_approx",
         from simpler closed-form approximations (Drela, "Flight Vehicle Aerodynamics", MIT
@@ -399,116 +583,75 @@ def get_modes(
       (i.e., the one with the largest magnitude); the phugoid is the other pair.
     * The Dutch roll is the oscillatory pair of lateral eigenvalues. The roll subsidence and the
       spiral are the other two, of which the roll subsidence is the faster one.
-    * If roll subsidence and spiral merge into a second, slower oscillation, both entries give
-      its eigenvalue.
+    * If roll subsidence and spiral merge into a second, slower oscillation, the Dutch roll is
+      the pair that contains the fastest eigenvalue.
     * If all four lateral eigenvalues are real (e.g., with too small a vertical tail), the spiral
       is the slowest one, the roll subsidence is the one closest to the roll damping derivative
       (the second diagonal entry of "A_lateral"), and the Dutch roll is the other two.
-    * If the phugoid, the short period, or the Dutch roll does not oscillate, it consists of two
-      real eigenvalues; the least stable one is given.
 
-    At the point where a mode starts or stops to oscillate, its eigenvalue has an infinite
-    derivative. Within an optimization problem, avoid constraints that hold a mode there (i.e.,
-    at a damping ratio of 1).
+    In an optimization, the rules apply at the initial guess, and the names stay with these
+    eigenvalues while the optimizer moves them, so that no mode jumps from one pair of
+    eigenvalues to another: a mode that starts to oscillate, or stops, keeps its name. (They
+    would change only if two eigenvalues of different modes merged into a complex pair.) For
+    arrays that JAX traces, which have no values, the rules apply to the traced values.
     """
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g
     )
 
-    def real_and_imaginary_parts(p, q):
-        """
-        Give the two roots of s^2 + p * s + q as (real part, imaginary part), fastest first.
-        """
-        discriminant = p**2 / 4 - q
-        is_oscillatory = discriminant < 0
-        root = (np.abs(discriminant) + 1e-30) ** 0.5
-        fast = -p / 2 + np.where(p > 0, -root, root)  # If real
-        slow = q / fast  # If real
-        imag = np.where(is_oscillatory, root, 0)
-        return (
-            (np.where(is_oscillatory, -p / 2, fast), imag),
-            (np.where(is_oscillatory, -p / 2, slow), imag),
-        )
+    def factor(A, roll_damping=None):
+        """Give the factors (mode, other), and the sign of the roll subsidence in the other."""
+        a = _characteristic_polynomial(A)
+        inputs = [*a] if roll_damping is None else [*a, roll_damping]
+        values = [np.get_value(x) for x in inputs]
+        if any(onp.any(onp.isnan(v)) for v in values):
+            values = inputs  # Traced by JAX, or a bare symbol of CasADi: the formula
+        choice, direction, roll_sign = _decide_factors(values[:4], *values[4:])
+        return _factor_characteristic_polynomial(a, choice, direction), roll_sign
 
-    def choose(condition, eigenvalue_if_true, eigenvalue_if_false):
-        return tuple(
-            np.where(condition, x, y)
-            for x, y in zip(eigenvalue_if_true, eigenvalue_if_false)
-        )
+    def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays
+        return onp.asarray(x)[()] if np.library_of(x) is None else x
 
-    def magnitude(eigenvalue):
-        return (eigenvalue[0] ** 2 + eigenvalue[1] ** 2 + 1e-30) ** 0.5
-
-    def less_stable(x, y):
-        return choose(x[0] >= y[0], x, y)
-
-    def fast_and_slow_pair(A):
-        """
-        Give the four eigenvalues as two pairs, of which the first one contains the fastest.
-        """
-        x, y = [
-            real_and_imaginary_parts(p, q)
-            for p, q in _factor_characteristic_polynomial(A)
-        ]
-        x_is_faster = magnitude(x[0]) >= magnitude(y[0])
-        return (
-            [choose(x_is_faster, x_i, y_i) for x_i, y_i in zip(x, y)],
-            [choose(x_is_faster, y_i, x_i) for x_i, y_i in zip(x, y)],
-        )
+    def pair(p, q):
+        fast, slow = _roots(p, q)
+        less_stable = [np.where(fast[0] >= slow[0], f, s) for f, s in zip(fast, slow)]
+        natural_frequency = q**0.5  # NaN if q < 0
+        return {
+            "eigenvalue_real": to_float(less_stable[0]),
+            "eigenvalue_imag": to_float(less_stable[1]),
+            "natural_frequency": to_float(natural_frequency),
+            "damping_ratio": to_float(p / (2 * natural_frequency)),
+        }
 
     modes = {}
 
     ##### Longitudinal modes
-    short_period, phugoid = fast_and_slow_pair(A_longitudinal)
-    modes["phugoid"] = less_stable(*phugoid)
-    modes["short_period"] = less_stable(*short_period)
+    (short_period, phugoid), _ = factor(A_longitudinal)
+    modes["phugoid"] = pair(*phugoid)
+    modes["short_period"] = pair(*short_period)
 
     ##### Lateral modes
-    (fast_1, fast_2), (slow_1, slow_2) = fast_and_slow_pair(A_lateral)
-    fast_oscillates = fast_1[1] > 0
-    slow_oscillates = slow_1[1] > 0
+    (dutch_roll, (p, q)), sign = factor(A_lateral, roll_damping=A_lateral[1][1])
+    modes["dutch_roll"] = pair(*dutch_roll)
 
-    # If all four are real, `slow_2` is the slowest, and the roll subsidence is one of the others:
-    def closer_to_roll_damping(x, y):
-        L_p = A_lateral[1][1]
-        return choose(np.abs(x[0] - L_p) <= np.abs(y[0] - L_p), x, y)
+    # The roll subsidence is -p / 2 + sign * sqrt(p^2 / 4 - q), and the spiral the other root. Each formula is the
+    # one without cancellation, of two that are the same.
+    discriminant = p**2 / 4 - q
+    is_oscillatory = discriminant < 0
+    root = (np.abs(discriminant) + 1e-30) ** 0.5
 
-    roll_if_real = closer_to_roll_damping(
-        closer_to_roll_damping(fast_1, fast_2), slow_1
-    )
-    dutch_roll_if_real = choose(
-        roll_if_real[0] == fast_1[0],
-        less_stable(fast_2, slow_1),
-        choose(
-            roll_if_real[0] == fast_2[0],
-            less_stable(fast_1, slow_1),
-            less_stable(fast_1, fast_2),
-        ),
-    )
+    def real_root(sign):
+        return np.where(sign * p <= 0, -p / 2 + sign * root, q / (-p / 2 - sign * root))
 
-    modes["roll_subsidence"] = choose(
-        fast_oscillates, slow_1, choose(slow_oscillates, fast_1, roll_if_real)
-    )
-    modes["dutch_roll"] = choose(
-        fast_oscillates, fast_1, choose(slow_oscillates, slow_1, dutch_roll_if_real)
-    )
-    modes["spiral"] = choose(
-        np.logical_and(slow_oscillates, np.logical_not(fast_oscillates)),
-        fast_2,
-        slow_2,
-    )
-
-    def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays
-        return x if np.is_symbolic(x) else x[()]
-
-    modes = {
-        name: {
+    imag = np.where(is_oscillatory, root, 0)
+    for name, s in (("roll_subsidence", sign), ("spiral", -sign)):
+        eigenvalue = (np.where(is_oscillatory, -p / 2, real_root(s)), imag)
+        modes[name] = {
             "eigenvalue_real": to_float(eigenvalue[0]),
             "eigenvalue_imag": to_float(eigenvalue[1]),
-            "damping_ratio": -eigenvalue[0] / magnitude(eigenvalue),
+            "damping_ratio": -eigenvalue[0] / _magnitude(eigenvalue),
         }
-        for name, eigenvalue in modes.items()
-    }
+
     modes["phugoid"]["eigenvalue_imag_approx"] = 2**0.5 * g / op_point.velocity
     modes["phugoid"]["damping_ratio_approx"] = 2**-0.5 * aero["CD"] / aero["CL"]
 
