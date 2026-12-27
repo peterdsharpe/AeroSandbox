@@ -1850,7 +1850,7 @@ class Wing(AeroSandboxObject):
 
         return np.concatenate(faces), get_points
 
-    def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
+    def _compute_points(self, x_nondim, z_nondim=0, frames=None) -> np.ndarray:
         """
         Compute points in the planes of the cross-sections.
 
@@ -1859,13 +1859,15 @@ class Wing(AeroSandboxObject):
         x_nondim, z_nondim
             Where the points are, as fractions of the chord: from the leading edge along the chord line, and normal to
             it. Each is a number, or an array whose last axis is the cross-sections, such as (n_points, n_xsecs).
+        frames
+            The result of `_compute_frames()`, if it is already known.
 
         Returns
         -------
         np.ndarray
             The points in geometry axes [m]. The last two axes are the cross-sections and [x, y, z].
         """
-        xg, _, zg = self._compute_frames()
+        xg, _, zg = self._compute_frames() if frames is None else frames
         chords = stack_attribute(self.xsecs, "chord")
         return stack_attribute(self.xsecs, "xyz_le") + (
             (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
@@ -2025,7 +2027,7 @@ class Wing(AeroSandboxObject):
         return tuple(axis[index] for axis in self._compute_frames())
 
     def _compute_frames_of_sections(
-        self, indices: np.ndarray
+        self, indices: np.ndarray, frames=None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute the local reference frames of some sections, which must have a span.
@@ -2034,6 +2036,8 @@ class Wing(AeroSandboxObject):
         ----------
         indices : np.ndarray
             Which sections. Section `i` lies between xsecs `i` and `i+1`.
+        frames
+            The result of `_compute_frames()`, if it is already known.
 
         Returns
         -------
@@ -2041,7 +2045,8 @@ class Wing(AeroSandboxObject):
             The axes xg_local, yg_local, and zg_local, which are unit vectors in geometry axes. Each is an array with
             a row for each of these sections.
         """
-        front, back = stack_attribute(self.xsecs, "xyz_le"), self._compute_points(1)
+        front = stack_attribute(self.xsecs, "xyz_le")
+        back = self._compute_points(1, frames=frames)
         zg = np.cross(
             back[indices + 1] - front[indices], front[indices + 1] - back[indices]
         )

@@ -27,6 +27,15 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
     """Return an attribute of all cross-sections, such as "chord", as an array with a value or a row for each."""
     shape = (3,) if name.startswith("xyz") else ()
     values = [getattr(xsec, name) for xsec in xsecs]
+    # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
+    if not len(xsecs):
+        return np.zeros((0, *shape))
+    try:  # Check the shape of the result: one call, instead of one for each cross-section
+        stacked = np.array(values)
+        if np.shape(stacked) == (len(values), *shape):
+            return stacked
+    except Exception:  # Such as NumPy's ValueError for values of different shapes: the check below finds which
+        pass
     for i, value in enumerate(values):
         if np.shape(value) != shape:
             raise ValueError(
@@ -35,8 +44,7 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
                 '`torch.vmap()` or `jax.vmap()` (see the guide "Thousands of different airplanes at once"), or make '
                 "an airplane for each."
             )
-    # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
-    return np.array(values) if len(xsecs) else np.zeros((0, *shape))
+    return np.array(values)
 
 
 def nonzero(x):

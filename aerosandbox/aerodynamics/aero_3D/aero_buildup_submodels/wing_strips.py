@@ -7,6 +7,9 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     tall,
     wide,
 )
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
+    AirplaneWake,
+)
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoil_between,
@@ -106,6 +109,22 @@ class WingStrips:
         # The local frame, in geometry axes. It is left-handed on the left side.
         self.xg, self.yg, self.zg = join("xg"), join("yg"), join("zg")
         self.quarter_chord_direction = join("quarter_chord_direction")
+        # The direction of the bound vortex, along the quarter-chord line, such that a positive circulation lifts along zg
+        handedness = np.sign(
+            np.sum(np.cross(self.xg, self.quarter_chord_direction) * self.zg, axis=1)
+        )
+        self.bound_vortex_direction = self.quarter_chord_direction * handedness[:, None]
+        self.span_axis = self.yg * handedness[:, None]  # The same, normal to the chord
+        self.cos_sweep = np.sum(self.bound_vortex_direction * self.span_axis, axis=1)
+        self.bound_vortex_dot_chord = np.sum(self.bound_vortex_direction * self.xg, axis=1)
+        self.pitch_axis = np.cross(self.zg, self.xg)  # Of a nose-up pitching moment
+        # How fast the chord grows along the bound vortex [m/m]
+        self.chord_slope = join("chord_slope") * handedness
+        # The vortices that the wake's induced velocity acts on, per unit of span: the bound vortex and the change of the
+        # trailing legs' length over the chord (`_wings_aerodynamics`, induced drag)
+        self.induced_force_axis = (
+            self.bound_vortex_direction + (0.75 * self.chord_slope)[:, None] * self.xg
+        ) / self.cos_sweep[:, None]
         self.tan_sweep = join("tan_sweep")
         airfoils = [airfoil for s in strips for airfoil in s["airfoils"]]
         self.airfoils = _AirfoilStack(airfoils)
@@ -164,40 +183,21 @@ class WingStrips:
             [wing_properties[wing_of_strip[i]]["MAC"] for i in representatives]
         )
 
-        ### The induced drag that each wing causes on itself: `lift @ matrix @ lift / dynamic_pressure`, where the matrix
-        # has a row and a column for each strip. For wings on one side of the airplane, the lift is a vector here.
-        self.self_drag, self.self_drag_one_sided = [
-            block_diagonal(blocks)
-            for blocks in zip(
-                *[
-                    self._get_self_drag_matrices(p, s)
-                    for p, s in zip(wing_properties, strips)
-                ]
-            )
-        ]
-
-        ### The influence of the wings on each other. See `WingWake`.
+        ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
+        self.wake = AirplaneWake(wings, wing_properties, strips, self.slices)
+        self.coupling = None
         if len(wings) > 1:
-            wakes = [WingWake(wing, p) for wing, p in zip(wings, wing_properties)]
-            pairs = [[(a, b) if a is not b else None for b in wakes] for a in wakes]
-            velocities = [
-                [pair and pair[0].velocity_influence(pair[1]) for pair in row]
-                for row in pairs
-            ]
-            self.velocity_influence = [
-                _join_blocks(
-                    [[block and block[i] for block in row] for row in velocities],
-                    self.slices,
-                )
-                for i in range(3)
-            ]
-            self.drag_influence = _join_blocks(
-                [
-                    [pair and pair[0].drag_influence(pair[1]) for pair in row]
-                    for row in pairs
-                ],
-                self.slices,
-            )
+            # The wings' lifts change each other's angles of attack. With the lift slope of each strip, a * c / 2 per unit
+            # airspeed (thin-airfoil theory and the 3D factor at Mach 0), this is a linear system, solved once here:
+            # circulation = P @ circulation_without_interference. One explicit step instead (Jacobi) overshoots where
+            # the wings are close: two wings at a gap of 0.1 chord would lose all their lift.
+            from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
+
+            F0 = CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg)
+            n = self.n_strips
+            K = self.wake.wash[:n].T + self.wake.wash[n:].T / wide(F0)
+            S = tall(0.5 * self.chord * 2 * np.pi * F0)
+            self.coupling = np.linalg.solve(np.eye(n) - S * K, np.eye(n))
 
         # Whether every analysis of an airfoil needs all operating points, in their order. An airfoil's own method may
         # have a value for each point, such as where the boundary layer is tripped.
@@ -219,7 +219,7 @@ class WingStrips:
         vectors = properties["quarter_chords"][1:] - properties["quarter_chords"][:-1]
         vectors = vectors[sections]
         directions = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
-        _, yg, _ = wing._compute_frames_of_sections(sections)
+        _, yg, _ = wing._compute_frames_of_sections(sections, frames=properties["frames"])
         # Where the mean aerodynamic chord is, from the inner to the outer cross-section
         MAC_fractions = (chords_a + 2 * chords_b) / (3 * (chords_a + chords_b))
         aerodynamic_centers = wing.aerodynamic_center(_sectional=True)[sections]
@@ -250,12 +250,13 @@ class WingStrips:
         aerodynamic_center = (
             aerodynamic_centers[section]
             + (fractions - MAC_fractions[section])[:, None] * vectors[section]
-            + properties["neutral_point_deviation"]
-            * (np.array([1, 0, 0]) if wing._x_axis is None else wing._x_axis)
+            + properties["neutral_point_deviation"] * _chord_axis(wing)
         )
         # The normal of the straight surface between the cross-sections, at the quarter chord of each strip. So the twist
         # counts as it is there, and two cross-sections give the same as many on the same surface.
-        chord_vectors = wing._compute_points(1) - stack_attribute(wing.xsecs, "xyz_le")
+        chord_vectors = wing._compute_points(1, frames=properties["frames"]) - stack_attribute(
+            wing.xsecs, "xyz_le"
+        )
         chord_vector_a, chord_vector_b = (
             chord_vectors[sections],
             chord_vectors[sections + 1],
@@ -289,6 +290,7 @@ class WingStrips:
                 for surfs, s in zip(surfaces, side)
             ],
             "chord": chord,
+            "chord_slope": (b - a) / np.linalg.norm(vectors[section], axis=1),
             "span": properties["sectional_spans"][sections][section] / 2,
             "area": area,
             "yz_direction": properties["sectional_directions"][sections][section],
@@ -306,7 +308,8 @@ class WingStrips:
         """Compute the properties of a wing as a whole, and arrays with those of its cross-sections and sections."""
         ##### Compute general wing properties
         has_two_halves = wing._has_two_halves()
-        quarter_chords = wing._compute_points(0.25)
+        frames = wing._compute_frames()  # Once per wing: all that follows uses these
+        quarter_chords = wing._compute_points(0.25, frames=frames)
         chords = stack_attribute(wing.xsecs, "chord")
         end_chords = [chords[0], chords[-1]]
         if (
@@ -330,7 +333,14 @@ class WingStrips:
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         ##### Compute the wing span properties
-        sectional_spans = wing.span(type="yz", _sectional=True)
+        # As `wing.span(type="yz", _sectional=True)`, from the quarter chords above: across the untwisted chord
+        vectors = quarter_chords[1:] - quarter_chords[:-1]
+        vectors = (
+            vectors[:, [1, 2]]
+            if wing._x_axis is None
+            else wing._project_on_span_plane(vectors)
+        )
+        sectional_spans = square_root(np.sum(vectors**2, axis=1))
         half_span = np.sum(sectional_spans)
         # The positions of the cross-sections along the wing, from its middle
         positions = (
@@ -458,6 +468,7 @@ class WingStrips:
             "positions": positions,
             "chords": chords,
             "quarter_chords": quarter_chords,
+            "frames": frames,
             # The indices of the sections that have a span
             "sections": np.array(
                 [i for i in range(len(chords) - 1) if wing._section_has_span(i)]
@@ -505,6 +516,11 @@ class WingStrips:
                 for a, b in ((two_halves, 0), (0, one_sided))
             ]
         return two_halves, None
+
+
+def _chord_axis(wing: Wing) -> np.ndarray:
+    """The direction of a wing's untwisted chord, in geometry axes: the x-axis, unless a frame turned the wing."""
+    return np.array([1.0, 0.0, 0.0]) if wing._x_axis is None else wing._x_axis
 
 
 def _mirror(surface: ControlSurface) -> ControlSurface:
