@@ -123,7 +123,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
-    # The symbolic run at changes takes its Newton steps from the solution of `run()`, see `_StabilityDerivatives`
+    # The results of the run at the changes, at zero, can differ from those of `run()` in the last digit
     _results_at_changes = False
 
     def __init__(
@@ -761,9 +761,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             AIC @ vortex_strengths + V_normal, _onp.ndarray
         )
         n_steps = 12 if is_symbolic else 80
-        if has_derivatives and isinstance(vortex_strengths, _onp.ndarray):
-            # A run with derivatives that starts from numbers starts from the solution at the values of its
-            # inputs, as for the stability derivatives. Then, only the steps for the derivatives below are needed.
+        if has_derivatives and self._initial_vortex_strengths is not None:
+            # A run with derivatives that starts from a solution starts from that at the values of its inputs, as for
+            # the stability derivatives. Then, only the steps for the derivatives below are needed.
             n_steps = 0
         for step in range(n_steps):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
