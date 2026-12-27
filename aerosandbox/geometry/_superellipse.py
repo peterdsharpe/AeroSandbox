@@ -1,0 +1,324 @@
+"""
+Exact integrals over superellipses and over the straight lofts between them, for `Fuselage`.
+
+A cross-section of a fuselage is the superellipse |y/a|^s + |z/b|^s = 1 (a, b: half the width and the height, s: the
+shape), with the points a c(theta) and b e(theta), where c = sgn(cos) |cos|^(2u) and e = sgn(sin) |sin|^(2u), u = 1/s.
+Its area and moments, and those of the solid between two such outlines matched by theta (the straight loft that
+`Fuselage.mesh_body()` draws), are sums of integrals of products of c, e and their derivatives over a turn. Each is a
+signed product of powers of |cos| and |sin|, whose integral over a turn is 0 unless both signs come in even numbers,
+and else 4 times the integral over the first quadrant, a Beta function:
+
+    integral of cos^A sin^B over [0, pi/2] = B((A + 1)/2, (B + 1)/2) / 2.
+
+So all of them are closed forms in the gamma function, by `gamma_ratio()`, which needs no gamma function of the array
+library (CasADi has none): `log_gamma()` is Lanczos's approximation, of numbers, arrays of every library, and the
+unknowns of an `Opti`, smooth in the shape for every s > 0.
+"""
+
+import functools
+import math
+from typing import Any, Callable
+
+import numpy as onp
+
+import aerosandbox.numpy as np
+
+### The gamma function
+
+# Lanczos's approximation with g = 7 and 9 coefficients (Lanczos, "A precision approximation of the gamma function",
+# SIAM J. Numer. Anal. Ser. B 1 (1964) 86-96; these coefficients are Godfrey's, as in Numerical Recipes, 3rd ed., 6.1)
+_LANCZOS_G = 7.0
+_LANCZOS_COEFFICIENTS = (
+    0.99999999999980993,
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7,
+)
+
+
+def log_gamma(x: Any) -> Any:
+    """
+    The natural logarithm of the gamma function, for x >= 1, of numbers and arrays of every library (also unknowns of
+    an `Opti`). By Lanczos's approximation: from 1 to 1000, within 4e-15 of `math.lgamma()` times max(1, lgamma(x)).
+    """
+    z = x - 1
+    series = _LANCZOS_COEFFICIENTS[0]
+    for i, coefficient in enumerate(_LANCZOS_COEFFICIENTS[1:], start=1):
+        series = series + coefficient / (z + i)
+    t = z + (_LANCZOS_G + 0.5)
+    return (0.5 * math.log(2 * math.pi)) + (z + 0.5) * np.log(t) - t + np.log(series)
+
+
+def gamma_ratio(m: Any, n: Any) -> Any:
+    """
+    gamma(1 + m) gamma(1 + n) / gamma(1 + m + n) = (1 + m + n) B(1 + m, 1 + n), for m, n >= 0; 1 at m = 0 or n = 0. Of
+    numbers and NumPy arrays, by SciPy's log-gamma, at once (and to the last bit or two); of others, by `log_gamma()`.
+    """
+    if np.is_number(m) and np.is_number(n):
+        from scipy.special import gammaln
+
+        return onp.exp(gammaln(1 + m) + gammaln(1 + n) - gammaln(1 + m + n))
+    return np.exp(log_gamma(1 + m) + log_gamma(1 + n) - log_gamma(1 + m + n))
+
+
+### Values for shapes that are numbers, kept for the next calls
+
+_KEPT: dict = {}
+
+
+def _kept(key: tuple, compute: Callable[[], Any]) -> Any:
+    """`compute()`, kept under `key` (of numbers), for at most 4096 keys."""
+    value = _KEPT.get(key)
+    if value is None:
+        if len(_KEPT) >= 4096:
+            _KEPT.pop(next(iter(_KEPT)))
+        value = _KEPT[key] = compute()
+    return value
+
+
+def _inverse(shape: float) -> float:
+    """1 / shape, for a shape that is a number; of a box (inf), a tiny number, which gives its limit below."""
+    return 1 / shape if shape != math.inf else 1e-300
+
+
+def _of_numbers(function: Callable[..., Any], *shapes: Any) -> Any:
+    """
+    `function(*u)` (u = 1 / shape) for shapes that are numbers, kept, or NumPy arrays, at once (not kept: a loop over
+    their elements is slower, and would fill the store); None for others.
+    """
+    if not all(type(s) in (float, int) for s in shapes):
+        if not all(np.is_number(s) for s in shapes):
+            return None
+        arrays = onp.broadcast_arrays(*(onp.asarray(s, dtype=float) for s in shapes))
+        if arrays[0].ndim:
+            return onp.asarray(function(*(onp.where(onp.isinf(a), 1e-300, 1 / a) for a in arrays)), dtype=float)
+        shapes = tuple(float(a) for a in arrays)
+    values: Any = shapes if all(type(s) is float for s in shapes) else tuple(map(float, shapes))
+    key = (function, *values)
+    value = _KEPT.get(key)
+    return _kept(key, lambda: float(function(*map(_inverse, values)))) if value is None else value
+
+
+def _mixed_area(u0: Any, u1: Any) -> Any:
+    """`mixed_area_factor()` of u0 = 1/s0 and u1 = 1/s1 (`area_factor()` where they are equal)."""
+    return gamma_ratio(u0, u1)
+
+
+def area_factor(shape: Any) -> Any:
+    """
+    The area of a superellipse over that of the box around it: gamma(1 + 1/s)^2 / gamma(1 + 2/s), for numbers and arrays of
+    every library, smooth in the shape s > 0. 1/2 of a diamond (s = 1), pi/4 of an ellipse (s = 2), 1 of a box (s = inf).
+    """
+    if type(shape) is float or type(shape) is int:  # The most frequent case first, as fast as a formula
+        value = _AREAS.get(shape)
+        if value is None:
+            if len(_AREAS) >= 4096:
+                _AREAS.pop(next(iter(_AREAS)))
+            value = _AREAS[shape] = float(gamma_ratio(_inverse(shape), _inverse(shape)))
+        return value
+    known = _of_numbers(_mixed_area, shape, shape)
+    return known if known is not None else gamma_ratio(1 / shape, 1 / shape)
+
+
+_AREAS: dict = {}  # Of `area_factor()`, for shapes that are numbers
+
+
+def mixed_area_factor(shape_0: Any, shape_1: Any) -> Any:
+    """
+    gamma(1 + u0) gamma(1 + u1) / gamma(1 + u0 + u1), u = 1/s: the factor of the mixed term of the area vector of the
+    outlines between two superellipses (see `straight_loft_moments()`), which is `area_factor()` of equal shapes.
+    """
+    known = _of_numbers(_mixed_area, shape_0, shape_1)
+    return known if known is not None else gamma_ratio(1 / shape_0, 1 / shape_1)
+
+
+def _second_moment(u: Any, _: Any) -> Any:
+    """The integral of x^2 over the superellipse |x|^s + |z|^s <= 1 of u = 1/s (see `outline_moments()`)."""
+    return 4 / 3 * gamma_ratio(3 * u, u)
+
+
+def outline_moments(shape: Any) -> list:
+    """
+    The integrals of x^p z^q (`_loft.POWERS`) over the superellipse |x|^s + |z|^s <= 1: of 1, 4 gamma(1 + u)^2 /
+    gamma(1 + 2u), of x^2 and z^2, 4/3 gamma(1 + 3u) gamma(1 + u) / gamma(1 + 4u) (u = 1/s), and of the others, 0.
+    """
+    area = 4 * area_factor(shape)
+    known = _of_numbers(_second_moment, shape, shape)
+    second = known if known is not None else _second_moment(1 / shape, None)
+    zero = 0 * area
+    return [area, zero, zero, second, zero, second, zero, zero, zero, zero]
+
+
+### The solid between two superellipses
+
+
+def _factor(plain: tuple, derivative: int) -> tuple | None:
+    """
+    The integral over a turn of the product of the functions `plain` and the derivative of the function `derivative`
+    of the outlines' basis (0: c of the first outline, 1: e of the first, 2: c of the second, 3: e of the second), as
+    (sign, (end of the derivative, m0, m1, n0, n1)), whose value is sign * 4 u_end / m * gamma_ratio(m, n), with
+    m = m0 u0 + m1 u1 and n = n0 u0 + n1 u1; None if it is 0.
+
+    With p = 2u, c' = -p |cos|^(p - 1) sgn(sin) |sin| and e' = p |sin|^(p - 1) sgn(cos) |cos|, so the product has
+    sgn(cos) to the number of plain c's and e', and sgn(sin) to that of plain e's and c'. With both even, its integral is
+    4 p B(m, 1 + n) / 2 = 4 (u / m) gamma_ratio(m, n), where m sums the u's of the derivative and of the plain
+    functions of the same kind (cos for c'), and n those of the others.
+    """
+    kind = derivative % 2
+    plain_c = sum(1 for a in plain if a % 2 == 0)
+    plain_e = len(plain) - plain_c
+    if (plain_c + kind) % 2 or (plain_e + 1 - kind) % 2:
+        return None
+    m, n = [0, 0], [0, 0]
+    m[derivative // 2] += 1
+    for a in plain:
+        (m if a % 2 == kind else n)[a // 2] += 1
+    return (-1.0 if kind == 0 else 1.0), (derivative // 2, *m, *n)
+
+
+def _t_integral(ends: list) -> float:
+    """The integral over [0, 1] of the product of (1 - t) for each end 0 and t for each end 1."""
+    k0 = ends.count(0)
+    k1 = len(ends) - k0
+    return math.factorial(k0) * math.factorial(k1) / math.factorial(k0 + k1 + 1)
+
+
+def _geometry_index(vectors: tuple) -> tuple[float, int] | None:
+    """The sign and index in `_geometry()` of the triple product of D (-1) or basis vectors (0 to 3), or None if 0."""
+    if len(set(vectors)) < 3:
+        return None
+    order = sorted(vectors)
+    sign = 1.0
+    items = list(vectors)
+    for i in range(3):  # The sign of the permutation, by sorting
+        j = items.index(order[i], i)
+        if j != i:
+            items[i], items[j] = items[j], items[i]
+            sign = -sign
+    return sign, _TRIPLES.index(tuple(order))
+
+
+_TRIPLES = [(-1, a, b) for a in range(4) for b in range(a + 1, 4)] + [
+    (a, b, c) for a in range(4) for b in range(a + 1, 4) for c in range(b + 1, 4)
+]
+_N_OUT = 1 + 6 + 36  # The mass, the first moments of the 6 vectors, and the second ones of their pairs
+
+
+@functools.cache
+def _structure() -> tuple[list, onp.ndarray]:
+    """
+    The integrals that the moments of a straight loft need, as keys of `_factor()`, and how the moments' coefficients
+    follow from them: an array (integral, triple product, output), the factors of the product of the integral and the
+    triple product in each output (see `straight_loft_moments()`).
+    """
+    keys: list = []
+    table: dict = {}
+
+    def add(output: int, triple: tuple, plain: tuple, derivative: int, weighted: list, factor: float):
+        geometry = _geometry_index(triple)
+        integral = _factor(plain, derivative)
+        if geometry is None or integral is None:
+            return
+        if integral[1] not in table:
+            keys.append(integral[1])
+            table[integral[1]] = onp.zeros((len(_TRIPLES), _N_OUT))
+        table[integral[1]][geometry[1], output] += factor * geometry[0] * integral[0] * _t_integral(weighted)
+
+    end = [0, 0, 1, 1]  # Of each basis vector
+    sign = [-1.0, -1.0, 1.0, 1.0]  # Of each basis vector in the change of the outline along t
+    for a in range(4):
+        for b in range(4):
+            ab = [end[a], end[b]]
+            add(0, (-1, a, b), (a,), b, ab, 1 / 2)
+            for alpha in range(2):
+                add(1 + alpha, (-1, a, b), (a,), b, [alpha, *ab], 1 / 2)
+                for beta_ in range(2):
+                    add(7 + 6 * alpha + beta_, (-1, a, b), (a,), b, [alpha, beta_, *ab], 1 / 2)
+            for e in range(4):
+                for f in range(4):
+                    add(7 + 6 * (2 + e) + 2 + f, (-1, a, b), (e, f, a), b, [end[e], end[f], *ab], 1 / 4)
+                for c in range(4):
+                    add(3 + e, (c, a, b), (e, c, a), b, [end[e], *ab], sign[c] / 4)
+                    for alpha in range(2):
+                        for i, j in ((alpha, 2 + e), (2 + e, alpha)):
+                            add(7 + 6 * i + j, (c, a, b), (e, c, a), b, [alpha, end[e], *ab], sign[c] / 4)
+    return keys, onp.stack([table[k] for k in keys])
+
+
+def _integrals(keys: list, u0: Any, u1: Any) -> list:
+    """The values of the integrals `keys` (see `_factor()`) for the u's of the two outlines."""
+    values = []
+    for end, m0, m1, n0, n1 in keys:
+        m = m0 * u0 + m1 * u1
+        n = n0 * u0 + n1 * u1
+        ratio = 1.0 if (m0, m1) == ((1, 0) if end == 0 else (0, 1)) else (u0 if end == 0 else u1) / m
+        values.append(4 * ratio * gamma_ratio(m, n))
+    return values
+
+
+def _coefficients_of_numbers(shape_0: float, shape_1: float) -> onp.ndarray:
+    """The array (triple product, output) of `straight_loft_moments()` for two shapes that are numbers, kept."""
+
+    def compute() -> onp.ndarray:
+        keys, table = _structure()
+        values = onp.array(_integrals(keys, _inverse(shape_0), _inverse(shape_1)), dtype=float)
+        return onp.tensordot(values, table, axes=1)
+
+    return _kept((_coefficients_of_numbers, shape_0, shape_1), compute)
+
+
+def straight_loft_moments(
+    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, include: Any = None
+) -> tuple[list, Any]:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the solid between consecutive superellipses, summed over
+    the sections (those where `include` is 1, if given), of either sign (positive where the cross-sections run along
+    their normals), and the sum of the absolute values of the sections' volumes.
+
+    The superellipse k is C_k + U_k c_k(theta) + V_k e_k(theta), from `centers` C (relative to the point that the
+    moments are about), `u_axes` U and `v_axes` V (half the width and height times the axes; each an array (k, 3)) and
+    `shapes`. The section between k and k + 1 is the ruled surface (1 - t) P_k(theta) + t P_k+1(theta), with its flat
+    ends, the solid X = C(t) + rho Q(t, theta), rho in [0, 1], with Q = (1 - t) Q_k + t Q_k+1, Q_k = U_k c_k + V_k e_k,
+    and D = C_k+1 - C_k. Its Jacobian is rho D . (Q x Q') + rho^2 (Q_k+1 - Q_k) . (Q x Q'), quadratic in t: so each
+    moment is a sum of triple products of D, U and V times integrals over theta of products of 2 or 4 of c, e and
+    their derivatives (those of 3 or 5 are 0, as the outlines are symmetric about their centers) and polynomials in t,
+    integrated exactly (see `_factor()`, `_t_integral()`).
+    """
+    keys, table = _structure()
+    c0, c1 = centers[:-1], centers[1:]
+    basis = [u_axes[:-1], v_axes[:-1], u_axes[1:], v_axes[1:]]
+    d = c1 - c0
+    vectors = {-1: d, **dict(enumerate(basis))}
+
+    def triple(a: int, b: int, c: int):
+        return np.sum(vectors[a] * np.cross(vectors[b], vectors[c]), axis=1)
+
+    g = [triple(*t) for t in _TRIPLES]  # Each an array with a value for each section
+    if np.is_number(shapes):
+        coefficients = onp.stack(
+            [_coefficients_of_numbers(float(a), float(b)) for a, b in zip(shapes[:-1], shapes[1:])]
+        )  # (section, triple product, output)
+        out = sum(g[i][:, None] * coefficients[:, i, :] for i in range(len(_TRIPLES)))
+    else:
+        u = 1 / shapes
+        values = np.stack(_integrals(keys, u[:-1], u[1:]), axis=1)  # (section, integral)
+        out = sum(g[i][:, None] * (values @ table[:, i, :]) for i in range(len(_TRIPLES)))
+    if include is not None:
+        out = out * np.reshape(include, (-1, 1))
+    points = [c0, c1, *basis]
+    scale = 0.0 if np.is_symbolic(out) else np.sum(np.abs(out[:, 0]))  # For a check of a mass of zero
+    mass = np.sum(out[:, 0])
+    first = sum(np.sum(out[:, 1 + i : 2 + i] * points[i], axis=0) for i in range(6))
+    second = sum(
+        np.transpose(points[i]) @ sum(out[:, 7 + 6 * i + j : 8 + 6 * i + j] * points[j] for j in range(6))
+        for i in range(6)
+    )
+    return [
+        mass, first[0], first[1], first[2],
+        second[0, 0], second[1, 1], second[2, 2], second[0, 1], second[1, 2], second[0, 2],
+    ], scale
