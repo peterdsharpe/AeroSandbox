@@ -1388,11 +1388,12 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                     along = positions[p] + t * (positions[p + 1] - positions[p])
                     if split:  # In the section of panel p, as a fraction of it
                         section = pn.vertex_section[p + 1][0]
-                        if section not in pn.section_angle_of:
+                        if section is None or section not in pn.section_angle_of:  # (A step in the chord)
                             continue
                         ends = pn.section_ends
                         u_f = pn.section_angle_of[section]((along - ends[section]) / (ends[section + 1] - ends[section]))
                     else:
+                        assert pn.angle_of is not None  # (Else no T on it, above)
                         u_f = pn.angle_of((along - positions[0]) / (positions[-1] - positions[0]))
                     if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
                         u_f = np.abs(2 * u_f - 1)
