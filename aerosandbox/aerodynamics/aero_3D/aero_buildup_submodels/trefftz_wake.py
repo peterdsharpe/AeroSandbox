@@ -1330,8 +1330,12 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     wherever its layout has weight (|d| <= 1, or 5/6 next to an end) and the end is on the wing, and not at all from D
     panels away, where an optimizer may take the end, or where the end leaves the wing (as its vortices move by T,
     `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width, and the
-    results are C-infinity where an end leaves the wing (T is C-infinity, and 0 with all its derivatives there). A T is
-    left out only where its weight is known to be 0.
+    results are C-infinity where an end leaves the wing (T is C-infinity, and 0 with all its derivatives there). Whether
+    there is a T is structure too, from T > 0 at the values: an optimization whose initial guess has an end off the wing
+    (a fin above its tail) has no T layouts there, also where the optimizer then puts the end on it, which gives the
+    model without the vertex at the T (smooth, as T's other terms are); the same airplane with numbers gives the T's
+    model. (With every T whose weight is a formula, the ends of all wings near any other wing in the y-z plane got
+    layouts, which made such an optimization's functions a third larger.)
 
     Returns, for each wing with a T, (layout A, layout B, w); a layout is ({wing: [(vertex, u), ...]}, (wing,)) for moved
     vertices and moved vortices. Every wing with a T gets its layouts, so that the result is the same in any order of the
@@ -1374,7 +1378,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                     u_f = 0.0  # On the plane of symmetry: at the root (its moves are by the T's weight, whatever it is)
                 else:
                     end_0 = onp.asarray(np.get_value(end), dtype=float).ravel()
-                    if not (onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
+                    # Held from the values: no T where its weight is 0 there (the docstring)
+                    if not (float(np.get_value(weight)) > 0 and onp.all(onp.isfinite(end_0)) and onp.all(onp.isfinite(vertices_0))):
                         continue
                     if symmetric:
                         side = onp.array([1.0, onp.sign(end_0[1]) or 1.0, 1.0])  # Onto the right side

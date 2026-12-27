@@ -2926,6 +2926,31 @@ def test_fin_on_the_root_of_a_twisted_tail():
         assert aero["CY"] == pytest.approx(flat["CY"], rel=0.02)
 
 
+def test_fin_landing_on_a_tail_in_an_optimization_that_starts_with_it_off():
+    """
+    The fin's height a parameter of an optimization whose initial guess has the fin off the tail (2% of its chord above
+    it), then set so that the fin lands on the tail. Whether there is a T is decided from the initial guess, and holds
+    (`trefftz_wake._tee_layouts`), so this model has no vertex at the fin's root, also where the fin is on the tail (the
+    same airplane with numbers has it): it stays finite and smooth, with second differences at h and h / 2 in a ratio
+    of 4 where the fin lands and where it is on the tail.
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    opti = asb.Opti()
+    z = opti.parameter(0.02)
+    aero = asb.AeroBuildup(_tail_and_fin(0.3, z_fin=z), op).run()
+
+    def at(value):
+        opti.set_value(z, value)
+        return {key: opti.value(aero[key]) for key in ("CL", "CD", "Cn")}
+
+    for z_0 in (0.003, 0.0075):
+        values = {d: at(z_0 + d) for d in (-2e-4, -1e-4, 0.0, 1e-4, 2e-4)}
+        for key in ("CL", "CD", "Cn"):
+            assert np.all(np.isfinite([v[key] for v in values.values()]))
+            second = [values[h][key] - 2 * values[0.0][key] + values[-h][key] for h in (2e-4, 1e-4)]
+            assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+
+
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
 def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     """
