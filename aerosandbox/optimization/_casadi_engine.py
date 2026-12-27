@@ -1206,7 +1206,16 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp, self._options = {"x": x, "p": p, "f": f, "g": g}, {**all_options, **options}
-        self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
+        try:
+            self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
+        except (
+            RuntimeError
+        ) as error:  # CasADi puts the error of a block into its own message
+            message = str(error)
+            if "This problem needs fourth derivatives" in message:
+                start = message.index("This problem needs fourth derivatives")
+                raise NotImplementedError(message[start:]) from None
+            raise
         self._mumps: cas.Function | None = None
 
     def solve(self, start: Values, callback=None) -> tuple[Values, dict]:

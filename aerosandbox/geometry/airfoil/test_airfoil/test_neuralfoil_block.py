@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import aerosandbox as asb
+import aerosandbox.numpy as anp
 from aerosandbox.geometry.airfoil import _neuralfoil_block
 from aerosandbox.optimization import _block
 
@@ -245,6 +246,29 @@ def make_problem():
     aero["Re"] = Re * chord
     opti.minimize(aero["CD"] / aero["CL"] + 0.01 * chord + 0.001 / chord)
     return opti, alpha, Re, aero
+
+
+def test_fourth_derivatives():
+    """
+    The block has derivatives up to the third. A limit on a second derivative needs fourth ones in the Hessian: those come
+    from NeuralFoil's own formulas, so the solve is the same as without the exact Hessian.
+    """
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+
+    def get_CL(alpha):
+        airfoil = asb.KulfanAirfoil("e387")
+        return airfoil.get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=1e6, model_size="xsmall"
+        )["CL"]
+
+    curvature = anp.gradient_of(lambda alpha: anp.gradient_of(get_CL, alpha), alpha)
+    opti.subject_to(curvature >= -0.012)
+    opti.minimize((alpha - 12) ** 2)
+    sol = opti.solve(verbose=False)
+    expected = opti.solve(verbose=False, exact_hessian=False)
+    assert sol(curvature) == pytest.approx(-0.012, abs=1e-8)
+    assert sol(alpha) == pytest.approx(expected(alpha), abs=1e-6)
 
 
 def test_optimization(monkeypatch):

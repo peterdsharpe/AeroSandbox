@@ -848,8 +848,8 @@ def call(path: str, *args, **kwargs):
         type(x) is list or type(x) is tuple for x in args
     ):
         args = [as_array(x) for x in args]
-    if kwargs:
-        kwargs = {k: as_array(v) for k, v in kwargs.items()}
+    if kwargs:  # A tuple of axes stays one
+        kwargs = {k: v if k == "axis" else as_array(v) for k, v in kwargs.items()}
     if type(function) is np.ufunc and not kwargs and all(type(x) is Dual for x in args):
         return apply_ufunc(function, args, kwargs)
     return function(*args, **kwargs)
@@ -879,14 +879,16 @@ def convert_like(x, like):
     return x
 
 
-def jacobian(f, x):
+def jacobian(f, x, has_aux: bool = False):
     """Return the derivatives of `f(x)` by numbers `x`, in the shape of `f(x)` and then that of `x`: one run of `f`."""
     x = np.asarray(x, dtype=float)
     directions = np.eye(x.size).reshape((x.size,) + x.shape)
-    y = as_array(f(Dual(x, directions)))
-    return np.moveaxis(tangent_of(y, x.size), 0, -1).reshape(
+    y, aux = f(Dual(x, directions)) if has_aux else (f(Dual(x, directions)), None)
+    y = as_array(y)
+    jacobian = np.moveaxis(tangent_of(y, x.size), 0, -1).reshape(
         np.shape(values(y)) + x.shape
     )
+    return (jacobian, values(aux)) if has_aux else jacobian
 
 
 def make(value, tangent) -> Dual:

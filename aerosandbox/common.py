@@ -63,12 +63,24 @@ _RENAMED_RESULTS = {
 
 
 class _Results(dict):
-    """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
+    """
+    The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one, also in `key in
+    results` and `results.get(key)`, so that code written for 4.x can't take another branch without notice.
+    """
+
+    def _is_renamed(self, key) -> bool:
+        return not dict.__contains__(self, key) and (
+            key in _RENAMED_RESULTS
+            or dict.__contains__(self, _renamed.RENAMED.get(key))
+        )
+
+    def __contains__(self, key) -> bool:
+        if self._is_renamed(key):
+            self[key]  # The error that names the new key
+        return dict.__contains__(self, key)
 
     def get(self, key, default=None):
-        if key not in self and (
-            key in _RENAMED_RESULTS or _renamed.RENAMED.get(key) in self
-        ):
+        if self._is_renamed(key):
             return self[key]  # The error that names the new key
         return super().get(key, default)
 

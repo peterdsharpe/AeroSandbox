@@ -274,7 +274,7 @@ class _StabilityDerivatives:
         if np.library_of(tensor) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
-            return self.run(), self._get_derivatives(coefficients, radians, tensor)
+            return self._get_derivatives(coefficients, radians, tensor)
 
         from aerosandbox.numpy import _dual
 
@@ -363,8 +363,8 @@ class _StabilityDerivatives:
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor
-    ) -> dict[str, dict[str, Any]]:
-        """The derivatives of `_run_with_derivatives()`, for inputs of a library, such as `tensor`."""
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """`_run_with_derivatives()` for inputs of a library, such as `tensor`: from one run of `run()`, as it traces it."""
         from aerosandbox.numpy._dispatch import convert_like, jacobian_of
 
         def get_coefficients(changes):
@@ -374,7 +374,14 @@ class _StabilityDerivatives:
                 change = getattr(self.op_point, name) + changes[i] * radian
                 setattr(analysis.op_point, name, change)
             results = analysis.run()
-            return np.stack([results[key] for key in coefficients])
+            # What `run()` sets
+            attributes = {
+                k: v
+                for k, v in vars(analysis).items()
+                if k != "op_point" and (k not in vars(self) or v is not vars(self)[k])
+            }
+            y = np.stack([results[key] for key in coefficients])
+            return y, (dict(results), attributes)
 
         if np.library_of(tensor) == "dual":
             raise NotImplementedError(
@@ -383,8 +390,11 @@ class _StabilityDerivatives:
             )
         if np.library_of(tensor) in ("torch", "jax"):  # In their precision
             radians = {k: convert_like(v, tensor) for k, v in radians.items()}
-        jacobian = jacobian_of(get_coefficients, np.zeros(len(radians)), like=tensor)
-        return {
+        jacobian, (results, attributes) = jacobian_of(
+            get_coefficients, np.zeros(len(radians)), like=tensor, has_aux=True
+        )
+        self.__dict__.update(attributes)
+        return results, {
             name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
             for i, name in enumerate(radians)
         }
