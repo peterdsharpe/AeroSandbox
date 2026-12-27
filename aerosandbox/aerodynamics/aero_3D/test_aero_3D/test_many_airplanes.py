@@ -211,6 +211,35 @@ def test_values_that_all_cases_share_are_known():
     jax.vmap(get_known)(jax.numpy.array([1.0, 3.0]))
 
 
+def test_wing_drawn_as_two_panels_in_a_batch():
+    """Two panels that meet at y = 0 are one wing also in a batch, where only the shared values are known."""
+    torch, jax = pytest.importorskip("torch"), pytest.importorskip("jax")
+
+    def get_CL(chord, symmetric):
+        wings = [
+            asb.Wing(
+                symmetric=symmetric,
+                xsecs=[
+                    asb.WingXSec([0, 0, 0], chord, twist_deg=2, airfoil=FOIL),
+                    asb.WingXSec([0.1, side, 0.1], 0.15, airfoil=FOIL),
+                ],
+            )
+            for side in ([1] if symmetric else [1, -1])
+        ]
+        return asb.LiftingLine(
+            asb.Airplane(wings=wings, s_ref=0.45, c_ref=0.225, b_ref=2),
+            asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2, p=0.1),
+        ).run()["CL"]
+
+    chords = [0.3, 0.35]
+    of_symmetric = [get_CL(chord, symmetric=True) for chord in chords]
+    for of_panels in (
+        torch.vmap(lambda c: get_CL(c, False))(torch.tensor(chords)),
+        jax.vmap(lambda c: get_CL(c, False))(jax.numpy.array(chords)),
+    ):
+        assert onp.asarray(of_panels) == pytest.approx(of_symmetric, rel=1e-5)
+
+
 def test_jax_vmap_against_a_loop():
     jax = pytest.importorskip("jax")
     f = CASES["geometry"]

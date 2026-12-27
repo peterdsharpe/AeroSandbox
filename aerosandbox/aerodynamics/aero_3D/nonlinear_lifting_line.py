@@ -25,7 +25,6 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
-    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
 )
 import copy
@@ -386,9 +385,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             back_right_vertices - front_right_vertices,
         )
         chords = np.linalg.norm(chord_vectors, axis=1)
-        positions_along_wings = _get_positions_along_wings(
-            strips=self._strips,
-            strip_centers=self._strip_centers,
+        positions_along_wings, lifting_lines = self._get_positions_along_lifting_lines(
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
@@ -398,7 +395,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             chord_vectors=chord_vectors,
             vortex_bound_leg=vortex_bound_leg,
             positions=positions_along_wings,
-            wing_indices=wing_indices,
+            wing_indices=lifting_lines,
         )
 
         ### Save things to the instance for later access
@@ -465,6 +462,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             chord_vectors=chord_vectors,
             positions=positions_along_wings,
             wing_indices=wing_indices,
+            lifting_lines=lifting_lines,
         )  # Velocity [m/s] at each control point (rows) per unit strength of each vortex (columns)
 
         def get_control_point_velocities(vortex_strengths):

@@ -129,6 +129,69 @@ def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
     return ends
 
 
+def _get_known_value(x: Vectorizable) -> np.ndarray | None:
+    """
+    Get the value of `x` for a decision about the geometry: as `np.get_value()` gives it, or, where that is NaN (in a
+    batch of `jax.vmap()` or `torch.vmap()`), from `np.known_value()`. None if it is not known.
+    """
+    value = np.get_value(x)
+    return np.known_value(x) if np.any(np.isnan(value)) else value
+
+
+def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
+    """
+    Return whether two places, such as cross-sections from `_get_ends()`, are the same for all values of the variables.
+
+    As in `Wing._section_has_span()`, they are within 1e-8 m at the initial guess, and their difference is the same for
+    all values of the variables (`np.known_value()`).
+    """
+    gap = sum(np.sum((p - q) ** 2) for p, q in zip(a, b))
+    if np.sum(np.get_value(gap)) > 1e-16:  # Not NaN, as under `jax.vmap()`, where `np.known_value()` can tell
+        return False
+    known = np.known_value(gap)
+    return known is not None and bool(np.sum(known) <= 1e-16)
+
+
+def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
+    """
+    Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
+
+    Two wings that are not symmetric are the halves of one wing if an end of each lies at the same place (`_coincide()`)
+    on the plane of symmetry, they leave it to opposite sides, and no other end there does. The lifting-line solvers
+    then see one lifting line, which runs on through the joint, as for the halves of a symmetric wing, with the later
+    of the two wings as its left half. So both give the same results. Wings that stay on the plane, such as a fin and a
+    ventral fin, are not halves, and do not count as other ends. Where the two ends are at the same place only at the initial guess of an `Opti`, or under
+    `jax.jit()`, where no value is known, the wings stay two that are joined, which gives nearly the same results.
+
+    Returns
+    -------
+    tuple[int, ...]
+        For each wing, the index of the wing whose left half it is, or its own index.
+    """
+
+    def get_side(y: Vectorizable) -> int:
+        """The side to which a wing leaves the plane of symmetry, from a place on it: 1, -1, or 0 if not known."""
+        sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
+        return 0 if sign is None else int(np.all(sign > 0)) - int(np.all(sign < 0))
+
+    ends = [
+        (i, wing.symmetric, (x, side * y, z, chord), get_side(side * further[1]))
+        for i, wing in enumerate(wings)
+        for (x, y, z, chord), further in _get_ends(wing)
+        for side in ((1, -1) if wing.symmetric else (1,))
+    ]
+    ends = [end for end in ends if end[3] != 0 and _coincide(end[2][1:2], (0,))]
+    halves, paired = list(range(len(wings))), set()
+    for _, _, place, _ in ends:
+        meeting = [(i, symmetric, side) for i, symmetric, there, side in ends if _coincide(place, there)]
+        if len(meeting) == 2 and not any(symmetric for _, symmetric, _ in meeting):
+            (a, _, side_a), (b, _, side_b) = meeting
+            if a != b and side_a != side_b and not {a, b} & paired:  # A wing has only two halves
+                halves[max(a, b)] = min(a, b)
+                paired |= {a, b}
+    return tuple(halves)
+
+
 def _compute_strip_centers(
     widths: np.ndarray, joints: tuple[Vectorizable, Vectorizable]
 ) -> np.ndarray:
@@ -198,6 +261,7 @@ class _SpanwiseLoads:
         "_joints",
         "_panels_per_strip",
         "_wing_indices",
+        "_halves",
     )
 
     model_size = "small"  # Of NeuralFoil
@@ -224,6 +288,7 @@ class _SpanwiseLoads:
         self._turned_over = ()  # The indices of the wings whose faces are turned (`_is_turned_over()`)
         self._joints = []
         wings = self.airplane.wings
+        self._halves = _find_halves(wings)
         for i, wing in enumerate(wings):
             others = []  # The sections of all wings that this one may be joined to
             for j, other in enumerate(wings):
@@ -276,6 +341,36 @@ class _SpanwiseLoads:
             self._strip_centers[wing_index, side] = _compute_strip_centers(
                 widths, [np.max(joined) for *_, joined in self._joints[wing_index]]
             )
+
+    def _get_positions_along_lifting_lines(
+        self,
+        chord_vectors: np.ndarray,
+        vortex_centers: np.ndarray,
+        vortex_bound_leg: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Get where each strip lies along its lifting line [m], as in `_get_positions_along_wings()`, and which lifting
+        line that is: the index of its wing, or of the wing whose left half it is (`_find_halves()`). A left half has
+        negative positions, as the left side of a symmetric wing has.
+
+        Parameters
+        ----------
+        chord_vectors, vortex_centers, vortex_bound_leg : np.ndarray
+            Of each strip, as in `_get_positions_along_wings()`.
+        """
+        wings = np.concatenate(
+            [np.full(stop - start, i) for (i, _), (start, stop) in self._strips.items()]
+        )
+        halves = getattr(self, "_halves", None)  # None in analyses saved before it
+        lines = wings if halves is None else np.array(halves, dtype=int)[wings]
+        positions = _get_positions_along_wings(
+            strips=self._strips,
+            strip_centers=self._strip_centers,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            vortex_bound_leg=vortex_bound_leg,
+        )
+        return positions * np.where(lines == wings, 1, -1), lines
 
     def _get_strip_centers(self) -> np.ndarray:
         """
@@ -388,6 +483,7 @@ class _SpanwiseLoads:
         chord_vectors: np.ndarray,
         positions: np.ndarray,
         wing_indices: np.ndarray,
+        lifting_lines: np.ndarray,
     ) -> list[np.ndarray]:
         """
         Compute the velocities that the horseshoe vortices of lifting lines induce at the control points of
@@ -401,6 +497,9 @@ class _SpanwiseLoads:
         ----------
         left_vortex_vertices, right_vortex_vertices, vortex_centers, chord_vectors, positions, wing_indices
             As in `_straighten_lifting_line()`.
+        lifting_lines : np.ndarray
+            For each strip, the index of its lifting line, from `_get_positions_along_lifting_lines()`, as are the
+            positions. The two halves of a wing (`_find_halves()`) are one lifting line, and not two wings with a joint.
 
         Returns
         -------
@@ -414,13 +513,14 @@ class _SpanwiseLoads:
             chord_vectors=chord_vectors,
             positions=positions,
             wing_indices=wing_indices,
+            lifting_lines=lifting_lines,
             joints=[
                 (
                     i,
                     (side * end[1], end[2]),
                     (side * (further[1] - end[1]) / step, (further[2] - end[2]) / step),
                     end[3],
-                    joined,
+                    joined * (np.array(self._halves) != self._halves[i]),
                 )
                 for i, ends in enumerate(self._joints)
                 for end, further, joined in ends
@@ -448,7 +548,7 @@ class _SpanwiseLoads:
             )
             / 2
         ) ** 0.5
-        is_same_wing = 1.0 * np.equal.outer(wing_indices, wing_indices)
+        is_same_wing = 1.0 * np.equal.outer(lifting_lines, lifting_lines)
         bound_core_radii = np.multiply(
             is_same_wing, self._get_solid_core_radii(spans)
         ) + (1 - is_same_wing) * (0.25 * mean_chords)
@@ -741,9 +841,12 @@ class _SpanwiseLoads:
                 alpha = np.reshape(self.alphas_deg[strips.start : strips.stop], (-1, 1))
                 margin = np.where(alpha > stall_alpha, -margin, margin)
             loads["CL_max"] = at_strips(CL_max)
+            halves = getattr(self, "_halves", range(len(wings)))
             loads["stall_margin"] = at_strips(
-                self._average_over_half_a_chord(
-                    margin, strip, symmetric=wings[wing].symmetric
+                self._average_over_half_a_chord(  # Also over the other half of the wing (`_find_halves()`)
+                    margin,
+                    strip,
+                    symmetric=wings[wing].symmetric or halves.count(halves[wing]) > 1,
                 )
             )
 
@@ -966,24 +1069,18 @@ class _SpanwiseLoads:
             [b - a for a, b in zip(strip.left, strip.right)], axis=1
         )
         normals = np.cross(chord_vectors, vortex_bound_leg)
+        positions, lifting_lines = self._get_positions_along_lifting_lines(
+            chord_vectors=chord_vectors,
+            vortex_centers=np.concatenate(strip.middle, axis=1),
+            vortex_bound_leg=vortex_bound_leg,
+        )
         _, cos_sweeps = _compute_forward_directions(
             normal_directions=normals
             / np.reshape(np.linalg.norm(normals, axis=1), (-1, 1)),
             chord_vectors=chord_vectors,
             vortex_bound_leg=vortex_bound_leg,
-            positions=_get_positions_along_wings(
-                strips=self._strips,
-                strip_centers=self._strip_centers,
-                chord_vectors=chord_vectors,
-                vortex_centers=np.concatenate(strip.middle, axis=1),
-                vortex_bound_leg=vortex_bound_leg,
-            ),
-            wing_indices=np.concatenate(
-                [
-                    np.full(stop - start, i)
-                    for (i, _), (start, stop) in self._strips.items()
-                ]
-            ),
+            positions=positions,
+            wing_indices=lifting_lines,
         )
 
         return airfoils, control_surfaces, cos_sweeps
