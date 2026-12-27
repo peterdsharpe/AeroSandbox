@@ -1,6 +1,7 @@
 """Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
 
 import importlib
+import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -203,34 +204,7 @@ def compare(monkeypatch, model, x_value):
     return results
 
 
-def neuralfoil_blends_at_its_limits() -> bool:
-    """
-    NeuralFoil 0.4.5 and later join the clips at its limits by cubics with continuous slopes, over 0.01 of the scaled
-    input, or of x/c at the ends of a transition. Results at and beyond those blends stay the same. The block keeps
-    the clips of earlier versions, so a transition near 0 or 1, as for `beyond_the_limits`, differs by up to 0.0015.
-    """
-    try:
-        return hasattr(importlib.import_module("neuralfoil._core"), "LIMIT_WIDTH")
-    except ImportError:
-        return False
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        pytest.param(
-            model,
-            marks=pytest.mark.xfail(
-                model is beyond_the_limits and neuralfoil_blends_at_its_limits(),
-                reason="NeuralFoil blends the forced transition near the leading edge, which the block clips",
-                raises=AssertionError,
-                strict=True,
-            ),
-        )
-        for model in CASES
-    ],
-    ids=lambda model: model.__name__,
-)
+@pytest.mark.parametrize("model", CASES, ids=lambda model: model.__name__)
 def test_equals_graph_of_neuralfoil(monkeypatch, model):
     results = compare(monkeypatch, model, CASES[model])
     assert all(np.all(np.isfinite(result)) for result in results)
@@ -335,35 +309,14 @@ def test_optimization(monkeypatch):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
 
 
-@pytest.mark.parametrize("change", ["other results", "missing part"])
-def test_later_version_of_neuralfoil(monkeypatch, change):
-    """If the block does not fit NeuralFoil, optimizations use the graph, and agree with the analysis."""
-    if change == "other results":
-        decode = neuralfoil._core.decode_outputs
-
-        def decode_with_more_lift(*args, **kwargs):
-            results = decode(*args, **kwargs)
-            return {**results, "CL": 1.05 * results["CL"]}
-
-        monkeypatch.setattr(neuralfoil._core, "decode_outputs", decode_with_more_lift)
-    else:
-
-        def fail(model_size):
-            raise ImportError("cannot import name '_load_model'")
-
-        monkeypatch.setattr(_neuralfoil_block, "_load_matrices", fail)
-    use_graph_of_neuralfoil(monkeypatch)
-    _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
-    try:
-        opti, alpha, _, aero = make_problem()
-        assert not _neuralfoil_block.is_in_graph(opti.f)
-        sol = opti.solve(verbose=False)
-        analysis = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
-            alpha_deg=sol(alpha), Re=sol(aero["Re"]), model_size="xsmall"
-        )
-        assert sol(aero["CL"]) == pytest.approx(analysis["CL"], rel=1e-9)
-    finally:
-        _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
+def test_needs_neuralfoil_with_its_steps(monkeypatch):
+    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5: an older one fails clearly."""
+    monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
+    monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):
+        importlib.import_module(_neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):  # Analyses, too
+        asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
 
 
 def test_threads():
