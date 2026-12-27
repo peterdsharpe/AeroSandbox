@@ -136,7 +136,9 @@ class RotorNoise(ExplicitAnalysis):
     .airfoil_self_noise()`, NASA RP-1218): turbulent-boundary-layer trailing-edge noise of both sides, separation noise,
     the tip vortex at the last station, and the bluntness of the trailing edge, from its thickness and angle
     (`Airfoil.TE_thickness` and `TE_angle_deg()`, interpolated between the cross-sections; zero thickness gives none,
-    smoothly; BPM's form is fitted for angles from 0 to 14 degrees, and is extrapolated beyond, with a warning). Its
+    smoothly). `TE_angle_deg()` is the angle between the last panels, defined differently from BPM's Psi: it reads
+    about 2 degrees more on NACA sections (16.0 on the NACA 0012, whose Psi is BPM's 14); past BPM's measured 0 to 14
+    degrees, its bluntness noise is extrapolated. Its
     inputs are the station's chord, its width as the span, the local speed W of `BladeElementMomentum` (with the induced
     velocities: the air near the blade moves), and each side's displacement thickness H theta at the trailing edge from
     NeuralFoil at the station's angle of attack, Reynolds and Mach numbers, with the analysis's n_crit, xtr and model
@@ -149,13 +151,15 @@ class RotorNoise(ExplicitAnalysis):
 
     BPM's angle of attack is the section's angle from zero lift, alpha - alpha_L0, with alpha_L0 from thin-airfoil
     theory of the airfoil's camber line, once per airfoil (-4.06 degrees for a NACA 4412): geometric, smooth, equal to
-    CL / (2 pi) in attached thin-airfoil flow, and still rising past stall. BPM was fitted to the symmetric NACA 0012,
+    CL / (2 pi) in attached thin-airfoil flow, and still rising past stall. On strongly cambered sections at low Reynolds
+    numbers, thin-airfoil theory overestimates |alpha_L0| by up to about 4 degrees (E63: -8.3 against NeuralFoil's -4.4;
+    S1223: -14.4 against -9.8), which pushes more stations into stall. BPM was fitted to the symmetric NACA 0012,
     for which it is the geometric angle. On small rotors such as Zawodny's, BPM's stall model shapes the result: at
     3600, 4200 and 4800 rpm, 23, 21 and 19 of its 34 stations are within 0.5 degree of BPM's stall angle alpha*_0 (5 to
     9 degrees at these Mach numbers) or past it, which gives a warning; there, separation noise replaces the trailing-
     edge noise of attached flow. Against the measurements below, the geometric angle gives 11 to 13 such stations, and
     CL / (2 pi), which falls again past the maximum lift, 19 to 21; their broadband spectra are 2.4 and 2.8 dB higher on
-    average, their overall levels 1.8 and 0.9 dB lower, and their A-weighted levels 2.2 and 1.1 dB lower.
+    average (RMS errors 8.9 and 9.0 dB, against 14.2), their overall levels 1.8 and 0.9 dB lower, and their A-weighted levels 2.2 and 1.1 dB lower.
 
     The observer is placed in each section's axes (RP-1218's: from its trailing edge, along the chord downstream, along
     the radius, and normal to the chord towards the suction side) when the sound it hears left the section, at
@@ -292,11 +296,16 @@ class RotorNoise(ExplicitAnalysis):
         broadband : bool
             Whether to compute the broadband noise and the bands. Without, `run()` gives only the tones, much faster.
         azimuth_resolution : int
-            Number of azimuths of a blade, over a revolution, at which the broadband noise is computed. The integrand is
-            smooth and periodic, so the error falls exponentially: with 24, the bands within 30 dB of the peak are within
-            0.001 dB of those with 256 (0.003 dB with 16), on the Zawodny rotor and on a 0.28 m one, at observers from 45
-            degrees below to 80 degrees above the plane (every 2.5 degrees through the blades' twists), in hover and at
-            15 m/s. The broadband noise takes most of the time of `run()`, in proportion to this.
+            Number of azimuths of a blade, over a revolution, at which the broadband noise is computed (the periodic
+            trapezoid rule). Away from the blades' chord lines, the error falls exponentially: on a 0.28 m rotor in hover
+            (twist 25 to 7 degrees), at observers 1.9 m away from 0 to 26 degrees above the plane every 0.5 degree,
+            against 1,024 azimuths, the median of each observer's worst band (within 30 dB of the peak) errs by 0.10 dB
+            with 24, and 0.003 dB with 64. But where the observer's elevation is near the twist of the outer blade (8 to
+            10 degrees here), it comes close to the chord lines, within the 1-degree cone of the smoothed directivity,
+            which 15-degree steps don't resolve: with 24, the worst band there errs by 2.0 dB and the overall level by
+            0.19 dB; with 16, 32, 48, 64, 128 and 256, the worst band by 1.3, 2.3, 2.1, 1.1, 0.48 and 0.018 dB, and the
+            overall level by 0.14, 0.21, 0.16, 0.078, 0.044 and 0.001 dB. The broadband noise takes most of the time of
+            `run()`, in proportion to this.
         band_frequencies : ArrayLike | None
             The centre frequencies of the 1/3-octave bands [Hz]. By default, those from 20 Hz to 20 kHz, the audible range:
             `third_octave_band_centers(20, 20000)` of `aerosandbox.library.aeroacoustics`.

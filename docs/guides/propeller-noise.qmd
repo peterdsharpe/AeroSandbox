@@ -201,7 +201,7 @@ plt.show()
 ```{python}
 #| include: false
 _e = noise["broadband_SPL"][0][bands >= 630] - measured_broadband["SPL_4800rpm"].to_numpy()
-_peak = (measured_broadband["band_Hz"] >= 4500) & (measured_broadband["band_Hz"] <= 13000)
+_peak = (measured_broadband["band_Hz"] >= 3000) & (measured_broadband["band_Hz"] <= 13000)
 _overall = pd.read_csv(
     "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
     "studies/RotorTonalNoise/zawodny2016_apcsf_oaspl.csv",
@@ -218,11 +218,11 @@ for _rpm in (3600, 4200, 4800):
 _errors_overall = {_k: -np.mean(_v) for _k, _v in _errors_overall.items()}
 ```
 
-Around its peak, from 5 to 12.5 kHz, the calculated broadband noise is within `{python} f"{np.max(np.abs(_e[_peak])):.1f}"` dB of the measured one at 4800 rpm. Below and above, it is up to `{python} f"{-np.min(_e):.0f}"` dB too low. At low frequencies, Zawodny et al.'s own predictions with BPM are too, where they found tones left in the measured broadband part; turbulence that the rotor ingests in the closed chamber and the motor's broadband noise may add there. At high frequencies, the trailing edges are candidates: NeuralFoil has the pressure side of these blades laminar up to the trailing edge, while `RotorNoise` takes the boundary layers there as turbulent, as BPM's tripped models, and BPM's own form of laminar vortex shedding adds almost nothing at these angles. At the five microphones and three speeds, the overall level `noise["OASPL"]` is `{python} f"{_errors_overall['OASPL']:.1f}"` dB lower than measured on average, and `noise["dBA"]` `{python} f"{_errors_overall['dBA']:.1f}"` dB, partly because the measurements include the motor.
+Around its peak, from 3.15 to 12.5 kHz, the calculated broadband noise is within `{python} f"{np.max(np.abs(_e[_peak])):.1f}"` dB of the measured one at 4800 rpm. Below and above, it is up to `{python} f"{-np.min(_e):.0f}"` dB too low. At low frequencies, Zawodny et al.'s own predictions with BPM are too, where they found tones left in the measured broadband part; turbulence that the rotor ingests in the closed chamber and the motor's broadband noise may add there. At high frequencies, the trailing edges are candidates: NeuralFoil has the pressure side of these blades laminar up to the trailing edge, while `RotorNoise` takes the boundary layers there as turbulent, as BPM's tripped models, and BPM's own form of laminar vortex shedding adds almost nothing at these angles. At the five microphones and three speeds, the overall level `noise["OASPL"]` is `{python} f"{_errors_overall['OASPL']:.1f}"` dB lower than measured on average, and `noise["dBA"]` `{python} f"{_errors_overall['dBA']:.1f}"` dB, partly because the measurements include the motor.
 
 On such small rotors, BPM's model of stall shapes the result: at these Reynolds numbers, its stall angle is only 5 to 9 degrees, and more than half of the blade is near or past it, where separation noise replaces that of attached flow. `RotorNoise` gives BPM the angle from zero lift, from each airfoil's camber line, and warns when a section is near BPM's stall. BPM was fitted to NACA 0012 sections whose boundary layers were tripped with grit; on BPM's own measurements, NeuralFoil's boundary layers are about half as thick, which lowers the predictions.
 
-When only the tones matter, `broadband=False` skips the broadband noise, which takes most of the time.
+When only the tones matter, `broadband=False` skips the broadband noise, which takes most of the time. The broadband noise is summed over `azimuth_resolution=24` positions of a blade. That is accurate to about 0.1 dB in most places, but where a microphone's elevation is near the twist of the outer blade, it lies close to the extensions of the blades' chord lines, and single bands can be up to 2 dB off, and the overall level 0.2 dB: 256 positions bring both below 0.02 dB.
 
 ## A quieter rotor
 

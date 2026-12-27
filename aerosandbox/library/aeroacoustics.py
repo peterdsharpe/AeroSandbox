@@ -615,7 +615,10 @@ def airfoil_self_noise(
         (RP-1218 eqs. 70 to 82). Zero gives no bluntness noise, which goes to zero smoothly (at least as h^3) as h does.
     trailing_edge_angle_deg : ArrayLike | None
         With `trailing_edge_thickness`, the angle between the upper and lower surfaces just upstream of the trailing
-        edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form is between 0 and 14 degrees.
+        edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form was measured between 0 and 14
+        degrees, and is extrapolated beyond. `Airfoil.TE_angle_deg()`, the angle between the last panels of the
+        coordinates, is defined differently, and reads about 2 degrees more on NACA sections: 16.0 on the NACA 0012,
+        15.8 on the NACA 4412.
     speed_of_sound : ArrayLike
         The speed of sound [m/s]. The default is RP-1218's.
     kinematic_viscosity : ArrayLike
@@ -674,14 +677,6 @@ def airfoil_self_noise(
             )
         trailing_edge_thickness = np.adopt(trailing_edge_thickness)
         trailing_edge_angle_deg = np.adopt(trailing_edge_angle_deg)
-        if np.is_number(trailing_edge_angle_deg) and onp.any(
-            (onp.asarray(trailing_edge_angle_deg) < 0)
-            | (onp.asarray(trailing_edge_angle_deg) > 14)
-        ):
-            warnings.warn(
-                "The trailing edge angle is outside BPM's 0 to 14 degrees: its bluntness noise is extrapolated.",
-                stacklevel=2,
-            )
     mach = velocity / speed_of_sound
     reynolds_number = velocity * chord / kinematic_viscosity
     alpha0_deg = _alpha0_deg(mach)
