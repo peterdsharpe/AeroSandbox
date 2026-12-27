@@ -306,8 +306,9 @@ def _load_matrices() -> SimpleNamespace:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _crest_mode_shapes
 
     m = SimpleNamespace()
+    # The fraction of the blend has its own slopes, see `_run()`
     m.select = np.stack(
-        np.broadcast_arrays(*_neuralfoil_inputs(list(np.eye(N_INPUTS)))), axis=1
+        np.broadcast_arrays(*_neuralfoil_inputs(list(np.eye(N_INPUTS + 1)))), axis=1
     )
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
@@ -345,15 +346,12 @@ def _run(
     s = recorder()
 
     ### NeuralFoil's own steps, after the inputs of the blend
-    slopes = [
-        np.broadcast_to(m.select[i], (n, len(INPUT_NAMES)))
-        if i < N_INPUTS
-        else _multiply(D, m.select)
-        for i in active
-    ]
+    select = m.select[:N_INPUTS]
+    slopes = np.repeat(m.select[None, list(active)], n, axis=0)
+    if N_INPUTS in active:
+        slopes[:, active.index(N_INPUTS)] = _multiply(D, select)
     inputs = s.input(
-        _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, m.select),
-        np.stack(slopes, axis=1) if active else np.zeros((n, 0, len(INPUT_NAMES))),
+        _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
     )
     latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=True)
     outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
@@ -361,15 +359,11 @@ def _run(
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
     Cp = s.linear(s.square(ue_over_vinf), -np.eye(64), 1.0)
-    a = s.linear(inputs, m.alpha)
-    sin, cos = np.sin(a.value), np.cos(a.value)
-    trigonometry = s.elementwise(  # cos(alpha), sin(alpha)
-        a,
-        np.c_[cos[:, :1], sin[:, 1:]],
-        np.c_[-sin[:, :1], cos[:, 1:]],
-        np.c_[-cos[:, :1], -sin[:, 1:]],
-        np.c_[sin[:, :1], -cos[:, 1:]],
-    )
+    a = s.linear(inputs, m.alpha)  # Twice
+    cos, sin = np.cos(a.value), np.sin(a.value)
+    y, dy = cos.copy(), -sin
+    y[:, 1], dy[:, 1] = sin[:, 1], cos[:, 1]
+    trigonometry = s.elementwise(a, y, dy, -y, -dy)  # cos(alpha), sin(alpha)
     height = s.add(
         s.multiply(s.linear(inputs, m.shape), s.linear(trigonometry, m.cos)),
         s.linear(trigonometry, m.sin),
