@@ -342,11 +342,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     # `_solve_for_strengths()`.
     _changes_in_one_solve = None
 
+    # The influences at the panels, while `run_with_stability_derivatives()` runs: see `_compute_influences_on_panels()`
+    _influences = None
+
     @functools.wraps(_StabilityDerivatives.run_with_stability_derivatives)
     def run_with_stability_derivatives(
         self, alpha=True, beta=True, p=True, q=True, r=True
     ) -> dict[str, Any]:
         radians = self._get_radians(alpha, beta, p, q, r)
+        self._influences = {}  # Shared with the copies at changed operating points
         if radians and not self.align_trailing_vortices_with_wind:
             self._changes_in_one_solve = dict(
                 radians=radians,
@@ -358,6 +362,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             return super().run_with_stability_derivatives(alpha, beta, p, q, r)
         finally:
             self.__dict__.pop("_changes_in_one_solve", None)
+            self.__dict__.pop("_influences", None)
 
     def _solve_for_strengths(
         self, AIC, right_hand_sides, columns, get_freestream_influences: Callable
@@ -439,7 +444,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         """
         Make the vortex lattice, and save it to the instance.
         """
-        self._influences = {}  # See `_compute_influences_on_panels()`
         if self.verbose:
             print("Meshing...")
 
@@ -943,11 +947,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
         most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
 
-        For a Mach number that is a number, the influences are kept with the lattice, for the runs at changed operating
-        points of the stability derivatives.
+        For a Mach number that is a number, the influences are kept while `run_with_stability_derivatives()` runs, for
+        its runs at changed operating points.
         """
         key = (id(points), mach)
-        if type(mach) in (float, int, np.float64) and key in self._influences:
+        kept = self._influences is not None and type(mach) in (float, int, np.float64)
+        if kept and key in self._influences:
             return self._influences[key]
         distances = np.linalg.norm(
             np.cross(
@@ -968,7 +973,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             tall(distances), cores["solid_core_radius"]
         )
         influences = self._compute_influences(points, mach, cores)
-        if type(mach) in (float, int, np.float64):
+        if kept:
             self._influences[key] = influences
         return influences
 
