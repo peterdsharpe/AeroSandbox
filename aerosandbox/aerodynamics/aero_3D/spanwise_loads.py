@@ -388,10 +388,10 @@ class _SpanwiseLoads:
             self._strips[wing_index, side] = (start, start + n)
             self._strip_centers[wing_index, side] = _compute_strip_centers(
                 widths,
-                [
+                tuple(  # At the first and the last end
                     _either(joined[j] for j in range(np.length(joined)))
                     for *_, joined in self._joints[wing_index]
-                ],
+                ),
             )
 
     def _get_positions_along_lifting_lines(
