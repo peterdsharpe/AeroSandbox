@@ -99,14 +99,6 @@ def _analyze_airfoils(
     return {key: np.concatenate([r[key] for r in results]) for key in results[0]}
 
 
-def _at_least_one(x):
-    """
-    Return `x` where it is above 1, and `exp(x - 1)` below, which is positive, as a logarithm needs. Both have the value 1
-    and the slope 1 there, so that an optimizer can differentiate across. This keeps Reynolds numbers above zero at rest.
-    """
-    return np.where(x > 1, x, np.exp(np.where(x > 1, 0, x - 1)))
-
-
 def _lowest_confidence(confidences: list) -> float | np.ndarray:
     """
     Take a smooth minimum of the confidences of NeuralFoil in the analyses of N strips, which an optimizer can
@@ -776,11 +768,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + np.maximum(root[0] - fuselage.xsecs[-1].xyz_c[0], 0) ** 2
             )
             attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
-            # A tip inside of the fuselage, beyond a ratio of 1, continues with the same slope.
-            ratio = radius / tip_distance
-            gain = np.where(ratio < 1, 6 * ratio + ratio**2, 7 + 8 * (ratio - 1))
+            # The kink at a ratio of 1 is at a tip on the surface of the fuselage: a fin whose tip is inside has no span.
+            ratio = np.minimum(radius / tip_distance, 1)
             factor = factor + np.where(
-                tip_distance > root_distance, attachment * gain, 0
+                tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
             )
 
         return factor
@@ -948,7 +939,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 indices=strips.zero_lift_strips[group],
                 alpha_deg=np.zeros(len(group)),
                 # An index array turns a CasADi array of length 1 into a row, so this turns it back.
-                Re=_at_least_one(Re * np.reshape(strips.zero_lift_chord[group], -1)),
+                Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
                 mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
@@ -1014,8 +1005,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             * magnitude_normal_to(vel_dir_g, of_strips(strips.quarter_chord_direction))
             * np.ones(len(strip_of_case))
         )
-        # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed.
-        Re = _at_least_one(of_points(op_point.reynolds(1)) * of_strips(strips.chord))
+        # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed. The kink at 1 is at airspeeds of about
+        # 1e-5 m/s, below any that an analysis is for.
+        Re = np.maximum(of_points(op_point.reynolds(1)) * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
         # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
@@ -1268,7 +1260,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 "analyze a body that runs from its nose to its tail. For a duct, such as a nacelle that is drawn with "
                 "its inner side, leave out the cross-sections of the inner side."
             )
-        Re = _at_least_one(op_point.reynolds(reference_length=length))  # Not 0 at rest
+        # Not 0 at rest. The kink at 1 is at airspeeds of about 1e-5 m/s, below any that an analysis is for.
+        Re = np.maximum(op_point.reynolds(reference_length=length), 1)
         mach = op_point.mach()
         fuse_options = self.get_options(fuselage)
 
