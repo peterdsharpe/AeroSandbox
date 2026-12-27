@@ -1,3 +1,5 @@
+from typing import Any
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -621,7 +623,7 @@ def test_modes_are_nan_where_their_pairing_is_gone():
         mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
     )
     opti = asb.Opti()
-    Cma = opti.variable(init_guess=0.3)
+    Cma: Any = opti.variable(init_guess=0.3)
     held = asb.get_modes(**inputs, aero=aero | dict(Cma=Cma))
     opti.subject_to(Cma == -0.683)
     sol = opti.solve(verbose=False)
