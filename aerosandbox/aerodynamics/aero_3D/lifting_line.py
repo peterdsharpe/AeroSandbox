@@ -186,8 +186,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
             same change of the freestream, and the rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`. The trailing vortices keep their direction
-            (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, don't
-            feel the field. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
+            (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, meet
+            the mean of the field along their axes, as there. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
             `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
             there is none.
@@ -320,6 +320,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             airplane=self.airplane,
             op_point=self.op_point,
             xyz_ref=self.xyz_ref,
+            added_velocity=self.added_velocity,
         )
 
         wing_aero = self.wing_aerodynamics()

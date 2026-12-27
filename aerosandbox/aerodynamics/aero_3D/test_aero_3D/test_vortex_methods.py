@@ -31,10 +31,10 @@ def analyze(AnalysisClass, airplane, spanwise_resolution=2, **kwargs):
     )
 
 
-def make_airplane(side=1) -> asb.Airplane:
+def make_airplane(side=1, fuselage=False) -> asb.Airplane:
     """
     Make an airplane whose two sides differ: one aileron is down and the other one up, and the only fin, with a rudder,
-    is to the right of the centerline. With `side=-1`, this is its mirror image.
+    is to the right of the centerline. With `side=-1`, this is its mirror image. With `fuselage`, it has one.
     """
     aileron = asb.ControlSurface(symmetric=False, deflection_deg=side * 6)
     rudder = asb.ControlSurface(deflection_deg=side * 10)
@@ -67,6 +67,23 @@ def make_airplane(side=1) -> asb.Airplane:
                 symmetric=False,
             ),
         ],
+        fuselages=(
+            [
+                asb.Fuselage(
+                    xsecs=[
+                        asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius)
+                        for x, z, radius in [
+                            (-1, 0, 0),
+                            (0, 0, 0.3),
+                            (3, 0.1, 0.25),
+                            (5, 0.4, 0.05),
+                        ]
+                    ]
+                )
+            ]
+            if fuselage
+            else []
+        ),
         xyz_ref=[0.5, 0, 0.1],
         s_ref=6.4,
         c_ref=0.8,
@@ -552,6 +569,34 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         np.all(aero_with_zeros[k] == aero[k]) for k in ("F_g", "M_g", "CL", "CD", "Cl")
     )
     assert np.all(with_zeros.vortex_strengths == analysis.vortex_strengths)
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_added_velocity_reaches_the_fuselages(AnalysisClass):
+    """
+    In the lifting lines, the fuselages, whose loads come from `AeroBuildup`, meet the field too: a uniform one gives the
+    loads of the same change of the freestream, fuselage included.
+    """
+    airplane = make_airplane(fuselage=True)
+    state = {"velocity": 30, "alpha_deg": 4, "beta_deg": 3}
+    change = np.array([0.7, -0.4, 1.1])
+    wind = analyze(
+        AnalysisClass, airplane, **state
+    ).op_point.compute_freestream_velocity_geometry_axes()
+    u, v, w = wind + change
+    speed = np.sqrt(u**2 + v**2 + w**2)
+    changed = {
+        "velocity": speed,
+        "alpha_deg": np.arctan2d(w, u),
+        "beta_deg": np.arcsind(-v / speed),
+    }
+    expected = get_loads(analyze(AnalysisClass, airplane, **changed).run())
+    aero = analyze(
+        AnalysisClass, airplane, **state, added_velocity=uniform(change)
+    ).run()
+    assert get_loads(aero) == pytest.approx(
+        expected, rel=1e-10, abs=1e-10 * np.max(np.abs(expected))
+    )
 
 
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)
