@@ -401,7 +401,11 @@ def test_ground_effect_and_free_surface_match_avl(options, avl):
 
 
 def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
-    """At zero angle of attack, a second airplane, mirrored about the ground, acts like the ground."""
+    """
+    At zero angle of attack, a second airplane, mirrored about the ground, acts like the ground. The mirror image of a
+    wing is upside down, so its airfoil is, too. That of the fin is not: drawn downward, it is still the same fin, with
+    the upper side of its airfoil on the right. (In 4.x, a fin drawn downward was turned over, so its airfoil was, too.)
+    """
     airplane = _airplane_above_ground()
     height = -1.0
     mirrored_airfoil = asb.Airfoil(
@@ -415,7 +419,7 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
                 asb.WingXSec(
                     xyz_le=xsec.xyz_le * [1, 1, -1] + [0, 0, 2 * height],
                     chord=xsec.chord,
-                    airfoil=mirrored_airfoil,
+                    airfoil=mirrored_airfoil if wing.symmetric else xsec.airfoil,
                 )
                 for xsec in wing.xsecs
             ],

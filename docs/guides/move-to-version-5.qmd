@@ -132,6 +132,13 @@ To change a value for good, use `opti.set_value(payload, 200)`. This works in bo
 
 **The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
 
+**A wing whose cross-sections run toward −y is no longer upside down.** In version 4, a wing turned its twist about the axis from each cross-section to the next. So a wing with `symmetric=False` given from its root to a tip on the left had its twist, its camber and its flaps upside down: the same panel with `twist_deg=3` lifted down. Now positive twist is nose-up, the camber is up, and positive deflections move the trailing edge down, whatever the order: each wing's axes point the way that it runs from its first cross-section to its last, or the opposite way if that is toward −y (for a fin, downward). A left wing is then the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. If your script gave a left wing the opposite twist, an upside-down airfoil, or the opposite deflection to make up for it, remove that. A wing whose direction passes through vertical, such as a fin whose cant passes 90 degrees, turns over there.
+
+```python
+# Version 4: nose-down. Version 5: nose-up, as on a right wing
+left = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 0.1, twist_deg=3) for y in (0, -0.3)])
+```
+
 **Copies share no parts.** `copy()` copied only the object itself, so a copied wing had the same cross-sections as the original. The objects that methods such as `translate()` and `subdivide_sections()` return shared airfoils, arrays, and options with the original. Now, changing a copy never changes the original:
 
 ```python
