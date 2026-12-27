@@ -524,6 +524,27 @@ def test_gap_between_a_wing_and_its_winglet():
     assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
 
 
+def test_joint_holds_in_an_optimization():
+    """
+    How well a winglet is joined to the wing is decided at the initial guess, and holds while the optimizer moves it
+    (Peter Sharpe's rule, 2026-12-27). So the drag has no kink where the winglet's chord stops overlapping the tip's
+    by 10% (its slope by x jumped there from 0.0017 to 0.0032).
+    """
+
+    def get_drag(x):
+        return _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(x, 4, 0, 0.4), (x + 0.6, 4.1, 0.8, 0.3)],
+        )["CD"]
+
+    slopes = []
+    for x0 in (1.16 - 1e-5, 1.16 + 1e-5):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=x0)
+        slopes.append(opti.debug.value(np.gradient_of(get_drag, x)))
+    assert slopes[0] == pytest.approx(slopes[1], rel=0.02)
+
+
 def test_fin_slides_along_a_wing():
     """The lift must not jump when a trailing vortex of the fin crosses a control point of the wing."""
     aeros = [

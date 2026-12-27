@@ -26,6 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _find_nearby_parts_of_lifting_lines,
     _get_positions_along_wings,
+    _hold,
     _straighten_lifting_line,
 )
 from aerosandbox.common import get_numbers
@@ -231,12 +232,14 @@ def _compute_strip_centers(
         even spacing, it is 0.5, except for 0.625 (or 0.375) next to a wing tip.
     """
     # How fast the location of each edge changes with the parameter. The limit keeps the interpolation
-    # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980.
+    # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980. Where it applies, and to which
+    # width, is a decision about the layout of the strips, which holds in an optimization (`_hold()`).
     a, b = widths[:-1], widths[1:]
+    is_limited, a_is_smaller = _hold(np.stack([3 * np.minimum(a, b) < (a + b) / 2, a < b]))
     slopes = np.concatenate(
         [
             np.array([joints[0] * widths[0]]),
-            np.minimum((a + b) / 2, 3 * np.minimum(a, b)),
+            np.where(is_limited, 3 * np.where(a_is_smaller, a, b), (a + b) / 2),
             np.array([joints[1] * widths[-1]]),
         ]
     )
@@ -304,6 +307,9 @@ class _SpanwiseLoads:
         An end is joined to another wing if it lies on it, such as the root of a winglet, or of a fin that stands on the
         other wing. But it is not if the first wing also runs along the other one from there, such as a strake and a
         wing that both start at the root. These two only overlap.
+
+        How well they are joined is a decision about the layout: in an optimization, it comes from the initial guess, and
+        holds while the optimizer moves the geometry (`_hold()`).
         """
         self._strips = {}
         self._strip_centers = {}
@@ -321,15 +327,17 @@ class _SpanwiseLoads:
                     (
                         end,
                         further,
-                        np.array(
-                            [
-                                np.maximum(
-                                    _get_closeness(end, sections)
-                                    - _get_closeness(further, sections, False),
-                                    0,
-                                )
-                                for sections in others
-                            ]
+                        _hold(
+                            np.array(
+                                [
+                                    np.maximum(
+                                        _get_closeness(end, sections)
+                                        - _get_closeness(further, sections, False),
+                                        0,
+                                    )
+                                    for sections in others
+                                ]
+                            )
                         ),
                     )
                     for end, further in _get_ends(wing)

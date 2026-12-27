@@ -143,9 +143,11 @@ def CDA_control_surface_gaps(
         added to the "clean" wing drag to get a more realistic drag estimate.
     """
     if side_gap_width is None:
-        side_gap_width = np.maximum(
-            np.maximum(0.002, 0.006 * local_chord), control_surface_span * 0.01
-        )
+        # The largest of the three, but smooth (and up to 73% more where all three are equal), so that an optimizer
+        # sees no kink where they cross
+        side_gap_width = (
+            0.002**2 + (0.006 * local_chord) ** 2 + (0.01 * control_surface_span) ** 2
+        ) ** 0.5
     if hinge_gap_width is None:
         hinge_gap_width = 0.03 * local_chord
 
