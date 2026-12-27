@@ -4391,12 +4391,6 @@
         "startColumn": 28,
         "endColumn": 44,
         "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 11,
-        "endColumn": 20,
-        "lineCount": 1
       }
     ],
     "aerosandbox/geometry/airplane.py": [
