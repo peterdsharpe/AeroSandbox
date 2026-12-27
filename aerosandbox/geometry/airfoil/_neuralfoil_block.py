@@ -196,6 +196,14 @@ def _combinations(a: int) -> SimpleNamespace:
     c.I, c.J = np.array(pairs, int).reshape(-1, 2).T
     c.i, c.j, c.k = np.array(triples, int).reshape(-1, 3).T
     c.jk, c.ik, c.ij = c.pair[c.j, c.k], c.pair[c.i, c.k], c.pair[c.i, c.j]
+    # For each triple, how often it takes the product of each first derivative with each second one, [triple, input * pair],
+    # and of each pair of first ones with a third, [triple, pair * input]
+    P = len(pairs)
+    c.singles_and_pairs, c.pairs_and_singles = np.zeros((2, len(triples), a * P))
+    for t, (i, j, k) in enumerate(triples):
+        for single, pair in ((i, c.jk[t]), (j, c.ik[t]), (k, c.ij[t])):
+            c.singles_and_pairs[t, single * P + pair] += 1
+        c.pairs_and_singles[t, c.ij[t] * a + k] = 1
     return c
 
 
@@ -223,15 +231,17 @@ class _Jet(_Sweep):
         c = self.c
         outer = d1[c.I] * d1[c.J]  # The products of pairs of first derivatives
         new_d2, new_d3 = d2 * dy, d3 * dy
+        # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
+        # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
         if np.ndim(ddy) or ddy != 0:
             new_d2 += outer * ddy
-            terms = d1[c.i] * d2[c.jk]
-            terms += d1[c.j] * d2[c.ik]
-            terms += d1[c.k] * d2[c.ij]
+            products = (d1[:, None] * d2).reshape(-1, d2[0].size)
+            terms = (c.singles_and_pairs @ products).reshape(new_d3.shape)
             terms *= ddy
             new_d3 += terms
         if np.ndim(dddy) or dddy != 0:
-            terms = outer[c.ij] * d1[c.k]
+            products = (outer[:, None] * d1).reshape(-1, d1[0].size)
+            terms = (c.pairs_and_singles @ products).reshape(new_d3.shape)
             terms *= dddy
             new_d3 += terms
         return _JetVariable(y, d1 * dy, new_d2, new_d3)

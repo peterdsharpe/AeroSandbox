@@ -18,6 +18,7 @@ A model is hashable, and has:
 """
 
 import functools
+import itertools
 import threading
 import weakref
 
@@ -192,12 +193,12 @@ class _Block(cas.Callback):
 
     def get_forward(self, nfwd, name, inames, onames, opts):
         if self.n_directions > 0:
-            return self._graph.forward(nfwd)
+            return _Contraction.of(name, self._graph.forward(nfwd), self, "forward")
         return _get_block(name, self.is_gradient, nfwd, *self.key)
 
     def get_reverse(self, nadj, name, inames, onames, opts):
         if self.n_directions > 0:
-            return self._graph.reverse(nadj)
+            return _Contraction.of(name, self._graph.reverse(nadj), self, "reverse")
         if not self.is_gradient:
             return _get_block(name, True, 0, *self.key)
 
@@ -274,9 +275,163 @@ class _Block(cas.Callback):
         return 0
 
 
+class _Contraction(cas.Callback):
+    """
+    A derivative of a block with directions, which constraints on derivatives (such as stability derivatives) contain: the
+    function `reference`, CasADi's graph of it from the model's tensors, but computed with NumPy from these. The graph
+    copies its inputs through several levels of functions, which made the Hessians of such problems slow. Its own
+    derivatives are those of the graph, except the changes of a reverse derivative, which the Hessian needs.
+
+    `kind` is "forward" or "reverse" (of a block with directions), or "forward of reverse".
+    """
+
+    @staticmethod
+    def of(name, reference: cas.Function, block: "_Block", kind: str) -> cas.Function:
+        """Return the faster function if the block has tensors and the reference has dense or empty outputs, else the reference."""
+        n, model, active = block.key
+        limit = getattr(model, "max_active", None)
+        has_tensors = hasattr(model, "tensors") and (limit is None or len(active) <= limit)
+        sparsities = [reference.sparsity_out(i) for i in range(reference.n_out())]
+        if block.is_gradient or not has_tensors or not all(s.is_dense() or s.nnz() == 0 for s in sparsities):
+            return reference
+        contractions = block.__dict__.setdefault("_contractions", {})  # They stay alive with the block, as CasADi needs
+        if (name, kind) not in contractions:
+            contractions[name, kind] = _Contraction(name, reference, block, kind)
+        return contractions[name, kind]
+
+    def __init__(self, name, reference: cas.Function, block: "_Block", kind: str):
+        super().__init__()
+        self.reference, self.block, self.kind = reference, block, kind
+        self.construct(name)
+        _live[hash(self)] = self
+
+    has_eval_buffer = has_jac_sparsity = lambda self, *args: True
+
+    def get_n_in(self):
+        return self.reference.n_in()
+
+    def get_n_out(self):
+        return self.reference.n_out()
+
+    def get_sparsity_in(self, i):
+        return self.reference.sparsity_in(i)
+
+    def get_sparsity_out(self, i):
+        return self.reference.sparsity_out(i)
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return self.reference.jac_sparsity(oind, iind)
+
+    def has_forward(self, nfwd):
+        return True
+
+    def has_reverse(self, nadj):
+        return True
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        reference = self.reference.forward(nfwd)
+        if self.kind == "reverse":
+            return _Contraction.of(name, reference, self.block, "forward of reverse")
+        return reference
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        return self.reference.reverse(nadj)
+
+    def eval_buffer(self, arg, res):
+        n, model, active = self.block.key
+        n_in, n_out, k, a = model.n_inputs, model.n_outputs, self.block.n_directions, list(active)
+        _, D1, D2, D3 = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+
+        def read(i, *shape, size=n_in):
+            """Input i as [point, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
+            if arg[i] is None:
+                return np.zeros((n, *shape, len(a) if size == n_in else size))
+            x = np.frombuffer(arg[i]).reshape(-1, n).T.reshape(n, *shape, size)
+            return x[..., a] if size == n_in else x
+
+        def read_weights(i, *shape):
+            """Input i as [point, *shape, output]: weights of the outputs."""
+            return read(i, *shape, size=n_out)
+
+        def place(x):
+            """The active inputs of the last axis into all inputs."""
+            result = np.zeros((*x.shape[:-1], n_in))
+            result[..., a] = x
+            return result
+
+        dX = read(2, k)  # [point, direction, active input]
+        with np.errstate(all="ignore"):
+            if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
+                m = self.reference.sparsity_in(4).size2() // n_in
+                fX, fdX = read(4, m), read(6, m, k)
+                D2_fX = _by(D2, fX)  # [point, change, input, output]
+                results = [
+                    dX[:, None] @ D2_fX + (fdX.reshape(n, m * k, -1) @ D1).reshape(n, m, k, -1)
+                ]
+            elif self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
+                v = self.reference.sparsity_in(4).size2() // (k * n_out)
+                g = read_weights(4, v, k)
+                g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
+                results = [
+                    place(_against(g_dX, D2)),
+                    None,
+                    place(_against(g, D1)),
+                ]
+            else:  # Inputs: those of the reverse, its outputs, and the changes of its inputs
+                v = self.reference.sparsity_in(4).size2() // (k * n_out)
+                m = self.reference.sparsity_in(8).size2() // n_in
+                g, fX = read_weights(4, v, k), read(8, m)
+                fdX, fg = read(10, m, k), read_weights(12, m, v, k)
+                # As products of matrices for each point, the small axes first
+                g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
+                changes = np.swapaxes(dX, 1, 2)[:, None, None] @ fg
+                changes += np.swapaxes(fdX, 2, 3)[:, :, None] @ g[:, None]
+                faX = _against(changes, D2)
+                n_active = len(active)
+                D3_g_dX = _against(g_dX, D3.reshape(n, n_active**2, *D3.shape[3:]))
+                D3_g_dX = D3_g_dX.reshape(n, v, n_active, n_active)  # [point, weight, input, input]
+                faX += np.transpose(D3_g_dX @ np.swapaxes(fX, 1, 2)[:, None], (0, 3, 1, 2))
+                D2_fX = _by(D2, fX)
+                fadX = _against(fg, D1)
+                fadX += (g.reshape(n, 1, v * k, -1) @ np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
+                results = [place(faX), None, place(fadX)]
+        for buffer, result in zip(res, results):
+            if buffer is not None and result is not None:  # (CasADi asks for some outputs only.)
+                np.frombuffer(buffer)[:] = result.reshape(n, -1).T.ravel()
+        return 0
+
+
+def _by(D: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """
+    Derivatives D [point, input, ..., output] along changes x [point, change, input]: [point, change, ..., output]. (D is
+    symmetric in its inputs, so which of them is contracted does not matter.)
+    """
+    n, a = D.shape[:2]
+    return (x @ D.reshape(n, a, -1)).reshape(n, x.shape[1], *D.shape[2:])
+
+
+def _against(w: np.ndarray, D: np.ndarray) -> np.ndarray:
+    """
+    The sums of weights w [point, ..., *rest] times derivatives D [point, input, *rest], over the axes `rest`:
+    [point, ..., input].
+    """
+    n, a = D.shape[:2]
+    rest = D[0, 0].size
+    product = w.reshape(n, -1, rest) @ D.reshape(n, a, rest).swapaxes(1, 2)
+    return product.reshape(*w.shape[: w.ndim - (D.ndim - 2)], a)
+
+
 def _get_tensor(order: int, n: int, model, active: tuple) -> "_Tensor":
     """Return a `_Tensor`, a new one if necessary. Like the blocks, they stay alive."""
     return _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor)
+
+
+FOURTH_DERIVATIVES = (
+    "This problem needs fourth derivatives of {}, which has no formulas for them: the optimizer takes second\n"
+    "derivatives of the constraints and the objective, and these contain second derivatives of it, such as a\n"
+    "`gradient_of()` of a stability derivative, or of a `gradient_of()`. Constrain first derivatives only, such as the\n"
+    "stability derivatives themselves, or solve with `opti.solve(exact_hessian=False)`."
+)
 
 
 class _Tensor(cas.Callback):
@@ -296,11 +451,9 @@ class _Tensor(cas.Callback):
 
     has_eval_buffer = has_jac_sparsity = lambda self, *args: True
 
-    def has_forward(self, nfwd):
-        return self.order < 3
-
-    def has_reverse(self, nadj):
-        return self.order < 3
+    # CasADi asks for the derivatives of the third ones only if the problem needs fourth derivatives: then, from the
+    # model's own formulas
+    has_forward = has_reverse = lambda self, *args: True
 
     def get_sparsity_in(self, i):
         n, model, _ = self.key
@@ -321,8 +474,37 @@ class _Tensor(cas.Callback):
         higher = _get_tensor(self.order + 1, n, model, active)(X)
         return [higher[:, i * self.width : (i + 1) * self.width] for i in range(len(active))]
 
+    @functools.cached_property
+    def _graph(self) -> cas.Function:
+        """The same function as a graph of CasADi, from the model's formulas, for the still higher derivatives."""
+        n, model, active = self.key
+        columns = [cas.MX.sym("x", n) for _ in range(model.n_inputs)]
+        try:
+            derivatives: dict[tuple[int, ...], cas.MX] = {(): model.formulas(columns)}
+        except Exception as error:  # noqa: BLE001 - a model may have no formulas
+            raise NotImplementedError(FOURTH_DERIVATIVES.format(model.name)) from error
+        ones = cas.DM.ones(n)
+        for indices in itertools.product(range(len(active)), repeat=self.order):
+            key = tuple(sorted(indices))  # (The others are the same.)
+            for length in range(1, len(key) + 1):
+                if key[:length] not in derivatives:
+                    lower = derivatives[key[: length - 1]]
+                    changes = cas.jtimes(lower, columns[active[key[length - 1]]], ones)
+                    derivatives[key[:length]] = cas.reshape(changes, lower.shape)
+        D = cas.horzcat(
+            *[
+                derivatives[tuple(sorted(indices))]
+                for indices in itertools.product(range(len(active)), repeat=self.order)
+            ]
+        )
+        f = cas.Function("values", columns, [D])
+        X = cas.MX.sym("x", n, model.n_inputs)
+        return cas.Function(self.name(), [X], [cas.densify(f(*cas.horzsplit(X)))])
+
     def get_forward(self, nfwd, name, inames, onames, opts):
         n, model, active = self.key
+        if self.order == 3:
+            return self._graph.forward(nfwd)
         X, dX = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("dx", n, model.n_inputs * nfwd)
         parts, changes = self._parts(X), []
         for j in range(nfwd):
@@ -335,6 +517,8 @@ class _Tensor(cas.Callback):
 
     def get_reverse(self, nadj, name, inames, onames, opts):
         n, model, active = self.key
+        if self.order == 3:
+            return self._graph.reverse(nadj)
         X, adjoint = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("g", n, self.width * nadj)
         parts, sensitivities = self._parts(X), []
         for j in range(nadj):
