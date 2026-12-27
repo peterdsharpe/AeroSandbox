@@ -67,7 +67,8 @@ def test_maxima_are_those_of_the_smooth_curves():
     thickness, result = kulfan.max_thickness(), kulfan.max_thickness()
     result += 1
     assert kulfan.max_thickness() == thickness
-    kulfan.upper_weights[1] += 0.05
+    weights = np.asarray(kulfan.upper_weights)  # The airfoil's own array
+    weights[1] += 0.05
     assert kulfan.max_thickness() > thickness
     assert kulfan.max_thickness() == asb.KulfanAirfoil(**kulfan.kulfan_parameters).max_thickness()
 

@@ -440,7 +440,7 @@ def _buffet_mach_without_suction(n: int) -> _Taylor2:
     zeros = [onp.zeros(n) for _ in range(4)]
     result = _buffet_mach(_Taylor2(*zeros), _Taylor2(*zeros))
     for x in (result.value, result.d1, result.d2, result.d3):
-        x.setflags(write=False)
+        cast(onp.ndarray, x).setflags(write=False)
     return result
 
 
@@ -1487,7 +1487,7 @@ class KulfanAirfoil(Airfoil):
         _CRESTS[key] = value
         if len(_CRESTS) > 256:
             _CRESTS.pop(next(iter(_CRESTS)), None)
-        return value.copy()
+        return np.copy(value)
 
     def _crest_steps(self, factors: tuple, x_over_c_sample) -> float:
         """`_crest()`, computed."""
