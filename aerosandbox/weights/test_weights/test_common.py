@@ -395,6 +395,7 @@ _NOT_OBJECTS = {
     "OptimizationState",
     "Problem",
     "Timer",
+    "Trim.TrimError",
     "Unsolved",
     "WingStrips",
     "WingStructureGenerator",

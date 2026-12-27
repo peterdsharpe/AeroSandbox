@@ -646,7 +646,21 @@ def _search(
         onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, dda + w * (ddb - dda)
     )
     tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db)
-    normal = orientation[i_section, i_piece][:, None] * onp.cross(tangent, along)
+    ### The normal's orientation, from which way the patch runs here through the planes of its cross-sections, not from
+    ### the section's one sign (from its leading edges): beside a kink in dihedral, each plane bisects the kink, and
+    ### where a section is shorter than that turn, its far side runs backward (the inside of a mitre: the loft folds).
+    ### There, cross(tangent, along) turns over; with the section's sign, the normals of an edge at the fold would
+    ### cancel or point in, and points far outside would count as inside. Where it runs within the planes, as the
+    ### section does.
+    forward = onp.sum(
+        onp.cross(frames_a[1] + frames_b[1], frames_a[2] + frames_b[2]) * along, -1
+    )
+    local = onp.where(
+        forward != 0,
+        onp.sign(forward) * curves.orientations[i_piece],
+        orientation[i_section, i_piece],
+    )
+    normal = local[:, None] * onp.cross(tangent, along)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
     mirrored = onp.where(  # Where the first section begins, the mirror image goes on: its normal counts there, too
         ((i_section == 0) & (t == 0) & is_open)[:, None],

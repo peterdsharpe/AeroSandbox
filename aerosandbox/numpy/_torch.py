@@ -13,6 +13,7 @@ from aerosandbox.numpy._dispatch import (
     factorize,
     invalidate,
     library_of,
+    split_aux,
 )
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
@@ -242,23 +243,38 @@ def gradient(f, x: torch.Tensor) -> Array:
     return torch.func.grad(lambda x: f(adopt(x)))(x)
 
 
-def jacobian(f, x: torch.Tensor) -> Array:
+def jacobian(f, x: torch.Tensor, has_aux: bool = False):
     if (
         torch._C._functorch.maybe_current_level() is not None
     ):  # As in `torch.vmap()`, which `forward_ad` can't go through
-        return torch.func.jacfwd(lambda x: f(adopt(x)))(x)
+        if not has_aux:
+            return torch.func.jacfwd(lambda x: f(adopt(x)))(x)
+        from torch.utils import _pytree
+
+        split, join = split_aux(
+            lambda x: f(adopt(x)),
+            _pytree.tree_flatten,
+            lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
+        )
+        jacobian, arrays = torch.func.jacfwd(split, has_aux=True)(x)
+        return jacobian, join(arrays)
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
     from torch.autograd import forward_ad
 
-    columns = []
-    for direction in torch.eye(x.numel(), dtype=x.dtype, device=x.device):
+    columns, aux = [], None
+    for i, direction in enumerate(
+        torch.eye(x.numel(), dtype=x.dtype, device=x.device)
+    ):
         with forward_ad.dual_level():
             y = f(adopt(forward_ad.make_dual(x, direction.reshape(x.shape))))
+            if has_aux:  # From the first run
+                y, aux = y[0], aux if i else y[1]
             value, derivative = forward_ad.unpack_dual(y)
             columns.append(
                 torch.zeros_like(value) if derivative is None else derivative
             )
-    return adopt(torch.stack(columns, -1))
+    jacobian = adopt(torch.stack(columns, -1).reshape(value.shape + x.shape))
+    return (jacobian, aux) if has_aux else jacobian
 
 
 vectorize = torch.vmap

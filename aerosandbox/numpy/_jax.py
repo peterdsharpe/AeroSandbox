@@ -7,7 +7,7 @@ import jax.core
 import jax.numpy as jnp
 import numpy as np
 
-from aerosandbox.numpy._dispatch import factorize, library_of
+from aerosandbox.numpy._dispatch import factorize, library_of, split_aux
 
 _TAKES_LISTS = {
     "array", "asarray", "stack", "concatenate", "hstack", "vstack", "dstack", "column_stack", "einsum",
@@ -63,8 +63,12 @@ def gradient(f, x: jax.Array) -> jax.Array:
     return jax.grad(f)(x)
 
 
-def jacobian(f, x: jax.Array) -> jax.Array:
-    return jax.jacfwd(f)(x)
+def jacobian(f, x: jax.Array, has_aux: bool = False):
+    if not has_aux:
+        return jax.jacfwd(f)(x)
+    split, join = split_aux(f, jax.tree.flatten, jax.tree.unflatten)
+    jacobian, arrays = jax.jacfwd(split, has_aux=True)(x)
+    return jacobian, join(arrays)
 
 
 vectorize = jax.vmap

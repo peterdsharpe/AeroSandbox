@@ -13,6 +13,8 @@ class MassProperties(AeroSandboxObject):
     """
     The mass, center of gravity and inertia tensor of a rigid 3D object.
 
+    Add the parts of an airplane with `+` or `sum(parts)`. With arrays, `mass_props[i]` is one of them.
+
     Notes
     -----
     This class uses the standard mathematical definition of the inertia tensor, which is
