@@ -1,12 +1,13 @@
 """
 BPM's airfoil self-noise model as published, piecewise: NASA RP-1218 (Brooks, Pope and Marcolini, 1989), eqs. 2 to 16,
-24 to 65, B1 and B2, in plain NumPy.
+24 to 60, 70 to 82, B1 and B2, in plain NumPy (tip-vortex noise, eqs. 61 to 65, has no pieces).
 
 This is the reference for the smooth forms of `aerosandbox.library.aeroacoustics`: `smooth_forms.py` sets their widths
 against it, and the tests and `uci_validation.py` compare with it. Where RP-1218's text and its Fortran listing
 (appendix D) differ, this follows the text: the suction side's shape A peaks at the mean of St1 and St2 (eq. 26), the
 pressure- and suction-side terms vanish past stall (eqs. 28, 29), and the tripped boundary layer thickness has the
-constant 1.892 (eq. 2).
+constant 1.892 (eq. 2); its bluntness noise has mu = 0.1221 below h / delta*_avg = 0.25 (eq. 78; the listing has
+0.1211), and none of the listing's caps on G5 (at 0 dB, and at its value for h / delta*_avg = 0.25).
 """
 
 import numpy as np
@@ -78,7 +79,11 @@ def a0(Rc):
     return piecewise(
         Rc,
         [9.52e4, 8.57e5],
-        [lambda R: 0.57 + 0 * R, lambda R: -9.57e-13 * (R - 8.57e5) ** 2 + 1.13, lambda R: 1.13 + 0 * R],
+        [
+            lambda R: 0.57 + 0 * R,
+            lambda R: -9.57e-13 * (R - 8.57e5) ** 2 + 1.13,
+            lambda R: 1.13 + 0 * R,
+        ],
     )
 
 
@@ -86,7 +91,11 @@ def b0(Rc):
     return piecewise(
         Rc,
         [9.52e4, 8.57e5],
-        [lambda R: 0.30 + 0 * R, lambda R: -4.48e-13 * (R - 8.57e5) ** 2 + 0.56, lambda R: 0.56 + 0 * R],
+        [
+            lambda R: 0.30 + 0 * R,
+            lambda R: -4.48e-13 * (R - 8.57e5) ** 2 + 0.56,
+            lambda R: 0.56 + 0 * R,
+        ],
     )
 
 
@@ -106,19 +115,29 @@ def K1(Rc):
     return piecewise(
         Rc,
         [2.47e5, 8.0e5],
-        [lambda R: -4.31 * log10(R) + 156.3, lambda R: -9.0 * log10(R) + 181.6, lambda R: 128.5 + 0 * R],
+        [
+            lambda R: -4.31 * log10(R) + 156.3,
+            lambda R: -9.0 * log10(R) + 181.6,
+            lambda R: 128.5 + 0 * R,
+        ],
     )
 
 
 def delta_K1(alpha, R_delta_star_p):
-    return alpha * piecewise(R_delta_star_p, [5000], [lambda R: 1.43 * log10(R) - 5.29, lambda R: 0 * R])
+    return alpha * piecewise(
+        R_delta_star_p, [5000], [lambda R: 1.43 * log10(R) - 5.29, lambda R: 0 * R]
+    )
 
 
 def St2_over_St1(alpha):
     return piecewise(
         alpha,
         [1.33, 12.5],
-        [lambda a: 1 + 0 * a, lambda a: 10 ** (0.0054 * (a - 1.33) ** 2), lambda a: 4.72 + 0 * a],
+        [
+            lambda a: 1 + 0 * a,
+            lambda a: 10 ** (0.0054 * (a - 1.33) ** 2),
+            lambda a: 4.72 + 0 * a,
+        ],
     )
 
 
@@ -129,7 +148,11 @@ def K2_minus_K1(alpha, M):
     beta0 = -34.19 * M - 13.82
     with np.errstate(invalid="ignore"):
         ellipse = np.sqrt(beta**2 - (beta / gamma) ** 2 * (alpha - gamma0) ** 2) + beta0
-    return np.where(alpha < gamma0 - gamma, -1000.0, np.where(alpha <= gamma0 + gamma, ellipse, -12.0))
+    return np.where(
+        alpha < gamma0 - gamma,
+        -1000.0,
+        np.where(alpha <= gamma0 + gamma, ellipse, -12.0),
+    )
 
 
 def alpha0(M):
@@ -140,12 +163,20 @@ def St1_prime(Rc):
     return piecewise(
         Rc,
         [1.3e5, 4.0e5],
-        [lambda R: 0.18 + 0 * R, lambda R: 0.001756 * R**0.3931, lambda R: 0.28 + 0 * R],
+        [
+            lambda R: 0.18 + 0 * R,
+            lambda R: 0.001756 * R**0.3931,
+            lambda R: 0.28 + 0 * R,
+        ],
     )
 
 
 def Rc0(alpha):
-    return piecewise(alpha, [3.0], [lambda a: 10 ** (0.215 * a + 4.978), lambda a: 10 ** (0.120 * a + 5.263)])
+    return piecewise(
+        alpha,
+        [3.0],
+        [lambda a: 10 ** (0.215 * a + 4.978), lambda a: 10 ** (0.120 * a + 5.263)],
+    )
 
 
 def G1(e):
@@ -176,9 +207,84 @@ def G2(d):
     )
 
 
+def St3_peak(hd, psi):
+    """Eq. 72, of hd = h / delta*_avg."""
+    hd = np.asarray(hd, dtype=float)
+    with np.errstate(divide="ignore"):
+        return np.where(
+            hd < 0.2,
+            0.1 * hd + 0.095 - 0.00243 * psi,
+            (0.212 - 0.0045 * psi) / (1 + 0.235 / hd - 0.0132 / hd**2),
+        )
+
+
+def G4(hd, psi):
+    return np.where(hd <= 5, 17.5 * log10(hd) + 157.5, 169.7) - 1.114 * psi
+
+
+def mu(hd):
+    return piecewise(
+        hd,
+        [0.25, 0.62, 1.15],
+        [
+            lambda h: 0.1221 + 0 * h,
+            lambda h: -0.2175 * h + 0.1755,
+            lambda h: -0.0308 * h + 0.0596,
+            lambda h: 0.0242 + 0 * h,
+        ],
+    )
+
+
+def m(hd):
+    return piecewise(
+        hd,
+        [0.02, 0.5, 0.62, 1.15, 1.2],
+        [
+            lambda h: 0 * h,
+            lambda h: 68.724 * h - 1.35,
+            lambda h: 308.475 * h - 121.23,
+            lambda h: 224.811 * h - 69.35,
+            lambda h: 1583.28 * h - 1631.59,
+            lambda h: 268.344 + 0 * h,
+        ],
+    )
+
+
+def G5_shape(eta, m, mu):
+    """Eqs. 76, 80 and 81, for given m and mu."""
+    eta0 = -np.sqrt(m**2 * mu**4 / (6.25 + m**2 * mu**2))
+    k = 2.5 * np.sqrt(1 - (eta0 / mu) ** 2) - 2.5 - m * eta0
+    with np.errstate(invalid="ignore"):
+        return np.where(
+            eta < eta0,
+            m * eta + k,
+            np.where(
+                eta < 0,
+                2.5 * np.sqrt(1 - (eta / mu) ** 2) - 2.5,
+                np.where(
+                    eta < 0.03616,
+                    np.sqrt(1.5625 - 1194.99 * eta**2) - 1.25,
+                    -155.543 * eta + 4.375,
+                ),
+            ),
+        )
+
+
+def G5(eta, hd, psi):
+    """Eqs. 75 and 82."""
+    hd_psi0 = 6.724 * hd**2 - 4.019 * hd + 1.107
+    G5_psi0 = G5_shape(eta, m(hd_psi0), mu(hd_psi0))
+    return G5_psi0 + 0.0714 * psi * (G5_shape(eta, m(hd), mu(hd)) - G5_psi0)
+
+
 def directivity_high(M, theta_deg, phi_deg):
     theta, phi = np.radians(theta_deg), np.radians(phi_deg)
-    return 2 * np.sin(theta / 2) ** 2 * np.sin(phi) ** 2 / ((1 + M * np.cos(theta)) * (1 + 0.2 * M * np.cos(theta)) ** 2)
+    return (
+        2
+        * np.sin(theta / 2) ** 2
+        * np.sin(phi) ** 2
+        / ((1 + M * np.cos(theta)) * (1 + 0.2 * M * np.cos(theta)) ** 2)
+    )
 
 
 def directivity_low(M, theta_deg, phi_deg):
@@ -192,12 +298,21 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
     if tripped:
         delta0 = 10 ** (1.892 - 0.9045 * x + 0.0596 * x**2)
         delta_star0 = piecewise(
-            Rc, [0.3e6], [lambda R: 0.0601 * R**-0.114, lambda R: 10 ** (3.411 - 1.5397 * log10(R) + 0.1059 * log10(R) ** 2)]
+            Rc,
+            [0.3e6],
+            [
+                lambda R: 0.0601 * R**-0.114,
+                lambda R: 10 ** (3.411 - 1.5397 * log10(R) + 0.1059 * log10(R) ** 2),
+            ],
         )
         suction = piecewise(
             alpha,
             [5.0, 12.5],
-            [lambda a: 10 ** (0.0679 * a), lambda a: 0.381 * 10 ** (0.1516 * a), lambda a: 14.296 * 10 ** (0.0258 * a)],
+            [
+                lambda a: 10 ** (0.0679 * a),
+                lambda a: 0.381 * 10 ** (0.1516 * a),
+                lambda a: 14.296 * 10 ** (0.0258 * a),
+            ],
         )
     else:
         delta0 = 10 ** (1.6569 - 0.9045 * x + 0.0596 * x**2)
@@ -205,7 +320,11 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
         suction = piecewise(
             alpha,
             [7.5, 12.5],
-            [lambda a: 10 ** (0.0679 * a), lambda a: 0.0162 * 10 ** (0.3066 * a), lambda a: 52.42 * 10 ** (0.0258 * a)],
+            [
+                lambda a: 10 ** (0.0679 * a),
+                lambda a: 0.0162 * 10 ** (0.3066 * a),
+                lambda a: 52.42 * 10 ** (0.0258 * a),
+            ],
         )
     return (
         chord * delta_star0 * 10 ** (-0.0432 * alpha + 0.00113 * alpha**2),
@@ -215,10 +334,24 @@ def boundary_layer_thicknesses(Rc, alpha, chord, tripped):
 
 
 def airfoil_self_noise(
-    f, U, chord, span, alpha, delta_star_p, delta_star_s, delta_p, r, theta_deg=90.0, phi_deg=90.0,
-    tripped=True, c0=340.46, nu=1.4529e-5,
+    f,
+    U,
+    chord,
+    span,
+    alpha,
+    delta_star_p,
+    delta_star_s,
+    delta_p,
+    r,
+    theta_deg=90.0,
+    phi_deg=90.0,
+    tripped=True,
+    h=None,
+    psi=None,
+    c0=340.46,
+    nu=1.4529e-5,
 ):
-    """Eqs. 24 to 60: 1/3-octave band levels [dB] by mechanism, as `aeroacoustics.airfoil_self_noise()` gives them."""
+    """Eqs. 24 to 60 and 70 to 82: 1/3-octave band levels [dB] by mechanism, as `aeroacoustics.airfoil_self_noise()` gives them."""
     M = U / c0
     Rc = U * chord / nu
     Dh = directivity_high(M, theta_deg, phi_deg)
@@ -237,11 +370,21 @@ def airfoil_self_noise(
     stalled = alpha >= alpha0(M)
     out = {
         "pressure_side": np.where(
-            stalled, -np.inf, scale_p + A(log10(St_p / St1), Rc) + k1 - 3 + delta_K1(alpha, U * delta_star_p / nu)
+            stalled,
+            -np.inf,
+            scale_p
+            + A(log10(St_p / St1), Rc)
+            + k1
+            - 3
+            + delta_K1(alpha, U * delta_star_p / nu),
         ),
-        "suction_side": np.where(stalled, -np.inf, scale_s + A(log10(St_s / St1_mean), Rc) + k1 - 3),
+        "suction_side": np.where(
+            stalled, -np.inf, scale_s + A(log10(St_s / St1_mean), Rc) + k1 - 3
+        ),
         "separation": np.where(
-            stalled, scale_s_low + A(log10(St_s / St2), 3 * Rc) + k2, scale_s + B(log10(St_s / St2), Rc) + k2
+            stalled,
+            scale_s_low + A(log10(St_s / St2), 3 * Rc) + k2,
+            scale_s + B(log10(St_s / St2), Rc) + k2,
         ),
     }
     if not tripped:
@@ -252,6 +395,13 @@ def airfoil_self_noise(
             + G2(Rc / Rc0(alpha))
             + 171.04
             - 3.03 * alpha
+        )
+    if h is not None:
+        hd = 2 * h / (delta_star_p + delta_star_s)
+        out["bluntness"] = (
+            10 * log10(h * M**5.5 * span * Dh / r**2)
+            + G4(hd, psi)
+            + G5(log10(f * h / U / St3_peak(hd, psi)), hd, psi)
         )
     with np.errstate(divide="ignore"):
         out["total"] = 10 * log10(sum(10 ** (v / 10) for v in out.values()))

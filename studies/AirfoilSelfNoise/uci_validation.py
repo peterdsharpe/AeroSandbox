@@ -18,13 +18,15 @@ from pathlib import Path
 import numpy as onp
 
 sys.path.insert(0, str(Path(__file__).parent))
-import bpm_piecewise as bpm  # noqa: E402
+import bpm_piecewise as bpm
 
-import aerosandbox as asb  # noqa: E402
-import aerosandbox.library.aeroacoustics as aa  # noqa: E402
+import aerosandbox as asb
+import aerosandbox.library.aeroacoustics as aa
 
 path = Path(aa.__file__).parent / "datasets/airfoil_self_noise/airfoil_self_noise.dat"
-f, alpha, chord, U, delta_star_s_data, scaled_spl = onp.loadtxt(path, encoding="utf-8").T
+f, alpha, chord, U, delta_star_s_data, scaled_spl = onp.loadtxt(
+    path, encoding="utf-8"
+).T
 nu, c0, span, distance = 1.4529e-5, 340.46, 0.4572, 1.22
 Re = U * chord / nu
 M = U / c0
@@ -33,7 +35,9 @@ spl = scaled_spl + scaling  # Measured SPL_1/3 [dB]
 
 
 def summary(name, error):
-    print(f"{name:62s} mean {error.mean():6.2f}  rms {onp.sqrt(onp.mean(error**2)):5.2f}  max {onp.abs(error).max():6.2f} dB")
+    print(
+        f"{name:62s} mean {error.mean():6.2f}  rms {onp.sqrt(onp.mean(error**2)):5.2f}  max {onp.abs(error).max():6.2f} dB"
+    )
 
 
 if __name__ == "__main__":
@@ -44,8 +48,12 @@ if __name__ == "__main__":
         f"{onp.abs(delta_star_bpm[1] / delta_star_s_data - 1).max():.1e} (piecewise),",
         f"{onp.abs(bl['displacement_thickness_suction'] / delta_star_s_data - 1).max():.1e} (smooth)",
     )
-    piecewise = bpm.airfoil_self_noise(f, U, chord, span, alpha, *delta_star_bpm, distance)["total"]
-    smooth = aa.airfoil_self_noise(f, U, chord, span, alpha, **bl, distance=distance)["total"]
+    piecewise = bpm.airfoil_self_noise(
+        f, U, chord, span, alpha, *delta_star_bpm, distance
+    )["total"]
+    smooth = aa.airfoil_self_noise(f, U, chord, span, alpha, **bl, distance=distance)[
+        "total"
+    ]
     attached = alpha < bpm.alpha0(M)
     gamma0, gamma = 23.43 * M + 4.651, 27.094 * M + 3.31
     in_blends = (
@@ -53,17 +61,26 @@ if __name__ == "__main__":
         | ((alpha > gamma0 - gamma) & (alpha < gamma0 - gamma + 1))
         | ((alpha > gamma0 + gamma - 1) & (alpha < gamma0 + gamma))
     )
-    print(f"{len(onp.unique(onp.stack([alpha, U, chord])[:, in_blends], axis=1).T)} spectra are in the blends of regimes")
+    print(
+        f"{len(onp.unique(onp.stack([alpha, U, chord])[:, in_blends], axis=1).T)} spectra are in the blends of regimes"
+    )
     summary("Smooth BPM - piecewise BPM", smooth - piecewise)
-    summary("Smooth BPM - piecewise BPM, outside the blends of regimes", (smooth - piecewise)[~in_blends])
+    summary(
+        "Smooth BPM - piecewise BPM, outside the blends of regimes",
+        (smooth - piecewise)[~in_blends],
+    )
     summary("Piecewise BPM - data", piecewise - spl)
     summary("Smooth BPM - data", smooth - spl)
     summary("Smooth BPM - data, attached (alpha* < alpha*_0)", (smooth - spl)[attached])
     for c in onp.unique(chord):
-        summary(f"Smooth BPM - data, chord {100 * c:5.2f} cm", (smooth - spl)[chord == c])
+        summary(
+            f"Smooth BPM - data, chord {100 * c:5.2f} cm", (smooth - spl)[chord == c]
+        )
 
     ### Boundary layers from NeuralFoil, at its last station (x/c = 0.98), for BPM's heavy trip from 0 to 20% chord
-    cases, index = onp.unique(onp.stack([alpha, Re, chord]), axis=1, return_inverse=True)
+    cases, index = onp.unique(
+        onp.stack([alpha, Re, chord]), axis=1, return_inverse=True
+    )
     for xtr in (0.0, 0.2):
         aero = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
             alpha_deg=cases[0], Re=cases[1], mach=0.0, xtr_upper=xtr, xtr_lower=xtr
@@ -71,14 +88,23 @@ if __name__ == "__main__":
         thickness = {}
         for side, name in (("upper", "suction"), ("lower", "pressure")):
             theta, H = aero[f"{side}_bl_theta_31"], aero[f"{side}_bl_H_31"]
-            thickness[f"displacement_thickness_{name}"] = (H * theta * cases[2])[index.ravel()]
+            thickness[f"displacement_thickness_{name}"] = (H * theta * cases[2])[
+                index.ravel()
+            ]
             if name == "pressure":
                 thickness["boundary_layer_thickness_pressure"] = (
                     (theta * (3.15 + 1.72 / (H - 1)) + H * theta) * cases[2]
                 )[index.ravel()]
         for key, value in thickness.items():
             ratio = value / bl[key]
-            print(f"NeuralFoil (xtr = {xtr}) / BPM, {key:36s}: median {onp.median(ratio):.2f}, from {ratio.min():.2f} to {ratio.max():.2f}")
-        with_neuralfoil = aa.airfoil_self_noise(f, U, chord, span, alpha, **thickness, distance=distance)["total"]
-        summary(f"Smooth BPM with NeuralFoil's boundary layers (xtr = {xtr}) - data", with_neuralfoil - spl)
-        summary(f"   the same, attached", (with_neuralfoil - spl)[attached])
+            print(
+                f"NeuralFoil (xtr = {xtr}) / BPM, {key:36s}: median {onp.median(ratio):.2f}, from {ratio.min():.2f} to {ratio.max():.2f}"
+            )
+        with_neuralfoil = aa.airfoil_self_noise(
+            f, U, chord, span, alpha, **thickness, distance=distance
+        )["total"]
+        summary(
+            f"Smooth BPM with NeuralFoil's boundary layers (xtr = {xtr}) - data",
+            with_neuralfoil - spl,
+        )
+        summary("   the same, attached", (with_neuralfoil - spl)[attached])

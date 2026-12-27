@@ -1,10 +1,13 @@
 """
 `aerosandbox.library.aeroacoustics`: BPM's airfoil self-noise against RP-1218's own predictions and the UCI data, its
-scaling laws, exact derivatives in all libraries, the A-weighting of IEC 61672-1, and the 1/3-octave bands.
+scaling laws, exact derivatives in all libraries, no kinks where BPM has breaks, the A-weighting of IEC 61672-1, and the
+1/3-octave bands. RP-1218 gives no table for bluntness noise: `studies/AirfoilSelfNoise/smooth_forms.py` checks its
+smooth forms against the published pieces.
 """
 
 import importlib.util
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as onp
@@ -92,10 +95,20 @@ def bpm_case(f, chord, velocity, alpha, span, tripped, **kwargs):
 @pytest.mark.parametrize(
     "table, case, fourth",
     [
-        (TABLE_D2, dict(chord=0.3048, alpha=1.516, span=0.4572, tripped=False), "laminar_vortex_shedding"),
+        (
+            TABLE_D2,
+            {"chord": 0.3048, "alpha": 1.516, "span": 0.4572, "tripped": False},
+            "laminar_vortex_shedding",
+        ),
         (
             TABLE_D3,
-            dict(chord=0.1524, alpha=5.4, span=0.305, tripped=True, tip_alpha_deg=7.7),
+            {
+                "chord": 0.1524,
+                "alpha": 5.4,
+                "span": 0.305,
+                "tripped": True,
+                "tip_alpha_deg": 7.7,
+            },
             "tip_vortex",
         ),
     ],
@@ -106,22 +119,39 @@ def test_rp1218_predictions(table, case, fourth):
     the total."""
     table = onp.array(table)
     spl = bpm_case(table[:, 0], velocity=71.3, **case)
-    for column, key in enumerate(["pressure_side", "suction_side", "separation", fourth, "total"], start=1):
+    for column, key in enumerate(
+        ["pressure_side", "suction_side", "separation", fourth, "total"], start=1
+    ):
         audible = table[:, column] > table[:, -1] - 30
         assert spl[key][audible] == pytest.approx(table[audible, column], abs=0.2), key
 
 
 def test_uci_data():
     """BPM's measured spectra of its tripped models (UCI's "Airfoil Self-Noise"): errors as BPM's own model has them."""
-    path = Path(aa.__file__).parent / "datasets/airfoil_self_noise/airfoil_self_noise.dat"
-    f, alpha, chord, velocity, delta_star_suction, scaled_spl = onp.loadtxt(path, encoding="utf-8").T
-    bl = aa.naca0012_boundary_layer_thicknesses(velocity * chord / NU, alpha, chord=chord, tripped=True)
-    assert bl["displacement_thickness_suction"] == pytest.approx(delta_star_suction, rel=0.0025)
+    path = (
+        Path(aa.__file__).parent / "datasets/airfoil_self_noise/airfoil_self_noise.dat"
+    )
+    f, alpha, chord, velocity, delta_star_suction, scaled_spl = onp.loadtxt(
+        path, encoding="utf-8"
+    ).T
+    bl = aa.naca0012_boundary_layer_thicknesses(
+        velocity * chord / NU, alpha, chord=chord, tripped=True
+    )
+    assert bl["displacement_thickness_suction"] == pytest.approx(
+        delta_star_suction, rel=0.0025
+    )
     mach = velocity / 340.46
-    measured = scaled_spl + 10 * onp.log10(delta_star_suction * mach**5 * 0.4572 / 1.22**2)
+    measured = scaled_spl + 10 * onp.log10(
+        delta_star_suction * mach**5 * 0.4572 / 1.22**2
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # Some are stalled
-        error = aa.airfoil_self_noise(f, velocity, chord, 0.4572, alpha, **bl, distance=1.22)["total"] - measured
+        error = (
+            aa.airfoil_self_noise(
+                f, velocity, chord, 0.4572, alpha, **bl, distance=1.22
+            )["total"]
+            - measured
+        )
     assert onp.mean(error) == pytest.approx(-1.6, abs=0.1)
     assert onp.sqrt(onp.mean(error**2)) == pytest.approx(5.1, abs=0.1)
     largest = chord == 0.3048
@@ -131,23 +161,24 @@ def test_uci_data():
 def test_scaling():
     """50 log10(U) at fixed Strouhal numbers and boundary layers (Re_c above 8e5, no angle), 10 log10 of the span, as of the
     number of blades, and -20 log10 of the distance."""
-    f = 10 ** onp.linspace(1, 6, 501)  # Dense, so that the sum is the integral over log f: shifts of the peak don't matter
-    kwargs = dict(
-        chord=1.0,
-        alpha_deg=0.0,
-        displacement_thickness_pressure=2e-3,
-        displacement_thickness_suction=2e-3,
-        boundary_layer_thickness_pressure=1e-2,
-    )
+    f = (
+        10 ** onp.linspace(1, 6, 501)
+    )  # Dense, so that the sum is the integral over log f: shifts of the peak don't matter
 
-    def overall(**changes):
-        spl = aa.airfoil_self_noise(**{"frequency": f, "velocity": 50.0, "span": 0.5, "distance": 2.0, **kwargs, **changes})
+    def overall(velocity=50.0, span=0.5, distance=2.0):
+        spl = aa.airfoil_self_noise(
+            f, velocity, 1.0, span, 0.0, 2e-3, 2e-3, 1e-2, distance=distance
+        )
         return 10 * onp.log10(onp.sum(10 ** (spl["total"] / 10)))
 
     reference = overall()
-    assert overall(velocity=100.0) - reference == pytest.approx(50 * onp.log10(2), abs=1e-5)
+    assert overall(velocity=100.0) - reference == pytest.approx(
+        50 * onp.log10(2), abs=1e-5
+    )
     assert overall(span=1.0) - reference == pytest.approx(10 * onp.log10(2), abs=1e-12)
-    assert overall(distance=4.0) - reference == pytest.approx(-20 * onp.log10(2), abs=1e-12)
+    assert overall(distance=4.0) - reference == pytest.approx(
+        -20 * onp.log10(2), abs=1e-12
+    )
 
 
 @pytest.mark.parametrize("library", ["numbers", "opti", "torch", "jax"])
@@ -158,16 +189,32 @@ def test_exact_derivatives(library, alpha, request):
 
     def overall(x):
         spl = aa.airfoil_self_noise(
-            f, x[0], x[1], 0.3, x[2], x[3], x[4], x[5], distance=1.5, theta_deg=x[6], phi_deg=80.0,
-            tripped=False, tip_alpha_deg=x[7],
+            f,
+            x[0],
+            x[1],
+            0.3,
+            x[2],
+            x[3],
+            x[4],
+            x[5],
+            distance=1.5,
+            theta_deg=x[6],
+            phi_deg=80.0,
+            tripped=False,
+            tip_alpha_deg=x[7],
+            trailing_edge_thickness=x[8],
+            trailing_edge_angle_deg=x[9],
         )
         return 10 * np.log10(np.sum(10 ** (spl["total"] / 10)))
 
-    x0 = onp.array([50.0, 0.12, alpha, 1.2e-3, 2.5e-3, 6e-3, 110.0, 5.0])
+    x0 = onp.array([50.0, 0.12, alpha, 1.2e-3, 2.5e-3, 6e-3, 110.0, 5.0, 1.5e-3, 10.0])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # Near stall
         step = 1e-6 * x0
-        expected = [(overall(x0 + s) - overall(x0 - s)) / (2 * s[i]) for i, s in enumerate(onp.diag(step))]
+        expected = [
+            (overall(x0 + s) - overall(x0 - s)) / (2 * s[i])
+            for i, s in enumerate(onp.diag(step))
+        ]
         x = x0
         if library == "torch":
             x = pytest.importorskip("torch").tensor(x0)
@@ -184,7 +231,9 @@ def test_exact_derivatives(library, alpha, request):
             gradient = opti.solve(verbose=False)(gradient_of(overall, variable))
         else:
             gradient = gradient_of(overall, x)
-    assert onp.asarray(np.get_value(gradient)) == pytest.approx(expected, rel=1e-5, abs=1e-7)
+    assert onp.asarray(np.get_value(gradient)) == pytest.approx(
+        expected, rel=1e-5, abs=1e-7
+    )
 
 
 def test_smooth_forms_within_their_budgets():
@@ -193,6 +242,7 @@ def test_smooth_forms_within_their_budgets():
     if not study.exists():
         pytest.skip("The studies are not in this copy of AeroSandbox.")
     spec = importlib.util.spec_from_file_location("smooth_forms", study)
+    assert spec is not None and spec.loader is not None
     smooth_forms = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(smooth_forms)
     for name, (budget, _) in smooth_forms.cases.items():
@@ -200,7 +250,18 @@ def test_smooth_forms_within_their_budgets():
 
 
 log10 = onp.log10
-BREAKS = {  # Each smooth form, of the variable it is joined in, and where BPM's published function has its breaks
+
+
+def g5_breaks(ratio):
+    """The shape G5 of bluntness noise, of eta, at h / delta*_avg = ratio, and its breaks: eta0 (eq. 80), 0, 0.03616."""
+    m, mu = aa._m(log10(ratio)), aa._mu(log10(ratio))
+    eta0 = -m * mu**2 / (6.25 + (m * mu) ** 2) ** 0.5
+    return (lambda eta: aa._G5_shape(eta, m, mu)), [eta0, 0.0, 0.03616]
+
+
+BREAKS: dict[
+    str, tuple[Callable, list]
+] = {  # Each smooth form, of the variable it is joined in, and where BPM's published function has its breaks
     "A_min": (aa._A_min, [-0.244, -0.204, 0.204, 0.244]),
     "A_max": (aa._A_max, [-0.321, -0.13, 0.13, 0.321]),
     "B_min": (aa._B_min, [-0.145, -0.13, 0.13, 0.145]),
@@ -215,18 +276,25 @@ BREAKS = {  # Each smooth form, of the variable it is joined in, and where BPM's
     "Rc0": (aa._log10_Rc0, [3.0]),
     "G1": (aa._G1, [log10(0.5974), log10(0.8545), log10(1.17), log10(1.674)]),
     "G2": (aa._G2, [log10(0.3237), log10(0.5689), log10(1.7579), log10(3.0889)]),
+    "St3_peak": (lambda x: aa._log10_St3_peak(x, 14.0), [log10(0.2)]),
+    "G4": (lambda x: aa._G4(x, 14.0), [log10(5.0)]),
+    "mu": (aa._mu, [log10(0.25), log10(0.62), log10(1.15)]),
+    "m": (aa._m, [log10(b) for b in (0.02, 0.5, 0.62, 1.15, 1.2)]),
+    **{f"G5 at h/delta* = {ratio}": g5_breaks(ratio) for ratio in (0.4, 1.17)},
     "delta_star_0": (
         lambda x: log10(
-            aa.naca0012_boundary_layer_thicknesses(10**x, 0.0, chord=1.0, tripped=True)["displacement_thickness_pressure"]
+            aa.naca0012_boundary_layer_thicknesses(10**x, 0.0, chord=1.0, tripped=True)[
+                "displacement_thickness_pressure"
+            ]
         ),
         [log10(3e5)],
     ),
     **{
         f"delta_star_suction_{'tripped' if tripped else 'untripped'}": (
             lambda alpha, tripped=tripped: log10(
-                aa.naca0012_boundary_layer_thicknesses(1e6, alpha, chord=1.0, tripped=tripped)[
-                    "displacement_thickness_suction"
-                ]
+                aa.naca0012_boundary_layer_thicknesses(
+                    1e6, alpha, chord=1.0, tripped=tripped
+                )["displacement_thickness_suction"]
             ),
             [5.0 if tripped else 7.5, 12.5],
         )
@@ -240,7 +308,15 @@ def total_level_of_alpha(alpha, mach=0.2):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         spl = aa.airfoil_self_noise(
-            aa.third_octave_band_centers(100, 20000), mach * 340.46, 0.2, 0.5, alpha, 1e-3, 3e-3, 5e-3, distance=2.0
+            aa.third_octave_band_centers(100, 20000),
+            mach * 340.46,
+            0.2,
+            0.5,
+            alpha,
+            1e-3,
+            3e-3,
+            5e-3,
+            distance=2.0,
         )["total"]
     return 10 * onp.log10(onp.sum(10 ** (spl / 10)))
 
@@ -248,7 +324,14 @@ def total_level_of_alpha(alpha, mach=0.2):
 gamma0, gamma = 23.43 * 0.2 + 4.651, 27.094 * 0.2 + 3.31
 BREAKS["regimes"] = (
     total_level_of_alpha,
-    [gamma0 - 1, gamma0, gamma0 - gamma, gamma0 - gamma + 1, gamma0 + gamma - 1, gamma0 + gamma],
+    [
+        gamma0 - 1,
+        gamma0,
+        gamma0 - gamma,
+        gamma0 - gamma + 1,
+        gamma0 + gamma - 1,
+        gamma0 + gamma,
+    ],
 )
 
 
@@ -266,9 +349,30 @@ def test_no_kinks(name):
 def test_a_weighting():
     """IEC 61672-1's table, at the exact base-10 frequencies the standard computes it at, and 0 dB at 1 kHz."""
     table = {  # Band number n, f = 1000 * 10 ** (n / 10) Hz: A-weighting [dB]
-        -20: -70.4, -18: -56.7, -16: -44.7, -14: -34.6, -12: -26.2, -10: -19.1, -8: -13.4, -6: -8.6, -4: -4.8,
-        -2: -1.9, 0: 0.0, 1: 0.6, 2: 1.0, 3: 1.2, 4: 1.3, 5: 1.2, 6: 1.0, 7: 0.5, 8: -0.1, 9: -1.1, 10: -2.5,
-        11: -4.3, 12: -6.6, 13: -9.3,
+        -20: -70.4,
+        -18: -56.7,
+        -16: -44.7,
+        -14: -34.6,
+        -12: -26.2,
+        -10: -19.1,
+        -8: -13.4,
+        -6: -8.6,
+        -4: -4.8,
+        -2: -1.9,
+        0: 0.0,
+        1: 0.6,
+        2: 1.0,
+        3: 1.2,
+        4: 1.3,
+        5: 1.2,
+        6: 1.0,
+        7: 0.5,
+        8: -0.1,
+        9: -1.1,
+        10: -2.5,
+        11: -4.3,
+        12: -6.6,
+        13: -9.3,
     }
     f = 1000 * 10 ** (onp.array(list(table)) / 10)
     assert aa.a_weighting_dB(f) == pytest.approx(list(table.values()), abs=0.05)
@@ -284,7 +388,9 @@ def test_third_octave_bands():
     assert aa.third_octave_band_weights(1000.0, [1000.0]) == pytest.approx([1.0])
     f = onp.exp(onp.linspace(onp.log(1000) - 4, onp.log(1000) + 4, 400001))
     weights = aa.third_octave_band_weights(f, [1000.0])[:, 0]
-    assert onp.trapezoid(weights, f) == pytest.approx(1000 * (10**0.05 - 10**-0.05), rel=1e-8)
+    assert onp.trapezoid(weights, f) == pytest.approx(
+        1000 * (10**0.05 - 10**-0.05), rel=1e-8
+    )
     tone = 10 ** onp.linspace(2, 3, 1001)
     measured = onp.sum(aa.third_octave_band_weights(tone, centers), axis=-1)
     assert onp.mean(measured) == pytest.approx(1, abs=1e-3)

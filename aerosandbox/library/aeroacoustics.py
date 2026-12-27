@@ -12,7 +12,10 @@ give exact derivatives with NumPy, PyTorch, JAX and the unknowns of an `Opti`:
   level at gamma_0 -+ gamma, are blends in mean-square pressure over 1 degree of the angle of attack, by a step that is
   C-infinity and exactly 0 and 1 outside the degree. This also takes away the vertical tangents of the ellipse.
 
-Everything is C-infinity in all inputs where they are physical (positive lengths, speeds and angles of attack).
+Against BPM's piecewise model, whole spectra are within 0.27 dB on the 1,503 bands of the UCI data (outside the blends
+of regimes, which change 11 of its 106 spectra by up to 22 dB), and within 0.2 dB of the tables of RP-1218's own code
+(tables D2 and D3) where a mechanism is within 30 dB of the total. Bluntness noise is within 0.1 dB of the pieces
+within 30 dB of its peak. Everything is C-infinity in all inputs where they are physical (positive lengths, speeds and angles of attack).
 
 References
 ----------
@@ -46,12 +49,19 @@ _WIDTHS = {
     "G1": 0.00442,  # in log10(St' / St'_peak)
     "G2": 0.0262,  # in log10(Re_c / Re_c0)
     "alpha0": 0.00153,  # in Mach number
+    "St3_peak": 0.0317,  # in log10(h / delta*_avg)
+    "G4": 0.019,
+    "mu": 0.0132,
+    "m": 0.000625,
+    "G5": 0.000353,  # in log10(St''' / St'''_peak)
     "delta_star_0": 0.0126,  # in log10(Re_c)
     "delta_star_suction_tripped": 0.0136,  # in degrees
     "delta_star_suction_untripped": 0.0127,
 }
 
-_REGIME_BLEND_DEG = 1.0  # Width of the blends at the stall and at the cut-off of separation noise [deg]
+_REGIME_BLEND_DEG = (
+    1.0  # Width of the blends at the stall and at the cut-off of separation noise [deg]
+)
 
 
 def _joined(x, pieces, breaks, width):
@@ -101,7 +111,9 @@ def _A_min(a):
     def line(a):
         return -32.665 * a + 3.981
 
-    peak = _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.204**2) - 8.219
+    peak = (
+        _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.204**2) - 8.219
+    )
     return _joined(
         a,
         [cubic(-a), line(-a), peak, line(a), cubic(a)],
@@ -119,7 +131,9 @@ def _A_max(a):
     def line(a):
         return -15.901 * a + 1.098
 
-    peak = _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.13**2) - 8.219
+    peak = (
+        _sqrt_of_positive(67.552 - 886.788 * a**2, 67.552 - 886.788 * 0.13**2) - 8.219
+    )
     return _joined(
         a,
         [cubic(-a), line(-a), peak, line(a), cubic(a)],
@@ -137,7 +151,9 @@ def _B_min(b):
     def line(b):
         return -83.607 * b + 8.138
 
-    peak = _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.13**2) - 4.109
+    peak = (
+        _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.13**2) - 4.109
+    )
     return _joined(
         b,
         [cubic(-b), line(-b), peak, line(b), cubic(b)],
@@ -155,7 +171,9 @@ def _B_max(b):
     def line(b):
         return -31.330 * b + 1.854
 
-    peak = _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.10**2) - 4.109
+    peak = (
+        _sqrt_of_positive(16.888 - 886.788 * b**2, 16.888 - 886.788 * 0.10**2) - 4.109
+    )
     return _joined(
         b,
         [cubic(-b), line(-b), peak, line(b), cubic(b)],
@@ -272,7 +290,13 @@ def _G1(x):
     )
     return _joined(
         x,
-        [39.8 * x - 11.12, 98.409 * x + 2.0, peak, -98.409 * x + 2.0, -39.8 * x - 11.12],
+        [
+            39.8 * x - 11.12,
+            98.409 * x + 2.0,
+            peak,
+            -98.409 * x + 2.0,
+            -39.8 * x - 11.12,
+        ],
         [np.log10(0.5974), np.log10(0.8545), np.log10(1.17), np.log10(1.674)],
         _WIDTHS["G1"],
     )
@@ -292,6 +316,97 @@ def _G2(x):
         [np.log10(0.3237), np.log10(0.5689), np.log10(1.7579), np.log10(3.0889)],
         _WIDTHS["G2"],
     )
+
+
+### Trailing-edge bluntness vortex-shedding noise, RP-1218 eqs. 70 to 82, of x = log10(h / delta*_avg) and the
+### trailing-edge angle psi [deg]
+
+
+def _log10_St3_peak(x, psi_deg):
+    """RP-1218 eq. 72: the peak of St''' = f h / U."""
+    ratio = 10**x
+    denominator = (
+        1 + 0.235 / ratio - 0.0132 / ratio**2
+    )  # At least 1 on its piece, ratio >= 0.2
+    denominator = np.logaddexp(80 * denominator, 40.0) / 80  # Kept positive off it
+    return _joined(
+        x,
+        [
+            np.log10(0.1 * ratio + 0.095 - 0.00243 * psi_deg),
+            np.log10((0.212 - 0.0045 * psi_deg) / denominator),
+        ],
+        [np.log10(0.2)],
+        _WIDTHS["St3_peak"],
+    )
+
+
+def _G4(x, psi_deg):
+    """RP-1218 eq. 74 [dB]."""
+    return (
+        _joined(x, [17.5 * x + 157.5, 169.7], [np.log10(5.0)], _WIDTHS["G4"])
+        - 1.114 * psi_deg
+    )
+
+
+def _mu(x):
+    """RP-1218 eq. 78."""
+    ratio = 10**x
+    return _joined(
+        x,
+        [0.1221, -0.2175 * ratio + 0.1755, -0.0308 * ratio + 0.0596, 0.0242],
+        [np.log10(0.25), np.log10(0.62), np.log10(1.15)],
+        _WIDTHS["mu"],
+    )
+
+
+def _m(x):
+    """RP-1218 eq. 79 [dB per decade of the Strouhal number]."""
+    ratio = 10**x
+    return _joined(
+        x,
+        [
+            0,
+            68.724 * ratio - 1.35,
+            308.475 * ratio - 121.23,
+            224.811 * ratio - 69.35,
+            1583.28 * ratio - 1631.59,
+            268.344,
+        ],
+        [np.log10(b) for b in (0.02, 0.5, 0.62, 1.15, 1.2)],
+        _WIDTHS["m"],
+    )
+
+
+def _G5_shape(eta, m, mu):
+    """RP-1218 eqs. 76, 80 and 81 [dB], of eta = log10(St''' / St'''_peak)."""
+    m_mu_squared = (m * mu) ** 2
+    eta0 = (
+        -m * mu**2 / (6.25 + m_mu_squared) ** 0.5
+    )  # Where the line is tangent to the ellipse
+    k = 2.5 * (6.25 / (6.25 + m_mu_squared)) ** 0.5 - 2.5 - m * eta0
+    ellipse = (
+        2.5 * _sqrt_of_positive(1 - (eta / mu) ** 2, 6.25 / (6.25 + m_mu_squared)) - 2.5
+    )
+    # This ellipse ends with a vertical tangent where the line begins: its argument is floored over the width of the join
+    scale = 2 * 1194.99 * 0.03616 * _WIDTHS["G5"]
+    right = (
+        scale * np.logaddexp((1.5625 - 1194.99 * eta**2) / scale, 1.0)
+    ) ** 0.5 - 1.25
+    return _joined(
+        eta,
+        [m * eta + k, ellipse, right, -155.543 * eta + 4.375],
+        [eta0, 0, 0.03616],
+        _WIDTHS["G5"],
+    )
+
+
+def _G5(eta, x, psi_deg):
+    """RP-1218 eqs. 75 and 82 [dB]: between the shapes for psi = 0 and 14 degrees."""
+    ratio = 10**x
+    x_psi0 = np.log10(6.724 * ratio**2 - 4.019 * ratio + 1.107)
+    G5_psi0 = _G5_shape(eta, _m(x_psi0), _mu(x_psi0))
+    G5_psi14 = _G5_shape(eta, _m(x), _mu(x))
+    return G5_psi0 + 0.0714 * psi_deg * (G5_psi14 - G5_psi0)
 
 
 def _directivity_high(mach, theta_deg, phi_deg):
@@ -328,16 +443,19 @@ def airfoil_self_noise(
     phi_deg: ArrayLike = 90.0,
     tripped: bool = True,
     tip_alpha_deg: ArrayLike | None = None,
+    trailing_edge_thickness: ArrayLike | None = None,
+    trailing_edge_angle_deg: ArrayLike | None = None,
     speed_of_sound: ArrayLike = 340.46,
     kinematic_viscosity: ArrayLike = 1.4529e-5,
 ) -> dict[str, Vectorizable]:
     """
     Compute the broadband self-noise of an airfoil section in a uniform flow, in 1/3-octave bands at an observer.
 
-    This is the model of Brooks, Pope and Marcolini (NASA RP-1218, 1989, eqs. 24 to 67, and B1 and B2), in smooth forms
+    This is the model of Brooks, Pope and Marcolini (NASA RP-1218, 1989, eqs. 24 to 82, and B1 and B2), in smooth forms
     (see the docstring of this module): turbulent-boundary-layer trailing-edge noise from the pressure and the suction
     sides, separation noise, which grows with the angle of attack and is all that remains past stall, laminar vortex
-    shedding (with `tripped=False`) and tip-vortex noise (with `tip_alpha_deg`). Each is a mean-square pressure, so
+    shedding (with `tripped=False`), tip-vortex noise (with `tip_alpha_deg`) and vortex shedding from a blunt trailing edge
+    (with `trailing_edge_thickness`). Each is a mean-square pressure, so
     levels of several sections, mechanisms or blades add as `10 * log10(sum(10 ** (SPL / 10)))`: B equal blades are
     10 log10(B) dB louder than one.
 
@@ -347,9 +465,12 @@ def airfoil_self_noise(
 
     The boundary layer thicknesses at the trailing edge are inputs:
     `naca0012_boundary_layer_thicknesses()` gives BPM's own correlations, which reproduce its predictions. For other
-    airfoils, NeuralFoil's boundary layer outputs (`asb.Airfoil.get_aero_from_neuralfoil(..., include_boundary_layer=True)`
-    at the last station, x/c = 1) give the displacement thickness of each side as H theta. The boundary layer thickness,
-    which only laminar vortex shedding uses, is about delta = theta (3.15 + 1.72 / (H - 1)) + delta* (Drela's closure).
+    airfoils, `asb.Airfoil.get_aero_from_neuralfoil()` gives the boundary layers at its last station, x/c = 0.98: the
+    displacement thickness of a side is H theta, from "upper_bl_H_31" and "upper_bl_theta_31" (in chords; "lower_..."
+    for the lower side), and the boundary layer thickness, which only laminar vortex shedding uses, is about
+    delta = theta (3.15 + 1.72 / (H - 1)) + delta*, XFoil's closure. On the UCI data (the tripped models), NeuralFoil's
+    displacement thicknesses are about half of BPM's correlations (BPM's trip, grit from the leading edge to 20% of
+    the chord, thickened the boundary layers), which lowers the predictions by about 6 dB.
 
     Angles of attack are positive, as in BPM: the pressure side is the side the flow comes from. At angles above
     alpha*_0 (gamma_0 of RP-1218 eq. 50, about 9.3 degrees at Mach 0.2, or 12.5 degrees, whichever is less), the flow
@@ -395,6 +516,12 @@ def airfoil_self_noise(
         a rotor blade, the geometric angle of the tip scaled by its lift slope dL'/dy over that of a large-aspect-ratio
         wing), and the result also has tip-vortex noise. Must be positive. RP-1218's form for flat tips (eq. 67) was
         never confirmed by measurements, and isn't given.
+    trailing_edge_thickness : ArrayLike | None
+        If given, the thickness h of a blunt trailing edge [m], and the result also has its vortex-shedding noise
+        (RP-1218 eqs. 70 to 82). Must be positive: leave it out for a sharp trailing edge.
+    trailing_edge_angle_deg : ArrayLike | None
+        With `trailing_edge_thickness`, the angle between the upper and lower surfaces just upstream of the trailing
+        edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form is between 0 and 14 degrees.
     speed_of_sound : ArrayLike
         The speed of sound [m/s]. The default is RP-1218's.
     kinematic_viscosity : ArrayLike
@@ -408,6 +535,7 @@ def airfoil_self_noise(
         * "pressure_side", "suction_side" and "separation": turbulent-boundary-layer trailing-edge noise.
         * "laminar_vortex_shedding", with `tripped=False`.
         * "tip_vortex", with `tip_alpha_deg`.
+        * "bluntness", with `trailing_edge_thickness`.
         * "total": all of them.
 
     Examples
@@ -437,19 +565,30 @@ def airfoil_self_noise(
     )
     if tip_alpha_deg is not None:
         tip_alpha_deg = np.adopt(tip_alpha_deg)
+    if trailing_edge_thickness is not None:
+        if trailing_edge_angle_deg is None:
+            raise ValueError(
+                "With `trailing_edge_thickness`, give `trailing_edge_angle_deg`."
+            )
+        trailing_edge_thickness = np.adopt(trailing_edge_thickness)
+        trailing_edge_angle_deg = np.adopt(trailing_edge_angle_deg)
     mach = velocity / speed_of_sound
     reynolds_number = velocity * chord / kinematic_viscosity
     alpha0_deg = _alpha0_deg(mach)
-    if np.is_number(alpha_deg) and np.is_number(mach):
-        if np.any(np.asarray(alpha_deg) > alpha0_deg - _REGIME_BLEND_DEG):
-            warnings.warn(
-                "The angle of attack is within 1 degree of BPM's stall angle alpha*_0, or past it: the noise is "
-                "blended into, or is, that of BPM's model of stalled flow.",
-                stacklevel=2,
-            )
+    if (
+        np.is_number(alpha_deg)
+        and np.is_number(mach)
+        and np.any(np.asarray(alpha_deg) > alpha0_deg - _REGIME_BLEND_DEG)
+    ):
+        warnings.warn(
+            "The angle of attack is within 1 degree of BPM's stall angle alpha*_0, or past it: the noise is "
+            "blended into, or is, that of BPM's model of stalled flow.",
+            stacklevel=2,
+        )
     directivity_high = _directivity_high(mach, theta_deg, phi_deg)
     directivity_low = _directivity_low(mach, theta_deg, phi_deg)
-    scale = mach**5 * span / distance**2  # The dimensionless scaling of eqs. 25 to 30, without the thickness
+    # The dimensionless scaling of eqs. 25 to 30, without the thickness
+    scale = mach**5 * span / distance**2
 
     ### Turbulent boundary layer, trailing edge: eqs. 24 to 50, as mean-square pressures relative to (20 uPa)^2
     St_pressure = frequency * displacement_thickness_pressure / velocity
@@ -475,7 +614,8 @@ def airfoil_self_noise(
         displacement_thickness_suction
         * scale
         * directivity_high
-        * 10 ** ((_A(np.log10(St_suction) - log10_St1_mean, reynolds_number) + K1 - 3) / 10)
+        * 10
+        ** ((_A(np.log10(St_suction) - log10_St1_mean, reynolds_number) + K1 - 3) / 10)
     )
 
     ### K2 - K1 of eq. 49, as a factor of mean-square pressure. Its ellipse ends with vertical tangents at
@@ -487,7 +627,9 @@ def airfoil_self_noise(
     beta0 = -34.19 * mach - 13.82
     q = 1 - ((alpha_deg - gamma0) / gamma) ** 2
     inside = q > 0
-    ellipse = 10 ** ((np.where(inside, np.where(inside, q, 1) ** 0.5, 0) * beta + beta0) / 10)
+    ellipse = 10 ** (
+        (np.where(inside, np.where(inside, q, 1) ** 0.5, 0) * beta + beta0) / 10
+    )
     above = _smoothstep((alpha_deg - (gamma0 + gamma)) / _REGIME_BLEND_DEG + 1)
     K2_minus_K1_energy = _smoothstep(
         (alpha_deg - (gamma0 - gamma)) / _REGIME_BLEND_DEG
@@ -511,7 +653,8 @@ def airfoil_self_noise(
     mean_squares = {
         "pressure_side": (1 - stalled) * pressure,
         "suction_side": (1 - stalled) * suction,
-        "separation": (1 - stalled) * separation_attached + stalled * separation_stalled,
+        "separation": (1 - stalled) * separation_attached
+        + stalled * separation_stalled,
     }
 
     ### Laminar boundary layer, vortex shedding: eqs. 53 to 60
@@ -525,7 +668,9 @@ def airfoil_self_noise(
             ** (
                 (
                     _G1(
-                        np.log10(frequency * boundary_layer_thickness_pressure / velocity)
+                        np.log10(
+                            frequency * boundary_layer_thickness_pressure / velocity
+                        )
                         - log10_St_peak
                     )
                     + _G2(np.log10(reynolds_number) - _log10_Rc0(alpha_deg))
@@ -550,8 +695,32 @@ def airfoil_self_noise(
             * 10 ** ((126 - 30.5 * (np.log10(St_tip) + 0.3) ** 2) / 10)
         )
 
+    ### Blunt trailing edge, vortex shedding: eqs. 70 to 82
+    if trailing_edge_thickness is not None:
+        x = np.log10(
+            2
+            * trailing_edge_thickness
+            / (displacement_thickness_pressure + displacement_thickness_suction)
+        )
+        eta = np.log10(
+            frequency * trailing_edge_thickness / velocity
+        ) - _log10_St3_peak(x, trailing_edge_angle_deg)
+        mean_squares["bluntness"] = (
+            trailing_edge_thickness
+            * mach**0.5
+            * scale
+            * directivity_high
+            * 10
+            ** (
+                (_G4(x, trailing_edge_angle_deg) + _G5(eta, x, trailing_edge_angle_deg))
+                / 10
+            )
+        )
+
     mean_squares["total"] = sum(mean_squares.values())
-    with onp.errstate(divide="ignore"):  # A mechanism that is absent, as past stall, is at -inf dB
+    with onp.errstate(
+        divide="ignore"
+    ):  # A mechanism that is absent, as past stall, is at -inf dB
         return {key: 10 * np.log10(value) for key, value in mean_squares.items()}
 
 
@@ -593,7 +762,9 @@ def naca0012_boundary_layer_thicknesses(
     >>> round(float(bl["displacement_thickness_suction"]) * 1000, 3)  # [mm]
     2.662
     """
-    reynolds_number, alpha_deg, chord = map(np.adopt, (reynolds_number, alpha_deg, chord))
+    reynolds_number, alpha_deg, chord = map(
+        np.adopt, (reynolds_number, alpha_deg, chord)
+    )
     x = np.log10(reynolds_number)
     if tripped:
         log10_delta0 = 1.892 - 0.9045 * x + 0.0596 * x**2
@@ -629,7 +800,8 @@ def naca0012_boundary_layer_thicknesses(
     return {
         "displacement_thickness_pressure": chord
         * 10 ** (log10_delta_star0 - 0.0432 * alpha_deg + 0.00113 * alpha_deg**2),
-        "displacement_thickness_suction": chord * 10 ** (log10_delta_star0 + log10_suction),
+        "displacement_thickness_suction": chord
+        * 10 ** (log10_delta_star0 + log10_suction),
         "boundary_layer_thickness_pressure": chord
         * 10 ** (log10_delta0 - 0.04175 * alpha_deg + 0.00106 * alpha_deg**2),
     }
@@ -672,7 +844,9 @@ def a_weighting_dB(frequency: ArrayLike) -> Vectorizable:
     return 20 * np.log10(response(np.adopt(frequency) ** 2) / response(1000.0**2))
 
 
-def third_octave_band_centers(f_min: float = 20.0, f_max: float = 20000.0) -> np.ndarray:
+def third_octave_band_centers(
+    f_min: float = 20.0, f_max: float = 20000.0
+) -> np.ndarray:
     """
     Give the exact centre frequencies of the 1/3-octave bands from the one that contains `f_min` to that of `f_max`.
 
@@ -737,6 +911,8 @@ def third_octave_band_weights(
     band_ratio = 10**0.1  # Between the centres of neighbouring bands
     order = 3
     quality = 1 / (band_ratio**0.5 - band_ratio**-0.5)  # Q_r: centre over bandwidth
-    quality = quality * (np.pi / (2 * order)) / np.sin(np.pi / (2 * order))  # Q_d: the effective bandwidth is the band's
+    quality = (
+        quality * (np.pi / (2 * order)) / np.sin(np.pi / (2 * order))
+    )  # Q_d: the effective bandwidth is the band's
     ratio = np.expand_dims(np.adopt(frequency), -1) / np.adopt(band_centers)
     return 1 / (1 + (quality * (ratio - 1 / ratio)) ** (2 * order))
