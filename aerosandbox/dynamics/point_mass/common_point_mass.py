@@ -398,6 +398,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time: Vector,
         add_forces: Callable[..., Any],
         controls: dict[str, Vectorizable] | None = None,
+        method: str = "trapezoidal",
     ) -> "_DynamicsPointMassBaseClass":
         """
         Fly the controls of this trajectory through an accurate ODE solver, from its initial state.
@@ -406,9 +407,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         between the discrete points of `time`, by the rule that `constrain_derivatives()` uses,
         and an optimizer likes to exploit the error of this. If the simulated trajectory is far
         from the optimized one, use more points, or a more accurate `method`, such as
-        "hermite_simpson". If the objective is an integral, use the same `method` for it:
-        `np.sum(np.integrate_discrete_intervals(f, time, method=method))`. Otherwise, the optimizer
-        exploits the difference between the two methods.
+        "hermite_simpson", there and here. If the objective is an integral, use the same `method`
+        for it: `np.sum(np.integrate_discrete_intervals(f, time, method=method))`. Otherwise, the
+        optimizer exploits the difference between the two methods.
 
         This is an open-loop simulation: nothing steers the vehicle back to the optimized
         trajectory. So, if the vehicle is unstable, the two move apart even if the optimized
@@ -427,15 +428,28 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             The values of the other arguments of `add_forces`, by name: one for each point in
             `time`, or a scalar if it is constant.
 
-            Between the points, these are interpolated linearly. So are the attributes of this
-            instance that are not states, i.e., the mass properties, `alpha_deg`, `beta_deg`, and `bank` of
-            point masses, and the angular momenta `hx_b`, `hy_b`, and `hz_b` of rigid bodies.
+            Between the points, these follow the polynomial that `method` fits over each interval:
+            a straight line for "trapezoidal", the parabola through each group of three points for
+            "hermite_simpson", the value at the start (end) of each interval for "forward_euler"
+            ("backward_euler"). So do the attributes of this instance that are not states, i.e., the
+            mass properties, `alpha_deg`, `beta_deg`, and `bank` of point masses, and the angular
+            momenta `hx_b`, `hy_b`, and `hz_b` of rigid bodies.
+        method : str
+            The method that `constrain_derivatives()` used, so that the controls between the points
+            are the ones that it assumes. Otherwise, the interpolation adds an error of its own.
 
         Returns
         -------
         Dynamics
             The simulated trajectory at the points of `time`, as an instance of the same class, with
             the forces applied.
+
+            Its attribute `interval_errors` holds the error of each interval, by state: the
+            simulation of the interval from the state of this instance at its start, minus that state
+            at its end. Each interval starts anew, so their errors do not add up, and they show where
+            more points are needed. These errors shrink at one order more than the method, e.g., as
+            the cube of the step for "trapezoidal". For "hermite_simpson", the intervals are its groups
+            of three points.
 
         Examples
         --------
@@ -462,6 +476,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         >>> optimized = sol(dyn)
         >>> simulated = optimized.simulate(sol(time), add_forces, {"thrust": sol(thrust)})
         >>> print(simulated.z_e[-1] - optimized.z_e[-1])  # The error of the discretization
+        >>> print(np.abs(simulated.interval_errors["z_e"]).max())  # The largest error of an interval
         """
         if controls is None:
             controls = {}
@@ -491,23 +506,47 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     f"`{name}` has {np.length(value)} values, but `time` has {len(time)}."
                 )
 
-        def interpolate(value, t):
-            if isinstance(value, MassProperties):
-                return MassProperties(
-                    **{k: interpolate(v, t) for k, v in value.__dict__.items()}
-                )
-            if np.length(value) == 1:
-                return value
-            return np.interp(t, time, value)
+        # Over each interval k, the values follow the polynomial that `method` fits through some of the points k - 1
+        # to k + 2: through those that its integral over the interval depends on. These are found with one probe for
+        # each remainder of the index divided by 4, which tells the 4 points apart.
+        n = len(time)
+        window = np.arange(n - 1)[:, None] + np.arange(-1, 3)
+        probes = 1.0 * (np.arange(n)[:, None] % 4 == np.arange(4))
+        integrals = np.integrate_discrete_intervals(
+            probes, time_values[:, None], method=method
+        )
+        used = integrals[np.arange(n - 1)[:, None], window % 4] != 0
+        padded = np.concatenate(
+            [time_values[:1] - 1, time_values, time_values[-1:] + 1]
+        )
+        nodes, indices = padded[window + 1], np.clip(window, 0, n - 1)
 
-        def get_dyn(t, y):
+        def get_dyn(y, t=None, k=None):
+            """The dynamics at the times `t` in the intervals `k`, or at the points of `time` if `t` is None."""
+            weights = None
+            if t is not None:  # Lagrange's weights of the points
+                x, others = nodes[k], used[k][..., None, :] & ~np.eye(4, dtype=bool)
+                factors = (np.reshape(t, (*np.shape(t), 1, 1)) - x[..., None, :]) / (
+                    x[..., :, None] - x[..., None, :] + np.eye(4)
+                )
+                weights = np.prod(np.where(others, factors, 1), axis=-1) * used[k]
+
+            def interpolate(value):
+                if isinstance(value, MassProperties):
+                    return MassProperties(
+                        **{name: interpolate(v) for name, v in value.__dict__.items()}
+                    )
+                if np.length(value) == 1 or weights is None:
+                    return value
+                return np.sum(weights * np.asarray(value)[indices[k]], axis=-1)
+
             dyn = self.__class__(
                 **self.pack_state(y),
-                **{k: interpolate(v, t) for k, v in inputs.items()},
+                **{name: interpolate(v) for name, v in inputs.items()},
             )
-            for k, v in angular_momenta.items():
-                setattr(dyn, k, interpolate(v, t))
-            add_forces(dyn, **{k: interpolate(v, t) for k, v in controls.items()})
+            for name, v in angular_momenta.items():
+                setattr(dyn, name, interpolate(v))
+            add_forces(dyn, **{name: interpolate(v) for name, v in controls.items()})
             if get_opti(dyn.control_variables) is not None:
                 raise TypeError(
                     "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
@@ -515,21 +554,31 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 )
             return dyn
 
-        def get_derivatives(t, y):
-            dyn = get_dyn(t, y)
+        def get_derivatives(t, y, k):
+            dyn = get_dyn(y, t, k)
             derivatives = np.concatenate(
-                [np.atleast_1d(v) for v in dyn.unpack_state(dyn.state_derivatives())]
+                [
+                    np.atleast_1d(v + 0 * t)
+                    for v in dyn.unpack_state(dyn.state_derivatives())
+                ]
             )
-            if not np.is_symbolic(derivatives) and not np.all(np.isfinite(derivatives)):
+            finite = np.all(
+                np.isfinite(np.reshape(derivatives, (-1, np.size(t)))), axis=0
+            )
+            if not np.is_symbolic(derivatives) and not np.all(finite):
                 raise ValueError(
-                    f"The equations of motion give NaN or infinite values at time {t:.6g}, where the state is:\n"
-                    f"{dyn.state}"
+                    f"The equations of motion give NaN or infinite values at time "
+                    f"{np.atleast_1d(t)[~finite][0]:.6g}, where the state is:\n{dyn.state}"
                 )
             return derivatives
 
         y0 = np.array([np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float)
         result = np.solve_ivp(
-            fun=get_derivatives,
+            fun=lambda t, y: get_derivatives(
+                t,
+                y,
+                np.clip(np.searchsorted(time_values, t, side="right") - 1, 0, n - 2),
+            ),
             t_span=(time[0], time[-1]),
             t_eval=time,
             y0=y0,
@@ -542,8 +591,38 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         )
         if not result.success:
             raise RuntimeError(f"The simulation failed: {result.message}")
+        simulated = get_dyn(result.y)
 
-        return get_dyn(time, result.y)
+        # Each interval from its own start, all at once, each with its own block of states, in a time s from 0 to 1.
+        # The intervals of "hermite_simpson" are its groups of three points.
+        step = 2 if method.lower().replace(" ", "_") == "hermite_simpson" else 1
+        starts = np.arange(0, n - 1, step)
+        states = np.stack([v * np.ones(n) for v in self.unpack_state()], axis=1)
+        t0, dt = time_values[starts], time_values[starts + step] - time_values[starts]
+
+        def get_interval_derivatives(s, y):
+            y = np.reshape(y, (len(starts), -1)).T
+            rates = np.reshape(get_derivatives(t0 + s * dt, y, starts), (len(y), -1))
+            return np.reshape((rates * dt).T, (-1,))
+
+        each = np.solve_ivp(
+            fun=get_interval_derivatives,
+            t_span=(0, 1),
+            t_eval=[1],
+            y0=np.reshape(states[starts], (-1,)),
+            method="LSODA",
+            rtol=1e-8,
+            atol=1e-8,
+            lband=len(self.state) - 1,  # Each interval's states depend on their own
+            uband=len(self.state) - 1,
+        )
+        if not each.success:
+            raise RuntimeError(
+                f"The simulation of the intervals failed: {each.message}"
+            )
+        errors = np.reshape(each.y[:, -1], (len(starts), -1)) - states[starts + step]
+        simulated.interval_errors = dict(zip(self.state, errors.T))
+        return simulated
 
     @abstractmethod
     def convert_axes(
