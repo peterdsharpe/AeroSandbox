@@ -23,10 +23,12 @@ gives NaN instead of inf.
 """
 
 import collections
+import ctypes
 import functools
 import itertools
 import math
 import operator
+import os
 import warnings
 import weakref
 from typing import Sequence
@@ -1095,6 +1097,32 @@ class _Callback(cas.Callback):
         return [0]
 
 
+@functools.cache
+def _get_smf_options() -> dict:
+    """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't load."""
+    try:
+        import smf_solver
+    except ImportError:
+        return {}
+    # smf reads these once, when it loads. With more threads, the number of iterations changes from run to run. Its cache of
+    # analyses makes a result depend on what the process solved before.
+    os.environ.setdefault("SMF_NUM_THREADS", "1")
+    os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
+    try:
+        options = smf_solver.ipopt_options(native=False)  # On Windows, this also loads the libraries that it needs.
+        ctypes.CDLL(options["hsllib"]).ma97_factor_d  # If IPOPT can't load it, Python crashes later.
+    except (OSError, AttributeError) as error:
+        warnings.warn(f"smf-solver is installed, but does not load, so IPOPT uses MUMPS: {error}", stacklevel=4)
+        return {}
+    return {f"ipopt.{name}": value for name, value in options.items()}
+
+
+# smf's results that MUMPS can turn into a solution: those where IPOPT's step computation failed, and those where IPOPT can't
+# use smf ("Invalid_Option": an IPOPT with HSL built in has no option `hsllib`). Not those where IPOPT finds the problem
+# infeasible, or reaches a limit that the user set: MUMPS solved none of 122 such problems, and would double the time.
+_FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected", "Invalid_Option"}
+
+
 class CasadiEngine(Engine):
     """Solves problems with IPOPT, with derivatives from CasADi."""
 
@@ -1169,14 +1197,16 @@ class CasadiEngine(Engine):
             self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
+        # smf-solver, if it is installed and the user chose no linear solver. MUMPS solves again where smf fails.
+        chosen = options.get("ipopt.linear_solver", options.get("ipopt", {}).get("linear_solver"))
+        smf = {} if chosen else _get_smf_options()
+        self.linear_solver = chosen or ("smf" if smf else "mumps")
+
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
-        self._solver = cas.nlpsol(
-            "solver",
-            "ipopt",
-            {"x": x, "p": p, "f": f, "g": g},
-            {**all_options, **options},
-        )
+        self._nlp, self._options = {"x": x, "p": p, "f": f, "g": g}, {**all_options, **options}
+        self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**self._options, **smf})
+        self._mumps = None
 
     def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         if self._callback is not None:
@@ -1189,14 +1219,21 @@ class CasadiEngine(Engine):
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
+        arguments = dict(x0=_to_vector(self.problem.variables, start), lam_g0=_to_vector(self._duals, start), p=p, lbg=lower, ubg=upper)
+        linear_solver, solver = self.linear_solver, self._solver
         try:
-            result = self._solver(
-                x0=_to_vector(self.problem.variables, start),
-                lam_g0=_to_vector(self._duals, start),
-                p=p,
-                lbg=lower,
-                ubg=upper,
-            )
+            result = solver(**arguments)
+            status = solver.stats()["return_status"]
+            if linear_solver == "smf" and status in _FOR_MUMPS:
+                if self._mumps is None:
+                    self._mumps = cas.nlpsol("solver", "ipopt", self._nlp, self._options)
+                if self._callback is not None:
+                    self._callback.iteration = 0
+                linear_solver, solver = "mumps", self._mumps
+                result = solver(**arguments)
+                if status == "Invalid_Option" and solver.stats()["return_status"] != status:
+                    warnings.warn("This IPOPT can't use smf-solver, so it uses MUMPS.", stacklevel=3)
+                    self.linear_solver, self._solver = linear_solver, solver
         except (SystemError, RuntimeError) as error:
             # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
             cause = error
@@ -1215,7 +1252,7 @@ class CasadiEngine(Engine):
         if self._callback is not None and self._callback.error is not None:
             error, self._callback.error = self._callback.error, None
             raise error
-        stats = self._solver.stats()
+        stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
         return _get_values(self.problem, result["x"], result["lam_g"]), stats

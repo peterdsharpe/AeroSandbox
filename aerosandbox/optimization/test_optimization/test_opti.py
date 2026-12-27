@@ -6,7 +6,9 @@ Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_o
 
 import _thread
 import copy
+import os
 import signal
+import sys
 import threading
 import time
 import warnings
@@ -19,8 +21,10 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization import _casadi_engine
 from aerosandbox.optimization._casadi_engine import (
     _get_hessian_options,
+    _get_smf_options,
     from_casadi,
     to_casadi,
 )
@@ -595,6 +599,69 @@ def test_callback(new_solvers):
     reference = solve_twice()
     assert len(new_solvers) == n_solvers + 1
     assert reference() is None
+
+
+def make_trajectory(n=100):
+    """A problem whose matrices are large enough that the linear solver matters."""
+    time = np.linspace(0, 1, n)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=time)
+    v = opti.variable(init_guess=1, n_vars=n)
+    a = opti.variable(init_guess=0, n_vars=n, lower_bound=-8, upper_bound=8)
+    opti.constrain_derivative(v, x, with_respect_to=time)
+    opti.constrain_derivative(a - np.sin(3 * x), v, with_respect_to=time)
+    opti.subject_to([x[0] == 0, x[-1] == 1, v[0] == 0, v[-1] == 0])
+    opti.minimize(np.mean(a**2) + np.mean(np.cos(5 * x)))
+    return opti, x
+
+
+def test_linear_solver(monkeypatch):
+    """smf-solver if it is installed, else MUMPS; the user's choice wins."""
+    try:
+        import smf_solver  # noqa: F401
+
+        default = "smf"
+    except ImportError:
+        default = "mumps"
+    opti, x = make_trajectory()
+    assert opti.solve(verbose=False).stats()["linear_solver"] == default
+    sol = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
+    assert sol.stats()["linear_solver"] == "mumps"
+    assert sol.stats()["success"]
+
+    monkeypatch.setitem(sys.modules, "smf_solver", None)  # As if it were not installed
+    assert _get_smf_options.__wrapped__() == {}
+
+
+def test_smf_solver(monkeypatch):
+    """One thread; MUMPS's optimum; the same result each time; MUMPS solves again where smf fails at a step."""
+    pytest.importorskip("smf_solver")
+    monkeypatch.delenv("SMF_NUM_THREADS", raising=False)
+    assert _get_smf_options.__wrapped__()["ipopt.linear_solver"] == "ma97"
+    assert os.environ["SMF_NUM_THREADS"] == "1"
+
+    for n in (300, 30, 100):
+        (opti, x), (other, y) = make_trajectory(n), make_trajectory(n)
+        first, again = opti.solve(verbose=False), other.solve(verbose=False)
+        mumps = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
+        assert first.stats()["linear_solver"] == again.stats()["linear_solver"] == "smf"
+        assert first.stats()["iter_count"] == again.stats()["iter_count"]
+        assert onp.array_equal(first(x), again(y))
+        optimum = mumps(x)
+        assert first(x) == pytest.approx(optimum, abs=1e-6)
+
+    opti, x = make_trajectory()
+    opti.subject_to(x[50] >= 2)  # Infeasible: MUMPS doesn't try again.
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+    assert sol.stats()["return_status"] == "Infeasible_Problem_Detected"
+    assert sol.stats()["linear_solver"] == "smf"
+
+    monkeypatch.setattr(_casadi_engine, "_FOR_MUMPS", {"Solve_Succeeded"})  # As if smf failed
+    opti, x = make_trajectory()
+    sol = opti.solve(verbose=False)
+    assert sol.stats()["linear_solver"] == "mumps"
+    assert sol(x) == pytest.approx(optimum, abs=1e-6)
 
 
 @pytest.fixture
