@@ -150,7 +150,8 @@ class Wing(AeroSandboxObject):
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 0.1% of 8 in the
               drag of `AeroBuildup`). `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
-              interval. `mass_properties()` and `signed_distance()` are those of the pieces.
+              interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
+              not implemented yet.
         """
         ### Set defaults
         if name is None:
@@ -1676,7 +1677,7 @@ class Wing(AeroSandboxObject):
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
         curve = self._curve_of_loft()
         if curve is not None:
-            from aerosandbox.geometry._loft import weights, blend
+            from aerosandbox.geometry._loft import weights
 
             xyz_les = [xsec.xyz_le for xsec in self.xsecs]
             chord_vectors = [
