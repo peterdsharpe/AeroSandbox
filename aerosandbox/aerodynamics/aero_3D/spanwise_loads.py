@@ -610,7 +610,7 @@ class _SpanwiseLoads:
             )
             / 2
         ) ** 0.5
-        is_same_wing = np.equal.outer(lifting_lines, lifting_lines)
+        is_same_wing = np.reshape(lifting_lines, (-1, 1)) == np.reshape(lifting_lines, (1, -1))
         # For the same wing, the core ends at the nearer edge of the strip; for others, at the core of the chord.
         bound_core_radii = tuple(
             np.where(is_same_wing, radii, other)

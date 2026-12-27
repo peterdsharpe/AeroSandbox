@@ -1,3 +1,4 @@
+from typing import Any
 import pytest
 
 import aerosandbox.numpy as np
@@ -66,7 +67,7 @@ def test_CDA_control_surface_gaps():
     Hoerner, "Fluid Dynamic Drag", 1965, p. 5-13: drag coefficients of 0.5 for side gaps (on gap
     width times wing thickness), and of 0.025 for the hinge gap (on gap width times span).
     """
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "local_chord": 0.5,
         "control_surface_span": 2.0,
         "local_thickness_over_chord": 0.12,
