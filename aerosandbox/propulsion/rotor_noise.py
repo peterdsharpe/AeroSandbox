@@ -198,8 +198,8 @@ class RotorNoise(ExplicitAnalysis):
     sin(Phi_e)^2 with its mean over Phi_e, 1/2, within 1 degree of the line, by a C-infinity step: a choice, for Peter's
     rule that results be C^1. It is BPM's form exactly outside that cone, and the mean over Phi_e on the line itself.
     Within BPM's model, its regime switches (the sides' roles at zero angle, the stall) are blended over
-    1 degree of the angle of attack, also a choice: exactly BPM's outside that degree, and between BPM's two regimes
-    inside it; its continuous joins are within 0.1 dB of the published pieces. See `airfoil_self_noise()`.
+    1 degree of the angle of attack, also a choice: exactly BPM's outside that degree, and a blend of BPM's two regimes
+    inside it (of their inputs at zero angle); its continuous joins are within 0.1 dB of the published pieces. See `airfoil_self_noise()`.
 
     Assumptions and limits
     ----------------------
@@ -814,7 +814,7 @@ class RotorNoise(ExplicitAnalysis):
             ),
             **bluntness,
         )
-        mean_square = noise["mean_square_pressure"]["total"] * doppler
+        mean_square = noise["total"] * _REFERENCE_PRESSURE**2 * doppler
         # All blades, by the periodic trapezoid rule over the azimuth, and all stations
         return (
             propeller.n_blades
