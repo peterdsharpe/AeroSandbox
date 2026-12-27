@@ -854,9 +854,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     n = nonzero(square_root(up_here[0] ** 2 + up_here[1] ** 2))
                     a_w, a_h = dy * up_here[1] / n - dz * up_here[0] / n, dy * up_here[0] / n + dz * up_here[1] / n
                 return square_root((w / 2 * a_w) ** 2 + (h / 2 * a_h) ** 2) / nonzero(tip_distance)
-            radius_max = np.max(
-                (xsecs.width**2 * along_widths**2 + xsecs.height**2 * along_heights**2)
-                ** 0.5
+            # The length over which the attachment fades: the fuselage's extent toward the tip, as the root mean square
+            # along its length (of the square, linear between cross-sections). It is the radius on a cylinder, and smooth in
+            # every cross-section, where the largest one would have a kink wherever two of them are equally large; its square
+            # root has no 0/0 at a pointed end whose radius is a formula of a variable.
+            extents_squared = xsecs.width**2 * along_widths**2 + xsecs.height**2 * along_heights**2
+            radius_mean = square_root(
+                np.sum((x[1:] - x[:-1]) * (extents_squared[:-1] + extents_squared[1:]) / 2)
+                / nonzero(x[-1] - x[0])
             ) / (2 * nonzero(tip_distance))
 
             # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
@@ -868,13 +873,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + np.maximum(x[0] - root[0], 0) ** 2
                 + np.maximum(root[0] - x[-1], 0) ** 2
             )
-            weight = (1 - np.minimum(gap_squared / nonzero(radius_max) ** 2, 1)) ** 2
+            weight = (1 - np.minimum(gap_squared / nonzero(radius_mean) ** 2, 1)) ** 2
             # How deep each end of the fin lies inside of the fuselage: smoothstep(1 - d / r) of its distance d from the
             # axis and the fuselage's extent r there, 0 on the surface and beyond, and fading ahead of the nose and behind
             # the tail as the attachment does (`AirplaneWake`: a junction with another wing there is the fuselage's)
             for e, (m, a) in enumerate(zip(mid, at_end)):
                 off_ends = np.maximum(x[0] - m[0], 0) ** 2 + np.maximum(m[0] - x[-1], 0) ** 2
-                along = (1 - np.minimum(off_ends / nonzero(radius_max) ** 2, 1)) ** 2
+                along = (1 - np.minimum(off_ends / nonzero(radius_mean) ** 2, 1)) ** 2
                 # (r - d) / r, without dividing the distance by a radius of 0 (a pointed tail): then it is -d, outside
                 extent = radius_at(a)
                 depth = (extent - square_root(distances[e])) / nonzero(extent)

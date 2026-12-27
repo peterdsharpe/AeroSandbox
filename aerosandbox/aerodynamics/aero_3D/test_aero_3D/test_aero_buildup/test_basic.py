@@ -1874,6 +1874,40 @@ def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     assert factors[5:] == pytest.approx(factors[1:5])
 
 
+def test_gradient_of_a_fin_on_a_pointed_fuselage_whose_radius_is_a_variable():
+    """
+    A fin on the tail cone of a fuselage whose nose and tail are pointed, with radii that are formulas of a variable (R * 0
+    at the ends, as in Peter's transport aircraft): the derivatives of its forces with respect to R must be finite and equal
+    central differences. The square root of the fuselage's extent at a cross-section of radius 0 gave 0/0.
+    """
+    airfoil = asb.Airfoil("naca0012")
+
+    def run(radius):
+        fuselage = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+                for x, r in [(0, radius * 0), (1, radius), (4, radius), (6, radius * 0)]
+            ]
+        )
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=[4.8, 0, 0.2], chord=1, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[5.3, 0, 1.4], chord=0.5, airfoil=airfoil),
+            ]
+        )
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=[fin], fuselages=[fuselage], s_ref=1, c_ref=1, b_ref=1),
+            asb.OperatingPoint(velocity=50, beta_deg=3),
+        ).run()
+        return [aero[key] for key in ("Y", "D", "n_b")]
+
+    x = cas.MX.sym("x")
+    gradient = cas.Function("gradient", [x], [cas.jacobian(cas.vertcat(*run(x)), x)])(0.4).full().ravel()
+    finite_difference = (np.array(run(0.4 + 1e-5)) - np.array(run(0.4 - 1e-5))) / 2e-5
+    assert np.all(np.isfinite(gradient))
+    assert gradient == pytest.approx(finite_difference, rel=1e-6)
+
+
 def test_sweep_in_sideslip_with_flow_from_behind():
     """
     With the flow from behind, the right wing of a swept-back airplane has more effective sweep in positive sideslip, so
