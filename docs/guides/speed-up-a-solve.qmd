@@ -180,7 +180,7 @@ If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and 
 
 ## Give a shared result its own variable {#shared-result}
 
-Some models have one number that depends on all variables and enters every other part of the model, such as the tip deflection of a wing, which depends on the stiffness of each piece of its spar and changes the lift of each station. Then the objective has a second derivative for every pair of variables, and the solver works with a full matrix of them. Make that number a variable of its own, and tie it to its formula by a constraint. The problem stays the same, but its matrix of second derivatives is now mostly zeros:
+Some models have one number that depends on all variables and enters every other part of the model, such as the tip deflection of a wing, which depends on the stiffness of each piece of its spar and changes the lift of each station. Then the objective has a second derivative for every pair of variables, and the solver works with a full matrix of them. Make that number a variable of its own, tied to its formula by a constraint: `opti.variable(equal_to=formula)`. The problem stays the same, but its matrix of second derivatives is now mostly zeros:
 
 ```{python}
 def stiffen_spar(n_pieces, deflection_as_variable):
@@ -188,9 +188,7 @@ def stiffen_spar(n_pieces, deflection_as_variable):
     thickness = opti.variable(init_guess=np.ones(n_pieces), lower_bound=0.1)  # mm
     deflection = np.mean(1 / thickness**3)  # Of the tip, from all pieces [-]
     if deflection_as_variable:
-        tip = opti.variable(init_guess=1)
-        opti.subject_to(tip == deflection)
-        deflection = tip
+        deflection = opti.variable(equal_to=deflection)
     stations = np.linspace(0, 1, n_pieces)
     lift = np.cos(stations * deflection)  # Each station's lift depends on the deflection
     opti.minimize(np.mean(thickness) - 2 * np.mean(lift))
@@ -261,6 +259,30 @@ if __name__ == "__main__":  # Needed, since each process imports this file
 ```
 
 Save this as a file and run it with `python many_designs.py`. In a notebook, the other processes often cannot find your function. The function must return numbers: a solution cannot be sent from one process to another. If a solve can fail, put it in `try:`, and return `np.nan` after `except RuntimeError:`. Otherwise, one failure stops the script, and you lose all results.
+
+## A faster linear solver for large problems {#smf-solver}
+
+In each iteration, IPOPT solves a large system of linear equations, by default with MUMPS. If the package [smf-solver](https://github.com/danlil240/smf-solver) is installed, `Opti` uses it instead, for every problem. It is not part of `aerosandbox[full]`: `pip install "aerosandbox[smf]"` installs it. That works on Linux with glibc 2.27 or newer (x86-64 and ARM), on Windows (x86-64), and on Macs with Apple processors and macOS 14 or newer. On Intel Macs and other processors, pip leaves it out, and `Opti` uses MUMPS. On Linux with musl (such as Alpine) or an older glibc, there is no package for it, and `pip install "aerosandbox[smf]"` fails: install `aerosandbox` without `[smf]` there.
+
+It helps with large problems, such as trajectories with thousands of points. In our tests, IPOPT's own work took up to seven times less processor time:
+
+| Problem | Variables | MUMPS | smf-solver |
+|---|---|---|---|
+| Point mass, 5,000 points | 45,001 | 8.3 s, 24 iterations | 3.0 s, 24 iterations |
+| Fastest climb of a jet, 5,000 points | 25,001 | 6.8 s, 27 iterations | 2.2 s, 24 iterations |
+| The same, with wing and engine sizes | 25,004 | 18.7 s, 39 iterations | 2.5 s, 41 iterations |
+| Solar airplane, a day in 10,000 steps | 10,009 | 8.2 s, 77 iterations | 1.9 s, 71 iterations |
+| Quadcopter flip, 5,000 points | 40,001 | 20.0 s, 54 iterations | 20.1 s, 178 iterations |
+
+The model's own evaluations come on top, and don't change. With fewer than a few hundred variables, the difference is milliseconds. Where NeuralFoil or a vortex lattice takes most of the time, IPOPT itself takes 1 to 2% of it, and you won't notice a difference.
+
+Both solved the same problems: of 815 problems from the tests and pages of AeroSandbox, each solved from its own initial guess and from four others, MUMPS solved 3,817 and smf-solver 3,819, with the same optima in all but one. The path can differ, as for the flip above, and where a problem has several optima, such as the shape of an airfoil, the solver may end at another one. `sol.stats()["linear_solver"]` says which one gave a result. Where IPOPT's steps fail with smf-solver, `Opti` solves again with MUMPS, from the same start, within what is left of `max_iter` and `max_runtime`. Then `sol.stats()` describes only the run of MUMPS, while a `callback` counts the iterations of both. To use MUMPS anyway, choose it:
+
+```python
+sol = opti.solve(options={"ipopt.linear_solver": "mumps"})
+```
+
+smf-solver works with one thread: with more, the number of iterations changed from one run to the next. The environment variable `SMF_NUM_THREADS`, set before the first solve, changes that.
 
 ## Use a cheaper model {#cheaper-model}
 

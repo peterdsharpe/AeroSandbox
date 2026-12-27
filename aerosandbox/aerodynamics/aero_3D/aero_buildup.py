@@ -343,7 +343,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
         analysis_confidence: float | np.ndarray = 1.0
-        # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-]
+        # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-]. As a minimum, it has a kink
+        # where another strip becomes the lowest: in an optimization, constrain `sectional_analysis_confidences` instead.
+        sectional_analysis_confidences: list = field(default_factory=list)
+        # For wings, the confidence of NeuralFoil in the analysis of each strip's airfoil [-], in the order of
+        # `sectional_loads`
         sectional_D_induced: list = field(default_factory=list)
         # For wings, the induced drag of each strip [N], in the order of `sectional_loads`. This includes the drag due to
         # the wakes of the other wings of the airplane.
@@ -404,7 +408,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
             - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
               airfoil on the airplane, from 0 to 1. If it is low, a part of the airplane is probably
-              stalled, or outside of the range that NeuralFoil was trained on.
+              stalled, or outside of the range that NeuralFoil was trained on. As a minimum, it has a kink
+              where another airfoil becomes the lowest, so in an optimization, constrain the confidence of
+              each strip instead: `wing_aero_components[i].sectional_analysis_confidences`.
             - 'wing_aero_components' and 'fuselage_aero_components', lists with the forces and
               moments on each wing and fuselage
 
@@ -994,6 +1000,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     ),
                     D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
                     analysis_confidence=finish(np.min(confidence[:, columns], axis=1)),
+                    sectional_analysis_confidences=by_strip(confidence[:, columns]),
                 )
             )
         return components

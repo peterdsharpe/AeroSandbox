@@ -45,6 +45,7 @@ from aerosandbox.weights import (
     mass_properties_of_sphere,
     mass_properties_of_rectangular_prism,
     mass_properties_of_cube,
+    mass_properties_of_rod,
 )
 from aerosandbox.performance import OperatingPoint, Mission
 from aerosandbox.propulsion import (

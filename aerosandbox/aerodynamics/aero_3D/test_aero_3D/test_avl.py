@@ -840,6 +840,8 @@ def _left_panel(order=1):
             chord=0.2 - 0.1 * y,
             twist_deg=3 - 4 * y,
             airfoil=asb.Airfoil("naca4412"),
+            # Without AVL's thickness correction, as the VLM has none: with it, AVL's lift is 9% higher here
+            analysis_specific_options={asb.AVL: {"cl_alpha_factor": 1}},
         )
         for y in (0, 0.5, 1)
     ]
@@ -879,7 +881,7 @@ def test_left_wing_in_avl():
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
     left = _left_panel()
     right = left.copy()
-    for xsec in right.wings[0].xsecs:
+    for xsec in right.parts[0].xsecs:  # The wing as given: `airplane.wings` gives read-only copies
         xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
     avl_left, avl_right = (asb.AVL(a, op_point, timeout=60).run() for a in (left, right))
     vlm = asb.VortexLatticeMethod(left, op_point, spanwise_resolution=8).run()

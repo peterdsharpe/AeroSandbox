@@ -83,6 +83,24 @@ def test_tapered_swept_wing_with_dihedral():
     )
 
 
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_mean_twist_angle_of_tapered_wing(symmetric):
+    """The part with the longer chord counts more, so the mean stays the same if the wing is subdivided."""
+    wing = Wing(
+        symmetric=symmetric,
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=chord, twist_deg=twist)
+            for y, chord, twist in [(0, 2, 0), (3, 1, -3), (4, 0.5, 2)]
+        ],
+    )
+    # The integrals of chord * twist and of chord, over both sections
+    mean_twist = (3 * (0 - 3) / 2 + 1 * (-3 + 1) / 2) / (3 * 1.5 + 1 * 0.75)
+    assert wing.mean_twist_angle_deg() == pytest.approx(mean_twist, rel=1e-3)
+    assert wing.subdivide_sections(20).mean_twist_angle_deg() == pytest.approx(
+        mean_twist, rel=1e-3
+    )
+
+
 def test_twist_turns_about_the_leading_edge():
     """
     The quarter chord goes down, and with it the aerodynamic center. Averages are by area. (This is measured along the

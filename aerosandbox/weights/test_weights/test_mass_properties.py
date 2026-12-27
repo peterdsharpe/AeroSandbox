@@ -258,4 +258,25 @@ def test_shapes():
         **dict(radius_of_gyration_x=4, radius_of_gyration_y=5, radius_of_gyration_z=6),
     )
     assert body.xyz_cg == (1, 2, 3)
+
+    ### A rod along y is a body with a radius of gyration of length / sqrt(12) about x and z
+    rod = asb.mass_properties_of_rod(mass=3, start=[1, -1, 2], end=[1, 3, 2])
+    assert rod.allclose(
+        asb.mass_properties_from_radius_of_gyration(
+            mass=3,
+            **dict(x_cg=1, y_cg=1, z_cg=2),
+            **dict(radius_of_gyration_x=4 / 12**0.5, radius_of_gyration_z=4 / 12**0.5),
+        )
+    )
+    ### A slanted one: m / 12 * (L^2 * identity - d d^T), and, with the signs of the products, many points along it
+    start, end = onp.array([0.5, -1, 2]), onp.array([2.5, 1, -1])
+    rod = asb.mass_properties_of_rod(mass=2, start=start, end=end)
+    d = end - start
+    assert rod.inertia_tensor == pytest.approx(
+        2 / 12 * (d @ d * onp.eye(3) - onp.outer(d, d))
+    )
+    n = 1000
+    points = [asb.MassProperties(2 / n, *(start + (i + 0.5) / n * d)) for i in range(n)]
+    points = sum(points[1:], points[0])
+    assert rod.allclose(points, rtol=1e-5)
     assert body.inertia_tensor == pytest.approx(onp.diag([32, 50, 72]))

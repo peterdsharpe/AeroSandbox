@@ -252,7 +252,9 @@ def CL_over_Cl(
     """
     Compute the ratio of 3D lift coefficient (with compressibility) to the 2D lift coefficient.
 
-    Specifically: CL_3D / CL_2D
+    Specifically: CL_3D / CL_2D. So `2 * pi * CL_over_Cl(aspect_ratio)` is the lift slope of a
+    wing [1/rad] at Mach 0 without sweep, as from Helmbold's equation (to within 0.02%, for
+    aspect ratios from 2 to 20).
 
     Parameters
     ----------

@@ -98,8 +98,8 @@ class XFoil(ExplicitAnalysis):
             - dirty wind tunnel:        4-8
 
             These are rules of thumb. Fitted to measured transition, smooth unswept wings give about
-            7 to 8.5: in flight, on light-airplane wing gloves at Reynolds numbers of 8 to 13 million,
-            and in quiet wind tunnels above 1 million. At lower Reynolds numbers, fits to laminar
+            7 to 8.5: in flight, on light-airplane wing gloves at Reynolds numbers of 7.6 to 12.6
+            million, and in quiet wind tunnels above 1 million. At lower Reynolds numbers, fits to laminar
             separation bubbles give 8.5 to 12. The 12 to 17 of stability-theory papers are on another
             scale.
         xtr_upper : float

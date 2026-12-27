@@ -417,7 +417,7 @@ The airplane is stable if its CG is ahead of the *neutral point*. [Stability der
 ## Good to know
 
 - `mass_properties()` takes each density as uniform over the part, and control surfaces as undeflected. Where a wing passes through a fuselage, the volume counts twice. Glue, hinges, and wires are yours to add.
-- A `MassProperties` with only a mass and a position is a point. For a long part, that leaves out its own inertia. If its shape is not modeled, use `asb.mass_properties_from_radius_of_gyration()`, or helpers such as `mass_properties_of_ellipsoid()` and `mass_properties_of_rectangular_prism()` in `aerosandbox.weights`. The radius of gyration of a uniform rod is its length divided by $\sqrt{12}$.
+- A `MassProperties` with only a mass and a position is a point. For a long part, that leaves out its own inertia. If its shape is not modeled, use `asb.mass_properties_from_radius_of_gyration()`, or helpers such as `mass_properties_of_ellipsoid()`, `mass_properties_of_rectangular_prism()`, and `mass_properties_of_rod()` (a slender rod between two points) in `aerosandbox.weights`. The radius of gyration of a uniform rod is its length divided by $\sqrt{12}$.
 - Use the same axes for all parts. Moments of inertia are always about the CG. For another point, such as a wheel, use `get_inertia_tensor_about_point()`.
 - `Ixz` is $-\sum m\,x\,z$, the usual definition in mathematics. Some CAD programs, such as SolidWorks, report it with the opposite sign.
 - `export_AVL_mass_file()` writes a `.mass` file for AVL.
