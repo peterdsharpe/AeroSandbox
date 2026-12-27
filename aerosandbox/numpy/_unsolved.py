@@ -1295,6 +1295,16 @@ def known_value(x):
     return load_engine().known_value(as_array(x))
 
 
+def _hold_nowhere(decide, args, decision, message: str, same) -> None:
+    """
+    Note a choice of `_dispatch.hold()`, to check after each solve of the `Opti` that `args` belong to. The optimization
+    layer puts its own function here, as for `load_engine`.
+    """
+
+
+hold: Callable[..., None] = _hold_nowhere
+
+
 stop_derivatives = Operation(
     "stop_derivatives",
     lambda x: x,

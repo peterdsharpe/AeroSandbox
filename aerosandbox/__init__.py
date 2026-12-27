@@ -53,6 +53,7 @@ from aerosandbox.propulsion import (
     Propeller,
     PropellerXSec,
     BladeElementMomentum,
+    RotorNoise,
     PropellerSlipstream,
 )
 from aerosandbox.dynamics import (

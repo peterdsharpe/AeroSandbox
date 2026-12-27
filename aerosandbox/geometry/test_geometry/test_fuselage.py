@@ -595,8 +595,9 @@ def test_smooth_loft_of_an_ellipsoid():
     right, left = asb.Airplane(parts=[moved]).fuselages
     assert len(right.xsecs) == 25 and right.volume() == pytest.approx(smooth.volume())
     assert left.xsecs[3].xyz_c == pytest.approx(right.xsecs[3].xyz_c * [1, -1, 1])
-    with pytest.raises(NotImplementedError, match="subdivide_sections"):
-        smooth.signed_distance([0, 0, 0])
+    # Its signed distance is the curve's, also on the placed pieces
+    assert smooth.signed_distance([0, 0, 0]) == pytest.approx(-radius(0), abs=1e-3)
+    assert right.signed_distance([0, 2, 0]) == pytest.approx(smooth.signed_distance([0, 0, 0]), abs=1e-12)
 
 
 def test_smooth_loft_behind_a_flat_nose():

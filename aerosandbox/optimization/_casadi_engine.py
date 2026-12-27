@@ -1001,6 +1001,23 @@ def _is_simple(node: u.Node) -> bool:
 
 COMPARISONS = {cas.OP_LE: np.less_equal, cas.OP_LT: np.less, cas.OP_EQ: np.equal}
 
+_symbols = weakref.WeakValueDictionary()  # The input that stands for each symbol that the user made, by its hash
+
+
+def _adopt_symbol(symbol: cas.MX) -> u.Node:
+    """Return the input that stands for a symbol that the user made, as itself."""
+    node = _symbols.get(hash(symbol))
+    if node is None:
+        n = symbol.numel()
+        node = from_casadi(symbol, np.full(n if n != 1 else (), np.nan), name=f"symbol {symbol.name()} of CasADi").node
+        _symbols[hash(symbol)] = node
+    return node
+
+
+def _unflatten(column, shape: tuple[int, int]):
+    """Undo `flatten()`."""
+    return column if column.shape == shape else cas.reshape(column, shape[::-1]).T
+
 
 def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     """Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none."""
@@ -1025,18 +1042,21 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
             return compare(adopt(x.dep(0)), adopt(x.dep(1)))
     symbols = cas.symvar(x)
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
-    if None in inputs:  # It has symbols that the user made
+    if all(node is None for node in inputs):  # Only symbols that the user made
         return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
+    # With those of inputs, too, such as from `np.gradient_of()`: the user's symbols are inputs that stay free
+    inputs = [node or _adopt_symbol(symbol) for node, symbol in zip(inputs, symbols)]
+    shapes = [symbol.shape for symbol in symbols]
     function = cas.Function("f", symbols, [cas.densify(x)])
 
     def compute(*values):
-        [result] = function.call([cas.DM(value) for value in values])
+        [result] = function.call([_unflatten(cas.DM(v), s) for v, s in zip(values, shapes)])
         return _to_numpy(result).reshape(shape)[()]
 
     def make_graph(*columns):
         if all(map(cas.is_equal, columns, symbols)):
             return x
-        return function.call(columns, True, False)[0]  # Other inputs, inlined
+        return function.call([_unflatten(c, s) for c, s in zip(columns, shapes)], True, False)[0]  # Other inputs, inlined
 
     def refuse(*_):
         raise NotImplementedError(

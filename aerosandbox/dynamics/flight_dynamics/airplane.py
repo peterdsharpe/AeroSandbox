@@ -8,6 +8,7 @@ from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -546,6 +547,12 @@ def _decide_factors(a, roll_damping=None):
     return choice, direction, roll_sign
 
 
+def _is_same_pairing(held, new, *values) -> bool:
+    """Whether two choices of `_decide_factors()` give the same factors at these values (see `hold()`)."""
+    factors = [_factor_characteristic_polynomial(values[:4], *choice[:2]) for choice in (held, new)]
+    return bool(onp.allclose(*factors, equal_nan=True) and onp.array_equal(held[2], new[2]))
+
+
 def get_modes(
     airplane: Airplane,
     op_point: OperatingPoint,
@@ -652,7 +659,8 @@ def get_modes(
     with the divergence, and the slow pair oscillates; on the way to stability, the slow pair
     splits between the short period and the phugoid. So start from an initial guess whose modes
     are of the same kind as at the solution, such as a statically stable one, or build the
-    problem again from a solution (the names are decided when `get_modes()` runs).
+    problem again from a solution (the names are decided when `get_modes()` runs). The solve warns
+    if the rules give other names at the solution.
     """
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g
@@ -662,10 +670,13 @@ def get_modes(
         """Give the factors (mode, other), and the sign of the roll subsidence in the other."""
         a = _characteristic_polynomial(A)
         inputs = [*a] if roll_damping is None else [*a, roll_damping]
-        values = [np.get_value(x) for x in inputs]
-        if any(onp.any(onp.isnan(v)) for v in values):
-            values = inputs  # Traced by JAX, or a bare symbol of CasADi: the formula
-        choice, direction, roll_sign = _decide_factors(values[:4], *values[4:])
+        modes = "the short period and the phugoid" if roll_damping is None else "the Dutch roll, roll subsidence and spiral"
+        choice, direction, roll_sign = hold(
+            lambda *values: _decide_factors(values[:4], *values[4:]),
+            *inputs,
+            message=f"which eigenvalues are {modes} (see `get_modes()`)",
+            same=_is_same_pairing,
+        )
         return _factor_characteristic_polynomial(a, choice, direction), roll_sign
 
     def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays

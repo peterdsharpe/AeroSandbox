@@ -95,12 +95,12 @@ def weights(
     curved: Sequence[bool],
     i: int,
     u: "float | onp.ndarray",
-    derivative: bool = False,
+    derivative: int = 0,
 ) -> dict[int, Scalar]:
     """
     The weights of the sections in the point of the curve at the fraction `u` of interval i (from section i to i + 1),
-    as {section: weight}, or with `derivative`, those of its derivative by `u`. For an array of fractions, each weight
-    is an array of them.
+    as {section: weight}, or with `derivative` (1, 2 or 3; True is 1), those of its derivative of that order by `u`.
+    For an array of fractions, each weight is an array of them.
 
     Parameters
     ----------
@@ -109,24 +109,51 @@ def weights(
     curved : Sequence[bool]
         Which intervals curve; see `curved_intervals()`.
     """
-    if derivative:
-        h00, h10, h01, h11 = 6 * u * u - 6 * u, 3 * u * u - 4 * u + 1, 6 * u - 6 * u * u, 3 * u * u - 2 * u
-    else:
-        h00, h10 = 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u
-        h01, h11 = 3 * u**2 - 2 * u**3, u**3 - u**2
     if not curved[i]:
-        return {i: -1.0, i + 1: 1.0} if derivative else {i: 1 - u, i + 1: u}
-    start, end = (_tangent(i, j, h2, curved) for j in (i, i + 1))
+        if derivative:
+            return {i: -1.0, i + 1: 1.0} if derivative == 1 else {i: 0.0, i + 1: 0.0}
+        return {i: 1 - u, i + 1: u}
+    bases = hermite_bases(u, int(derivative))
+    w: dict[int, Scalar] = {}
+    for k, c in coefficients(h2, curved, i).items():
+        for b in (0, 2, 1, 3):  # Those of the values first
+            if not (isinstance(c[b], float) and c[b] == 0):
+                w[k] = w.get(k, 0.0) + bases[b] * c[b]
+    return w
+
+
+def hermite_bases(u, derivative: int = 0) -> tuple:
+    """The cubic Hermite basis functions h00, h10, h01, h11 at `u`, or their derivatives of that order (up to 3)."""
+    if derivative == 0:
+        return 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u, 3 * u**2 - 2 * u**3, u**3 - u**2
+    if derivative == 1:
+        return 6 * u * u - 6 * u, 3 * u * u - 4 * u + 1, 6 * u - 6 * u * u, 3 * u * u - 2 * u
+    if derivative == 2:
+        return 12 * u - 6, 6 * u - 4, 6 - 12 * u, 6 * u - 2
+    one = 0 * u + 1
+    return 12 * one, 6 * one, -12 * one, 6 * one
+
+
+def coefficients(h2: Sequence[Scalar], curved: Sequence[bool], i: int) -> dict[int, list]:
+    """
+    The weights of the sections in the curve of interval i, as {section: [factors of h00, h10, h01, h11]}, the
+    Hermite basis functions (see `hermite_bases()`). A straight interval is the line, in the same form.
+    """
     line = {i + 1: 1.0, i: -1.0}
+    if curved[i]:
+        start, end = (_tangent(i, j, h2, curved) for j in (i, i + 1))
+    else:
+        start = end = line
     if start is None:
         start = line if end is None else _other_end_of_parabola(end, i)
     if end is None:
         end = line if start is line else _other_end_of_parabola(start, i)
-    w = {i: h00, i + 1: h01}
-    for basis, tangent in ((h10, start), (h11, end)):
-        for k, c in tangent.items():
-            w[k] = w.get(k, 0.0) + basis * c
-    return w
+    c: dict[int, list] = {i: [1.0, 0.0, 0.0, 0.0], i + 1: [0.0, 0.0, 1.0, 0.0]}
+    for b, tangent in ((1, start), (3, end)):
+        for k, factor in tangent.items():
+            c.setdefault(k, [0.0, 0.0, 0.0, 0.0])
+            c[k][b] = c[k][b] + factor
+    return c
 
 
 def blend(w: dict, values: Any):

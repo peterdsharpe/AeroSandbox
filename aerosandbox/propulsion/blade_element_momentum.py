@@ -226,6 +226,8 @@ class BladeElementMomentum(ImplicitAnalysis):
             - "alpha_deg" : angle of attack [degrees]
             - "Re", "mach" : Reynolds and Mach numbers, without induced velocities [-]
             - "CL", "CD" : lift and drag coefficients of the section [-]
+            - "CM" : pitching moment coefficient of the section, about its quarter chord, positive nose-up [-].
+              NaN for an airfoil whose `get_aero_from_neuralfoil()` gives none.
             - "velocity" : speed of the local flow, with induced velocities [m/s]
             - "axial_induced_velocity" : at the blades, positive backwards [m/s]
             - "swirl_velocity" : at the blades, positive in the direction of rotation [m/s]
@@ -254,22 +256,10 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "optimization problem that they belong to. Pass `opti=opti` as well."
             )
 
-        ##### Discretize the blade: stations are in the middle of equal parts of each section.
-        n_sections = len(xsecs) - 1
+        ##### Discretize the blade
         resolution = self.radial_resolution
-        n_stations = n_sections * resolution
-
-        stations = np.arange(n_stations)
-        section = stations // resolution
-        fraction = (stations % resolution + 0.5) / resolution
-
-        # These matrices give station quantities from cross-section quantities
-        interpolate = np.zeros((n_stations, n_sections + 1))
-        interpolate[stations, section] = 1 - fraction
-        interpolate[stations, section + 1] = fraction
-        difference = np.zeros((n_stations, n_sections + 1))
-        difference[stations, section] = -1 / resolution
-        difference[stations, section + 1] = 1 / resolution
+        interpolate, difference = self._station_matrices()
+        n_stations = len(interpolate)
 
         radii = np.reshape(np.array([xsec.radius for xsec in xsecs]), (-1, 1))
         chords = np.reshape(np.array([xsec.chord for xsec in xsecs]), (-1, 1))
@@ -283,13 +273,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         tip_radius = xsecs[-1].radius
 
         ##### Gather the operating points. In what follows, each column of a matrix is one of them.
-        u, v, w = self.op_point.convert_axes(
-            -1, 0, 0, from_axes="wind", to_axes="geometry"
-        )  # Direction the wind is going to
-        normal = propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)
-        axial_velocity = -self.op_point.velocity * (
-            u * normal[0] + v * normal[1] + w * normal[2]
-        )
+        axial_velocity = self._axial_velocity()
         atmosphere = self.op_point.atmosphere
 
         broadcaster = 0 * (axial_velocity + self.rpm + atmosphere.density())
@@ -361,7 +345,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     return np.reshape(x[rows, :], -1)
                 return np.broadcast_to(x, alpha.shape)[..., rows, :].reshape(-1)
 
-            CL, CD = 0, 0
+            CL, CD, CM = 0, 0, 0
             for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
                 aero = airfoil.get_aero_from_neuralfoil(
@@ -378,7 +362,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                 shape = (*alpha.shape[:-2], len(rows), n_points)
                 CL += scatter @ np.reshape(aero["CL"], shape)
                 CD += scatter @ np.reshape(aero["CD"], shape)
-            return CL, CD
+                moment = aero["CM"] if "CM" in aero else np.nan * aero["CL"]
+                CM += scatter @ np.reshape(moment, shape)
+            return CL, CD, CM
 
         ##### Set up the governing equations
         def get_flow(phi):
@@ -404,7 +390,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             sin, cos = np.sind(phi), np.cosd(phi)
             abs_sin = np.fabs(sin)
 
-            CL, CD = get_section_coefficients(alpha=as_matrix(twist) - phi)
+            CL, CD, CM = get_section_coefficients(alpha=as_matrix(twist) - phi)
             cn = CL * cos - CD * sin
             ct = CL * sin + CD * cos
 
@@ -425,6 +411,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "ct": ct,
                 "CL": CL,
                 "CD": CD,
+                "CM": CM,
             }
 
         ##### Solve for the inflow angles
@@ -564,6 +551,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "mach": finalize_stations(mach),
                 "CL": finalize_stations(flow["CL"]),
                 "CD": finalize_stations(flow["CD"]),
+                "CM": finalize_stations(flow["CM"]),
                 "velocity": finalize_stations(W),
                 "axial_induced_velocity": finalize_stations(axial_induced_velocity),
                 "swirl_velocity": finalize_stations(Vy - W * flow["cos"]),
@@ -571,6 +559,37 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "torque_per_length": finalize_stations(torque_per_length),
             }
         )
+
+    def _station_matrices(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the matrices that give the quantities of the stations from those of the cross-sections: their
+        interpolation, and their difference per station (so that `difference @ radii` is the width of each station).
+
+        The stations are in the middle of equal parts of each section.
+        """
+        n_sections = len(self.propeller.xsecs) - 1
+        resolution = self.radial_resolution
+        n_stations = n_sections * resolution
+
+        stations = np.arange(n_stations)
+        section = stations // resolution
+        fraction = (stations % resolution + 0.5) / resolution
+
+        interpolate = np.zeros((n_stations, n_sections + 1))
+        interpolate[stations, section] = 1 - fraction
+        interpolate[stations, section + 1] = fraction
+        difference = np.zeros((n_stations, n_sections + 1))
+        difference[stations, section] = -1 / resolution
+        difference[stations, section + 1] = 1 / resolution
+        return interpolate, difference
+
+    def _axial_velocity(self):
+        """Return the speed of the air along the propeller's axis, towards its back [m/s]."""
+        u, v, w = self.op_point.convert_axes(
+            -1, 0, 0, from_axes="wind", to_axes="geometry"
+        )  # Direction the wind is going to
+        normal = self.propeller.xyz_normal / np.linalg.norm(self.propeller.xyz_normal)
+        return -self.op_point.velocity * (u * normal[0] + v * normal[1] + w * normal[2])
 
     @staticmethod
     def _solve_for_inflow_angles(get_residual, twist: np.ndarray) -> np.ndarray:
