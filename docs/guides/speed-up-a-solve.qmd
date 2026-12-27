@@ -180,7 +180,7 @@ If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and 
 
 ## Give a shared result its own variable {#shared-result}
 
-Some models have one number that depends on all variables and enters every other part of the model, such as the tip deflection of a wing, which depends on the stiffness of each piece of its spar and changes the lift of each station. Then each second derivative of the objective couples every pair of variables, and the solver works with a full matrix of second derivatives. Make that number a variable of its own, and tie it to its formula by a constraint. The problem stays the same, but each part of the model now depends on few variables:
+Some models have one number that depends on all variables and enters every other part of the model, such as the tip deflection of a wing, which depends on the stiffness of each piece of its spar and changes the lift of each station. Then the objective has a second derivative for every pair of variables, and the solver works with a full matrix of them. Make that number a variable of its own, and tie it to its formula by a constraint. The problem stays the same, but its matrix of second derivatives is now mostly zeros:
 
 ```{python}
 def stiffen_spar(n_pieces, deflection_as_variable):
