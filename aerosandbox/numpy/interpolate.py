@@ -89,7 +89,8 @@ def interpolate_cubic(
     """Interpolate with a cubic spline through some points.
 
     This gives the values of ``scipy.interpolate.CubicSpline(xp, fp, bc_type=bc_type)(x)``, but the
-    points may also be arrays of PyTorch or JAX.
+    points may also be arrays of PyTorch or JAX. In an `Opti`, and where JAX or PyTorch trace it, each point takes its piece
+    of the spline where it is, at each evaluation, so the result is exact there too, and C2 across the knots.
 
     Parameters
     ----------
@@ -132,13 +133,23 @@ def interpolate_cubic(
     d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
 
     ### Evaluate the polynomials
-    i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
-    i = _onp.clip(i, 0, len(h) - 1)
-    t = (x - xp[i])[:, None]
-    h = h[i][:, None]
-    curvature = (3 * slopes[i] - 2 * d[i] - d[i + 1]) / h
-    third = (d[i] + d[i + 1] - 2 * slopes[i]) / h**2
-    return fp[i] + t * (d[i] + t * (curvature + t * third))
+    curvature = (3 * slopes - 2 * d[:-1] - d[1:]) / h[:, None]
+    third = (d[:-1] + d[1:] - 2 * slopes) / h[:, None] ** 2
+
+    def piece(i):
+        t = (x - xp[i])[:, None]
+        return fp[i] + t * (d[i] + t * (curvature[i] + t * third[i]))
+
+    if not is_symbolic([xp, x]):
+        i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
+        return piece(_onp.clip(i, 0, len(h) - 1))
+    # Without values (an `Opti`, or tracing), each point takes its piece where it is, at each evaluation, and not a held one:
+    # the spline is C2 across its knots by construction, so this switch has no jump in value, slope or curvature. The pieces
+    # not taken are cubics of finite numbers, so they give no NaN or overflow. The first and last ones extrapolate.
+    result = piece(0)
+    for i in range(1, len(h)):
+        result = _onp.where((x >= xp[i])[:, None], piece(i), result)
+    return result
 
 
 def is_data_structured(

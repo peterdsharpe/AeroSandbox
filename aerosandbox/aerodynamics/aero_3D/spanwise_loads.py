@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
@@ -203,16 +204,23 @@ def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
 
     def get_side(y: Vectorizable) -> int:
         """The side to which a wing leaves the plane of symmetry, from a place on it: 1, -1, or 0 if not known."""
-        sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
+        if np.library_of(y) == "unsolved":  # Where the solver starts, held (see `hold()`)
+            message = "to which side a wing leaves the plane of symmetry, which decides the halves of a lifting line"
+            sign = hold(np.sign, y, message=message)
+            if np.is_symbolic(sign):  # A formula, of bare symbols of CasADi
+                sign = np.known_value(sign)
+        else:
+            sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
         return 0 if sign is None else int(np.all(sign > 0)) - int(np.all(sign < 0))
 
     ends = [
-        (i, wing.symmetric, (x, side * y, z, chord), get_side(side * further[1]))
+        (i, wing.symmetric, (x, side * y, z, chord), side * further[1])
         for i, wing in enumerate(wings)
         for (x, y, z, chord), further in _get_ends(wing)
         for side in ((1, -1) if wing.symmetric else (1,))
     ]
-    ends = [end for end in ends if end[3] != 0 and _coincide(end[2][1:2], (0,))]
+    ends = [(*end[:3], get_side(end[3])) for end in ends if _coincide(end[2][1:2], (0,))]
+    ends = [end for end in ends if end[3] != 0]
     halves, paired = list(range(len(wings))), set()
     for _, _, place, _ in ends:
         meeting = [(i, symmetric, side) for i, symmetric, there, side in ends if _coincide(place, there)]

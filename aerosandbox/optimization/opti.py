@@ -96,13 +96,31 @@ def get_opti(x) -> "Opti | None":
 
 
 def _hold(decide, args, decision, message: str, same) -> None:
-    """Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it after each solve."""
+    """
+    Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it before and after each solve.
+    The same choice of the same arrays, made again, replaces the one before: a model built again holds its own.
+    """
     opti = get_opti(args)
     if opti is not None:
-        opti._held.setdefault((message, _unsolved._key(args)), (decide, args, decision, same))
+        opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start]
+
+
+def _start_values(args) -> list | None:
+    """The values of the arrays `args` where the solver of their `Opti` would start now, for `np._dispatch.hold()`."""
+    opti = get_opti(args)
+    if opti is None:
+        return None
+    # The values of all steps at the start, kept until it changes: the choices of a model share most of their steps
+    if opti._start_steps[0] != opti._changes_of_start:
+        opti._start_steps = opti._changes_of_start, dict(opti.initial().values)
+    try:
+        return _unsolved.evaluate(list(args), opti._start_steps[1], keep=True)
+    except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
+        return None  # Such as of bare symbols of CasADi: those of `get_value()`
 
 
 _unsolved.hold = _hold
+_unsolved.start_values = _start_values
 
 
 def _are_equal(held, new, *values) -> bool:
@@ -130,6 +148,8 @@ def _restores_parameters(
             return method(self, *args, **kwargs)
         finally:
             for p, value in zip(self._parameters, before):
+                if not _onp.array_equal(p.value, value, equal_nan=True):
+                    self._changes_of_start += 1
                 p.value[...] = value
             if self._newest_values is solution:
                 self._is_solved = is_solved
@@ -608,9 +628,12 @@ class Opti:
         # `Opti`, so both would stay in memory until Python's garbage collector runs.)
         self._newest_values, self._newest_stats = {}, None
         self._is_solved = False
-        # The choices that the model made from the initial guess and holds (see `_hold()`): (how to choose, from what, the
-        # choice, how to compare two), by what is chosen and from what
-        self._held: dict[tuple, tuple] = {}
+        # The choices that the model made from the initial guess and holds (see `_hold()`): [how to choose, from what, the
+        # choice, how to compare two, `_changes_of_start` when it was checked last], by what is chosen and from what
+        self._held: dict[tuple, list] = {}
+        self._changes_of_start = 0  # How often the initial guess or a parameter changed
+        self._start_changed_by: Literal["guess", "multistart"] = "guess"  # For the advice of `_check_held_at_start()`
+        self._start_steps: tuple[int, dict] = (-1, {})  # For `_start_values()`: (`_changes_of_start`, values by step)
 
     ### Primary Methods
 
@@ -1397,6 +1420,7 @@ class Opti:
         selected = np.ravel(_unsolved.evaluate(x, numbers)).astype(int)
         values = np.full(end, np.nan)
         values[selected] = np.ravel(np.get_value(_spread(value, x.shape)))
+        self._changes_of_start += 1
 
         for node, own_numbers in numbers.items():
             is_selected = np.isin(own_numbers, selected)
@@ -1803,6 +1827,9 @@ class Opti:
             ):  # As the values of parameters, those of tensors can change until now
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
+        self._start_steps = (-1, {})  # Mostly for building: not kept in memory
+        self._check_held_at_start(start, "parameters" if parameter_mapping else self._start_changed_by)
+
         on_iteration = None
         if callback is not None:
 
@@ -1874,20 +1901,59 @@ class Opti:
 
         return sol
 
+    def _changed_held(self, held: list, sol: "OptiSol") -> list[str]:
+        """Say which of these choices that the model holds are other ones at this point."""
+        try:
+            values = sol._get_numbers([args for _, (_, args, *_) in held])
+        except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
+            return []  # Some are of an analysis that the problem does not contain
+        return [
+            message
+            for ((message, _), (decide, _, choice, same, _)), v in zip(held, values)
+            if not any(_onp.any(_onp.isnan(x)) for x in v)  # Traced by JAX: no values, as in `hold()`
+            and not (same or _are_equal)(choice, decide(*v), *v)
+        ]
+
+    def _check_held_at_start(
+        self, start: Values, why: Literal["guess", "parameters", "multistart"]
+    ) -> None:
+        """
+        Warn if the initial guess or a parameter changed since the model made choices, so that they are other ones where
+        the solver starts. `why` says what changed it, for the advice.
+        """
+        held = [
+            item
+            for item in self._held.items()
+            if item[1][4] != self._changes_of_start
+        ]
+        if not held:
+            return
+        for _, entry in held:
+            entry[4] = self._changes_of_start
+        changed = self._changed_held(held, OptiSol(self, start))
+        if changed:
+            import warnings
+
+            advice = {
+                "guess": "Set the initial guess and the parameters before you build the model (or give `init_guess` when "
+                "you make a variable), or build the problem again, in a new `Opti`.",
+                "parameters": "For these values of the parameters (from `parameter_mapping` or `solve_sweep()`), build the "
+                "problem again, in a new `Opti` with these values, for each case whose choices differ.",
+                "multistart": "So the solutions of `solve_multistart()` from such starts may be wrong: build the problem "
+                "again, in a new `Opti` whose initial guess is the start or solution that you want.",
+            }[why]
+            warnings.warn(
+                "The initial guess or a parameter changed after the model made these choices, and where the solver "
+                "starts, they are other ones: " + "; ".join(changed) + ". The model was built with the choices of "
+                "then, so what depends on them may be NaN or wrong, such as the modes of `get_modes()`. " + advice,
+                stacklevel=4,  # Where `opti.solve()` was called
+            )
+
     def _check_held(self, sol: "OptiSol") -> None:
         """Warn once if choices that the model holds from the initial guess are other ones at the solution."""
         if not self._held:
             return
-        held = list(self._held.items())
-        try:
-            values = sol._get_numbers([args for _, (_, args, _, _) in held])
-        except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
-            return  # Some are of an analysis that the problem does not contain
-        changed = [
-            message
-            for ((message, _), (decide, _, choice, same)), v in zip(held, values)
-            if not (same or _are_equal)(choice, decide(*v), *v)
-        ]
+        changed = self._changed_held(list(self._held.items()), sol)
         if changed:
             import warnings
 
@@ -2194,6 +2260,7 @@ class Opti:
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
         self._warm_start_duals = False
+        self._start_changed_by = "multistart"
 
         sols = []
         error = None
@@ -2213,6 +2280,7 @@ class Opti:
             self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
+            self._start_changed_by = "guess"
 
         if len(sols) == 0:
             raise RuntimeError(
