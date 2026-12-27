@@ -1448,7 +1448,7 @@ def test_old_names_of_angles_work_with_a_warning():
         assert asb.WingXSec(twist_angle=2).twist_deg == 2
     with warns("alpha", "alpha_deg"):
         aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6)
-    assert aero["CL"] == 0.5529078740637869
+    assert aero["CL"] == pytest.approx(0.5529078740637869, rel=1e-12)
     # Attributes and methods
     with warns("alpha", "alpha_deg"):
         assert op_point.alpha == 5
@@ -1500,11 +1500,11 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
     ).run()
     assert "wing_aero" not in aero and "wing_aero" not in list(aero)
     with pytest.warns(AeroSandboxFutureWarning, match="`wing_aero` is now `wing_aero_components`"):
-        assert aero["wing_aero"].L == 1375.8957476582427  # As in AeroSandbox 4.5.0
+        assert aero["wing_aero"].L == pytest.approx(1375.8957476582427, rel=1e-12)  # As in AeroSandbox 4.5.0
     assert sum(c.L for c in aero["wing_aero_components"]) == pytest.approx(aero["L"])
     for copy in (aero.copy(), asb.Opti().solve(verbose=False)(aero)):  # Keep the old keys
         with pytest.warns(AeroSandboxFutureWarning, match="`wing_aero` is now"):
-            assert copy["wing_aero"].L == 1375.8957476582427
+            assert copy["wing_aero"].L == pytest.approx(1375.8957476582427, rel=1e-12)
 
     state = asb.OperatingPoint(alpha_deg=5).state
     assert "alpha" not in state

@@ -839,6 +839,7 @@ reference:
         `Airplane.export_XFLR()` is now `export_XFLR5_xml()`, and instead of `substitute_solution(sol)`, which all
         objects have, call `sol(...)` with the object.
       contents:
+        - AeroSandboxFutureWarning
         - kind: page
           path: deprecated
           summary: {name: Deprecated names, desc: "Fits to three airfoils, and names that have changed."}

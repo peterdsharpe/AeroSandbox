@@ -1379,7 +1379,8 @@ class Opti(cas.Opti):
     def _parameters_set_to(self, parameter_mapping: dict | None) -> Iterator[None]:
         """Set parameters to these values only within this context, as `parameter_mapping` does in AeroSandbox 5.0."""
         parameter_mapping = parameter_mapping or {}
-        values = {k: super().value(k) for k in parameter_mapping}
+        value = super().value  # Not in the comprehension, which is a function of its own before Python 3.12
+        values = {k: value(k) for k in parameter_mapping}
         try:
             for k, v in parameter_mapping.items():
                 super().set_value(k, v)
