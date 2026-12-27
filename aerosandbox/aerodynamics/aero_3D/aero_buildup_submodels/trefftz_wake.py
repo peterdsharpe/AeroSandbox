@@ -44,20 +44,19 @@ def wide(array: Array) -> Array:
     return array[None, :]
 
 
-def _hat_weights(x: Array, nodes: Array) -> tuple[Array, Array]:
+def _hat_weights(x: Array, nodes: Array) -> Array:
     """
     Matrix W with which W @ values interpolates linearly through (nodes, values), and beyond the first and last node,
-    extends the first and last interval linearly. The nodes are in ascending order, at least two, and apart. Also the
-    matrix of `interpolation_matrix(x, nodes)`, which is constant beyond the first and last node, from the same kernel.
+    extends the first and last interval linearly. The nodes are in ascending order, at least two, and apart. Its rows add
+    up to 1, and W @ nodes = x: so it also keeps the sum and the first moment of what it spreads with W.T.
     """
     m = np.length(nodes)
     t = (tall(x) - wide(nodes[:-1])) / wide(nodes[1:] - nodes[:-1])
     big = 1e30
     steps = np.eye(m)[1:] - np.eye(m)[:-1]
-    nearest = wide(np.eye(m)[0]) + np.clip(t, 0, 1) @ steps
     t = np.maximum(t, wide(np.concatenate([-big * np.ones(1), np.zeros(m - 2)])))
     t = np.minimum(t, wide(np.concatenate([np.ones(m - 2), big * np.ones(1)])))
-    return wide(np.eye(m)[0]) + t @ steps, nearest
+    return wide(np.eye(m)[0]) + t @ steps
 
 
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
@@ -110,29 +109,29 @@ class _WingPanels:
             if may_have_two_halves:  # Strips are ordered by section, and the middle is a cross-section
                 h = n_strips // 2
                 halves = [(np.arange(k // 2), np.arange(h)), (np.arange(k // 2, k), np.arange(h, n_strips))]
-        # Which strips take the drag of which panels: the nearest two, so the weights are in [0, 1] and add up to 1
+        # The loads at the panels interpolate g / chord of the strips linearly. The strips take the drag of the panels
+        # with the same weights, so the induced drag and its moments (as in roll, or in yaw) are where the panels are,
+        # however many strips there are. (With the nearest two only, a panel near the tip gave its drag to the last strip:
+        # yawing moments of the induced drag were 2% lower with one section than with six.) A strip can then take a
+        # negative part of an outer panel's drag; the sum of each panel's parts is its drag.
         if wing.symmetric:  # Both sides have the same positions
             rows, columns = groups[0]
-            hat, nearest = _hat_weights(middle_positions, strips["position"][columns])
+            hat = _hat_weights(middle_positions, strips["position"][columns])
             weights = [hat @ _placement(c, n_strips).T for _, c in groups]
-            owners = [nearest @ _placement(c, n_strips).T for _, c in groups]
         else:
 
-            def weights_and_owners(groups: list) -> list:
-                pairs = [_hat_weights(middle_positions[rows], strips["position"][columns]) for rows, columns in groups]
-                return [
-                    sum(_placement(rows, k) @ pair[which] @ _placement(columns, n_strips).T for (rows, columns), pair in zip(groups, pairs))
-                    for which in (0, 1)
-                ]
+            def weights_of(groups: list) -> Array:
+                return sum(
+                    _placement(rows, k) @ _hat_weights(middle_positions[rows], strips["position"][columns]) @ _placement(columns, n_strips).T
+                    for rows, columns in groups
+                )
 
             if two_halves is True:
-                weights, owners = weights_and_owners(halves)
+                weights = weights_of(halves)
             elif two_halves is False:
-                weights, owners = weights_and_owners(groups)
+                weights = weights_of(groups)
             else:
-                weights, owners = [
-                    np.where(two_halves, a, b) for a, b in zip(weights_and_owners(halves), weights_and_owners(groups))
-                ]
+                weights = np.where(two_halves, weights_of(halves), weights_of(groups))
 
         if wing.symmetric:
             # Right side from root to tip, then the left side from root to tip (its outer vertex is the left one)
@@ -142,7 +141,6 @@ class _WingPanels:
             right = np.concatenate([edges[1:], mirrored[:-1]])
             chord = np.concatenate([chord, chord])
             weights = np.concatenate(weights)
-            owners = np.concatenate(owners + [np.zeros((1, n_strips))])
             # A bridge across the gap at the root, with the mean circulation of both roots (fading out for vertical
             # surfaces such as twin fins). At zero gap, it has no effect.
             left = np.concatenate([left, wide(qc[0] * np.array([1, -1, 1]))])
@@ -189,7 +187,7 @@ class _WingPanels:
                 B_v[v, v] = 1
         self.sheet_a = A_m @ middles
         self.sheet_b = B_m @ middles + B_v @ self.vertices
-        self.owners = owners
+        self.owners = weights  # The strips take the drag of the panels with the weights of their loads
         self.n = len(self.chain)
 
 
