@@ -262,7 +262,8 @@ class RotorNoise(ExplicitAnalysis):
             Number of azimuths of a blade, over a revolution, at which the broadband noise is computed. With 64, the
             bands with more than 10 dB on the Zawodny rotor are within 0.01 dB of those with 256, at observers from 80
             degrees below to 80 degrees above the plane, in hover and at 15 m/s; the hardest are near the plane, where
-            observers are close to the sections' chord lines (0.3 dB with 24 or 32).
+            observers are close to the sections' chord lines (0.3 dB with 24 or 32). The broadband noise takes most of the
+            time of `run()`, in proportion to this: if only the tones matter, 2 makes it fast.
         band_frequencies : ArrayLike | None
             The centre frequencies of the 1/3-octave bands [Hz]. By default, those from 20 Hz to 20 kHz, the audible range:
             `third_octave_band_centers(20, 20000)` of `aerosandbox.library.aeroacoustics`.
