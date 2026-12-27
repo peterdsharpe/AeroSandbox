@@ -917,6 +917,154 @@ def _spread(K: Array, uniform: Array, weights: Array) -> Array:
     return ratio * K + (tall(uniform) - ratio * (K[:, :n] @ tall(uniform))) @ r / total
 
 
+def _joined_plain(
+    wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
+    halves: list | None, pairs: dict | None, chains: tuple, plain: "_Wake", folds: list,
+) -> SimpleNamespace | None:
+    """
+    The plain panels (today's, cosine spaced over the whole wing) of the wing of all members of each segment of a chain
+    (`WingStrips._add_chains`: symmetric wings, each with its root on the tip of the one before), as the same wing drawn as
+    one `Wing` has them, blended in by the segment's weight W in every term that reads the plain layout. Pieces cannot
+    have those panels (theirs run to each junction), so without this, wherever the plain layout counts (a junction that
+    folds by less than `FOLD_DEG[1]`, and the wings of other groups, whose fold weight is 0), the pieces and the one
+    `Wing` differ.
+
+    Of each segment, one more `_Wake` (split=False): the wings with the segment's members replaced by the wing of all,
+    and without the links that reach them. A member that 5.0's rule gives from its tip (`flipped`) is in the wing of all
+    the other way round: its strips in the opposite order, its circulations and incidences with -1 (its normals point the
+    other way). Each term is the pieces' plus, of each segment, W times the difference of J's from the pieces':
+    - the induced drag of the panels of the wings in the plain groups that hold the segment: the pieces' by 1 - sum W,
+      J's by W (more rows); of the panels of the other wings, the part from the segment's panels (from `T`);
+    - of the strips of those wings: the 3D factors, the spreads and the cross loads (rows), and of all strips the wash
+      that they induce (its bound vortices' core is 2% of the mean chord of all panels);
+    - the spread over the wing of all (`WingStrips._pair_wake`) is J's.
+    The weights of the segments that hold a wing add up to at most 1 (`_add_chains`), so a wing in one segment of weight 1
+    has the terms of that segment's J exactly. Returns None without a segment.
+    """
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import WingStrips
+
+    chain_list, chained, entries = chains
+    n = len(wings)
+    n_s = [len(s["side"]) for s in strips_list]
+    start_s = onp.cumsum([0] + n_s)
+    n_r = int(start_s[-1])
+    start_p = onp.cumsum([0] + [pn.n for pn in plain.panels])
+    panels_of = lambda m: onp.arange(start_p[m], start_p[m + 1])
+    segments = [(tuple(m), W, set(flipped)) for m, W, flipped, junction_folds in entries if junction_folds]
+    if not segments:
+        return None
+    of_wings = lambda values: np.concatenate([values[m] * np.ones(n_s[m]) for m in range(n)])
+    extra_R, extra_TR, extra_owners, extra_folds = [], [], [], []
+    TR, wash = plain.TR, plain.wash
+    F_equal, F_opposite = plain.F_ratio_equal, plain.F_ratio_opposite
+    spread_equal, spread_ruled, cross = plain.spread_equal, plain.spread_ruled, plain.cross
+    pair_spread = list(plain.pair_spread)
+    kept = [1.0] * n  # Of each wing: the weight of the pieces' rows of its panels, 1 - sum W
+    for members, W, flipped in segments:
+        if are_known_to_be_equal(W, 0.0):
+            continue
+        # Where W is 0, the wing of all in this way may be degenerate (a way that the geometry does not take, such as
+        # wings folded back on each other): its terms do not count there, also not as NaN. Not a switch between values:
+        # each term is W times J's, and W reaches 0 with zero slope (`_add_chains`, as its own guard).
+        guard = (lambda X: X) if np.is_number(W) else (lambda X: np.where(W > 0, X, 0.0))
+        ### The wings, with the segment as one (first), and the links and pairs of the rest
+        rest = [m for m in range(n) if m not in members]
+        new_of = {m: 1 + x for x, m in enumerate(rest)} | {m: 0 for m in members}
+        first = wings[members[0]]
+        joined = Wing(
+            name=first.name, symmetric=True,
+            xsecs=list(first.xsecs) + [x for o in members[1:] for x in (wings[o]._reversed() if o in flipped else wings[o]).xsecs[1:]],
+        )
+        joined._x_axis, joined._span_sign_given = first._x_axis, first._span_sign_given
+        p = WingStrips._get_wing_properties(joined, None)
+        sJ = WingStrips._get_strips_of_wing(joined, p)
+        if len(sJ["side"]) != sum(n_s[o] for o in members):
+            # A way in which the wing of all has a section without a span (a member's tip and root both on the tip before:
+            # a way that the geometry does not take) has no wing of all: structurally, its members keep the pieces'
+            continue
+        remap = lambda m: new_of[m]
+        J = _Wake(
+            [joined] + [wings[m] for m in rest], [p] + [wing_properties[m] for m in rest], [sJ] + [strips_list[m] for m in rest],
+            n_per_side, split=False, ends_outside=None if ends_outside is None else [None] + [ends_outside[m] for m in rest],
+            halves=[None] + [None if halves is None or halves[m] is None else (halves[m][0], halves[m][1], [(w, remap(j), point, chord) for w, j, point, chord in halves[m][2]]) for m in rest],
+            # (`pairs` also has the chains' links, by w: those of the members are the wing of all's own)
+            pairs={(remap(i), remap(j)): w for (i, j), w in (pairs or {}).items() if i not in members and j not in members},
+            chains=(
+                [(remap(i), remap(j), w, r) for i, j, w, r in chain_list if i not in members and j not in members],
+                [0.0] + [chained[m] for m in rest],
+                [(tuple(remap(m) for m in e[0]), e[1], frozenset(remap(m) for m in e[2]), e[3]) for e in entries if not set(e[0]) & set(members)],
+            ),
+        )
+        ### Where each strip and panel of the pieces is in J. A member's strips: by section (after the sections of the
+        # members before it; a flipped member's in the opposite order), inner or outer (swapped if flipped), and side
+        start_sJ = onp.cumsum([0] + [len(sJ["side"])] + [n_s[m] for m in rest])
+        index = {(int(x), float(o), float(sd)): i for i, (x, o, sd) in enumerate(zip(sJ["xsec"], sJ["outer"], sJ["side"]))}
+        perm = []
+        for m in range(n):
+            if m not in members:
+                perm.append(start_sJ[new_of[m]] + onp.arange(n_s[m]))
+                continue
+            before = sum(len(wing_properties[o]["chords"]) - 1 for o in members[: members.index(m)])
+            n_sections = len(wing_properties[m]["chords"]) - 1
+            f = -1 if m in flipped else 1
+            sm = strips_list[m]
+            perm.append(onp.array([
+                index[(before + (n_sections - 1 - int(x) if f < 0 else int(x)), f * float(o), float(sd))]
+                for x, o, sd in zip(sm["xsec"], sm["outer"], sm["side"])
+            ]))
+        perm = onp.concatenate(perm)
+        perm2 = onp.concatenate([perm, perm + n_r])
+        sign = onp.concatenate([onp.full(n_s[m], -1.0 if m in flipped else 1.0) for m in range(n)])
+        sign2 = onp.concatenate([sign, sign])
+        both_ways = lambda M: tall(sign) * M[perm][:, perm] * wide(sign)  # Strips x strips, from J's
+        start_pJ = onp.cumsum([0] + [pn.n for pn in J.panels])
+        panels_ofJ = lambda q: onp.arange(start_pJ[q], start_pJ[q + 1])
+        ### The wings of the plain groups that hold the segment, and the others
+        blended = sorted({m for g in plain.groups if set(g) & set(members) for m in g})
+        others = [m for m in range(n) if m not in blended]
+        weight = [W if m in blended else 0.0 for m in range(n)]
+        for m in blended:
+            kept[m] = kept[m] - W
+        rows_J = onp.concatenate([panels_ofJ(0)] + [panels_ofJ(new_of[m]) for m in blended if m not in members])
+        extra_R.append(guard(J.R[rows_J][:, perm2] * wide(sign2)))
+        extra_TR.append(guard(J.TR[rows_J][:, perm2] * wide(sign2)))
+        extra_owners.append(guard(W * J.owners[rows_J][:, perm]))
+        extra_folds += [folds[members[0]] * np.ones(J.panels[0].n)] + [folds[m] * np.ones(J.panels[new_of[m]].n) for m in blended if m not in members]
+        if others:
+            outside = onp.concatenate([panels_of(m) for m in others])
+            outside_J = onp.concatenate([panels_ofJ(new_of[m]) for m in others])
+            cols = onp.concatenate([panels_of(m) for m in blended])
+            change = J.T[outside_J][:, rows_J] @ (J.R[rows_J][:, perm2] * wide(sign2)) - plain.T[outside][:, cols] @ plain.R[cols]
+            TR = TR + _placement(outside, int(start_p[-1])) @ guard(W * change)
+        on_strips = of_wings(weight)
+        wash = wash + guard(W * (tall(sign2) * J.wash[perm2][:, perm] * wide(sign) - plain.wash))
+        F_equal = F_equal + guard(on_strips * (J.F_ratio_equal[perm] - plain.F_ratio_equal))
+        F_opposite = F_opposite + guard(on_strips * (J.F_ratio_opposite[perm] - plain.F_ratio_opposite))
+        spread_equal = spread_equal + guard(tall(on_strips) * (both_ways(J.spread_equal) - plain.spread_equal))
+        spread_ruled = spread_ruled + guard(tall(on_strips) * (both_ways(J.spread_ruled) - plain.spread_ruled))
+        if plain.cross is not None or J.cross is not None:
+            # (Rows: loads on the strips; columns: the components of the flow at the others, which do not flip)
+            zeros = (onp.zeros((n_r, n_r)),) * 2
+            cross = tuple(
+                c + guard(tall(on_strips) * (tall(sign) * b[perm][:, perm] - a))
+                for c, a, b in zip(cross or zeros, plain.cross or zeros, J.cross or zeros)
+            )
+        # The spread over the wing of all of this segment (`WingStrips._pair_wake`): J's
+        for x, (chain, w, parts) in enumerate(pair_spread):
+            if tuple(chain) == members and w is W:
+                own = onp.concatenate([onp.arange(start_s[m], start_s[m + 1]) for m in members])
+                pair_spread[x] = (chain, w, tuple(guard(both_ways(M)[own][:, own]) for M in (J.spread_equal, J.spread_ruled)))
+    of_panels = np.concatenate([kept[m] * np.ones(pn.n) for m, pn in enumerate(plain.panels)])
+    return SimpleNamespace(
+        R=np.concatenate([plain.R] + extra_R, axis=0),
+        TR=np.concatenate([TR] + extra_TR, axis=0),
+        owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
+        panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
+        wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, spread_equal=spread_equal, spread_ruled=spread_ruled,
+        cross=cross, pair_spread=pair_spread,
+    )
+
+
 class AirplaneWake:
     """
     The wake of all wings (see `_Wake`). A wing with sections in a straight line has today's panels, independent of how
@@ -963,8 +1111,18 @@ class AirplaneWake:
             if not (are_known_to_be_equal(both, 0.0) and all(are_known_to_be_equal(own_folds[m], 0.0) for m in members)):
                 for m in members:
                     folds[m] = folds[m] + w * (both - own_folds[m])
+        # The plain panels of the wing of all members of each chain, by its weight (`_joined_plain`)
+        joined = None
+        if chains and chains[0]:
+            joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, plain, folds)
+        P = plain if joined is None else joined
+        if joined is not None:
+            self.R, self.TR, self.owners, self.wash = P.R, P.TR, P.owners, P.wash
+            self.F_ratio_equal, self.F_ratio_opposite = P.F_ratio_equal, P.F_ratio_opposite
+            self.spread_equal, self.spread_ruled = P.spread_equal, P.spread_ruled
+            self.cross, self.pair_spread = P.cross, P.pair_spread
         if all(are_known_to_be_equal(f, 0.0) for f in folds):  # No wing folds: the split panels would have no weight
-            if plain.blocks is not None:
+            if joined is None and plain.blocks is not None:
                 n_r = np.shape(plain.owners)[1]
                 self.of_groups = [
                     (strips, plain.R[onp.ix_(rows, onp.concatenate([strips, strips + n_r]))], plain.TR[rows], plain.owners[onp.ix_(rows, strips)])
@@ -975,7 +1133,7 @@ class AirplaneWake:
         n_s = [len(s["side"]) for s in strips_list]
         # The spread over both halves of a pair, and their lifting line's response, blended as each wing's
         self.pair_spread = []
-        for (members, w, a_parts), (_, _, b_parts) in zip(plain.pair_spread, split.pair_spread):
+        for (members, w, a_parts), (_, _, b_parts) in zip(P.pair_spread, split.pair_spread):
             rows = np.concatenate([folds[m] * np.ones(n_s[m]) for m in members])
             self.pair_spread.append((members, w, tuple(tall(1 - rows) * a + tall(rows) * b for a, b in zip(a_parts, b_parts))))
         slices = [slice(a, b) for a, b in zip(onp.cumsum([0] + n_s)[:-1], onp.cumsum(n_s))]
@@ -992,18 +1150,18 @@ class AirplaneWake:
                 axis=0,
             )
         of_strips = np.concatenate([f * np.ones(m) for f, m in zip(folds, n_s)])
-        of_plain = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])
+        of_plain = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)]) if joined is None else joined.panel_folds
         of_split = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, split.panels)])
         # The induced drag of each strip: (1 - w) of the plain panels' and w of the split ones'
-        self.R = np.concatenate([plain.R, split.R], axis=0)
-        self.TR = np.concatenate([plain.TR, split.TR], axis=0)
-        self.owners = np.concatenate([tall(1 - of_plain) * plain.owners, tall(of_split) * split.owners], axis=0)
+        self.R = np.concatenate([P.R, split.R], axis=0)
+        self.TR = np.concatenate([P.TR, split.TR], axis=0)
+        self.owners = np.concatenate([tall(1 - of_plain) * P.owners, tall(of_split) * split.owners], axis=0)
         inducing = tall(np.concatenate([of_strips, of_strips]))
-        self.wash = (1 - inducing) * plain.wash + inducing * split.wash
-        self.F_ratio_equal = (1 - of_strips) * plain.F_ratio_equal + of_strips * split.F_ratio_equal
-        self.F_ratio_opposite = (1 - of_strips) * plain.F_ratio_opposite + of_strips * split.F_ratio_opposite
-        self.spread_equal = tall(1 - of_strips) * plain.spread_equal + tall(of_strips) * split.spread_equal
-        self.spread_ruled = tall(1 - of_strips) * plain.spread_ruled + tall(of_strips) * split.spread_ruled
+        self.wash = (1 - inducing) * P.wash + inducing * split.wash
+        self.F_ratio_equal = (1 - of_strips) * P.F_ratio_equal + of_strips * split.F_ratio_equal
+        self.F_ratio_opposite = (1 - of_strips) * P.F_ratio_opposite + of_strips * split.F_ratio_opposite
+        self.spread_equal = tall(1 - of_strips) * P.spread_equal + tall(of_strips) * split.spread_equal
+        self.spread_ruled = tall(1 - of_strips) * P.spread_ruled + tall(of_strips) * split.spread_ruled
         # The loads that are opposite on both sides of a wing that folds take the lifting line's response, as the fold
         # weight says: alpha_eff = F (I + w (K / F_0 - I)) alpha, with alpha the opposite part of the strips' circulation
         # per unit of their speed (as the strips' own opposite downwash takes it, `aero_buildup`), K the split panels' response to the strips'
@@ -1018,11 +1176,11 @@ class AirplaneWake:
             [CL_over_Cl(aspect_ratio=p["AR_opposite"], mach=0.0, sweep_deg=p["sweep_deg"]) * np.ones(m) for p, m in zip(wing_properties, n_s)]
         ) * self.F_ratio_opposite
         self.spread_opposite = tall(of_strips) * (response / tall(F_0) - np.eye(len(of_strips)))
-        if plain.cross is not None or split.cross is not None:  # By the fold weight of the wing that takes the load
+        if P.cross is not None or split.cross is not None:  # By the fold weight of the wing that takes the load
             zeros = (onp.zeros((len(of_strips), len(of_strips))),) * 2
             self.cross = tuple(
                 tall(1 - of_strips) * a + tall(of_strips) * b
-                for a, b in zip(plain.cross or zeros, split.cross or zeros)
+                for a, b in zip(P.cross or zeros, split.cross or zeros)
             )
 
 

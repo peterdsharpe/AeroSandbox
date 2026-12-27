@@ -490,10 +490,10 @@ class WingStrips:
                     key = (min(i, j), max(i, j))
                     pair_weight[key] = pair_weight.get(key, 0.0) + w
                     chains.append((i, j, w, reverse))
-                    # The spacing of j's panels is that of a section after a fold, as far as the junction folds: a straight
-                    # continuation keeps the panels of each piece (the wing of all would have its own across the junction,
-                    # which pieces cannot have)
-                    chained[j] = chained[j] + w * folds[reverse]
+                    # The spacing of j's panels is that of a section after a fold (as the split panels of the wing of all
+                    # have it, whatever the fold), by w. The plain panels of the wing of all, across the junction, are
+                    # those of `trefftz_wake._joined_plain`.
+                    chained[j] = chained[j] + w
                     links.append((i, j, w, reverse, folds[reverse]))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         if all(are_known_to_be_equal(t, 0.0) for t in total):

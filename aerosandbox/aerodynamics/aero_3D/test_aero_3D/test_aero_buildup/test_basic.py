@@ -2681,6 +2681,7 @@ def _wing_of(points, symmetric=False):
 
 
 _WINGLET = [0.2 + 0.15, 1.5 + 0.3 * np.cos(np.radians(48.8)), 0.1 + 0.3 * np.sin(np.radians(48.8))]
+_LOW_WINGLET = [0.2 + 0.15, 1.5 + 0.3 * np.cos(np.radians(18.8)), 0.1 + 0.3 * np.sin(np.radians(18.8))]  # Folds 15 degrees
 _HALF = [([0, 0, 0], 1.0, 0, "naca2412"), ([0.2, 1.5, 0.1], 0.5, -2, "naca2412")]
 _UNTWISTED = [([0, 0, 0], 1.0, 2, "naca2412"), ([0.2, 1.5, 0.1], 0.5, 0, "naca2412")]
 _TAIL = [
@@ -2709,15 +2710,31 @@ def _mirrored(points):
             lambda: [_wing_of([*_UNTWISTED, (_WINGLET, 0.25, 0, "naca2412")], True)],
             lambda: [_wing_of(_UNTWISTED, True), _wing_of([_UNTWISTED[-1], (_WINGLET, 0.25, 0, "naca2412")], True)],
         ),
+        (
+            lambda: [_wing_of([*_UNTWISTED, (_WINGLET, 0.25, 0, "naca2412")], True), *_TAIL],
+            lambda: [_wing_of(_UNTWISTED, True), _wing_of([_UNTWISTED[-1], (_WINGLET, 0.25, 0, "naca2412")], True), *_TAIL],
+        ),
+        (
+            lambda: [_wing_of([*_UNTWISTED, (_LOW_WINGLET, 0.25, 0, "naca2412")], True)],
+            lambda: [_wing_of(_UNTWISTED, True), _wing_of([_UNTWISTED[-1], (_LOW_WINGLET, 0.25, 0, "naca2412")], True)],
+        ),
     ],
-    ids=["two halves with a tail and a fin", "a fin on the root of two halves", "two halves that fold", "a winglet as its own wing"],
+    ids=[
+        "two halves with a tail and a fin",
+        "a fin on the root of two halves",
+        "two halves that fold",
+        "a winglet as its own wing",
+        "a winglet as its own wing, with a tail and a fin",
+        "a winglet as its own wing that folds 15 degrees",
+    ],
 )
 def test_wings_that_meet_at_their_ends_act_as_one_wing(one, other):
     """
     Wings that meet at their ends act as one wing, whatever the drawing (Peter, 2026-12-27): equal drawings give equal
     results, to the size of the wake's regularization (the 1e-9 that keeps the modes of a group of touching wings
     invertible, `trefftz_wake._Wake`). Before, these differed by up to 1.2 (Cma of two halves with a tail and a fin).
-    A winglet folds by more than 20 degrees here, where the wing drawn as one has the panels of each section.
+    A winglet folds by 45 degrees, where the wing drawn as one has the panels of each section, and by 15 degrees, inside
+    the fold blend; with a tail and a fin, the joined drawing's plain panels reach the tail too (`_joined_plain`).
     """
     results = [
         asb.AeroBuildup(
