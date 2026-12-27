@@ -250,8 +250,8 @@ def make_problem():
 
 def test_fourth_derivatives():
     """
-    The block has derivatives up to the third. A limit on a second derivative needs fourth ones in the Hessian: it says so,
-    and solves without the exact Hessian.
+    The block has derivatives up to the third. A limit on a second derivative needs fourth ones in the Hessian: those come
+    from NeuralFoil's own formulas, so the solve is the same as without the exact Hessian.
     """
     opti = asb.Opti()
     alpha = opti.variable(init_guess=3.0)
@@ -263,12 +263,12 @@ def test_fourth_derivatives():
         )["CL"]
 
     curvature = anp.gradient_of(lambda alpha: anp.gradient_of(get_CL, alpha), alpha)
-    opti.subject_to(curvature <= 1)
-    opti.minimize((alpha - 4) ** 2)
-    with pytest.raises(NotImplementedError, match="fourth derivatives of neuralfoil"):
-        opti.solve(verbose=False)
-    sol = opti.solve(verbose=False, exact_hessian=False)
-    assert sol(alpha) == pytest.approx(4, abs=1e-6)
+    opti.subject_to(curvature >= -0.012)
+    opti.minimize((alpha - 12) ** 2)
+    sol = opti.solve(verbose=False)
+    expected = opti.solve(verbose=False, exact_hessian=False)
+    assert sol(curvature) == pytest.approx(-0.012, abs=1e-8)
+    assert sol(alpha) == pytest.approx(expected(alpha), abs=1e-6)
 
 
 def test_optimization(monkeypatch):

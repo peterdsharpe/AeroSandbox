@@ -18,6 +18,7 @@ A model is hashable, and has:
 """
 
 import functools
+import itertools
 import threading
 import weakref
 
@@ -426,7 +427,7 @@ def _get_tensor(order: int, n: int, model, active: tuple) -> "_Tensor":
 
 
 FOURTH_DERIVATIVES = (
-    "This problem needs fourth derivatives of {}, which AeroSandbox does not have: the optimizer takes second\n"
+    "This problem needs fourth derivatives of {}, which has no formulas for them: the optimizer takes second\n"
     "derivatives of the constraints and the objective, and these contain second derivatives of it, such as a\n"
     "`gradient_of()` of a stability derivative, or of a `gradient_of()`. Constrain first derivatives only, such as the\n"
     "stability derivatives themselves, or solve with `opti.solve(exact_hessian=False)`."
@@ -450,7 +451,8 @@ class _Tensor(cas.Callback):
 
     has_eval_buffer = has_jac_sparsity = lambda self, *args: True
 
-    # CasADi asks for the derivatives of the third ones only if the problem needs fourth derivatives: then, say so
+    # CasADi asks for the derivatives of the third ones only if the problem needs fourth derivatives: then, from the
+    # model's own formulas
     has_forward = has_reverse = lambda self, *args: True
 
     def get_sparsity_in(self, i):
@@ -472,10 +474,37 @@ class _Tensor(cas.Callback):
         higher = _get_tensor(self.order + 1, n, model, active)(X)
         return [higher[:, i * self.width : (i + 1) * self.width] for i in range(len(active))]
 
+    @functools.cached_property
+    def _graph(self) -> cas.Function:
+        """The same function as a graph of CasADi, from the model's formulas, for the still higher derivatives."""
+        n, model, active = self.key
+        columns = [cas.MX.sym("x", n) for _ in range(model.n_inputs)]
+        try:
+            derivatives: dict[tuple[int, ...], cas.MX] = {(): model.formulas(columns)}
+        except Exception as error:  # noqa: BLE001 - a model may have no formulas
+            raise NotImplementedError(FOURTH_DERIVATIVES.format(model.name)) from error
+        ones = cas.DM.ones(n)
+        for indices in itertools.product(range(len(active)), repeat=self.order):
+            key = tuple(sorted(indices))  # (The others are the same.)
+            for length in range(1, len(key) + 1):
+                if key[:length] not in derivatives:
+                    lower = derivatives[key[: length - 1]]
+                    changes = cas.jtimes(lower, columns[active[key[length - 1]]], ones)
+                    derivatives[key[:length]] = cas.reshape(changes, lower.shape)
+        D = cas.horzcat(
+            *[
+                derivatives[tuple(sorted(indices))]
+                for indices in itertools.product(range(len(active)), repeat=self.order)
+            ]
+        )
+        f = cas.Function("values", columns, [D])
+        X = cas.MX.sym("x", n, model.n_inputs)
+        return cas.Function(self.name(), [X], [cas.densify(f(*cas.horzsplit(X)))])
+
     def get_forward(self, nfwd, name, inames, onames, opts):
         n, model, active = self.key
         if self.order == 3:
-            raise NotImplementedError(FOURTH_DERIVATIVES.format(model.name))
+            return self._graph.forward(nfwd)
         X, dX = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("dx", n, model.n_inputs * nfwd)
         parts, changes = self._parts(X), []
         for j in range(nfwd):
@@ -489,7 +518,7 @@ class _Tensor(cas.Callback):
     def get_reverse(self, nadj, name, inames, onames, opts):
         n, model, active = self.key
         if self.order == 3:
-            raise NotImplementedError(FOURTH_DERIVATIVES.format(model.name))
+            return self._graph.reverse(nadj)
         X, adjoint = cas.MX.sym("x", n, model.n_inputs), cas.MX.sym("g", n, self.width * nadj)
         parts, sensitivities = self._parts(X), []
         for j in range(nadj):
