@@ -797,9 +797,10 @@ class Fuselage(AeroSandboxObject):
         return points, faces
 
     @on_pieces
-    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
+    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable, np.ndarray]:
         """
-        Return triangles that cover this fuselage, and a function that computes their points; see `ClosedSurface`.
+        Return triangles that cover this fuselage, a function that computes their points, and for each triangle, -1 on
+        the flat end of the first cross-section, 1 on that of the last, 0 elsewhere; see `ClosedSurface`.
 
         Parameters
         ----------
@@ -874,7 +875,10 @@ class Fuselage(AeroSandboxObject):
 
             return (1 - fraction) * on_ring(section) + fraction * on_ring(section + 1)
 
-        return np.concatenate(faces), get_points
+        ends = np.concatenate(  # The first n[0] and last n[-1] gaps between rings are the flat ends
+            [np.full(len(f), int(i >= len(faces) - n[-1]) - int(i < n[0])) for i, f in enumerate(faces)]
+        )
+        return np.concatenate(faces), get_points, ends
 
     @on_pieces
     def mesh_line(

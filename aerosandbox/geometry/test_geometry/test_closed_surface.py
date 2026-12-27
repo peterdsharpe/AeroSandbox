@@ -11,7 +11,7 @@ import aerosandbox.numpy as np
 pytest.importorskip("manifold3d")
 from scipy.spatial import cKDTree
 
-from aerosandbox.geometry.closed_surface import ClosedSurface
+from aerosandbox.geometry.closed_surface import ClosedSurface, _get_normals
 
 
 def make_airplane(span=9.0, width=0.8, airfoil=None):
@@ -389,11 +389,33 @@ def test_files(tmp_path):
     )
 
 
-def surface_of(points, faces):
-    """A closed surface of any triangles, without an airplane."""
+def surface_of(points, faces, ends=None):
+    """A closed surface of any triangles, without an airplane; `ends` marks those left out as open ends."""
     surface = object.__new__(ClosedSurface)
     surface.points, surface.faces, surface._symmetric = points, faces, False
+    surface._ends = onp.zeros(len(faces), dtype=int) if ends is None else ends
     return surface
+
+
+def body_of_revolution(x, radii, m=32):
+    """
+    A surface of rings of m points at the stations x, with a point at the nose and an open base: without the jumps in
+    the number of points per ring that `Fuselage._closed_skin()` makes, which add drag at Mach 1.
+    """
+    t = 2 * onp.pi * onp.arange(m) / m
+    y, z = onp.outer(radii[1:], onp.cos(t)), onp.outer(radii[1:], onp.sin(t))
+    rings = onp.stack([onp.repeat(x[1:], m), y.ravel(), z.ravel()], axis=1)
+    points = onp.concatenate([[[x[0], 0, 0]], rings, [[x[-1], 0, 0]]])
+    j = 1 + onp.arange(m)
+    k = onp.roll(j, -1)  # The next point of a ring
+    faces = [onp.stack([0 * j, k, j], axis=1)]  # The nose
+    for i in range(len(x) - 2):
+        a, b = i * m, (i + 1) * m
+        faces += [onp.stack([a + j, a + k, b + j], axis=1), onp.stack([a + k, b + k, b + j], axis=1)]
+    last = (len(x) - 2) * m
+    faces.append(onp.stack([0 * j + len(points) - 1, last + j, last + k], axis=1))  # The base
+    faces = onp.concatenate(faces)
+    return surface_of(points, faces, ends=(onp.arange(len(faces)) >= len(faces) - m).astype(int))
 
 
 def test_wave_drag_series_on_triangles():
@@ -446,28 +468,48 @@ def test_wave_drag_series_on_triangles():
 
 
 def test_wave_drag_against_slices():
-    """The coefficients against those of the areas of many cuts of the same triangles, by trimesh."""
+    """
+    The coefficients against those of the areas of many cuts of the same triangles, by trimesh. The fuselage's base is
+    open: the cuts are of the surface continued there by a prism along x, far beyond the interval (Harris's cylinder).
+    """
     pytest.importorskip("trimesh")
     pytest.importorskip("shapely")
     import trimesh
     from numpy.polynomial import chebyshev
 
     surface = make_airplane().closed_surface(triangles=3000)
+    assert set(surface._ends) == {0, 1}  # The fuselage's flat base, and no open nose
     mach, angles, n_terms = 1.6, onp.array([-30.0, 60.0]), 12
     A, start, length = surface.area_series(mach, angles, n_terms)
     beta = onp.sqrt(mach**2 - 1)
+    # The prism: from the rim of the base, the edges that no other triangle of the base has
+    base = surface.faces[surface._ends == 1]
+    edges = onp.concatenate([base[:, [0, 1]], base[:, [1, 2]], base[:, [2, 0]]])
+    codes = edges @ [len(surface.points), 1]
+    u, v = edges[~onp.isin(edges[:, ::-1] @ [len(surface.points), 1], codes)].T
+    far = len(surface.points) + onp.arange(len(surface.points))  # The same points, far aft
+    points = onp.concatenate([surface.points, surface.points + [10 * length.max(), 0, 0]])
+    faces = onp.concatenate(
+        [
+            surface.faces[surface._ends == 0],
+            onp.stack([u, v, far[v]], axis=1),
+            onp.stack([u, far[v], far[u]], axis=1),
+        ]
+    )
     for j, theta in enumerate(onp.radians(angles)):
-        points = surface.points.copy()  # In (X, y, z), so that the cuts are along x
-        points[:, 0] = points @ [1, -beta * onp.cos(theta), -beta * onp.sin(theta)]
-        mesh = trimesh.Trimesh(points, surface.faces, process=False)
+        X_of = points @ [1, -beta * onp.cos(theta), -beta * onp.sin(theta)]
+        mesh = trimesh.Trimesh(  # In (X, y, z), so that the cuts are along x
+            onp.stack([X_of, points[:, 1], points[:, 2]], axis=1), faces, process=False
+        )
         X = onp.linspace(start[j], start[j] + length[j], 1001)
-        cuts = mesh.section_multiplane([0, 0, 0], [1, 0, 0], X[1:-1])
+        cuts = mesh.section_multiplane([0, 0, 0], [1, 0, 0], X[1:])
         S = [0 if c is None else sum(p.area for p in c.polygons_closed) for c in cuts]
-        S = onp.array([0, *S, 0])
+        S = onp.array([0, *S])
         tau = 1 - 2 * (X - start[j]) / length[j]
-        for n in range(1, n_terms + 1):  # By parts: U_{n-1}' = T_n'' / n
+        for n in range(1, n_terms + 1):  # By parts, U_{n-1}' = T_n'' / n and U_{n-1}(-1) = (-1)^(n-1) n
             T = chebyshev.chebval(tau, chebyshev.chebder([0] * n + [1], 2))
             expected = 8 / (onp.pi * length[j] ** 2 * n) * onp.trapezoid(S * T, X)
+            expected += 4 / (onp.pi * length[j]) * S[-1] * (-1) ** (n - 1) * n
             assert A[j, n - 1] == pytest.approx(expected, abs=2e-4 * onp.abs(A[j]).max())
 
 
@@ -505,7 +547,6 @@ def test_wave_drag_sears_haack():
         surface.wave_drag_area(0.9)
 
 
-@pytest.mark.filterwarnings("ignore:These fuselages end in a flat base")
 def test_wave_drag_derivatives():
     """By the span and the width of the fuselage, with PyTorch, JAX, and in an optimization, as in `test_derivatives`."""
     torch = pytest.importorskip("torch")
@@ -605,7 +646,6 @@ def test_wave_drag_rectangular_wing():
     assert extrapolated == pytest.approx(expected, rel=0.05)
 
 
-@pytest.mark.filterwarnings("ignore:These fuselages end in a flat base")
 def test_wave_drag_symmetry():
     """A symmetric airplane needs only half of the roll angles; one with a canopy off the middle, all of them."""
     surface = make_airplane().closed_surface(triangles=3000)
@@ -629,11 +669,90 @@ def test_wave_drag_symmetry():
     assert not airplane.closed_surface(triangles=2000)._symmetric
 
 
-def test_wave_drag_warns_of_flat_bases():
-    """The fuselage of `make_airplane()` ends in a flat base; a Sears-Haack body doesn't."""
-    with pytest.warns(UserWarning, match="flat base, .*: Fuselage$"):
-        make_airplane().closed_surface(triangles=2000).wave_drag_area(1.5, n_terms=8)
-    surface = sears_haack_airplane().closed_surface(triangles=2000)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        surface.wave_drag_area(1.5, n_roll_angles=1, n_terms=8)
+def test_wave_drag_open_ends():
+    """
+    The flat ends of fuselages are open, as in Harris's program (NASA TM X-947): the series is that of the body
+    continued by a cylinder of its end section, to infinity. So A_1 = 4 (S_base - S_nose) / (pi L), and a cylinder has
+    no drag. A von Karman ogive has the drag of its formula; closed, its base is a sudden closure, with far more.
+    """
+    nacelle = asb.Fuselage(  # Open at both ends, as a nacelle that air flows through
+        xsecs=[
+            asb.FuselageXSec([x, 0, 0], radius=r) for x, r in [(0, 0.3), (1, 0.4), (2, 0.35)]
+        ]
+    )
+    surface = asb.Airplane(fuselages=[nacelle]).closed_surface(triangles=3000)
+    x = surface.points[surface.faces][:, :, 0]
+    on_ends = onp.where(onp.all(x < 1e-12, axis=1), -1, 0) + onp.all(x > 2 - 1e-12, axis=1)
+    assert onp.array_equal(surface._ends, on_ends) and set(on_ends) == {-1, 0, 1}
+    normals = _get_normals(surface.points, surface.faces)[:, 0] / 2
+    base, nose = onp.sum(normals[on_ends == 1]), -onp.sum(normals[on_ends == -1])
+    assert base == pytest.approx(onp.pi * 0.35**2, rel=2e-2)
+    for mach in (1.0, 1.5):
+        A, _, length = surface.area_series(mach, [0.0, 37.0, 90.0], 8)
+        assert A[:, 0] == pytest.approx(4 * (base - nose) / (onp.pi * length), rel=1e-12)
+
+    cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec([x, 0, 0], radius=0.5) for x in (0, 4)])
+    surface = asb.Airplane(fuselages=[cylinder]).closed_surface(triangles=3000)
+    for mach in (1.0, 1.5, 3.0):
+        assert surface.wave_drag_area(mach) < 1e-25
+
+    length, base = 10.0, onp.pi * 0.25**2  # Of fineness ratio 20
+    phi = onp.linspace(0, onp.pi, 41)
+    radii = (base / onp.pi**2 * (phi - onp.sin(2 * phi) / 2)) ** 0.5
+    xsecs = [asb.FuselageXSec([x, 0, 0], radius=r) for x, r in zip(length / 2 * (1 - onp.cos(phi)), radii)]
+    surface = asb.Airplane(fuselages=[asb.Fuselage(xsecs=xsecs)]).closed_surface(triangles=4000)
+    expected = 4 * base**2 / (onp.pi * length**2)
+    assert surface.wave_drag_area(1.0, n_roll_angles=1, n_terms=32) == pytest.approx(expected, rel=2e-2)
+    assert surface.wave_drag_area(2**0.5, n_roll_angles=1) == pytest.approx(expected, rel=3e-2)
+    closed = copy.copy(surface)
+    closed._ends = 0 * surface._ends
+    assert closed.wave_drag_area(2**0.5, n_roll_angles=1) > 100 * expected
+
+
+def test_wave_drag_open_base():
+    """
+    A Sears-Haack forebody, with its base open. Cut at its largest area, where dS/dx = 0, it has the drag of a
+    quadrature of slender-body theory. Cut at 0.75 of its length, where dS/dx = J, the drag at Mach 1 grows with each
+    doubling of n_terms by J^2 ln(2) / pi (A_n ~ J (-1)^n / n, with the base at the end of the interval), and above Mach
+    1 it converges. The drag is the same on a longer interval.
+    """
+    length, radius = 10.0, 0.5
+    S_max = onp.pi * radius**2
+
+    def slope(x):  # dS/dx
+        xi = x / length
+        return S_max * 6 * (4 * xi * (1 - xi)) ** 0.5 * (1 - 2 * xi) / length
+
+    # Cut at the largest area, against the sine series of dS/dx, from a midpoint rule
+    end = length / 2
+    phi = (onp.arange(20_000) + 0.5) * onp.pi / 20_000
+    n = onp.arange(1, 501)
+    A = 2 / len(phi) * onp.sin(onp.outer(n, phi)) @ slope(end / 2 * (1 - onp.cos(phi)))
+    expected = onp.pi / 4 * onp.sum(n * A**2)
+    xi = 0.5 - 0.5 * onp.cos(onp.linspace(0, onp.pi, 41))
+    xsecs = [
+        asb.FuselageXSec([end * x, 0, 0], radius=radius * (4 * x / 2 * (1 - x / 2)) ** 0.75)
+        for x in xi
+    ]
+    surface = asb.Airplane(fuselages=[asb.Fuselage(xsecs=xsecs)]).closed_surface(triangles=4000)
+    for mach in (1.0, 1.2, 2.0):
+        assert surface.wave_drag_area(mach, n_roll_angles=1) == pytest.approx(expected, rel=2e-2)
+
+    # Cut at 0.75 L, on rings without the kinks of the skin's
+    end = 0.75 * length
+    x = end / 2 * (1 - onp.cos(onp.linspace(0, onp.pi, 201)))
+    m = 64
+    surface = body_of_revolution(x, radius * (4 * x / length * (1 - x / length)) ** 0.75, m)
+    J = slope(end) * m / (2 * onp.pi) * onp.sin(2 * onp.pi / m)  # Of the polygons
+    drags = {
+        (mach, n): surface.wave_drag_area(mach, n_roll_angles=1, n_terms=n)
+        for mach in (1.0, 2.0)
+        for n in (64, 128, 256)
+    }
+    for n in (64, 128):
+        assert drags[1.0, 2 * n] - drags[1.0, n] == pytest.approx(J**2 * onp.log(2) / onp.pi, rel=5e-2)
+        assert drags[2.0, 2 * n] - drags[2.0, n] < 0.15 * J**2 * onp.log(2) / onp.pi
+    # A point that the triangles don't use, 0.5 L behind, makes the interval longer
+    longer = surface_of(onp.concatenate([surface.points, [[1.5 * end, 0, 0]]]), surface.faces, surface._ends)
+    assert longer.area_series(2.0, [0.0], 8)[2] > 1.3 * surface.area_series(2.0, [0.0], 8)[2]
+    assert longer.wave_drag_area(2.0, n_roll_angles=1, n_terms=256) == pytest.approx(drags[2.0, 256], rel=1e-2)
