@@ -984,6 +984,11 @@ class Wing(AeroSandboxObject):
             Outside, their maximum has the right sign but is not the distance: to keep things away, use the
             distance itself. A symmetric wing whose root is at y = 0 has no root face (its halves meet there): its
             column of the root's plane repeats the side wall's distance instead.
+            It needs the whole part on one side of the plane of each end (not so where a wing turns back by more
+            than 90 degrees, such as a C-wing or an inward-canted winglet), and raises a `ValueError` where it is not.
+            It checks this on the values of the geometry: for unknowns of an `Opti`, on their initial guess, and for
+            arrays that JAX traces, not at all. So with unknowns, it must hold for all the geometries that the
+            optimizer goes through.
 
         Returns
         -------

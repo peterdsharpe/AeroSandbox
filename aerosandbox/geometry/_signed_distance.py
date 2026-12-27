@@ -817,10 +817,17 @@ def _search(
         * (onp.sum(tied[..., 0], -1) + len(faces))
     )
     sign = onp.where(onp.sum(to_point * pseudo, -1) < -noise, -1.0, 1.0)
-    ### The tip of a cone, at a cross-section of zero size, is closest only from outside
-    sizes = onp.linalg.norm(u_axes, axis=-1) + onp.linalg.norm(v_axes, axis=-1)
-    at_point = ((t_best == 0) & (sizes[section] == 0)) | (
-        (t_best == 1) & (sizes[section + 1] == 0)
+    ### An edge at a cross-section without area (the tip of a cone, the line where a fuselage or a plate ends) is
+    ### closest only from outside: it is a convex edge of the body
+    has_area = onp.array(
+        [
+            onp.linalg.norm(onp.cross(u_axes[i], v_axes[i])) > 0
+            and curves.has_area(data[i])
+            for i in range(n_xsecs)
+        ]
+    )
+    at_point = ((t_best == 0) & ~has_area[section]) | (
+        (t_best == 1) & ~has_area[section + 1]
     )
     sign = onp.where(at_point & ~is_face, 1.0, sign)
 
@@ -937,6 +944,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     positive away from the body. Inside, their maximum is the signed distance, as an end face meets the side wall at a
     convex rim; outside, it has the right sign. Where the loft is open at its start (the root of a symmetric wing at
     y = 0), there is no first face: that column repeats the side wall's distance.
+    It needs the whole loft on one side of each end's plane; see `_check_end_planes()`.
     """
     first, second = loft.curves.ends()
     arrays = [loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second]
@@ -966,6 +974,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         return np.reshape(distance, shape)
 
     sections = onp.flatnonzero(onp.asarray(loft.has_length, bool))
+    _check_end_planes(loft, sections)
 
     def end_plane(i, j):
         """Signed distance to the plane of cross-section i, positive on the side away from its neighbor j."""
@@ -979,6 +988,61 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         end_plane(sections[-1] + 1, sections[-1]),
     ]
     return np.reshape(np.stack([distance, *planes], axis=-1), (*shape, 3))
+
+
+def _check_end_planes(loft, sections):
+    """
+    Raise a `ValueError` where a point of a cross-section lies beyond the plane of an end (as where a wing turns back
+    by more than 90 degrees): then the split of `signed_distance_to_loft(split_ends=True)` is wrong inside. Checked on
+    the values of the geometry (for unknowns of an `Opti`, their initial guess); without values (as when JAX traces),
+    not at all.
+    """
+    from aerosandbox.numpy._dispatch import get_value
+
+    first, second = loft.curves.ends()
+    values = [
+        onp.asarray(get_value(x), float)
+        for x in (loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second)
+    ]
+    if not all(onp.all(onp.isfinite(x)) for x in values):
+        return
+    origins, u_axes, v_axes, normals, first, second = values
+    n_sections, n_pieces = first.shape[:2]
+    lo, hi = loft.curves.ranges(first)
+    samples = lo[:, :, None] + onp.linspace(0, 1, 4 * _SAMPLES) * (hi - lo)[:, :, None]
+    shape = (n_sections, n_pieces, 3)
+    (a, *_), (b, *_) = _patch_points(
+        loft.curves,
+        tuple(
+            x[:, :, None]
+            for x in _frames(origins, u_axes, v_axes, slice(None, -1), shape)
+        ),
+        tuple(
+            x[:, :, None]
+            for x in _frames(origins, u_axes, v_axes, slice(1, None), shape)
+        ),
+        first[:, :, None],
+        second[:, :, None],
+        samples,
+    )
+    points = onp.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)])
+    tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
+    is_open = bool(onp.asarray(get_value(loft.is_open)))
+    for i, j, which in (
+        (sections[0], sections[0] + 1, "first"),
+        (sections[-1] + 1, sections[-1], "last"),
+    ):
+        if which == "first" and is_open:
+            continue
+        normal = normals[i] / onp.linalg.norm(normals[i])
+        away = -normal if onp.dot(origins[j] - origins[i], normal) >= 0 else normal
+        beyond = onp.max((points - origins[i]) @ away)
+        if beyond > tolerance:
+            raise ValueError(
+                f"`split_ends=True` needs the whole part on one side of the plane of its {which} cross-section, but "
+                f"some of it is {beyond:.3g} m beyond it (as where a wing turns back by more than 90 degrees). Then the "
+                f"three distances do not give the distance inside: use `signed_distance(points)` instead."
+            )
 
 
 def _precision(*arrays):

@@ -558,6 +558,11 @@ class Fuselage(AeroSandboxObject):
             Outside, their maximum has the right sign but is not the distance: to keep things away, use the
             distance itself. A closed end (a cross-section of zero size) keeps its plane: a valid constraint that
             the side wall makes redundant.
+            It needs the whole part on one side of the plane of each end (not so where a wing turns back by more
+            than 90 degrees, such as a C-wing or an inward-canted winglet), and raises a `ValueError` where it is not.
+            It checks this on the values of the geometry: for unknowns of an `Opti`, on their initial guess, and for
+            arrays that JAX traces, not at all. So with unknowns, it must hold for all the geometries that the
+            optimizer goes through.
 
         Returns
         -------

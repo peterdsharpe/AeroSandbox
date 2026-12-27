@@ -220,6 +220,62 @@ def test_split_ends_derivatives_beside_the_rim():
     assert p.grad.numpy() == pytest.approx(by_p, abs=1e-6)
 
 
+def test_split_ends_needs_the_part_on_one_side_of_its_end_planes():
+    """Where a wing turns back by more than 90 degrees, the three would call points inside it outside: an error."""
+    airfoil = asb.KulfanAirfoil("naca0012")
+    c_wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz, chord, airfoil=airfoil)
+            for xyz, chord in [
+                ([0, 0.3, 0], 1),
+                ([0.2, 1.5, 0], 0.6),
+                ([0.3, 1.5, 0.4], 0.5),
+                ([0.4, 1.0, 0.4], 0.4),
+            ]
+        ]
+    )
+    winglet_canted_in = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz, chord, airfoil=airfoil)
+            for xyz, chord in [
+                ([0, 0, 0], 1),
+                ([0.3, 1.5, 0], 0.6),
+                ([0.6, 1.25, 0.43], 0.3),
+            ]
+        ]
+    )
+    for wing in (c_wing, winglet_canted_in):
+        assert wing.signed_distance(onp.zeros((1, 3))).shape == (1,)
+        with pytest.raises(ValueError, match="one side of the plane"):
+            wing.signed_distance(onp.zeros((1, 3)), split_ends=True)
+
+
+def test_ends_without_area_are_outside():
+    """Beyond an end that is a line (of zero height or width), a point, or a plate, nothing is inside."""
+    F = asb.FuselageXSec
+    ends = [
+        F([2, 0, 0], width=0.6, height=0),
+        F([2, 0, 0], width=0, height=0.6),
+        F([2, 0, 0], radius=0),
+    ]
+    points = onp.random.default_rng(4).uniform(
+        [2, -0.5, -0.5], [2.6, 0.5, 0.5], (3000, 3)
+    )
+    for end in ends:
+        body = asb.Fuselage(xsecs=[F([0, 0, 0], width=0.5, height=0.4), end])
+        assert onp.all(body.signed_distance(points) > 0)
+    plate_tip = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, airfoil=asb.KulfanAirfoil("naca0012")),
+            asb.WingXSec([0.2, 2, 0], 0.6, airfoil=asb.Airfoil("naca0000")),
+        ]
+    )
+    beyond = onp.random.default_rng(5).uniform(
+        [-0.3, 2, -0.1], [1.2, 2.5, 0.1], (3000, 3)
+    )
+    assert onp.all(plate_tip.signed_distance(beyond) > 0)
+
+
 def test_airplane_does_not_split():
     airplane = asb.Airplane(fuselages=[cylinder()])
     with pytest.raises(TypeError, match="split"):
