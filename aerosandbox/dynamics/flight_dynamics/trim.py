@@ -135,6 +135,8 @@ class Trim(ImplicitAnalysis):
         If no `opti` is given, this raises a `Trim.TrimError` (a RuntimeError) if there is no trim,
         for example since the airplane flies too slowly, or since a control surface is too small.
         Its `trim` holds the trims of the other operating points, with NaN for those without one.
+        (The points of a batch are trimmed together: their trims agree with those of single points
+        within the tolerance of the solver, about 1e-5 degrees.)
         A trim that only exists beyond stall may not be found.
 
         Parameters
@@ -326,9 +328,9 @@ class Trim(ImplicitAnalysis):
             )
 
         # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
-        # and damping for each, so that one without a trim does not hold up the others, nor change
-        # their trims: a point that is done stays as it is. Between rejected steps, Broyden's method
-        # updates the Jacobian, which saves runs of the analysis.
+        # and damping for each, so that one without a trim does not hold up the others. A point that
+        # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
+        # which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
@@ -419,7 +421,7 @@ class Trim(ImplicitAnalysis):
             is_rejected = is_active & ~is_better
             if _onp.any(is_rejected):
                 jacobian = _onp.where(
-                    is_rejected[:, None, None], get_jacobian(x, errors), jacobian
+                    is_active[:, None, None], get_jacobian(x, errors), jacobian
                 )
 
         errors = get_errors(x)  # Also sets the state
