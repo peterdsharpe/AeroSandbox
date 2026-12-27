@@ -2404,6 +2404,48 @@ def test_wing_given_from_tip_to_tip(right_half, deflections, has_root, has_tail)
         assert full[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
+@pytest.mark.parametrize(
+    "right_half",
+    [
+        [([0, 0, 0], 1.0, 0, "naca0012"), ([0.2, 1.5, 0.1], 0.5, 0, "naca0012")],
+        [([0, 0, 0], 1.0, 0, "naca4412"), ([0.1, 0.8, 0.04], 0.8, -2, "naca2412"), ([0.3, 1.5, 0.12], 0.4, -5, "naca2412")],
+    ],
+    ids=["symmetric airfoil", "camber and washout"],
+)
+def test_wing_given_as_two_halves(right_half):
+    """
+    A wing given as two wings on one side each, a right one from its root and a left one from its tip to its root on the
+    plane of symmetry, must give the same results as one half with `symmetric=True`, as the same wing given from tip to
+    tip does. Analyzed as two wings on one side each, the roll damping was 54% too high.
+    """
+
+    def xsecs(points):
+        return [
+            asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=asb.Airfoil(name))
+            for xyz, chord, twist, name in points
+        ]
+
+    left_half = [([x, -y, z], *rest) for (x, y, z), *rest in reversed(right_half)]
+    results = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=2.2, c_ref=0.8, b_ref=3),
+            asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=5, p=0.3, q=0.2, r=0.25),
+        ).run_with_stability_derivatives()
+        for wings in (
+            [asb.Wing(symmetric=True, xsecs=xsecs(right_half))],
+            [asb.Wing(xsecs=xsecs(right_half)), asb.Wing(xsecs=xsecs(left_half))],
+        )
+    ]
+    half, two = results
+    coefficients = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    # The wake's solves are regularized by 1e-9 of each panel's own influence (`trefftz_wake._regularized`): two
+    # wings joined at the root and one symmetric wing differ by that much of the loads, about 1e-11 in CD, CY and Cn here.
+    for key in coefficients:
+        assert two[key] == pytest.approx(half[key], rel=1e-9, abs=1e-10)
+    for key in [k + v for k in coefficients for v in "abpqr"]:
+        assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
+
+
 def test_wing_given_from_tip_to_tip_in_optimization():
     """
     With variables in the geometry, nobody can tell that both halves are mirror images. The results and their gradients

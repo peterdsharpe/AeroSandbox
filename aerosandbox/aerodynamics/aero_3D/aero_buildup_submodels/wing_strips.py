@@ -1,5 +1,6 @@
 from itertools import pairwise
 
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
@@ -8,7 +9,11 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     wide,
 )
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
+    N_PER_SIDE,
     AirplaneWake,
+    _WingPanels,
+    _smooth_step,
+    _touching,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -194,7 +199,12 @@ class WingStrips:
         )
 
         ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
-        self.wake = AirplaneWake(wings, wing_properties, strips, self.slices, ends_outside=ends_outside)
+        after_wake = self._pair_halves(wings, wing_properties, strips, end_plate_factors)
+        self.wake = AirplaneWake(
+            wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0]
+        )
+        if after_wake:
+            after_wake[1]()
         self.coupling = None
         if len(wings) > 1:
             # The wings' lifts change each other's angles of attack. With the lift slope of each strip, a * c / 2 per unit
@@ -324,6 +334,120 @@ class WingStrips:
             "zg": zg * mirror,
             "quarter_chord_direction": direction * mirror,
         }
+
+    def _pair_halves(self, wings: list[Wing], wing_properties: list[dict], strips: list[dict], end_plate_factors: list):
+        """
+        Two wings on one side each that meet at the plane of symmetry (a wing drawn as a right and a left panel) are the
+        halves of one wing, as one drawn from tip to tip: by the C1 weight w of that, the strips of each are paired with
+        those of the other at the mirrored distance from the junction (for the split into the loads that are equal and
+        opposite on both sides), and each takes the aspect ratios of the wing of both, with the lifting line's ratio of
+        the group (`AirplaneWake`) fading to 1. w is the product of the C1 weights that an end of each lies on an end of
+        the other (`trefftz_wake._touching`, as the wake's junctions), that both ends lie on y = 0 (within 1 % of the
+        chord; 0 beyond 2 %), and that the wings lie on opposite sides. The ends that meet are the first of one wing and
+        the last of the other (wings that run toward +y). w = 0 keeps the wings as they are.
+
+        Sets the properties of the strips, and returns None if no wings may pair, else the weights of each wing's first and
+        last ends being a root (for the spacing of its wake's panels, `AirplaneWake`) and the function that sets the
+        wake's ratios and spreads once the wake is there.
+        """
+        n = len(wings)
+        one_sided = [not w.symmetric and p["has_two_halves"] is False for w, p in zip(wings, wing_properties)]
+        if sum(one_sided) < 2:
+            return None
+        # Whether an end of each lies on an end of the other (`trefftz_wake._touching`; the ends of the quarter-chord line
+        # do not depend on the spacing of the panels)
+        panels = {}
+        for i in range(n):
+            if one_sided[i]:
+                panels[i] = _WingPanels(wings[i], wing_properties[i], strips[i], N_PER_SIDE, False)
+                panels[i].is_bridge = onp.zeros(panels[i].n)
+        ends_of = {i: [(pn.left[0], pn.chord[0]), (pn.right[-1], pn.chord[-1])] for i, pn in panels.items()}
+
+        def touching(i: int, end_i: int, j: int, end_j: int):
+            values = [_touching(*ends_of[i][end_i], panels[j], at_its_ends=True), _touching(*ends_of[j][end_j], panels[i], at_its_ends=True)]
+            values = [v for v in values if not are_known_to_be_equal(v, 0.0)]
+            if not values:
+                return 0.0
+            return 1 - (1 - values[0]) * (1 - values[-1]) if len(values) > 1 else values[0]
+
+        def on_plane(i: int, end: int):
+            p = wing_properties[i]
+            y, c = p["quarter_chords"][end][1], p["chords"][end]
+            return _smooth_step((4 - y**2 / (0.01 * c) ** 2) / 3)
+
+        mean_y = [np.mean(s["aerodynamic_center"][:, 1]) for s in strips]
+        sizes = [sl.stop - sl.start for sl in self.slices]
+        blocks = [[None] * n for _ in range(n)]
+        total = [0.0] * n
+        pair_weight: dict = {}
+        ends = [[0.0, 0.0] for _ in range(n)]  # Of each wing: the weights of its first and of its last end being the root
+        mixed = {key: [0.0] * n for key in ("AR_equal", "AR_opposite", "neutral_point_deviation", "oswalds_efficiency")}
+        for i in range(n):
+            for j in range(n):
+                if i == j or not (one_sided[i] and one_sided[j]):
+                    continue
+                cosine = -2 * mean_y[i] * mean_y[j] / (mean_y[i] ** 2 + mean_y[j] ** 2 + 1e-30)
+                apart = _smooth_step((cosine - 0.5) / 0.4)
+                pi, pj = wing_properties[i]["positions"], wing_properties[j]["positions"]
+                xi, xj = strips[i]["position"], strips[j]["position"]
+                # Orientation 1: i starts at the junction, j ends there; 2: the other way
+                for w, x, nodes, flip, xsecs in (
+                    (apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1), xi - pi[0], (pj[-1] - xj)[::-1], True, list(wings[j].xsecs) + list(wings[i].xsecs[1:])),
+                    (apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0), pi[-1] - xi, xj - pj[0], False, list(wings[i].xsecs) + list(wings[j].xsecs[1:])),
+                ):
+                    if are_known_to_be_equal(w, 0.0):
+                        continue
+                    M = interpolation_matrix(x, nodes)
+                    M = M[:, ::-1] if flip else M
+                    blocks[i][j] = w * M if blocks[i][j] is None else blocks[i][j] + w * M
+                    key = (min(i, j), max(i, j))
+                    if i < j:
+                        pair_weight[key] = pair_weight.get(key, 0.0) + w
+                    total[i] = total[i] + w
+                    ends[i][0 if flip else 1] = ends[i][0 if flip else 1] + w
+                    both = self._get_wing_properties(Wing(xsecs=xsecs, symmetric=False), end_plate_factors[i])
+                    for key in mixed:
+                        # Where w is 0, the joined wing of this orientation may be degenerate (folded back on itself, with 0 / 0 in
+                        # its sweep): its properties do not count there, also not as NaN
+                        mixed[key][i] = mixed[key][i] + np.where(w > 0, w * (both[key] - wing_properties[i][key]), 0.0)
+        if all(are_known_to_be_equal(t, 0.0) for t in total):
+            return None
+        for i in range(n):
+            identity = np.eye(sizes[i]) if self.other_side is None else self.other_side[self.slices[i], self.slices[i]]
+            blocks[i][i] = identity * (1 - total[i]) if one_sided[i] else identity
+        self.other_side = _join_blocks(blocks, self.slices)
+        of_strips = lambda values: np.concatenate([v * np.ones(m) for v, m in zip(values, sizes)])
+        self.AR_equal = self.AR_equal + of_strips(mixed["AR_equal"])
+        self.AR_opposite = self.AR_opposite + of_strips(mixed["AR_opposite"])
+        self.aerodynamic_center = self.aerodynamic_center + tall(of_strips(mixed["neutral_point_deviation"])) * self.xg
+        self.oswalds_efficiencies = [e + d for e, d in zip(self.oswalds_efficiencies, mixed["oswalds_efficiency"])]
+        # The panels of each half are spaced as a symmetric wing's side (dense at the tip only)
+        halves = [
+            (ends[i][0], ends[i][1]) if one_sided[i] and not all(are_known_to_be_equal(e, 0.0) for e in ends[i]) else None
+            for i in range(n)
+        ]
+        return halves, lambda: self._pair_wake(n, sizes, total, pair_weight)
+
+    def _pair_wake(self, n: int, sizes: list, total: list, pair_weight: dict) -> None:
+        """The wake's part of `_pair_halves`: the 3D factors' ratios and the spread over both halves."""
+        of_strips = lambda values: np.concatenate([v * np.ones(m) for v, m in zip(values, sizes)])
+        self.wake.F_ratio_equal = self.wake.F_ratio_equal + of_strips(total) * (1 - self.wake.F_ratio_equal)
+        self.wake.F_ratio_opposite = self.wake.F_ratio_opposite + of_strips(total) * (1 - self.wake.F_ratio_opposite)
+        # The spread over both halves (`trefftz_wake._Wake.pair_spread`), in place of each one's own, by the pair's weight
+        for (i, j), parts in self.wake.pair_spread.items():
+            w = pair_weight.get((i, j), 0.0)
+            if are_known_to_be_equal(w, 0.0):
+                continue
+            m_i = sizes[i]
+            for name, part in zip(("spread_equal", "spread_ruled"), parts):
+                matrix = getattr(self.wake, name)
+                own = [[matrix[self.slices[a], self.slices[b]] for b in (i, j)] for a in (i, j)]
+                change = [[part[:m_i, :m_i] - own[0][0], part[:m_i, m_i:] - own[0][1]], [part[m_i:, :m_i] - own[1][0], part[m_i:, m_i:] - own[1][1]]]
+                blocks = [[None] * n for _ in range(n)]
+                for x, a in enumerate((i, j)):
+                    for y, b in enumerate((i, j)):
+                        blocks[a][b] = w * change[x][y]
+                setattr(self.wake, name, matrix + _join_blocks(blocks, self.slices))
 
     @staticmethod
     def _get_wing_properties(wing: Wing, end_plate_factor) -> dict:

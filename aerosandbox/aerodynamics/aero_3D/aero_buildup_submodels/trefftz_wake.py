@@ -83,7 +83,7 @@ class _WingPanels:
     bridge_share_alone: Scalar  # Before a junction at its root took the bridge away
     own_equation: Array | float  # Of each panel: the weight of its own equation against its neighbours' interpolation
 
-    def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int, split: bool):
+    def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int, split: bool, half: tuple | None = None):
         qc, chords, positions = p["quarter_chords"], p["chords"], p["positions"]
         # Whether a wing with `symmetric=False` runs from one side to the other: True, False, or unknown (it depends on
         # variables). If it may, the wake has the finer panels of two halves.
@@ -103,6 +103,15 @@ class _WingPanels:
         else:
             spacing = lambda u: (1 - np.cos(np.pi * u)) / 2
             n = 2 * n_per_side if may_have_two_halves else n_per_side
+            if half is not None:
+                # The half of a wing drawn as two (`WingStrips._pair_halves`), by the weights (w_first, w_last) of its
+                # first or last cross-section being the root: the spacing of a symmetric wing's side, from that root
+                w_first, w_last = half
+                spacing = lambda u: (
+                    w_first * np.sin(np.pi / 2 * u)
+                    + w_last * (1 - np.cos(np.pi / 2 * u))
+                    + (1 - w_first - w_last) * (1 - np.cos(np.pi * u)) / 2
+                )
         sections = [int(i) for i in p["sections"]]  # Those with a span
         n_xsecs = len(positions)
         # Interpolation weights, and the strips' shares of the panels' loads, depend only on where things are as fractions
@@ -731,12 +740,14 @@ class AirplaneWake:
         slices: list[slice],
         n_per_side: int = N_PER_SIDE,
         ends_outside: list | None = None,
+        halves: list | None = None,
     ):
-        plain = _Wake(wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside)
+        plain = _Wake(wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves)
         self.R, self.TR, self.owners, self.wash = plain.R, plain.TR, plain.owners, plain.wash
         self.F_ratio_equal, self.F_ratio_opposite = plain.F_ratio_equal, plain.F_ratio_opposite
         self.spread_equal, self.spread_ruled = plain.spread_equal, plain.spread_ruled
         self.cross = plain.cross
+        self.pair_spread = plain.pair_spread
         # With several groups of touching wings, the blocks of R, TR (rows) and owners of each group, which are 0 elsewhere:
         # (its strips, R, TR, owners), for products with fewer zeros
         self.of_groups = None
@@ -796,8 +807,10 @@ class _Wake:
         n_per_side: int,
         split: bool,
         ends_outside: list | None = None,
+        halves: list | None = None,
     ):
-        panels = [_WingPanels(w, p, s, n_per_side, split) for w, p, s in zip(wings, wing_properties, strips_list)]
+        halves = halves or [None] * len(wings)
+        panels = [_WingPanels(w, p, s, n_per_side, split, h) for w, p, s, h in zip(wings, wing_properties, strips_list, halves)]
         n_wings = len(panels)
         x_hat = np.array([1.0, 0.0, 0.0])
 
@@ -908,6 +921,7 @@ class _Wake:
         ]
         F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
         spread_equal: list = [None] * n_wings
+        self.pair_spread: dict = {}
         # Blocks (strips of wing i) x (strips of wing j): the load on i per strip-theory load g of j, within a group
         cross: list[list[tuple[Array, Array] | None]] = [[None] * n_wings for _ in range(n_wings)]
         R_of_groups = []  # Of each group: R's rows of its panels and columns of its strips (both parts), without the zeros
@@ -1041,6 +1055,30 @@ class _Wake:
                 both = _spread(K, onp.ones(len(s["side"])), s["area"])
                 m = len(s["side"])
                 spread_equal[i] = (both[:, :m], both[:, m:] - both[:, :m])
+            # Of each pair of wings on one side each in this group, the spread over both, as for one wing drawn from tip to
+            # tip: `WingStrips` blends it in by the weight of their being the halves of one wing. (i, j) -> blocks
+            # [[ii, ij], [ji, jj]] of both parts.
+            halves = [a for a, i in enumerate(members) if not wings[i].symmetric and wing_properties[i]["has_two_halves"] is False]
+            for x, a in enumerate(halves):
+                for b in halves[x + 1 :]:
+                    i, j = members[a], members[b]
+                    columns = onp.concatenate([onp.arange(strip_offsets[c], strip_offsets[c + 1]) for c in (a, b)])
+                    rows = onp.concatenate([onp.arange(offsets[c], offsets[c + 1]) for c in (a, b)])
+                    G_ab = G_both[rows][:, onp.concatenate([columns, columns + n_s])]
+                    m_i, m_j = len(strips_list[i]["side"]), len(strips_list[j]["side"])
+                    T_ab = np.concatenate(
+                        [
+                            np.concatenate([panels[i].strip_overlap, np.zeros((m_i, panels[j].n))], axis=1),
+                            np.concatenate([np.zeros((m_j, panels[i].n)), panels[j].strip_overlap], axis=1),
+                        ],
+                        axis=0,
+                    )
+                    chords_ab = np.concatenate([strips_list[i]["chord"], strips_list[j]["chord"]])
+                    areas_ab = np.concatenate([strips_list[i]["area"], strips_list[j]["area"]])
+                    K = (T_ab @ G_ab) * wide(np.concatenate([chords_ab, chords_ab])) / tall(areas_ab)
+                    both = _spread(K, onp.ones(m_i + m_j), areas_ab)
+                    m = m_i + m_j
+                    self.pair_spread[(i, j)] = (both[:, :m], both[:, m:] - both[:, :m])
             if len(members) > 1:  # The same wings, each alone: for the 3D factor of their strips below
                 G_alone = solve(N_alone, alone=True)
             # The loads for a uniform freestream angle, upward and sideways (as in sideslip): strip-theory loads of
