@@ -667,11 +667,8 @@ class KulfanAirfoil(Airfoil):
         use_fast = np.library_of(inputs) in ("unsolved", "dual")
         if use_fast:
             from aerosandbox.geometry.airfoil._neuralfoil_block import (
-                agrees_with_neuralfoil,
                 evaluate_neuralfoil_fast,
             )
-
-            use_fast = agrees_with_neuralfoil(model_size)
         nf_aero = {}
         if not (use_fast and self._only_forces):
             nf_aero = _evaluate_neuralfoil(
