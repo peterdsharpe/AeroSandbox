@@ -598,7 +598,9 @@ class Fuselage(AeroSandboxObject):
             name=f"Fuselage '{self.name}'",
         )
 
-    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+    def signed_distance(
+        self, points: ArrayLike, split_ends: bool = False
+    ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the fuselage, and negative inside.
 
@@ -608,11 +610,26 @@ class Fuselage(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
+        split_ends : bool
+            For fitting things inside: instead, an array (..., 3) of three signed distances: to the side wall (the
+            surface without its two end faces; steps stay in it), and to the planes of the first and the last
+            cross-section, each positive on the side away from the body. Inside, their maximum is the distance; at
+            the rim of an end face, where the closest point switches between the face and the side wall, the distance
+            has a kink, and each of the three is smooth there. So "at least `c` deep" is `signed_distance(p,
+            split_ends=True) <= -c`, three constraints, which an optimizer solves where one stalls at the rim.
+            Outside, their maximum has the right sign but is not the distance: to keep things away, use the
+            distance itself. A closed end (a cross-section of zero size) keeps its plane: a valid constraint that
+            the side wall makes redundant.
+            It needs the whole part on one side of the plane of each end (not so where a wing turns back by more
+            than 90 degrees, such as a C-wing or an inward-canted winglet), and raises a `ValueError` where it is not.
+            It checks this on the values of the geometry: for unknowns of an `Opti`, on their initial guess, and for
+            arrays that JAX traces, not at all. So with unknowns, it must hold for all the geometries that the
+            optimizer goes through.
 
         Returns
         -------
         np.ndarray
-            The distances [m], as an array of shape (...).
+            The distances [m], as an array of shape (...), or (..., 3) with `split_ends`.
         """
 
         if self.loft == "smooth" or self._curve is not None:
@@ -648,7 +665,7 @@ class Fuselage(AeroSandboxObject):
             curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
             has_length=[k is None or np.any(k != 0) for k in known_steps],
         )
-        return signed_distance_to_loft(points, loft)
+        return signed_distance_to_loft(points, loft, split_ends)
 
     @on_pieces
     def x_centroid_projected(

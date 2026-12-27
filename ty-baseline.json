@@ -3621,18 +3621,6 @@
         "startColumn": 8,
         "endColumn": 23,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 28,
-        "endColumn": 31,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 45,
-        "endColumn": 48,
-        "lineCount": 1
       }
     ],
     "aerosandbox/geometry/airfoil/airfoil.py": [

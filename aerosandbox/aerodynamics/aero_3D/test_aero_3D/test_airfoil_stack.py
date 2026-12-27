@@ -336,6 +336,80 @@ def test_transition_in_analyses(analysis):
     assert sol.sensitivity(n_crit) == pytest.approx(slope, rel=1e-5)
 
 
+@pytest.mark.parametrize("transition", ["n_crit", "xtr_upper"])
+@pytest.mark.parametrize(
+    "analysis", [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+def test_transition_in_stability_derivatives(analysis, transition):
+    """
+    The stability derivatives take the transition arguments, and their derivatives by a variable one are exact: through
+    NeuralFoil's block, and for `NonlinearLiftingLine` with `opti=`, through its equations. With a tensor, too.
+    """
+    torch = pytest.importorskip("torch")
+    airfoil = asb.Airfoil("naca2412")
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=airfoil),
+                    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.2, airfoil=airfoil),
+                ],
+            ),
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[1, 0, 0], chord=0.15, airfoil=airfoil),
+                    asb.WingXSec(xyz_le=[1, 0.3, 0], chord=0.1, airfoil=airfoil),
+                ],
+            ),
+        ],
+        xyz_ref=[0.08, 0, 0],
+    )
+    options = {} if analysis is asb.AeroBuildup else {"spanwise_resolution": 2}
+    x0, step = {"n_crit": (7.0, 1e-3), "xtr_upper": (0.5, 1e-4)}[transition]
+
+    def get_derivatives(x, **kwargs):
+        return analysis(
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=3),
+            **options,
+            **kwargs,
+            **{transition: x},
+        ).run_with_stability_derivatives()
+
+    keys = ["CLa", "Cma", "Cnb"]
+    derivatives = get_derivatives(x0)
+    assert get_derivatives(9.0 if transition == "n_crit" else 1.0)[
+        "Cma"
+    ] != pytest.approx(derivatives["Cma"], rel=1e-3)
+    slopes = {
+        k: (get_derivatives(x0 + step)[k] - get_derivatives(x0 - step)[k]) / 2 / step
+        for k in keys
+    }
+
+    x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+    by_tensor = get_derivatives(x)
+    for k in keys:
+        assert float(by_tensor[k]) == pytest.approx(derivatives[k], rel=1e-10)
+        (slope,) = torch.autograd.grad(by_tensor[k], x, retain_graph=True)
+        assert float(slope) == pytest.approx(slopes[k], rel=1e-5, abs=1e-8)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=x0 + 0.1)
+    opti.subject_to(x == x0)
+    if analysis is asb.NonlinearLiftingLine:  # Its equations go into the problem
+        by_variable = get_derivatives(x, opti=opti)
+        sol = opti.solve(verbose=False)
+        for k in keys:
+            assert sol(by_variable[k]) == pytest.approx(derivatives[k], rel=1e-9)
+        return
+    by_variable = {k: np.gradient_of(lambda x: get_derivatives(x)[k], x) for k in keys}
+    sol = opti.solve(verbose=False)
+    for k in keys:
+        assert sol(by_variable[k]) == pytest.approx(slopes[k], rel=1e-5, abs=1e-8)
+
+
 def test_airfoil_between_two_cross_sections():
     """
     Halfway between them, each counts in proportion to its chord. An airfoil that both share stays what it is, also

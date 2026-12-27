@@ -44,8 +44,8 @@ def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
     # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
     # a direction costs twice as much in reverse mode.
     entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
-    forward = np.max(cas.sum2(entries).toarray(), initial=0)
-    reverse = np.max(cas.sum1(entries).toarray(), initial=0)
+    forward = np.max(_to_numpy(cas.sum2(entries)), initial=0)
+    reverse = np.max(_to_numpy(cas.sum1(entries)), initial=0)
     if forward <= 2 * reverse:
         return {"helper_options": {"ad_weight": 0}}
     return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
@@ -769,7 +769,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
         _constants.clear()
     if not column.is_constant():
         return None
-    return cas.DM(column).toarray().reshape(x.shape).astype(x.dtype)[()]
+    return _to_numpy(cas.DM(column)).reshape(x.shape).astype(x.dtype)[()]
 
 
 def _is_simple(node: u.Node) -> bool:
@@ -804,7 +804,7 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         else ()
     )
     if isinstance(x, cas.DM):
-        return x.toarray().reshape(shape)[()]
+        return _to_numpy(x).reshape(shape)[()]
     for operation, compare in COMPARISONS.items():  # A constraint stays one
         if x.is_op(operation):
             return compare(adopt(x.dep(0)), adopt(x.dep(1)))
@@ -816,7 +816,7 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
 
     def compute(*values):
         [result] = function.call([cas.DM(value) for value in values])
-        return result.toarray().reshape(shape)[()]
+        return _to_numpy(result).reshape(shape)[()]
 
     def make_graph(*columns):
         if all(map(cas.is_equal, columns, symbols)):
@@ -933,12 +933,16 @@ def _get_value(node: u.Node, values: Values) -> np.ndarray:
     return values[node]
 
 
+def _to_numpy(x: cas.DM) -> np.ndarray:
+    """The numbers of a matrix of CasADi, as a 2-D array. (Not `x.full()`: it calls `x.toarray()`, and gives None if Ctrl-C stops that.)"""
+    return np.asarray(x.toarray())
+
+
 def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
-    # `toarray()`, as everywhere here: CasADi's `full()` calls it, and gives None if Ctrl-C stops it
-    vector, end, values = vector.toarray().ravel(), 0, {}
+    numbers, end, values = _to_numpy(vector).ravel(), 0, {}
     for x in arrays:
         start, end = end, end + x.size
-        values[x.node] = vector[start:end].reshape(x.shape).copy()
+        values[x.node] = numbers[start:end].reshape(x.shape).copy()
     return values
 
 
@@ -1121,7 +1125,7 @@ class CasadiEngine(Engine):
         results = function.call(points)
         _block.forget_runs()
         return [
-            result.toarray().reshape(np.shape(x)).copy()
+            _to_numpy(result).reshape(np.shape(x)).copy()
             for result, x in zip(results, arrays)
         ]
 

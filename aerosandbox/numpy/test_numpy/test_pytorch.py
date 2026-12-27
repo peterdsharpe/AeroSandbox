@@ -911,11 +911,8 @@ def test_tensors(name):
     )
     assert results.requires_grad
     scale = onp.max(onp.abs(expected[onp.isfinite(expected)]))
-    # With tensors, the derivatives of `NonlinearLiftingLine` are differences, since its solver gives no derivatives by
-    # the operating point. With numbers, they are exact.
-    rel = 1e-5 if name == "NonlinearLiftingLine, stability derivatives" else 1e-8
     assert results.detach().numpy() == pytest.approx(
-        expected, rel=rel, abs=1e-9 * scale, nan_ok=True
+        expected, rel=1e-8, abs=1e-9 * scale, nan_ok=True
     )
 
     ### Compare the derivative of each result by each input, multiplied by the size of the input
@@ -931,8 +928,6 @@ def test_tensors(name):
         (gradient,) = torch.autograd.grad(results[i], x, retain_graph=True)
         gradient = gradient.numpy() * sizes
         tolerance = 1e-5 * onp.sum(onp.abs(gradient)) + 1e-8 * onp.abs(expected[i])
-        if name == "NonlinearLiftingLine, stability derivatives":
-            tolerance *= 50  # These are differences of solutions, which limits the precision of `slopes`
         assert gradient == pytest.approx(
             slopes[i], abs=tolerance + 1e-9 * min(scale, 1)
         )
