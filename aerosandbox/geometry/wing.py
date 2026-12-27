@@ -162,8 +162,13 @@ class Wing(AeroSandboxObject):
               `np.cosspace`); with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer, use
               `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
-              interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
-              not implemented yet.
+              interval. `mass_properties()` is that of the pieces. `signed_distance()` is exact: in the intervals that curve, for
+              the surface the pieces approach (as 1 / n^2 for n pieces), with its cross-sections placed along the
+              curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
+              which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
+              of the chord). Around a curved interval, it needs one airfoil, or Kulfan airfoils (whose curves blend
+              linearly), and raises a `NotImplementedError` otherwise. Where the surface crosses itself (a bend
+              tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
         """
         ### Set defaults
         if name is None:
@@ -1115,17 +1120,15 @@ class Wing(AeroSandboxObject):
             The distances [m], as an array of shape (...), or (..., 3) with `split_ends`.
         """
 
-        if self.loft == "smooth" or self._curve is not None:
-            raise NotImplementedError(
-                f"The wing '{self.name}' has a smooth loft, whose signed distance is not implemented yet. Use that of "
-                "its straight pieces, `wing.subdivide_sections(n).signed_distance(points)`, which differs from it by "
-                "less as n grows (as 1 / n^2)."
-            )
+        if self._curve is not None:  # The pieces of a placed smooth wing: the distance to its curve
+            return self._curve.signed_distance(points, split_ends)
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
         from aerosandbox.geometry._signed_distance import (
+            _Curve,
+            _curve_coefficients,
             _Loft,
             _Airfoils,
             signed_distance_to_loft,
@@ -1137,16 +1140,55 @@ class Wing(AeroSandboxObject):
                 [points[..., 0], np.abs(points[..., 1]), points[..., 2]], axis=-1
             )
         chords = stack_attribute(self.xsecs, "chord")[:, None]
-        xg, yg, zg = self._compute_frames()
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        has_span = self._get_span_directions()[1]
+        loft_curve = self._curve_of_loft()
+        curve = None
+        if loft_curve is None or not any(c and h for c, h in zip(loft_curve[1], has_span)):
+            xg, yg, zg = self._compute_frames()
+        else:
+            ### The frames of the cross-sections follow the curve of the leading edges on both sides of each
+            from aerosandbox.geometry._loft import weights
+
+            curved = [bool(c and h) for c, h in zip(loft_curve[1], has_span)]
+            tangents = [
+                self._get_span_directions(
+                    np.stack([blend(weights(*loft_curve, i, u, derivative=1), xyz_le) for i in range(len(curved))])
+                )[0]
+                for u in (1.0, 0.0)
+            ]
+            xg, yg, zg = self._compute_frames(tangents)
+            x_axis = np.array([1.0, 0, 0]) if self._x_axis is None else self._x_axis
+            ### The chord vectors in the frames' own terms, as the pieces turn them: xg = cos x - sin (x cross yg)
+            cosines = np.sum(xg * x_axis, axis=1, keepdims=True)
+            sines = -np.sum(xg * np.cross(0 * yg + x_axis, yg), axis=1, keepdims=True)
+            airfoils = [xsec.airfoil for xsec in self.xsecs]
+            curve = _Curve(
+                "wing",
+                curved,
+                _curve_coefficients(*loft_curve, len(curved)),
+                np.concatenate(
+                    [xyz_le, chords * cosines, chords * sines, chords, 0 * chords + x_axis, 0 * chords + self._span_sign()],
+                    axis=1,
+                ),
+                shared=all(are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
+            )
+            if not curve.shared and not all(isinstance(a, KulfanAirfoil) for a in airfoils):
+                raise NotImplementedError(
+                    f"The signed distance of the smooth wing '{self.name}' needs one airfoil, or Kulfan airfoils, "
+                    "around a curved section (whose curves blend linearly). Convert them with "
+                    "`airfoil.to_kulfan_airfoil()`, make the sections creases (`crease=True`), or use the straight "
+                    "pieces, `wing.subdivide_sections(n).signed_distance(points)`."
+                )
         loft = _Loft(
             origins=xyz_le,
             u_axes=xg * chords,
             v_axes=zg * chords,
             normals=yg,
             curves=_Airfoils([xsec.airfoil for xsec in self.xsecs]),
-            has_length=self._get_span_directions()[1],
+            has_length=has_span,
             is_open=bool(self.symmetric) & (xyz_le[0, 1] == 0),
+            curve=curve,
         )
         return signed_distance_to_loft(points, loft, split_ends)
 
@@ -2205,11 +2247,12 @@ class Wing(AeroSandboxObject):
             )
         return known is None or not np.sum(known**2) <= 1e-16
 
-    def _get_span_directions(self) -> tuple[np.ndarray, np.ndarray]:
+    def _get_span_directions(self, vectors: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         """
         Return the direction of each section in the YZ plane, as unit vectors, and whether each one has a span.
 
-        A section without a span gets the direction of the y-axis.
+        A section without a span gets the direction of the y-axis. With `vectors` (section, 3), the directions of
+        these instead of the sections' own (from leading edge to leading edge).
         """
         has_span = np.array(
             [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
@@ -2219,16 +2262,21 @@ class Wing(AeroSandboxObject):
                 f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
-        vectors = self._project_on_span_plane(xyz_le[1:] - xyz_le[:-1])
+        vectors = self._project_on_span_plane(
+            xyz_le[1:] - xyz_le[:-1] if vectors is None else vectors
+        )
         # One formula for all: in a batch of `vmap()`, a section can have a span in some airplanes only
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         has_length = has_span[:, None] & (norms > 0)
         vectors = np.where(has_length, vectors / nonzero(norms), np.array([[0, 1, 0]]))
         return vectors, has_span
 
-    def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _compute_frames(self, tangents: Sequence[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute the local reference frames of all cross-sections.
+
+        With `tangents`, the span directions (section, 3) at the end and at the start of each section (of a smooth
+        loft's curve, from `_get_span_directions()`), instead of their straight directions.
 
         Returns
         -------
@@ -2244,7 +2292,15 @@ class Wing(AeroSandboxObject):
         after = np.searchsorted(sections, np.arange(len(self.xsecs)))
         before = sections[np.maximum(after - 1, 0)]
         after = sections[np.minimum(after, len(sections) - 1)]
-        yg = (directions[before] + directions[after]) / 2
+        if tangents is None:
+            yg = (directions[before] + directions[after]) / 2
+        else:  # At an end, there is one side
+            index = np.arange(len(self.xsecs))
+            ending, starting = tangents
+            yg = (
+                np.where((before < index)[:, None], ending[before], starting[after])
+                + np.where((after >= index)[:, None], starting[after], ending[before])
+            ) / 2
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
         yg = self._span_sign() * yg / cosines
 

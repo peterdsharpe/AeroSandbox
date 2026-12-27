@@ -1330,8 +1330,7 @@ def test_smooth_loft_of_an_elliptic_wing():
     assert len(placed.xsecs) == 17 and placed.symmetric
     assert placed.area() == smooth.area()
     assert placed.area(_sectional=True) == pytest.approx(pieces.area(_sectional=True))
-    with pytest.raises(NotImplementedError, match="subdivide_sections"):
-        placed.signed_distance([0, 0, 0])
+    assert placed.signed_distance([0.3, 1, 0]) == smooth.signed_distance([0.3, 1, 0])  # Of the curve
     # A resolution of an analysis counts per section of the curve, but at least its 4 pieces
     assert len(placed.subdivide_sections(8).xsecs) == 33
     assert len(placed.subdivide_sections(2).xsecs) == 17

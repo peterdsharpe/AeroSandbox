@@ -14,6 +14,13 @@ that to the closest point of this surface, exactly. It is found in two stages:
 
 A patch lies between two neighboring cross-sections, and between the ends of a piece of their curves: a function of a
 parameter, with derivatives in closed form (`_Airfoils`, `_Superellipses`).
+
+In a smooth loft (`loft="smooth"`), a patch between two cross-sections where the loft curves is not ruled: it is the
+surface that the loft's straight pieces approach, with the cross-sections placed, turned and sized along the curve
+(`_Curve`). Its points are a function P(p, t) of the parameter and of the fraction t between the cross-sections, with
+derivatives in closed form, too. The search in 1. runs on straight pieces of it, with a rigorous bound of how far the
+two are apart, and Newton's method then runs in (p, t) on the curved surface from each piece that can hold the
+closest point (`_curved_candidates()`); the last step in `_closest()` adds the curvature in t.
 """
 
 import threading
@@ -109,6 +116,7 @@ class _Airfoils:
         exponents = [(2 * i + 1, 2 * (n - 1 - i) + 2) for i in range(n)]
         exponents += [(2, 0), (0, 2)] + [(2, 2 * k + 1) for k in sizes]
         self.exponents = onp.array(exponents).T
+        self.binomials = onp.array([comb(n - 1, i) for i in range(n)])  # Of the Bernstein polynomials' terms
 
         def raise_order(weights):
             """Weights of the same polynomial, with the Bernstein polynomials of order n - 1."""
@@ -445,27 +453,14 @@ def _orientations(origins, u_axes, v_axes):
     )
 
 
-def _search(
-    curves,
-    points,
-    origins,
-    u_axes,
-    v_axes,
-    normals,
-    first,
-    second,
-    data,
-    is_open,
-    eps,
-    has_length,
-    with_ends=True,
+def _straight_candidates(
+    curves, points, origins, u_axes, v_axes, first, second, is_open, eps, has_length, slack=None
 ):
     """
-    Find the closest point of the surface to each point, with the values of the inputs only.
-
-    Returns an array (point, 6 + section * piece + cross-section): which patch (as one-hot columns), its parameter and t
-    (0 to 1 from the first to the second cross-section), whether each of them is free (not at its end), the sign of the
-    distance, and a one-hot column of the cross-section of a flat face, if that is closest.
+    The closest points of the straight patches that can be the closest of all, by Newton's method from samples: for
+    each, the point, its patch (section, piece), parameter and t, the point of the patch, its normal (and that of the
+    mirror image, where the loft is open there), and whether the parameter moves. With `slack` (section,), those of
+    each patch that can be within its slack of the closest point at the ends of the patches (on their cross-sections).
     """
     n_xsecs, n_pieces = len(origins), np.shape(first)[1]
     is_open = bool(is_open)
@@ -484,7 +479,8 @@ def _search(
     ### First guess: the closest of some samples of the parameter, each on its straight line. The samples depend only
     ### on the geometry: while its numbers stay the same (as when only the points are variables), they are reused.
     arrays = [
-        onp.ascontiguousarray(x) for x in (origins, u_axes, v_axes, first, second)
+        onp.ascontiguousarray(x)
+        for x in (origins, u_axes, v_axes, first, second)
     ]
     key = tuple((x.shape, x.dtype.str, x.tobytes()) for x in arrays)
     with _sample_lock:
@@ -538,11 +534,21 @@ def _search(
     local = onp.ones(d2.shape, bool)
     local[..., 1:] &= d2[..., 1:] <= d2[..., :-1]
     local[..., :-1] &= d2[..., :-1] <= d2[..., 1:]
-    candidates = (
-        local
-        & has_length[None, :, None, None]
-        & (onp.sqrt(d2) - spacing[..., None] <= reach[:, None, None, None])
-    )
+    if slack is None:
+        candidates = (
+            local
+            & has_length[None, :, None, None]
+            & (onp.sqrt(d2) - spacing[..., None] <= reach[:, None, None, None])
+        )
+    else:  # Those that can be within their `slack` of a point at the ends of the patches (see `_curved_candidates()`)
+        b_flat = b.reshape(-1, 3)
+        to_b = onp.sum(points**2, -1)[:, None] - 2 * points @ b_flat.T + onp.sum(b_flat**2, -1)
+        ends = onp.sqrt(onp.maximum(onp.minimum(to_a, to_b), 0).min(axis=1, initial=onp.inf))
+        candidates = (
+            local
+            & has_length[None, :, None, None]
+            & (onp.sqrt(d2) - spacing[..., None] - slack[None, :, None, None] <= ends[:, None, None, None])
+        )
     i_point, i_section, i_piece, k = onp.nonzero(candidates)
     p = points[i_point]
     frames_a = tuple(x[i_section, i_piece] for x in fa)
@@ -668,8 +674,55 @@ def _search(
         onp.nan,
     )
 
+    found = i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
+    return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
+
+
+def _search(
+    curves,
+    points,
+    origins,
+    u_axes,
+    v_axes,
+    normals,
+    first,
+    second,
+    data,
+    is_open,
+    eps,
+    has_length,
+    with_ends=True,
+    curve=None,
+    curve_values=(),
+):
+    """
+    Find the closest point of the surface to each point, with the values of the inputs only.
+
+    Returns an array (point, 6 + section * piece + cross-section): which patch (as one-hot columns), its parameter and t
+    (0 to 1 from the first to the second cross-section), whether each of them is free (not at its end), the sign of the
+    distance, and a one-hot column of the cross-section of a flat face, if that is closest.
+    With `curve` (a `_Curve`) and its numbers `curve_values` (coefficients, values, data of the curves), its curved
+    intervals are curved patches.
+    """
+    n_xsecs, n_pieces = len(origins), np.shape(first)[1]
+    is_open = bool(is_open)
+    lo, hi = curves.ranges(first)
+    n_sections = n_xsecs - 1
+    if curve is None:
+        found = _straight_candidates(
+            curves, points, origins, u_axes, v_axes, first, second, is_open, eps, has_length
+        )
+        t_moves = onp.ones(len(found[0]), bool)  # Whether t is free where it is not at an end
+        i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves = found
+    else:
+        i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves, t_moves = _curved_candidates(
+            curve, curves, points, origins, u_axes, v_axes, normals, first, second, is_open, eps, has_length,
+            *curve_values,
+        )
+    p = points[i_point]
+
     ### For each patch, the closest of its candidates: written in the order of decreasing distance, the last wins
-    order = onp.argsort(-onp.linalg.norm(p - (a + w * along), axis=-1), kind="stable")
+    order = onp.argsort(-onp.linalg.norm(p - on_surface, axis=-1), kind="stable")
 
     def full(values, fill):  # From the candidates to (point, section, piece, ...)
         out = onp.full(
@@ -678,9 +731,10 @@ def _search(
         out[i_point[order], i_section[order], i_piece[order]] = values[order]
         return out
 
-    closest = full(a + w * along, 0.0)
-    distance = full(onp.linalg.norm(p - (a + w * along), axis=-1), onp.inf)
+    closest = full(on_surface, 0.0)
+    distance = full(onp.linalg.norm(p - on_surface, axis=-1), onp.inf)
     moves = full(moves, 0.0) > 0
+    t_moves = full(t_moves, 1.0) > 0
     param, t, normal, mirrored = (
         full(param, 0.0),
         full(t, 0.0),
@@ -861,7 +915,9 @@ def _search(
         & (result[:, 0] < hi_flat[best])
         & moves.reshape(len(points), -1)[rows, best]
     )
-    result[:, 3] = (result[:, 1] > 0) & (result[:, 1] < 1)
+    result[:, 3] = (
+        (result[:, 1] > 0) & (result[:, 1] < 1) & t_moves.reshape(len(points), -1)[rows, best]
+    )
     result[:, 4] = sign
     if faces:
         result[rows, _COLUMNS + n_patches + face_xsecs[face]] = is_face
@@ -887,10 +943,13 @@ def _search(
 ### The distance, in the library of the inputs
 
 
-def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, second):
+def _closest(
+    curves, points, info, origins, u_axes, v_axes, normals, first, second, curve=None, curve_arrays=()
+):
     """
     The signed distance from the closest point that `_search()` found, after one more step of Newton's method there,
-    in the library of the inputs. (The step is zero, but its derivatives are not.)
+    in the library of the inputs. (The step is zero, but its derivatives are not.) With `curve` (a `_Curve`) and its
+    arrays (coefficients, values, data of the curves), its curved intervals are curved patches.
     """
     n_sections, n_pieces = np.shape(first)[:2]
     n_patches = n_sections * n_pieces
@@ -942,11 +1001,51 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
         + d_along * sp * st
     )
     to_side = sign * square_root(_dot(closest - points, closest - points))
+    if curve is not None:
+        to_side = np.where(
+            patch @ onp.repeat(curve.curved, n_pieces).astype(float) > 0,
+            sign * _to_curved_patch(curve, curves, points, patch, param, t, free_param, free_t, *curve_arrays),
+            to_side,
+        )
     face_normal = face @ normals
     height = _dot(points - face @ origins, face_normal)
     on_face = np.sum(face, axis=-1) > 0
     distance = np.where(on_face, face_sign * height, to_side)
     return distance
+
+
+def _to_curved_patch(curve, curves, points, patch, param, t, free_param, free_t, coefficients, values, data):
+    """The distance to the closest point of a curved patch, after one more step of Newton's method; see `_closest()`."""
+    n_sections, n_xsecs = len(curve.curved), len(curve.curved) + 1
+    n_pieces = np.shape(patch)[-1] // n_sections
+    sections = onp.repeat(onp.arange(n_sections), n_pieces)  # Of each patch
+    pieces = onp.tile(onp.arange(n_pieces), n_sections)
+
+    gathered_values = [
+        (patch @ onp.eye(n_xsecs)[curve.slots[sections, k]]) @ values for k in range(4)
+    ]
+    coefficient = (patch @ onp.eye(n_sections)[sections]) @ coefficients
+    if curve.shared:
+        curve_data = patch @ np.reshape(data, (n_sections * n_pieces, -1))
+    else:
+        flat = np.reshape(data, (n_xsecs * n_pieces, -1))
+        curve_data = [
+            (patch @ onp.eye(n_xsecs * n_pieces)[curve.slots[sections, k] * n_pieces + pieces]) @ flat
+            for k in range(4)
+        ]
+    P, Pp, Pt, Ppp, Ppt, Ptt = _curved_patch(curve, curves, coefficient, gathered_values, curve_data, param, t)
+    offset = P - points
+    g_param, g_t = _dot(offset, Pp), _dot(offset, Pt)
+    h_pp = _dot(Pp, Pp) + _dot(offset, Ppp)
+    h_pt = _dot(Pp, Pt) + _dot(offset, Ppt)
+    h_tt = _dot(Pt, Pt) + _dot(offset, Ptt)
+    both = free_param * free_t
+    det = nonzero(h_pp * h_tt - h_pt**2)
+    step_param = np.where(both > 0, (h_pt * g_t - h_tt * g_param) / det, free_param * -g_param / nonzero(h_pp))
+    step_t = np.where(both > 0, (h_pt * g_param - h_pp * g_t) / det, free_t * -g_t / nonzero(h_tt))
+    sp, st = step_param[..., None], step_t[..., None]
+    closest = P + Pp * sp + Pt * st + Ppp * sp**2 / 2 + Ppt * sp * st + Ptt * st**2 / 2
+    return square_root(_dot(closest - points, closest - points))
 
 
 def signed_distance_to_loft(points, loft, split_ends=False):
@@ -965,12 +1064,24 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     shape = np.shape(points)[:-1]
     flat = np.reshape(points, (-1, 3))
 
+    curve = loft.curve
+    curve_arrays = () if curve is None else (curve.coefficients, curve.values)
+
     def search(*values):
+        curve_values = ()
+        if curve is not None:  # Its coefficients and values, and the data of its curves
+            *values, coefficients, curve_numbers = values
+            curve_values = (coefficients, curve_numbers, values[5 if curve.shared else 7])
         with onp.errstate(
             all="ignore"
         ):  # Of branches of `np.where()` that do not count
             return _search(
-                loft.curves, *values, loft.has_length, with_ends=not split_ends
+                loft.curves,
+                *values,
+                loft.has_length,
+                with_ends=not split_ends,
+                curve=curve,
+                curve_values=curve_values,
             )
 
     inputs = [
@@ -978,12 +1089,17 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         *arrays,
         loft.curves.xsec_data(),
         loft.is_open * onp.ones(1),
-        _precision(flat, *arrays) * onp.ones(1),
+        _precision(flat, *arrays, *curve_arrays) * onp.ones(1),
+        *curve_arrays,
     ]
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
-    distance = _closest(loft.curves, flat, info, *arrays)
+    if curve is None:
+        distance = _closest(loft.curves, flat, info, *arrays)
+    else:
+        data = first if curve.shared else loft.curves.xsec_data()
+        distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
     if not split_ends:
         return np.reshape(distance, shape)
 
@@ -1040,6 +1156,11 @@ def _check_end_planes(loft, sections):
         samples,
     )
     points = onp.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)])
+    if loft.curve is not None:  # And of the curve between them, which can bulge beyond an end's plane
+        curve = loft.curve
+        data = first if curve.shared else loft.curves.xsec_data()
+        numbers = [onp.asarray(get_value(x), float) for x in (curve.coefficients, curve.values, data)]
+        points = onp.concatenate([points, _curve_points(curve, loft.curves, *numbers, lo, hi, 4 * _SAMPLES, 17)])
     tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
     is_open = bool(onp.asarray(get_value(loft.is_open)))
     for i, j, which in (
@@ -1073,6 +1194,8 @@ def _precision(*arrays):
 
             if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
                 eps = max(eps, float(torch.finfo(dtype).eps))
+        except ValueError:  # Integers, which count as float64
+            pass
     return eps
 
 
@@ -1202,11 +1325,11 @@ class _Loft:
     Parameters: `origins`, `u_axes`, `v_axes` (cross-section, 3): a point (u, v) of a curve is at
     `origin + u * u_axis + v * v_axis`. `normals` (cross-section, 3): of the planes, along the loft. `curves`: an
     `_Airfoils` or `_Superellipses`. `has_length` (section,): False for a step. `is_open`: whether the loft goes on
-    before its first cross-section, as a wing does in its mirror image.
+    before its first cross-section, as a wing does in its mirror image. `curve`: for a smooth loft, a `_Curve`.
     """
 
     def __init__(
-        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False
+        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False, curve=None
     ):
         self.origins, self.u_axes, self.v_axes, self.normals = (
             origins,
@@ -1219,6 +1342,7 @@ class _Loft:
             onp.asarray(has_length, bool),
             is_open,
         )
+        self.curve = curve
 
 
 def _patch_points(curves, frames_a, frames_b, data_a, data_b, param):
@@ -1239,3 +1363,529 @@ def _patch_points(curves, frames_a, frames_b, data_a, data_b, param):
             )
         )
     return out
+
+
+### Curved patches, of smooth lofts
+
+
+class _Curve:
+    """
+    The curved intervals of a smooth loft (`loft="smooth"`; see `aerosandbox.geometry._loft`). There, the surface is
+    the limit of its straight pieces, which the analyses see: at the fraction t of an interval, the cross-section is
+    placed and sized as the cross-sections of the pieces are, by the curve's blend of the numbers of the sections
+    around it, and its axes made unit vectors again (the frame-based surface). A point of it is
+
+        P(p, t) = O(t) + A(p, t) U(t) + B(p, t) V(t),
+
+    with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
+    blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
+    blends them. (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
+    curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
+
+    Parameters
+    ----------
+    kind : "wing" or "fuselage".
+    curved : (section,) which intervals curve, numbers.
+    coefficients : (section, 16): of interval i, the factors of the Hermite basis functions (`_loft.hermite_bases()`)
+        in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none).
+    values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)) in its
+        frames' terms, the chord, the direction of the untwisted chord, and `Wing._span_sign()`; of a fuselage, the center, unit normal, up direction (zero if
+        `has_up` is False), half width, and half height.
+    shared : whether the cross-sections have one curve (the same airfoil or shape): then (A, B) depends on p only.
+    """
+
+    def __init__(self, kind, curved, coefficients, values, shared, has_up=False):
+        self.kind, self.curved = kind, onp.asarray(curved, bool)
+        self.coefficients, self.values = coefficients, values
+        self.shared, self.has_up = bool(shared), bool(has_up)
+        n_sections = len(self.curved)
+        self.slots = onp.clip(
+            onp.arange(n_sections)[:, None] - 1 + onp.arange(4), 0, n_sections
+        )  # The cross-sections of each interval's weights
+
+
+def _cross(a, b):
+    a0, a1, a2 = (a[..., i] for i in range(3))
+    b0, b1, b2 = (b[..., i] for i in range(3))
+    return np.stack([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0], axis=-1)
+
+
+def _unit(a, a1, a2):
+    """a / |a| and its first and second derivatives, from those of a."""
+    r = nonzero(square_root(_dot(a, a)))[..., None]
+    n = a / r
+    r1 = _dot(n, a1)[..., None]
+    n1 = (a1 - n * r1) / r
+    n2 = (a2 - 2 * n1 * r1 - n * (_dot(n1, a1) + _dot(n, a2))[..., None]) / r
+    return n, n1, n2
+
+
+def _product(f, g):
+    """The derivatives of f * g (f scalars (...), g vectors (..., 3), or both vectors, crossed), orders 0 to 2."""
+    times = _cross if np.ndim(f[0]) == np.ndim(g[0]) else (lambda x, y: x[..., None] * y)
+    return [
+        times(f[0], g[0]),
+        times(f[1], g[0]) + times(f[0], g[1]),
+        times(f[2], g[0]) + 2 * times(f[1], g[1]) + times(f[0], g[2]),
+    ]
+
+
+def _curve_frames(curve, coefficients, values, t):
+    """
+    The cross-section at t of curved intervals: its origin and axes, and if not `shared`, the share of each of the 4
+    cross-sections' curves, each with its first and second derivatives by t; see `_curved_patch()`.
+    """
+    from aerosandbox.geometry._loft import hermite_bases
+
+    bases = [hermite_bases(t, d) for d in range(4)]
+    w = [  # Of each order of derivative by t, of each cross-section
+        [sum(coefficients[..., 4 * k + b] * basis[b] for b in range(4)) for k in range(4)]
+        for basis in bases
+    ]
+
+    def mix(d, columns):
+        return sum(w[d][k][..., None] * values[k][..., columns] for k in range(4))
+
+    def mix1(d, column):
+        return sum(w[d][k] * values[k][..., column] for k in range(4))
+
+    origin = [mix(d, slice(0, 3)) for d in range(3)]
+    if curve.kind == "wing":
+        x = values[0][..., 6:9]  # The direction of the untwisted chord
+        # The span direction follows the leading edge, in the plane normal to x, toward +y as the wing's frames
+        span = [mix(d, slice(0, 3)) for d in range(1, 4)]
+        span = [values[0][..., 9:10] * s for s in _unit(*(s - _dot(s, x)[..., None] * x for s in span))]
+        normal = [_cross(x, s) for s in span]
+        cx, cz = ([mix1(d, column) for d in range(3)] for column in (3, 4))
+        zero = 0 * x
+        xs = [x, zero, zero]
+        u_axis = [a - b for a, b in zip(_product(cx, xs), _product(cz, normal))]
+        v_axis = [a + b for a, b in zip(_product(cx, normal), _product(cz, xs))]
+    else:
+        x_axis = _unit(*(mix(d, slice(3, 6)) for d in range(3)))
+        if curve.has_up:
+            up = [mix(d, slice(6, 9)) for d in range(3)]
+            along = _product([_dot(up[0], x_axis[0]),
+                              _dot(up[1], x_axis[0]) + _dot(up[0], x_axis[1]),
+                              _dot(up[2], x_axis[0]) + 2 * _dot(up[1], x_axis[1]) + _dot(up[0], x_axis[2])],
+                             x_axis)
+            z_axis = _unit(*(a - b for a, b in zip(up, along)))
+            y_axis = _product(z_axis, x_axis)
+        else:  # Horizontal, as in `_compute_frame_from_normal()`
+            horizontal = [np.stack([-a[..., 1], a[..., 0], 0 * a[..., 0]], axis=-1) for a in x_axis]
+            y_axis = _unit(*horizontal)
+            vertical = (_dot(horizontal[0], horizontal[0]) < 1e-20)[..., None]
+            y_axis = [np.where(vertical, onp.array([0.0, d == 0, 0.0]), y) for d, y in enumerate(y_axis)]
+            z_axis = _product(x_axis, y_axis)
+        u_axis = _product([mix1(d, 9) for d in range(3)], y_axis)
+        v_axis = _product([mix1(d, 10) for d in range(3)], z_axis)
+
+    share = None
+    if not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
+        chords = [values[k][..., 5] for k in range(4)]
+        s = [mix1(d, 5) for d in range(3)]
+        s0 = nonzero(s[0])
+        share = []
+        for k in range(4):
+            f0 = w[0][k] * chords[k] / s0
+            f1 = (w[1][k] * chords[k] - f0 * s[1]) / s0
+            f2 = (w[2][k] * chords[k] - 2 * f1 * s[1] - f0 * s[2]) / s0
+            share.append((f0, f1, f2))
+    return origin, u_axis, v_axis, share
+
+
+def _curved_patch(curve, curves, coefficients, values, data, param, t):
+    """
+    P(p, t) and its derivatives P_p, P_t, P_pp, P_pt, P_tt, (..., 3) each, at points of curved patches; see `_Curve`.
+    `coefficients` (..., 16) are those of the interval of each, `values` a list of 4 arrays (..., m), of its
+    cross-sections i - 1 to i + 2, and `data` the numbers of its curve: (..., numbers), or if not `shared`, a list of
+    4 of them.
+    """
+    origin, u_axis, v_axis, share = _curve_frames(curve, coefficients, values, t)
+
+    ### The curve, (A, B), and its derivatives by p and t
+    if share is None:
+        u, du, ddu, v, dv, ddv = curves.evaluate(data, None, 0, param)
+        zero = 0 * u
+        a = {(0, 0): u, (0, 1): du, (0, 2): ddu, (1, 0): zero, (1, 1): zero, (2, 0): zero}
+        b = {(0, 0): v, (0, 1): dv, (0, 2): ddv, (1, 0): zero, (1, 1): zero, (2, 0): zero}
+    else:
+        curves_k = [curves.evaluate(data[k], None, 0, param) for k in range(4)]
+        a, b = {}, {}
+        for out, offset in ((a, 0), (b, 3)):
+            for dt, dp in ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)):
+                out[dt, dp] = sum(share[k][dt] * curves_k[k][offset + dp] for k in range(4))
+
+    def term(c, axis, dt, dp):  # The derivative of c * axis, dt times by t and dp times by p
+        if dt == 0:
+            return c[0, dp][..., None] * axis[0]
+        if dt == 1:
+            return c[1, dp][..., None] * axis[0] + c[0, dp][..., None] * axis[1]
+        return c[2, 0][..., None] * axis[0] + 2 * c[1, 0][..., None] * axis[1] + c[0, 0][..., None] * axis[2]
+
+    def point(dt, dp):
+        out = term(a, u_axis, dt, dp) + term(b, v_axis, dt, dp)
+        return out + origin[dt] if dp == 0 else out
+
+    return point(0, 0), point(0, 1), point(1, 0), point(0, 2), point(1, 1), point(2, 0)
+
+
+def _gather_curve(curve, coefficients, values, data, sections, pieces):
+    """The numbers of `_curved_patch()` for patches (section, piece), in NumPy; `data` (cross-section or section,
+    piece, numbers): of the sections if `shared`, else of the cross-sections."""
+    slots = curve.slots[sections]
+    if curve.shared:
+        curve_data = data[sections, pieces]
+    else:
+        curve_data = [data[slots[:, k], pieces] for k in range(4)]
+    return coefficients[sections], [values[slots[:, k]] for k in range(4)], curve_data
+
+
+def _extent(curves, data):
+    """Bounds of |u| and |v| of the curves of `data` (..., numbers), for any parameter."""
+    if isinstance(curves, _Superellipses):
+        one = onp.ones(data.shape[:-1])
+        return one, one
+    k, m = curves.exponents.shape[1], curves.intervals
+    bounds = []
+    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
+        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
+        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
+    n = len(curves.binomials)
+    for c in range(2):  # Each power of sin and cos is at most 1; a spline's power s^n at most its interval's length^n
+        ### Except Kulfan's terms: weights times Bernstein polynomials, which sum to 1, times sin cos^2 <= 2 / 3^1.5
+        terms = data[..., c * k : (c + 1) * k]
+        bound = onp.sum(onp.abs(terms[..., n:]), axis=-1)
+        if n:
+            bound = bound + onp.max(onp.abs(terms[..., :n]) / curves.binomials, axis=-1) * 2 / 3**1.5
+        if m:
+            columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 7 + 4 * c)]
+            bound = bound + onp.max(sum(onp.abs(x) * lengths ** (3 - n) for n, x in enumerate(columns)), axis=-1)
+        bounds.append(bound)
+    return bounds[0], bounds[1]
+
+
+def _sag_bounds(curve, curves, coefficients, values, data, cells):
+    """
+    For each section and each of its `cells` pieces in t: a bound of how far the curved surface between the pieces'
+    cross-sections is from the straight piece between them, which interpolates it linearly in t at each parameter:
+    (1 / cells)^2 / 8 times a bound of |d^2 P / dt^2| on the piece (zero for straight sections). It holds rigorously:
+    each quantity is bounded on the piece, the blends of the cross-sections' numbers by their Taylor series from the
+    middle of the piece (exact, as they are cubic),
+    and unit vectors a / |a| from a lower bound m of |a| there: |(a/|a|)'| <= |a'| / m and |(a/|a|)''| <= (2 |a''| +
+    3 |a'|^2 / m) / m. Where m is not positive (an axis passes through zero), the bound is infinite.
+    """
+    from math import factorial
+
+    from aerosandbox.geometry._loft import hermite_bases
+
+    n_sections = len(curve.curved)
+    out = onp.zeros((n_sections, cells))
+    sections = onp.flatnonzero(curve.curved)
+    if len(sections) == 0:
+        return out
+    I, J = (x.ravel() for x in onp.meshgrid(sections, onp.arange(cells), indexing="ij"))
+    h = 0.5 / cells  # Half the width of a piece in t
+    tm = (J + 0.5) / cells
+    coef = coefficients[I]
+    vals = [values[curve.slots[I, k]] for k in range(4)]
+    w = [[sum(coef[:, 4 * k + b] * hermite_bases(tm, d)[b] for b in range(4)) for k in range(4)] for d in range(4)]
+    w_bound = [[sum(onp.abs(w[d + e][k]) * h**e / factorial(e) for e in range(4 - d)) for k in range(4)]
+               for d in range(4)]
+
+    def norm(x):
+        return onp.linalg.norm(x, axis=-1) if x.ndim > 1 else onp.abs(x)
+
+    def at_middle(d, columns):
+        return sum((w[d][k][:, None] if vals[k][:, columns].ndim > 1 else w[d][k]) * vals[k][:, columns]
+                   for k in range(4))
+
+    def bound(d, columns):  # Of the d-th derivative of a blend (cubic in t) on the piece, by its Taylor series
+        return sum(norm(at_middle(d + e, columns)) * h**e / factorial(e) for e in range(4 - d))
+
+    def lowest(derivatives):  # A lower bound of |a| on the piece, for a polynomial a, from its derivatives at the middle
+        return norm(derivatives[0]) - sum(norm(x) * h**e / factorial(e) for e, x in enumerate(derivatives) if e)
+
+    def product(f, g):
+        return f[0] * g[0], f[1] * g[0] + f[0] * g[1], f[2] * g[0] + 2 * f[1] * g[1] + f[0] * g[2]
+
+    def unit(a, m):
+        m = onp.where(m > 0, m, 0)
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            return 1.0 + 0 * m, a[1] / m, (2 * a[2] + 3 * a[1] ** 2 / m) / m
+
+    xyz = slice(0, 3)
+    if curve.kind == "wing":
+        x = vals[0][:, 6:9]
+
+        def project(v):
+            return v - onp.sum(v * x, -1, keepdims=True) * x
+
+        m = lowest([project(at_middle(d, xyz)) for d in (1, 2, 3)])
+        span = unit((None, bound(2, xyz), bound(3, xyz)), m)
+        cx, cz = ([bound(d, c) for d in range(3)] for c in (3, 4))
+        one = (1.0 + 0 * m, 0 * m, 0 * m)
+        u_axis = v_axis = tuple(a + b for a, b in zip(product(cx, one), product(cz, span)))
+        v_axis = tuple(a + b for a, b in zip(product(cx, span), product(cz, one)))
+    else:
+        normal = slice(3, 6)
+        m = lowest([at_middle(d, normal) for d in range(4)])
+        x_axis = unit((None, bound(1, normal), bound(2, normal)), m)
+        if curve.has_up:
+            ups = slice(6, 9)
+            up = tuple(bound(d, ups) for d in range(3))
+            b_bound = tuple(a + c for a, c in zip(up, product(product(up, x_axis), x_axis)))
+            a0 = at_middle(0, normal)
+            x0 = a0 / nonzero(onp.linalg.norm(a0, axis=-1, keepdims=True))
+            u0 = at_middle(0, ups)
+            m_b = onp.linalg.norm(u0 - onp.sum(u0 * x0, -1, keepdims=True) * x0, axis=-1) - h * b_bound[1]
+            z_axis = unit(b_bound, onp.where(m > 0, m_b, 0))
+            y_axis = product(z_axis, x_axis)
+        else:
+            horizontal = [at_middle(d, normal)[:, [1, 0]] for d in range(4)]
+            y_axis = unit((None, bound(1, normal), bound(2, normal)), onp.minimum(lowest(horizontal), m))
+            z_axis = product(x_axis, y_axis)
+        u_axis = product(tuple(bound(d, 9) for d in range(3)), y_axis)
+        v_axis = product(tuple(bound(d, 10) for d in range(3)), z_axis)
+
+    ### The curve's coordinates and their derivatives by t
+    if curve.shared:
+        extents = _extent(curves, data[I])
+        a = tuple(x for x in (onp.max(extents[0], -1), 0 * m, 0 * m))
+        b = tuple(x for x in (onp.max(extents[1], -1), 0 * m, 0 * m))
+    else:
+        m_s = lowest([at_middle(d, 5) for d in range(4)])
+        m_s = onp.where(m_s > 0, m_s, 0)
+        s1, s2 = bound(1, 5), bound(2, 5)
+        ### The shares sum to 1, so the curve is the section's own plus the shares of the differences from it
+        reference = data[curve.slots[I, 1]]
+        a, b = (list(onp.max(e, -1) for e in _extent(curves, reference)), [0 * m] * 2)
+        a, b = [a[0], 0 * m, 0 * m], [a[1], 0 * m, 0 * m]
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            for k in range(4):
+                c = onp.abs(vals[k][:, 5])
+                f0 = w_bound[0][k] * c / m_s
+                f1 = (w_bound[1][k] * c + f0 * s1) / m_s
+                f2 = (w_bound[2][k] * c + 2 * f1 * s1 + f0 * s2) / m_s
+                eu, ev = (onp.max(e, -1) for e in _extent(curves, data[curve.slots[I, k]] - reference))
+                a = [x + f * eu for x, f in zip(a, (f0, f1, f2))]
+                b = [x + f * ev for x, f in zip(b, (f0, f1, f2))]
+    with onp.errstate(invalid="ignore"):
+        second = (bound(2, xyz) + a[2] * u_axis[0] + 2 * a[1] * u_axis[1] + a[0] * u_axis[2]
+                  + b[2] * v_axis[0] + 2 * b[1] * v_axis[1] + b[0] * v_axis[2])
+    second = onp.where(onp.isfinite(second), second, onp.inf)
+    out[I, J] = (2 * h) ** 2 / 8 * second
+    return out
+
+
+def _curved_candidates(
+    curve, curves, points, origins, u_axes, v_axes, normals, first, second, is_open, eps, has_length,
+    coefficients, values, data,
+):
+    """
+    The closest points of the surface's patches that can be the closest of all, for a smooth loft: as
+    `_straight_candidates()`, on its curved sections too.
+
+    1. Each curved section is divided into `PIECES` straight pieces in t, between its cross-sections at t = j / PIECES.
+       Each piece interpolates the curved surface linearly in t at each parameter, so the two are within its bound
+       e (`_sag_bounds()`) of each other, point for point. The exact search of straight lofts,
+       `_straight_candidates()`, finds the closest point of the pieces, at distance d, and every piece that can be
+       within d + e_closest + e_piece: the smooth surface's closest point is within d + e_closest of the point, so
+       the piece over it is within that plus its own e.
+    2. From the closest point of each such piece, Newton's method on the curved surface (as in `_search()`, with t
+       at its closest for each p), in its box: t between the piece's cross-sections, and p between the samples of
+       the piece, and their neighbours, that can be within its distance plus twice its bound (where the curved
+       surface's closest point can be, as the piece is within the bound of it).
+    So the closest point is found whenever Newton's method, from the closest point of the piece over it, converges
+    to it within that box; its sign is that of the normal there, oriented once for each patch. (Where the surface
+    crosses itself, as in a bend tighter than the airfoil's half thickness, inside and outside are not defined: the
+    sign there is that of the sheet found.) (Where the curved surface is within e of the piece, its closest point is near the
+    piece's; Newton's method then converges there, as on a straight patch.) Straight sections are those of `_straight_candidates()`.
+    """
+    from aerosandbox.geometry._loft import PIECES
+
+    cells = PIECES
+    n_sections, n_pieces = len(has_length), first.shape[1]
+    curved = curve.curved
+    lo, hi = curves.ranges(first)
+    ### The pieces' cross-sections: the loft's own at the ends of its sections, the curve's in between
+    source, cell = [], []  # Of each piece: its section, and which piece of it (-1 for a straight section)
+    for i in range(n_sections):
+        source += [i] * (cells if curved[i] else 1)
+        cell += list(range(cells)) if curved[i] else [-1]
+    source, cell = onp.array(source), onp.array(cell)
+    inner = onp.flatnonzero(cell > 0)  # Pieces that start inside a curved section
+    ends = onp.append(source, n_sections)  # The loft's cross-section at the start of each piece, and the last
+    origins_p, u_p, v_p = (onp.array(x, float)[ends] for x in (origins, u_axes, v_axes))
+    if len(inner):
+        c, v, _ = _gather_curve(curve, coefficients, values, data, source[inner], onp.zeros(len(inner), int))
+        o, u, w, share = _curve_frames(curve, c, v, cell[inner] / cells)
+        origins_p[inner], u_p[inner], v_p[inner] = o[0], u[0], w[0]
+    ### The curves' data at each end of each piece
+    first_p = first[source].copy()
+    second_p = second[source].copy()
+    if not curve.shared and len(inner):  # The blend of the cross-sections' curves at t
+        blended = sum(share[k][0][:, None, None] * data[curve.slots[source[inner], k]] for k in range(4))
+        first_p[inner] = blended
+        second_p[inner - 1] = blended
+    has_length_p = has_length[source]
+    sags = _sag_bounds(curve, curves, coefficients, values, data, cells)
+    slack = onp.where(cell >= 0, sags[source, onp.maximum(cell, 0)], 0.0)
+    found = _straight_candidates(
+        curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
+    )
+    i_point, i_row, i_piece, param, t, on_surface, normal, mirrored, moves, lines, samples, spacing = found
+    distance = onp.linalg.norm(points[i_point] - on_surface, axis=-1)
+    ### The closest of the pieces, and which pieces can be over the smooth surface's closest point
+    best = onp.full(len(points), onp.inf)
+    onp.minimum.at(best, i_point, distance)
+    margin = onp.zeros(len(points))
+    is_best = distance == best[i_point]
+    onp.maximum.at(margin, i_point[is_best], slack[i_row[is_best]])
+    straight = cell[i_row] < 0
+    polish = ~straight & (distance - slack[i_row] <= best[i_point] + margin[i_point])
+    results = [
+        x[straight]
+        for x in (i_point, source[i_row], i_piece, param, t, on_surface, normal, mirrored, moves)
+    ]
+    results.append(onp.ones(onp.sum(straight), bool))
+
+    ### 2. Newton's method on the curved surface, from the closest point of each such piece, in its box
+    i_point, i_section, i_piece = i_point[polish], source[i_row[polish]], i_piece[polish]
+    j = cell[i_row[polish]]
+    lo_t, hi_t = j / cells, (j + 1) / cells
+    t = lo_t + t[polish] / cells
+    param = param[polish]
+    ### In p: the samples whose lines can be within the piece's distance plus twice its bound, and their neighbours
+    rows = i_row[polish]
+    near = (lines[i_point, rows, i_piece] - spacing[rows, i_piece][:, None]
+            <= (distance[polish] + 2 * slack[rows])[:, None])
+    k = onp.arange(_SAMPLES)
+    first_k = onp.maximum(onp.min(onp.where(near, k, _SAMPLES), axis=1) - 1, 0)
+    last_k = onp.minimum(onp.max(onp.where(near, k, -1), axis=1) + 1, _SAMPLES - 1)
+    first_k, last_k = onp.minimum(first_k, last_k), onp.maximum(first_k, last_k)
+    lo_c = onp.minimum(samples[rows, i_piece, first_k], param)
+    hi_c = onp.maximum(samples[rows, i_piece, last_k], param)
+    q = points[i_point]
+    c, v, d = _gather_curve(curve, coefficients, values, data, i_section, i_piece)
+
+    def at(index, param, t):
+        return _curved_patch(
+            curve, curves, c[index], [x[index] for x in v], d[index] if curve.shared else [x[index] for x in d],
+            param, t,
+        )
+
+    def safeguarded(x, slope, curvature, low, high, lo_x, hi_x, previous):
+        """
+        One step of the safeguarded Newton's method of `_search()`: the bracket, and the new x. Where the curvature is
+        not positive, the step bisects: so at a corner where the surface does not move with x (as at a corner of a
+        trailing-edge face, where the slope is a rounding error and the curvature negative), no step jumps away to a
+        false stationary point.
+        """
+        low = onp.where(slope < 0, onp.maximum(low, x), low)
+        high = onp.where(slope > 0, onp.minimum(high, x), high)
+        new = onp.clip(x - slope / onp.where(curvature > 0, curvature, 1), lo_x, hi_x)
+        bisect = (curvature <= 0) | (new < low) | (new > high) | (onp.abs(new - x) > previous / 2)
+        return onp.where(bisect, (low + high) / 2, new), low, high
+
+    def solve_t(index, param, t):
+        """t of the closest point in t at each parameter, in its piece, for the candidates `index`."""
+        t, low, high = t.copy(), lo_t[index], hi_t[index]
+        previous = onp.full(len(index), onp.inf)
+        active = onp.arange(len(index))
+        for _ in range(_STEPS):
+            if len(active) == 0:
+                break
+            x = t[active]
+            P, _, Pt, _, _, Ptt = at(index[active], param[active], x)
+            offset = P - q[index[active]]
+            slope = onp.sum(offset * Pt, -1)
+            curvature = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
+            new, low[active], high[active] = safeguarded(
+                x, slope, curvature, low[active], high[active], lo_t[index[active]], hi_t[index[active]], previous[active]
+            )
+            width = high[active] - low[active]
+            previous[active] = onp.abs(new - x)
+            t[active] = new
+            scale = _CONVERGED * (hi_t[index[active]] - lo_t[index[active]])
+            active = active[(onp.abs(new - x) > scale) & (width > scale)]
+        return t
+
+    def reduced(index, param, t):
+        """The slope and curvature of the distance in p, along the closest points in t."""
+        P, Pp, Pt, Ppp, Ppt, Ptt = at(index, param, t)
+        offset = P - q[index]
+        h_pp = onp.sum(Pp**2, -1) + onp.sum(offset * Ppp, -1)
+        h_pt = onp.sum(Pp * Pt, -1) + onp.sum(offset * Ppt, -1)
+        h_tt = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
+        free_t = (t > lo_t[index]) & (t < hi_t[index]) & (h_tt > 0)
+        curvature = h_pp - onp.where(free_t, h_pt**2 / nonzero(h_tt), 0)
+        return onp.sum(offset * Pp, -1), curvature, Pp
+
+    everything = onp.arange(len(param))
+    t = solve_t(everything, param, t)
+    low, high = lo_c.copy(), hi_c.copy()
+    previous = onp.full(len(param), onp.inf)
+    active = everything
+    for _ in range(_STEPS):
+        if len(active) == 0:
+            break
+        x = param[active]
+        slope, curvature, tangent = reduced(active, x, t[active])
+        new, low[active], high[active] = safeguarded(
+            x, slope, curvature, low[active], high[active], lo_c[active], hi_c[active], previous[active]
+        )
+        width = high[active] - low[active]
+        previous[active] = onp.abs(new - x)
+        param[active] = new
+        t[active] = solve_t(active, new, t[active])
+        scale = _CONVERGED * (hi_c[active] - lo_c[active])
+        active = active[(onp.abs(new - x) > scale) & (width > scale)]
+
+    ### At the closest point: whether p and t move (see `_search()`), and the normal
+    P, Pp, Pt, Ppp, Ppt, Ptt = at(everything, param, t)
+    offset = P - q
+    h_pp = onp.sum(Pp**2, -1) + onp.sum(offset * Ppp, -1)
+    h_pt = onp.sum(Pp * Pt, -1) + onp.sum(offset * Ppt, -1)
+    h_tt = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
+    t_moves = h_tt > onp.sqrt(eps[0]) * onp.sum(Pt**2, -1)
+    free_t = (t > 0) & (t < 1) & t_moves
+    curvature = h_pp - onp.where(free_t, h_pt**2 / nonzero(h_tt), 0)
+    moves = (onp.sum(Pp**2, -1) > 0) & (curvature > onp.sqrt(eps[0]) * onp.sum(Pp**2, -1))
+    tangent = Pp
+    for other in (Ppp, Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
+        tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, other)
+    ### Oriented once for each patch, by which way its section runs through the planes of its cross-sections
+    ### (`_orientations()`): the normal of a smooth surface turns continuously, so where its inner skin runs backward
+    ### through those planes, as inside a tight bend, it still points out
+    sense = (_orientations(origins, u_axes, v_axes)[:, None] * curves.orientations[None, :])[i_section, i_piece]
+    normal = sense[:, None] * onp.cross(tangent, Pt)
+    normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
+    mirrored = onp.where(
+        ((i_section == 0) & (t == 0) & is_open)[:, None], normal * onp.array([1, -1, 1]), onp.nan
+    )
+    mine = (i_point, i_section, i_piece, param, t, P, normal, mirrored, moves, t_moves)
+    return tuple(onp.concatenate([x, y]) for x, y in zip(results, mine))
+
+
+def _curve_points(curve, curves, coefficients, values, data, lo, hi, n_p, n_t):
+    """Points of the curved patches, at `n_p` parameters and `n_t` values of t of each, (..., 3)."""
+    sections = onp.flatnonzero(curve.curved)
+    shape = (len(sections), lo.shape[1], n_p, n_t)
+    i_sec, i_piece, k, m = (x.ravel() for x in onp.indices(shape))
+    samples = lo[sections[i_sec], i_piece] + k / (n_p - 1) * (hi - lo)[sections[i_sec], i_piece]
+    gathered = _gather_curve(curve, coefficients, values, data, sections[i_sec], i_piece)
+    return _curved_patch(curve, curves, *gathered, samples, m / (n_t - 1))[0]
+
+
+def _curve_coefficients(h2, curved, n_sections):
+    """The coefficients of `_Curve`, (section, 16), from the arguments of `_loft.weights()`."""
+    from aerosandbox.geometry._loft import coefficients
+
+    rows = []
+    for i in range(n_sections):
+        c = coefficients(h2, curved, i)
+        row = [c.get(i - 1 + k, [0.0] * 4)[b] for k in range(4) for b in range(4)]
+        rows.append(np.stack([np.array(x, float) if onp.isscalar(x) else x for x in row]))
+    return np.stack(rows)

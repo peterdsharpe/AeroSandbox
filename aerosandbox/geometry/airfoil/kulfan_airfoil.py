@@ -1421,13 +1421,14 @@ class KulfanAirfoil(Airfoil):
             + b_fraction * foil_b.leading_edge_weight,
             TE_thickness=a_fraction * foil_a.TE_thickness
             + b_fraction * foil_b.TE_thickness,
-            # Almost always, both are the same. Then, they stay numbers, also for a fraction of PyTorch or JAX.
+            # Almost always, both are the same. Then, they stay numbers, also for a fraction of PyTorch or JAX. Otherwise,
+            # the form a + f (b - a) is exact for fractions outside [0, 1] too, as on the curve of a smooth loft.
             N1=foil_a.N1
             if foil_a.N1 == foil_b.N1
-            else a_fraction * foil_a.N1 + b_fraction * foil_b.N1,
+            else foil_a.N1 + b_fraction * (foil_b.N1 - foil_a.N1),
             N2=foil_a.N2
             if foil_a.N2 == foil_b.N2
-            else a_fraction * foil_a.N2 + b_fraction * foil_b.N2,
+            else foil_a.N2 + b_fraction * (foil_b.N2 - foil_a.N2),
         )
 
 
