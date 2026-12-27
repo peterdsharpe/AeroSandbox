@@ -6073,12 +6073,6 @@
     ],
     "aerosandbox/geometry/test_geometry/test_signed_distance.py": [
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 20,
-        "endColumn": 85,
-        "lineCount": 1
-      },
-      {
         "rule": "missing-union-attribute",
         "startColumn": 11,
         "endColumn": 23,

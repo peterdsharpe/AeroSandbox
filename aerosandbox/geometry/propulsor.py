@@ -177,7 +177,9 @@ class Propulsor(AeroSandboxObject):
         """
         return self.xsec_area() * self.length
 
-    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+    def signed_distance(
+        self, points: ArrayLike, split_ends: bool = False
+    ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the propulsor, and negative inside.
 
@@ -188,11 +190,16 @@ class Propulsor(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
+        split_ends : bool
+            For fitting things inside: instead, an array (..., 3) of three signed distances: to the cylinder of its
+            radius (its side wall, extended past its ends), and to the planes of its two ends, at `xyz_c` and at
+            `length` along `xyz_normal`, each positive on the side away from the body. Inside, their maximum is the
+            distance, and each is smooth at the rims. See `Wing.signed_distance()`.
 
         Returns
         -------
         np.ndarray
-            The distances [m], as an array of shape (...).
+            The distances [m], as an array of shape (...), or (..., 3) with `split_ends`.
         """
         vectors = _as_points(points) - self.xyz_c
         axis = self.xyz_normal / np.linalg.norm(self.xyz_normal)
@@ -201,6 +208,8 @@ class Propulsor(AeroSandboxObject):
         half_length = self.length / 2
         ### In the plane through the axis, the distance to a rectangle (a line, without a length)
         side, end = r - self.radius, np.abs(x - half_length) - half_length
+        if split_ends:
+            return np.stack([side, -x, x - self.length], axis=-1)
         return np.where(
             (side > 0) & (end > 0),
             square_root(np.maximum(side, 0) ** 2 + np.maximum(end, 0) ** 2),

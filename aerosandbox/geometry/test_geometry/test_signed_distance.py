@@ -73,7 +73,8 @@ def test_points_where_a_whole_circle_is_closest():
     depth = torch.as_tensor(sphere.signed_distance(np.adopt(center)))
     depth.sum().backward()
     assert depth.item() == pytest.approx(-1, abs=2e-3)
-    assert center.grad is not None and center.grad.norm().item() == pytest.approx(1)
+    assert center.grad is not None
+    assert center.grad.norm().item() == pytest.approx(1)
 
 
 def test_superellipse_near_its_tips():
@@ -109,7 +110,11 @@ def test_gradient_near_the_axis():
         tube = asb.Fuselage(
             xsecs=[
                 asb.FuselageXSec(
-                    torch.stack([torch.tensor(x, dtype=dtype), center[0], center[1]]),
+                    np.adopt(
+                        torch.stack(
+                            [torch.tensor(x, dtype=dtype), center[0], center[1]]
+                        )
+                    ),
                     radius=0.3,
                 )
                 for x in (0.0, 4.0)
@@ -119,6 +124,162 @@ def test_gradient_near_the_axis():
         assert point.grad is not None and center.grad is not None
         assert point.grad.numpy().ravel() == pytest.approx(direction, abs=tolerance)
         assert center.grad.numpy() == pytest.approx(-direction[1:], abs=tolerance)
+
+
+def _parts_with_ends():
+    F = asb.FuselageXSec
+    airfoil = asb.KulfanAirfoil("naca2412")
+    wing_xsecs = [
+        asb.WingXSec([0, 0, 0], 1, twist_deg=2, airfoil=airfoil),
+        asb.WingXSec([0.3, 2, 0.2], 0.5, twist_deg=-2, airfoil=airfoil),
+    ]
+    return {
+        "fuselage": asb.Fuselage(
+            xsecs=[
+                F([0, 0, 0], width=0.4, height=0.3),
+                F([1, 0, 0.1], width=0.8, height=0.7, shape=2.5),
+                F([3, 0, 0.1], width=0.5, height=0.5),
+            ]
+        ),
+        "closed nose": asb.Fuselage(
+            xsecs=[
+                F([0, 0, 0], radius=0),
+                F([0.5, 0, 0], radius=0.4),
+                F([3, 0, 0], radius=0.2),
+            ]
+        ),
+        "wing": asb.Wing(xsecs=wing_xsecs),
+        "symmetric wing": asb.Wing(symmetric=True, xsecs=wing_xsecs),
+        "propulsor": asb.Propulsor(
+            xyz_c=[0, 0, 0], xyz_normal=[1, 0, 0], radius=0.5, length=1
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", list(_parts_with_ends()))
+def test_split_ends(name):
+    """Inside, the maximum of the three is the distance; outside, it has its sign."""
+    part = _parts_with_ends()[name]
+    low, high = (
+        ([-0.3, -2.3, -0.3], [1.5, 2.3, 0.4])
+        if "wing" in name
+        else ([-0.5, -0.5, -0.5], [3.2, 0.5, 0.5])
+    )
+    points = onp.random.default_rng(3).uniform(low, high, (1500, 3))
+    d = part.signed_distance(points)
+    split = part.signed_distance(points, split_ends=True)
+    assert split.shape == (1500, 3)
+    inside = d < 0
+    assert inside.sum() > 20
+    assert split.max(axis=-1)[inside] == pytest.approx(d[inside], abs=1e-12)
+    assert onp.all(split.max(axis=-1)[d > 1e-12] > 0)
+
+
+def test_split_ends_derivatives_beside_the_rim():
+    """Inside, on both sides of where the closest point switches from the end face to the side wall: each of the three
+    is smooth, with exact derivatives by the points and by the geometry."""
+    torch = pytest.importorskip("torch")
+
+    def split(q, points):
+        body = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec([0, 0, 0], width=q[0], height=q[1]),
+                asb.FuselageXSec([q[2], 0, 0], width=0.8, height=0.6, shape=2.5),
+            ]
+        )
+        return body.signed_distance(points, split_ends=True)
+
+    q0 = onp.array([0.5, 0.4, 2.0])
+    ### Near the nose's rim (at y = 0.25 for x = 0): closer to the face, then closer to the wall
+    points = onp.array([[0.02, 0.2, 0.01], [0.06, 0.2, 0.01], [0.04, 0.21, -0.02]])
+    q = torch.tensor(q0, requires_grad=True)
+    p = torch.tensor(points, requires_grad=True)
+    torch.as_tensor(split(np.adopt(q), np.adopt(p))).sum().backward()
+    h = 1e-6
+    by_q = [
+        (split(q0 + h * e, points).sum() - split(q0 - h * e, points).sum()) / 2 / h
+        for e in onp.eye(3)
+    ]
+    by_p = sum(
+        onp.outer(
+            [
+                (
+                    split(q0, points + h * e)[i].sum()
+                    - split(q0, points - h * e)[i].sum()
+                )
+                / 2
+                / h
+                for i in range(3)
+            ],
+            e,
+        )
+        for e in onp.eye(3)
+    )
+    assert q.grad is not None and p.grad is not None
+    assert q.grad.numpy() == pytest.approx(by_q, abs=1e-6)
+    assert p.grad.numpy() == pytest.approx(by_p, abs=1e-6)
+
+
+def test_split_ends_needs_the_part_on_one_side_of_its_end_planes():
+    """Where a wing turns back by more than 90 degrees, the three would call points inside it outside: an error."""
+    airfoil = asb.KulfanAirfoil("naca0012")
+    c_wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz, chord, airfoil=airfoil)
+            for xyz, chord in [
+                ([0, 0.3, 0], 1),
+                ([0.2, 1.5, 0], 0.6),
+                ([0.3, 1.5, 0.4], 0.5),
+                ([0.4, 1.0, 0.4], 0.4),
+            ]
+        ]
+    )
+    winglet_canted_in = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz, chord, airfoil=airfoil)
+            for xyz, chord in [
+                ([0, 0, 0], 1),
+                ([0.3, 1.5, 0], 0.6),
+                ([0.6, 1.25, 0.43], 0.3),
+            ]
+        ]
+    )
+    for wing in (c_wing, winglet_canted_in):
+        assert wing.signed_distance(onp.zeros((1, 3))).shape == (1,)
+        with pytest.raises(ValueError, match="one side of the plane"):
+            wing.signed_distance(onp.zeros((1, 3)), split_ends=True)
+
+
+def test_ends_without_area_are_outside():
+    """Beyond an end that is a line (of zero height or width), a point, or a plate, nothing is inside."""
+    F = asb.FuselageXSec
+    ends = [
+        F([2, 0, 0], width=0.6, height=0),
+        F([2, 0, 0], width=0, height=0.6),
+        F([2, 0, 0], radius=0),
+    ]
+    points = onp.random.default_rng(4).uniform(
+        [2, -0.5, -0.5], [2.6, 0.5, 0.5], (3000, 3)
+    )
+    for end in ends:
+        body = asb.Fuselage(xsecs=[F([0, 0, 0], width=0.5, height=0.4), end])
+        assert onp.all(body.signed_distance(points) > 0)
+    plate_tip = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, airfoil=asb.KulfanAirfoil("naca0012")),
+            asb.WingXSec([0.2, 2, 0], 0.6, airfoil=asb.Airfoil("naca0000")),
+        ]
+    )
+    beyond = onp.random.default_rng(5).uniform(
+        [-0.3, 2, -0.1], [1.2, 2.5, 0.1], (3000, 3)
+    )
+    assert onp.all(plate_tip.signed_distance(beyond) > 0)
+
+
+def test_airplane_does_not_split():
+    airplane = asb.Airplane(fuselages=[cylinder()])
+    with pytest.raises(TypeError, match="split"):
+        airplane.signed_distance(onp.zeros(3), split_ends=True)
 
 
 def test_sphere():
