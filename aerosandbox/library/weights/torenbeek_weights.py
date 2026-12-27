@@ -431,13 +431,13 @@ def mass_fuselage_simple(
     float
         The mass of the fuselage, in kg.
     """
-    widths = [xsec.width for xsec in fuselage.xsecs]
+    widths = np.array([xsec.width for xsec in fuselage.xsecs])
 
-    max_width = np.softmax(*widths, softness=np.mean(np.array(widths)) * 0.01)
+    max_width = np.softmax(widths, softness=np.mean(widths) * 0.01, axis=0)
 
-    heights = [xsec.height for xsec in fuselage.xsecs]
+    heights = np.array([xsec.height for xsec in fuselage.xsecs])
 
-    max_height = np.softmax(*heights, softness=np.mean(np.array(heights)) * 0.01)
+    max_height = np.softmax(heights, softness=np.mean(heights) * 0.01, axis=0)
 
     return (
         0.23
