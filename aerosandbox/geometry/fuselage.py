@@ -636,17 +636,15 @@ class Fuselage(AeroSandboxObject):
             The distances [m], as an array of shape (...), or (..., 3) with `split_ends`.
         """
 
-        if self.loft == "smooth" or self._curve is not None:
-            raise NotImplementedError(
-                f"The fuselage '{self.name}' has a smooth loft, whose signed distance is not implemented yet. Use that "
-                "of its straight pieces, `fuselage.subdivide_sections(n).signed_distance(points)`, which differs "
-                "from it by less as n grows (as 1 / n^2)."
-            )
+        if self._curve is not None:  # The pieces of a placed smooth fuselage: the distance to its curve
+            return self._curve.signed_distance(points, split_ends)
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
         from aerosandbox.geometry._signed_distance import (
+            _Curve,
+            _curve_coefficients,
             _Loft,
             _Superellipses,
             signed_distance_to_loft,
@@ -661,13 +659,39 @@ class Fuselage(AeroSandboxObject):
         normals, yg, zg = xsecs.compute_frame()
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
         known_steps = [np.known_value(step) for step in steps]
+        has_length = [k is None or bool(np.any(k != 0)) for k in known_steps]
+        curve = None
+        loft_curve = self._curve_of_loft()
+        if loft_curve is not None and any(loft_curve[1]):
+            curved = [c and h for c, h in zip(loft_curve[1], has_length)]
+            for i in [i for i, c in enumerate(curved) if c]:  # Its shape is that of the cross-sections around it
+                for j in range(max(i - 1, 0), min(i + 3, len(self.xsecs))):
+                    difference = np.known_value(xsecs.shape[j] - xsecs.shape[i])
+                    if difference is None or difference != 0:
+                        raise NotImplementedError(
+                            f"The signed distance of the smooth fuselage '{self.name}' needs the same shape in the "
+                            "cross-sections around a curved section. Make its sections creases (`crease=True`), or "
+                            "use its straight pieces, `fuselage.subdivide_sections(n).signed_distance(points)`."
+                        )
+            up = 0 * xsecs.xyz_c if xsecs.xyz_up is None else xsecs.xyz_up
+            curve = _Curve(
+                "fuselage",
+                curved,
+                _curve_coefficients(*loft_curve, len(self.xsecs) - 1),
+                np.concatenate(
+                    [xsecs.xyz_c, normals, up, xsecs.width[:, None] / 2, xsecs.height[:, None] / 2], axis=1
+                ),
+                shared=True,
+                has_up=xsecs.xyz_up is not None,
+            )
         loft = _Loft(
             origins=xsecs.xyz_c,
             u_axes=yg * xsecs.width[:, None] / 2,
             v_axes=zg * xsecs.height[:, None] / 2,
             normals=normals,
             curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
-            has_length=[k is None or np.any(k != 0) for k in known_steps],
+            has_length=has_length,
+            curve=curve,
         )
         return signed_distance_to_loft(points, loft, split_ends)
 
