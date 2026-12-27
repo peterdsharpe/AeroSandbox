@@ -1340,12 +1340,6 @@
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 19,
-        "endColumn": 27,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
         "startColumn": 8,
         "endColumn": 25,
         "lineCount": 1
@@ -4892,12 +4886,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 63,
         "endColumn": 68,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 20,
-        "endColumn": 45,
         "lineCount": 1
       },
       {
