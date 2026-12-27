@@ -5881,14 +5881,6 @@
         "lineCount": 1
       }
     ],
-    "aerosandbox/library/aerodynamics/test_aerodynamics/test_propulsion_turbofan.py": [
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 55,
-        "endColumn": 64,
-        "lineCount": 1
-      }
-    ],
     "aerosandbox/library/aerodynamics/test_aerodynamics/test_raymer_weights.py": [
       {
         "rule": "invalid-argument-type",
