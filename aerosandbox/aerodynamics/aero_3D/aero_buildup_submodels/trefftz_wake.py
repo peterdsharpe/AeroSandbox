@@ -114,6 +114,33 @@ def _hat_weights(x: Array, nodes: Array, clamp: bool = False) -> Array:
     return W
 
 
+def _hat_means(lower: Array, upper: Array, at: Array, nodes: Array) -> Array:
+    """
+    Matrix M with which M @ values is, for each interval [lower, upper] (a panel), the mean over it of what
+    `_hat_weights(x, nodes)` interpolates, moved to the point `at` inside it by its mean slope there: mean + (at - middle)
+    (f(upper) - f(lower)) / (upper - lower). So every node counts by how much of the interval its hats cover, and a linear
+    function of x gives its value at `at` exactly, as `_hat_weights(at, nodes)` does; its rows add up to 1. (Sampled at
+    `at` alone, nodes closer together than the intervals got almost no weight.) The mean of each hinge is that of
+    max(x - x_j, 0) outside its rounding, from the antiderivative x hinge(x) / 2: C-infinity, as the hinges are.
+    """
+    m = np.length(nodes)
+    eye = np.eye(m)
+    steps = (eye[1:] - eye[:-1]) / tall(nodes[1:] - nodes[:-1])
+    width = upper - lower
+    middle = (lower + upper) / 2
+    M = wide(eye[0]) + (tall(middle) - nodes[0]) @ steps[:1]
+    if m > 2:
+        widths = wide(_node_widths(nodes)[1:-1])
+
+        def antiderivative(x):
+            return x * _hinge(x, widths) / 2
+
+        means = (antiderivative(tall(upper) - wide(nodes[1:-1])) - antiderivative(tall(lower) - wide(nodes[1:-1]))) / tall(width)
+        M = M + means @ (steps[1:] - steps[:-1])
+    slope = (_hat_weights(upper, nodes) - _hat_weights(lower, nodes)) / tall(width)
+    return M + tall(at - middle) * slope
+
+
 def _stack(values: list, like: Array) -> Array:
     """A vector of these values, of the library of `like` (numbers stay a NumPy array)."""
     if all(np.is_number(v) for v in values):
@@ -386,7 +413,7 @@ class _WingPanels:
         if not self.n_splits:  # Today's weights: each side (or half) apart, over all its strips
             if wing.symmetric:
                 columns = onp.flatnonzero(strips["side"] == 1)
-                hat = _hat_weights(middle_positions, strip_positions[columns])
+                hat = _hat_means(edge_positions[:-1], edge_positions[1:], middle_positions, strip_positions[columns])
                 of_sides = [hat @ _placement(onp.flatnonzero(strips["side"] == s), n_strips).T for s in (1, -1)]
             else:
                 whole = [(onp.arange(k), onp.arange(n_strips))]
@@ -396,7 +423,9 @@ class _WingPanels:
 
                 def today_of(groups: list) -> Array:
                     return sum(
-                        _placement(rows, k) @ _hat_weights(middle_positions[rows], strip_positions[columns]) @ _placement(columns, n_strips).T
+                        _placement(rows, k)
+                        @ _hat_means(edge_positions[rows], edge_positions[rows + 1], middle_positions[rows], strip_positions[columns])
+                        @ _placement(columns, n_strips).T
                         for rows, columns in groups
                     )
 

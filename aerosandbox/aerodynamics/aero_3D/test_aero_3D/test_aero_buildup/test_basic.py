@@ -1030,19 +1030,10 @@ def test_neutral_point_with_a_tail_or_a_canard(x_tail, z_tail, avl):
     assert aero["x_np"] == pytest.approx(avl, abs=0.04)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Without candidate W (branch ab-w14), the wings' own lift slopes from the 3D-factor formula put x_np at "
-    "-0.575 to -0.578 against AVL's -0.5517 (the drawings agree within 0.003): the wash between them is right",
-)
-def test_canard_wash_on_a_wing_drawn_in_sections():
-    """
-    The canard of `test_neutral_point_with_a_tail_or_a_canard`, whose tip vortices cross the wing behind it, with the
-    same wing drawn in 1, 2 and 4 sections per side. The wash on each strip is its mean over the strip's half of its
-    section: so the strips tile the wing, and the wash next to the tip vortices counts once, wherever the sections end.
-    (Over intervals centered on the strips' Gauss points, the drawings' x_np spread over 0.036 chords, and one section
-    put it 0.033 chords ahead of AVL.) Converged AVL as in that test: -0.5517.
-    """
+@functools.cache
+def _x_np_of_canard_and_wing_in_sections(n: int) -> float:
+    """x_np of the canard and wing of `test_neutral_point_with_a_tail_or_a_canard`, with the wing drawn in n sections per
+    side (for `test_canard_wash_on_a_wing_drawn_in_sections`)."""
 
     def make_wing(x, half_span, chord, n):
         return asb.Wing(
@@ -1053,15 +1044,70 @@ def test_canard_wash_on_a_wing_drawn_in_sections():
             ],
         )
 
-    x_np = [
+    return float(
         asb.AeroBuildup(
             asb.Airplane(wings=[make_wing(0, 4, 1, n), make_wing(-3, 1.5, 0.6, 1)], s_ref=8, c_ref=1, b_ref=8, xyz_ref=[0, 0, 0]),
             asb.OperatingPoint(velocity=50, alpha_deg=3),
         ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["x_np"]
-        for n in (1, 2, 4)
-    ]
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Without candidate W (branch ab-w14), the wings' own lift slopes from the 3D-factor formula put x_np at "
+    "-0.571 to -0.578 against AVL's -0.5517: the wash between them is right",
+)
+def test_canard_wash_on_a_wing_drawn_in_sections():
+    """
+    The canard of `test_neutral_point_with_a_tail_or_a_canard`, whose tip vortices cross the wing behind it, with the
+    same wing drawn in 1, 2, 4 and 8 sections per side, against converged AVL as in that test: -0.5517. The wash on each
+    strip is its mean over the strip's half of its section: so the strips tile the wing, and the wash next to the tip
+    vortices counts once, wherever the sections end. (Over intervals centered on the strips' Gauss points, the drawings'
+    x_np spread over 0.036 chords, and one section put it 0.033 chords ahead of AVL.) Each of the lifting line's panels
+    takes the mean incidence of the strips under it (`trefftz_wake._hat_means`): sampled at the panels' points, the strips
+    of a wing in 8 sections got almost no weight in its lift, and x_np was 0.03 chords further ahead.
+    """
+    assert [_x_np_of_canard_and_wing_in_sections(n) for n in (1, 2, 4, 8)] == pytest.approx([-0.5517] * 4, abs=0.02)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The drawings in 1, 2, 4 and 8 sections spread by 0.0070 in x_np (xsmall; 0.0081 at medium), from 0.032 "
+    "(0.035) before each panel took the mean incidence of its strips. What is left is not traced: it comes before that "
+    "fix, with and without W, and the drawing that stands apart is n = 2 at xsmall (-0.5782 against -0.5712 to -0.5749) "
+    "but n = 1 at medium (-0.5523 against -0.5579 to -0.5604); candidates are the two strips per section, with the wash "
+    "of the canard's tip vortices over each strip's half of its section, and their transfer to the panels",
+)
+def test_canard_wash_on_a_wing_drawn_in_sections_does_not_depend_on_the_drawing():
+    """The x_np of `test_canard_wash_on_a_wing_drawn_in_sections` is the same, within 0.006 chords, however many sections
+    the wing is drawn in: the same wing."""
+    x_np = [_x_np_of_canard_and_wing_in_sections(n) for n in (1, 2, 4, 8)]
     assert max(x_np) - min(x_np) < 0.006
-    assert x_np == pytest.approx([-0.5517] * 3, abs=0.02)
+
+
+def test_panels_take_the_mean_incidence_of_the_strips_under_them():
+    """
+    Each panel of the wake's lifting line takes the incidence of the strips under it as its mean over the panel's width,
+    moved to the panel's point by its mean slope there (`trefftz_wake._hat_means`): so a linear incidence gives its
+    value at the point, as sampling there did, and every strip counts by how much of the panel it covers. Sampled at the
+    point alone, a panel over 4 strips gave two of them no weight at all. Against the mean of the linear interpolation by
+    a fine trapezoidal rule, with the panels' edges outside the roundings of the nodes (`_hat_weights`).
+    """
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _hat_means, _hat_weights
+
+    nodes = np.array([0.0, 0.11, 0.2, 0.26, 0.33, 0.5, 0.71, 0.8, 1.0])  # Strips, closer than the panels
+    edges = np.array([0.0, 0.3, 0.62, 1.0])
+    at = np.array([0.18, 0.47, 0.9])  # The panels' points, off their middles
+    M = _hat_means(edges[:-1], edges[1:], at, nodes)
+    assert np.sum(M, axis=1) == pytest.approx(1, abs=1e-14)
+    assert M @ (2 - 3 * nodes) == pytest.approx(2 - 3 * at, abs=1e-14)
+    for i in range(3):
+        x = np.linspace(edges[i], edges[i + 1], 20001)
+        W = np.stack([np.interp(x, nodes, row) for row in np.eye(len(nodes))], axis=1)
+        mean = np.sum((W[1:] + W[:-1]) / 2, axis=0) / (len(x) - 1)
+        slope = (W[-1] - W[0]) / (edges[i + 1] - edges[i])
+        assert M[i] == pytest.approx(mean + (at[i] - (edges[i] + edges[i + 1]) / 2) * slope, abs=1e-6)
+    assert np.sum(_hat_weights(at, nodes)[0] == 0) >= 2 and np.all(M[0][:4] > 0.05)
 
 
 def test_wing_with_a_step_and_a_tail():
