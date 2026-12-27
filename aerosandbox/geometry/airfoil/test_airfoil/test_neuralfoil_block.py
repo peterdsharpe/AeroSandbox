@@ -307,6 +307,31 @@ def test_nan(monkeypatch):
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
 
 
+def test_output_that_overflows(monkeypatch):
+    """
+    An optimizer may try an airfoil with Kulfan weights of about 900, where CD overflows to inf, and so do its slopes. Then
+    the derivatives of outputs that don't read CD stay finite, as in the graph of NeuralFoil.
+    """
+    weights = 3 * np.array([-6.6, -300, -247, -221, -213, -217, -225, -220])
+    x_value = np.r_[weights, -weights, 0, 30]
+
+    def aero(x):
+        airfoil = asb.KulfanAirfoil(
+            lower_weights=x[:8], upper_weights=x[8:16], leading_edge_weight=x[16]
+        )
+        return airfoil.get_aero_from_neuralfoil(
+            alpha_deg=x[17], Re=2e5, model_size="xsmall", include_360_deg_effects=False
+        )
+
+    def lift_and_confidence(opti, x):
+        return {k: aero(x)[k] for k in ("CL", "analysis_confidence")}
+
+    with np.errstate(over="ignore"):
+        assert np.isinf(aero(x_value)["CD"])
+    results = compare(monkeypatch, lift_and_confidence, x_value)
+    assert all(np.all(np.isfinite(result)) for result in results)
+
+
 def test_many_points(monkeypatch):
     """Many points go into several blocks, and their Hessians also work after the memory for them was freed."""
     model, x_value = operating_points, CASES[operating_points]
