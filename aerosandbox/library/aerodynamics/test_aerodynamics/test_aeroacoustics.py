@@ -182,9 +182,13 @@ def test_scaling():
 
 
 @pytest.mark.parametrize("library", ["numbers", "opti", "torch", "jax"])
-@pytest.mark.parametrize("alpha", [6.0, 9.0], ids=["attached", "stall blend"])
+@pytest.mark.parametrize(  # At Mach 0.147: separation noise begins at 0.80 deg, stall at 8.09 deg
+    "alpha",
+    [1.3, 6.0, 7.6, 12.0],
+    ids=["separation blend", "attached", "stall blend", "stalled"],
+)
 def test_exact_derivatives(library, alpha, request):
-    """The overall level of all mechanisms, against central differences, also within the C1 blend into stall."""
+    """The overall level of all mechanisms, against central differences, also within the blends of regimes."""
     f = aa.third_octave_band_centers(200, 20000)
 
     def overall(x):
@@ -232,7 +236,9 @@ def test_exact_derivatives(library, alpha, request):
         else:
             gradient = gradient_of(overall, x)
     assert onp.asarray(np.get_value(gradient)) == pytest.approx(
-        expected, rel=1e-5, abs=1e-7
+        expected,
+        rel=1e-5,
+        abs=1e-5,  # Central differences have errors of about 1e-6 here
     )
 
 
