@@ -611,6 +611,8 @@ class Fuselage(AeroSandboxObject):
         has_inside = not (np.is_number(density) and np.all(density == 0))
         has_skin = not all(np.is_number(x) and np.all(x == 0) for x in (areal_density, linear_density))
         name = f"Fuselage '{self.name}'"
+        if len(self.xsecs) < 2:
+            raise ValueError(f"{name} needs at least 2 cross-sections to have a mass.")
         moments = self._moments_of_curve() if self.loft == "smooth" else {}
         if moments:  # The inside, of the curved surface where it curves; the skin and the line, of the pieces
             from aerosandbox.geometry._loft import PIECES
