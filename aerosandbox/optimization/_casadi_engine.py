@@ -311,8 +311,9 @@ def _product(f, *factors):
 # sign of zero, which CasADi does not keep for a single zero either: a structural zero if the result is zero, and a stored
 # number otherwise. Products and quotients only with some arguments (see `_keeps_zeros()`).
 KEEP_ZEROS = set(
-    "add subtract negative positive multiply divide where maximum minimum absolute fabs sqrt square sin tan sinh tanh "
-    "arcsin arctan arcsinh arctanh floor ceil sign deg2rad radians rad2deg degrees".split()
+    "add subtract negative positive multiply divide where maximum minimum fmax fmin less greater absolute fabs sqrt square "
+    "power float_power hypot arctan2 sin tan sinh tanh arcsin arctan arcsinh arctanh floor ceil sign deg2rad radians rad2deg "
+    "degrees".split()
 )
 
 

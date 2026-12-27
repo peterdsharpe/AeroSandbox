@@ -216,8 +216,9 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
 
 
 SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])
-STEPS = "add subtract negative positive multiply divide maximum minimum absolute fabs sqrt square sin tan sinh tanh arcsin "
-STEPS += "arctan arcsinh arctanh floor ceil sign deg2rad radians rad2deg degrees power exp log cos arctan2 fmod hypot"
+STEPS = "add subtract negative positive multiply divide maximum minimum fmax fmin less greater absolute fabs sqrt square "
+STEPS += "power float_power hypot arctan2 sin tan sinh tanh arcsin arctan arcsinh arctanh floor ceil sign deg2rad radians "
+STEPS += "rad2deg degrees exp log cos fmod less_equal"
 
 
 @pytest.mark.parametrize("name", [*STEPS.split(), "where"])
