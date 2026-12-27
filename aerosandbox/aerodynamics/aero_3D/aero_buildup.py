@@ -1107,13 +1107,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # thin-airfoil theory, the lift is then that at the angle of attack of the three-quarter chord point (Pistolesi),
         # and the camber adds a moment about the quarter chord of -pi / 4 times the difference in angle of attack between
         # the two points (Katz and Plotkin, Low-Speed Aerodynamics, Sec. 5.3: A_1 of a linear camber slope). On a swept
-        # strip, the airfoil is the section normal to the quarter-chord line, whose half chord is this vector.
-        quarter_chord_direction = of_strips(strips.quarter_chord_direction)
-        half_chord_normal_to_sweep = (of_strips(strips.chord) / 2)[:, None] * (
-            xg - dot(xg, quarter_chord_direction)[:, None] * quarter_chord_direction
-        )
+        # strip, too, the point is at three quarters of the streamwise chord, at the strip's own span station, as in
+        # Weissinger's method and in vortex lattices (AVL). (The section normal to the quarter-chord line would take a
+        # pitch rate's effect by cos^2(sweep) only, and a roll rate's at a station (c / 2) sin(sweep) cos(sweep) inboard of
+        # the strip. AVL's lift of the chordwise part of a pitch rate follows the streamwise chord within 2% at 40 degrees
+        # of sweep.)
         velocity_of_rate_at_three_quarter_chord = np.cross(
-            half_chord_normal_to_sweep, of_points(rotation_g)
+            (of_strips(strips.chord) / 2)[:, None] * xg, of_points(rotation_g)
         )
 
         def magnitude_normal_to(vector, axis):
