@@ -296,6 +296,19 @@ class KulfanAirfoil(Airfoil):
 
     See `aerosandbox.geometry.airfoil.airfoil_families.get_kulfan_coordinates()` for references
     on the Kulfan (CST) parameterization.
+
+    Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
+    no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
+    there may be too small to lead out of it. So when the weights are variables, keep the sides apart wherever the
+    optimizer may go:
+
+    >>> import aerosandbox as asb
+    >>> opti = asb.Opti()
+    >>> airfoil = asb.KulfanAirfoil(
+    ...     upper_weights=opti.variable(init_guess=[0.2] * 8),
+    ...     lower_weights=opti.variable(init_guess=[-0.1] * 8),
+    ... )
+    >>> opti.subject_to(airfoil.local_thickness() > 0)  # At 101 stations from the leading to the trailing edge
     """
 
     TE_thickness: float = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
