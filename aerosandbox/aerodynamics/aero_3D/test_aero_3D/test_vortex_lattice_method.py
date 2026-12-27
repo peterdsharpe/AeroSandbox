@@ -446,6 +446,7 @@ def test_ground_effect_and_free_surface_match_avl(options, avl):
     assert aero["Cm"] == pytest.approx(avl["Cm"], abs=0.011)
 
 
+@pytest.mark.filterwarnings("ignore:Wing .* upside down")  # As in AeroSandbox 4, not 5.0
 def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
     """At zero angle of attack, a second airplane, mirrored about the ground, acts like the ground."""
     airplane = _airplane_above_ground()

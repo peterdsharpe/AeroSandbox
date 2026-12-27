@@ -1911,7 +1911,11 @@ class Wing(AeroSandboxObject):
         of these, see `_compute_frame_of_WingXSec()`.) A direction that depends on variables doesn't warn.
         """
         reference = _warned_upside_down.get(id(self))
-        if self.symmetric or (reference is not None and reference() is self):
+        if (
+            self.symmetric
+            or len(self.xsecs) < 2  # The analysis raises its own error
+            or (reference is not None and reference() is self)
+        ):
             return
         direction = self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le
         y, z = direction[1], direction[2]

@@ -139,6 +139,7 @@ def test_mirrored_airplane():
     ],
     ids=["wing on one side", "fin", "oblique wing"],
 )
+@pytest.mark.filterwarnings("ignore:Wing .* upside down")  # As in AeroSandbox 4, not 5.0
 def test_wing_drawn_from_its_other_end(points, chords):
     """
     The mirror image of a wing with `symmetric=False` must have mirrored results. Its cross-sections are in the opposite

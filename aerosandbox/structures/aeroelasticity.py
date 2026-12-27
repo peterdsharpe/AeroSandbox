@@ -1,3 +1,4 @@
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -10,6 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
 from aerosandbox.common import _Results, AeroSandboxObject, ImplicitAnalysis
 from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.geometry.wing import _warned_upside_down
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -500,6 +502,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 twist_deg=shape.twist_deg,
                 axis_x_over_c=self.axis_x_over_c,
             )
+            # It warns as the wing that was given, without the twist of the deformation, see `Wing._warn_if_upside_down()`
+            _warned_upside_down[id(wings[self.wing])] = weakref.ref(wings[self.wing])
         # The coefficients keep the reference values of the shape without loads
         airplane = self.airplane._with_fixed_references()
         airplane.wings = wings

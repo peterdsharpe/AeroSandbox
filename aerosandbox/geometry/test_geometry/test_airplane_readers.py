@@ -135,6 +135,7 @@ def test_AVL_control_surfaces(trainer):
     assert np.isclose(elevator.hinge_point, 0.55)  # From 0.6 to 0.5
 
 
+@pytest.mark.filterwarnings("ignore:Wing .* upside down")  # The file has one, see `Wing._warn_if_upside_down()`
 def test_AVL_options(trainer):
     """What only AVL uses goes to `asb.AVL`, and so into the file that it writes."""
     airplane, _ = trainer
@@ -1055,6 +1056,7 @@ def test_XFLR5_round_trip(tmp_path):
     assert asb.MassProperties.from_XFLR5(path).allclose(mass_props, atol=1e-5)
 
 
+@pytest.mark.filterwarnings("ignore:Wing .* upside down")  # The file has one, see `Wing._warn_if_upside_down()`
 def test_airplane_from_file_in_optimization(trainer):
     """
     An airplane from a file works like any other: here, IPOPT trims it with the elevator, and the
