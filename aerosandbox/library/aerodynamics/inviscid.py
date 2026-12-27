@@ -239,10 +239,13 @@ def optimal_taper_ratio(
     induced drag from the Trefftz plane) of planar, untwisted wings with a straight quarter-chord line and a NACA 0012
     section, at aspect ratios of 4 to 12, taper ratios of 0.2 to 1, and sweeps of 0 to -20 degrees. There, the span
     efficiency of `_inviscid_span_efficiency()`, relative to its own at zero sweep, is within 1.5% of that of the
-    vortex-lattice method (RMS 0.5%; 1.6% and 0.5% with each aspect ratio left out of the fit in turn). Beyond -20
-    degrees, this is extrapolated: at -40 degrees, it is up to 8.3% too high at low taper ratios. Near zero sweep, the
-    span efficiency changes faster with sweep than in the vortex-lattice method, 3 to 5 times as fast at a taper ratio
-    of 0.2, since the slope there is that of the fit for backwards-swept wings.
+    vortex-lattice method (RMS 0.5%; with the sweep clipped to zero, 4.6% and 1.2%), and the span efficiency itself is
+    as close as with the clip (RMS 2.1%). Beyond -20 degrees, this is extrapolated: at -40 degrees, it is up to 8.3% too
+    high at low taper ratios. Near zero sweep, the span efficiency changes faster with sweep than in the vortex-lattice
+    method, 3 to 5 times as fast at a taper ratio of 0.2, since the slope there is that of the fit for backwards-swept
+    wings. So trapezoidal wings with a straight leading edge and a taper ratio of 0.3 or less, which are swept forward
+    by a few degrees, get a span efficiency up to 5.0% low (with the clip, 3.3%). Only the value and the slope are
+    continuous at zero sweep, not the curvature.
 
     Parameters
     ----------

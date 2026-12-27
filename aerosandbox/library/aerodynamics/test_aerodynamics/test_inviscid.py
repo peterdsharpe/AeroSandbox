@@ -155,7 +155,8 @@ def test_optimal_taper_ratio():
         assert abs((e[2] - e[1]) / h) > 1e-3
 
     # The span efficiency of forward-swept wings, relative to that at zero sweep, against a converged vortex-lattice
-    # method (straight quarter-chord line, NACA 0012; the reflection of the fit about zero sweep is 7% off at taper 0.3)
+    # method (straight quarter-chord line, NACA 0012), within the fit's largest error from 0 to -20 degrees (1.5%). The
+    # reflection of the fit about zero sweep is 7% off at taper 0.3.
     for aspect_ratio, taper, sweep, e_ratio in [
         (10, 0.3, -10, 0.9890),
         (10, 0.3, -20, 0.9712),
@@ -167,7 +168,7 @@ def test_optimal_taper_ratio():
             _inviscid_span_efficiency(taper, aspect_ratio, sweep_deg=s)
             for s in (sweep, 0)
         ]
-        assert e / e_0 == pytest.approx(e_ratio, rel=0.01)
+        assert e / e_0 == pytest.approx(e_ratio, rel=0.015)
 
 
 def test_CL_over_Cl():
