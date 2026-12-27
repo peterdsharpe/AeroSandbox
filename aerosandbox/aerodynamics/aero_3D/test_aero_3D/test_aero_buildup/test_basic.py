@@ -2962,6 +2962,28 @@ def test_fins_on_two_tails_in_any_order():
         assert results[1][key] == pytest.approx(results[0][key], rel=1e-12, abs=1e-14)
 
 
+def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
+    """
+    Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: the tail has a vertex at the root
+    of the first fin in the order of the wings (`trefftz_wake._tee_layouts`), so second differences in delta at 0, at
+    h and h / 2, have a ratio of 4. Before, the vertex went to the fin nearest the tail's root, which switched at
+    delta = 0 where both are at mirrored places: CL and Cl kinked there (a ratio of 2).
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    airfoil = asb.Airfoil("naca0010")
+    left = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, -0.6, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, -0.6, 0.6], chord=0.35, airfoil=airfoil)])
+
+    def aero(delta):
+        airplane = _tail_and_fin(0.6 + delta)
+        airplane.wings = [*airplane.wings, left]
+        return asb.AeroBuildup(airplane, op).run()
+
+    results = {d: aero(d) for d in (-2.5e-4, -1.25e-4, 0.0, 1.25e-4, 2.5e-4)}
+    for key in ("CL", "Cl"):
+        second = [results[h][key] - 2 * results[0.0][key] + results[-h][key] for h in (2.5e-4, 1.25e-4)]
+        assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+
+
 def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
     """
     Twin fins on a tail behind a wing, whose y moves one fin's trailing sheet across a panel vertex of the wing in the

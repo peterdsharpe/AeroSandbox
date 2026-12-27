@@ -1286,10 +1286,12 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
     left out only where its weight is known to be 0.
 
     Returns, for each wing with a T, (layout A, layout B, w); a layout is ({wing: [(vertex, u), ...]}, (wing,)) for moved
-    vertices and moved vortices. On each wing, of its T's (of those with weight at the values, if any), the one nearest
-    to its first vertex in u (both drawings
-    of twin fins on a symmetric tail are one T; the others keep today's layout): so the result is the same in any order of
-    the wings. Only for today's (plain) panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
+    vertices and moved vortices. Every wing with a T gets its layouts, so that the result is the same in any order of the
+    wings. On each wing, of its T's (of those with weight at the values, if any), the first in the order of the wings
+    and their ends (both drawings of twin fins on a symmetric tail are one T; the others keep today's layout, with their
+    vortices moved onto the wing's vertices): a choice by where the T's are (the nearest to the wing's first vertex)
+    would switch where two of them pass each other, or mirror each other as twin fins drawn as two wings do, and the
+    results would kink there. Only for today's (plain) panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
     plane of symmetry keeps today's layout.
     """
     panels = plain.panels
@@ -1350,9 +1352,9 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     layouts = (move(n - 1), ({}, (i,)), _flat_step(6 * x - 4))
                 else:
                     layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
-                candidates.append((not float(np.get_value(weight)) > 0, u_0, layouts))
-        if candidates:  # Of those with weight (in an optimization: at its initial guess), if any, the nearest
-            tees.append(min(candidates, key=lambda c: c[:2])[2])
+                candidates.append((float(np.get_value(weight)) > 0, layouts))
+        if candidates:  # The first with weight (in an optimization: at its initial guess), if any, else the first
+            tees.append(max(candidates, key=lambda c: c[0])[1])
     return tees
 
 
