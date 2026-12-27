@@ -7,7 +7,13 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _dual
-from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.aerodynamics import (
+    AVL,
+    AeroBuildup,
+    LiftingLine,
+    NonlinearLiftingLine,
+    VortexLatticeMethod,
+)
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _get_own_airfoil_method,
 )
@@ -261,9 +267,11 @@ class Trim(ImplicitAnalysis):
                     )
                 except Exception as error:
                     method = _get_own_airfoil_method(error)
-                    if method is None and type(analysis).__module__.startswith(
-                        "aerosandbox."
-                    ):  # An analysis of AeroSandbox's own has exact derivatives
+                    if method is None and type(analysis) in (
+                        AeroBuildup,
+                        LiftingLine,
+                        VortexLatticeMethod,
+                    ):  # These have exact derivatives, unless an airfoil's own method needs numbers
                         raise
                     if method is not None and not has_warned:
                         has_warned = True
