@@ -34,7 +34,7 @@ import threading
 import time
 import warnings
 import weakref
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import casadi as cas
 import numpy as np
@@ -84,6 +84,12 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     Reverse mode takes several directions at once, unless the user's own graph has a step that CasADi gets wrong then.
     Remove that once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
     """
+    is_reverse, n_directions = _choose_modes(columns, x)
+    return _make_jacobian(columns, x, is_reverse, n_directions)
+
+
+def _choose_modes(columns: list[cas.MX], x: cas.MX) -> tuple[np.ndarray, Callable[[np.ndarray, bool], int]]:
+    """Return which rows `_get_jacobian()` takes in reverse mode, and a function that counts the directions of some rows."""
     g = cas.vertcat(*columns)
     pattern = cas.jacobian_sparsity(g, x)
     has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns), bool), [c.numel() for c in columns])
@@ -91,9 +97,14 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     n_entries = np.bincount(rows, minlength=g.numel())
     every_column = range(pattern.size2())
 
-    def n_directions(selected, reverse) -> int:
-        part = pattern if selected.all() else pattern.sub(np.flatnonzero(selected).tolist(), every_column)[0]
+    @functools.lru_cache
+    def count(selected: bytes, reverse: bool) -> int:
+        is_selected = np.frombuffer(selected, bool)
+        part = pattern if is_selected.all() else pattern.sub(np.flatnonzero(is_selected).tolist(), every_column)[0]
         return (part.T if reverse else part).uni_coloring().size2() if part.nnz() else 0
+
+    def n_directions(selected, reverse) -> int:
+        return count(np.asarray(selected, bool).tobytes(), reverse)
 
     def fewest_directions(selected, reverse) -> int:
         """At least this many: the entries of the fullest row (forward) or column (reverse)."""
@@ -111,16 +122,23 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
 
     every_row = np.ones(g.numel(), bool)
     is_reverse = np.full(g.numel(), fewest_directions(every_row, False) > 2 * fewest_directions(every_row, True))
-    best = cost(is_reverse) / 2
+    best = None
     for n in 2 ** np.arange(int(np.max(n_entries, initial=0)).bit_length())[::-1]:  # From few rows in reverse mode to many
         if not np.any((n < n_entries) & (n_entries <= 2 * n)):  # The same split as for 2 n
             continue
         split = n_entries > n
+        lower_bound = fewest_directions(~split, False) + 2 * fewest_directions(split, True)
+        if best is None:  # Only now, since few problems get this far
+            best = cost(is_reverse) / 2
         if 2 * fewest_directions(split, True) > best:  # (It only grows with more rows.)
             break
-        if fewest_directions(~split, False) + 2 * fewest_directions(split, True) <= best and cost(split) <= best:
+        if lower_bound <= best and cost(split) <= best:
             is_reverse, best = split, cost(split)
+    return is_reverse, n_directions
 
+
+def _make_jacobian(columns: list[cas.MX], x: cas.MX, is_reverse: np.ndarray, n_directions) -> cas.MX:
+    """Return the Jacobian of `_get_jacobian()`, with these rows in reverse mode."""
     # Each part takes the rows of each column, so that the other columns are not in its graph
     starts = np.cumsum([0, *[c.numel() for c in columns]])
     parts, order = [], []
@@ -1030,6 +1048,80 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
 
+class _Direction(u.Operation):
+    """The derivatives along one direction of a `_Sweep`."""
+
+    sweep: "_Sweep"
+    direction: int
+
+
+class _Sweep:
+    """
+    The derivatives of a column of CasADi by the elements of an input, as one array for each element, whose graphs are made
+    only when an optimization uses them: then those that it uses, in one forward sweep. A constraint on Cnb alone so
+    differentiates only along beta, and one on all five stability derivatives along all five at once.
+    """
+
+    def __init__(self, column: cas.MX, symbol: cas.MX):
+        self.column, self.symbol, self.n = column, symbol, symbol.numel()
+        self.wanted: set[int] = set()  # The directions that the problem being translated uses (see `_plan_sweeps()`)
+        self.made: dict[int, cas.MX] = {}
+        self.all = cas.densify(cas.jtimes(column, symbol, cas.DM.eye(self.n)))  # For the values, and if all are used
+        self.symbols = cas.symvar(column)
+        self.function = cas.Function("f", self.symbols, [self.all])
+        self.last: tuple = (None, None)
+
+    def values(self, *values) -> np.ndarray:
+        key = tuple(np.asarray(v, float).tobytes() for v in values)
+        if self.last[0] != key:
+            [result] = self.function.call([cas.DM(value) for value in values])
+            self.last = key, _to_numpy(result)
+        return self.last[1]
+
+    def graph(self, i: int) -> cas.MX:
+        if i not in self.made:
+            directions = sorted((self.wanted - self.made.keys()) | {i})
+            if len(directions) == self.n:
+                sweep = self.all
+            else:
+                sweep = cas.densify(cas.jtimes(self.column, self.symbol, cas.DM.eye(self.n)[:, directions]))
+            self.made.update({d: sweep[:, k] for k, d in enumerate(directions)})
+            self.wanted.clear()
+            if len(self.made) == self.n:
+                _sweeps.discard(self)
+        return self.made[i]
+
+    def array(self, i: int) -> u.Unsolved:
+        """The derivatives by element i, as an array that depends on the same inputs as the column."""
+
+        def make_graph(*columns):
+            if all(map(cas.is_equal, columns, self.symbols)):
+                return self.graph(i)
+            alone = cas.Function("f", self.symbols, [cas.densify(cas.jtimes(self.column, self.symbol, cas.DM.eye(self.n)[:, i]))])
+            return alone.call(columns, True, False)[0]  # Other inputs, inlined
+
+        def refuse(*_):
+            raise NotImplementedError(
+                "Derivatives by tensors of PyTorch or arrays of JAX do not go through expressions of CasADi."
+            )
+
+        step = _Direction("derivatives in CasADi", lambda *values: self.values(*values)[:, i], make_graph, refuse)
+        step.sweep, step.direction = self, i
+        inputs = [u.Unsolved(_inputs[hash(symbol)]) for symbol in self.symbols]
+        return u.record(step, *[np.ravel(x) if x.ndim > 1 else x for x in inputs])
+
+
+_sweeps: "weakref.WeakSet[_Sweep]" = weakref.WeakSet()  # Those with derivatives whose graphs are not made yet
+
+
+def _plan_sweeps(arrays: Sequence) -> None:
+    """Note the directions of `_Sweep`s that these arrays use, so that their graphs come from one sweep for each."""
+    if _sweeps:
+        for node in u.in_order(list(arrays), is_done=lambda n: n.translation is not None):
+            if isinstance(node.fn, _Direction):
+                node.fn.sweep.wanted.add(node.fn.direction)
+
+
 def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
     return u.Unsolved(
@@ -1105,6 +1197,7 @@ def solve_ode(
 
 
 def _get_columns(arrays: Sequence) -> list[cas.MX]:
+    _plan_sweeps([x for x in arrays if type(x) is u.Unsolved])
     return [
         _dense(to_casadi(x, flat=True))
         if type(x) is u.Unsolved
@@ -1254,6 +1347,7 @@ class CasadiEngine(Engine):
         self.problem, constraints = problem, problem.constraints
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
+        _plan_sweeps([x for x in [problem.f, *[a for c in constraints for a in (c.g, c.lower, c.upper)]] if type(x) is u.Unsolved])  # fmt: skip
         columns = _get_columns([c.g for c in constraints])
         g = _join(columns)
         lower = _join(_get_columns([c.lower for c in constraints]))
@@ -1320,7 +1414,7 @@ class CasadiEngine(Engine):
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
             # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
-            # that CasADi gets wrong with several.
+            # that CasADi gets wrong with several. In forward mode for all rows, CasADi's own, too, which it prepares faster.
             given: dict[str, Any] = {**all_options, **options}
             specific = given.get("specific_options", {})
             if "jac_g" in given or "nlp_jac_g" in specific:
@@ -1329,8 +1423,12 @@ class CasadiEngine(Engine):
                 if _has_steps_with_one_number(g):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
             else:
-                jacobian = _get_jacobian(columns, x)
-                all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
+                is_reverse, n_directions = _choose_modes(columns, x)
+                if is_reverse.any():
+                    jacobian = _make_jacobian(columns, x, is_reverse, n_directions)
+                    all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
+                else:
+                    options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"ad_weight": 0}}}}  # fmt: skip
             self._options: dict[str, Any] = {**all_options, **options}
             self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
         except (
@@ -1419,18 +1517,24 @@ class CasadiEngine(Engine):
     def jacobian(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
         symbols = _get_symbols(x)
-        n = symbols.numel()
-        if 1 < n <= 8:
-            # By a few numbers, such as the changes of the stability derivatives: one forward sweep for each, so that a problem
-            # that uses some of the derivatives (such as Cnb alone) differentiates only their sweeps. If it uses all, this
-            # costs about 1.3 times one sweep along all.
-            directions = cas.DM.eye(n)
-            derivatives = cas.horzcat(*[cas.jtimes(column, symbols, directions[:, i]) for i in range(n)])
-        else:
-            derivatives = _get_jacobian([column], symbols)
+        derivatives = _get_jacobian([column], symbols)
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
 
 
+    @staticmethod
+    def jacobian_columns(y: u.Unsolved, x: u.Unsolved) -> list:
+        """The derivatives of y by each element of the input x, as arrays (see `_Sweep`)."""
+        [column] = _get_columns([y])
+        symbol = _get_symbols([x])
+        if any(hash(s) not in _inputs for s in cas.symvar(column)):  # It has symbols that the user made
+            derivatives = adopt(cas.densify(cas.jtimes(column, symbol, cas.DM.eye(symbol.numel()))))
+            return [np.reshape(derivatives, (column.numel(), -1))[:, i] for i in range(symbol.numel())]
+        sweep = _Sweep(column, symbol)
+        _sweeps.add(sweep)
+        return [sweep.array(i) for i in range(symbol.numel())]
+
+
 jacobian = CasadiEngine.jacobian  # For the gradients of `aerosandbox.numpy`
+jacobian_columns = CasadiEngine.jacobian_columns  # And the stability derivatives
