@@ -994,7 +994,7 @@ class Wing(AeroSandboxObject):
         if self.loft == "smooth":  # On its pieces
             self._check_folds("its volume would be wrong")
         moments = self._moments_of_curve() if self.loft == "smooth" else {}
-        sectional_volumes = None
+        sectional_volumes: Any = None
         if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
             directions = self._get_span_directions()
             coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
@@ -1089,7 +1089,7 @@ class Wing(AeroSandboxObject):
                     if any(self._section_has_span(i) for i in run):
                         parts.append(_mass_properties_of_loft(
                             outlines=[points[:, i] for i in range(run[0], run[-1] + 2)],
-                            center_line=self._compute_points(0.25)[run[0] : run[-1] + 2],
+                            center_line=list(self._compute_points(0.25)[run[0] : run[-1] + 2]),
                             density=density, areal_density=0.0, linear_density=0.0, name=f"Wing '{self.name}'",
                         ))
                 mass_props = sum(parts[1:], parts[0])
@@ -2000,6 +2000,7 @@ class Wing(AeroSandboxObject):
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
+        h2, bends = loft_curve
         directions = self._get_span_directions()
         curved, (xg, yg, zg) = self._frames_of_curve(directions)
         if not any(curved):
@@ -2028,7 +2029,7 @@ class Wing(AeroSandboxObject):
 
         def integrals(i: int, start: float, stop: float) -> list:
             t = start + (stop - start) * nodes
-            w = [weights(*loft_curve, i, t, derivative=d) for d in range(3)]
+            w = [weights(h2, bends, i, t, derivative=d) for d in range(3)]
 
             def mix(d, values):
                 return blend(w[d], values)

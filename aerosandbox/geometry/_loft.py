@@ -212,17 +212,17 @@ EDGE_NODES = onp.array([0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5])
 EDGE_WEIGHTS = onp.array([5.0, 8.0, 5.0]) / 18
 
 
-def cross(a: Sequence, b: Sequence) -> list:
+def cross(a: Any, b: Any) -> list:
     """The cross product of vectors given as lists of their 3 components (numbers, or arrays of any library)."""
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
-def dot(a: Sequence, b: Sequence):
+def dot(a: Any, b: Any):
     """The dot product of vectors given as lists of their 3 components."""
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def unit(a: Sequence, a1: Sequence) -> tuple[list, list]:
+def unit(a: Any, a1: Any) -> tuple[list, list]:
     """a / |a| and its derivative, from a and its derivative a1 (lists of 3 components)."""
     r = square_root(dot(a, a))
     n = [x / r for x in a]
@@ -244,7 +244,7 @@ def polygon_moments(points) -> list:
     ]
 
 
-def section_integrals(origin: tuple, u_axis: tuple, v_axis: tuple, moments: Sequence, weights) -> list:
+def section_integrals(origin: Any, u_axis: Any, v_axis: Any, moments: Sequence, weights: Any) -> list:
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the volume that a cross-section sweeps along t, at
     the nodes of a quadrature in t with these weights. Its points are P = O + x U + z V, with (x, z) in its outline,

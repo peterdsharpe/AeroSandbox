@@ -1191,6 +1191,7 @@ class Fuselage(AeroSandboxObject):
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
+        h2, bends = loft_curve
         xsecs = self._stack_xsecs()
         steps = [np.known_value(xsecs.xyz_c[i + 1] - xsecs.xyz_c[i]) for i in range(len(self.xsecs) - 1)]
         curved = [c and (k is None or bool(np.any(k != 0))) for c, k in zip(loft_curve[1], steps)]
@@ -1211,7 +1212,7 @@ class Fuselage(AeroSandboxObject):
             return np.stack([_superellipse(c, shape) for c in (np.cos(_THETA), np.sin(_THETA))], axis=1)
 
         def integrals(i: int) -> list:
-            w = [weights(*loft_curve, i, nodes, derivative=d) for d in range(2)]
+            w = [weights(h2, bends, i, nodes, derivative=d) for d in range(2)]
             o, x = ([[blend(w[d], c) for c in values] for d in range(2)] for values in (centers, normals))
             x = unit(*x)
             if ups is None:  # Horizontal, as in `_compute_frame_from_normal()`

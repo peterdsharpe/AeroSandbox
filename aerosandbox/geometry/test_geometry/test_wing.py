@@ -1612,11 +1612,11 @@ def _curved_cross_sections(part, n: int, outline):
         kept["curve"] = loft.curve
         return original(points, loft, split_ends)
 
-    sd.signed_distance_to_loft = capture
+    setattr(sd, "signed_distance_to_loft", capture)
     try:
         part.signed_distance(onp.zeros((1, 3)))
     finally:
-        sd.signed_distance_to_loft = original
+        setattr(sd, "signed_distance_to_loft", original)
     curve, rows = kept["curve"], []
     for i in range(len(curve.curved)):
         t = onp.linspace(0, 1, n + 1)[: n + (i == len(curve.curved) - 1)]
