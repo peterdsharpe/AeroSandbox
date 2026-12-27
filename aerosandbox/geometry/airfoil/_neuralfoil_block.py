@@ -279,6 +279,13 @@ class _Pair(NamedTuple):
     t_index: int
 
 
+class _Slopes(_Sweep):
+    """The computation of `_Sweep`, without recording its steps: for values and slopes only, which is faster."""
+
+    def _add(self, value, slopes, pull_back=None, curvatures=()) -> _Variable:
+        return _Variable(value, slopes, -1)
+
+
 class _TangentSweep(_Sweep):
     """
     The computation of `_Sweep`, with a twin of each step for its change along a direction V of the inputs. So its result
@@ -1039,7 +1046,7 @@ def evaluate_neuralfoil_dual(inputs: list, model_size: str) -> dict:
     for start in range(0, n, N_POINTS):
         rows = slice(start, start + N_POINTS)
         x = np.ascontiguousarray(X[:, rows])
-        outputs, _ = _run(x.tobytes(), x.shape[1], model_size, active, b"")
+        outputs, _ = _run(x.tobytes(), x.shape[1], model_size, active, b"", _Slopes)
         Y[rows] = outputs.value
         tangent[:, rows] = np.einsum("kpa,pao->kpo", tangents[:, rows], outputs.slopes)
     return {
