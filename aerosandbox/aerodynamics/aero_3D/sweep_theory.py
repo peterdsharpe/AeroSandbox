@@ -1,6 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
 from aerosandbox.geometry import ControlSurface
+from aerosandbox.numpy._dispatch import hold
 
 
 def _tall(array):
@@ -9,19 +10,6 @@ def _tall(array):
 
 def _wide(array):
     return np.reshape(array, (1, -1))
-
-
-def _hold(x):
-    """
-    Return the values of `x`, for a decision about the layout of the wings, such as whether a joint is like that of a
-    strut or of a winglet: from the initial guess in an optimization, so that the decision holds while the optimizer
-    moves the geometry, and the results do not jump or kink as it changes (Peter Sharpe's rule, 2026-12-27; see `Wing._span_sign()`). Arrays that JAX
-    traces, whose values are not known yet, stay what they are: a formula.
-    """
-    value = np.get_value(x)
-    if np.any(np.isnan(value)):  # As in a batch of `jax.vmap()` or `torch.vmap()`
-        value = np.known_value(x)
-    return x if value is None else value
 
 
 def _get_positions_along_wings(
@@ -245,12 +233,18 @@ def _find_nearby_parts_of_lifting_lines(
                 * (dy * direction[0] + dz * direction[1])
                 / (dy**2 + dz**2 + 1e-12) ** 0.5,
             )
-        has_offset = _hold(  # Whether the joint is like that of a strut, or of a winglet
-            sum(
+        # Whether the joint is like that of a strut, or of a winglet: a choice that holds while an optimizer moves the
+        # geometry (`np.hold()`)
+        has_offset = hold(
+            lambda cosines, others=others: sum(
                 (wing_indices == i)
                 * np.clip(2 * np.max(cosines * (wing_indices == i)), 0, 1)
                 for i in others
-            )
+            ),
+            cosines,
+            message=f"whether the joint of `airplane.wings[{wing}]` with `airplane.wings[{others}]` is like that of a "
+            "strut or of a winglet",
+            same=lambda held, new, *_: np.array_equal(held > 0.5, new > 0.5),
         )
 
         def pair(quantity):

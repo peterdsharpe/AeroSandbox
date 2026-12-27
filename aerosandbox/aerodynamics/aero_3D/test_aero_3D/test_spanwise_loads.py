@@ -303,11 +303,6 @@ def test_gradients():
         assert jacobian[:, i] == pytest.approx(difference / 2e-3, rel=1e-4)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="engine: adopt() of an expression with both a user's cas.MX symbol and an engine symbol leaves the engine's "
-    "input free",
-)
 def test_gradients_with_symbols_of_casadi():
     """The same with a symbol of CasADi, whose graph the stall margin differentiates (`_find_maximum_of_lift()`)."""
     run = _run_for_gradients

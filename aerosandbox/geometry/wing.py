@@ -2178,8 +2178,13 @@ class Wing(AeroSandboxObject):
             )
         if known is not None:
             return bool(known)
-        value = np.get_value(product)  # Of an optimization: at the initial guess
-        return crosses if np.any(np.isnan(value)) else bool(np.all(value < -1e-16))
+        two_halves = hold(
+            lambda y0, y1: y0 * y1 < -1e-16,
+            self.xsecs[0].xyz_le[1],
+            self.xsecs[-1].xyz_le[1],
+            message=f"whether the wing '{self.name}' runs from one side of the airplane to the other",
+        )
+        return bool(np.all(two_halves)) if np.library_of(two_halves) is None else two_halves
 
     def _get_roots_and_tips(self, values: np.ndarray) -> list[tuple]:
         """

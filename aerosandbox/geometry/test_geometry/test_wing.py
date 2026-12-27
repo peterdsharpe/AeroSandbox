@@ -1122,7 +1122,11 @@ def test_halves_of_a_wing_come_from_the_initial_guess(init_guess):
     solution = np.array([-4.0, 0, 4])
     opti.subject_to(y == solution)
     opti.minimize(np.sum(y))
-    sol = opti.solve(verbose=False)
+    if crosses:
+        sol = opti.solve(verbose=False)
+    else:  # The solution crosses y = 0, so the `Opti` warns that the choice at the solution is another one
+        with pytest.warns(UserWarning, match="runs from one side of the airplane to the other"):
+            sol = opti.solve(verbose=False)
     if crosses:
         assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
     else:  # One half, from the first cross-section to the last
