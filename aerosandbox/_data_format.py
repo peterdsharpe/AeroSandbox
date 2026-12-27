@@ -165,8 +165,8 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         _NOT_DATA,
         AeroSandboxObject,
         ImplicitAnalysis,
-        _Results,
         _PartsList,
+        _Results,
         _VectorList,
         _VectorTuple,
     )

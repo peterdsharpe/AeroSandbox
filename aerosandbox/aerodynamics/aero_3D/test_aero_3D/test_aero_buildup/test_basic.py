@@ -16,7 +16,7 @@ def make_whole_airplane(mirrored=False) -> asb.Airplane:
         )
         for y in (1, 2.5)
     ]
-    airplane.wings = [*airplane.wings, asb.Wing(xsecs=strut[::side])]  # From left to right
+    airplane.wings = [*airplane.wings, asb.Wing(xsecs=strut[::side])]  # Left to right
     airplane.fuselages = [
         asb.Fuselage(
             xsecs=[

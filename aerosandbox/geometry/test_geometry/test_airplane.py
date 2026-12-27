@@ -112,7 +112,9 @@ def test_lists_of_parts_warn_where_version_5_raises(tmp_path):
     import pickle
 
     wing, tail = make_wing(2, 1, symmetric=True), make_wing(1, 0.5)
-    fuselage = Fuselage(xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)])
+    fuselage = Fuselage(
+        xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)]
+    )
     given = [wing]
     airplane = Airplane(wings=given, fuselages=[fuselage])
     given.append(tail)  # The airplane keeps its own list, as in AeroSandbox 5.0

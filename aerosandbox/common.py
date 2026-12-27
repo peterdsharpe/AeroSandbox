@@ -153,7 +153,9 @@ def _vector(x: Any) -> Any:
     return x
 
 
-_PARTS_IN_VERSION_5 = "a tuple of read-only copies of the parts, placed in airplane axes"
+_PARTS_IN_VERSION_5 = (
+    "a tuple of read-only copies of the parts, placed in airplane axes"
+)
 
 
 def _warns_on_change(name: str, shown: str) -> Callable:
@@ -246,7 +248,8 @@ class _PartsList(list):
         )
         return list(self)
 
-    def __reduce_ex__(self, protocol):  # Pickles and copies are plain lists, as before AeroSandbox 4.6
+    # Pickles and copies are plain lists, as before AeroSandbox 4.6
+    def __reduce_ex__(self, protocol):
         return list, (list(self),)
 
     def _map_values(self, f: Callable) -> "_PartsList":
@@ -538,7 +541,8 @@ class AeroSandboxObject(ABC):
                 b, dict
             ):  # Also results, and these loaded from a file
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
-            plain = {_VectorList: list, _VectorTuple: tuple, _PartsList: list}  # As from a file
+            # As from a file
+            plain = {_VectorList: list, _VectorTuple: tuple, _PartsList: list}
             if plain.get(type(a), type(a)) is plain.get(type(b), type(b)) and (
                 isinstance(a, (list, tuple))
             ):
