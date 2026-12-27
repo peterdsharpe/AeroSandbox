@@ -1142,8 +1142,9 @@ def _stop_smf(reason: str) -> None:
 
 
 # Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves, in 1,727 recorded
-# problems from up to 5 starts each), and where IPOPT could not load smf ("Invalid_Option", or a mistake in the options). Not where IPOPT finds the problem infeasible or reaches a limit that the user set, which would take twice as long:
-# MUMPS solved 4 of 326 such solves, and smf 6 of 316 where MUMPS failed so.
+# problems from up to 5 starts each), and where IPOPT could not load smf ("Invalid_Option", or a mistake in the options). Not
+# where IPOPT finds the problem infeasible or reaches a limit that the user set, which would take twice as long: MUMPS solved 4
+# of 326 such solves, and smf 6 of 316 where MUMPS failed so.
 _FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected", "Invalid_Option"}
 
 
