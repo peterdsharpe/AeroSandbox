@@ -434,6 +434,13 @@ def blend(
     Vectorizable
         A value that is a blend between value_switch_low and value_switch_high, with
         the weighting dependent on the value of the 'switch' parameter.
+
+    Notes
+    -----
+    Where the weight is exactly 1 or 0, the result is the one value, also if the
+    other one is infinite or NaN. In an `Opti`, its derivatives are finite there too.
+    In PyTorch and JAX, reverse mode still gives NaN where the value with weight 0
+    has an infinite slope: that is how these differentiate `where()`.
     """
 
     def blend_function(x):
@@ -442,8 +449,9 @@ def blend(
     weight_to_value_switch_high = blend_function(switch)
 
     # At a weight of exactly 1 or 0, the other value has a weight of zero, and a zero times anything is 0: so an infinite
-    # or NaN value there is replaced by 0 before the product, which keeps the derivatives finite too. The sigmoid's slope
-    # is exactly 0 there, so this keeps the derivatives and C1 continuity. Other weights give the same numbers as before.
+    # or NaN value there is replaced by 0 before the product. This drops that value's term of the slope by the switch,
+    # which is exactly 0 from a switch of about 19 on; from 18.5 to 19, the weight is already 1 and the sigmoid's slope
+    # 2.2e-16, a negligible slip. Other weights give the same numbers as before.
     w = weight_to_value_switch_high
     value_switch_high = _np.where(w == 0, 0.0, value_switch_high)
     value_switch_low = _np.where(w == 1, 0.0, value_switch_low)

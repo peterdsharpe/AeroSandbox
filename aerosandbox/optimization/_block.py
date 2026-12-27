@@ -26,19 +26,36 @@ import casadi as cas
 import numpy as np
 
 
-def _einsum(subscripts: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def _zero_rule(product, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """
-    `np.einsum()` of two factors, where a zero times anything is 0, as in the models: a slope of an output that the
-    optimizer does not ask for may be infinite or NaN. Only then are the products formed one by one.
+    `product(a, b)`, sums of products of the entries of a and b (as `np.matmul()`), where a zero times anything is 0,
+    as in the models: a slope of an output that the optimizer does not ask for may be infinite or NaN. Only if the plain
+    result has inf or NaN does this cost more: then the finite entries as usual, and the others only where the other
+    factor is not 0, by their signs, in products of the same size.
     """
-    result = np.einsum(subscripts, a, b)
+    result = product(a, b)
     if np.isfinite(result).all():
         return result
-    inputs, output = subscripts.split("->")
-    each = "".join(dict.fromkeys(inputs.replace(",", "")))  # Each index once: the products, before the sum
-    products = np.einsum(f"{inputs}->{each}", a, b)
-    is_used = np.einsum(f"{inputs}->{each}", a != 0, b != 0)
-    return np.einsum(f"{each}->{output}", np.where(is_used, products, 0.0))
+
+    def reaches(x, y):
+        return product(x.astype(float), y.astype(float)) > 0
+
+    a_up, a_down, b_up, b_down = a == np.inf, a == -np.inf, b == np.inf, b == -np.inf
+    up = reaches(a_up, b > 0) | reaches(a_down, b < 0) | reaches(a > 0, b_up) | reaches(a < 0, b_down)
+    down = reaches(a_up, b < 0) | reaches(a_down, b > 0) | reaches(a > 0, b_down) | reaches(a < 0, b_up)
+    is_nan = reaches(np.isnan(a), b != 0) | reaches(a != 0, np.isnan(b)) | (up & down)
+    result = product(np.where(np.isfinite(a), a, 0.0), np.where(np.isfinite(b), b, 0.0))
+    return np.where(is_nan, np.nan, np.where(up, np.inf, np.where(down, -np.inf, result)))
+
+
+def _einsum(subscripts: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """`np.einsum()` of two factors, where a zero times anything is 0, see `_zero_rule()`."""
+    return _zero_rule(functools.partial(np.einsum, subscripts), a, b)
+
+
+def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """`a @ b`, where a zero times anything is 0, see `_zero_rule()`."""
+    return _zero_rule(np.matmul, a, b)
 
 
 class _NewestRuns(threading.local):
@@ -408,7 +425,7 @@ class _Contraction(cas.Callback):
                 fX, fdX = read(4, m), read(6, m, k)
                 D2_fX = _by(D2, fX)  # [point, change, input, output]
                 results = [
-                    dX[:, None] @ D2_fX + (fdX.reshape(n, m * k, -1) @ D1).reshape(n, m, k, -1)
+                    _matmul(dX[:, None], D2_fX) + _matmul(fdX.reshape(n, m * k, -1), D1).reshape(n, m, k, -1)
                 ]
             elif self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
                 v = self.reference.sparsity_in(4).size2() // (k * n_out)
@@ -432,10 +449,10 @@ class _Contraction(cas.Callback):
                 n_active = len(active)
                 D3_g_dX = _against(g_dX, D3.reshape(n, n_active**2, *D3.shape[3:]))
                 D3_g_dX = D3_g_dX.reshape(n, v, n_active, n_active)  # [point, weight, input, input]
-                faX += np.transpose(D3_g_dX @ np.swapaxes(fX, 1, 2)[:, None], (0, 3, 1, 2))
+                faX += np.transpose(_matmul(D3_g_dX, np.swapaxes(fX, 1, 2)[:, None]), (0, 3, 1, 2))
                 D2_fX = _by(D2, fX)
                 fadX = _against(fg, D1)
-                fadX += (g.reshape(n, 1, v * k, -1) @ np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
+                fadX += _matmul(g.reshape(n, 1, v * k, -1), np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
                 results = [place(faX), None, place(fadX)]
         for buffer, result in zip(res, results):
             if buffer is not None and result is not None:  # (CasADi asks for some outputs only.)
@@ -449,7 +466,7 @@ def _by(D: np.ndarray, x: np.ndarray) -> np.ndarray:
     symmetric in its inputs, so which of them is contracted does not matter.)
     """
     n, a = D.shape[:2]
-    return (x @ D.reshape(n, a, -1)).reshape(n, x.shape[1], *D.shape[2:])
+    return _matmul(x, D.reshape(n, a, -1)).reshape(n, x.shape[1], *D.shape[2:])
 
 
 def _against(w: np.ndarray, D: np.ndarray) -> np.ndarray:
@@ -459,7 +476,7 @@ def _against(w: np.ndarray, D: np.ndarray) -> np.ndarray:
     """
     n, a = D.shape[:2]
     rest = D[0, 0].size
-    product = w.reshape(n, -1, rest) @ D.reshape(n, a, rest).swapaxes(1, 2)
+    product = _matmul(w.reshape(n, -1, rest), D.reshape(n, a, rest).swapaxes(1, 2))
     return product.reshape(*w.shape[: w.ndim - (D.ndim - 2)], a)
 
 

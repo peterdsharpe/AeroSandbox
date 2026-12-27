@@ -13,7 +13,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as anp
 from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
-from aerosandbox.optimization import _block
+from aerosandbox.optimization import _block, _casadi_engine
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
 
@@ -237,29 +237,38 @@ LOWER = [-6.572, -299.858, -246.97, -220.948, -212.552, -217.176, -225.295, -220
 UPPER = [6.2011, 299.097, 246.753, 220.869, 212.58, 217.205, 225.442, 220.186]
 
 
+def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
+    """The gradient and Hessian of the objective at the initial guess, in the variables of the solver (scaled)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    f, z, p = (engine._nlp[key] for key in "fxp")
+    function = cas.Function("d", [z, p], [cas.gradient(f, z), cas.hessian(f, z)[0]])
+    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial().values)
+    return [np.array(d) for d in function(z_value, [])]
+
+
 def test_overflow():
     """
     Where CD overflows, a zero times anything is 0, as in NeuralFoil's own block: the other outputs, and all derivatives
     of the confidence, stay finite.
     """
-    opti = cas.Opti()
-    x = opti.variable(18)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([*UPPER, *LOWER, 0.0, 90.0]))
     airfoil = asb.KulfanAirfoil(
         upper_weights=x[:8], lower_weights=x[8:16], leading_edge_weight=x[16]
     )
     aero = airfoil.get_aero_from_neuralfoil(
         alpha_deg=x[17], Re=227540.9, model_size="xlarge"
     )
-    confidence = aero["analysis_confidence"]
-    outputs = [aero[key] for key in ("CL", "CD", "CM")]
-    gradient, hessian = cas.gradient(confidence, x), cas.hessian(confidence, x)[0]
-    function = cas.Function("f", [x], [cas.veccat(*outputs), gradient, hessian])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        outputs, gradient, hessian = function([*UPPER, *LOWER, 0.0, 90.0])
-    assert np.isfinite(outputs).all()
+    opti.minimize(aero["analysis_confidence"])
+    gradient, hessian = derivatives_at_guess(opti)
     np.testing.assert_array_equal(gradient, 0.0)
     assert np.isfinite(hessian).all()
+    sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    assert np.isfinite([sol(aero[key]) for key in ("CL", "CD", "CM")]).all()
 
     # The block's own outputs are NeuralFoil's
     inputs = [*UPPER, *LOWER, 0.0, 0.0, 90.0, 227540.9, 9.0, 1.0, 1.0, *[0.0] * 9]
@@ -282,6 +291,24 @@ def test_overflow():
     assert outputs["CD"] == expected["CD"] == np.inf
     for key in ("analysis_confidence", "CL", "CM"):
         assert outputs[key] == pytest.approx(float(expected[key]), abs=1e-9)
+
+
+def test_overflow_of_a_derivative():
+    """There, the derivatives of a slope of the block, as a limit on a stability derivative needs, stay finite too."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([0.0, 0.0, 90.0]))  # Few, so the block gives the tensors
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=UPPER, lower_weights=LOWER, leading_edge_weight=x[0], TE_thickness=x[1]
+    )
+
+    def get_CL(alpha):
+        return airfoil.get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=227540.9, model_size="xlarge", include_360_deg_effects=False
+        )["CL"]
+
+    opti.minimize(anp.gradient_of(get_CL, x[2]))
+    for d in derivatives_at_guess(opti):
+        assert np.isfinite(d).all()
 
 
 def test_overflow_with_numbers():
