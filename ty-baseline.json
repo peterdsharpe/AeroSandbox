@@ -1520,7 +1520,7 @@
         "rule": "invalid-argument-type",
         "startColumn": 16,
         "endColumn": 17,
-        "lineCount": 5
+        "lineCount": 6
       },
       {
         "rule": "unsupported-operator",
