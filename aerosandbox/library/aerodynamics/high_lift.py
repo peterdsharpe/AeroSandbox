@@ -583,7 +583,8 @@ def _find_maximum_from_derivatives(
     The samples at whole degrees, with their slopes and curvatures, give the candidates (`_find_candidates()`, unless
     `codes` gives them). Each starts at its sample, or in an interval where the slope changes sign, at the first maximum of
     the quintic through the values, slopes and curvatures at its ends, and also at its last one if it has two; and two more
-    climb from its ends, within it, as two maxima can share the interval where the quintic shows one. Halley steps on the slope then only climb: a trial where the lift is
+    climb from its ends, within it, starting halfway to that maximum, as two maxima can share the interval where the
+    quintic shows one. Halley steps on the slope then only climb: a trial where the lift is
     lower than at the best angle so far is not taken, and the next one is halfway from the best angle toward it, as is a
     step outside the angles where the lift rises (`low`) and falls (`high`), or where the curvature is not below zero. A
     candidate is done where the Newton step from its best angle has the maximum to the rounding of the lift (its error,
@@ -664,9 +665,14 @@ def _find_maximum_from_derivatives(
         best = onp.where(at_second, j, k).astype(float)
         best_CL, best_slope, best_curvature = (onp.where(at_second, b, a) for a, b in ((y0, y1), (s0, s1), (c0, c1)))
         best_third = onp.full(len(best), onp.inf)  # Not known until a run gives it
-        trial = onp.where(is_interval & (kind == 0), k + first, onp.where(is_interval & (kind == 1), k + last, best))
+        # Those from the ends start halfway between their end and the cubic's maximum: a second maximum lies on one side
+        trial = onp.select(
+            [is_interval & (kind == 0), is_interval & (kind == 1), is_interval & (kind == 2), is_interval & (kind == 3)],
+            [k + first, k + last, k + first / 2, k + (1 + first) / 2],
+            best,
+        )
         is_done = ((best == lowest) & (best_slope < 0)) | ((best == highest) & (best_slope > 0))
-        from_sample = ~(is_interval & (kind < 2))  # These start with a step from their sample
+        from_sample = ~is_interval  # These start with a step from their sample
     low, high = state["low"].copy(), state["high"].copy()
     # Whether the edges of the window were tried: a step beyond the window goes to its edge first, as the maximum within
     # it can be there (where an `Opti` holds a candidate that the design has moved away from)
