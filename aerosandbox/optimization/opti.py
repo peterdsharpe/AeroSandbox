@@ -20,6 +20,7 @@ import linecache
 import textwrap
 import types
 import weakref
+import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
@@ -183,6 +184,14 @@ class _Constraint(Constraint):
     unit: Unsolved | np.ndarray | float = 1
     # For log-transformed variables: the bound itself
     log_bound: Unsolved | np.ndarray | float | None = None
+
+    @property
+    def user_dual(self) -> Unsolved:
+        """The dual variable as `subject_to()` returns it: for the constraint as the user wrote it, without its scale."""
+        dual = -self.dual if self.is_flipped else self.dual
+        return (
+            dual if isinstance(self.unit, int) and self.unit == 1 else dual / self.unit
+        )
 
 
 def _has_two_parts(constraint: Unsolved) -> bool:
@@ -974,12 +983,18 @@ class Opti:
 
     @overload
     def subject_to(
-        self, constraint: list | tuple | Iterator, _stacklevel: int = 1
+        self,
+        constraint: list | tuple | Iterator,
+        scale: Vectorizable | None = None,
+        _stacklevel: int = 1,
     ) -> list: ...
 
     @overload
     def subject_to(
-        self, constraint: Vectorizable | bool, _stacklevel: int = 1
+        self,
+        constraint: Vectorizable | bool,
+        scale: Vectorizable | None = None,
+        _stacklevel: int = 1,
     ) -> Unsolved | None: ...
 
     def subject_to(
@@ -987,7 +1002,8 @@ class Opti:
         constraint: Vectorizable
         | bool
         | Sequence["Vectorizable | bool"]
-        | Iterator["Vectorizable | bool"],  # TODO add scale
+        | Iterator["Vectorizable | bool"],
+        scale: Vectorizable | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | list | None:
         """
@@ -1018,6 +1034,12 @@ class Opti:
             >>>     x >= 5,
             >>>     x <= 10
             >>> ])
+        scale : Vectorizable | None
+            [Optional] Approximate size of a change of the constraint that matters, such as
+            `scale=1e3` for `lift >= weight` in N, if a few kN matter. The solver sees both sides
+            divided by it, so that its tolerances fit; the solution stays the same. A number, or
+            an array that broadcasts to the shape of the constraint. With a list, it applies to
+            each constraint of the list. `opti.check()` shows which constraints need one.
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing
@@ -1042,7 +1064,9 @@ class Opti:
                     len(self._parametric_constraints),
                 )
                 duals.append(  # return the dual of each constraint
-                    self.subject_to(each_constraint, _stacklevel=_stacklevel + 1)
+                    self.subject_to(
+                        each_constraint, scale=scale, _stacklevel=_stacklevel + 1
+                    )
                 )
                 for new in self._constraints[n:]:
                     new.list_index = i
@@ -1066,7 +1090,8 @@ class Opti:
                 if getattr(left, "node", None) is getattr(right, "node", self):
                     parts.reverse()  # So that the lower limit is the first one
                 lower, upper = [
-                    self.subject_to(part, _stacklevel=_stacklevel + 1) for part in parts
+                    self.subject_to(part, scale=scale, _stacklevel=_stacklevel + 1)
+                    for part in parts
                 ]
                 if not (isinstance(lower, Unsolved) and isinstance(upper, Unsolved)):
                     raise TypeError(
@@ -1077,10 +1102,20 @@ class Opti:
                 return upper - lower
         if _depends_on_variables(constraint):
             new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
+            if scale is not None:
+                scale = np.asarray(scale)
+                if np.any(self._value_now(scale) <= 0):
+                    raise ValueError("The 'scale' argument must be a positive number.")
+                # As for the bounds of variables: the solver sees the constraint in units of `scale`.
+                scale = _spread(scale, new.g.shape)
+                is_equality = new.lower is new.upper
+                new.g, new.lower, new.unit = new.g / scale, new.lower / scale, scale
+                new.upper = new.lower if is_equality else new.upper / scale
+                new.sides = [side / scale for side in new.sides]
             self._constraints.append(new)
             self._stores[new.dual.node] = np.zeros(constraint.shape), lambda x, _: x
             self._change_problem()
-            return -new.dual if new.is_flipped else new.dual
+            return new.user_dual
 
         ### This constraint has no variables.
         is_parametric = type(constraint) is Unsolved
@@ -1422,7 +1457,7 @@ class Opti:
         """Return the dual variable of a constraint, as `subject_to()` does. Then, `sol()` gives its value."""
         for c in self._constraints:
             if c.comparison is as_array(constraint).node:
-                return -c.dual if c.is_flipped else c.dual
+                return c.user_dual
         raise ValueError(f"{constraint!r} is not a constraint of this problem.")
 
     def __copy__(self) -> None:
@@ -2497,7 +2532,13 @@ class Opti:
         * Equality constraints that have more equations than variables.
 
         All of these are certain. If it finds none, the model can still be infeasible,
-        unbounded, or badly scaled.
+        unbounded, or badly scaled. For the scaling, it lists the variables and constraints
+        furthest from unit scale, the worst first, by their largest derivative at the initial
+        guess, as IPOPT sees it after its own scaling: the derivative of the objective or of a
+        constraint by a variable (in units of its `scale`, and without its bounds), and of a
+        constraint or the objective by any variable. Near 1 is best. IPOPT shrinks
+        derivatives over 100 by itself, but enlarges none: there, set the `scale` of the
+        variable (`Opti.variable()`) or of the constraint (`Opti.subject_to()`).
 
         Parameters
         ----------
@@ -2510,7 +2551,10 @@ class Opti:
             A dictionary that prints as readable text, i.e., `print(opti.check())`. For use in
             scripts, its key "problems" contains a list with one dictionary per problem, each
             with the keys "kind" ("not finite", "no effect", or "overdetermined") and
-            "message".
+            "message". Its key "scales" contains the ranking, with the keys "variables" and
+            "constraints" (the objective among them), each a list of dictionaries with the keys
+            "name" (its description, with the element furthest from 1) and "size" (that
+            element's largest derivative).
 
         Examples
         --------
@@ -2576,6 +2620,12 @@ class Opti:
         initial = self.initial()
         initial_x = initial(x)
         values, lbg, ubg, derivatives = evaluate_model(initial)
+        # The derivatives as IPOPT sees them. By default (its `nlp_scaling_method` "gradient-based"), it divides each row
+        # whose largest derivative at the initial guess is over 100 by that, over 100, so that it becomes 100.
+        sizes = np.where(np.isfinite(derivatives), np.abs(derivatives), np.nan)
+        row_sizes = np.full(len(values), np.nan)
+        _onp.fmax.at(row_sizes, entry_rows, sizes)
+        sizes = sizes * np.maximum(100 / np.fmax(row_sizes, 100), 1e-8)[entry_rows]
         # Second derivatives: the derivative of each entry of the Jacobian, summed over all elements of x. (This is its
         # derivative by a shift that all elements have in common.)
         shift = _unsolved.make_input(0.0, "shift")
@@ -2645,6 +2695,57 @@ class Opti:
         is_bound[0] = False
         has_effect = np.isin(np.arange(x.size), entry_columns[~is_bound[entry_rows]])
 
+        ### Rank the variables and constraints by how far their largest derivative is from 1. For variables, bounds don't count.
+        column_sizes, row_sizes = np.full(x.size, np.nan), np.full(len(values), np.nan)
+        is_effect = ~is_bound[entry_rows]
+        _onp.fmax.at(column_sizes, entry_columns[is_effect], sizes[is_effect])
+        _onp.fmax.at(row_sizes, entry_rows, sizes)
+
+        def rank(
+            of_elements: np.ndarray, arrays: Sequence, describe: Callable
+        ) -> list[dict]:
+            """Return the element of each array whose size is furthest from 1 in orders of magnitude, the furthest first."""
+            ranked, end = [], 0
+            for i, array in enumerate(arrays):
+                start, end = end, end + np.size(array)
+                with np.errstate(divide="ignore"):
+                    distances = np.abs(np.log10(of_elements[start:end]))
+                if np.any(~np.isnan(distances)):
+                    worst = int(np.nanargmax(distances))
+                    entry = {
+                        "name": describe(i, worst),
+                        "size": float(of_elements[start + worst]),
+                    }
+                    ranked.append((distances[worst], entry))
+            return [entry for _, entry in sorted(ranked, key=lambda pair: -pair[0])]
+
+        declarations = {v.symbol.node: v.declaration for v in self._variables}
+        variables, constraints = problem.variables, problem.constraints
+        scales = {
+            "variables": rank(
+                column_sizes,
+                variables,
+                lambda i, element: _describe_elements(
+                    *_describe_declaration(declarations[variables[i].node]),
+                    [element],
+                    variables[i].shape,
+                ),
+            ),
+            "constraints": rank(
+                row_sizes,
+                [problem.f, *(c.g for c in constraints)],
+                lambda i, element: (
+                    _describe_elements(
+                        *self._describe_constraint(constraints[i - 1]),
+                        [element],
+                        constraints[i - 1].g.shape,
+                    )
+                    if i
+                    else "the objective"
+                ),
+            ),
+        }
+
         with_effect, end = set(), 0
         for symbol in problem.variables:
             start, end = end, end + symbol.size
@@ -2694,8 +2795,26 @@ class Opti:
                 f"No problems found (in a model of {size}).",
                 "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
+        lines += [
+            "",
+            (
+                "Furthest from unit scale, the worst first. Each has its largest derivative at the initial guess, "
+                "after IPOPT's own scaling: of the objective or a constraint (not a bound) by the variable, or of the "
+                "constraint by any variable. Near 1 is best."
+            ),
+        ]
+        rows = [
+            (
+                "" if i else kind,
+                f"{entry['size']:.0e}" if entry["size"] else "0",
+                entry["name"],
+            )
+            for kind in scales
+            for i, entry in enumerate(scales[kind][:5])
+        ]
+        lines += ["    " + row for row in _format_table(rows, "<><")]
 
-        return _Report(_wrap("\n".join(lines)), problems=problems)
+        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales)
 
     @overload
     def find_variable_declaration(
