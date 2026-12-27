@@ -276,9 +276,10 @@ class _WingPanels:
         self.n_real = len(self.chain)  # The panels of the wing itself
         # Of a half of a wing drawn as two: the weights of its first and last ends being the root (no tips there)
         self.root_weights = (half[0], half[1]) if half is not None and not wing.symmetric else (0.0, 0.0)
-        self.junction_bridges = [] if half is None or wing.symmetric else [(w, j) for w, j, _, _ in half[2]]
-        bridge_points = [] if not self.junction_bridges else [point for _, _, point, _ in half[2]]
-        for _, _, point, other_chord in ([] if not self.junction_bridges else half[2]):
+        entries = [] if half is None or wing.symmetric else half[2]
+        self.junction_bridges = [(w, j) for w, j, _, _ in entries]
+        bridge_points = [point for _, _, point, _ in entries]
+        for _, _, point, other_chord in entries:
             left = np.concatenate([left, wide(point)])
             right = np.concatenate([right, wide(edges[0])])
             chord = np.concatenate([chord, np.reshape((chords[0] + other_chord) / 2, (1,))])
@@ -874,6 +875,7 @@ class AirplaneWake:
             self.pair_spread.append((members, w, tuple(tall(1 - rows) * a + tall(rows) * b for a, b in zip(a_parts, b_parts))))
         slices = [slice(a, b) for a, b in zip(onp.cumsum([0] + n_s)[:-1], onp.cumsum(n_s))]
         response = split.response
+        assert response is not None  # The split wake has it
         for members, w, K in split.pair_response:  # The response of the wing of all, by w, in place of each one's
             blocks = [[None] * len(wings) for _ in wings]
             o = onp.cumsum([0] + [n_s[m] for m in members])
@@ -1168,12 +1170,12 @@ class _Wake:
                     alone = alone + w * (((rows_of[:, None] == a) & (columns_of[None, :] == b)) | ((rows_of[:, None] == b) & (columns_of[None, :] == a)))
                 N_alone = N * alone
             # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart
-            pairs = [[junction[i][j] for j in members] for i in members]
-            if all(np.is_number(w) for row in pairs for w in row):
-                touching = onp.array(pairs, dtype=float)
+            of_pairs = [[junction[i][j] for j in members] for i in members]
+            if all(np.is_number(w) for row in of_pairs for w in row):
+                touching = onp.array(of_pairs, dtype=float)
             else:
-                touching = np.stack([np.stack(row) for row in pairs])
-            if not all(are_known_to_be_equal(w, 1.0) for row in pairs for w in row):
+                touching = np.stack([np.stack(row) for row in of_pairs])
+            if not all(are_known_to_be_equal(w, 1.0) for row in of_pairs for w in row):
                 # Wings see each other in this solve only as far as they touch
                 N = N * (_placement(rows_of, len(members)).T @ touching @ _placement(columns_of, len(members)))
             n_s = sum(len(strips_list[i]["side"]) for i in members)

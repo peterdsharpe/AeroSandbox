@@ -380,7 +380,7 @@ class WingStrips:
         # Symmetric wings whose root may lie away from the plane of symmetry (a winglet drawn as its own wing): such a
         # root on another symmetric wing's tip makes both one wing (a chain), by the same weight as the wake's junction
         rooted_off = [w.symmetric and not _root_on_plane(w, p) for w, p in zip(wings, wing_properties)]
-        chains_possible = any(rooted_off) and sum(w.symmetric for w in wings) >= 2
+        chains_possible = any(rooted_off) and sum(1 for w in wings if w.symmetric) >= 2
         if sum(one_sided) < 2 and not chains_possible:
             return None
         # Whether an end of each lies on an end of the other (`trefftz_wake._touching`; the ends of the quarter-chord line
