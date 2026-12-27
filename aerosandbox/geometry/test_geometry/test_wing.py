@@ -1086,16 +1086,23 @@ def test_sweep_of_wings_that_are_not_symmetric():
 
 
 @pytest.mark.parametrize("init_guess", [[0, 1, 2], [-1, 0, 1], [0, 0, 0]])
-def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
-    """The y coordinates are a single vector, whose elements can have different signs."""
+def test_halves_of_a_wing_come_from_the_initial_guess(init_guess):
+    """
+    Whether a wing runs from one side of the airplane to the other is decided at the initial guess, and holds while the
+    optimizer moves the geometry, so that the results do not jump (Peter Sharpe's rule, 2026-12-27). The y coordinates
+    are a single vector, whose elements can have different signs.
+    """
 
-    def analyze(y):
-        wing = asb.Wing(
+    def make_wing(y):
+        return asb.Wing(
             xsecs=[
                 WingXSec(xyz_le=[x, y[i], 0], chord=chord, twist_deg=2)
                 for i, (x, chord) in enumerate([(1, 0.5), (0, 1.5), (1, 0.5)])
             ]
         )
+
+    def analyze(y):
+        wing = make_wing(y)
         aero = asb.AeroBuildup(
             asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10),
             asb.OperatingPoint(velocity=40, alpha_deg=8),
@@ -1105,12 +1112,17 @@ def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
 
     opti = asb.Opti()
     y = opti.variable(init_guess=init_guess)
+    crosses = init_guess[0] * init_guess[-1] < 0
+    assert make_wing(y)._has_two_halves() is crosses
     results = analyze(y)
     solution = np.array([-4.0, 0, 4])
     opti.subject_to(y == solution)
     opti.minimize(np.sum(y))
     sol = opti.solve(verbose=False)
-    assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
+    if crosses:
+        assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
+    else:  # One half, from the first cross-section to the last
+        assert sol(results)[0] == pytest.approx(1)
 
 
 def test_subdivided_wing_does_not_merge_tensors():
