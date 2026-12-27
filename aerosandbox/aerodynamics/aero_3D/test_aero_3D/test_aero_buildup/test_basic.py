@@ -3058,6 +3058,36 @@ def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
     assert second[0] / second[1] == pytest.approx(4, abs=0.2)
 
 
+@pytest.mark.parametrize("moved, at", [("y_fin", 1.125 - 3**0.5 / 4), ("z_wing", 0.45 - 0.1 * 3**0.5)])
+def test_lift_is_smooth_where_a_sheet_of_another_group_crosses_the_end_of_a_strip(moved, at):
+    """
+    Twin fins on a tail behind a wing: the fins' y moves their trailing sheets across the end of one of the wing's strips
+    (two per side, at the Gauss points of its section, each half the section wide: from 1.5 (3 - sqrt(3)) / 6 to
+    1.125 - sqrt(3) / 4), and the wing's z moves its sheets across the end of one of the fins' strips (0.45 - 0.1
+    sqrt(3)). The wash of one group on the strips of another is the normal wash averaged over the strip, with its ends
+    spread over the core of the other groups' vortices (`trefftz_wake._Wake`, section 3): second differences of CL at h
+    and h / 2 have a ratio of 4. Before, it was (ln(q2) - ln(q1)) / span from the mean ln distance at the strip's ends
+    themselves, which kinks where a sheet crosses them (a ratio of 2; slope jumps of CL 4.2e-4 and 1.2e-2 per m).
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CL(value):
+        y_fin, z_wing = (value, 0.2) if moved == "y_fin" else (0.6, value)
+        wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[-2.5, y, z_wing], chord=0.6, airfoil=asb.Airfoil("naca2412")) for y in (0, 1.5)])
+        tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+        fins = [
+            asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, side * y_fin, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, side * y_fin, 0.6], chord=0.35, airfoil=airfoil)])
+            for side in (1, -1)
+        ]
+        airplane = asb.Airplane(wings=[wing, tail, *fins], xyz_ref=[-2.2, 0, 0], s_ref=1.8, c_ref=0.6, b_ref=3.0)
+        return asb.AeroBuildup(airplane, op).run()["CL"]
+
+    at_end = CL(at)
+    second = [CL(at + h) - 2 * at_end + CL(at - h) for h in (1e-4, 5e-5)]
+    assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+
+
 def test_drag_slope_of_twin_fins_between_the_vertices_of_their_tail():
     """
     Twin fins on a tail behind a wing, between the tail's vertices 4 and 6 (at sin(k pi / 16)): the tail has a vertex at

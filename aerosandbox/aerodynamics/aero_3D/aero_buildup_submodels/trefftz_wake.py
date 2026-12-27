@@ -608,7 +608,7 @@ def _mirrors(panels: list["_WingPanels"], strips_list: list[dict]) -> SimpleName
     all of them (-1 for those of the other wings): `vertex` and `strip` only of those on the left side; `vertex_all`,
     `sheet` (among the sheets' pieces, `_WingPanels.pieces`) and `panel` of all (the bridge is its own). A symmetric wing's
     left side is its right side times (1, -1, 1), vertex by vertex (`_WingPanels`) and strip by strip (`WingStrips`), with
-    each panel's ends swapped and its sheets in the same order. So the kernels that depend only on distances in the y-z plane (`_mean_ln_distance`), and the bound vortices' wash
+    each panel's ends swapped and its sheets in the same order. So the kernels that depend only on distances in the y-z plane (`_mean_ln_between_sheets`), and the bound vortices' wash
     along the strips' normals (`_bound_wash`: a and b swap, a x b . n stays), are the same, bit for bit, for a pair of
     these and for its mirror image: they are computed for one of both.
     """
@@ -641,32 +641,11 @@ def _put_pairs(values: Array, place: onp.ndarray) -> Array:
     return np.reshape(np.concatenate([values, onp.zeros(1)])[place.ravel()], place.shape)
 
 
-def _mean_ln_distance(q: Array, a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> Array:
-    """
-    Mean over each sheet a -> b of ln of the distance from the points q, in the y-z plane, for the pairs of points
-    `rows` and sheets `columns`:
-    (F(s) - F(s - L)) / L with F(u) = (u ln(u^2 + h^2) - 2 u + 2 h atan(u / h)) / 2, s and h the coordinates of q along
-    and normal to the sheet, L its length. h^2 is floored at floor2, which keeps it smooth where q lies on the sheet.
-    """
-    ey, ez = b[:, 1] - a[:, 1], b[:, 2] - a[:, 2]
-    length = (ey**2 + ez**2 + floor2) ** 0.5
-    ey, ez = (ey / length)[columns], (ez / length)[columns]
-    ry, rz = q[rows, 1] - a[columns, 1], q[rows, 2] - a[columns, 2]
-    length = length[columns]
-    s = ry * ey + rz * ez
-    h = (((rz * ey - ry * ez) ** 2) + floor2) ** 0.5
-
-    def F(u: Array) -> Array:
-        return (u * np.log(u**2 + h**2) - 2 * u + 2 * h * np.arctan(u / h)) / 2
-
-    return (F(s) - F(s - length)) / length
-
-
 def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> Array:
     """
     Mean over both sheets a -> b of ln of the distance between their points, in the y-z plane, for the pairs of sheets
     `rows` and `columns`: the mutual potential of two uniform sheets, C1 also where one crosses the other (the mean from a
-    point, `_mean_ln_distance`, kinks where the point crosses the sheet).
+    point kinks where the point crosses the sheet).
 
     In the frame of the column's sheet (from a, along it, length L2), with z = u + i h the point p of the row's sheet
     (a1 + s e, length L1, e = er + i ei in that frame) less a: the mean from p is Re[z log z - (z - L2) log(z - L2)] / L2
@@ -1774,6 +1753,7 @@ class _Wake:
             pn.n_real + sum(w for w, _ in pn.junction_bridges) - c for pn, c in zip(panels, dead)
         )
         mean_chord = sum(np.sum(pn.width * pn.chord) for pn in panels) / sum(np.sum(pn.width) for pn in panels)
+        core = 0.02 * mean_chord  # Of the vortices of other groups at a wing's strips (section 3)
         floor2 = (1e-6 * mean_width) ** 2
 
         def joined(key, members):
@@ -1808,8 +1788,8 @@ class _Wake:
         direction = direction / tall(np.sum(direction**2, axis=1) ** 0.5)
         q1 = center - tall(0.5 * st["span"]) * direction
         q2 = center + tall(0.5 * st["span"]) * direction
-        # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets (section
-        # 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
+        # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets
+        # (section 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
         is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
         is_zero = onp.array([[are_known_to_be_equal(w, 0.0) for w in row] for row in junction])
         wing_of_vertex = onp.concatenate([onp.full(pn.D.shape[0], i) for i, pn in enumerate(panels)])
@@ -1831,7 +1811,13 @@ class _Wake:
         of_strip = lambda offset: onp.where(mirror.strip >= 0, offset + mirror.strip, -1)
         end_mirror = onp.concatenate([of_strip(0), of_strip(n_r)])
         rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
-        ln_of_pairs = _mean_ln_distance(np.concatenate([q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns)
+        # Of the strips' ends, each spread over a sheet as wide as the core of the bound vortices of other groups
+        # (section 3), centered on it, against the sheets
+        n_e = 2 * n_r
+        ramp = 0.5 * core * direction
+        ln_of_pairs = _mean_ln_between_sheets(
+            np.concatenate([q2 - ramp, q1 - ramp, ap.sheet_a]), np.concatenate([q2 + ramp, q1 + ramp, ap.sheet_b]), floor2, rows, columns + n_e
+        )
         # The elements of the matrix ln (ends x vertices) are read from `ln_source` at `ln_index`: the pairs' values and a zero
         ln_source, ln_index = np.concatenate([ln_of_pairs, onp.zeros(1)]), place
         if to_vertices is not None:
@@ -2368,8 +2354,9 @@ class _Wake:
 
         ### 3. Velocities on the strips of other groups. Bound legs: spread along the chord as on a flat plate, and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).
-        # Trailing legs: the 2D wash averaged over the strip's width (as in the Trefftz plane), times the fraction
-        # (1 + cos theta) / 2 of a semi-infinite vortex that a point at the strip's 3/4 chord sees.
+        # Trailing legs: the 2D wash averaged over the strip's width (as in the Trefftz plane), its ends spread over the
+        # bound vortices' core, times the fraction (1 + cos theta) / 2 of a semi-infinite vortex that a point at the
+        # strip's 3/4 chord sees.
         n_c = N_CHORD
         theta = (onp.arange(n_c) + 0.5) * onp.pi / n_c
         xi = (1 - onp.cos(theta)) / 2  # Along the chord, from the leading edge
@@ -2388,7 +2375,7 @@ class _Wake:
         if len(strips_of):
             per_pair = _bound_wash(
                 *[[x[i, c] for c in range(3)] for x, i in ((q, rows), (ends[0], columns), (ends[1], columns))],
-                0.02 * mean_chord,
+                core,
                 [st["zg"][rows // n_c, c] for c in range(3)],
             )
             # Thin-airfoil weights of the points and shares of the bound vortices, summed per pair of strip and panel, and
@@ -2409,6 +2396,12 @@ class _Wake:
         r = [three_quarters[strips_of, c] - ap.vertices[vertices_of, c] for c in range(3)] + [(length / 12**0.5)[strips_of]]
         fraction = 1 + r[0] * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + r[3] ** 2) ** -0.5  # Twice the fraction
         ln_ends = [ln_source[ln_index[offset + strips_of, vertices_of]] for offset in (0, n_r)]
+        # The normal wash is the derivative of the mean ln distance along the strip. Its mean over the strip, with the
+        # weight's steps at the ends spread linearly over the core a (the strip's uniform weight convolved with one over
+        # a, so that strips that tile a span still sum to 1 there), is by parts (<ln> over q2 +- a / 2 - <ln> over
+        # q1 +- a / 2) / length: C1 where a sheet crosses a strip's end, with the sheets' kernel. (From the points q1 and
+        # q2 themselves, (ln(q2) - ln(q1)) / length, it kinked there, as the mean ln distance from a point does where the
+        # point crosses the sheet.)
         trailing = np.concatenate([(ln_ends[0] - ln_ends[1]) * fraction, onp.zeros(1)])
         # Times D / (4 pi): the differences of each panel's right and left vertex
         trailing = np.reshape(trailing[place[:, right_of].ravel()] - trailing[place[:, left_of].ravel()], (n_r, ap.n)) / (4 * onp.pi)
