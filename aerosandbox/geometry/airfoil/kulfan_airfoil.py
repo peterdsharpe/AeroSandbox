@@ -1,4 +1,6 @@
 import functools
+
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import _float_results, _Results
@@ -288,6 +290,81 @@ def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
     modes.append(x * (1 - x) ** 8.5)
     return np.stack(modes, axis=1)
+
+
+class _Taylor2:
+    """
+    Numbers with their first and second derivatives along one input, for the few steps of `_get_lift_with_derivatives()`
+    after NeuralFoil: each operation carries them by its own formula, on whole arrays.
+    """
+
+    __slots__ = ("value", "d1", "d2")
+    __array_ufunc__ = None  # So that NumPy arrays defer to these operators
+
+    def __init__(self, value, d1, d2):
+        self.value, self.d1, self.d2 = value, d1, d2
+
+    @staticmethod
+    def _of(x):
+        return x if isinstance(x, _Taylor2) else _Taylor2(x, 0.0, 0.0)
+
+    def _apply(self, y, dy, ddy):  # f(self), for f with these derivatives there
+        return _Taylor2(y, dy * self.d1, dy * self.d2 + ddy * self.d1 * self.d1)
+
+    def __add__(self, other):
+        other = self._of(other)
+        return _Taylor2(self.value + other.value, self.d1 + other.d1, self.d2 + other.d2)
+
+    __radd__ = __add__
+
+    def __neg__(self):
+        return _Taylor2(-self.value, -self.d1, -self.d2)
+
+    def __sub__(self, other):
+        return self + -self._of(other)
+
+    def __rsub__(self, other):
+        return -self + other
+
+    def __mul__(self, other):
+        if not isinstance(other, _Taylor2):
+            return _Taylor2(self.value * other, self.d1 * other, self.d2 * other)
+        v, w = self.value, other.value
+        return _Taylor2(v * w, self.d1 * w + other.d1 * v, self.d2 * w + 2 * self.d1 * other.d1 + other.d2 * v)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return self * self._of(other) ** -1.0
+
+    def __rtruediv__(self, other):
+        return self**-1.0 * other
+
+    def __pow__(self, p):
+        v = self.value
+        return self._apply(v**p, p * v ** (p - 1), p * (p - 1) * v ** (p - 2))
+
+    def sin(self):
+        return self._apply(onp.sin(self.value), onp.cos(self.value), -onp.sin(self.value))
+
+    def cos(self):
+        return self._apply(onp.cos(self.value), -onp.sin(self.value), -onp.cos(self.value))
+
+    def tanh(self):
+        t = onp.tanh(self.value)
+        return self._apply(t, 1 - t * t, -2 * t * (1 - t * t))
+
+    @staticmethod
+    def softmax(a, b, softness):
+        """`np.softmax(a, b, softness=softness)`: softness times log(exp(a / softness) + exp(b / softness))."""
+        a, b = _Taylor2._of(a) * (1 / softness), _Taylor2._of(b) * (1 / softness)
+        top = onp.fmax(a.value, b.value)
+        p, q = onp.exp(onp.maximum(a.value - top, -500)), onp.exp(onp.maximum(b.value - top, -500))
+        total = p + q
+        p, q = p / total, q / total  # The weights of a and b
+        d1 = p * a.d1 + q * b.d1
+        d2 = p * a.d2 + q * b.d2 + p * q * (a.d1 - b.d1) ** 2
+        return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness)
 
 
 class KulfanAirfoil(Airfoil):
@@ -585,6 +662,81 @@ class KulfanAirfoil(Airfoil):
         Draw the airfoil object. See `Airfoil.draw()` for arguments and details.
         """
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
+
+    def _get_lift_with_derivatives(
+        self, alpha_deg: np.ndarray, Re: np.ndarray, mach: np.ndarray, model_size: str = "medium"
+    ) -> tuple:
+        """
+        The lift coefficient of `get_aero_from_neuralfoil()` (without control surfaces, with its defaults otherwise), and
+        its first and second derivatives by the angle of attack [1/degree, 1/degree^2], for numbers, from one run.
+
+        NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
+        them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
+        stall, and, above Mach 0.2, the loss of lift by buffet, which depends on the pressures.
+        """
+        from aerosandbox.geometry.airfoil import _neuralfoil_block as block
+
+        alpha = onp.mod(onp.asarray(alpha_deg, float) + 180, 360) - 180
+        n = alpha.size
+        Re, mach = onp.broadcast_to(Re, (n,)).astype(float), onp.broadcast_to(mach, (n,)).astype(float)
+        include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+        columns = [
+            *(self.upper_weights[i] for i in range(8)),
+            *(self.lower_weights[i] for i in range(8)),
+            self.leading_edge_weight,
+            self.TE_thickness,
+            alpha,
+            Re,
+            9.0,
+            1.0,
+            1.0,
+            *[0.0] * (9 + 1 + block.N_INPUTS),  # No camber of control surfaces, and no blend
+        ]
+        X = onp.stack(onp.broadcast_arrays(*[onp.ravel(onp.asarray(x, float)) for x in columns])).astype(float)
+        outputs, _ = block._run(
+            X.tobytes(), n, model_size, (18,), recorder=block._Taylor, pressures=include_pressures
+        )
+        T = _Taylor2
+        CL, Cpmin_0, Cp_crest_0 = (T(*(d[:, i] for d in outputs)) for i in (1, 6, 7))
+
+        ### After stall, as in `get_aero_from_neuralfoil()`
+        a = T(alpha, onp.ones(n), onp.zeros(n))
+        sin, cos = (a * (onp.pi / 180)).sin(), (a * (onp.pi / 180)).cos()
+        Cd90 = 2.08 + 8.36e-2 * cos + 4.06e-1 * cos * cos
+        CT = (9.00e-2 + -1.78e-1 * cos + -2.98e-1 * cos * cos * cos) * sin * sin
+        CL_if_separated = Cd90 * sin * cos + CT * sin
+        is_separated = T.softmax(a - 20, -20 - a, 1.0) * (1 / 3)
+        weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
+        CL = CL_if_separated * weight + CL * (1 - weight)
+        if not include_pressures:  # Then the buffet factor does not depend on the angle
+            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n))
+        else:
+            Cp_if_separated = -1 - 0.5 * sin * sin
+            Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
+            Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
+
+        ### Compressibility
+        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n))
+        Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
+        Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
+
+        def get_sonic_mach(Cp_0):
+            return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
+
+        mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+        mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
+        mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
+        mach_buffet = -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+        beta_squared_ideal = 1 - mach**2
+        beta = (
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / np.softmax(1, -1, softness=0.5)
+        ) ** 0.5
+        high = np.blend((mach - 1) / 0.1, 1, 0.5)
+        weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
+        buffet_factor = weight * high + (1 - weight)
+        cla_supersonic_ratio_factor = np.blend((mach - 1) / 0.1, 4 / (2 * onp.pi), 1)
+        CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta)
+        return CL.value, CL.d1, CL.d2
 
     @renamed_arguments
     @_takes_batches

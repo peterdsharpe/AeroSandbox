@@ -298,6 +298,40 @@ class _Jet(_Sweep):
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
 
 
+class _TaylorVariable(NamedTuple):
+    """Values [point, entry] in a `_Taylor`, with their first and second derivatives along one input, each [point, entry]."""
+
+    value: np.ndarray
+    d1: np.ndarray
+    d2: np.ndarray
+
+
+class _Taylor(_Sweep):
+    """
+    The computation of `_Sweep`, with the first and second derivatives along one input only, carried forward: for the lift
+    and its slope and curvature along the angle of attack, at many points, at little more than the cost of the values.
+    """
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
+        return _TaylorVariable(value, slopes[:, 0], np.zeros_like(value))
+
+    def linear(self, x: _TaylorVariable, W: np.ndarray, b=0.0) -> _TaylorVariable:
+        # In one product, which takes less time than three small ones
+        n = len(x.value)
+        y = _multiply(np.concatenate(x), W)
+        return _TaylorVariable(y[:n] + b, y[n : 2 * n], y[2 * n :])
+
+    def elementwise(self, x: _TaylorVariable, y, dy, ddy, dddy=None) -> _TaylorVariable:
+        return _TaylorVariable(y, x.d1 * dy, x.d2 * dy + x.d1 * x.d1 * ddy)
+
+    def multiply(self, x: _TaylorVariable, y: _TaylorVariable) -> _TaylorVariable:
+        v, w = x.value, y.value
+        return _TaylorVariable(v * w, x.d1 * w + y.d1 * v, x.d2 * w + 2 * x.d1 * y.d1 + y.d2 * v)
+
+    def add(self, *terms: _TaylorVariable) -> _TaylorVariable:
+        return _TaylorVariable(*[sum(parts) for parts in zip(*terms)])
+
+
 def _neuralfoil_inputs(x: list) -> list:
     """Return NeuralFoil's inputs, in the order of `INPUT_NAMES`, from the 32 inputs. Its Mach number stays zero."""
     camber = x[23:]
@@ -346,10 +380,12 @@ def _run(
     model_size: str,
     active: tuple,
     recorder: type = _Sweep,
+    pressures: bool = True,
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
-    `recorder=_Jet`, the result has all derivatives up to the third order along these.
+    `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, the first and second
+    along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time.
     """
     m = _load_matrices()
     X = np.frombuffer(X).reshape(N_COLUMNS, n).T
@@ -364,8 +400,10 @@ def _run(
     inputs = s.input(
         _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
     )
-    latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=True)
+    latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=pressures)
     outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
+    if not pressures:
+        return s.linear(outputs, m.scalars), s
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
