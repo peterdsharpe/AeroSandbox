@@ -232,6 +232,72 @@ def test_nan(monkeypatch):
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
 
 
+# Kulfan weights where NeuralFoil's CD overflows to inf at alpha = 90 degrees
+LOWER = [-6.572, -299.858, -246.97, -220.948, -212.552, -217.176, -225.295, -220.247]
+UPPER = [6.2011, 299.097, 246.753, 220.869, 212.58, 217.205, 225.442, 220.186]
+
+
+def test_overflow():
+    """
+    Where CD overflows, a zero times anything is 0, as in NeuralFoil's own block: the other outputs, and all derivatives
+    of the confidence, stay finite.
+    """
+    opti = cas.Opti()
+    x = opti.variable(18)
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=x[:8], lower_weights=x[8:16], leading_edge_weight=x[16]
+    )
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[17], Re=227540.9, model_size="xlarge"
+    )
+    confidence = aero["analysis_confidence"]
+    outputs = [aero[key] for key in ("CL", "CD", "CM")]
+    gradient, hessian = cas.gradient(confidence, x), cas.hessian(confidence, x)[0]
+    function = cas.Function("f", [x], [cas.veccat(*outputs), gradient, hessian])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        outputs, gradient, hessian = function([*UPPER, *LOWER, 0.0, 90.0])
+    assert np.isfinite(outputs).all()
+    np.testing.assert_array_equal(gradient, 0.0)
+    assert np.isfinite(hessian).all()
+
+    # The block's own outputs are NeuralFoil's
+    inputs = [*UPPER, *LOWER, 0.0, 0.0, 90.0, 227540.9, 9.0, 1.0, 1.0, *[0.0] * 9]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Y = _neuralfoil_block._to_numbers([*inputs, 0.0, *[0.0] * 32], "xlarge")
+        expected = neuralfoil.get_aero_from_kulfan_parameters(
+            dict(
+                upper_weights=np.array(UPPER),
+                lower_weights=np.array(LOWER),
+                leading_edge_weight=0.0,
+                TE_thickness=0.0,
+            ),
+            alpha=90.0,
+            Re=227540.9,
+            n_crit=9.0,
+            model_size="xlarge",
+        )
+    outputs = dict(zip(_neuralfoil_block.OUTPUTS, Y[0]))
+    assert outputs["CD"] == expected["CD"] == np.inf
+    for key in ("analysis_confidence", "CL", "CM"):
+        assert outputs[key] == pytest.approx(float(expected[key]), abs=1e-9)
+
+
+def test_overflow_with_numbers():
+    """There, the flow is all separated: the blend gives NeuralFoil's infinite CD a weight of exactly 0."""
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=UPPER, lower_weights=LOWER, leading_edge_weight=0.0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        aero = airfoil.get_aero_from_neuralfoil(
+            alpha_deg=90.0, Re=227540.9, model_size="xlarge"
+        )
+    assert 1 < aero["CD"] < 3
+    assert np.isfinite(aero["CM"])
+
+
 def test_many_points(monkeypatch):
     """Many points go into several blocks, and their Hessians also work after the memory for them was freed."""
     model, x_value = operating_points, CASES[operating_points]

@@ -26,6 +26,21 @@ import casadi as cas
 import numpy as np
 
 
+def _einsum(subscripts: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """
+    `np.einsum()` of two factors, where a zero times anything is 0, as in the models: a slope of an output that the
+    optimizer does not ask for may be infinite or NaN. Only then are the products formed one by one.
+    """
+    result = np.einsum(subscripts, a, b)
+    if np.isfinite(result).all():
+        return result
+    inputs, output = subscripts.split("->")
+    each = "".join(dict.fromkeys(inputs.replace(",", "")))  # Each index once: the products, before the sum
+    products = np.einsum(f"{inputs}->{each}", a, b)
+    is_used = np.einsum(f"{inputs}->{each}", a != 0, b != 0)
+    return np.einsum(f"{each}->{output}", np.where(is_used, products, 0.0))
+
+
 class _NewestRuns(threading.local):
     """Results of `model.run()` (and `model.tensors()`) for their arguments, from the oldest to the newest. Each thread has its
     own."""
@@ -287,15 +302,15 @@ class _Block(cas.Callback):
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
                 if self.n_directions > 0:
                     if tensors is not None:
-                        H = np.einsum("pijo,op->pij", D2, g[0])
+                        H = _einsum("pijo,op->pij", D2, g[0])
                     else:
                         H = sweep.hessian(g[0].T)
                     dX = read(4, n_inputs)[:, active]
-                    result[:, active] = np.einsum("nij,djn->din", H, dX)
+                    result[:, active] = _einsum("nij,djn->din", H, dX)
                     g = read(6, n_outputs)  # From here on, the changes of g
-                result[:, active] += np.einsum("nio,don->din", J, g)
+                result[:, active] += _einsum("nio,don->din", J, g)
             elif self.n_directions > 0:
-                result = np.einsum("nio,din->don", J, read(2, n_inputs)[:, active])
+                result = _einsum("nio,din->don", J, read(2, n_inputs)[:, active])
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()

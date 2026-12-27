@@ -441,6 +441,13 @@ def blend(
 
     weight_to_value_switch_high = blend_function(switch)
 
+    # At a weight of exactly 1 or 0, the other value has a weight of zero, and a zero times anything is 0: so an infinite
+    # or NaN value there is replaced by 0 before the product, which keeps the derivatives finite too. The sigmoid's slope
+    # is exactly 0 there, so this keeps the derivatives and C1 continuity. Other weights give the same numbers as before.
+    w = weight_to_value_switch_high
+    value_switch_high = _np.where(w == 0, 0.0, value_switch_high)
+    value_switch_low = _np.where(w == 1, 0.0, value_switch_low)
+
     blend_value = value_switch_high * weight_to_value_switch_high + value_switch_low * (
         1 - weight_to_value_switch_high
     )
