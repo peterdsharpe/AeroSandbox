@@ -6,7 +6,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.numpy._dispatch import hold, jacobian_of
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
@@ -537,6 +537,27 @@ def _fit_parabolas(X: onp.ndarray, Y: onp.ndarray):
     return best_X, best_Y, onp.where(is_inside, vertex, best_X), onp.where(is_inside, peak, best_Y), is_inside
 
 
+# The coefficients of the quartic through 5 points at -2, -1, 0, 1 and 2, from the values there: c[i] of t^i
+_QUARTIC = onp.linalg.inv(onp.vander(onp.arange(-2.0, 3.0), increasing=True))
+
+
+def _fit_quartics(X: onp.ndarray, Y: onp.ndarray, vertex: onp.ndarray):
+    """
+    For 5 angles X [candidate, point, ...], evenly spaced, and the lift Y there: the maximum of the quartic through them,
+    from the vertex of a parabola, by Newton steps, and whether it is one, between the outer angles.
+    """
+    c = onp.einsum("ij,mj...->mi...", _QUARTIC, Y)
+    spacing = X[:, 1] - X[:, 0]
+    t = (vertex - X[:, 2]) / spacing
+    for _ in range(4):  # From the parabola's vertex, which is near: to rounding errors
+        slope = c[:, 1] + 2 * c[:, 2] * t + 3 * c[:, 3] * t**2 + 4 * c[:, 4] * t**3
+        bend = 2 * c[:, 2] + 6 * c[:, 3] * t + 12 * c[:, 4] * t**2
+        t = t - slope / onp.where(bend < 0, bend, -1)
+    bend = 2 * c[:, 2] + 6 * c[:, 3] * t + 12 * c[:, 4] * t**2
+    peak = c[:, 0] + t * (c[:, 1] + t * (c[:, 2] + t * (c[:, 3] + t * c[:, 4])))
+    return X[:, 2] + t * spacing, peak, (bend < 0) & (onp.abs(t) < 2)
+
+
 def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, samples: onp.ndarray) -> tuple:
     """
     `_find_maximum_of_lift()` for numbers, from plain runs of NeuralFoil only, all candidates in each: these cost about the
@@ -545,9 +566,10 @@ def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, sample
     Each candidate, a local maximum of the samples, gets 9 points across the angles to its neighbours. Then, each run puts
     5 points around the vertex of the parabola through the best point of the last run and its neighbours, closer together:
     a sixteenth as far apart after the first run, and then by the square of the spacing in degrees, times 4, as the error
-    of the vertex falls about with the square of the spacing. Where the best point is at the edge of a run, the maximum is
-    beyond it, and the next run is around it, as far apart. Once the spacing is below 1e-5 degrees, the peak of the last
-    parabola has the maximum to rounding errors of the lift. The result is the best of all lifts that were computed and
+    of the vertex falls about with the square of the spacing; from the second run on, the vertex is that of the quartic
+    through the 5 points. Where the best point is at the edge of a run, the maximum is beyond it, and the next run is
+    around it, as far apart. Once the spacing is below 0.002 degrees, the peak of the quartic has the maximum to rounding
+    errors of the lift (its error goes with the fifth power of the spacing). The result is the best of all lifts that were computed and
     that peak: never below the sample, also where the lift falls off a cliff next to it. A maximum at 0 or 25 degrees is
     the lift there.
     """
@@ -573,7 +595,10 @@ def _zoom_to_maximum(get_CLs: Callable[[list], list], peaks: onp.ndarray, sample
         best_CL = onp.fmax(best_CL, CL_here)
         at_edge = (index == 0) | (index == X.shape[1] - 1)
         at_end = at_edge & ((alpha_here == lowest) | (alpha_here == highest))
-        is_final = is_inside & ~at_edge & (spacing < 1e-5)
+        if i > 0:  # The maximum of the quartic through the 5 points, more accurate
+            vertex, peak, is_quartic = _fit_quartics(X, Y, vertex)
+            is_inside = is_inside & is_quartic
+        is_final = is_inside & ~at_edge & (spacing < 2e-3)
         best_alpha = onp.where(is_final & ~is_done & (peak > best_CL), vertex, best_alpha)
         best_CL = onp.where(is_final & ~is_done, onp.fmax(best_CL, peak), best_CL)
         is_done = is_done | is_final | at_end
@@ -594,15 +619,18 @@ def _find_maximum_of_lift(
     """
     Find the maximum of the lift coefficient of airfoils over the angle of attack, from 0 to 25 degrees, and its angle.
 
-    Each local maximum of the samples at whole degrees, the ends included, gives a start: the maximum of the natural cubic
-    spline through the samples, in closed form, next to it. From each, Newton steps on the slope of the lift, which is zero
-    at a maximum, find that maximum to rounding errors; the curvature of each step comes from the exact slopes at two
-    angles of the same pass, of which the second is as far from the first as the last step was. The result is the largest
-    of these maxima. So it has no steps or kinks, except where two maxima of the lift are equal: there it has the kink of
+    Each local maximum of the samples at whole degrees, the ends included, is a candidate, and the result is the largest
+    of their maxima. So it has no steps or kinks, except where two maxima of the lift are equal: there it has the kink of
     the larger of two smooth functions, which belongs to the quantity (Peter Sharpe's ruling: keep it). A peak narrower
-    than the samples, 1 degree, can be missed. The derivatives come from the implicit function theorem
-    (`np.differentiate_root()`); by the envelope theorem, the first derivatives of the maximum are those of the lift at
-    its angle. At an end of the range, where the lift still rises there, a maximum is the lift at the end.
+    than the samples, 1 degree, can be missed. No candidate ends below its sample, also where the lift falls off a cliff
+    next to it. At an end of the range, where the lift still rises there, a maximum is the lift at the end.
+
+    For numbers, each maximum is zoomed in on with plain runs of NeuralFoil (`_zoom_to_maximum()`). For other arrays (in
+    `Cl_max_airfoil()`, only those that JAX traces), each starts at the maximum of the natural cubic spline through the
+    samples, in closed form, and a fixed number of Newton steps on the slope of the lift, which is zero at a maximum, that
+    only climb, find it to rounding errors; the curvature of each step comes from the exact slopes at two angles of the
+    same pass. The derivatives come from the implicit function theorem (`np.differentiate_root()`); by the envelope
+    theorem, the first derivatives of the maximum are those of the lift at its angle.
 
     Which samples are local maxima is a choice from the values: in an optimization, from the initial guess, held while the
     optimizer moves the design (`np.hold()`, which warns if it changed). Arrays that JAX traces refine from every sample.
@@ -681,9 +709,6 @@ def _find_maximum_of_lift(
         return [np.reshape(vector[i * size : (i + 1) * size], shape) for i in range(np.length(vector) // size)]
 
     def get_slopes(alphas, with_values=False):  # In one pass, for all angles
-        if is_numbers:  # In forward mode, which is fast; with the values from the same run
-            slopes, CL = jacobian_of(lambda t: (np.stack(get_CLs([a + t for a in alphas])),) * 2, 0.0, has_aux=True)
-            return (list(slopes), list(CL)) if with_values else list(slopes)
         slopes = split(
             np.gradient_of(lambda x: sum(np.sum(c) for c in get_CLs(split(x))), join(alphas), like=values[0])
         )
@@ -702,7 +727,6 @@ def _find_maximum_of_lift(
     high = [np.fmin(p + 1, highest) for p in peaks]
     # The second angle of the first pass is the sample, for its slope
     steps = [np.where(p != a, p - a, _FIRST_STEP) for a, p in zip(alphas, peaks)]
-    tolerance = 4 * onp.finfo(float).eps
     for _ in range(_N_NEWTON_STEPS):
         seconds = [np.clip(a + h, lowest, highest) for a, h in zip(alphas, steps)]
         slopes, CL = get_slopes(alphas + seconds, with_values=True)
@@ -731,21 +755,7 @@ def _find_maximum_of_lift(
             )
         steps = [new - old for new, old in zip(new_alphas, alphas)]
         alphas = new_alphas
-        # Where the lift that another Newton step would add is within rounding of the lift, the next passes change
-        # nothing that counts, nor where the trial is at the best angle
-        if is_numbers and all(
-            np.all(
-                (best_slope[j] ** 2 / (2 * np.abs(curvatures_now[j])) <= tolerance * np.fmax(np.abs(best_CL[j]), 1))
-                | (np.abs(alphas[j] - best[j]) <= tolerance * highest)
-            )
-            for j in range(m)
-        ):
-            break
     alphas = best
-    if is_numbers:
-        choice = onp.argmax(onp.stack(best_CL), axis=0)
-        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), choice[None], axis=0)[0]  # noqa: E731
-        return pick(best), pick(best_CL)
     inside = join([(a > lowest) & (a < highest) for a in alphas])
     alphas = split(
         np.differentiate_root(
