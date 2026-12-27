@@ -495,6 +495,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time_values = np.get_value(time)
         if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time_values) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
+        controls = {k: np.asarray(v) for k, v in controls.items()}
         for name, value in {
             **self.state,
             **inputs,
@@ -520,11 +521,12 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             [time_values[:1] - 1, time_values, time_values[-1:] + 1]
         )
         nodes, indices = padded[window + 1], np.clip(window, 0, n - 1)
+        linear = bool(np.all(used == np.array([False, True, True, False])))
 
         def get_dyn(y, t=None, k=None):
             """The dynamics at the times `t` in the intervals `k`, or at the points of `time` if `t` is None."""
             weights = None
-            if t is not None:  # Lagrange's weights of the points
+            if t is not None and not linear:  # Lagrange's weights of the points
                 x, others = nodes[k], used[k][..., None, :] & ~np.eye(4, dtype=bool)
                 factors = (np.reshape(t, (*np.shape(t), 1, 1)) - x[..., None, :]) / (
                     x[..., :, None] - x[..., None, :] + np.eye(4)
@@ -536,8 +538,12 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     return MassProperties(
                         **{name: interpolate(v) for name, v in value.__dict__.items()}
                     )
-                if np.length(value) == 1 or weights is None:
+                if np.length(value) == 1 or t is None:
                     return value
+                if (
+                    weights is None
+                ):  # The same straight lines, as `np.interp()` rounds them
+                    return np.interp(t, time, value)
                 return np.sum(weights * np.asarray(value)[indices[k]], axis=-1)
 
             dyn = self.__class__(
@@ -572,26 +578,29 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 )
             return derivatives
 
-        y0 = np.array([np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float)
-        result = np.solve_ivp(
-            fun=lambda t, y: get_derivatives(
-                t,
-                y,
-                np.clip(np.searchsorted(time_values, t, side="right") - 1, 0, n - 2),
-            ),
-            t_span=(time[0], time[-1]),
-            t_eval=time,
-            y0=y0,
-            method="LSODA",
-            rtol=1e-8,
-            atol=1e-8,
-            max_step=np.max(
-                np.diff(time_values)
-            ),  # So that it cannot step over a short pulse
-        )
-        if not result.success:
-            raise RuntimeError(f"The simulation failed: {result.message}")
-        simulated = get_dyn(result.y)
+        # Other polynomials than lines also reach over the next point, so that the solver must not step over a
+        # short interval: it starts anew at each point.
+        y = np.array([np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float)
+        breaks = [0, n - 1] if linear else list(range(n))
+        pieces = []
+        for a, b in zip(breaks[:-1], breaks[1:]):
+            result = np.solve_ivp(
+                fun=lambda t, y, a=a: get_derivatives(t, y, a),
+                t_span=(time[a], time[b]),
+                t_eval=time[a : b + 1],
+                y0=y,
+                method="LSODA",
+                rtol=1e-8,
+                atol=1e-8,
+                max_step=np.max(
+                    np.diff(time_values)
+                ),  # So that it cannot step over a short pulse
+            )
+            if not result.success:
+                raise RuntimeError(f"The simulation failed: {result.message}")
+            pieces.append(result.y if a == 0 else result.y[:, 1:])
+            y = result.y[:, -1]
+        simulated = get_dyn(np.concatenate(pieces, axis=1))
 
         # Each interval from its own start, all at once, each with its own block of states, in a time s from 0 to 1.
         # The intervals of "hermite_simpson" are its groups of three points.

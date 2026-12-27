@@ -153,6 +153,25 @@ def test_simulate_interval_errors(method, order):
     assert order + 0.5 < np.log2(coarse_interval / fine_interval) < order + 1.3
 
 
+@pytest.mark.parametrize(
+    "method",
+    ["forward_euler", "trapezoidal", "forward_simpson", "backward_simpson", "cubic"],
+)
+def test_simulate_follows_the_polynomial_of_the_method(method):
+    """
+    With a force alone, the speed is the integral of the force as the method takes it, also on an uneven grid, where
+    the solver once stepped over the short interval at the end. The force is a list, as users give it.
+    """
+    time = np.array([0, 0.81839827, 1.65540519, 2])
+    force = [1.09371719, 0.88239749, 0.08526672, 1.64013896]
+    dyn = asb.DynamicsPointMass1DHorizontal(mass_props=asb.MassProperties(mass=1))
+    simulated = dyn.simulate(
+        time, lambda dyn, F: dyn.add_force(Fx=F), {"F": force}, method=method
+    )
+    integrals = np.integrate_discrete_intervals(np.array(force), time, method=method)
+    assert simulated.u_e == pytest.approx(np.cumsum([0, *integrals]), abs=1e-7)
+
+
 def test_simulate_errors():
     def add_forces(dyn):
         dyn.add_force(Fx=np.sqrt(1 - dyn.x_e))
