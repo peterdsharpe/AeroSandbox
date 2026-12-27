@@ -934,9 +934,16 @@ def test_static_margin_in_optimization(capfd):
         make_wing_and_tail(x_tail, 0.5),
         asb.OperatingPoint(velocity=50, alpha_deg=alpha),
         xyz_ref=[0.25, 0, 0],
-    ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
     opti.minimize(x_tail)
     opti.subject_to([aero["CL"] == 0.5, aero["x_np"] - 0.25 >= 0.2])
+
+    def get_sizes(x):  # Of the airfoil analyses in the graph of x, one row for each
+        f = cas.Function("f", [opti.x], [x])
+        return {g.size1_in(0) for g in f.find_functions() if "neuralfoil" in g.name()}
+
+    # A change of beta needs both sides of the airplane, so alpha gets a run of its own, which needs one, as `run()`
+    assert get_sizes(aero["x_np"]) == get_sizes(aero["wing_aero_components"][0].L)
     sol = opti.solve(
         options={
             "ipopt.derivative_test": "second-order",

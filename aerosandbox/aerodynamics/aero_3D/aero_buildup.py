@@ -645,6 +645,35 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis._wing_strips = self._get_wing_strips(self.airplane.wings)
         return analysis
 
+    def _get_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> tuple[dict[str, dict[str, Any]], dict | None]:
+        """
+        See `_StabilityDerivatives`. Changes of alpha and q keep a symmetric flow symmetric, so that one side of the
+        airplane is enough: then they get a run of their own, as in AeroSandbox 4.5. An optimization that needs only
+        these, such as of the static margin, then has half the airfoil analyses, along fewer directions.
+        """
+        symmetric = [name for name in radians if name in ("alpha_deg", "q")]
+        op_point, strips = self.op_point, self._wing_strips
+        if not (
+            0 < len(symmetric) < len(radians)
+            and strips is not None
+            and strips.is_symmetric
+            and not any(
+                np.is_symbolic(x) or _dual.contains(x) or np.any(x != 0)
+                for x in (op_point.beta_deg, op_point.p, op_point.r)
+            )
+        ):
+            return super()._get_derivatives(coefficients, radians)
+        derivatives, results = {}, None
+        for names in (symmetric, [name for name in radians if name not in symmetric]):
+            more, more_results = super()._get_derivatives(
+                coefficients, {name: radians[name] for name in names}
+            )
+            derivatives |= more
+            results = more_results if results is None else results
+        return derivatives, results
+
     def _end_plate_factor_of_fuselages(self, wing: Wing) -> float | np.ndarray:
         """
         Compute the factor by which the fuselages raise the effective aspect ratio of a wing on one side, such as a fin.
