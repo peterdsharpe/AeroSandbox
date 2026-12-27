@@ -89,6 +89,7 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     is_reverse = np.zeros(g.numel(), bool)
     for group in (np.flatnonzero(~has_derivatives), np.flatnonzero(has_derivatives)):
         limits = [0, *2 ** np.arange(int(np.max(n_entries[group], initial=0)).bit_length() + 1)]
+        limits = [n for i, n in enumerate(limits) if i == 0 or np.any((limits[i - 1] < n_entries[group]) & (n_entries[group] <= n))]  # fmt: skip
         costs = [2 * n_directions(group[n_entries[group] > n], True) + n_directions(group[n_entries[group] <= n]) for n in limits]  # fmt: skip
         is_reverse[group] = n_entries[group] > limits[int(np.argmin(costs))]
 
@@ -99,7 +100,8 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
         chosen = [np.flatnonzero(is_selected[i:j]) for i, j in zip(starts, starts[1:])]
         part = cas.vertcat(*[c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, chosen) if len(r)])
         if part.numel():
-            options = {"ad_weight": mode, **({"max_num_dir": 1} if mode and _has_steps_with_one_number(part) else {})}
+            is_safe = not mode or n_directions(np.flatnonzero(is_selected), True) <= 1 or not _has_steps_with_one_number(part)
+            options = {"ad_weight": mode, **({} if is_safe else {"max_num_dir": 1})}
             parts.append(cas.jacobian(part, x, {"helper_options": options}))
             order += [i + r for i, r in zip(starts, chosen)]
     if len(parts) <= 1:  # (Then with all rows in their order)
