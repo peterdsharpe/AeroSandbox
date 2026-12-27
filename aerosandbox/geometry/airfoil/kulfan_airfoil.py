@@ -240,6 +240,9 @@ def _evaluate_neuralfoil(
     return aero
 
 
+_CRESTS: dict = {}  # Of `KulfanAirfoil._crest()` for numbers, the most recently used last
+
+
 @functools.cache
 def _crest_mode_shapes() -> tuple[np.ndarray, np.ndarray]:
     """Return `nf.bl_x_points`, and `_kulfan_mode_shapes()` there."""
@@ -1470,7 +1473,24 @@ class KulfanAirfoil(Airfoil):
         """
         Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
         to where its slope is zero. If that sample is the first or the last one, return it.
+
+        For numbers, the results are kept for the next calls, by the values of the parameters and the samples.
         """
+        inputs = [self.upper_weights, self.lower_weights, self.leading_edge_weight, self.TE_thickness, self.N1, self.N2]
+        inputs.append(x_over_c_sample)
+        if not np.is_number(inputs):
+            return self._crest_steps(factors, x_over_c_sample)
+        key = (factors, *((onp.shape(x), onp.asarray(x, float).tobytes()) for x in inputs))
+        value = _CRESTS.pop(key, None)
+        if value is None:
+            value = self._crest_steps(factors, x_over_c_sample)
+        _CRESTS[key] = value
+        if len(_CRESTS) > 256:
+            _CRESTS.pop(next(iter(_CRESTS)), None)
+        return value.copy()
+
+    def _crest_steps(self, factors: tuple, x_over_c_sample) -> float:
+        """`_crest()`, computed."""
         c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
         x = np.reshape(np.array(x_over_c_sample), (-1,))
         values = powers @ c + constant_slope * x
