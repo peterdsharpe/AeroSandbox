@@ -460,6 +460,10 @@ class WingStrips:
                         bridges[i].append((w, j, wing_properties[j]["quarter_chords"][-1], wing_properties[j]["chords"][-1]))
                     # The wing of both halves, from each one's own arrays, each from the junction (its root) to its tip
                     both = _pair_properties([_half(wing_properties[i], from_last=not flip), _half(wing_properties[j], from_last=flip)])
+                    # A half's own sweep runs from its first cross-section to its last, the wing of both's from the root to the
+                    # tip: for a half that ends at the junction, the wing of both's is taken the other way round, so that the
+                    # blend between them does not pass through 0 (only tan^2 of either counts)
+                    both = {**both, "sweep_deg": both["sweep_deg"] * (1 if flip else -1)}
                     for key in mixed:
                         mixed[key][i] = mixed[key][i] + w * (both[key] - wing_properties[i][key])
         # Chains: a symmetric wing j whose root lies on the tip of a symmetric wing i, by the wake's junction weight there:
