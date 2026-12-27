@@ -6,6 +6,7 @@ To find each place in a script that 5.0 would refuse, turn these warnings into e
 `warnings.simplefilter("error", Version5Warning)`, or `pytest -W "error::aerosandbox._version5.Version5Warning"`.
 """
 
+import functools
 import sys
 import warnings
 from pathlib import Path
@@ -21,11 +22,13 @@ _PACKAGE = str(Path(__file__).parent)
 
 def is_inside(frame) -> bool:
     """Whether a frame is of AeroSandbox or of Python's frozen modules. (The tests of AeroSandbox count as outside.)"""
-    return frame.f_code.co_filename.startswith(
-        "<frozen "  # Such as `abc`, which makes classes
-    ) or (
-        frame.f_code.co_filename.startswith(_PACKAGE)
-        and not Path(frame.f_code.co_filename).name.startswith("test_")
+    return _is_inside_file(frame.f_code.co_filename)
+
+
+@functools.cache  # For speed: this runs for each frame that a warning passes, and for each index of a vector of results
+def _is_inside_file(filename: str) -> bool:
+    return filename.startswith("<frozen ") or (  # Such as `abc`, which makes classes
+        filename.startswith(_PACKAGE) and not Path(filename).name.startswith("test_")
     )
 
 

@@ -66,8 +66,12 @@ def _is_symbolic(x: Any, recursive: bool = True) -> bool:
         return False
     if t is _onp.ndarray:  # Only arrays of objects can contain CasADi types
         return x.dtype.kind == "O" and any(map(_is_symbolic, x.flat))
-    if issubclass(t, (list, tuple, set)):
-        return any(map(_is_symbolic, _version5.items(x)))  # Also vectors of results
+    if issubclass(t, list):  # Also vectors of results, as `_version5.items()` does, inline for speed
+        return any(map(_is_symbolic, list.__iter__(x)))
+    if issubclass(t, tuple):
+        return any(map(_is_symbolic, tuple.__iter__(x)))
+    if issubclass(t, set):
+        return any(map(_is_symbolic, x))
     if issubclass(t, dict):
         return any(map(_is_symbolic, x.items()))
     return False
