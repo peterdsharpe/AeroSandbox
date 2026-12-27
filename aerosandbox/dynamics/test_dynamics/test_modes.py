@@ -1,3 +1,5 @@
+from typing import Any
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -454,7 +456,8 @@ def test_modes_with_only_the_required_derivatives():
 
 def test_modes_are_differentiable():
     """
-    Compares CasADi's gradients with finite differences, for 500 random airplanes.
+    Compares CasADi's gradients with finite differences, for 500 random airplanes. (The natural frequency and the
+    damping ratio of a pair whose eigenvalues are real and of opposite signs are NaN.)
     """
     inputs = make_random_airplanes(500, seed=2)
     aero = inputs["aero"]
@@ -466,7 +469,13 @@ def test_modes_are_differentiable():
         return [
             mode[k]
             for mode in modes.values()
-            for k in ("eigenvalue_real", "eigenvalue_imag", "damping_ratio")
+            for k in (
+                "eigenvalue_real",
+                "eigenvalue_imag",
+                "damping_ratio",
+                "natural_frequency",
+            )
+            if k in mode
         ]
 
     f = cas.Function(
@@ -507,7 +516,10 @@ def test_modes_are_differentiable():
         + [getattr(mass, k) for k in ("mass", "Ixx", "Iyy", "Izz", "Ixz")]
     )
     values = onp.array(f(x_values, geometry_values))
-    assert values == pytest.approx(np.stack(stack_modes(asb.get_modes(**inputs))))
+    assert values == pytest.approx(
+        np.stack(stack_modes(asb.get_modes(**inputs))), nan_ok=True
+    )
+    is_finite = np.isfinite(values)
 
     direction = cas.MX.sym("direction", x.shape[0])
     derivative = cas.Function(
@@ -520,9 +532,10 @@ def test_modes_are_differentiable():
         onp.array(f(x_values + h * directions, geometry_values))
         - onp.array(f(x_values - h * directions, geometry_values))
     ) / (2 * h)
-    exact = onp.array(derivative(x_values, geometry_values, directions))
+    exact = onp.array(derivative(x_values, geometry_values, directions))[is_finite]
+    finite_difference = finite_difference[is_finite]
     assert np.all(np.isfinite(exact))
-    scale = np.abs(finite_difference) + np.abs(values) + 1e-3
+    scale = np.abs(finite_difference) + np.abs(values[is_finite]) + 1e-3
     assert np.max(np.abs(exact - finite_difference) / scale) < 1e-3
 
 
@@ -542,6 +555,101 @@ def test_modes_in_an_optimization_problem():
     A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"]
     fastest = max(onp.linalg.eigvals(A), key=abs)
     assert -fastest.real / abs(fastest) == pytest.approx(0.6)
+
+
+def test_modes_are_smooth_where_they_stop_oscillating():
+    """
+    The natural frequency and the damping ratio have the same slope on both sides of a damping ratio of 1, where the
+    eigenvalues have a kink of infinite slope. In an optimization, the modes keep their names across it.
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    def get_modes(**changes):
+        aero = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cma=-0.683, Cmadot=-4.36)
+        aero |= dict(Cmq=-9.96, CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41)
+        aero |= dict(Cnp=-0.0575, CYr=0, Clr=0.107, Cnr=-0.125)
+        return asb.get_modes(
+            airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+            op_point=asb.OperatingPoint(velocity=53.6),
+            mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+            aero=aero | changes,
+        )
+
+    for key, mode, x in (
+        ("Cma", "short_period", -0.1606558),
+        ("Cnr", "dutch_roll", -0.7634339),
+    ):
+        assert get_modes(**{key: x})[mode]["damping_ratio"] == pytest.approx(
+            1, abs=1e-6
+        )
+        for output in ("damping_ratio", "natural_frequency"):
+
+            def slope(x, key=key, mode=mode, output=output):
+                return jacobian_of(lambda x: get_modes(**{key: x})[mode][output], x)
+
+            h = 1e-4 * abs(x)
+            left, right = slope(x - h), slope(x + h)
+            curvature = (right - left) / (2 * h)
+            assert slope(x - 2 * h) == pytest.approx(left - curvature * h, rel=1e-6)
+            assert slope(x + 2 * h) == pytest.approx(right + curvature * h, rel=1e-6)
+
+        ### From an oscillating mode to one that does not oscillate
+        opti = asb.Opti()
+        variable = opti.variable(init_guess=-0.5)
+        modes = get_modes(**{key: variable})
+        opti.subject_to(modes[mode]["damping_ratio"] == 1.3)
+        sol = opti.solve(verbose=False)
+        exact = get_modes(**{key: sol(variable)})
+        assert exact[mode]["damping_ratio"] == pytest.approx(1.3)
+        assert exact[mode]["eigenvalue_imag"] == 0
+        for name in exact:
+            assert sol(modes[name]["eigenvalue_real"]) == pytest.approx(
+                exact[name]["eigenvalue_real"]
+            )
+
+
+def test_modes_are_nan_where_their_pairing_is_gone():
+    """
+    From a statically unstable initial guess, the slow pair splits between the short period and
+    the phugoid on the way to stability, so the pairs that the initial guess names are gone: NaN,
+    and not a wrong number. Two complex pairs that almost coincide are factored right.
+    """
+    aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
+    aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
+    aero |= dict(CYr=0, Clr=0.107, Cnr=-0.125)
+    inputs: dict = dict(
+        airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+        op_point=asb.OperatingPoint(velocity=53.6),
+        mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+    )
+    opti = asb.Opti()
+    Cma: Any = opti.variable(init_guess=0.3)
+    held = asb.get_modes(**inputs, aero=aero | dict(Cma=Cma))
+    opti.subject_to(Cma == -0.683)
+    sol = opti.solve(verbose=False)
+    exact = asb.get_modes(**inputs, aero=aero | dict(Cma=-0.683))
+    for name in ("phugoid", "short_period"):
+        for key in ("damping_ratio", "natural_frequency", "eigenvalue_real"):
+            assert np.isnan(sol(held[name][key]))
+            assert np.isfinite(exact[name][key])
+    assert sol(held["dutch_roll"]["damping_ratio"]) == pytest.approx(
+        exact["dutch_roll"]["damping_ratio"]
+    )
+
+    ### Two complex pairs, 1e-6 apart
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    z, w = -1 + 2j, -1 + 2j + 1e-6 * np.exp(0.7j)
+    a3, a2, a1, a0 = [
+        c.real for c in onp.poly([z, z.conjugate(), w, w.conjugate()])[1:]
+    ]
+    a = (a3, a2, a1, a0)
+    factors = _factor_characteristic_polynomial(a, *_decide_factors(a)[:2])
+    for p, q in factors:
+        assert (p, q) == pytest.approx((2, 5), rel=1e-4) or np.isnan(p)
 
 
 def test_modes_without_inertia_raise_an_error():

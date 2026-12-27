@@ -1113,13 +1113,8 @@ def n_newton_steps() -> int:
     return 2 + len(_differentiating)
 
 
-def jacobian(f, x, has_aux: bool = False):
-    """
-    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`.
-
-    With `has_aux=True`, `f` returns a pair, of which only the first is differentiated, and this returns the derivatives and
-    the second one. For numbers `x`, both come from a single run of `f`, on an input that stands for them (`make_fixed()`).
-    """
+def _run_on_symbol(f, x, has_aux: bool):
+    """Return `x`, whether it is numbers, the input that stands for it, and `f` of that (and its second result)."""
     x = as_array(x)
     is_number = type(x) is not Unsolved
     x = np.asarray(x, float) if is_number else x
@@ -1129,15 +1124,16 @@ def jacobian(f, x, has_aux: bool = False):
         y, aux = f(symbol) if has_aux else (f(symbol), None)
     finally:
         _differentiating.pop()
-    y = as_array(y)
-    shape = np.shape(y) + np.shape(x)
-    if type(y) is not Unsolved:  # It does not depend on `x`
-        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
-    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    # The derivatives at `x`. If they depend on variables, they stay a formula of the input that stands for `x`, which the
-    # results of `f` share, so that the graph of a problem contains the analysis only once. Without variables, they are
-    # numbers: at the values of all inputs that stand for theirs, unless a `jacobian()` outside of this one differentiates
-    # by them.
+    return x, is_number, symbol, as_array(y), aux
+
+
+def _at_x(entries, x, is_number: bool, symbol):
+    """
+    The derivatives at `x`. If they depend on variables, they stay a formula of the input that stands for `x`, which the
+    results of `f` share, so that the graph of a problem contains the analysis only once. Without variables, they are
+    numbers: at the values of all inputs that stand for theirs, unless a `jacobian()` outside of this one differentiates by
+    them.
+    """
     inputs = get_inputs(entries)
     if not is_number or all(is_fixed(i.node) for i in inputs):
         values = {i.node: i for i in inputs}
@@ -1145,10 +1141,50 @@ def jacobian(f, x, has_aux: bool = False):
             if is_fixed(node) and node not in _differentiating:
                 values[node] = node.value
         entries = evaluate(entries, {**values, symbol.node: x})
+    return entries
+
+
+def jacobian(f, x, has_aux: bool = False):
+    """
+    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`. See `gradient()`.
+
+    With `has_aux=True`, `f` returns a pair, of which only the first is differentiated, and this returns the derivatives and
+    the second one. For numbers `x`, both come from a single run of `f`, on an input that stands for them (`make_fixed()`).
+    """
+    x, is_number, symbol, y, aux = _run_on_symbol(f, x, has_aux)
+    shape = np.shape(y) + np.shape(x)
+    if type(y) is not Unsolved:  # It does not depend on `x`
+        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
+    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
+    entries = _at_x(entries, x, is_number, symbol)
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
     result = np.append(entries, 0)[np.reshape(numbers, shape)]
     return (result, aux) if has_aux else result
+
+
+def jacobian_columns(f, x, has_aux: bool = False) -> list | tuple[list, Any]:
+    """
+    Return the derivatives of `f(x)` by each of the numbers `x`, as a list of arrays in the shape of `f(x)`. Like
+    `jacobian()`, but an optimizer then differentiates only along the numbers whose derivatives a problem uses, such as
+    the stability derivatives of a constraint on Cnb alone (see `jacobian_columns()` of the engine).
+    """
+    x, is_number, symbol, y, aux = _run_on_symbol(f, x, has_aux)
+    if not is_number:
+        raise TypeError("`jacobian_columns()` takes numbers.")
+    engine = load_engine()
+    if type(y) is not Unsolved:  # It does not depend on `x`
+        columns = [np.zeros(np.shape(y)) for _ in range(np.size(x))]
+    elif hasattr(engine, "jacobian_columns"):
+        columns = engine.jacobian_columns(np.reshape(y, -1), symbol)
+        columns = [np.reshape(_at_x(c, x, is_number, symbol), np.shape(y)) for c in columns]
+    else:
+        rows, numbers, entries = engine.jacobian(np.reshape(y, -1), [symbol])
+        entries = _at_x(entries, x, is_number, symbol)
+        places = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
+        places[rows, numbers] = np.arange(len(rows))
+        columns = [np.reshape(np.append(entries, 0)[places[:, i]], np.shape(y)) for i in range(np.size(x))]
+    return (columns, aux) if has_aux else columns
 
 
 def jacobian_formula(y, x) -> "Unsolved | np.ndarray":

@@ -1,3 +1,4 @@
+import collections
 import copy
 import pickle
 
@@ -28,7 +29,9 @@ def test_numbers(x):
 
 def test_unknowns():
     x = asb.Opti().variable(init_guess=[1, 2, 3])
-    for y in (x, [1, x], (x, x), {"a": [[1], [x[0]]]}, cas.MX(3), [1.0, cas.MX(3)]):
+    pair = collections.namedtuple("Pair", "a b")
+    assert np.library_of(pair(1, 2)) is None  # Seen with numbers first, as a tuple holds unknowns later
+    for y in (x, [1, x], (x, x), pair(1, x), {"a": [[1], [x[0]]]}, cas.MX(3), [1.0, cas.MX(3)]):
         assert np.library_of(y) == "unsolved"
         assert np.is_symbolic(y)
     assert np.get_value(2 * x) == pytest.approx([2, 4, 6])

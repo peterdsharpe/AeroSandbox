@@ -326,7 +326,13 @@ class WingStrips:
             np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
             for root, tip in wing._get_roots_and_tips(quarter_chords)
         ]
-        wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
+        # The lift slope takes the tangent of this squared, so with one half, its sign may stay: then it is smooth at zero,
+        # also in its second derivatives, which the absolute value would set to zero there.
+        wing_sweep = (
+            sweeps[0]
+            if len(sweeps) == 1
+            else sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
+        )
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         ##### Compute the wing span properties

@@ -3951,54 +3951,6 @@
         "lineCount": 1
       },
       {
-        "rule": "no-matching-overload",
-        "startColumn": 52,
-        "endColumn": 77,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 42,
-        "endColumn": 60,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 62,
-        "endColumn": 85,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 44,
-        "endColumn": 63,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 65,
-        "endColumn": 87,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 12,
-        "endColumn": 22,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 41,
-        "endColumn": 50,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 12,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
         "rule": "unsupported-operator",
         "startColumn": 13,
         "endColumn": 27,

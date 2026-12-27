@@ -1,3 +1,4 @@
+import itertools
 from dataclasses import dataclass
 
 import aerosandbox.numpy as np
@@ -7,6 +8,21 @@ from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.structures.buckling import (
     thin_walled_tube_crippling_buckling_critical_load,
 )
+
+
+def _signs(x: Vectorizable) -> tuple[Vectorizable, Vectorizable]:
+    """The two signs of a load, which the section must carry both of."""
+    return x, -x
+
+
+def _cases(f, *alternatives) -> list[Vectorizable]:
+    """Give `f(*choice)` for each choice of one of the alternatives for each argument: the cases of a stress."""
+    return [f(*choice) for choice in itertools.product(*alternatives)]
+
+
+def _stack(cases: list[Vectorizable]) -> Vectorizable:
+    """Stack the cases along a new last axis."""
+    return np.stack(np.broadcast_arrays(*cases), axis=-1)
 
 
 # (Without `eq=False`, `==` would fail for arrays.)
@@ -267,7 +283,23 @@ class _Section(AeroSandboxObject):
         -------
         dict[str, Vectorizable]
             The magnitudes of the largest stresses along the span and of the largest shear stresses
-            [Pa]. The keys depend on the type of section.
+            [Pa]. The keys depend on the type of section. Each is the largest of several cases, so
+            it has a kink where two cases are equal, e.g., where a moment changes sign: for reports,
+            not for constraints. For constraints, use `get_failure_indices()`.
+        """
+        return {
+            key: np.max(_stack(cases), axis=-1)
+            for key, cases in self._get_stress_cases(
+                bending_moment, shear, torque, chordwise_bending_moment
+            ).items()
+        }
+
+    def _get_stress_cases(
+        self, bending_moment, shear, torque, chordwise_bending_moment
+    ) -> dict[str, list[Vectorizable]]:
+        """
+        Compute the stresses of `get_stresses()` in each case: for each sign of each load, and at
+        each point of the section where the largest stress can be. Each case is smooth.
         """
         raise NotImplementedError
 
@@ -283,6 +315,13 @@ class _Section(AeroSandboxObject):
 
         Each index must be at most 1. To include a safety factor, multiply the loads by it. The
         parameters are those of `get_stresses()`.
+
+        Each index has a last axis more than the loads and the dimensions: one entry for each case,
+        that is, for each sign of each load (a section must carry a moment that changes sign both
+        ways), and for each point of the section where the largest stress can be. Each entry is
+        smooth, so in an optimization, constrain all of them: `opti.subject_to(index <= 1)`. The
+        index of the worst case, for reports, is `np.max(index, axis=-1)`; it has a kink where two
+        cases are equal, such as where a moment changes sign, so it is not for constraints.
 
         Returns
         -------
@@ -342,22 +381,28 @@ class TubeSection(_Section):
         self.EI_chordwise = self.EI
         self.GJ = material.shear_modulus * 2 * moment_of_inertia
 
-    def get_stresses(
-        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    def _get_stress_cases(
+        self, bending_moment, shear, torque, chordwise_bending_moment
     ):
         outer_radius = (self.diameter + self.wall_thickness) / 2
         moment_of_inertia = self.EI / self.material.elastic_modulus
         moment = np.sqrt(bending_moment**2 + chordwise_bending_moment**2 + 1e-12)
+        # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
-            "axial": moment * outer_radius / moment_of_inertia,
-            "shear": np.abs(torque) * outer_radius / (2 * moment_of_inertia)
-            + 2 * np.abs(shear) / self.area,
+            "axial": [moment * outer_radius / moment_of_inertia],
+            "shear": _cases(
+                lambda T, V: (
+                    T * outer_radius / (2 * moment_of_inertia) + 2 * V / self.area
+                ),
+                _signs(torque),
+                _signs(shear),
+            ),
         }
 
     def get_failure_indices(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
-        stresses = self.get_stresses(
+        stresses = self._get_stress_cases(
             bending_moment, shear, torque, chordwise_bending_moment
         )
         material = self.material
@@ -388,11 +433,22 @@ class TubeSection(_Section):
             * (self.wall_thickness / radius) ** 1.5
         )
         return {
-            "axial_strength": stresses["axial"] / material.axial_strength,
-            "shear_strength": stresses["shear"] / material.shear_strength,
+            "axial_strength": _stack(
+                [axial / material.axial_strength for axial in stresses["axial"]]
+            ),
+            "shear_strength": _stack(
+                [shear / material.shear_strength for shear in stresses["shear"]]
+            ),
             # The interaction is linear, as for axial compression and torsion in NASA SP-8007, Eq. 32
-            "buckling": stresses["axial"] / axial_buckling_stress
-            + stresses["shear"] / shear_buckling_stress,
+            "buckling": _stack(
+                _cases(
+                    lambda axial, shear: (
+                        axial / axial_buckling_stress + shear / shear_buckling_stress
+                    ),
+                    stresses["axial"],
+                    stresses["shear"],
+                )
+            ),
         }
 
 
@@ -473,28 +529,27 @@ class _CapsAndWebsSection(_Section):
 
     def _get_web_strains(self, bending_moment, chordwise_bending_moment):
         """
-        Get the largest strains along the webs: from up-and-down bending, which bends each web in its
-        own plane, and from fore-and-aft bending, which compresses the whole of one web of a box.
+        Get the cases of the largest strains along the webs: from up-and-down bending, which bends
+        each web in its own plane, and from fore-and-aft bending, which compresses the whole of one
+        web of a box.
         """
         web_height = self.height - 2 * self.cap_thickness
         return (
-            np.abs(bending_moment) / self.EI * web_height / 2,
-            np.abs(chordwise_bending_moment) / self.EI_chordwise * self.width / 2
+            [M / self.EI * web_height / 2 for M in _signs(bending_moment)],
+            [
+                M / self.EI_chordwise * self.width / 2
+                for M in _signs(chordwise_bending_moment)
+            ]
             if self._n_webs == 2
-            else 0,
+            else [0],
         )
 
-    def get_stresses(
-        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    def _get_stress_cases(
+        self, bending_moment, shear, torque, chordwise_bending_moment
     ):
         E_cap = self.cap_material.elastic_modulus
         E_web = self.web_material.elastic_modulus
         web_height = self.height - 2 * self.cap_thickness
-
-        curvature = np.abs(bending_moment) / self.EI
-        chordwise_strain = (
-            np.abs(chordwise_bending_moment) / self.EI_chordwise * self.width / 2
-        )
 
         # The shear stress in the webs is largest at the middle (V * Q / (I * t), with moduli)
         EQ = (
@@ -505,64 +560,98 @@ class _CapsAndWebsSection(_Section):
             / 2
             + E_web * self._n_webs * self.web_thickness * web_height**2 / 8
         )
-        cap_shear, web_shear = self._get_shear_stresses_from_torsion(np.abs(torque))
+        # At the corners of the caps, and, in the webs, where torsion and vertical shear add or subtract
         return {
-            "cap_axial": E_cap * (curvature * self.height / 2 + chordwise_strain),
-            "web_axial": E_web
-            * sum(self._get_web_strains(bending_moment, chordwise_bending_moment)),
-            "cap_shear": cap_shear,
-            "web_shear": web_shear
-            + np.abs(shear) * EQ / (self.EI * self._n_webs * self.web_thickness),
+            "cap_axial": _cases(
+                lambda M, M_chordwise: (
+                    E_cap
+                    * (
+                        M / self.EI * self.height / 2
+                        + M_chordwise / self.EI_chordwise * self.width / 2
+                    )
+                ),
+                _signs(bending_moment),
+                _signs(chordwise_bending_moment),
+            ),
+            "web_axial": _cases(
+                lambda bending, compression: E_web * (bending + compression),
+                *self._get_web_strains(bending_moment, chordwise_bending_moment),
+            ),
+            "cap_shear": [
+                self._get_shear_stresses_from_torsion(T)[0] for T in _signs(torque)
+            ],
+            "web_shear": _cases(
+                lambda T, V: (
+                    self._get_shear_stresses_from_torsion(T)[1]
+                    + V * EQ / (self.EI * self._n_webs * self.web_thickness)
+                ),
+                _signs(torque),
+                _signs(shear),
+            ),
         }
 
     def get_failure_indices(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
-        stresses = self.get_stresses(
+        stresses = self._get_stress_cases(
             bending_moment, shear, torque, chordwise_bending_moment
         )
 
         ### Buckling. The stresses combine as in Eqs. 23 and 28 of NASA TN D-8257; see `Material`.
+        # Squares need one sign of each case.
         if self._n_webs == 2:  # The webs support the caps at both sides
             critical = self.cap_material._get_plate_buckling_stresses(
                 width=self.width, thickness=self.cap_thickness
             )
-            cap_buckling = (
-                stresses["cap_axial"] / critical["compression"]
-                + (stresses["cap_shear"] / critical["shear"]) ** 2
-            )
+            cap_buckling = [
+                axial / critical["compression"]
+                + (stresses["cap_shear"][0] / critical["shear"]) ** 2
+                for axial in stresses["cap_axial"]
+            ]
         else:  # The web supports each half of a cap at one side
             critical = self.cap_material._get_plate_buckling_stresses(
                 width=self.width / 2, thickness=self.cap_thickness
             )
-            cap_buckling = (
-                stresses["cap_axial"] / critical["compression_with_free_side"]
-            )
+            cap_buckling = [
+                axial / critical["compression_with_free_side"]
+                for axial in stresses["cap_axial"]
+            ]
 
         E_web = self.web_material.elastic_modulus
         critical = self.web_material._get_plate_buckling_stresses(
             width=self.height - 2 * self.cap_thickness, thickness=self.web_thickness
         )
-        bending_strain, compression_strain = self._get_web_strains(
+        bending_strains, compression_strains = self._get_web_strains(
             bending_moment, chordwise_bending_moment
         )
-        web_buckling = (
-            E_web * compression_strain / critical["compression"]
-            + (E_web * bending_strain / critical["bending"]) ** 2
-            + (stresses["web_shear"] / critical["shear"]) ** 2
+        web_buckling = _cases(
+            lambda compression, web_shear: (
+                E_web * compression / critical["compression"]
+                + (E_web * bending_strains[0] / critical["bending"]) ** 2
+                + (web_shear / critical["shear"]) ** 2
+            ),
+            compression_strains,
+            stresses["web_shear"][:2],  # Torsion with each sign of the shear
         )
 
+        def divide(cases, strength):
+            return _stack([case / strength for case in cases])
+
         return {
-            "cap_axial_strength": stresses["cap_axial"]
-            / self.cap_material.axial_strength,
-            "web_axial_strength": stresses["web_axial"]
-            / self.web_material.axial_strength,
-            "cap_shear_strength": stresses["cap_shear"]
-            / self.cap_material.shear_strength,
-            "web_shear_strength": stresses["web_shear"]
-            / self.web_material.shear_strength,
-            "cap_buckling": cap_buckling,
-            "web_buckling": web_buckling,
+            "cap_axial_strength": divide(
+                stresses["cap_axial"], self.cap_material.axial_strength
+            ),
+            "web_axial_strength": divide(
+                stresses["web_axial"], self.web_material.axial_strength
+            ),
+            "cap_shear_strength": divide(
+                stresses["cap_shear"], self.cap_material.shear_strength
+            ),
+            "web_shear_strength": divide(
+                stresses["web_shear"], self.web_material.shear_strength
+            ),
+            "cap_buckling": _stack(cap_buckling),
+            "web_buckling": _stack(web_buckling),
         }
 
 
@@ -784,41 +873,60 @@ class SkinSection(_Section):
             / (skin_length / skin_thickness + web_length / web_thickness)
         )
 
-        ### Find the distances from the centroid to the farthest points
-        self._z_max = np.fmax(
+        ### Find the distances from the centroid to the farthest points: the highest and the lowest,
+        ### and the front and the back
+        self._z_distances = (
             np.max(top[:, 1]) * chord - z_centroid,
             z_centroid - np.min(bottom[:, 1]) * chord,
         )
-        self._x_max = np.fmax(x[-1] * chord - x_centroid, x_centroid - x[0] * chord)
+        self._x_distances = (x[-1] * chord - x_centroid, x_centroid - x[0] * chord)
 
-    def get_stresses(
-        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    def _get_stress_cases(
+        self, bending_moment, shear, torque, chordwise_bending_moment
     ):
         E = self.material.elastic_modulus
         return {
-            "axial": E
-            * (
-                np.abs(bending_moment) / self.EI * self._z_max
-                + np.abs(chordwise_bending_moment) / self.EI_chordwise * self._x_max
+            "axial": _cases(
+                lambda M, z, M_chordwise, x: (
+                    E * (M / self.EI * z + M_chordwise / self.EI_chordwise * x)
+                ),
+                _signs(bending_moment),
+                self._z_distances,
+                _signs(chordwise_bending_moment),
+                self._x_distances,
             ),
-            "shear": np.abs(torque)
-            / (2 * self.enclosed_area)
-            / np.fmin(self.skin_thickness, self.web_thickness),
+            "shear": _cases(  # In the skin and in the webs
+                lambda T, thickness: T / (2 * self.enclosed_area) / thickness,
+                _signs(torque),
+                (self.skin_thickness, self.web_thickness),
+            ),
         }
 
     def get_failure_indices(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
-        stresses = self.get_stresses(
+        stresses = self._get_stress_cases(
             bending_moment, shear, torque, chordwise_bending_moment
         )
         critical = self.material._get_plate_buckling_stresses(
             width=self.panel_width, thickness=self.skin_thickness
         )
         return {
-            "axial_strength": stresses["axial"] / self.material.axial_strength,
-            "shear_strength": stresses["shear"] / self.material.shear_strength,
-            # As for compression and shear together in NASA TN D-8257, Eq. 28
-            "buckling": stresses["axial"] / critical["compression"]
-            + (stresses["shear"] / critical["shear"]) ** 2,
+            "axial_strength": _stack(
+                [axial / self.material.axial_strength for axial in stresses["axial"]]
+            ),
+            "shear_strength": _stack(
+                [shear / self.material.shear_strength for shear in stresses["shear"]]
+            ),
+            # As for compression and shear together in NASA TN D-8257, Eq. 28. Squares need one sign.
+            "buckling": _stack(
+                _cases(
+                    lambda axial, shear: (
+                        axial / critical["compression"]
+                        + (shear / critical["shear"]) ** 2
+                    ),
+                    stresses["axial"],
+                    stresses["shear"][:2],
+                )
+            ),
         }
