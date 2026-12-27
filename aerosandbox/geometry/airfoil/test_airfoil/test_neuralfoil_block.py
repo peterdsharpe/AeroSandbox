@@ -305,6 +305,8 @@ def test_needs_neuralfoil_with_its_steps(monkeypatch):
     monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
     with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):
         importlib.import_module(_neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):  # Analyses, too
+        asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
 
 
 def test_threads():

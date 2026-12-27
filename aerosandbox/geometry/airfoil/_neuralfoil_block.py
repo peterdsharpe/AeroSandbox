@@ -28,10 +28,10 @@ try:
         encode_inputs,
         network,
     )
-except ImportError as error:
-    raise ImportError(
-        "AeroSandbox needs NeuralFoil 0.4.5 or newer: `pip install --upgrade neuralfoil`"
-    ) from error
+except ImportError as error:  # See `_check_neuralfoil()`
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _OLD_NEURALFOIL
+
+    raise ImportError(_OLD_NEURALFOIL) from error
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32

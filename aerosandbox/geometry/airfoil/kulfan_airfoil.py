@@ -120,6 +120,23 @@ def _get_Cp_at_crest(
     return np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
 
 
+_OLD_NEURALFOIL = (
+    "AeroSandbox needs NeuralFoil 0.4.5 or newer, for its block steps: "
+    '`pip install --upgrade "neuralfoil>=0.4.5,<0.5"`'
+)
+
+
+def _check_neuralfoil() -> None:
+    """
+    Raise an `ImportError` for NeuralFoil before 0.4.5, so that analyses agree with optimizations, which need its block
+    steps. This looks for them, not at the version: a copy on `sys.path` has the version of the installed one.
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("neuralfoil._casadi_block") is None:
+        raise ImportError(_OLD_NEURALFOIL)
+
+
 def _evaluate_neuralfoil(
     inputs: list[Vectorizable],
     model_size: str,
@@ -144,6 +161,7 @@ def _evaluate_neuralfoil(
     """
     import neuralfoil as nf
 
+    _check_neuralfoil()
     alpha, Re, n_crit, xtr_upper, xtr_lower, *camber_weights = inputs[18:]
     kulfan_parameters = dict(
         upper_weights=[inputs[i] + camber_weights[i] for i in range(8)],
