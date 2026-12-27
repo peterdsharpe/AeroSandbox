@@ -24,12 +24,15 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any
+from typing import Any, Callable, ParamSpec, TypeVar
 import functools
 import inspect
 import json
 from pathlib import Path
 import os
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
@@ -48,7 +51,7 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
     return vectors
 
 
-def _takes_batches(method):
+def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """
     Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
     the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
@@ -59,7 +62,7 @@ def _takes_batches(method):
     signature = inspect.signature(method)
 
     @functools.wraps(method)
-    def wrapped(*args, **kwargs):
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         inputs = signature.bind(*args, **kwargs)
         inputs.apply_defaults()
         values = {name: inputs.arguments[name] for name in names}
@@ -862,7 +865,16 @@ class Airfoil(Polygon):
             towards Mach 1, where the exact rule gives infinite values: at Mach 0.5, they are 1.142 times
             their values at Mach 0 (exact rule: 1.155).
         n_crit : Vectorizable
-            Critical amplification factor for boundary-layer transition (e^N method).
+            Critical amplification factor for boundary-layer transition (e^N method). NeuralFoil follows XFoil's
+            response to it, and 9 is XFoil's default. On this scale, fits to measured transition on smooth unswept wings
+            give about 7 to 8.5: in flight, on light-airplane wing gloves at Reynolds numbers of 7.6 to 12.6 million,
+            and in quiet wind tunnels above 1 million. At lower Reynolds numbers, fits to laminar separation bubbles
+            give 8.5 to 12. The 12 to 17 of stability-theory papers are on another scale, and fits to measured drag give
+            other values, since drag also carries errors other than transition. Lower values give earlier transition.
+            This adds drag, except at low Reynolds numbers, where it can shorten laminar separation bubbles. At Reynolds
+            numbers from 60,000 to 500,000, the lift slope within 3 degrees of zero lift comes out about 14% too steep
+            at 9, in the median of 109 measured lift curves (11% with "xsmall"), and more on thin, lightly cambered
+            sections. Lower values reduce that, but move laminar separation bubbles ahead of where they were measured.
         xtr_upper : Vectorizable
             Forced transition location on the upper surface, as a fraction of chord (x/c).
         xtr_lower : Vectorizable

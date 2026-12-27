@@ -86,32 +86,31 @@ for values in zip(
 
 - **Slow flight** needs a high angle of attack, and more up elevator to hold it. A negative deflection is up.
 - **The thrust** equals the drag in level flight. It is lowest near `{python} f"{trim.op_point.velocity[np.argmin(trim.thrust)]:.0f}"` m/s, where the ratio of lift to drag is best.
-- **The static margin** is positive, so this airplane is stable in pitch. It grows at low speed, mostly because the wing is above the center of gravity: at a high angle of attack, the lift tilts forward and pushes the nose down.
+- **The static margin** is positive, so this airplane is stable in pitch. It grows at low speed, mostly because the wing is above the center of gravity: at a high angle of attack, the lift tilts forward and pushes the nose down. It comes from the local slopes of the lift and moment curves. At Reynolds numbers below about 100,000, where these curves can jump, take it over a range of angles of attack instead: `trim.get_static_margin(alpha_step_deg=2)` uses the angles 2° below and above the trim.
 
 The result is also an airplane: `trim.airplane` has the deflected elevator, and `trim.aero` contains all coefficients.
 
 ## Turns, climbs, and more controls
 
-- **Turns and climbs:** `bank_angle_deg=` and `flight_path_angle_deg=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians.
+- **Turns and climbs:** `bank_angle_deg=` and `flight_path_angle_deg=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians. With `thrust=` instead of a flight path angle, `Trim` finds the angle: `thrust=0` is a glide, and `trim.flight_path_angle_deg` its angle.
 - **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
 - **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
 - **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two.
 - **Inside an optimization**, give it your variables. `Trim` then adds its unknowns and equations to your problem.
 
-For example, this finds the best glide of the trimmed airplane. The speed and the flight path angle are variables, and the thrust must be zero:
+For example, this finds the best glide of the trimmed airplane. The speed is a variable, and with no thrust, `Trim` finds the flight path angle:
 
 ```{python}
 opti = asb.Opti()
 speed = opti.variable(init_guess=35, lower_bound=25)  # m/s
-glide_angle = opti.variable(init_guess=-3)  # degrees, negative for a descent
 glide = asb.Trim(
     airplane=airplane,
     op_point=asb.OperatingPoint(velocity=speed),
     mass_props=mass_props,
     controls=["Elevator"],
-    flight_path_angle_deg=glide_angle,
+    thrust=0,
 )
-opti.subject_to(glide.thrust == 0)
+glide_angle = glide.flight_path_angle_deg  # degrees, negative for a descent
 opti.maximize(glide_angle)
 sol = opti.solve(verbose=False)
 print(f"Best glide angle: {sol(glide_angle):.1f} degrees")

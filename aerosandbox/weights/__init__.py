@@ -7,4 +7,5 @@ from aerosandbox.weights.mass_properties_of_shapes import (
     mass_properties_of_sphere,
     mass_properties_of_rectangular_prism,
     mass_properties_of_cube,
+    mass_properties_of_rod,
 )

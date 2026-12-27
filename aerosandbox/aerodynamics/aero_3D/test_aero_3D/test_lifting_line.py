@@ -275,6 +275,9 @@ def test_forces_of_wings_and_fuselage_add_up():
         aero["wing_aero"]
     with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
         aero.get("wing_aero", [])
+    with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
+        _ = "wing_aero" in aero  # No silent False for code written for 4.x
+    assert "wing_aero_components" in aero and "not a result" not in aero
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
         of_wings = sum(np.array(getattr(wing, key)) for wing in wings)
         of_fuselage = np.array(getattr(fuselage, key))
@@ -1017,10 +1020,11 @@ def test_wing_that_folds_back_over_itself():
     """
     A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as
     separate wings. Its halves are close to each other, but far from each other along the lifting line. The
-    fin between them has 81 degrees of sweep, so this needs a finer mesh than the default.
+    fin between them has 81 degrees of sweep, so this needs a finer mesh than the default. (The frames turn along the
+    whole wing, so its upper half is upside down, unlike the upper wing drawn on its own: hence a symmetric airfoil.)
     """
     root, tip, upper_tip, upper_root = [
-        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
+        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca0012"))
         for xyz_le, chord in [
             ([0, 0, 0], 1),
             ([0.3, 3, 0], 0.8),
@@ -1210,7 +1214,8 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
 def test_second_derivatives_of_lifting_line_with_a_variable():
     """
     With variables, the solution gets its derivatives from two Newton steps, whose Jacobian must be exact, with the exact
-    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem.
+    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem. Each derivative that is taken
+    adds a step, so that the Hessian of a limit on a stability derivative is exact, too.
     """
     airplane = asb.Airplane(
         wings=[
@@ -1234,8 +1239,14 @@ def test_second_derivatives_of_lifting_line_with_a_variable():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=8.0)
     curvature = np.gradient_of(get_slope, alpha)
+    third = np.gradient_of(lambda alpha: np.gradient_of(get_slope, alpha), alpha)
     opti.subject_to(alpha == 8.0)
     sol = opti.solve(verbose=False)
     step = 1e-4
     difference = (get_slope(8 + step) - get_slope(8 - step)) / (2 * step)
     assert sol(curvature) == pytest.approx(difference, rel=1e-7)
+    step = 1e-2
+    difference = (
+        get_slope(8 + step) - 2 * get_slope(8) + get_slope(8 - step)
+    ) / step**2
+    assert sol(third) == pytest.approx(difference, rel=1e-4)

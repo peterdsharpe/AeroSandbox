@@ -193,6 +193,40 @@ def test_natural_frequencies():
     assert frequencies[:3] == pytest.approx(exact, rel=0.02)
 
 
+def test_smooth_wing_gets_the_strips_it_asks_for():
+    """
+    A smooth wing, given by 3 cross-sections, is divided along its curve into as many strips as asked for (and at
+    least its 4 pieces per section), and takes a stiffness for each cross-section given. Its shape is straight here,
+    so it vibrates as the straight wing does.
+    """
+
+    def analysis(loft, resolution):
+        wing = asb.Wing(
+            symmetric=True,
+            loft=loft,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=symmetric_airfoil)
+                for y in (0, 2.5, 5)
+            ],
+        )
+        return asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=[1e5, 1e5, 1e5],
+            GJ=4e4,
+            axis_x_over_c=0.4,
+            mass_per_length=8.0,
+            pitch_inertia_per_length=0.5,
+            spanwise_resolution=resolution,
+        )
+
+    for resolution, strips in ((16, 16), (2, 8)):
+        beam = analysis("smooth", resolution)._make_beam()
+        assert beam.n == strips and beam.xsecs == [0, strips // 2, strips]
+    smooth, straight = (analysis(loft, 16)._make_flutter_model()[1] for loft in ("smooth", "straight"))
+    assert smooth[:3] == pytest.approx(straight[:3], rel=1e-9)
+
+
 @pytest.mark.parametrize("sweep", [0, 40])
 def test_vibration_in_slow_air(sweep):
     """
@@ -794,3 +828,59 @@ def test_bad_input():
         analyze(op_point=asb.OperatingPoint(velocity=np.array([10, 20])))
     with pytest.raises(RuntimeError, match="too soft"):
         analyze(EI=0.1, GJ=1e9).run()
+
+
+def test_left_wing_is_the_mirror_image_of_the_right_one():
+    """A left wing, given from its root, deforms and carries its loads as the right one, with the same signs."""
+
+    def analyze(side):
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec(
+                    [0.1 * y, side * y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412")
+                )
+                for y in (0, 1.2)
+            ]
+        )
+        aero = asb.AeroelasticAnalysis(
+            asb.Airplane(wings=[wing], s_ref=0.3, c_ref=0.25, b_ref=1.2),
+            asb.OperatingPoint(velocity=20, alpha_deg=3),
+            EI=200.0,
+            GJ=50.0,
+            axis_x_over_c=0.3,
+            spanwise_resolution=4,
+            chordwise_resolution=2,
+        ).run()
+        assert aero["bending_moment"][0] > 0 and aero["shear"][0] > 0  # Up
+        return np.concatenate(
+            [np.atleast_1d(aero[k]) for k in ("CL", "heave", "twist_deg", "shear", "bending_moment", "torque")]
+        )
+
+    assert analyze(-1) == pytest.approx(analyze(1), rel=1e-6, abs=1e-9)
+
+
+def test_symmetric_wing_given_from_the_tip():
+    """It is clamped at its root, as the same wing given from the root, and its results run from the root, too."""
+
+    def analyze(order):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec([0.1 * y, y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412"))
+                for y in (0, 0.6, 1.2)
+            ][::order],
+        )
+        aero = asb.AeroelasticAnalysis(
+            asb.Airplane(wings=[wing], s_ref=0.6, c_ref=0.25, b_ref=2.4),
+            asb.OperatingPoint(velocity=20, alpha_deg=3),
+            EI=np.array([300.0, 200.0, 100.0])[::order],  # For each cross-section, as given
+            GJ=50.0,
+            axis_x_over_c=0.3,
+            spanwise_resolution=4,
+            chordwise_resolution=2,
+        ).run()
+        return np.concatenate(
+            [np.atleast_1d(aero[k]) for k in ("CL", "heave", "twist_deg", "shear", "bending_moment", "torque")]
+        )
+
+    assert analyze(-1) == pytest.approx(analyze(1), rel=1e-6, abs=1e-9)

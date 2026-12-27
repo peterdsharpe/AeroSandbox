@@ -390,6 +390,7 @@ reference:
         - mass_properties_of_sphere
         - mass_properties_of_rectangular_prism
         - mass_properties_of_cube
+        - mass_properties_of_rod
     - subtitle: Statistics by kind of airplane
       desc: >-
         Masses of components, from formulas that others fitted to existing airplanes. Raymer and Torenbeek give

@@ -255,19 +255,44 @@ def gradient_of(f, x, like=None):
     return _module(library).gradient(f, convert_like(x, like))
 
 
-def jacobian_of(f, x, like=None):
+def jacobian_of(f, x, like=None, has_aux: bool = False):
     """
     Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`, by forward mode: for few inputs.
 
     The arguments are those of `gradient_of()`. For numbers, `f` gets them with their derivatives (see `_dual.py`).
+
+    With `has_aux=True`, `f` returns a pair, of which only the first is differentiated, and this returns the derivatives and
+    the second one, from the same run of `f`: its values, without derivatives.
     """
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "dual"):
-        return _module("dual").jacobian(f, x)
+        return _module("dual").jacobian(f, x, has_aux)
     if library == "unsolved":
-        return _module(library).jacobian(f, x)
-    return _module(library).jacobian(f, convert_like(x, like))
+        return _module(library).jacobian(f, x, has_aux)
+    return _module(library).jacobian(f, convert_like(x, like), has_aux)
+
+
+def split_aux(f, flatten, unflatten) -> tuple:
+    """
+    For `jacfwd(has_aux=True)` of PyTorch or JAX, which take only arrays in `aux`: return `f` with only those in its `aux`,
+    and a function that makes the whole `aux` of the results again. The rest, such as strings, stays as it is.
+    """
+    kept = []
+
+    def split(x):
+        y, aux = f(x)
+        leaves, layout = flatten(aux)
+        is_array = [bool(library_of(i)) for i in leaves]
+        kept[:] = layout, is_array, [i for i, a in zip(leaves, is_array) if not a]
+        return y, [i for i, a in zip(leaves, is_array) if a]
+
+    def join(arrays):
+        layout, is_array, others = kept
+        parts = (iter(others), iter(arrays))
+        return unflatten(layout, [next(parts[a]) for a in is_array])
+
+    return split, join
 
 
 def vectorize(f, like):

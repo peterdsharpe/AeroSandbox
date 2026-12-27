@@ -1,4 +1,5 @@
 import warnings
+from typing import Literal
 
 import casadi as cas
 import pytest
@@ -112,6 +113,206 @@ def test_twist_turns_about_the_leading_edge():
     expected = Wing(symmetric=True, xsecs=wing.xsecs[::2]).area()
     wing.xsecs = np.array(wing.xsecs)[[True, False, True]]
     assert wing.area() == pytest.approx(expected)
+
+
+def make_panel(side: int = 1, order: int = 1, flap: float = 5.0) -> Wing:
+    """A swept, tapered panel with dihedral, a cambered airfoil, washout and a flap, on the right (1) or the left (-1)."""
+    xsecs = [
+        WingXSec(
+            xyz_le=[0.1 * y, side * y, 0.05 * y],
+            chord=0.2 - 0.1 * y,
+            twist_deg=3 - 4 * y,
+            airfoil=Airfoil("naca4412"),
+            control_surfaces=[ControlSurface(deflection_deg=flap, hinge_point=0.7)],
+        )
+        for y in (0, 0.5, 1)
+    ]
+    return Wing(xsecs=xsecs[::order])
+
+
+def test_a_left_wing_is_the_mirror_image_of_the_right_one():
+    """
+    Positive twist is nose-up, and camber and flaps are right side up, whatever the order of the cross-sections: so a
+    left wing, given from root to tip or from tip to root, is the left half of a symmetric wing. (In 4.x, a wing whose
+    sections ran toward -y was upside down.) Its faces point outward, and its normals up.
+    """
+    right, left, reversed_left = make_panel(), make_panel(-1), make_panel(-1, -1)
+    mirror = np.array([1, -1, 1])
+    points, faces = right.mesh_body(method="quad")
+    left_points, left_faces = left.mesh_body(method="quad")
+    assert left_points == pytest.approx(points * mirror, abs=1e-15)
+    assert np.array_equal(left_faces, faces[:, ::-1])
+    left_points, left_faces = left.mesh_thin_surface(method="quad")
+    points, faces = right.mesh_thin_surface(method="quad")
+    assert left_points == pytest.approx(points * mirror, abs=1e-15)
+    assert np.array_equal(left_faces, faces[:, ::-1])
+    # The frames of a wing from tip to root are those from root to tip, in the other order
+    for frame, reversed_frame in zip(left._compute_frames(), reversed_left._compute_frames()):
+        assert reversed_frame == pytest.approx(frame[::-1], abs=1e-15)
+    for axis, reversed_axis in zip(left._compute_frame_of_section(1), reversed_left._compute_frame_of_section(0)):
+        assert reversed_axis == pytest.approx(axis, abs=1e-15)
+
+    def mesh_volume(wing):
+        points, faces = wing.mesh_body(method="tri")
+        a, b, c = (points[faces[:, i]] for i in range(3))
+        return np.sum(a * np.cross(b, c)) / 6
+
+    p = np.array([[0.05, 0.3, 0.02], [0.1, 0.6, -0.01], [0.0, 0.2, 0.3]])
+    mass = right.mass_properties(density=1, areal_density=1)
+    assert mesh_volume(right) == pytest.approx(right.volume(), rel=5e-3)
+    for wing in (left, reversed_left):
+        assert mesh_volume(wing) == pytest.approx(mesh_volume(right), rel=1e-12 if wing is left else 1e-2)
+        assert wing.signed_distance(p * mirror) == pytest.approx(right.signed_distance(p))
+        left_mass = wing.mass_properties(density=1, areal_density=1)
+        assert left_mass.mass == pytest.approx(mass.mass)
+        assert left_mass.xyz_cg == pytest.approx(np.array(mass.xyz_cg) * mirror)
+        faces, get_points = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
+        a, b, c = (get_points(wing)[faces[:, i]] for i in range(3))
+        assert np.sum(a * np.cross(b, c)) / 6 == pytest.approx(right.volume(), rel=2e-2)
+
+    # A symmetric wing given from its tip is one body, as from its root
+    symmetric = Wing(xsecs=right.xsecs, symmetric=True)
+    for wing in (symmetric, Wing(xsecs=right.xsecs[::-1], symmetric=True)):
+        (body,) = wing._get_bodies()
+        assert body.xsecs[0].xyz_le == pytest.approx([0.1, -1, 0.05])
+
+    # A fin either way up, which is upright when its sections run upward
+    fin = Wing(xsecs=[WingXSec([0.1 * z, 0, z], 0.2, twist_deg=2, airfoil=Airfoil("naca2412")) for z in (0, 1)])
+    upside_down = Wing(xsecs=fin.xsecs[::-1])
+    for frame, reversed_frame in zip(fin._compute_frames(), upside_down._compute_frames()):
+        assert reversed_frame == pytest.approx(frame[::-1], abs=1e-15)
+    assert fin._compute_frames()[2][0] == pytest.approx([0, -1, 0], abs=0.05)
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine],
+)
+def test_analyses_of_a_left_wing(Analysis):
+    """A left wing, in either order, has the lift of the right one, and the opposite side force, roll and yaw."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
+
+    def run(wing):
+        airplane = asb.Airplane(wings=[wing], s_ref=0.15, c_ref=0.15, b_ref=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            analysis = Analysis(airplane, op_point)
+            aero = analysis.run()
+        values = [float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")]
+        if hasattr(analysis, "get_spanwise_loads"):  # From the first cross-section, here the root
+            loads = analysis.get_spanwise_loads(axis_x_over_c=0.25)
+            values += [float(loads[k]) for k in ("root_bending_moment", "root_torque", "root_shear")]
+        return np.array(values)
+
+    expected = run(make_panel())
+    expected[3:6] *= -1
+    assert expected[0] > 0.5  # A flap that is down, and camber that is up
+    assert run(make_panel(-1)) == pytest.approx(expected, rel=1e-6, abs=1e-9)
+    assert run(make_panel(-1, -1))[:6] == pytest.approx(expected[:6], rel=1e-6, abs=1e-9)
+
+
+def make_airplane_in_order(order: int) -> asb.Airplane:
+    """A right and a left panel, a tail and a fin, each with a cambered airfoil and a control surface, in any order."""
+
+    def make_wing(points, chords, twists, airfoil, surface, symmetric=False, order=1):
+        xsecs = [
+            WingXSec(xyz_le=xyz, chord=c, twist_deg=t, airfoil=Airfoil(airfoil))
+            for xyz, c, t in zip(points, chords, twists)
+        ][::order]
+        xsecs[0].control_surfaces = [surface]  # On the only section, in either order
+        return Wing(name=surface.name, xsecs=xsecs, symmetric=symmetric)
+
+    aileron = ControlSurface(name="aileron", symmetric=False, deflection_deg=3)
+    return asb.Airplane(
+        wings=[
+            make_wing([[0, 0, 0], [0.1, 1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron),
+            make_wing([[0, 0, 0], [0.1, -1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron, order=order),
+            make_wing(
+                [[0.8, 0, 0.05], [0.85, 0.3, 0.05]], [0.1, 0.07], [-2, -2], "naca0010",
+                ControlSurface(name="elevator", deflection_deg=-2), symmetric=True, order=order,
+            ),
+            make_wing(
+                [[0.8, 0, 0], [0.85, 0, 0.2]], [0.1, 0.07], [1, 0], "naca2412",
+                ControlSurface(name="rudder", deflection_deg=2), order=order,
+            ),
+        ],
+        xyz_ref=[0.05, 0, 0],
+        s_ref=0.3,
+        c_ref=0.15,
+        b_ref=2,
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine, asb.Trim],
+)
+def test_airplane_does_not_depend_on_the_order_of_cross_sections(Analysis):
+    """The wings of an airplane act on each other the same in either order: as the wakes of AeroBuildup."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2, p=0.1, r=0.1)
+
+    def run(order):
+        airplane = make_airplane_in_order(order)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            if Analysis is asb.Trim:
+                trim = asb.Trim(
+                    airplane,
+                    asb.OperatingPoint(velocity=20),
+                    asb.MassProperties(mass=2, x_cg=0.05),
+                    controls=["elevator"],
+                    analysis=asb.AeroBuildup,
+                )
+                return np.array([trim.op_point.alpha_deg, *trim.deflections_deg.values(), trim.aero["Cl"]])
+            aero = Analysis(airplane, op_point).run()
+        return np.array([float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")])
+
+    assert run(-1) == pytest.approx(run(1), rel=1e-6, abs=1e-9)
+
+
+@pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])
+def test_twist_of_a_left_wing_in_any_library(library):
+    """The sign of the twist comes from the direction of the first section, by a formula where it is not known."""
+
+    def trailing_edge_height(y):  # Of the tip: up, for washout
+        wing = Wing(
+            xsecs=[
+                WingXSec(np.stack([0 * y, k * y, 0 * y]), 0.2, twist_deg=-5 * k, airfoil=Airfoil("naca0012"))
+                for k in (0, 1)
+            ]
+        )
+        return wing._compute_points(1.0)[1, 2]
+
+    expected = 0.2 * np.sind(5)
+    if library == "numpy":
+        values = [trailing_edge_height(y) for y in (-1.0, 1.0)]
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        values = [trailing_edge_height(torch.tensor(y, dtype=torch.float64)).item() for y in (-1.0, 1.0)]
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        jax.config.update("jax_enable_x64", True)
+        values = jax.vmap(jax.jit(trailing_edge_height))(jax.numpy.array([-1.0, 1.0]))
+    else:
+        values = []
+        for y0 in (-1.0, 1.0):
+            opti = asb.Opti()
+            y = opti.variable(init_guess=y0)
+            opti.subject_to(y == y0)
+            values.append(opti.solve(verbose=False)(trailing_edge_height(y)))
+    assert np.array(values) == pytest.approx([expected, expected], abs=1e-15)
+
+
+def test_a_left_wing_in_a_turned_frame():
+    """A placed wing is a rigid copy of the one given: its frames turn with it, whichever way its sections run then."""
+    for angle in (30.0, 180.0):
+        wing = make_panel(-1)
+        wing.frame = asb.Frame(axis="x", angle_deg=angle)
+        (placed,) = asb.Airplane(parts=[wing]).wings
+        c, s = np.cosd(angle), np.sind(angle)
+        turn = np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
+        for frame, given in zip(placed._compute_frames(), make_panel(-1)._compute_frames()):
+            assert frame == pytest.approx(given @ turn, abs=1e-12)
 
 
 def test_is_entirely_symmetric():
@@ -1073,3 +1274,337 @@ def test_stack_attribute_joins_in_one_call_with_the_same_result():
         assert_same(name, values, jax_equal)
     batch = jax.vmap(both_ways)(jnp.array([1.0, 2.0, 3.0]))
     assert jax_equal(batch[0], batch[1]) and jax_equal(batch[2], batch[3])
+
+
+##### Smooth lofts
+
+
+def test_curve_of_a_smooth_loft():
+    """
+    The weights of the curve: 1 and 0 at the sections, a sum of 1, C1 inside, the direction of a straight interval at
+    a crease next to it (G1), quadratic data reproduced exactly on even knots, also at the ends, and for any spacing,
+    also steps, a curve within (3 + sqrt(2)) / 8 of the range of the 4 sections' values from the straight line.
+    """
+    from aerosandbox.geometry._loft import curved_intervals, weights, blend
+
+    def value(h, curved, q, i, u, derivative=False):  # From the knot lengths h
+        return blend(weights([x**2 for x in h], curved, i, u, derivative), q)
+
+    h = [1.0, 0.5, 2.0, 1.5]
+    q = np.array([0.3, -1.0, 2.0, 0.5, 1.2])
+    curved = curved_intervals([False] * 5)
+    assert curved == [True] * 4
+    for i in range(4):
+        for u, at in ((0.0, i), (1.0, i + 1)):  # Rows of the identity at the sections
+            w = weights([x**2 for x in h], curved, i, u)
+            assert {j: c for j, c in w.items() if c != 0} == {at: 1.0}
+        for u in (0.3, 0.8):
+            assert sum(weights([x**2 for x in h], curved, i, u).values()) == pytest.approx(1)
+    for i in range(3):  # C1: the same slope by the knots on both sides of a section
+        assert value(h, curved, q, i, 1.0, True) / h[i] == pytest.approx(
+            value(h, curved, q, i + 1, 0.0, True) / h[i + 1]
+        )
+    x = np.arange(5.0)
+    parabola = 3 - x + 0.7 * x**2
+    for i in range(4):
+        for u in (0.3, 0.8):
+            assert value([1.0] * 4, curved, parabola, i, u) == pytest.approx(
+                3 - (i + u) + 0.7 * (i + u) ** 2
+            )
+
+    # A crease at section 1: intervals 0 and 1 are straight, and interval 2 starts in the direction of interval 1
+    points = np.array([[0, 0], [1, 0.2], [2, 0.6], [2.5, 1.5], [2.6, 2.5]])
+    curved = curved_intervals([False, True, False, False, False])
+    assert curved == [False, False, True, True]
+    assert value(h, curved, points, 0, 0.5) == pytest.approx(points[:2].mean(axis=0))
+    start, straight = value(h, curved, points, 2, 0.0, True), points[2] - points[1]
+    assert start[0] * straight[1] - start[1] * straight[0] == pytest.approx(0, abs=1e-12)
+    assert np.dot(start, straight) > 0
+    assert value(h, curved, points, 2, 1.0, True) / h[2] == pytest.approx(
+        value(h, curved, points, 3, 0.0, True) / h[3]
+    )
+
+    # Next to an interval without length, the slope of the interval itself: a step ends the curve, with no special case
+    curved = curved_intervals([False] * 5)
+    stepped = [1.0, 0.0, 2.0, 1.5]
+    assert value(stepped, curved, q, 2, 0.0, True) == pytest.approx(q[3] - q[2])
+    assert value(stepped, curved, q, 0, 1.0, True) == pytest.approx(q[1] - q[0])
+    assert value(stepped, curved, q, 1, 0.5) == pytest.approx((q[1] + q[2]) / 2)
+
+    # Any spacing, also a step of 1e-9 or nothing between two sections of different values
+    rng = np.random.default_rng(0)
+    u = np.linspace(0, 1, 101)
+    for trial in range(300):
+        h = list(10.0 ** rng.uniform(-9, 1, 5))
+        h[rng.integers(5)] = 0.0 if trial % 3 == 0 else h[0]
+        q = rng.normal(size=6)
+        creases = list(rng.random(6) < 0.2)
+        curved = curved_intervals(creases)
+        for i in range(5):
+            w = weights([x**2 for x in h], curved, i, u)
+            line = (1 - u) * q[i] + u * q[i + 1]
+            around = q[max(i - 1, 0) : i + 3]
+            assert np.all(np.isfinite(blend(w, q)))
+            assert np.max(np.abs(blend(w, q) - line)) <= (3 + 2**0.5) / 8 * np.ptp(
+                around
+            ) + 1e-12
+
+
+def elliptic_wing(loft: Literal["straight", "smooth"], n: int = 5) -> Wing:
+    y = np.linspace(0, 4, n)
+    return Wing(
+        symmetric=True,
+        loft=loft,
+        xsecs=[
+            WingXSec(xyz_le=[0.1 * yi, yi, 0], chord=c, airfoil=Airfoil("naca2412"))
+            for yi, c in zip(y, np.sqrt(1 - (y / 4.2) ** 2))
+        ],
+    )
+
+
+def test_smooth_loft_of_an_elliptic_wing():
+    """
+    Through 5 sections of an elliptic wing, the smooth loft curves also in its inboard interval (the root of a
+    symmetric wing is an end of the curve), has the area of the curve, and the analyses see its straight pieces.
+    """
+    from scipy.integrate import quad
+
+    smooth, straight = elliptic_wing("smooth"), elliptic_wing("straight")
+    exact = 2 * quad(lambda y: (1 - (y / 4.2) ** 2) ** 0.5, 0, 4)[0]
+    errors = [float(wing.area()) - exact for wing in (smooth, straight)]
+    assert abs(errors[0]) < abs(errors[1]) / 4
+    pieces = smooth.subdivide_sections(4)
+    assert pieces.loft == "straight" and len(pieces.xsecs) == 17
+    assert [x.chord for x in pieces.xsecs[::4]] == pytest.approx(
+        [x.chord for x in smooth.xsecs], abs=1e-15
+    )
+    middle = (smooth.xsecs[0].chord + smooth.xsecs[1].chord) / 2
+    assert pieces.xsecs[2].chord - middle > 1e-3  # Curves inboard, too
+    # The pieces converge on the curve, whose span and area the smooth wing has
+    errors = [
+        abs(float(smooth.subdivide_sections(k).area() - smooth.area()))
+        for k in (4, 8, 16)
+    ]
+    assert errors[0] / errors[1] == pytest.approx(4, rel=0.1)
+    assert errors[1] / errors[2] == pytest.approx(4, rel=0.1)
+    fine = smooth.subdivide_sections(64)
+    for method in ("volume", "mean_aerodynamic_chord", "aerodynamic_center"):
+        assert getattr(fine, method)() == pytest.approx(
+            getattr(smooth, method)(), rel=1e-5
+        ), method
+
+    # An airplane's analyses see the pieces; its wing has the measures of the curve
+    airplane = asb.Airplane(wings=[smooth], s_ref=6, c_ref=1, b_ref=8)
+    (placed,) = airplane.wings
+    assert len(placed.xsecs) == 17 and placed.symmetric
+    assert placed.area() == smooth.area()
+    assert placed.area(_sectional=True) == pytest.approx(pieces.area(_sectional=True))
+    with pytest.raises(NotImplementedError, match="subdivide_sections"):
+        placed.signed_distance([0, 0, 0])
+    # A resolution of an analysis counts per section of the curve, but at least its 4 pieces
+    assert len(placed.subdivide_sections(8).xsecs) == 33
+    assert len(placed.subdivide_sections(2).xsecs) == 17
+    assert [x.chord for x in placed.subdivide_sections(8).xsecs] == pytest.approx(
+        [x.chord for x in smooth.subdivide_sections(8).xsecs], abs=1e-14
+    )
+    aero = asb.VortexLatticeMethod(
+        airplane, asb.OperatingPoint(velocity=10, alpha_deg=4), spanwise_resolution=1
+    ).run()
+    assert aero["CL"] == pytest.approx(
+        asb.VortexLatticeMethod(
+            asb.Airplane(wings=[pieces], s_ref=6, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=10, alpha_deg=4),
+            spanwise_resolution=1,
+        ).run()["CL"],
+        rel=1e-12,
+    )
+
+
+def test_smooth_loft_of_a_step_in_chord():
+    """
+    A chord step: two sections close together, or at the same place. The curve stays within the chords nearby, as
+    the weights are bounded for any spacing, and at the same place, each side ends there in its own direction: the
+    same in NumPy, `jax.jit()` and `Opti`, where that place is not known in advance.
+    """
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+
+    def wing(gap, span=2.0):
+        return Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                WingXSec(xyz_le=np.array([0, y, 0]) * span / 2, chord=c, airfoil=Airfoil("naca0012"))
+                for y, c in ((0, 1.0), (1, 1.0), (1 + gap, 0.6), (2, 0.5))
+            ],
+        )
+
+    for gap in (0.0, 1e-3, 1e-1):
+        chords = [x.chord for x in wing(gap).subdivide_sections(8).xsecs]
+        assert 0.5 - 1e-12 < min(chords) and max(chords) < 1.02, gap
+    area = wing(0.0).area()
+    assert area == pytest.approx(3.1, rel=1e-12)  # Both sides take their own straight direction
+    assert jax.jit(lambda span: wing(0.0, span).area())(2.0) == pytest.approx(area, rel=1e-12)
+    opti = asb.Opti()
+    span = opti.variable(init_guess=2.0)
+    opti.subject_to(span == 2.0)
+    assert opti.solve(verbose=False)(wing(0.0, span).area()) == pytest.approx(area, rel=1e-12)
+
+
+def test_a_straight_loft_and_creases_are_ruled():
+    """A straight loft is placed as given; a smooth one whose sections are all creases has the ruled pieces."""
+    straight = elliptic_wing("straight")
+    (placed,) = asb.Airplane(wings=[straight]).wings
+    assert len(placed.xsecs) == 5 and placed._curve is None
+    creased = elliptic_wing("smooth")
+    for xsec in creased.xsecs:
+        xsec.crease = True
+    for a, b in zip(
+        creased.subdivide_sections(4).xsecs, straight.subdivide_sections(4).xsecs
+    ):
+        assert (a.chord, a.twist_deg) == (b.chord, b.twist_deg)
+        assert np.all(a.xyz_le == b.xyz_le)
+    assert creased.area() == straight.area()
+    with pytest.raises(ValueError, match="loft"):
+        Wing(loft="spline")  # ty: ignore[invalid-argument-type]
+
+
+def test_smooth_loft_of_a_blended_winglet():
+    """
+    A 4 m panel, a blend of 0.6 m radius and a 0.8 m winglet, as 5 sections: with creases at the root and the tip,
+    the panel and the winglet stay straight, and the leading edge is within 1.2 mm of the true shape (not 19 mm).
+    """
+    R, Y0, H = 0.6, 4.0, 0.8
+    angles = np.array([0, np.pi / 4, np.pi / 2])
+    yz = [(0, 0)] + [(Y0 + R * np.sin(a), R - R * np.cos(a)) for a in angles]
+    yz += [(Y0 + R, R + H)]
+
+    def off_true_shape(wing):
+        y, z = np.array([x.xyz_le[1:] for x in wing.subdivide_sections(32).xsecs]).T
+        return np.max(
+            np.where(
+                y <= Y0,
+                np.abs(z),
+                np.where(
+                    z <= R, np.abs(np.hypot(y - Y0, z - R) - R), np.abs(y - Y0 - R)
+                ),
+            )
+        )
+
+    def winglet(creases):
+        return Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                WingXSec(
+                    xyz_le=[0, y, z],
+                    chord=0.6,
+                    airfoil=Airfoil("naca0012"),
+                    crease=i in creases,
+                )
+                for i, (y, z) in enumerate(yz)
+            ],
+        )
+
+    creased = winglet((0, 4))
+    assert off_true_shape(creased) < 1.2e-3
+    assert off_true_shape(winglet(())) > 0.015
+    pieces = creased.subdivide_sections(4).xsecs
+    assert all(x.xyz_le[2] == 0 for x in pieces[:5])  # The panel is straight
+    assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet
+
+
+@pytest.mark.parametrize("library", ["torch", "jax", "opti"])
+def test_derivatives_of_smooth_lofts(library):
+    """Measures of the curve and points of its pieces, by sizes and places, against central differences."""
+    af = Airfoil("naca2412")
+
+    def measures(p):
+        c, y, w = p[0], p[1], p[2]
+        wing = Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                WingXSec(
+                    xyz_le=np.stack([0.1 * k * y, k * y, 0.05 * k * k * y]),
+                    chord=c * (1 - 0.2 * k),
+                    twist_deg=-k,
+                    airfoil=af,
+                )
+                for k in range(4)
+            ],
+        )
+        fuselage = asb.Fuselage(
+            loft="smooth",
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=w * (0.2 + 0.1 * x - 0.03 * x**2))
+                for x in (0.0, 0.5, 1.5, 3.0, 3.5)
+            ],
+        )
+        airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
+        (placed,) = airplane.wings
+        return [
+            wing.area(),
+            wing.volume(),
+            wing.mean_aerodynamic_chord(),
+            placed.xsecs[5].chord,
+            placed.xsecs[6].xyz_le[2],
+            fuselage.volume(),
+            fuselage.area_wetted(),
+            airplane.fuselages[0].xsecs[5].width,
+        ]
+
+    p0 = np.array([1.0, 1.5, 0.8])
+    eps = 1e-6
+    differences = np.stack(
+        [
+            (
+                np.array([float(v) for v in measures(p0 + eps * e)])
+                - np.array([float(v) for v in measures(p0 - eps * e)])
+            )
+            / (2 * eps)
+            for e in np.eye(3)
+        ],
+        axis=1,
+    )
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        p = torch.tensor(p0, requires_grad=True)
+        jacobian = np.stack(
+            [torch.autograd.grad(v, p, retain_graph=True)[0].numpy() for v in measures(p)]
+        )
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        jax.config.update("jax_enable_x64", True)
+        jacobian = np.array(
+            jax.jacfwd(lambda p: jax.numpy.stack(measures(p)))(jax.numpy.array(p0))
+        )
+    else:
+        opti = asb.Opti()
+        p = opti.variable(init_guess=p0)
+        slopes = [np.gradient_of(lambda p, k=k: measures(p)[k], p) for k in range(8)]
+        opti.subject_to(p == p0)
+        sol = opti.solve(verbose=False)
+        jacobian = np.stack([np.asarray(sol(s)) for s in slopes])
+    assert jacobian == pytest.approx(differences, abs=1e-7)
+
+
+def test_smooth_wings_in_frames_and_many_airplanes():
+    """A smooth wing on a turned frame is the turned curve; `torch.vmap()` places a batch of them."""
+    torch = pytest.importorskip("torch")
+    wing = elliptic_wing("smooth")
+    pieces = np.array([x.xyz_le for x in wing.subdivide_sections(4).xsecs])
+
+    def tips(angle):
+        moved = elliptic_wing("smooth")
+        moved.frame = asb.Frame(xyz=[1.0, 0.0, 0.5], axis="x", angle_deg=angle)
+        (placed,) = asb.Airplane(parts=[moved]).wings
+        return np.stack([x.xyz_le for x in placed.xsecs])
+
+    for angle in (0.0, 20.0):
+        c, s = np.cosd(angle), np.sind(angle)
+        turned = pieces @ np.array([[1, 0, 0], [0, c, s], [0, -s, c]]) + [1, 0, 0.5]
+        assert tips(angle) == pytest.approx(turned, abs=1e-12)
+    angles = torch.tensor([0.0, 20.0], dtype=torch.float64)
+    batch = torch.vmap(tips)(angles).numpy()
+    assert batch[1] == pytest.approx(tips(20.0), abs=1e-12)

@@ -287,7 +287,7 @@ class WingStrips:
         chord_vector = chord_vector_a[section] + fractions[:, None] * (
             chord_vector_b[section] - chord_vector_a[section]
         )
-        zg = np.cross(chord_vector, vectors[section])
+        zg = np.cross(chord_vector, vectors[section]) * wing._span_sign()  # Up, as the frames
         zg = zg / np.linalg.norm(zg, axis=1, keepdims=True)
         yg = yg[section]
         xg = np.cross(yg, zg)

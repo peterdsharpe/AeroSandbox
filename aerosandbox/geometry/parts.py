@@ -411,13 +411,17 @@ def _as_placed(new, old):
 
 
 def _is_as_given(part) -> bool:
-    """Whether a part placed in airplane axes has the numbers of the part as given: no frame, children, or image."""
+    """
+    Whether a part placed in airplane axes has the numbers of the part as given: no frame, children, or image, and not
+    a smooth loft (which is placed as its straight pieces).
+    """
     return (
         getattr(part, "frame", None) is None
         and not getattr(part, "parts", ())
         and not (getattr(part, "symmetric", None) and not hasattr(part, "_frame_on"))
         and not isinstance(part, Group)
         and not (isinstance(part, Volume) and isinstance(part.shape, SparBox))
+        and getattr(part, "loft", "straight") == "straight"
     )
 
 

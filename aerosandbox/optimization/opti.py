@@ -1,6 +1,17 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Any, Iterator, Literal, Sequence
+from typing import (
+    Callable,
+    Any,
+    Concatenate,
+    Iterator,
+    Literal,
+    ParamSpec,
+    Sequence,
+    TypeVar,
+    cast,
+    overload,
+)
 import ast
 import copy
 import functools
@@ -83,14 +94,21 @@ def get_opti(x) -> "Opti | None":
     return None
 
 
-def _restores_parameters(method: Callable) -> Callable:
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_T = TypeVar("_T")
+
+
+def _restores_parameters(
+    method: Callable[Concatenate["Opti", _P], _R],
+) -> Callable[Concatenate["Opti", _P], _R]:
     """
     Let a method set parameters for itself only: afterwards, also if it fails, they have the values from before. So, unless
     there is a new solution, the last one still holds.
     """
 
     @functools.wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: "Opti", *args: _P.args, **kwargs: _P.kwargs) -> _R:
         before = [p.value.copy() for p in self._parameters]
         solution, is_solved = self._newest_values, self._is_solved
         try:
@@ -122,6 +140,10 @@ def _get_axis(axis: int | None, *arrays) -> int:
     return -1
 
 
+@overload
+def _spread(x: Unsolved, shape: tuple) -> Unsolved: ...
+@overload
+def _spread(x: Any, shape: tuple) -> Unsolved | np.ndarray: ...
 def _spread(x, shape: tuple) -> Unsolved | np.ndarray:
     """Return an array of this shape. (A list with one number also stands for that number.)"""
     x = as_array(x) if is_unsolved(x) else np.array(x, dtype=float)
@@ -282,7 +304,7 @@ def _wrap(text: str) -> str:
     )
 
 
-def _format_table(rows: list[Sequence[str]], align: str) -> list[str]:
+def _format_table(rows: Sequence[Sequence[str]], align: str) -> list[str]:
     """
     Pads the cells of a table to columns. `align` has one character ("<" or ">") per column.
     """
@@ -453,6 +475,10 @@ class Opti:
     The formulas and bounds can contain tensors of PyTorch and arrays of JAX. `Opti.solve()` uses their present values, and
     the solution has first and second derivatives by them.
 
+    Zeros, also those of numbers in arrays such as `np.array([x, 0, 0])`, follow CasADi's rule: zero times or over a variable
+    is +0, also where the variable is infinite or NaN or a denominator is zero (NumPy: NaN), and the sign of a zero, as in
+    `np.arctan2(0 * v, -1)` or `1 / (0 * v)`, is lost. With constants, zero times infinity is NaN, as in NumPy.
+
     Examples
     --------
     >>> opti = asb.Opti() # Initializes an optimization environment
@@ -572,8 +598,9 @@ class Opti:
         category: str = "Uncategorized",
         lower_bound: Vectorizable | None = None,
         upper_bound: Vectorizable | None = None,
+        equal_to: Vectorizable | None = None,
         _stacklevel: int = 1,
-    ) -> Unsolved | float | np.ndarray:
+    ) -> Unsolved:
         """
         Initialize a new decision variable (or vector of decision variables).
 
@@ -734,6 +761,17 @@ class Opti:
         upper_bound : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable below a given value.
+        equal_to : Vectorizable | None
+            [Optional] An expression that the variable is constrained to equal. Then it has the
+            shape of the expression, and its initial guess is, if not given, the value of the
+            expression at the initial guesses of the other variables. The problem stays the same,
+            but a result that many parts of a model share, such as the deflection of a wing, is
+            then one variable: see the guide "Speed up a solve". If the variable is frozen (also by
+            its category), the expression is held at the variable's value.
+
+            >>> opti = asb.Opti()
+            >>> thickness = opti.variable(init_guess=np.ones(100), lower_bound=0.1)
+            >>> deflection = opti.variable(equal_to=np.mean(1 / thickness**3))
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where variables are declared in the event that they are subclassing
@@ -742,11 +780,15 @@ class Opti:
 
         Returns
         -------
-        Unsolved | float | np.ndarray
+        Unsolved
             The variable itself, an array with the shape of `init_guess`. Use it as a NumPy array;
             its values are known after solving. (A number or a NumPy array if it is frozen with
-            `freeze_style="float"`.)
+            `freeze_style="float"`, which works in the same places.)
         """
+        if equal_to is not None:
+            value = self.initial()(equal_to)
+            # Of the shape of the expression
+            init_guess = value if init_guess is None else np.add(init_guess, 0 * value)
         is_manually_frozen = freeze
         categories = self.variable_categories_to_freeze
         freeze = freeze or category in categories or categories in (category, "all")
@@ -827,13 +869,20 @@ class Opti:
         elif self.freeze_style == "parameter":
             var = self._add_parameter(init_guess, declaration)
         elif self.freeze_style == "float":
-            var = float(init_guess) if shape == () else np.array(init_guess)
+            # Typed as `Unsolved`: what users do with that, they can do with a number or a NumPy array
+            var = cast(
+                Unsolved, float(init_guess) if shape == () else np.array(init_guess)
+            )
         else:
             raise ValueError("Bad value of `Opti.freeze_style`!")
 
         self.variables_categorized.setdefault(category, []).append(var)
         if is_manually_frozen and type(var) is Unsolved:
             self._manually_frozen.add(var.node)
+        if equal_to is not None:
+            self.subject_to(
+                var / scale == equal_to / scale, _stacklevel=_stacklevel + 1
+            )
 
         ### Apply the bounds
         if freeze and self.ignore_violated_parametric_constraints:
@@ -887,9 +936,9 @@ class Opti:
         )
 
     def _add_variable(
-        self, init_guess: np.ndarray, scale, log_transform: bool, declaration: tuple
-    ) -> tuple[Unsolved, Unsolved | None, Unsolved | np.ndarray | float]:
-        """Return a new variable, and if it is log-transformed, its logarithm and the scale of that."""
+        self, init_guess: ArrayLike, scale, log_transform: bool, declaration: tuple
+    ) -> tuple[Unsolved, Unsolved, Unsolved | np.ndarray | float]:
+        """Return a new variable, its logarithm if it is log-transformed (else itself again), and the scale of that."""
         if log_transform:
             scale = scale / init_guess
 
@@ -904,8 +953,7 @@ class Opti:
         )
         symbol = _unsolved.make_input(value, name)
         symbol.node.is_variable, _owners[symbol.node] = True, weakref.ref(self)
-        var = scale * symbol
-        log_var = var if log_transform else None
+        var = log_var = scale * symbol
         if log_transform:
             var = np.exp(log_var)
         var.node.name = "variable"
@@ -924,6 +972,16 @@ class Opti:
         self._stores[var.node] = value, to_symbol
         return var, log_var, scale
 
+    @overload
+    def subject_to(
+        self, constraint: list | tuple | Iterator, _stacklevel: int = 1
+    ) -> list: ...
+
+    @overload
+    def subject_to(
+        self, constraint: Vectorizable | bool, _stacklevel: int = 1
+    ) -> Unsolved | None: ...
+
     def subject_to(
         self,
         constraint: Vectorizable
@@ -931,7 +989,7 @@ class Opti:
         | Sequence["Vectorizable | bool"]
         | Iterator["Vectorizable | bool"],  # TODO add scale
         _stacklevel: int = 1,
-    ) -> Unsolved | None | list[Unsolved | None]:
+    ) -> Unsolved | list | None:
         """
         Initialize a new equality or inequality constraint(s).
 
@@ -968,16 +1026,16 @@ class Opti:
 
         Returns
         -------
-        Unsolved | None | list[Unsolved | None]
+        Unsolved | list | None
             The dual variable associated with the new constraint. If the `constraint` input
-            is a list, returns a list of dual variables.
+            is a list, returns a list of dual variables. (None for a constraint without variables.)
         """
         ### Handle sequences of constraints by recursively applying each one
         if isinstance(constraint, (list, tuple, Iterator)):
             # Note: use a plain for-loop rather than a list comprehension here, so that the number of
             # stack frames between this call and the recursive `subject_to` call is the same on all
             # Python versions. (PEP 709, in Python 3.12, inlined comprehensions, removing their stack frame.)
-            duals = []
+            duals: list = []
             for i, each_constraint in enumerate(constraint):
                 n, n_parametric = (
                     len(self._constraints),
@@ -1010,6 +1068,12 @@ class Opti:
                 lower, upper = [
                     self.subject_to(part, _stacklevel=_stacklevel + 1) for part in parts
                 ]
+                if not (isinstance(lower, Unsolved) and isinstance(upper, Unsolved)):
+                    raise TypeError(
+                        "In `(lower <= x) & (x <= upper)`, one part has no variables, and `x` has another shape than "
+                        "a limit, or a limit has variables, too. Then it can't be one constraint: pass the parts in a "
+                        "list, as in `opti.subject_to([lower <= x, x <= upper])`."
+                    )
                 return upper - lower
         if _depends_on_variables(constraint):
             new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
@@ -1162,7 +1226,7 @@ class Opti:
 
     def parameter(
         self,
-        value: float | int | np.ndarray = 0.0,
+        value: ArrayLike = 0.0,
         n_params: int | None = None,
         name: str | None = None,
         _stacklevel: int = 1,
@@ -1239,7 +1303,7 @@ class Opti:
         )
 
     def _add_parameter(
-        self, value: np.ndarray, declaration: tuple, name: str | None = None
+        self, value: ArrayLike, declaration: tuple, name: str | None = None
     ) -> Unsolved:
         self._refuse_tensors(value)
         value = np.array(value, dtype=float)
@@ -1379,7 +1443,7 @@ class Opti:
         self._is_solved = False
 
     @property
-    def _problem(self) -> Problem:
+    def _problem(self) -> Problem[_Constraint]:
         """The problem in the form that an engine solves."""
         if self._problem_so_far is None:
             f = -1 * self._objective if self._maximize else self._objective
@@ -1465,7 +1529,9 @@ class Opti:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
         return as_array(expression)
 
-    def _set_parameters(self, parameter_mapping: dict[Unsolved, float] | None) -> None:
+    def _set_parameters(
+        self, parameter_mapping: dict[Unsolved, Vectorizable] | None
+    ) -> None:
         """Set the parameters to these values, and those of frozen variables to the ones from the cache, if asked for."""
         if parameter_mapping is None:
             parameter_mapping = {}
@@ -1551,7 +1617,7 @@ class Opti:
     @_restores_parameters
     def solve(
         self,
-        parameter_mapping: dict[Unsolved, float] | None = None,
+        parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
         tolerance: float = 1e-8,
@@ -1569,7 +1635,7 @@ class Opti:
 
         Parameters
         ----------
-        parameter_mapping : dict[Unsolved, float] | None
+        parameter_mapping : dict[Unsolved, Vectorizable] | None
             [Optional] Allows you to specify values for parameters. Dictionary where the key
             is the parameter and the value is the value to be set to. (For a vector parameter,
             this is an array, or a scalar for all elements.) These hold only for this solve and
@@ -1685,9 +1751,12 @@ class Opti:
             ):  # As the values of parameters, those of tensors can change until now
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
-        def on_iteration(iteration: int, values: Values) -> None:
-            self._newest_values = {**start, **values}
-            callback(iteration)
+        on_iteration = None
+        if callback is not None:
+
+            def on_iteration(iteration: int, values: Values) -> None:
+                self._newest_values = {**start, **values}
+                callback(iteration)
 
         # If nothing changed, the engine is kept: a new one would differentiate the whole problem again.
         if self._engine is None or settings != self._engine_settings:
@@ -1698,7 +1767,7 @@ class Opti:
             self._run,
             self._engine,
             behavior_on_failure,
-            callback=callback and on_iteration,
+            callback=on_iteration,
         )
         used = {x.node for x in self._problem.variables}
         traced = {
@@ -1751,16 +1820,53 @@ class Opti:
 
         return sol
 
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool = ...,
+        verbose: bool = ...,
+        solve_kwargs: dict | None = ...,
+        return_callable: Literal[False] = ...,
+        garbage_collect_between_runs: bool = ...,
+    ) -> np.ndarray: ...
+
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool = ...,
+        verbose: bool = ...,
+        solve_kwargs: dict | None = ...,
+        *,
+        return_callable: Literal[True],
+        garbage_collect_between_runs: bool = ...,
+    ) -> Callable[[Any], np.ndarray]: ...
+
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool,
+        verbose: bool,
+        solve_kwargs: dict | None,
+        return_callable: Literal[True],
+        garbage_collect_between_runs: bool = ...,
+    ) -> Callable[[Any], np.ndarray]: ...
+
     @_restores_parameters
     def solve_sweep(
         self,
-        parameter_mapping: dict[Unsolved, np.ndarray],
+        parameter_mapping: dict[Unsolved, ArrayLike],
         update_initial_guesses_between_solves: bool = False,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
-    ) -> np.ndarray | Callable[[Unsolved], np.ndarray]:
+    ) -> np.ndarray | Callable[[Any], np.ndarray]:
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
 
@@ -1770,7 +1876,7 @@ class Opti:
 
         Parameters
         ----------
-        parameter_mapping : dict[Unsolved, np.ndarray]
+        parameter_mapping : dict[Unsolved, ArrayLike]
             A dictionary where each key is a parameter (created via `Opti.parameter()`) and
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
@@ -1795,7 +1901,7 @@ class Opti:
 
         Returns
         -------
-        np.ndarray | Callable[[Unsolved], np.ndarray]
+        np.ndarray | Callable[[Any], np.ndarray]
             If `return_callable` is False (default): a NumPy object-array of `OptiSol`
             objects, with the same shape as the broadcasted parameter value arrays. Runs
             where the solver failed contain None instead of an `OptiSol`.
@@ -1818,8 +1924,10 @@ class Opti:
             **solve_kwargs,
         }
 
-        keys: tuple[Unsolved] = tuple(parameter_mapping.keys())
-        values: tuple[np.ndarray] = np.broadcast_arrays(*parameter_mapping.values())
+        keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
+        values: tuple[np.ndarray, ...] = np.broadcast_arrays(
+            *parameter_mapping.values()
+        )
 
         # Display an output
         if verbose:
@@ -1998,6 +2106,9 @@ class Opti:
         shifts = spread * samples[:, variable_of_element] * sizes
         ### Solve
         x = self.x
+        assert isinstance(
+            x, Unsolved
+        )  # There are variables, as `LatinHypercube()` needs some
         initial_x = self.initial()(x)
         save_to_cache_on_solve = self.save_to_cache_on_solve
         warm_start_duals = self._warm_start_duals
@@ -2030,7 +2141,9 @@ class Opti:
 
         ### Merge the solutions that agree, starting with the best one.
         sols.sort(key=lambda sol: sol._get_numbers(self.f))
-        optima = []  # Elements are [solution, value of x, number of starts that lead here, ratios]
+        optima: list[
+            list
+        ] = []  # [solution, value of x, number of starts that lead here, ratios]
         for sol in sols:
             x_value = sol._get_numbers(x) / sizes
             # Log-transformed variables, relative to their initial guesses
@@ -2067,7 +2180,7 @@ class Opti:
     ### Debugging Methods
     @staticmethod
     def _describe_all(
-        arrays: list, descriptions: Callable, indices: Sequence[int]
+        arrays: list, descriptions: Callable, indices: ArrayLike
     ) -> list[str]:
         """Describe the arrays that some elements belong to, if the elements of all arrays count one after the other."""
         ends = np.cumsum(np.array([np.size(x) for x in arrays]))
@@ -2081,7 +2194,7 @@ class Opti:
             for i in elements
         ]
 
-    def _describe_variables(self, indices: Sequence[int]) -> list[str]:
+    def _describe_variables(self, indices: ArrayLike) -> list[str]:
         """
         Describe the variables that some elements of `opti.x` belong to, in a few words each.
         """
@@ -2093,7 +2206,7 @@ class Opti:
             indices,
         )
 
-    def _describe_constraints(self, indices: Sequence[int]) -> list[str]:
+    def _describe_constraints(self, indices: ArrayLike) -> list[str]:
         """
         Describe the constraints that some elements of `opti.g` belong to, in a few words each.
         """
@@ -2116,7 +2229,9 @@ class Opti:
         return description, location
 
     @staticmethod
-    def _get_constraint_limits(problem: Problem, point: "OptiSol") -> np.ndarray:
+    def _get_constraint_limits(
+        problem: Problem[_Constraint], point: "OptiSol"
+    ) -> np.ndarray:
         """
         Get the size of the limit of each element of `opti.g`, so that changes of it can be given in percent.
 
@@ -2140,7 +2255,7 @@ class Opti:
 
     @_restores_parameters
     def explain_infeasibility(
-        self, parameter_mapping: dict[Unsolved, float] | None = None
+        self, parameter_mapping: dict[Unsolved, Vectorizable] | None = None
     ) -> _Report:
         """
         Find out which constraints conflict with each other, and a small change that would resolve it.
@@ -2172,7 +2287,7 @@ class Opti:
 
         Parameters
         ----------
-        parameter_mapping : dict[Unsolved, float] | None
+        parameter_mapping : dict[Unsolved, Vectorizable] | None
             [Optional] Values of parameters that hold only for this, as in `Opti.solve()`.
 
         Returns
@@ -2363,7 +2478,9 @@ class Opti:
         return _Report(text, feasible=feasible, conflict=conflict, changes=changes)
 
     @_restores_parameters
-    def check(self, parameter_mapping: dict[Unsolved, float] | None = None) -> _Report:
+    def check(
+        self, parameter_mapping: dict[Unsolved, Vectorizable] | None = None
+    ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
 
@@ -2384,7 +2501,7 @@ class Opti:
 
         Parameters
         ----------
-        parameter_mapping : dict[Unsolved, float] | None
+        parameter_mapping : dict[Unsolved, Vectorizable] | None
             [Optional] Values of parameters that hold only for this, as in `Opti.solve()`.
 
         Returns
@@ -2580,6 +2697,24 @@ class Opti:
 
         return _Report(_wrap("\n".join(lines)), problems=problems)
 
+    @overload
+    def find_variable_declaration(
+        self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_variable_declaration(
+        self, index: int, use_full_filename: bool, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_variable_declaration(
+        self,
+        index: int,
+        use_full_filename: bool = ...,
+        return_string: Literal[False] = ...,
+    ) -> None: ...
+
     def find_variable_declaration(
         self,
         index: int,
@@ -2616,6 +2751,24 @@ class Opti:
         return self._show_declaration(
             "variable", arrays, index, use_full_filename, return_string
         )
+
+    @overload
+    def find_constraint_declaration(
+        self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_constraint_declaration(
+        self, index: int, use_full_filename: bool, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_constraint_declaration(
+        self,
+        index: int,
+        use_full_filename: bool = ...,
+        return_string: Literal[False] = ...,
+    ) -> None: ...
 
     def find_constraint_declaration(
         self, index: int, use_full_filename: bool = False, return_string: bool = False
@@ -2726,7 +2879,8 @@ class Opti:
                 [
                     i.array
                     for i in opti._variables
-                    if i.symbol.node in {x.node for x in problem.variables}
+                    if i.array is not None  # (Always, for variables)
+                    and i.symbol.node in {x.node for x in problem.variables}
                 ]
                 for opti, problem in ((self, own), (sol.opti, other))
             ]
@@ -2808,7 +2962,7 @@ class Opti:
         explicit: bool = False,  # TODO implement explicit
         axis: int | None = None,
         _stacklevel: int = 1,
-    ) -> Unsolved | float | np.ndarray:
+    ) -> Unsolved:
         """
         Return a quantity that is either defined or constrained to be a derivative of a variable.
 
@@ -2892,7 +3046,7 @@ class Opti:
 
         Returns
         -------
-        Unsolved | float | np.ndarray
+        Unsolved
             The derivative of the parameter `variable` with respect to `with_respect_to`, in the
             shape of `variable`.
 
@@ -2972,7 +3126,7 @@ class Opti:
         axis: int | None = None,
         _scale: Vectorizable = 1,
         _stacklevel: int = 1,
-    ) -> Unsolved | None | list[Unsolved]:
+    ) -> Unsolved | list | None:
         """
         Add a constraint such that `d(variable) / d(with_respect_to) == derivative`.
 
@@ -3051,7 +3205,7 @@ class Opti:
 
         Returns
         -------
-        Unsolved | None | list[Unsolved]
+        Unsolved | list | None
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
@@ -3160,9 +3314,18 @@ class OptiSol:
     def __deepcopy__(self, memo: dict) -> "OptiSol":
         return copy.copy(self)  # The keys of the values are the user's arrays
 
+    # An unknown, or a list, tuple, set or dictionary that may contain some: its values. (None, as for the dual of a
+    # constraint without variables, stays.)
+    @overload
     def __call__(
-        self, x: Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any
-    ) -> Any:
+        self, x: Unsolved | list | tuple | set | frozenset | dict | None
+    ) -> Any: ...
+
+    # Anything else is a copy of the same type (an airplane, a dataclass, a number, a NumPy array)
+    @overload
+    def __call__(self, x: _T) -> _T: ...
+
+    def __call__(self, x: Any) -> Any:
         """
         Return the value of `x` at the solution point; a shorthand alias for `sol.value(x)`.
 
@@ -3182,9 +3345,7 @@ class OptiSol:
         """
         return self.value(x)
 
-    def _value_scalar(
-        self, x: Unsolved | np.ndarray | float | int
-    ) -> float | np.ndarray:
+    def _value_scalar(self, x: Any) -> float | np.ndarray:
         """
         Get the value of a variable at the solution point. For developer use.
 
@@ -3196,8 +3357,8 @@ class OptiSol:
 
         Parameters
         ----------
-        x : Unsolved | np.ndarray | float | int
-            The variable or expression to evaluate at the solution point.
+        x : Any
+            The variable or expression to evaluate at the solution point. Anything else stays as it is.
 
         Returns
         -------
@@ -3372,7 +3533,8 @@ class OptiSol:
 
         values = self._values_together(x)
         result = convert(x)
-        convert = None  # It refers to itself, which would keep this solution in memory
+        # It refers to itself, which would keep this solution in memory. (`cast`: ty takes the closure's type from here.)
+        convert = cast(Any, None)
         return result
 
     def stats(self) -> dict[str, Any]:
@@ -3392,7 +3554,7 @@ class OptiSol:
         return self._stats
 
     @property
-    def problem(self) -> Problem:
+    def problem(self) -> Problem[_Constraint]:
         """The problem as it was at this point, even if it has been modified since then."""
         return self._problem or self.opti._problem
 
@@ -3485,13 +3647,14 @@ class OptiSol:
                 entries_there = entries_there * np.nan
             return solution, entries_there
 
-        if self._run_later is None:
+        run_later = self._run_later
+        if run_later is None:
             solution, entries_there = linearize(self)
         else:
 
             def solve(*values):
                 return linearize(
-                    self._run_later({**self.values, **dict(zip(traced, values))})
+                    run_later({**self.values, **dict(zip(traced, values))})
                 )
 
             shapes = (sum(x.size for x in unknowns),), (len(rows),)
@@ -3527,7 +3690,7 @@ class OptiSol:
         return {**tensors, **split(unknowns, solution)}
 
     @functools.cached_property
-    def _solved_problem(self) -> Problem:
+    def _solved_problem(self) -> Problem[_Constraint]:
         if not self.stats()["success"]:
             raise RuntimeError(
                 "Sensitivities exist only at an optimum, but this solve did not converge "
@@ -3581,7 +3744,7 @@ class OptiSol:
             [c.lower for c in constraints],
             [c.upper for c in constraints],
         ]
-        return [_flatten(part) for part in self._get_numbers(parts)]
+        return [np.asarray(_flatten(part)) for part in self._get_numbers(parts)]
 
     def sensitivity(
         self, parameter: Unsolved, normalized: bool = False
@@ -3685,7 +3848,7 @@ class OptiSol:
             for variable in variables
             if type(variable) is Unsolved
         }
-        parameters = []
+        parameters: list[dict[str, Any]] = []
         for parameter in self.opti._parameters:
             symbol = parameter.symbol
             if symbol.node not in self.values:  # It was added after the solve.
@@ -3873,7 +4036,8 @@ class OptiSol:
 class _Debug(OptiSol):
     """What `Opti.debug` returns."""
 
-    def value(self, x: Any, at: OptiSol | None = None, **kwargs) -> Any:
+    # As in CasADi, the second argument is a point, as in `opti.debug.value(x, opti.initial())`
+    def value(self, x: Any, at: OptiSol | None = None, **kwargs) -> Any:  # ty: ignore[incompatible-method-override]
         """Return the value of `x` here, or at another point, such as `opti.initial()`."""
         return super().value(x, **kwargs) if at is None else at.value(x, **kwargs)
 

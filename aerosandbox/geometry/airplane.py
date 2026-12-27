@@ -1265,7 +1265,7 @@ class Airplane(AeroSandboxObject):
             + [volume.mass_properties() for volume in airplane.volumes]
         )
 
-    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike, **kwargs) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the airplane, and negative inside.
 
@@ -1283,9 +1283,10 @@ class Airplane(AeroSandboxObject):
 
         * The distance has kinks where two points of the surface are as close: inside, midway between two walls (such
           as the upper and the lower skin of a wing), and along edges (of flat ends, of blunt trailing edges, between
-          sections, and where parts meet). An optimizer can stall where a constraint is active at a kink. Then choose
-          points that each lie near one wall: for a tube, points on its surface, not its axis with a depth of its
-          radius. See the guide "Does it fit?".
+          sections, and where parts meet). An optimizer can stall where a constraint is active at a kink. Most often,
+          that is the rim of a flat end: to fit things inside a part, use `part.signed_distance(points,
+          split_ends=True)`, three constraints that are smooth there (see `Wing.signed_distance()`); this method
+          doesn't take it, as the union of parts can't be split. See the guide "Does it fit?".
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
@@ -1327,6 +1328,12 @@ class Airplane(AeroSandboxObject):
         >>> tips = np.array([[-0.25, 0.15 * np.cos(a), 0.15 * np.sin(a)] for a in np.linspace(0, 6, 12)])
         >>> opti.subject_to(airplane.signed_distance(tips) >= 0.05)
         """
+        if kwargs:
+            raise TypeError(
+                f"Airplane.signed_distance() takes no {', '.join(map(repr, kwargs))}: an airplane is the union of its "
+                f"parts, whose distances can't be split. Give it to the signed_distance() of a part, such as "
+                f"airplane.fuselages[0].signed_distance(points, split_ends=True)."
+            )
         parts = [*self.wings, *self.fuselages, *self.propulsors]
         if not parts:
             raise ValueError(
@@ -2044,18 +2051,40 @@ class Airplane(AeroSandboxObject):
                     stacklevel=2,
                 )
 
+            # The upper side of a single fin is on the right in XFLR5, and on the left here
+            is_single_fin = is_fin and not is_double_fin
+            upside_down = sorted(
+                {
+                    f"{xsec.airfoil.name} (upside down)"
+                    for xsec in wing.xsecs
+                    if is_single_fin and abs(xsec.airfoil.max_camber()) > 1e-6
+                }
+            )
+            if upside_down:
+                import warnings
+
+                warnings.warn(
+                    f"XFLR5's single fin has the upper side of its airfoils on the right, so the fin '{wing.name}' "
+                    f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, next "
+                    "to the .xml file. For each, write one with `turned = airfoil.scale(1, -1)`, "
+                    f'`turned.name = "{upside_down[0]}"`, and `turned.write_dat("{upside_down[0]}.dat")`.',
+                    stacklevel=2,
+                )
+
             for i, xsec in enumerate(wing.xsecs):
                 sect = ET.SubElement(sections, "Section")
+                foil_name = xsec.airfoil.name
+                if is_single_fin and abs(xsec.airfoil.max_camber()) > 1e-6:
+                    foil_name = f"{foil_name} (upside down)"
 
                 for k, v in {
                     "y_position": y_position,
                     "Chord": xsec.chord,
                     "xOffset": x_offsets[i] - x_offsets[0],
                     "Dihedral": dihedrals[i],
-                    # The upper side of a single fin is on the right in XFLR5, and on the left here
-                    "Twist": -twists[i] if is_fin and not is_double_fin else twists[i],
-                    "Left_Side_FoilName": xsec.airfoil.name,
-                    "Right_Side_FoilName": xsec.airfoil.name,
+                    "Twist": -twists[i] if is_single_fin else twists[i],
+                    "Left_Side_FoilName": foil_name,
+                    "Right_Side_FoilName": foil_name,
                     "x_number_of_panels": 8,
                     "y_number_of_panels": 8,
                 }.items():

@@ -15,6 +15,7 @@ from aerosandbox.geometry.common import (
     stack_attribute,
 )
 from aerosandbox.numpy._dispatch import varies_in_batch
+from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 
@@ -39,7 +40,7 @@ class Wing(AeroSandboxObject):
     needed information by lofting from the adjacent cross-sections. For example, section 0
     (the first one) is a loft between cross-sections 0 and 1.
 
-    Wings are lofted linearly between cross-sections.
+    Between the cross-sections, the surface is straight (`loft="straight"`, the default) or smooth (`loft="smooth"`).
 
     If the wing is symmetric across the XZ plane, just define the right half and supply
     `symmetric=True` in the constructor.
@@ -50,9 +51,13 @@ class Wing(AeroSandboxObject):
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
 
-    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
-    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
-    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
+    The upper side of the airfoils, the twist (positive nose-up) and the control deflections (positive trailing edge down)
+    do not depend on the order of the cross-sections: the wing's axes point the way that it runs from its first
+    cross-section to its last, or the opposite way if that is toward -y. So the upper side is up on a wing that runs to
+    either side, and on the left of a fin (one with no extent in y), drawn upward or downward. Along the wing, these axes
+    turn with its span: where it folds back (as on the upper wing of a box wing, drawn as one wing with the lower one),
+    the upper side is on the bottom. A wing whose direction passes through vertical (a fin whose cant passes 90
+    degrees) turns over there.
     """
 
     def __init__(
@@ -64,6 +69,7 @@ class Wing(AeroSandboxObject):
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
         frame: "Frame | None" = None,
         parts: Sequence | None = None,
+        loft: Literal["straight", "smooth"] = "straight",
         **kwargs,  # Only to allow for capturing of deprecated arguments, don't use this.
     ):
         """
@@ -126,6 +132,38 @@ class Wing(AeroSandboxObject):
             the axes of this frame. None (the default): at the origin of the parent, not turned.
         parts : Sequence | None
             Parts attached to the wing, which follow it: wings, fuselages, propulsors, volumes, and groups.
+        loft : Literal["straight", "smooth"]
+            The surface between the cross-sections.
+
+            * "straight" (the default): straight lines join the points of neighbouring cross-sections (a ruled
+              surface), with a crease at each cross-section.
+
+            * "smooth": the surface runs through every cross-section along cubic curves: a cubic Hermite interpolation
+              of the sections, on knots spaced by the distances between the leading edges, whose tangent at a section
+              is the mean of the slopes on both sides, each weighted by its squared length (on even spacing, the
+              central difference). Its tangent is continuous across
+              each section (C1, no crease), and each point depends on the 4 nearest sections. For any spacing, the
+              curve leaves the straight line between two sections by less than 0.56 of the range of the values of the
+              4 sections around it. A section with `crease=True` makes the intervals next to it straight: at the root
+              or the tip, the interval next to it (a straight panel before a blended winglet); inside, a kink between
+              two straight intervals. The curves beyond meet a straight interval tangentially. Give a step (two
+              sections close together, with different chords or airfoils) `crease=True` on both of its sections, or
+              the curves next to it round it off. Two sections at the same place make a flat step, and the curves
+              on its sides end there, each in its own direction (by the same formula: no special case). The root of a symmetric wing is an end of the curve, too: the curve is not smoothed across the
+              mirror plane, so the two halves can meet at an angle (dihedral), and the interval next to the root still
+              curves. At an end, the curve is the parabola through the end and its neighbour, with the tangent there.
+
+              The leading edge and the chord vector (chord and twist as chord * [cos(twist), sin(twist)], in the
+              section's axes) follow the curve, and the airfoils are blended as the points of the surface are: each
+              with its weight in the curve, times its chord. The analyses, meshes, drawings and exports see the
+              straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
+              drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
+              curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
+              `np.cosspace`); with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer, use
+              `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
+              `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
+              interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
+              not implemented yet.
         """
         ### Set defaults
         if name is None:
@@ -143,6 +181,9 @@ class Wing(AeroSandboxObject):
         self.analysis_specific_options = analysis_specific_options
         self.frame = frame
         self.parts = list(parts or [])
+        if loft not in ("straight", "smooth"):
+            raise ValueError(f'`loft` must be "straight" or "smooth", not {loft!r}.')
+        self.loft = loft
 
         ### Handle deprecated parameters
         if "xyz_le" in kwargs:
@@ -174,9 +215,15 @@ class Wing(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
+    loft = "straight"
+    # A placed smooth wing is its straight pieces (see `subdivide_sections()`); this is the smooth wing as placed, for
+    # what uses the curve itself, such as `area()`. None for any other wing.
+    _curve: "Wing | None" = None
     # The direction of the untwisted chord, in geometry axes, for a wing that a frame turned; None: the x-axis. A
     # placed wing is a rigid copy of the one given: its spans are normal to this, and its twists are about them.
     _x_axis = None
+    # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
+    _span_sign_given = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -193,7 +240,14 @@ class Wing(AeroSandboxObject):
                     np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
                 )
                 _put(new, "_x_axis", pose.turn(x_axis))
+                _put(new, "_span_sign_given", self._span_sign())
         _put(new, "symmetric", mirror)
+        if self.loft == "smooth":  # The analyses see its straight pieces
+            from aerosandbox.geometry._loft import PIECES
+
+            (pieces,) = self.subdivide_sections(PIECES)._placed(pose, mirror, parent)
+            _put(pieces, "_curve", new)
+            return [pieces]
         return [new]
 
     def _frame_on(self, on) -> "_Pose":
@@ -203,6 +257,10 @@ class Wing(AeroSandboxObject):
         """
         from aerosandbox.geometry.parts import _Pose
 
+        if self.loft == "smooth":  # On the straight pieces, which the analyses see
+            from aerosandbox.geometry._loft import PIECES
+
+            return self.subdivide_sections(PIECES)._frame_on(on)
         if on.side == "chord":
             z_nondim = 0.0
         else:
@@ -244,9 +302,13 @@ class Wing(AeroSandboxObject):
     def _in_file_axes(self, program: str) -> "Wing":
         """
         This wing as files (AVL, XFLR5, OpenVSP) describe wings: untwisted chords along the x-axis, twisted about the span
-        in the YZ plane. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie
-        in the planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
+        in the YZ plane, with its cross-sections in the order of the y-axes of its frames (from -y to +y, or upward), as
+        files take the twist (positive about the axis from each section to the next) and the side of the airfoil that is
+        up. A wing that a frame turned gets the twists that turn its chords as they are, exactly if they lie in the
+        planes across those spans, as in an all-moving tail. Otherwise this warns how far off they are.
         """
+        if self._is_turned_over():
+            return self._reversed()._in_file_axes(program)
         if self._x_axis is None:
             return self
         new = self.copy()
@@ -269,6 +331,20 @@ class Wing(AeroSandboxObject):
                 "back into these planes.",
                 stacklevel=3,
             )
+        return new
+
+    def _reversed(self) -> "Wing":
+        """
+        The same wing, with its cross-sections in the opposite order. A control surface moves to the cross-section where
+        its section now starts.
+        """
+        new = self.copy()
+        new.xsecs = new.xsecs[::-1]
+        surfaces = [xsec.control_surfaces for xsec in new.xsecs]
+        for xsec, surfs in zip(new.xsecs, surfaces[1:] + [[]]):
+            xsec.control_surfaces = surfs
+        if new._span_sign_given is not None:
+            new._span_sign_given = -new._span_sign_given
         return new
 
     def __repr__(self) -> str:
@@ -322,8 +398,8 @@ class Wing(AeroSandboxObject):
         twist_deg : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
             value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
-            wing about an axis from the first to the last cross-section. So on a wing that runs to the
-            left, positive is nose-down.
+            wing about the y-axes of its frames, which the deformed wing keeps: so a fin that bends
+            sideways past vertical does not turn over.
         axis_x_over_c : float
             Where along the chord the axis is, as a fraction of the chord.
 
@@ -357,8 +433,11 @@ class Wing(AeroSandboxObject):
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.
+        sign = self._span_sign()  # Which a deformation keeps, as for a fin that bends sideways
+
         def get_vectors_to_leading_edge(points, twist):
             axis = copy.copy(self)
+            axis._span_sign_given = sign
             axis.xsecs = [copy.copy(xsec) for xsec in self.xsecs]
             for i, xsec in enumerate(axis.xsecs):
                 xsec.xyz_le = points[i]
@@ -373,11 +452,13 @@ class Wing(AeroSandboxObject):
         )
 
         new_wing = self.copy()
+        new_wing._span_sign_given = sign
         for i, xsec in enumerate(new_wing.xsecs):
             xsec.xyz_le = xsec.xyz_le + shifts[i]
             xsec.twist_deg = xsec.twist_deg + twist_deg[i]
         return new_wing
 
+    @on_curve
     def span(
         self,
         type: Literal[
@@ -467,6 +548,7 @@ class Wing(AeroSandboxObject):
         else:
             vectors = vectors[:, ["xyz".index(axis) for axis in type]]
         sectional_spans = square_root(np.sum(vectors**2, axis=1))
+        sectional_spans = self._integrate_on_curve(sectional_spans, lambda w: 1.0, type)
         if _sectional:
             return sectional_spans
 
@@ -482,6 +564,7 @@ class Wing(AeroSandboxObject):
 
         return span
 
+    @on_curve
     def area(
         self,
         type: Literal[
@@ -565,6 +648,9 @@ class Wing(AeroSandboxObject):
             )
         sectional_spans = self.span(type=span_types[type], _sectional=True)
         sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
+        sectional_areas = self._integrate_on_curve(
+            sectional_areas, lambda w: blend(w, chords), span_types[type]
+        )
         if _sectional:
             return sectional_areas
 
@@ -661,6 +747,7 @@ class Wing(AeroSandboxObject):
         """
         return self.area() / self.span()
 
+    @on_curve
     def mean_aerodynamic_chord(self) -> float:
         """
         Compute the length of the mean aerodynamic chord of the wing.
@@ -680,7 +767,12 @@ class Wing(AeroSandboxObject):
         """Compute the mean aerodynamic chord of each section [m]."""
         chords = stack_attribute(self.xsecs, "chord")
         a, b = chords[:-1], chords[1:]
-        return (2 / 3) * (a**2 + a * b + b**2) / (a + b)
+        MACs = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
+        if self.loft == "straight":
+            return MACs
+        return self._integrate_on_curve(
+            MACs, lambda w: blend(w, chords) ** 2
+        ) / self._integrate_on_curve(0 * MACs + 1, lambda w: blend(w, chords))
 
     def mean_twist_angle_deg(self) -> float:
         """
@@ -770,6 +862,7 @@ class Wing(AeroSandboxObject):
             for root, tip in halves
         ) / len(halves)
 
+    @on_curve
     def aerodynamic_center(
         self, chord_fraction: float = 0.25, _sectional=False
     ) -> np.ndarray:
@@ -809,11 +902,20 @@ class Wing(AeroSandboxObject):
         # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
         directions, has_span = self._get_span_directions()
         xg, _ = _twist_axes(
-            directions, (twists[:-1] + twists[1:]) / 2 * has_span, self._x_axis
+            self._span_sign() * directions,
+            (twists[:-1] + twists[1:]) / 2 * has_span,
+            self._x_axis,
         )
         sectional_ACs = (
             MAC_le + (chord_fraction * self._get_sectional_MACs())[:, None] * xg
         )
+        if self.loft == "smooth":  # The centroid of the points at the chord fraction, by the chord
+            points = self._compute_points(chord_fraction)
+            sectional_ACs = self._integrate_on_curve(
+                sectional_ACs, lambda w: blend(w, chords)[:, None] * blend(w, points)
+            ) / self._integrate_on_curve(
+                0 * sectional_ACs + 1, lambda w: blend(w, chords)[:, None] * np.ones(3)
+            )
         if _sectional:
             return sectional_ACs
 
@@ -841,6 +943,7 @@ class Wing(AeroSandboxObject):
         halves = self._get_roots_and_tips(stack_attribute(self.xsecs, "chord"))
         return sum(tip / root for root, tip in halves) / len(halves)
 
+    @on_curve
     def volume(self, _sectional: bool = False) -> float | np.ndarray:
         """
         Compute the volume of the Wing.
@@ -872,12 +975,17 @@ class Wing(AeroSandboxObject):
                 + square_root(areas[:-1] * areas[1:]) * a * b
             )
         )
+        roots = chords * square_root(areas)  # The size of the sections, which the curve blends
+        sectional_volumes = self._integrate_on_curve(
+            sectional_volumes, lambda w: blend(w, roots) ** 2
+        )
         if _sectional:
             return sectional_volumes
 
         volume = np.sum(sectional_volumes)
         return 2 * volume if self.symmetric else volume
 
+    @on_pieces
     def mass_properties(
         self,
         density: Scalar = 0.0,
@@ -961,7 +1069,9 @@ class Wing(AeroSandboxObject):
 
         return mass_props
 
-    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+    def signed_distance(
+        self, points: ArrayLike, split_ends: bool = False
+    ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the wing, and negative inside.
 
@@ -972,12 +1082,34 @@ class Wing(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
+        split_ends : bool
+            For fitting things inside: instead, an array (..., 3) of three signed distances: to the side wall (the
+            surface without its two end faces; steps stay in it), and to the planes of the first and the last
+            cross-section, each positive on the side away from the body. Inside, their maximum is the distance; at
+            the rim of an end face, where the closest point switches between the face and the side wall, the distance
+            has a kink, and each of the three is smooth there. So "at least `c` deep" is `signed_distance(p,
+            split_ends=True) <= -c`, three constraints, which an optimizer solves where one stalls at the rim.
+            Outside, their maximum has the right sign but is not the distance: to keep things away, use the
+            distance itself. A symmetric wing whose root is at y = 0 has no root face (its halves meet there): its
+            column of the root's plane repeats the side wall's distance instead.
+            It needs the whole part on one side of the plane of each end (not so where a wing turns back by more
+            than 90 degrees, such as a C-wing or an inward-canted winglet), and raises a `ValueError` where it is not.
+            It checks this on the values of the geometry: for unknowns of an `Opti`, on their initial guess, and for
+            arrays that JAX traces, not at all. So with unknowns, it must hold for all the geometries that the
+            optimizer goes through.
 
         Returns
         -------
         np.ndarray
-            The distances [m], as an array of shape (...).
+            The distances [m], as an array of shape (...), or (..., 3) with `split_ends`.
         """
+
+        if self.loft == "smooth" or self._curve is not None:
+            raise NotImplementedError(
+                f"The wing '{self.name}' has a smooth loft, whose signed distance is not implemented yet. Use that of "
+                "its straight pieces, `wing.subdivide_sections(n).signed_distance(points)`, which differs from it by "
+                "less as n grows (as 1 / n^2)."
+            )
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)
@@ -1005,7 +1137,7 @@ class Wing(AeroSandboxObject):
             has_length=self._get_span_directions()[1],
             is_open=bool(self.symmetric) & (xyz_le[0, 1] == 0),
         )
-        return signed_distance_to_loft(points, loft)
+        return signed_distance_to_loft(points, loft, split_ends)
 
     def get_control_surface_names(self) -> list[str]:
         """
@@ -1053,6 +1185,7 @@ class Wing(AeroSandboxObject):
                         control_surface.name
                     ]
 
+    @on_pieces
     def control_surface_area(
         self,
         by_name: str | None = None,
@@ -1130,6 +1263,7 @@ class Wing(AeroSandboxObject):
 
         return control_surface_area
 
+    @on_pieces
     def mesh_body(
         self,
         method: Literal["tri", "quad"] = "quad",
@@ -1243,13 +1377,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * (num_i + 1)
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         if mesh_surface:
             for i in range(num_i):
@@ -1296,6 +1433,7 @@ class Wing(AeroSandboxObject):
 
         return points, faces
 
+    @on_pieces
     def mesh_thin_surface(
         self,
         method: Literal["tri", "quad"] = "tri",
@@ -1396,13 +1534,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * num_i
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         sections = [i for i in range(num_i - 1) if self._section_has_span(i)]
 
@@ -1438,6 +1579,7 @@ class Wing(AeroSandboxObject):
 
         return points, faces
 
+    @on_pieces
     def mesh_line(
         self,
         x_nondim: float | Sequence[float] = 0.25,
@@ -1561,7 +1703,11 @@ class Wing(AeroSandboxObject):
         Generate a new Wing that subdivides the existing sections of this Wing into smaller ones.
 
         Splits each section into N=`ratio` smaller sub-sections by inserting new cross-sections
-        (xsecs) as needed.
+        (xsecs) as needed. For a smooth loft, the new cross-sections lie on its curve, and the new wing has straight
+        pieces between them (`loft="straight"`). Control surfaces stay on their sections: each piece has those of
+        the section that it is a part of. A placed smooth wing (in `airplane.wings`) is the 4 pieces of each section
+        of the curve; it splits each section of the curve into `ratio` pieces, but at least 4, so that an analysis's
+        `spanwise_resolution` counts per section as given.
 
         This can allow for finer aerodynamic resolution of sectional properties in certain
         analyses.
@@ -1586,6 +1732,10 @@ class Wing(AeroSandboxObject):
         """
         if not (ratio >= 2 and isinstance(ratio, int)):
             raise ValueError("`ratio` must be an integer greater than or equal to 2.")
+        if self._curve is not None:  # The pieces of a placed smooth wing: as many per interval of its curve
+            from aerosandbox.geometry._loft import PIECES
+
+            return self._curve.subdivide_sections(max(ratio, PIECES), spacing_function)
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
@@ -1593,6 +1743,15 @@ class Wing(AeroSandboxObject):
         twists = stack_attribute(self.xsecs, "twist_deg")
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
+        curve = self._curve_of_loft()
+        if curve is not None:
+            from aerosandbox.geometry._loft import weights
+
+            xyz_les = [xsec.xyz_le for xsec in self.xsecs]
+            chord_vectors = [
+                [chords[j] * function(twists[j]) for j in range(len(self.xsecs))]
+                for function in (np.cosd, np.sind)
+            ]
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
@@ -1605,24 +1764,33 @@ class Wing(AeroSandboxObject):
                 a_weight = 1 - s
                 b_weight = s
 
-                # The surface between two cross-sections is ruled, so the vector from the leading to
-                # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
-                chord_x, chord_z = [
-                    chords[i] * function(twists[i]) * a_weight
-                    + chords[i + 1] * function(twists[i + 1]) * b_weight
-                    for function in (np.cosd, np.sind)
-                ]
+                if curve is not None and curve[1][i]:
+                    w = weights(*curve, i, s)
+                    xyz_le = blend(w, xyz_les)
+                    chord_x, chord_z = (blend(w, values) for values in chord_vectors)
+                    airfoil = _get_airfoil_of_curve(self.xsecs, w, i)
+                else:
+                    # The surface between two cross-sections is ruled, so the vector from the leading to
+                    # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
+                    chord_x, chord_z = [
+                        chords[i] * function(twists[i]) * a_weight
+                        + chords[i + 1] * function(twists[i + 1]) * b_weight
+                        for function in (np.cosd, np.sind)
+                    ]
 
-                xyz_le = xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight
-                if not has_span:  # Keep the same expressions, so that it still has none
-                    xyz_le = np.array([xyz_le[0], xsec_a.xyz_le[1], xsec_a.xyz_le[2]])
+                    xyz_le = xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight
+                    if not has_span:  # Keep the same expressions, so that it still has none
+                        xyz_le = np.array(
+                            [xyz_le[0], xsec_a.xyz_le[1], xsec_a.xyz_le[2]]
+                        )
+                    airfoil = _get_airfoil_of_loft(xsec_a, xsec_b, s)
 
                 new_xsecs.append(
                     WingXSec(
                         xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist_deg=np.arctan2d(chord_z, chord_x),
-                        airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
+                        airfoil=airfoil,
                         # Copies, so that each can be deflected on its own
                         control_surfaces=[
                             surf.copy() for surf in xsec_a.control_surfaces
@@ -1635,14 +1803,64 @@ class Wing(AeroSandboxObject):
 
         new_wing = Wing(
             name=self.name,
-            xsecs=new_xsecs,
+            xsecs=new_xsecs,  # A straight loft
             symmetric=self.symmetric,
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         )
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
+        new_wing._span_sign_given = self._span_sign_given
         return new_wing.copy()  # So that it shares nothing with this one
+
+    def _curve_of_loft(self) -> tuple | None:
+        """
+        For a smooth loft, the squared knot length of each section (interval) and which sections curve, the arguments
+        of `aerosandbox.geometry._loft.weights()`; None for a straight one.
+        """
+        if self.loft != "smooth":
+            return None
+        from aerosandbox.geometry._loft import curved_intervals
+
+        curved = curved_intervals([xsec.crease for xsec in self.xsecs])
+        h2 = [np.sum((b.xyz_le - a.xyz_le) ** 2) for a, b in zip(self.xsecs[:-1], self.xsecs[1:])]
+        return h2, curved
+
+    def _integrate_on_curve(
+        self, sectional, integrand: Callable[[dict], Any], span_type: str = "yz"
+    ):
+        """
+        A value for each section, as `sectional`, but for the sections of a smooth loft that curve, the integral of
+        `integrand` (a function of the weights of the cross-sections at a point of the curve) along its span, as in
+        `span(type=span_type)`: along the curve through the quarter-chord points. By Gauss quadrature with 5 points,
+        which is exact for polynomials of degree 9: so for a volume, if the curve's span is straight.
+        """
+        curve = self._curve_of_loft()
+        if curve is None or not any(curve[1]):
+            return sectional
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, weights
+
+        quarter_chords = self._compute_points(0.25)
+        values = []
+        for i, curved in enumerate(curve[1]):
+            if not curved:
+                values.append(sectional[i])
+                continue
+            slopes = blend(
+                weights(*curve, i, GAUSS_NODES, derivative=True), quarter_chords
+            )  # (node, xyz)
+            if span_type == "yz" and self._x_axis is not None:
+                slopes = self._project_on_span_plane(slopes)
+            else:
+                slopes = np.stack(
+                    [slopes[:, "xyz".index(axis)] for axis in span_type], axis=-1
+                )
+            lengths = GAUSS_WEIGHTS * square_root(np.sum(slopes**2, axis=-1))
+            at_nodes = integrand(weights(*curve, i, GAUSS_NODES))
+            if np.ndim(at_nodes) > 1:
+                lengths = lengths[:, None]
+            values.append(np.sum(lengths * at_nodes, axis=0))
+        return np.stack(values)
 
     def _with_deflected_shape(self) -> list["Wing"]:
         """
@@ -1731,6 +1949,8 @@ class Wing(AeroSandboxObject):
         A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
         largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
         """
+        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, the same wing
+            return self._reversed()._get_bodies()
         right, *left = self._with_deflected_shape()
         if not self.symmetric:
             return [right]
@@ -1748,6 +1968,7 @@ class Wing(AeroSandboxObject):
         right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
         return [right]
 
+    @on_pieces
     def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
         """
         Return triangles that cover this wing, and a function that computes their points; see `ClosedSurface`.
@@ -1848,7 +2069,8 @@ class Wing(AeroSandboxObject):
 
             return (1 - inside) * on_row(row) + inside * on_row(n_rows - 1 - row)
 
-        return np.concatenate(faces), get_points
+        faces = np.concatenate(faces)
+        return faces[:, ::-1] if self._is_turned_over() else faces, get_points
 
     def _compute_points(
         self,
@@ -1921,13 +2143,13 @@ class Wing(AeroSandboxObject):
             A pair of values, at the root and at the tip, for each half of the wing. A wing with
             `symmetric=False` that runs from one side of the airplane to the other has two halves, which
             meet where it crosses the XZ plane. Any other wing has one, from its first to its last
-            cross-section. (If this depends on optimization variables, there are always two, which are
-            equal in the second case.)
+            cross-section, or from the last, for a symmetric wing given from the tip. (If this depends on
+            optimization variables, there are always two, which are equal in the second case.)
         """
         first, last = values[0], values[-1]
         has_two_halves = self._has_two_halves()
         if has_two_halves is False:
-            return [(first, last)]
+            return [(last, first)] if self.symmetric and self._is_turned_over() else [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
@@ -2020,7 +2242,7 @@ class Wing(AeroSandboxObject):
         after = sections[np.minimum(after, len(sections) - 1)]
         yg = (directions[before] + directions[after]) / 2
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
-        yg = yg / cosines
+        yg = self._span_sign() * yg / cosines
 
         xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
         return xg, yg, zg / cosines
@@ -2062,9 +2284,37 @@ class Wing(AeroSandboxObject):
         quarter_chords = 0.75 * front + 0.25 * back
         yg = quarter_chords[indices + 1] - quarter_chords[indices]
         yg = self._project_on_span_plane(yg)
-        yg = yg / np.linalg.norm(yg, axis=1, keepdims=True)
+        sign = self._span_sign()
+        yg, zg = sign * yg / np.linalg.norm(yg, axis=1, keepdims=True), sign * zg
 
         return np.cross(yg, zg), yg, zg
+
+    def _span_sign(self):
+        """
+        The sign of the wing's y-axis along the order of its cross-sections: 1 if the wing as a whole, from its first
+        cross-section to its last, runs toward +y in its own axes (or, with no extent in y, toward +z, as a fin), else
+        -1. The frames of its cross-sections and sections have their y-axes along the span from -y to +y (or upward),
+        their z-axes up, and their twists positive nose-up, whatever the order. So a left wing, from root to tip or from
+        tip to root, is the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. Where
+        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames turn over.
+
+        A float if the geometry decides it, else an array, so that the formula holds for any value.
+        """
+        if self._span_sign_given is not None:
+            return self._span_sign_given
+        if len(self.xsecs) < 2:
+            return 1.0
+        extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
+        y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
+        known = np.known_value(y_or_z)
+        if known is not None:
+            return -1.0 if known < 0 else 1.0
+        return np.where(y_or_z < 0, -1.0, 1.0)  # With an unknown value (NaN), as `_is_turned_over()`
+
+    def _is_turned_over(self) -> bool:
+        """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
+        such as the order of the corners of faces: from the values of the geometry, as `np.get_value()` gives them."""
+        return bool(np.get_value(self._span_sign()) < 0)
 
     def _project_on_span_plane(self, vectors: np.ndarray) -> np.ndarray:
         """The parts of vectors (..., 3) across the untwisted chord: their y and z, unless a frame turned the wing."""
@@ -2128,6 +2378,30 @@ def _get_airfoil_of_loft(
         blend = _AirfoilOfLoft(
             blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
         )
+    return blend
+
+
+def _get_airfoil_of_curve(
+    xsecs: list["WingXSec"], weights: dict[int, Scalar], index: int
+) -> Airfoil:
+    """
+    The airfoil at a point of a smooth loft in section `index`, where the sections have these weights: as in
+    `_get_airfoil_of_loft()`, each airfoil counts with its weight times its chord. Blended from the two sections
+    of the section first, so that the sum of the weights so far is never near zero.
+    """
+    order = [index, index + 1] + [j for j in weights if j not in (index, index + 1)]
+    airfoils = [xsecs[j].airfoil for j in order]
+    if all(are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
+        return airfoils[0]
+    blend, total = airfoils[0], weights[index] * xsecs[index].chord
+    for j, airfoil in zip(order[1:], airfoils[1:]):
+        weight = weights[j] * xsecs[j].chord
+        total = total + weight
+        fraction = weight / (total + 1e-100)
+        new = blend.blend_with_another_airfoil(airfoil=airfoil, blend_fraction=fraction)
+        if type(new) is Airfoil:
+            new = _AirfoilOfLoft(new.name, new.coordinates, blend, airfoil, fraction)
+        blend = new
     return blend
 
 
@@ -2209,6 +2483,7 @@ class WingXSec(AeroSandboxObject):
         airfoil: Airfoil | None = None,
         control_surfaces: list["ControlSurface"] | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        crease: bool = False,
         **deprecated_kwargs,
     ):
         """
@@ -2222,18 +2497,16 @@ class WingXSec(AeroSandboxObject):
         chord : Scalar
             Chord of the wing at this cross-section.
         twist_deg : Scalar
-            Twist angle, in degrees, as defined about the leading edge.
+            Twist angle about the leading edge, positive nose-up [degrees], whatever the order of the cross-sections.
 
-            The twist axis is computed with the following procedure:
-
-            * The quarter-chord point of this WingXSec and the following one are identified.
-
-            * A line is drawn connecting them, and it is normalized to a unit direction
-              vector.
-
-            * That direction vector is projected onto the geometry Y-Z plane.
-
-            * That direction vector is now the twist axis.
+            The twist axis is the direction of the span there, in the Y-Z plane (halfway between the sections on
+            both sides), pointing toward +y: the way that the wing as a whole runs from its first cross-section to
+            its last, or the opposite way if that is toward -y (or, for a wing with no extent in y, such as a fin,
+            downward). The upper side of the airfoil and positive deflections of the control surfaces (trailing edge
+            down) follow the same axes. So a left wing, given from root to tip, is the left half of a symmetric
+            wing, and a fin is the same drawn upward or downward. (In 4.x, the axis ran from each section to the
+            next, so a wing that ran toward -y was upside down.) A wing that a frame turns keeps the axes that it
+            has in its own axes, and so does a deformed wing.
         airfoil : Airfoil | None
             Airfoil associated with this cross-section. [aerosandbox.Airfoil]
         control_surfaces : list["ControlSurface"] | None
@@ -2263,6 +2536,10 @@ class WingXSec(AeroSandboxObject):
             >>>         cl_alpha_factor=1.0,
             >>>     )
             >>> }
+        crease : bool
+            Whether the surface of a smooth loft (`Wing(loft="smooth")`) has a crease here: the intervals next to
+            this cross-section are straight, and the curves beyond meet them tangentially. In a straight loft, every
+            cross-section is a crease.
 
         Notes
         -----
@@ -2332,6 +2609,7 @@ class WingXSec(AeroSandboxObject):
         self.airfoil = airfoil
         self.control_surfaces = control_surfaces
         self.analysis_specific_options = analysis_specific_options
+        self.crease = crease
 
         ### Handle deprecated arguments
         if (
@@ -2365,6 +2643,8 @@ class WingXSec(AeroSandboxObject):
 
         if deprecated_kwargs:
             raise _unexpected_arguments_error(WingXSec, deprecated_kwargs)
+
+    crease = False  # Objects from old files don't have it
 
     def __repr__(self) -> str:
         return f"WingXSec (Airfoil: {self.airfoil.name}, chord: {self.chord}, twist_deg: {self.twist_deg})"
@@ -2429,7 +2709,8 @@ class ControlSurface(AeroSandboxObject):
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
         deflection_deg : float
-            Control deflection, in degrees. Downwards-positive.
+            Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
+            (see `Wing`), whatever the order of the cross-sections.
         hinge_point : float
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.
