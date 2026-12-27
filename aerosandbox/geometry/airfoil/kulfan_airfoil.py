@@ -292,6 +292,37 @@ def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     return np.stack(modes, axis=1)
 
 
+def _deflect(control_surfaces: list) -> tuple:
+    """
+    For `get_aero_from_neuralfoil()`: the vector from the new leading edge to the new trailing edge of the airfoil with its
+    control surfaces deflected (y downwards), that from the old leading edge to the new one (y upwards), and what they add
+    to the 9 weights of the camber line, each a scalar, or a vector if a deflection or hinge point is one.
+    """
+    # Vector from the new LE to the new TE (y is downwards-positive):
+    dx_chord, dy_chord = 1.0, 0.0
+    # Vector from the old LE to the new LE (y is upwards-positive):
+    dx_LE, dy_LE = 0.0, 0.0
+    camber_weights = np.zeros((9, 1))
+
+    for surf in control_surfaces:
+        sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
+        moving_length = 1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
+
+        dx_chord = dx_chord - moving_length * (1 - cos_d)
+        dy_chord = dy_chord + moving_length * sin_d
+
+        if not surf.trailing_edge:
+            dx_LE = dx_LE + moving_length * (1 - cos_d)
+            dy_LE = dy_LE + moving_length * sin_d
+
+        camber_weights = camber_weights + _hinged_camber_weights(surf)
+
+    camber_weights = [
+        camber_weights[i, 0] if camber_weights.shape[1] == 1 else np.reshape(camber_weights[i, :], -1) for i in range(9)
+    ]
+    return dx_chord, dy_chord, dx_LE, dy_LE, camber_weights
+
+
 class _Taylor2:
     """
     Numbers with their first and second derivatives along one input, for the few steps of `_get_lift_with_derivatives()`
@@ -664,11 +695,19 @@ class KulfanAirfoil(Airfoil):
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
 
     def _get_lift_with_derivatives(
-        self, alpha_deg: np.ndarray, Re: np.ndarray, mach: np.ndarray, model_size: str = "medium"
+        self,
+        alpha_deg: np.ndarray,
+        Re: np.ndarray,
+        mach: np.ndarray,
+        model_size: str = "medium",
+        n_crit=9.0,
+        xtr_upper=1.0,
+        xtr_lower=1.0,
+        control_surfaces: list | None = None,
     ) -> tuple:
         """
-        The lift coefficient of `get_aero_from_neuralfoil()` (without control surfaces, with its defaults otherwise), and
-        its first and second derivatives by the angle of attack [1/degree, 1/degree^2], for numbers, from one run.
+        The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its first and second
+        derivatives by the angle of attack [1/degree, 1/degree^2], for numbers, from one run.
 
         NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
         them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
@@ -676,9 +715,13 @@ class KulfanAirfoil(Airfoil):
         """
         from aerosandbox.geometry.airfoil import _neuralfoil_block as block
 
-        alpha = onp.mod(onp.asarray(alpha_deg, float) + 180, 360) - 180
+        dx_chord, dy_chord, _, _, camber_weights = _deflect(control_surfaces or [])
+        chord = (dx_chord**2 + dy_chord**2) ** 0.5
+        alpha = onp.asarray(alpha_deg, float) + np.arctan2d(dy_chord, dx_chord)
+        alpha = onp.mod(alpha + 180, 360) - 180
         n = alpha.size
-        Re, mach = onp.broadcast_to(Re, (n,)).astype(float), onp.broadcast_to(mach, (n,)).astype(float)
+        Re = onp.broadcast_to(Re * chord, (n,)).astype(float)
+        mach = onp.broadcast_to(mach, (n,)).astype(float)
         include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
         columns = [
             *(self.upper_weights[i] for i in range(8)),
@@ -687,10 +730,11 @@ class KulfanAirfoil(Airfoil):
             self.TE_thickness,
             alpha,
             Re,
-            9.0,
-            1.0,
-            1.0,
-            *[0.0] * (9 + 1 + block.N_INPUTS),  # No camber of control surfaces, and no blend
+            n_crit,
+            xtr_upper,
+            xtr_lower,
+            *camber_weights,
+            *[0.0] * (1 + block.N_INPUTS),  # No blend
         ]
         X = onp.stack(onp.broadcast_arrays(*[onp.ravel(onp.asarray(x, float)) for x in columns])).astype(float)
         outputs, _ = block._run(
@@ -735,7 +779,7 @@ class KulfanAirfoil(Airfoil):
         weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
         buffet_factor = weight * high + (1 - weight)
         cla_supersonic_ratio_factor = np.blend((mach - 1) / 0.1, 4 / (2 * onp.pi), 1)
-        CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta)
+        CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta * chord)
         return CL.value, CL.d1, CL.d2
 
     @renamed_arguments
@@ -823,39 +867,11 @@ class KulfanAirfoil(Airfoil):
         # is done relative to that, and the results are converted back at the end.
         geometric_alpha = alpha
 
-        # Vector from the new LE to the new TE (y is downwards-positive):
-        dx_chord, dy_chord = 1.0, 0.0
-        # Vector from the old LE to the new LE (y is upwards-positive):
-        dx_LE, dy_LE = 0.0, 0.0
-        camber_weights = np.zeros((9, 1))
-
-        for surf in control_surfaces:
-            sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
-            moving_length = (
-                1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
-            )
-
-            dx_chord = dx_chord - moving_length * (1 - cos_d)
-            dy_chord = dy_chord + moving_length * sin_d
-
-            if not surf.trailing_edge:
-                dx_LE = dx_LE + moving_length * (1 - cos_d)
-                dy_LE = dy_LE + moving_length * sin_d
-
-            camber_weights = camber_weights + _hinged_camber_weights(surf)
-
+        dx_chord, dy_chord, dx_LE, dy_LE, camber_weights = _deflect(control_surfaces)
         chord = (dx_chord**2 + dy_chord**2) ** 0.5
         alpha = alpha + np.arctan2d(dy_chord, dx_chord)
         alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
         Re = Re * chord
-
-        # Each is a scalar here, or a vector if a deflection or hinge point is one
-        camber_weights = [
-            camber_weights[i, 0]
-            if camber_weights.shape[1] == 1
-            else np.reshape(camber_weights[i, :], -1)
-            for i in range(9)
-        ]
 
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
