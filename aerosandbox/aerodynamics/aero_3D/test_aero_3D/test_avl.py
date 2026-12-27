@@ -855,7 +855,9 @@ def test_left_wing_is_written_from_its_tip(tmp_path):
     toward -y is written from its tip, toward +y. Then Ainc is the twist, and the file gives back the same wing.
     """
     airplane = _left_panel()
-    text = asb.AVL(airplane, op_point=None).write_avl()
+    path = tmp_path / "left.avl"
+    airplane.export_AVL(path)
+    text = path.read_text()
     lines = [line.split("!")[0].split() for line in text.split("\n") if line and line[0] != "#"]
     sections = [lines[i + 1] for i, line in enumerate(lines) if line == ["SECTION"]]
     assert [float(s[1]) for s in sections] == [-1, -0.5, 0]
@@ -864,8 +866,6 @@ def test_left_wing_is_written_from_its_tip(tmp_path):
     starts = [i for i, line in enumerate(lines) if line == ["SECTION"]]
     assert starts[1] < controls[0] < starts[2] < controls[1]  # On the inner section, now the last one
 
-    path = tmp_path / "left.avl"
-    airplane.export_AVL(path)
     (wing,) = asb.Airplane.from_AVL(path).wings
     (given,) = airplane.wings
     assert wing.mesh_body()[0] == pytest.approx(given._reversed().mesh_body()[0], abs=1e-5)

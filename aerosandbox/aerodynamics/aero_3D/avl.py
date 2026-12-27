@@ -744,7 +744,7 @@ class AVL(ExplicitAnalysis):
 
             def span_spacing(name: str | float) -> str | float:
                 number = spacing(name)
-                return -number if is_reversed and 1 < abs(float(number)) < 3 else number
+                return -float(number) if is_reversed and 1 < abs(float(number)) < 3 else number
 
             spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
             if wing_options["wing_level_spanwise_spacing"]:

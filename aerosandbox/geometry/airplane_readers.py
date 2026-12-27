@@ -780,10 +780,9 @@ def _build_AVL_surface(
         for xsec in xsecs:
             xsec.twist_deg = -xsec.twist_deg
             if abs(xsec.airfoil.max_camber()) > 1e-6:
-                xsec.airfoil = Airfoil(
-                    f"{xsec.airfoil.name} (upside down)",
-                    xsec.airfoil.coordinates[::-1] * np.array([1, -1]),
-                )
+                name = f"{xsec.airfoil.name} (upside down)"
+                xsec.airfoil = xsec.airfoil.scale(1, -1)
+                xsec.airfoil.name = name
             for surface in xsec.control_surfaces:
                 surface.deflection_deg = -surface.deflection_deg
     return wing
@@ -1256,10 +1255,9 @@ def _build_XFLR5_wing(
         if wing._compute_frames()[2][0] @ transformation[:, 2] < 0:
             for xsec in xsecs:
                 if abs(xsec.airfoil.max_camber()) > 1e-6:
-                    xsec.airfoil = Airfoil(
-                        f"{xsec.airfoil.name} (upside down)",
-                        xsec.airfoil.coordinates[::-1] * np.array([1, -1]),
-                    )
+                    name = f"{xsec.airfoil.name} (upside down)"
+                    xsec.airfoil = xsec.airfoil.scale(1, -1)
+                    xsec.airfoil.name = name
 
         ### So far, `xyz_le` has the quarter-chord points, and there is no twist
         for section, xsec, direction, _, y_local, z_local in zip(

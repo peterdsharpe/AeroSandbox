@@ -154,7 +154,7 @@ def test_wing_drawn_from_its_other_end(points, chords):
     def run(side, order=1):
         airfoil = asb.Airfoil("naca2412")
         if is_fin and side == -1:
-            airfoil = asb.Airfoil("upside down", airfoil.coordinates[::-1] * [1, -1])
+            airfoil = airfoil.scale(1, -1)  # Upside down
         xsecs = [
             asb.WingXSec(xyz_le=[x, side * y, z], chord=chord, airfoil=airfoil)
             for (x, y, z), chord in zip(points, chords)
