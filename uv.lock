@@ -1833,15 +1833,15 @@ wheels = [
 
 [[package]]
 name = "neuralfoil"
-version = "0.4.5"
+version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aerosandbox" },
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5c/0e/602c04b744dc4a99422298c641a03a1a7aee42192faa12e939b995a523e4/neuralfoil-0.4.5.tar.gz", hash = "sha256:55d17389d9f7c4454fc3b869337f827dd887e0d0e2c201d4021a55e2fa8be67f", size = 6774799, upload-time = "2026-12-27T15:54:23.961Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/18/2d2cee0561ff51241d09e7996147c59d43a29af43244ff151f637ba80b18/neuralfoil-0.4.6.tar.gz", hash = "sha256:d122b43afc061030e4940066ba75431122136c228d616c76a387bd9f772c2d07", size = 6775342, upload-time = "2026-12-27T17:20:47.507Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/37/119d243396c92123c26659f9545c5905d9316bd433a46718acc02aa84b20/neuralfoil-0.4.5-py3-none-any.whl", hash = "sha256:17b283eb4ddf80f0959b45f5e87f9318e4d272313e032f732deb9552b8f11d46", size = 6765603, upload-time = "2026-12-27T15:54:21.941Z" },
+    { url = "https://files.pythonhosted.org/packages/00/dc/25e11034b3ac7d48bcc0a4ad788eaab6ff8a22c0262f6fb50aab2d92db09/neuralfoil-0.4.6-py3-none-any.whl", hash = "sha256:c970385f8acdc082e81f5bff878abfac209b92b3b561d3d98021fc4cc08d5084", size = 6766102, upload-time = "2026-12-27T17:20:45.861Z" },
 ]
 
 [[package]]
