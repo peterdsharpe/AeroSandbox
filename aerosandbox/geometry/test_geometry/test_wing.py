@@ -959,3 +959,117 @@ def test_sizes_that_are_vectors_raise(name, shape, analysis):
     airplane = asb.Airplane(wings=[wing], s_ref=3, c_ref=1, b_ref=3)
     with pytest.raises(ValueError, match=rf"xsecs\[1\]\.{name}` has the shape {shape}"):
         analysis(airplane, asb.OperatingPoint(velocity=10)).run()
+
+
+def test_stack_attribute_joins_in_one_call_with_the_same_result():
+    """
+    `stack_attribute()` joins the values of all cross-sections in one call where it can. Its result, or its error, is
+    that of checking each cross-section on its own, bit for bit: for numbers, lists of 3-vectors, batches whose
+    cross-sections differ in shape, variables of an `Opti` among numbers, and tensors of PyTorch and arrays of JAX,
+    also under `vmap()`.
+    """
+    from types import SimpleNamespace
+
+    import numpy as onp
+
+    from aerosandbox.geometry.common import (
+        _stack_attribute_one_by_one,
+        stack_attribute,
+    )
+
+    def sections(name, values):
+        return [SimpleNamespace(**{name: value}) for value in values]
+
+    def both(name, values):
+        """The results of both ways, or their errors."""
+        results = []
+        for stack in (stack_attribute, _stack_attribute_one_by_one):
+            try:
+                results.append(stack(sections(name, values), name))
+            except ValueError as error:
+                results.append(str(error))
+        return results
+
+    def assert_same(name, values, equal):
+        fast, one_by_one = both(name, values)
+        assert type(fast) is type(one_by_one)
+        if isinstance(fast, str):
+            assert fast == one_by_one
+        else:
+            assert np.shape(fast) == np.shape(one_by_one)
+            assert equal(fast, one_by_one)
+
+    def numpy_equal(a, b):
+        return a.dtype == b.dtype and onp.array_equal(a, b)
+
+    ones = onp.ones(4)
+    cases = [
+        ("chord", [1.0, 2, onp.float32(3.0)]),
+        ("chord", [1.0, ones]),  # A batch of sizes in one cross-section only
+        ("chord", [ones, ones]),
+        ("chord", [onp.ones(1), 1.0]),
+        ("chord", [onp.ones(1)]),
+        ("xyz_le", [[0, 1, 2], (3.0, 4, 5), onp.array([6, 7, 8.0])]),
+        ("xyz_le", [[0, 1, 2], onp.zeros((4, 3))]),
+        ("xyz_le", [[0, 1], [0, 1, 2]]),
+        ("xyz_le", [onp.zeros((1, 3))]),
+    ]
+    for name, values in cases:
+        assert_same(name, values, numpy_equal)
+    assert isinstance(both("chord", [1.0, ones])[0], str)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0)
+    v = opti.variable(init_guess=onp.array([1.0, 2.0, 3.0]))
+
+    def unknowns_equal(a, b):
+        return str(opti.casadi(a)) == str(opti.casadi(b)) and onp.array_equal(
+            np.get_value(a), np.get_value(b)
+        )
+
+    for name, values in [
+        ("chord", [1.0, x, 3]),
+        ("chord", [x, x]),
+        ("chord", [x, ones]),
+        ("chord", [v, 1.0]),
+        ("xyz_le", [[0, x, 0], onp.array([1.0, 2, 3])]),
+        ("xyz_le", [v, [1, 2, 3]]),
+        ("xyz_le", [v, onp.zeros((4, 3))]),
+    ]:
+        assert_same(name, values, unknowns_equal)
+
+    torch = pytest.importorskip("torch")
+    t = torch.tensor(2.0, dtype=torch.float64)
+    for name, values in [
+        ("chord", [1.0, t, torch.tensor(3.0, dtype=torch.float64)]),
+        ("chord", [t, torch.ones(4, dtype=torch.float64)]),
+        ("xyz_le", [[0.0, t, 0.0], torch.tensor([1.0, 2, 3], dtype=torch.float64)]),
+    ]:
+        assert_same(name, values, torch.equal)
+
+    def both_ways(c):
+        return tuple(
+            stack(sections(name, values), name)
+            for name, values in [("chord", [c, 2.0, 2 * c]), ("xyz_le", [[0.0, c, 0.0], [1.0, 2.0, 3.0]])]
+            for stack in (stack_attribute, _stack_attribute_one_by_one)
+        )
+
+    batch = torch.vmap(both_ways)(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64))
+    assert torch.equal(batch[0], batch[1]) and torch.equal(batch[2], batch[3])
+
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+    jnp = jax.numpy
+
+    def jax_equal(a, b):
+        return a.dtype == b.dtype and bool(jnp.array_equal(a, b))
+
+    j = jnp.array(2.0)
+    for name, values in [
+        ("chord", [1.0, j, jnp.array(3.0)]),
+        ("chord", [j, jnp.ones(4)]),
+        ("xyz_le", [[0.0, j, 0.0], jnp.array([1.0, 2, 3])]),
+    ]:
+        assert_same(name, values, jax_equal)
+    batch = jax.vmap(both_ways)(jnp.array([1.0, 2.0, 3.0]))
+    assert jax_equal(batch[0], batch[1]) and jax_equal(batch[2], batch[3])
