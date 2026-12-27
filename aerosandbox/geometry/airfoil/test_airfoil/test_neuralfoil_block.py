@@ -176,10 +176,20 @@ def differentiate(model, x_value):
     return [np.array(y) for y in function(x_value)], function
 
 
+def use_graph_of_neuralfoil(monkeypatch):
+    """Make NeuralFoil build its own CasADi graph in optimizations: later versions put a block of their own there."""
+    try:
+        from neuralfoil import _casadi_block
+    except ImportError:  # Versions without a block build the graph
+        return
+    monkeypatch.setattr(_casadi_block, "is_in_optimization", lambda inputs: False)
+
+
 def compare(monkeypatch, model, x_value):
     """Compare the block with the graph of NeuralFoil, and return the values, Jacobian and Hessian."""
     results, function = differentiate(model, x_value)
     monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    use_graph_of_neuralfoil(monkeypatch)
     expected_results, graph = differentiate(model, x_value)
     monkeypatch.undo()
     assert function.n_instructions() < graph.n_instructions()
@@ -282,6 +292,7 @@ def test_later_version_of_neuralfoil(monkeypatch, change):
             raise ImportError("cannot import name '_load_model'")
 
         monkeypatch.setattr(_neuralfoil_block, "_load_matrices", fail)
+    use_graph_of_neuralfoil(monkeypatch)
     _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
     try:
         opti, alpha, _, aero = make_problem()
