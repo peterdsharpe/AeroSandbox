@@ -122,6 +122,16 @@ class _Sweep:
             [(ddy, x.slopes, x.slopes)],
         )
 
+    def column(self, x: _Variable, i: int) -> _Variable:
+        """Return the entry i of x, as a column: unlike a product with a column of ones and zeros, an entry of inf elsewhere
+        does not make it NaN."""
+        row = np.eye(x.value.shape[1])[i : i + 1]
+        return self._add(
+            x.value[:, i : i + 1],
+            x.slopes[:, :, i : i + 1],
+            lambda g, times: [(x.index, g * row)],
+        )
+
     def exp(self, x: _Variable) -> _Variable:
         y = np.exp(x.value)
         return self.elementwise(x, y, y, y, y)
@@ -266,6 +276,9 @@ class _Jet(_Sweep):
             new_d3 += terms
         return _JetVariable(y, dy * d1, new_d2, new_d3)
 
+    def column(self, x: _JetVariable, i: int) -> _JetVariable:
+        return _JetVariable(*(d[..., i : i + 1] for d in x))
+
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
         v, w = x.value[:, None], y.value[:, None]
@@ -397,6 +410,21 @@ class _TangentSweep(_Sweep):
             dy[:, None] * x.t_slopes + (ddy * t)[:, None] * x.slopes,
             lambda g, times: [(i, times(times(g, ddy), t)), (ti, times(g, dy))],
             [(0.5 * dddy * t, P, P), (ddy, T, P)],
+        )
+
+    def column(self, x: _Pair, i: int) -> _Pair:
+        row = np.eye(x.value.shape[1])[i : i + 1]
+        p, p_slopes = self._p(
+            lambda: (x.value[:, i : i + 1], x.slopes[:, :, i : i + 1])
+        )
+        return self._pair(
+            p,
+            p_slopes,
+            lambda g, times: [(x.index, g * row)],
+            (),
+            x.t_slopes[:, :, i : i + 1],
+            lambda g, times: [(x.t_index, g * row)],
+            (),
         )
 
     def multiply(self, x: _Pair, y: _Pair) -> _Pair:
@@ -749,7 +777,7 @@ def _run(
     if (
         is_crossing
     ):  # The confidence times the factor, as the change of the confidence by it
-        confidence = s.linear(outputs, m.confidence)
+        confidence = s.column(outputs, 0)
         change = s.multiply(confidence, factor_minus_one)
         outputs = s.add(outputs, s.linear(change, m.confidence.T))
     return outputs, s
@@ -966,7 +994,12 @@ class _Block(cas.Callback):
                     Jg = np.einsum("dnio,don->din", J, g)
                 result[:, active] += Jg
             elif self.n_directions > 0:
-                result = np.einsum("nio,din->don", J, read(2, N_COLUMNS)[:, active])
+                dX = read(2, N_COLUMNS)[:, active]
+                result = np.einsum("nio,din->don", J, dX)
+                # If NaN, then without the inputs whose change is 0, as for the outputs in the gradient
+                if np.isnan(result).any():
+                    J = np.where(dX.transpose(0, 2, 1)[:, :, :, None] == 0, 0.0, J)
+                    result = np.einsum("dnio,din->don", J, dX)
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()

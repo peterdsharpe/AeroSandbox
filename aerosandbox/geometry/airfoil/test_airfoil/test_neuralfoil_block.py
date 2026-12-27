@@ -307,28 +307,71 @@ def test_nan(monkeypatch):
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
 
 
-def test_output_that_overflows(monkeypatch):
-    """
-    An optimizer may try an airfoil with Kulfan weights of about 900, where CD overflows to inf, and so do its slopes. Then
-    the derivatives of outputs that don't read CD stay finite, as in the graph of NeuralFoil.
-    """
-    weights = 3 * np.array([-6.6, -300, -247, -221, -213, -217, -225, -220])
-    x_value = np.r_[weights, -weights, 0, 30]
+# Kulfan weights of about 900, where CD overflows to inf, at an angle of attack of 30 degrees
+OVERFLOWING_WEIGHTS = 3 * np.array([-6.6, -300, -247, -221, -213, -217, -225, -220])
 
-    def aero(x):
-        airfoil = asb.KulfanAirfoil(
-            lower_weights=x[:8], upper_weights=x[8:16], leading_edge_weight=x[16]
-        )
-        return airfoil.get_aero_from_neuralfoil(
-            alpha_deg=x[17], Re=2e5, model_size="xsmall", include_360_deg_effects=False
-        )
+
+def overflowing_aero(x, Re=2e5):
+    airfoil = asb.KulfanAirfoil(
+        lower_weights=x[:8], upper_weights=x[8:16], leading_edge_weight=x[16]
+    )
+    return airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[17], Re=Re, model_size="xsmall", include_360_deg_effects=False
+    )
+
+
+@pytest.mark.parametrize("sides", [1, -1], ids=["apart", "crossing"])
+def test_output_that_overflows(monkeypatch, sides):
+    """
+    An optimizer may try an airfoil with Kulfan weights of about 900, where CD overflows to inf, and so do its slopes, also
+    one whose sides cross. Then the values and derivatives of outputs that don't read CD stay finite, as in the graph of
+    NeuralFoil.
+    """
+    x_value = np.r_[sides * OVERFLOWING_WEIGHTS, -sides * OVERFLOWING_WEIGHTS, 0, 30]
 
     def lift_and_confidence(opti, x):
-        return {k: aero(x)[k] for k in ("CL", "analysis_confidence")}
+        return {k: overflowing_aero(x)[k] for k in ("CL", "analysis_confidence")}
 
     with np.errstate(over="ignore"):
-        assert np.isinf(aero(x_value)["CD"])
+        assert np.isinf(overflowing_aero(x_value)["CD"])
     results = compare(monkeypatch, lift_and_confidence, x_value)
+    assert all(np.all(np.isfinite(result)) for result in results)
+
+
+def test_change_of_output_that_overflows(monkeypatch):
+    """Along one input, the change of a CD that overflows is inf, as in the graph of NeuralFoil, and not NaN."""
+    x_value = np.r_[OVERFLOWING_WEIGHTS, -OVERFLOWING_WEIGHTS, 0, 30]
+    along_alpha = np.eye(18)[17]
+
+    def change(opti, x):
+        return {"CD": cas.jtimes(overflowing_aero(x)["CD"], x, along_alpha)}
+
+    opti = cas.Opti()
+    x = opti.variable(18)
+    expression = change(opti, x)["CD"]
+    assert _neuralfoil_block.is_in_graph(expression)
+    result = float(cas.Function("f", [x], [expression])(x_value))
+    monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    use_graph_of_neuralfoil(monkeypatch)
+    expected = float(cas.Function("f", [x], [change(opti, x)["CD"]])(x_value))
+    assert np.isinf(expected) and result == expected
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError)
+def test_derivative_in_the_model_where_an_output_overflows(monkeypatch):
+    """
+    A model that contains a derivative, such as dCL/dalpha, where CD overflows: its Hessian is NaN, unlike that of the graph
+    of NeuralFoil. Its third derivatives come from CasADi's graphs: the products of `_Tensor`, or NeuralFoil's own graph
+    above `_MAX_ACTIVE_FOR_TENSORS` active inputs, where a sensitivity of 0 times the inf of CD gives NaN. NeuralFoil's
+    own block does the same.
+    """
+    weights = np.r_[OVERFLOWING_WEIGHTS, -OVERFLOWING_WEIGHTS, 0]
+
+    def lift_slope(opti, x):
+        CL = overflowing_aero(np.r_[weights, x[0]], Re=2e5 * x[1])["CL"]
+        return {"CL_alpha": cas.gradient(CL, x)[0]}
+
+    results = compare(monkeypatch, lift_slope, np.array([30.0, 1.0]))
     assert all(np.all(np.isfinite(result)) for result in results)
 
 
