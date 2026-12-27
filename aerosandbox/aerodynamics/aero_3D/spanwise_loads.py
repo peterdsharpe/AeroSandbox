@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _find_nearby_parts_of_lifting_lines,
     _get_positions_along_wings,
     _straighten_lifting_line,
+    _unite,
 )
 from aerosandbox.common import get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
@@ -93,18 +94,23 @@ def _get_closeness(
     rises by the same step, from 0 to 10% of their harmonic mean. It has no jumps or kinks, which would mislead an
     optimizer: the gap is the exact distance, whose square is smooth up to its first derivatives; the chord of the wing
     and its leading edge go on linearly beyond the ends of its sections, as they run along them; the ends of the two
-    chords are compared smoothly (see below); and the sections combine by `_combine()`.
+    chords are compared smoothly (see below); and the sections combine smoothly, too.
 
     Parameters
     ----------
     place : tuple[Vectorizable, ...]
         A cross-section of another wing: the x, y and z of its leading edge, and its chord [m].
     sections : list[tuple[Vectorizable, ...]]
-        The sections of the wing, from `_get_sections()`.
+        The sections of the wing, from `_get_sections()`: the place is as close to the wing as to any of them, by
+        `_unite()`, without a dip where it passes from one section to the next. Or a list of such lists, one for each
+        side of a symmetric wing: these combine by `_combine()`, so that a place that both sides see alike, such as a
+        fin at the root, counts once.
     compare_chords : bool
         If True, the two chords must overlap, too. If False, this looks along the x-axis, and only sees the gap in the
         y-z plane.
     """
+    if sections and isinstance(sections[0], list):  # Groups: the two sides of a symmetric wing, which see alike
+        return _combine(_get_closeness(place, group, compare_chords) for group in sections if group)
     if not sections:
         return 0.0
     x, y, z, chord = place
@@ -129,7 +135,7 @@ def _get_closeness(
 
         overlap = get_extreme(x + chord, x_there + chord_there, -1) - get_extreme(x, x_there, 1)
         closeness = closeness * _smooth_step(10 * overlap / scale)
-    return _combine(closeness[i] for i in range(len(sections)))
+    return _unite(closeness[i] for i in range(len(sections)))
 
 
 def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
@@ -342,7 +348,9 @@ class _SpanwiseLoads:
             others = []  # The sections of all wings that this one may be joined to
             for j, other in enumerate(wings):
                 sides = (1, -1) if wing.symmetric or other.symmetric else (1,)
-                others.append(_get_sections(other, sides[1:] if i == j else sides))
+                others.append(
+                    [_get_sections(other, (side,)) for side in (sides[1:] if i == j else sides)]
+                )
             self._joints.append(
                 [
                     (
@@ -387,7 +395,7 @@ class _SpanwiseLoads:
             self._strip_centers[wing_index, side] = _compute_strip_centers(
                 widths,
                 tuple(  # At the first and the last end
-                    _combine(joined[j] for j in range(np.length(joined)))
+                    _unite(joined[j] for j in range(np.length(joined)))
                     for *_, joined in self._joints[wing_index]
                 ),
             )
@@ -459,7 +467,7 @@ class _SpanwiseLoads:
         joints = np.array(
             [
                 [
-                    1.0 if i == j else _combine(x[j] for *_, x in ends)
+                    1.0 if i == j else _unite(x[j] for *_, x in ends)
                     for j in range(len(self._joints))
                 ]
                 for i, ends in enumerate(self._joints)

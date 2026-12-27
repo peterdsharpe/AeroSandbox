@@ -15,10 +15,22 @@ def _wide(array):
     return np.reshape(array, (1, -1))
 
 
+def _unite(values) -> Vectorizable:
+    """
+    Combine numbers from 0 to 1 for different things, such as how close a place is to each section of a wing, into how
+    close it is to any of them: 1 minus the product of 1 minus each. This is at least their maximum, exactly 1 where one
+    is, and smooth where two of them cross. (For the same thing seen twice, see `_combine()`.)
+    """
+    product = 1
+    for value in values:
+        product = product * (1 - value)
+    return 1 - product
+
+
 def _combine(values, squares=None) -> Vectorizable:
     """
-    Combine numbers from 0 to 1, such as how close a place is to each section of a wing, into one: the sum of their squares
-    over their sum (a Lehmer mean). Where one is much larger than the others, it is about that one, as their maximum is;
+    Combine numbers from 0 to 1 that say the same thing, seen twice, such as how close a fin at the root is to each half of
+    a symmetric wing, or a joint seen from both wings, into one: the sum of their squares over their sum (a Lehmer mean). Where one is much larger than the others, it is about that one, as their maximum is;
     where several are equal, it is exactly their value, so that a wing drawn as two halves gives what the whole one gives;
     zeros do not count. Unlike the maximum, it is smooth where two of them cross. With `squares`, the values are sums of
     numbers, and `squares` the sums of their squares.

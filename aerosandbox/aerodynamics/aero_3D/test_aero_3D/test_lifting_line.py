@@ -1053,6 +1053,37 @@ def test_strut_to_the_tip_of_a_wing():
         assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.01)
 
 
+def test_fin_is_fully_joined_near_a_cross_section_of_the_wing():
+    """
+    A fin that stands on the wing is joined to it in full, also near one of the wing's cross-sections, where two of its
+    sections are close (with a Lehmer mean of the sections, the joint dipped to 0.836 at 3.5 cm from it). The fin is not
+    symmetric, so it sees both halves of the wing, of which only one is under it.
+    """
+
+    def get_joint(y_fin, ys):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in ys],
+        )
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=[0.3, y_fin, z], chord=0.5, airfoil=airfoil)
+                for z in (0, 0.8)
+            ]
+        )
+        analysis = asb.LiftingLine(
+            airplane=asb.Airplane(wings=[wing, fin]),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5, beta_deg=3),
+            spanwise_resolution=4,
+        )
+        analysis.run()
+        return analysis._get_joints()[1, 0]
+
+    for y_fin in (1.95, 1.965, 2.0, 2.035):
+        assert get_joint(y_fin, (0, 2, 4)) == 1
+    assert get_joint(0, (0, 4)) == 1  # A fin at the root, which both halves see alike: counted once
+
+
 def test_strut_at_an_angle_between_a_strut_and_a_winglet():
     """
     Whether the offset between the lifting lines of two joined wings counts, as for a strut, or not, as for a winglet,
