@@ -62,7 +62,7 @@ print(printed)
 
 ## How it works
 
-`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails, and the fuselage. It analyzes the airplane at each speed and angle of attack, then again with small changes of the angle of attack, the sideslip angle, and the rates of rotation. The differences are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
+`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails, and the fuselage. It analyzes the airplane at each speed and angle of attack, and differentiates the analysis exactly, by automatic differentiation, with respect to the angle of attack, the sideslip angle, and the rates of rotation. These derivatives are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
 
 $$
 x_\text{np} = x_\text{cg} - \frac{C_{m\alpha}}{C_{L\alpha}}\, \bar c

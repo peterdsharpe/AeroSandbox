@@ -260,17 +260,25 @@ class Trim(ImplicitAnalysis):
             return
 
         get_errors = functools.partial(self._get_errors_at, airplane, op_point)
-        # Exact derivatives, except for analyses that are black boxes (AVL) or that have a solver of their own
+        # Exact derivatives, except for AVL, another program, and analyses or airfoil methods that need numbers
         example = analysis(airplane=airplane, op_point=op_point)
-        is_exact = getattr(example, "_has_exact_derivatives", lambda: False)()
+        is_exact = getattr(
+            example, "_has_exact_derivatives", lambda: not isinstance(example, AVL)
+        )()
+        # Analyses of the user's may need numbers. Those of AeroSandbox take numbers with derivatives.
+        black_box = None
+        if not type(example).__module__.startswith("aerosandbox."):
+            black_box = f"{type(example).__name__}.run()"
 
         def get_exact_jacobian(get_errors, x):
-            """The exact Jacobian, or None if an airfoil's own method needs numbers. Then, differences, with a warning."""
+            """The exact Jacobian, or None if the analysis needs numbers. Then, differences, with a warning."""
             nonlocal is_exact
             try:
                 return _get_jacobian_of_points(get_errors, x)
             except NoValueYet as error:
-                _warn_of_differences(error, "Jacobian in `Trim`", stacklevel=6)
+                _warn_of_differences(
+                    error, "Jacobian in `Trim`", stacklevel=6, black_box=black_box
+                )
                 is_exact = False
                 return None
 

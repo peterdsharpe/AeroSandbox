@@ -73,7 +73,7 @@ def test_points_where_a_whole_circle_is_closest():
     depth = torch.as_tensor(sphere.signed_distance(np.adopt(center)))
     depth.sum().backward()
     assert depth.item() == pytest.approx(-1, abs=2e-3)
-    assert center.grad.norm().item() == pytest.approx(1)
+    assert center.grad is not None and center.grad.norm().item() == pytest.approx(1)
 
 
 def test_superellipse_near_its_tips():
@@ -116,6 +116,7 @@ def test_gradient_near_the_axis():
             ]
         )
         torch.as_tensor(tube.signed_distance(np.adopt(point))).sum().backward()
+        assert point.grad is not None and center.grad is not None
         assert point.grad.numpy().ravel() == pytest.approx(direction, abs=tolerance)
         assert center.grad.numpy() == pytest.approx(-direction[1:], abs=tolerance)
 

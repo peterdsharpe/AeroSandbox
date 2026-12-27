@@ -1125,12 +1125,35 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     assert np.shape(one["Cma"]) == (1,) and one["Cma"][0] == pytest.approx(aero["Cma"])
 
 
-def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
-    analysis = asb.NonlinearLiftingLine(
-        make_wing_and_tail_airplane(), make_op_point(), opti=asb.Opti()
-    )
-    with pytest.raises(ValueError, match="Use `LiftingLine`"):
-        analysis.run_with_stability_derivatives()
+def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
+    """
+    With `opti=`, the vortex strengths are variables of the user's problem, and the stability derivatives are exact
+    formulas there, by the implicit function theorem. With two equations for the angle of attack and the chord of the
+    tail, one on a stability derivative, the solution is the one that numbers give.
+    """
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=4.0)
+    tail_chord = opti.variable(init_guess=0.25, lower_bound=0.1, upper_bound=0.4)
+    airplane = make_wing_and_tail_airplane()
+    for xsec in airplane.parts[1].xsecs:  # The tail, as given
+        xsec.chord = tail_chord
+
+    def analyze(alpha, **kwargs):
+        op_point = asb.OperatingPoint(velocity=15, alpha_deg=alpha, beta_deg=2)
+        return asb.NonlinearLiftingLine(
+            airplane, op_point, spanwise_resolution=2, **kwargs
+        )
+
+    aero = analyze(alpha, opti=opti).run_with_stability_derivatives(p=False, r=False)
+    opti.subject_to([aero["CL"] == 0.5, aero["Cma"] == -3.5])
+    sol = opti.solve(verbose=False, max_runtime=120)
+
+    airplane = sol(airplane)
+    expected = analyze(sol(alpha)).run_with_stability_derivatives(p=False, r=False)
+    assert expected["CL"] == pytest.approx(0.5, abs=1e-8)
+    assert expected["Cma"] == pytest.approx(-3.5, abs=1e-8)
+    for key in ("CLa", "CYb", "Cnb", "Cmq", "x_np"):
+        assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
@@ -1182,3 +1205,37 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
+
+
+def test_second_derivatives_of_lifting_line_with_a_variable():
+    """
+    With variables, the solution gets its derivatives from two Newton steps, whose Jacobian must be exact, with the exact
+    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=1 - 0.5 * y, airfoil=airfoil)
+                    for y in (0, 1)
+                ],
+            )
+        ]
+    )
+
+    def get_CL(alpha):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    def get_slope(alpha):
+        return np.gradient_of(get_CL, alpha)
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=8.0)
+    curvature = np.gradient_of(get_slope, alpha)
+    opti.subject_to(alpha == 8.0)
+    sol = opti.solve(verbose=False)
+    step = 1e-4
+    difference = (get_slope(8 + step) - get_slope(8 - step)) / (2 * step)
+    assert sol(curvature) == pytest.approx(difference, rel=1e-7)
