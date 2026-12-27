@@ -401,16 +401,14 @@ def test_wings_drawn_as_two_panels(AnalysisClass):
         for s in (True, False)
     ]
     aero, aero_of_panels = symmetric.run(), panels.run()
-    # To 1e-6: the two panels are joined to each other in both directions, and the smooth combination of the two
-    # (`_either()`) differs from the joint of a symmetric wing with its mirror image by about that much
     for key in ("CL", "CD", "Cm", "CY", "Cl", "Cn"):
-        assert aero_of_panels[key] == pytest.approx(aero[key], rel=1e-5, abs=1e-12)
+        assert aero_of_panels[key] == pytest.approx(aero[key], rel=1e-9, abs=1e-12)
     for wing, side, panel in [(0, "left", 1), (1, "right", 2)]:
         loads = symmetric.get_spanwise_loads(wing, side, include_stall_margin=True)
         of_panel = panels.get_spanwise_loads(panel, include_stall_margin=True)
         for key in ("CL", "bending_moment", "stall_margin"):
-            assert np.array(of_panel[key]) == pytest.approx(  # To 2e-5 at the root strip, by the same
-                np.array(loads[key]), rel=1e-4, abs=1e-12
+            assert np.array(of_panel[key]) == pytest.approx(
+                np.array(loads[key]), rel=1e-9, abs=1e-12
             )
 
 
@@ -1050,9 +1048,48 @@ def test_strut_to_the_tip_of_a_wing():
 
     CL = get_CL(0)
     assert CL == pytest.approx(get_CL(0, spanwise_resolution=16), rel=0.03)
-    # The joint fades smoothly as the gap opens: by 0.6% in CL at 3 cm, 7.5% of the strut's chord
+    # The joint fades smoothly as the gap opens, until 10% of the strut's chord (4 cm): CL by 0.9% at 3 cm
     for distance_from_tip in (0.002, 0.01, 0.03):
-        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.008)
+        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.01)
+
+
+def test_strut_at_an_angle_between_a_strut_and_a_winglet():
+    """
+    Whether the offset between the lifting lines of two joined wings counts, as for a strut, or not, as for a winglet,
+    fades smoothly between angles of 60 and 90 degrees between them, with its derivatives: here at about 75 degrees.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_CL(y):
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                            for xyz_le, chord in xsecs
+                        ],
+                    )
+                    for xsecs in (
+                        [([0, 0, 1], 1), ([0, 4, 1], 1)],
+                        [([0.6, 0.3, 0], 0.3), ([0.6, y, 1], 0.3)],
+                    )
+                ]
+            ),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
+            spanwise_resolution=4,
+        ).run()["CL"]
+
+    step = 1e-6
+    for y0 in (0.55, 0.57):
+        expected = (get_CL(y0 + step) - get_CL(y0 - step)) / (2 * step)
+        opti = asb.Opti()
+        y = opti.variable(init_guess=y0)
+        assert opti.debug.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
+        y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(y), y)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
 
 
 def test_swept_winglet_as_a_wing_of_its_own():

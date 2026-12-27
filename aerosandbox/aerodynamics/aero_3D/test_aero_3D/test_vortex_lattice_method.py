@@ -549,6 +549,30 @@ def test_joint_is_smooth():
         assert float(slope) == pytest.approx(expected, rel=1e-4)
 
 
+def test_joint_is_smooth_where_it_passes_the_end_of_a_section():
+    """
+    The same, where the winglet's chord overlaps the tip's by only 5% of it, and its root passes the tip along the span:
+    the end of the section of the wing, where the closest point stops. The slope had a kink there.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_drag(y):
+        return _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(1.18, y, 0, 0.4), (1.78, y + 0.1, 0.8, 0.3)],
+        )["CD"]
+
+    step = 1e-6
+    for y0 in (4 - 1e-4, 4.0, 4 + 1e-4):
+        expected = (get_drag(y0 + step) - get_drag(y0 - step)) / (2 * step)
+        opti = asb.Opti()
+        y = opti.variable(init_guess=y0)
+        assert opti.debug.value(np.gradient_of(get_drag, y)) == pytest.approx(expected, rel=1e-4)
+        y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_drag(y), y)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
+
+
 def test_fin_slides_along_a_wing():
     """The lift must not jump when a trailing vortex of the fin crosses a control point of the wing."""
     aeros = [

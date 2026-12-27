@@ -9,12 +9,15 @@ def _smooth_step(q: Vectorizable) -> Vectorizable:
     differentiable, though not analytic). S(q) + S(1 - q) = 1, so its mean between 0 and 1 is 1/2, as for a straight
     ramp.
     """
-    inside = (q > 0) & (q < 1)
+    # Within 1/750 of an end, S is that end's value exactly, in double precision: exp(-750) is 0. Taking that for it keeps
+    # 1 / q^2 in the derivatives finite, which overflowed where q was tiny but not 0, and gave NaN.
+    edge = 1 / 750
+    inside = (q > edge) & (q < 1 - edge)
     q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
     # In a form whose exponentials can underflow, but not overflow
     lower = np.exp(-1 / q_inside)
     return np.where(
-        inside, lower / (lower + np.exp(-1 / (1 - q_inside))), np.where(q > 0, 1, 0)
+        inside, lower / (lower + np.exp(-1 / (1 - q_inside))), np.where(q > 0.5, 1, 0)
     )
 
 
