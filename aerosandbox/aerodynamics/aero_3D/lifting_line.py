@@ -20,6 +20,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _get_own_airfoil_method,
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
@@ -31,6 +32,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import casadi as cas
+import copy
 import numpy as _onp
 from aerosandbox.numpy import _dual
 import warnings
@@ -704,19 +706,53 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         airfoil_stack = _AirfoilStack(airfoils)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
 
-        def get_section_aerodynamics(alphas):
-            return _get_swept_section_aerodynamics(
-                airfoil_stack,
-                alphas=alphas,
+        def get_section_aerodynamics(alphas, of=None):
+            inputs = dict(
                 cos_sweeps=cos_sweeps,
                 Re=Res,
                 mach=machs,
-                control_surfaces=stacked_control_surfaces,
-                model_size=self.model_size,
                 n_crit=self.n_crit,
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
             )
+            control_surfaces = stacked_control_surfaces
+            if (
+                of is _dual.values
+            ):  # The values of the inputs, without their derivatives
+                inputs = of(inputs)
+                control_surfaces = [copy.copy(s) for s in control_surfaces]
+                for surface in control_surfaces:
+                    surface.deflection_deg = of(surface.deflection_deg)
+                    surface.hinge_point = of(surface.hinge_point)
+            return _get_swept_section_aerodynamics(
+                airfoil_stack,
+                alphas=alphas,
+                control_surfaces=control_surfaces,
+                model_size=self.model_size,
+                **inputs,
+            )
+
+        def get_lift_slopes(alphas, CLs):
+            """
+            The slopes of the airfoils' lift coefficients by their angles of attack [1/deg], exact, for Newton's method.
+            Only their values count, not their derivatives.
+            """
+            try:
+                if isinstance(alphas, cas.MX):
+                    a = cas.MX.sym("alphas", alphas.shape)
+                    CL = get_section_aerodynamics(a)[
+                        "CL"
+                    ]  # Each CL depends on its alpha
+                    slopes = cas.jtimes(CL, a, cas.DM.ones(a.shape))
+                    return cas.graph_substitute(slopes, [a], [alphas])
+                a = _dual.make(_dual.values(alphas), _onp.ones((1, *np.shape(CLs))))
+                CL = get_section_aerodynamics(a, of=_dual.values)["CL"]
+                return _dual.tangent_of(CL, 1)[0]
+            except Exception as error:
+                if _get_own_airfoil_method(error) is None:
+                    raise
+            # An airfoil's own method that needs numbers is a black box
+            return (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
 
         ##### Setup Geometry
         ### Calculate AIC matrix
@@ -770,7 +806,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             alphas, alpha_influences = get_alphas(vortex_strengths)
             CLs = get_section_aerodynamics(alphas)["CL"]
-            CLas = (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
+            CLas = get_lift_slopes(alphas, CLs)
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
                 CLas,
@@ -816,11 +852,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         if has_derivatives:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
-            # their derivatives: one for right first derivatives, and another for the second ones.
+            # their derivatives, with the exact Jacobian: each step makes one more order of derivatives
+            # right. Numbers with derivatives need the first; variables three, for the Hessians of
+            # stability derivatives.
             vortex_strengths = _stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
             jacobian = _stop_derivatives(get_jacobian(CLas, alpha_influences))
-            for _ in range(2):
+            for _ in range(3 if is_symbolic else 1):
                 residuals, _, _ = get_residuals(vortex_strengths)
                 vortex_strengths = vortex_strengths - np.linalg.solve(
                     jacobian, residuals - _stop_derivatives(residuals)

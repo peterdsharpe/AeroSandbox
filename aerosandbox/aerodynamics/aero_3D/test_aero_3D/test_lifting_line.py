@@ -1159,3 +1159,37 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
+
+
+def test_second_derivatives_of_stability_derivatives():
+    """
+    With variables, the stability derivatives have exact second derivatives, as IPOPT's Hessian needs for a constraint
+    on one: Newton's method takes the exact slopes of the airfoils, and the steps for the derivatives go to the third
+    order of the vortex strengths.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[x, y, z], chord=c, airfoil=asb.Airfoil("naca2412"))
+            for x, y, z, c in [(0, 0, 0, 1), (0.2, 2, 0.3, 0.6)]
+        ],
+    )
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[x, y, 0], chord=0.4, airfoil=asb.Airfoil("naca0010"))
+            for x, y in [(3, 0), (3.1, 0.8)]
+        ],
+    )
+    alpha = cas.MX.sym("alpha")
+    aero = asb.LiftingLine(
+        asb.Airplane(wings=[wing, tail], xyz_ref=[0.5, 0, 0]),
+        asb.OperatingPoint(velocity=20, alpha_deg=alpha, beta_deg=2),
+        spanwise_resolution=2,
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
+    derivatives = cas.vertcat(*[aero[key] for key in ("CLa", "Cma", "Cnb")])
+    slopes = cas.jacobian(derivatives, alpha)
+    f = cas.Function("f", [alpha], [slopes, cas.jacobian(slopes, alpha)])
+    step = 1e-4
+    difference = (f(4 + step)[0] - f(4 - step)[0]) / (2 * step)
+    assert np.ravel(f(4)[1]) == pytest.approx(np.ravel(difference), rel=1e-6)
