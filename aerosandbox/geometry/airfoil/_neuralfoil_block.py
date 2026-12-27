@@ -367,12 +367,19 @@ class _Taylor:
     """
 
     has_third_derivatives = False
-    # The steps that `_Sweep` makes of the others, and its products, with its rule for zeros
+    # The steps that `_Sweep` makes of the others
     exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
-    _times, _multiply = _Sweep._times, _Sweep._multiply
 
     def __init__(self, zero_rule=False):
-        self.zero_rule = zero_rule
+        self.zero_rule = zero_rule  # As in `_Sweep`
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
         return _TaylorVariable(value, slopes[:, 0], np.zeros_like(value))
