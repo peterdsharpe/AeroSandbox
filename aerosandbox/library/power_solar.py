@@ -461,12 +461,8 @@ def solar_flux(
     # Indicates that absorption and scattering happen in a 18:10 ratio, at least in AM1.5 conditions. We extrapolate
     # this to all conditions.
 
-    panel_tilt_angle = np.mod(panel_tilt_angle, 360)
-    fraction_of_panel_facing_sky = np.where(
-        panel_tilt_angle < 180,
-        1 - panel_tilt_angle / 180,
-        -1 + panel_tilt_angle / 180,
-    )
+    fraction_of_panel_facing_sky = (1 + np.cosd(panel_tilt_angle)) / 2
+    # The view factor from a tilted panel to a uniformly bright sky (Liu & Jordan, 1963).
 
     diffuse_irradiance = scattering_losses * (
         fraction_of_panel_facing_sky + albedo * (1 - fraction_of_panel_facing_sky)
