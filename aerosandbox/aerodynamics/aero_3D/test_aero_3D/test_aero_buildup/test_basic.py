@@ -471,7 +471,7 @@ def test_results_have_the_shape_of_the_operating_point():
 
         for key in ("L", "CL", "CD", "Cm", "CLa", "x_np"):
             assert np.shape(aero[key]) == np.shape(alpha)
-        assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
+        assert all(np.shape(aero["F_g"][..., i]) == np.shape(alpha) for i in range(3))
 
 
 @pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.VortexLatticeMethod])
@@ -1973,7 +1973,11 @@ def test_airfoil_method_that_takes_only_scalars(alpha):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
 
 
-def test_airfoil_method_with_a_value_for_each_operating_point():
+# The analysis's default transition, also as other numbers equal to it, does not reach the method, which sets its own
+@pytest.mark.parametrize(
+    "xtr_default", [1.0, np.float32(1), np.int64(1), np.array(1.0)]
+)
+def test_airfoil_method_with_a_value_for_each_operating_point(xtr_default):
     """The method gets all operating points in each call. So the results are those of one point after the other."""
 
     class AirfoilTrippedAtEachPoint(asb.Airfoil):
@@ -2002,7 +2006,9 @@ def test_airfoil_method_with_a_value_for_each_operating_point():
             ]
         )
         return asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=20, alpha_deg=-3, beta_deg=beta)
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha_deg=-3, beta_deg=beta),
+            xtr_upper=xtr_default,
         ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     xtr, beta = [0.05, 0.6, 1.0], [0.0, 0.0, 5.0]
@@ -2365,13 +2371,14 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
         asb.OperatingPoint(velocity=velocity, alpha_deg=3),
         **({} if Analysis is asb.AeroBuildup else dict(spanwise_resolution=2)),
         **(dict(opti=opti) if is_implicit else {}),
-    ).run()
+    ).run(**(dict(solve=False) if is_implicit else {}))
     opti.minimize(aero["L"])  # Without this, `opti.x` leaves out the variables
     get_lift = cas.Function("get_lift", [opti.x], [aero["L"]])
     x0 = opti.debug.value(opti.x, opti.initial())
 
     def lift(velocity, tip_chord):
-        return float(get_lift(np.concatenate([[velocity, tip_chord], x0[2:]])))
+        # `NonlinearLiftingLine` also has vortex strengths. Any will do, since nothing is solved.
+        return float(get_lift(np.concatenate([[velocity, tip_chord], x0[2:] + 1])))
 
     assert lift(20, 0.5) > 100
     assert np.isnan(lift(-20, 0.5))

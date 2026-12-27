@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox import _version5
 from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry import Airplane
@@ -28,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 )
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _dual
+from aerosandbox.numpy.typing import Scalar
 import casadi as cas
 import functools
 import numpy as _onp
@@ -113,6 +115,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -144,11 +149,25 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for NeuralFoil. 9 is the default of XFoil and
+            NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a
+            dirty one. Lower values give earlier transition. This adds drag, except at low Reynolds numbers, where
+            it can shorten laminar separation bubbles.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
+            only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         opti
             An asb.Opti environment.
 
-            If provided, adds the governing equations to that instance. Does not solve the
-            equations (you need to call `sol = opti.solve()` to do that).
+            If provided, `run()` adds the governing equations to that instance, and solves it. In
+            AeroSandbox 5.0, it does not solve them (you need to call `sol = opti.solve()` to do
+            that), so this warns: write `run(solve=False)`, and constrain its 'residuals' to zero.
 
             If not provided, creates and solves the governing equations in a new instance.
         """
@@ -160,6 +179,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             xyz_ref = airplane.xyz_ref
 
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.verbose = verbose
@@ -167,6 +187,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.spanwise_spacing_function = spanwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -248,6 +271,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
+        if self.solve and self.opti_provided:
+            _version5.warn(
+                "`NonlinearLiftingLine(..., opti=opti).run()` solves `opti` here, but only adds the equations to it in "
+                "AeroSandbox 5.0. To get the same in both, write `aero = analysis.run(solve=False)`, "
+                '`opti.subject_to(aero["residuals"] == 0)`, and `sol = opti.solve()`.'
+            )
         if self.solve and not self.opti_provided:
             self.opti = Opti()  # Without the equations of earlier runs
 
@@ -472,6 +501,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             Re=Res,
             mach=machs,
             control_surfaces=_stack_control_surfaces(control_surfaces),
+            n_crit=self.n_crit,
+            xtr_upper=self.xtr_upper,
+            xtr_lower=self.xtr_lower,
         )
         CLs = aero["CL"]
         CDs = aero["CD"]
@@ -847,6 +879,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 op_point=self.op_point,
                 xyz_ref=self.xyz_ref,
                 model_size="medium",
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
                 spanwise_resolution=self.spanwise_resolution,
                 spanwise_spacing_function=self.spanwise_spacing_function,
                 vortex_core_radius=self.vortex_core_radius,

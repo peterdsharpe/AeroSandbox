@@ -60,7 +60,7 @@ if xfoil_found:
           f"CD = {at_4_degrees['CD'][0]:.5f}")
 
     at_CL = xfoil.cl(0.8)
-    print(f"At CL = 0.8:  alpha = {at_CL['alpha'][0]:.2f} degrees")
+    print(f"At CL = 0.8:  alpha = {at_CL['alpha_deg'][0]:.2f} degrees")
 ```
 
 The result is a dictionary of arrays:
@@ -75,13 +75,13 @@ The result is a dictionary of arrays:
 
 ::: {.callout-warning}
 ## You may get fewer points than you asked for
-XFoil can't solve every case. Points that do not converge are missing in the result, without a message. So always plot and compare with the angles in `result["alpha"]`, and never with your own list.
+XFoil can't solve every case. Points that do not converge are missing in the result, without a message. So always plot and compare with the angles in `result["alpha_deg"]`, and never with your own list.
 :::
 
 ```{python}
 if xfoil_found:
     result = xfoil.alpha([3, 5, 60])  # 60 degrees is far beyond stall
-    print(f"Asked for 3 points, got {result['alpha']}")
+    print(f"Asked for 3 points, got {result['alpha_deg']}")
 ```
 
 ## Compare with NeuralFoil
@@ -90,16 +90,16 @@ NeuralFoil was trained on XFoil's results, so the two should agree. Here is the 
 
 ```{python}
 angles = np.linspace(-8, 16, 49)  # degrees
-neuralfoil = airfoil.get_aero_from_neuralfoil(alpha=angles, Re=1e6)
+neuralfoil = airfoil.get_aero_from_neuralfoil(alpha_deg=angles, Re=1e6)
 
 if xfoil_found:
     polar = asb.XFoil(airfoil=airfoil, Re=1e6, timeout=120).alpha(angles)
-    print(f"XFoil solved {len(polar['alpha'])} of {len(angles)} points.")
+    print(f"XFoil solved {len(polar['alpha_deg'])} of {len(angles)} points.")
 
     print("Average difference between -5 and 10 degrees:")
-    before_stall = (polar["alpha"] > -5) & (polar["alpha"] < 10)
+    before_stall = (polar["alpha_deg"] > -5) & (polar["alpha_deg"] < 10)
     for key in ["CL", "CD"]:
-        same_angles = np.interp(polar["alpha"], angles, neuralfoil[key])
+        same_angles = np.interp(polar["alpha_deg"], angles, neuralfoil[key])
         difference = np.abs(polar[key] - same_angles)[before_stall]
         print(f"  {key}: {np.mean(difference):.5f}")
 ```
@@ -114,7 +114,7 @@ import matplotlib.pyplot as plt
 if xfoil_found:
     fig, (left, right) = plt.subplots(1, 2, figsize=(7.5, 4), sharey=True)
     left.plot(angles, neuralfoil["CL"], color="C0")
-    left.plot(polar["alpha"], polar["CL"], ".", color="C3")
+    left.plot(polar["alpha_deg"], polar["CL"], ".", color="C3")
     right.plot(neuralfoil["CD"], neuralfoil["CL"], color="C0")
     right.plot(polar["CD"], polar["CL"], ".", color="C3")
     right.text(0.0125, 0.95, "XFoil (dots)", color="C3", weight="bold")
@@ -209,7 +209,7 @@ mses_found = all(which(command) for command in ["mset", "mses", "mplot"])
 
 if mses_found:
     mses = asb.MSES(airfoil=asb.Airfoil("rae2822"))
-    result = mses.run(alpha=1, Re=6.5e6, mach=np.linspace(0.60, 0.78, 7))
+    result = mses.run(alpha_deg=1, Re=6.5e6, mach=np.linspace(0.60, 0.78, 7))
     for mach, CD in zip(result["mach"], result["CD"]):
         print(f"Mach {mach:.2f}: CD = {CD:.5f}")
 else:

@@ -40,7 +40,7 @@ airplane = asb.Airplane(
     xyz_ref=[0.4, 0, 0],  # m, the center of gravity
     wings=[
         asb.Wing(name="Wing", symmetric=True, xsecs=[
-            asb.WingXSec([0, 0, 0], chord=1.0, twist=2, airfoil=wing_foil),
+            asb.WingXSec([0, 0, 0], chord=1.0, twist_deg=2, airfoil=wing_foil),
             asb.WingXSec([0.2, 7, 0.4], chord=0.6, airfoil=wing_foil),
         ]),
         asb.Wing(name="Tail", symmetric=True, xsecs=[
@@ -133,7 +133,7 @@ If you already have an airplane in AVL or XFLR5, you don't have to draw it again
 from_avl = asb.Airplane.from_AVL(folder / "glider.avl")
 from_xflr5 = asb.Airplane.from_XFLR5(folder / "glider.xml")
 
-op_point = asb.OperatingPoint(velocity=30, alpha=3)  # m/s, degrees
+op_point = asb.OperatingPoint(velocity=30, alpha_deg=3)  # m/s, degrees
 for source, plane in [
     ("Original", airplane), ("AVL", from_avl), ("XFLR5", from_xflr5)
 ]:

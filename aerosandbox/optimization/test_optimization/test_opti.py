@@ -418,6 +418,23 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
         assert opti.solve({p[0]: 5, p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
 
 
+def test_check_and_explain_infeasibility_take_a_parameter_mapping():
+    """As in AeroSandbox 5.0, its values hold only for that call. (From `test_a_value_for_one_solve_holds_only_for_it`.)"""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1, upper_bound=10)
+    opti.subject_to(x >= p)
+    opti.minimize(x**2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        opti.check({p: 5}), opti.explain_infeasibility({p: 5})
+        assert not opti.explain_infeasibility({p: 12})["feasible"]
+        assert opti.value(p) == 1
+        assert opti.explain_infeasibility()["feasible"]
+        assert not opti.check()["problems"]
+        assert opti.solve(verbose=False)(x) == pytest.approx(1)
+
+
 ### `Opti.solve()`
 
 
@@ -460,6 +477,18 @@ def test_solver_limits_and_options():
     loose = opti.solve(verbose=False, options={"ipopt.tol": 1e-2})
     tight = opti.solve(verbose=False, options={"ipopt.tol": 1e-10})
     assert abs(tight(x) - 1) < abs(loose(x) - 1)
+
+    # The settings of AeroSandbox 5.0 are these options
+    assert opti.solve(verbose=False, tolerance=1e-2)(x) == loose(x)
+    assert opti.solve(verbose=False, tolerance=1e-10)(x) == tight(x)
+    assert tight.stats()["n_call_nlp_hess_l"] > 0
+    approximate = opti.solve(verbose=False, exact_hessian=False, tolerance=1e-10)
+    assert approximate.stats().get("n_call_nlp_hess_l", 0) == 0
+    assert approximate(x) == pytest.approx(tight(x), abs=1e-2)
+    assert approximate(x) == opti.solve(
+        verbose=False,
+        options={"ipopt.tol": 1e-10, "ipopt.hessian_approximation": "limited-memory"},
+    )(x)
 
 
 @pytest.mark.parametrize("option", ["expand", "detect_simple_bounds"])

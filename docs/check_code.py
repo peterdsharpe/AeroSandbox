@@ -100,7 +100,8 @@ def run(path):
 
     BaseFigure.show = lambda *_, **__: None  # It would open a browser
 
-    warnings.filterwarnings("ignore")
+    if not sys.warnoptions:  # Such as `PYTHONWARNINGS=error::FutureWarning`, which finds what AeroSandbox 5.0 changes
+        warnings.filterwarnings("ignore")
     path = path.resolve()
     cells = read_cells(path)
     problems = list(check_names(cells))

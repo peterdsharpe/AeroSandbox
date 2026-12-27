@@ -23,13 +23,13 @@ import aerosandbox.numpy as np
 sd7037, naca0008 = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
 
 wing = asb.Wing(name="Wing", symmetric=True, xsecs=[  # Root to tip
-    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist=2, airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist=1,
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist_deg=2, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist_deg=1,
                  airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist=0, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist_deg=0, airfoil=sd7037),
 ])
 tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
-    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist=-1, airfoil=naca0008)
+    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist_deg=-1, airfoil=naca0008)
     for x, y, chord in [(0.65, 0, 0.12), (0.67, 0.22, 0.09)]
 ])
 fin = asb.Wing(name="Fin", xsecs=[
@@ -40,7 +40,7 @@ glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin])
 ```
 
 ```{python}
-op_point = asb.OperatingPoint(velocity=10, alpha=4)  # m/s, degrees
+op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)  # m/s, degrees
 
 vlm = asb.VortexLatticeMethod(airplane=glider, op_point=op_point)
 vlm_aero = vlm.run()
@@ -105,7 +105,7 @@ The method takes arrays of operating points, too. At one airspeed, many of them 
 ```{python}
 polar = asb.VortexLatticeMethod(
     airplane=glider,
-    op_point=asb.OperatingPoint(velocity=10, alpha=np.linspace(2, 8, 4)),
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=np.linspace(2, 8, 4)),
     include_profile_drag=True,
 ).run()
 
@@ -189,7 +189,7 @@ drag_far = vlm_aero["CD"] / vlm_aero["CL"] ** 2
 print(f"Induced drag for the same lift: {drag_near / drag_far:.0%}")
 ```
 
-**Swept wings need care.** The ground stays parallel to the $x$-$y$ plane of the airplane, whatever `alpha` is. A real swept-back wing that pitches up brings its tips closer to the ground than its root. If such a wing is closer to the ground than about a tenth of its span, rotate the geometry itself: rotate the leading edge of each section, add the angle to its twist, and leave `alpha` at zero. Otherwise, the induced drag comes out too high. With 30° of sweep and `alpha=6`, it is 10% too high at a tenth of the span, and 25% at half that height. With forward sweep, it comes out too low.
+**Swept wings need care.** The ground stays parallel to the $x$-$y$ plane of the airplane, whatever `alpha_deg` is. A real swept-back wing that pitches up brings its tips closer to the ground than its root. If such a wing is closer to the ground than about a tenth of its span, rotate the geometry itself: rotate the leading edge of each section, add the angle to its twist, and leave `alpha_deg` at zero. Otherwise, the induced drag comes out too high. With 30° of sweep and `alpha_deg=6`, it is 10% too high at a tenth of the span, and 25% at half that height. With forward sweep, it comes out too low.
 
 **For a hydrofoil,** use an [`asb.UniformFluid`](atmosphere-and-flight-conditions.qmd) with the properties of water as the atmosphere of the operating point. Set `free_surface_height` to the $z$ position of the water surface above the wing. This leaves out the waves that the foil makes, which is a good approximation only at high speed.
 
@@ -202,7 +202,7 @@ print(f"Induced drag for the same lift: {drag_near / drag_far:.0%}")
 ```{python}
 print("Angle   VLM   LiftingLine   (lift coefficient)")
 for alpha in [4, 8, 12, 16]:  # degrees
-    point = asb.OperatingPoint(velocity=10, alpha=alpha)
+    point = asb.OperatingPoint(velocity=10, alpha_deg=alpha)
     CL_vlm = asb.VortexLatticeMethod(glider, point).run()["CL"]
     CL_line = asb.LiftingLine(glider, point, model_size="medium").run()["CL"]
     print(f"{alpha:4d}° {CL_vlm:6.2f} {CL_line:10.2f}")
@@ -242,7 +242,7 @@ shape = asb.Wing(symmetric=True, xsecs=[
 ])
 result = asb.VortexLatticeMethod(
     airplane=asb.Airplane(wings=[shape]),
-    op_point=asb.OperatingPoint(velocity=1, alpha=alpha),
+    op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha),
     spanwise_resolution=2,  # strips between two cross-sections
     chordwise_resolution=3,
 ).run()
@@ -278,7 +278,7 @@ plt.show()
 #| include: false
 fine = asb.VortexLatticeMethod(
     airplane=asb.Airplane(wings=[sol(shape)]),
-    op_point=asb.OperatingPoint(velocity=1, alpha=sol(alpha)),
+    op_point=asb.OperatingPoint(velocity=1, alpha_deg=sol(alpha)),
     spanwise_resolution=10,
     chordwise_resolution=10,
 ).run()

@@ -9,6 +9,7 @@ To find each place in a script that 5.0 would refuse, turn these warnings into e
 import sys
 import warnings
 from pathlib import Path
+from typing import Iterable, Iterator
 
 
 class Version5Warning(FutureWarning):
@@ -18,16 +19,38 @@ class Version5Warning(FutureWarning):
 _PACKAGE = str(Path(__file__).parent)
 
 
+def is_inside(frame) -> bool:
+    """Whether a frame is of AeroSandbox or of Python's frozen modules. (The tests of AeroSandbox count as outside.)"""
+    return frame.f_code.co_filename.startswith(
+        "<frozen "  # Such as `abc`, which makes classes
+    ) or (
+        frame.f_code.co_filename.startswith(_PACKAGE)
+        and not Path(frame.f_code.co_filename).name.startswith("test_")
+    )
+
+
+# Libraries that can call AeroSandbox's objects, such as vectors of results
+_LIBRARIES = ("numpy", "pandas", "casadi")
+
+
 def warn(message: str) -> None:
     """
-    Warn with a `Version5Warning` at the first line outside of AeroSandbox and of Python's frozen modules, which is the
-    line of the script to change. (The tests of AeroSandbox count as outside.)
+    Warn with a `Version5Warning` at the first line outside of AeroSandbox, of NumPy, pandas, and CasADi, and of Python's
+    frozen modules, which is the line of the script to change. (The tests of AeroSandbox count as outside.)
     """
     frame, stacklevel = sys._getframe(1), 2
     while frame is not None and (
-        frame.f_code.co_filename.startswith("<frozen ")  # Such as `abc`, which makes classes
-        or frame.f_code.co_filename.startswith(_PACKAGE)
-        and not Path(frame.f_code.co_filename).name.startswith("test_")
+        is_inside(frame)
+        or frame.f_globals.get("__name__", "").partition(".")[0] in _LIBRARIES
     ):
         frame, stacklevel = frame.f_back, stacklevel + 1
     warnings.warn(message, Version5Warning, stacklevel=stacklevel)
+
+
+def items(x: Iterable) -> Iterator:
+    """Iterate over `x`, also a vector of results of a batch, without the warning of `aerosandbox.common._Vector`."""
+    if isinstance(x, list):
+        return list.__iter__(x)
+    if isinstance(x, tuple):
+        return tuple.__iter__(x)
+    return iter(x)

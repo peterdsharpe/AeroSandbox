@@ -11,7 +11,7 @@ from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _get_own_airfoil_method,
 )
-from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.common import ImplicitAnalysis, _VectorList
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.performance import OperatingPoint
@@ -510,7 +510,9 @@ class Trim(ImplicitAnalysis):
 
         def stack(values):
             if np.length(values[0]) == 3:  # A vector, such as "F_g"
-                return [stack([value[i] for value in values]) for i in range(3)]
+                return _VectorList(
+                    stack([value[i] for value in values]) for i in range(3)
+                )
             return np.array([np.reshape(value, -1)[0] for value in values])
 
         return {

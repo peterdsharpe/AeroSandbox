@@ -1,6 +1,6 @@
 import itertools
 from aerosandbox._optional_packages import optional_package
-from aerosandbox import AeroSandboxObject
+from aerosandbox import AeroSandboxObject, _version5
 from aerosandbox._renamed import renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
@@ -118,58 +118,114 @@ class Airplane(AeroSandboxObject):
         self.propulsors = propulsors
         self.analysis_specific_options = analysis_specific_options
 
-        ### Assign reference values
-        try:
-            main_wing = self.wings[0]
-        except IndexError:
-            main_wing = None
+        ### Assign reference values. Those from the geometry are kept, to tell if it changes later (see
+        # `_warn_if_references_changed()`).
+        for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
+            setattr(
+                self,
+                key,
+                self._reference_from_geometry(key) if value is None else value,
+            )
+        self._references_from_geometry = {
+            key: getattr(self, key)
+            for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref))
+            if value is None
+        }
+        self._geometry_of_references = self._get_geometry_of_references()
 
-        try:
-            main_fuse = self.fuselages[0]
-        except IndexError:
-            main_fuse = None
+    # For airplanes of before 4.6, and the reference values that the user set
+    _references_from_geometry: dict[str, Any] = {}
+    _geometry_of_references: tuple | None = None
 
-        if s_ref is not None:
-            self.s_ref = s_ref
-        else:
-            if main_wing is not None:
-                self.s_ref = main_wing.area()
-            else:
-                if main_fuse is not None:
-                    self.s_ref = main_fuse.area_projected()
-                else:
-                    raise ValueError(
-                        "`s_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._references_from_geometry:  # Set by the user, from now on
+            self._references_from_geometry = {
+                k: v for k, v in self._references_from_geometry.items() if k != name
+            }
+        super().__setattr__(name, value)
 
-        if c_ref is not None:
-            self.c_ref = c_ref
-        else:
-            if main_wing is not None:
-                self.c_ref = main_wing.mean_aerodynamic_chord()
-            else:
-                if main_fuse is not None:
-                    self.c_ref = main_fuse.length()
-                else:
-                    raise ValueError(
-                        "`c_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
+    def _reference_from_geometry(self, key: str) -> Any:
+        """Compute `s_ref`, `c_ref`, or `b_ref` from the first wing, or else from the first fuselage."""
+        if len(self.wings) > 0:
+            wing = self.wings[0]
+            return {
+                "s_ref": wing.area,
+                "c_ref": wing.mean_aerodynamic_chord,
+                "b_ref": lambda: wing.span(include_centerline_distance=True),
+            }[key]()
+        if len(self.fuselages) > 0:
+            fuselage = self.fuselages[0]
+            return {
+                "s_ref": fuselage.area_projected,
+                "c_ref": fuselage.length,
+                "b_ref": lambda: fuselage.area_projected() / fuselage.length(),
+            }[key]()
+        raise ValueError(
+            f"`{key}` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
+            "You must set this manually when instantiating your asb.Airplane object."
+        )
 
-        if b_ref is not None:
-            self.b_ref = b_ref
-        else:
-            if main_wing is not None:
-                self.b_ref = main_wing.span(include_centerline_distance=True)
-            else:
-                if main_fuse is not None:
-                    self.b_ref = main_fuse.area_projected() / main_fuse.length()
-                else:
-                    raise ValueError(
-                        "`b_ref` was not provided, and a value cannot be inferred automatically from wings or fuselages.\n"
-                        "You must set this manually when instantiating your asb.Airplane object."
-                    )
+    def _get_geometry_of_references(self) -> tuple:
+        """
+        Return what the reference values of the geometry depend on: the data of the first wing (or else fuselage) and
+        of its cross-sections, with other objects by their identity. This is faster to compare than to compute them.
+        """
+        parts = self.wings if len(self.wings) > 0 else self.fuselages
+        if len(parts) == 0:
+            return ()
+
+        def get_data(x):
+            if type(x) is np.ndarray and x.dtype.kind in "biuf":
+                return x.shape, x.dtype.str, x.tobytes()
+            if x is None or isinstance(x, (bool, int, float, str)):
+                return x
+            return id(x)
+
+        part = parts[0]
+        return (
+            id(part),
+            tuple(map(get_data, vars(part).values())),
+            tuple(tuple(map(get_data, vars(xsec).values())) for xsec in part.xsecs),
+        )
+
+    def _warn_if_references_changed(self) -> None:
+        """
+        Warn if `s_ref`, `c_ref`, or `b_ref` came from the geometry, which has changed since: in AeroSandbox 5.0, they
+        follow it, unless they are set. (Values set later, also by `airplane.s_ref = ...`, don't warn.)
+        """
+        if not self._references_from_geometry:
+            return
+        geometry = self._get_geometry_of_references()
+        if geometry == self._geometry_of_references:
+            return
+        changed = []
+        for key, value in self._references_from_geometry.items():
+            if np.is_symbolic(value):
+                continue  # Can't tell
+            try:
+                now = self._reference_from_geometry(key)
+            except ValueError:  # Such as a wing without a span
+                continue
+            if np.is_symbolic(now) or not np.array_equal(now, value):
+                changed.append(key)
+        if not changed:  # Such as a copy, or a wing that moved
+            self._geometry_of_references = geometry
+            return
+        they = "they follow" if len(changed) > 1 else "it follows"
+        _version5.warn(
+            f"The airplane's {', '.join(f'`{key}`' for key in changed)} came from its geometry when it was made, "
+            f"which has changed since. In AeroSandbox 5.0, {they} the geometry, which changes the coefficients. For "
+            f"the same results in both versions, set the values that you want, as in "
+            f"`Airplane(..., {', '.join(f'{key}=...' for key in changed)})` or `airplane.{changed[0]} = ...`, or make "
+            f"the airplane after changing its wings."
+        )
+
+    def _with_fixed_references(self) -> "Airplane":
+        """Return a copy whose reference values no longer follow the geometry in AeroSandbox 5.0, such as to deform it."""
+        self._warn_if_references_changed()
+        airplane = self.copy()
+        airplane._references_from_geometry = {}
+        return airplane
 
     def __repr__(self):
         n_wings = len(self.wings)

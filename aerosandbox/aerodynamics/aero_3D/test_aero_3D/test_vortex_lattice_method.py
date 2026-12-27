@@ -225,7 +225,10 @@ def _assert_equal_to_loop(vectorized, loop):
     """Compare results at an array of operating points with a list of results at each of them."""
     for key in loop[0]:
         expected = onp.array([onp.array(aero[key], dtype=float) for aero in loop])
-        assert onp.array(vectorized[key], dtype=float) == pytest.approx(
+        value = vectorized[key]
+        if isinstance(value, (list, tuple)):  # A vector, of the components here
+            value = np.unstack(value, axis=-1)
+        assert onp.array(value, dtype=float) == pytest.approx(
             expected.T, rel=1e-8, abs=1e-8
         ), key
 
@@ -342,7 +345,9 @@ def test_stability_derivatives_of_numbers_in_one_run(monkeypatch):
     def analyze():
         return asb.VortexLatticeMethod(
             _airplane_with_tail(),
-            asb.OperatingPoint(velocity=20, alpha_deg=onp.array([0.0, 5.0]), beta_deg=2),
+            asb.OperatingPoint(
+                velocity=20, alpha_deg=onp.array([0.0, 5.0]), beta_deg=2
+            ),
             spanwise_resolution=2,
             chordwise_resolution=2,
         )
@@ -357,10 +362,11 @@ def test_stability_derivatives_of_numbers_in_one_run(monkeypatch):
     vlm = analyze()
     aero = vlm.run_with_stability_derivatives()
     assert len(runs) == 1
-    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L", "F_g"]:
-        assert onp.asarray(aero[key]) == pytest.approx(
-            onp.asarray(expected[key]), rel=1e-13, abs=1e-13
-        ), key
+    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L"]:
+        assert aero[key] == pytest.approx(expected[key], rel=1e-13, abs=1e-13), key
+    assert type(aero["F_g"]) is type(expected["F_g"])  # A vector of results
+    for i in range(3):
+        assert aero["F_g"][..., i] == pytest.approx(expected["F_g"][..., i], rel=1e-13)
     for name in ["vortex_strengths", "forces_geometry", "moment_wind"]:
         attribute = getattr(vlm, name)
         assert not np._dual.contains(attribute), name
@@ -913,10 +919,11 @@ def test_profile_drag_gradient_and_derivatives():
     """Compare automatic differentiation, finite differences, and `CDa`."""
 
     def analyze(alpha, chord=1.0):
-        airplane = _airplane_with_tail()
-        airplane.wings[0].xsecs[0].chord = chord
+        wings = _airplane_with_tail().wings
+        wings[0].xsecs[0].chord = chord
         return asb.VortexLatticeMethod(
-            airplane,
+            # With the reference values of this chord
+            asb.Airplane(xyz_ref=[0.3, 0, 0.1], wings=wings),
             asb.OperatingPoint(velocity=20, alpha_deg=alpha),
             spanwise_resolution=2,
             chordwise_resolution=2,
@@ -1218,6 +1225,7 @@ def test_symbolic_stability_derivatives_in_one_solve():
 
     x = cas.MX.sym("x", 2)  # A chord and the angle of attack
     airplane = _airplane_with_tail()
+    airplane.s_ref, airplane.c_ref, airplane.b_ref = 1.0, 0.5, 3.0
     airplane.wings[0].xsecs[0].chord = x[0]
     op_point = asb.OperatingPoint(
         velocity=20, alpha_deg=x[1], beta_deg=3, p=0.2, q=0.1, r=-0.1

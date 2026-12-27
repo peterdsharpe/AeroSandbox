@@ -1520,6 +1520,123 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
         table["alpha"]
 
 
+def test_vectors_of_results_warn_where_version_5_differs(tmp_path):
+    """
+    In AeroSandbox 5.0, a vector of results is an array of shape (..., 3). For a batch of flight conditions, `[i]` and
+    iterating give vectors there, but components here, so they warn. `[..., i]` gives the components in both.
+    """
+    import copy
+    import numpy as onp
+    from aerosandbox._version5 import Version5Warning
+
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, twist_deg=2) for y in (0, 4)],
+    )
+
+    def run(alpha_deg, analysis=asb.AeroBuildup):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha_deg)
+        return analysis(asb.Airplane(wings=[wing]), op_point).run()
+
+    def components(F):
+        return [F[..., i] for i in range(3)]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        single = run(3.0)
+        Fx, Fy, Fz = single["F_w"]  # The same in both versions
+        assert single["F_w"][2] == single["F_w"][..., 2] == Fz == -single["L"]
+        assert run(3.0, asb.LiftingLine)["wing_aero_components"][0].F_w[..., 2] < 0
+        batch = run(onp.array([3.0, 5.0]))
+        F = batch["F_w"]
+        assert onp.all(-F[..., 2] == batch["L"])
+        assert len(F) == len(F[:]) == 3 and type(F) is not tuple
+        # Any object, to carry the results
+        asb.Airfoil("naca0012").save(tmp_path / "x.asb")
+        x = asb.load(tmp_path / "x.asb")
+        x.results = batch
+        x.save(tmp_path / "x.asb")
+        for same in (
+            pickle.loads(pickle.dumps(batch)),
+            copy.deepcopy(batch),
+            asb.Opti().solve(verbose=False)(batch),
+            asb.load(tmp_path / "x.asb").results,
+        ):
+            assert type(same["F_w"]) is type(F)
+            assert onp.array_equal(components(same["F_w"]), components(F))
+        assert str(F) == str(tuple(components(F)))
+        assert onp.all(batch["wing_aero_components"][0].F_g[..., 1] == 0)
+
+    for use in (
+        lambda F: F[0],
+        lambda F: [*F],
+        lambda F: onp.array(F),
+        lambda F: np.array(F),
+        list,
+        lambda F: pytest.importorskip("pandas").DataFrame(F),
+    ):
+        with pytest.warns(Version5Warning, match="For a batch") as caught:
+            use(F)
+        assert caught[0].filename == __file__  # Also from inside NumPy and pandas
+    with pytest.warns(Version5Warning, match="iterating"):
+        Fx, Fy, Fz = F
+    vectors = [batch["wing_aero_components"][0].F_g, run(onp.array([3.0]))["F_g"]]
+    for vector in vectors:
+        with pytest.warns(Version5Warning, match="For a batch"):
+            vector[0]
+
+
+def test_unstack():
+    """`*np.unstack(aero["F_w"], axis=-1)`, the form of AeroSandbox 5.0 for the three components, works here, too."""
+    import numpy as onp
+    from aerosandbox._version5 import Version5Warning
+
+    xsecs = [asb.WingXSec(xyz_le=[0, y, 0]) for y in (0, 4)]
+    wing = asb.Wing(symmetric=True, xsecs=xsecs)
+    opti = asb.Opti()
+    alphas = (3.0, onp.array([3.0, 5.0]), opti.variable(init_guess=[3.0, 5.0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        for alpha_deg in alphas:
+            op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha_deg)
+            aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+            for F in (aero["F_w"], aero["wing_aero_components"][0].F_g):
+                parts = np.unstack(F, axis=-1)
+                assert len(parts) == 3
+                assert all(parts[i] is F[..., i] for i in range(3))
+        array = 3.0 * onp.arange(6).reshape(2, 3)
+        assert np.unstack(array, axis=-1)[2].tolist() == [6, 15]
+        x = cas.MX.sym("x", 2, 3)
+        assert [p.shape for p in np.unstack(x, axis=0)] == [(1, 3)] * 2
+        assert [p.shape for p in np.unstack(x, axis=-1)] == [(2, 1)] * 3
+    with pytest.warns(Version5Warning, match="Write `axis=-1`"):
+        assert len(np.unstack(aero["F_w"])) == 3  # Rows in 5.0
+
+
+def test_old_names_of_methods_call_overrides():
+    """
+    By its old name, a method calls an override of the new one. An override of the old name gets the method that it
+    overrides by `super()`.
+    """
+    from aerosandbox._version5 import Version5Warning
+
+    xsecs = [asb.WingXSec(xyz_le=[0, 0, 0]), asb.WingXSec(xyz_le=[0.5, 3, 0])]
+    base = asb.Wing(xsecs=xsecs).mean_sweep_angle_deg()
+
+    class NewName(asb.Wing):
+        def mean_sweep_angle_deg(self, x_nondim=0.25):
+            return super().mean_sweep_angle_deg(x_nondim) + 2
+
+    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+        assert NewName(xsecs=xsecs).mean_sweep_angle() == base + 2
+        class OldName(asb.Wing):
+            def mean_sweep_angle(self, x_nondim=0.25):
+                return super().mean_sweep_angle(x_nondim) + 1
+
+        assert OldName(xsecs=xsecs).mean_sweep_angle() == base + 1
+        assert OldName(xsecs=xsecs).mean_sweep_angle_deg() == base + 1
+
+
 def test_overriding_methods_with_old_names_work_with_a_warning():
     """A method that overrides one of AeroSandbox's, by an old name or with old names of its arguments, still works."""
     from aerosandbox._version5 import Version5Warning

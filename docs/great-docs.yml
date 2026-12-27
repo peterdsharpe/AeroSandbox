@@ -634,6 +634,7 @@ reference:
             - geomspace
             - concatenate
             - stack
+            - unstack
             - hstack
             - vstack
             - dstack
@@ -750,7 +751,7 @@ reference:
         `trim_zeros`, `triu`, `triu_indices`, `triu_indices_from`, `True_`, `typecodes`, `typename`,
         `ubyte`, `ufunc`, `uint`, `uint16`, `uint32`, `uint64`, `uint8`, `uintc`, `uintp`, `ulong`,
         `ulonglong`, `union1d`, `unique`, `unique_all`, `unique_counts`, `unique_inverse`,
-        `unique_values`, `unpackbits`, `unravel_index`, `unsignedinteger`, `unstack`, `unwrap`, `ushort`,
+        `unique_values`, `unpackbits`, `unravel_index`, `unsignedinteger`, `unwrap`, `ushort`,
         `vander`, `var`, `vdot`, `vecdot`, `vecmat`, `vectorize`, `void`, `vsplit`, `zeros`.
 
     - title: Tools

@@ -31,11 +31,11 @@ print(f"{speed:.1f} m/s = {speed / u.mph:.0f} mph")
 
 | Degrees | Radians |
 |:---|:---|
-| angle of attack `alpha`, sideslip `beta` | rates of rotation `p`, `q`, `r` [rad/s] |
+| angle of attack `alpha_deg`, sideslip `beta_deg` | rates of rotation `p`, `q`, `r` [rad/s] |
 | twist, sweep, dihedral, deflections of flaps and rudders | states of the `Dynamics` classes, such as `gamma` and `phi` |
-| angles of `asb.Trim`, such as `bank_angle` | derivatives, such as `CLa` [1/rad] |
+| angles of `asb.Trim`, such as `bank_angle_deg` | derivatives, such as `CLa` [1/rad] |
 
-`np.radians()` and `np.degrees()` convert between them.
+`np.radians()` and `np.degrees()` convert between them. An input or a result in degrees has a name that ends in `_deg`, such as `alpha_deg`, `twist_deg`, or `deflection_deg`.
 
 ## Axes
 
@@ -136,7 +136,7 @@ airplane = asb.Airplane(
     ],
     xyz_ref=[0.05, 0, 0],  # center of gravity
 )
-aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
+aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=15, alpha_deg=3)).run()
 
 print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
 ```

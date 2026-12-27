@@ -6,6 +6,7 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _dual
+from aerosandbox import _version5
 from aerosandbox.common import _float_results
 
 
@@ -303,16 +304,24 @@ def _differentiate(
         for key, value in (results or {}).items():
             if isinstance(value, cas.MX):
                 places.append((key, None, value))
-            elif isinstance(value, (list, tuple)):
+            elif isinstance(
+                value, (list, tuple)
+            ):  # Also vectors of results, see `_version5.items()`
                 places += [
-                    (key, i, x) for i, x in enumerate(value) if isinstance(x, cas.MX)
+                    (key, i, x)
+                    for i, x in enumerate(_version5.items(value))
+                    if isinstance(x, cas.MX)
                 ]
         jacobian, *substituted = cas.graph_substitute(
             [jacobian, *[x for _, _, x in places]], [changes], [zeros]
         )
         if results is not None:
             results = results.copy()
-            lists = {key: list(results[key]) for key, i, _ in places if i is not None}
+            lists = {
+                key: list(_version5.items(results[key]))
+                for key, i, _ in places
+                if i is not None
+            }
             for (key, i, _), x in zip(places, substituted):
                 if i is None:
                     results[key] = x

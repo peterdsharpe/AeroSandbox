@@ -31,7 +31,7 @@ elevon_lattice, elevon_line, elevon_buildup = [
         mass_props=asb.MassProperties(mass=ex.mass, x_cg=ex.x_cg),
         controls=["Elevon"],
         analysis=analysis,
-    ).deflections["Elevon"]
+    ).deflections_deg["Elevon"]
     for analysis in (
         asb.VortexLatticeMethod,
         functools.partial(asb.LiftingLine, model_size="medium"),

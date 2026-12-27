@@ -5,6 +5,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
 from aerosandbox.aerodynamics.aero_3D import lifting_line
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
@@ -1110,6 +1111,28 @@ def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     )
     with pytest.raises(ValueError, match="Use `LiftingLine`"):
         analysis.run_with_stability_derivatives()
+
+
+def test_run_of_nonlinear_lifting_line_with_opti_warns():
+    """In AeroSandbox 5.0, it adds the equations to `opti`, without solving them. With `solve=False`, both are the same."""
+    kwargs = dict(
+        airplane=make_wing_and_tail_airplane(),
+        op_point=make_op_point(),
+        spanwise_resolution=2,
+    )
+    expected = asb.NonlinearLiftingLine(**kwargs).run()["CL"]
+    with pytest.warns(Version5Warning, match=r"run\(solve=False\)") as caught:
+        aero = asb.NonlinearLiftingLine(**kwargs, opti=asb.Opti()).run()
+    assert caught[0].filename == __file__
+    assert aero["CL"] == pytest.approx(expected)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        opti = asb.Opti()
+        aero = asb.NonlinearLiftingLine(**kwargs, opti=opti).run(solve=False)
+        opti.subject_to(aero["residuals"] == 0)
+        CL = opti.solve(verbose=False)(aero["CL"])
+        assert CL == pytest.approx(expected, rel=1e-6)
 
 
 @pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])

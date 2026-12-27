@@ -2,7 +2,9 @@ from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 import casadi as cas
 import functools
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import _VECTORS, _vector
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -126,6 +128,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ground_effect_height: float | None = None,
         free_surface_height: float | None = None,
         include_profile_drag: bool = False,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize a VortexLatticeMethod analysis.
@@ -202,6 +207,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             where airfoils can have much less lift than in inviscid flow.) For highly cambered airfoils such
             as the S1223, this drag is up to about 30% too high at Reynolds numbers above 2e5, and much
             more below. By default, the drag is only the induced drag.
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for NeuralFoil: for the profile drag, and for the
+            maximum lift in `get_spanwise_loads()`. 9 is the default of XFoil and NeuralFoil. XFoil's manual
+            suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a dirty one. Lower values give
+            earlier transition. This adds drag, except at low Reynolds numbers, where it can shorten laminar
+            separation bubbles.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
+            only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         """
         super().__init__()
 
@@ -211,6 +230,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         ### Initialize
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.verbose = verbose
@@ -224,6 +244,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.ground_effect_height = ground_effect_height
         self.free_surface_height = free_surface_height
         self.include_profile_drag = include_profile_drag
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         if ground_effect_height is not None and not ground_effect:
             raise ValueError("`ground_effect_height` needs `ground_effect=True`.")
@@ -1179,6 +1202,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 to_axes="wind",
             )[0]
             results["D_induced"] = D - results["D_profile"]
+        for key in _VECTORS:  # Which warn where AeroSandbox 5.0 differs, see `_Vector`
+            results[key] = _vector(results[key])
         return results
 
     def _half_panel_spacing_function(self, start: float, stop: float, num: int):

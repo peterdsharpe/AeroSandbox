@@ -17,6 +17,8 @@ import math
 
 import numpy as np
 
+from aerosandbox import _version5
+
 
 class NoValue(Exception):
     """This would lose the derivatives."""
@@ -24,6 +26,10 @@ class NoValue(Exception):
 
 def tree(function, x):
     """Apply a function to each item in nested lists, tuples and dictionaries."""
+    if hasattr(
+        type(x), "_map_values"
+    ):  # Results and their vectors, which keep their kind (see `aerosandbox.common`)
+        return x._map_values(lambda i: tree(function, i))
     if isinstance(x, (list, tuple)):
         return type(x)(tree(function, i) for i in x)
     if isinstance(x, dict):
@@ -36,7 +42,7 @@ def contains(x) -> bool:
     if type(x) is Dual:
         return True
     if isinstance(x, (list, tuple)):
-        return any(contains(i) for i in x)
+        return any(contains(i) for i in _version5.items(x))
     if isinstance(x, dict):
         return any(contains(i) for i in x.values())
     return False
