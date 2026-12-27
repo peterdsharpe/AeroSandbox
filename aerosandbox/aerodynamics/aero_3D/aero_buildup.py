@@ -99,6 +99,14 @@ def _analyze_airfoils(
     return {key: np.concatenate([r[key] for r in results]) for key in results[0]}
 
 
+def _at_least_one(x):
+    """
+    Return `x` where it is above 1, and `exp(x - 1)` below, which is positive, as a logarithm needs. Both have the value 1
+    and the slope 1 there, so that an optimizer can differentiate across. This keeps Reynolds numbers above zero at rest.
+    """
+    return np.where(x > 1, x, np.exp(np.where(x > 1, 0, x - 1)))
+
+
 def _lowest_confidence(confidences: list) -> float | np.ndarray:
     """
     Take a smooth minimum of the confidences of NeuralFoil in the analyses of N strips, which an optimizer can
@@ -768,9 +776,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + np.maximum(root[0] - fuselage.xsecs[-1].xyz_c[0], 0) ** 2
             )
             attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
-            ratio = np.minimum(radius / tip_distance, 1)
+            # A tip inside of the fuselage, beyond a ratio of 1, continues with the same slope.
+            ratio = radius / tip_distance
+            gain = np.where(ratio < 1, 6 * ratio + ratio**2, 7 + 8 * (ratio - 1))
             factor = factor + np.where(
-                tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
+                tip_distance > root_distance, attachment * gain, 0
             )
 
         return factor
@@ -938,7 +948,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 indices=strips.zero_lift_strips[group],
                 alpha_deg=np.zeros(len(group)),
                 # An index array turns a CasADi array of length 1 into a row, so this turns it back.
-                Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
+                Re=_at_least_one(Re * np.reshape(strips.zero_lift_chord[group], -1)),
                 mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
@@ -982,10 +992,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # no such effect. So, it is proportional to the cosine of the angle of attack.
         sin_sideslip = -np.dot(vel_dir_g, yg, manual=True)
         cos_sideslip = magnitude_normal_to(vel_dir_g, yg)
-        sideslip_lift_factor = np.maximum(
+        sideslip_lift_factor = (
             cos_sideslip
-            + sin_sideslip * of_strips(strips.tan_sweep) * vel_dot_x / cos_sideslip,
-            0,
+            + sin_sideslip * of_strips(strips.tan_sweep) * vel_dot_x / cos_sideslip
+        )
+        # It is not negative: below 0.01, which is 1% of its value without sideslip, a parabola goes over to 0 with the
+        # same value and slope at both ends, so that an optimizer can differentiate across.
+        sideslip_lift_factor = np.where(
+            sideslip_lift_factor > 0.01,
+            sideslip_lift_factor,
+            np.where(
+                sideslip_lift_factor > -0.01,
+                (sideslip_lift_factor + 0.01) ** 2 / 0.04,
+                0,
+            ),
         )
 
         mach = of_points(op_point.mach())
@@ -995,7 +1015,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             * np.ones(len(strip_of_case))
         )
         # NeuralFoil takes the logarithm of this, which is 0 at zero airspeed.
-        Re = np.maximum(of_points(op_point.reynolds(1)) * of_strips(strips.chord), 1)
+        Re = _at_least_one(of_points(op_point.reynolds(1)) * of_strips(strips.chord))
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
         # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
@@ -1248,7 +1268,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 "analyze a body that runs from its nose to its tail. For a duct, such as a nacelle that is drawn with "
                 "its inner side, leave out the cross-sections of the inner side."
             )
-        Re = np.maximum(op_point.reynolds(reference_length=length), 1)  # Not 0 at rest
+        Re = _at_least_one(op_point.reynolds(reference_length=length))  # Not 0 at rest
         mach = op_point.mach()
         fuse_options = self.get_options(fuselage)
 
