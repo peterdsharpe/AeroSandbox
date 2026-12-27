@@ -1360,8 +1360,8 @@ class _Curve:
     curved : (section,) which intervals curve, numbers.
     coefficients : (section, 16): of interval i, the factors of the Hermite basis functions (`_loft.hermite_bases()`)
         in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none).
-    values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)), the chord,
-        and the direction of the untwisted chord; of a fuselage, the center, unit normal, up direction (zero if
+    values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)) in its
+        frames' terms, the chord, the direction of the untwisted chord, and `Wing._span_sign()`; of a fuselage, the center, unit normal, up direction (zero if
         `has_up` is False), half width, and half height.
     shared : whether the cross-sections have one curve (the same airfoil or shape): then (A, B) depends on p only.
     """
@@ -1426,9 +1426,9 @@ def _curved_patch(curve, curves, coefficients, values, data, param, t):
     origin = [mix(d, slice(0, 3)) for d in range(3)]
     if curve.kind == "wing":
         x = values[0][..., 6:9]  # The direction of the untwisted chord
-        # The span direction follows the leading edge, in the plane normal to x
+        # The span direction follows the leading edge, in the plane normal to x, toward +y as the wing's frames
         span = [mix(d, slice(0, 3)) for d in range(1, 4)]
-        span = _unit(*(s - _dot(s, x)[..., None] * x for s in span))
+        span = [values[0][..., 9:10] * s for s in _unit(*(s - _dot(s, x)[..., None] * x for s in span))]
         normal = [_cross(x, s) for s in span]
         cx, cz = ([mix1(d, column) for d in range(3)] for column in (3, 4))
         zero = 0 * x

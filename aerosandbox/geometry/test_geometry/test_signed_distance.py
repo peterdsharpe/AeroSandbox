@@ -933,3 +933,30 @@ def test_smooth_loft_finds_the_closest_point():
     assert c_wing.signed_distance(in_the_bend) == pytest.approx(
         c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
     )
+
+
+def test_smooth_left_wings_in_both_orders():
+    """A smooth left wing, from root to tip or from tip to root (twist, dihedral, a crease), is the mirror image of the
+    right one, and its pieces approach it."""
+    rows = [([0, 0, 0], 1.0, 4), ([0.2, 1.0, 0.05], 0.9, 1), ([0.5, 2.0, 0.3], 0.6, -3), ([0.7, 2.5, 0.6], 0.4, -5)]
+
+    def wing(side, reverse=False):
+        xsecs = [
+            asb.WingXSec(
+                xyz_le=[le[0], side * le[1], le[2]], chord=c, twist_deg=twist,
+                airfoil=asb.KulfanAirfoil("naca4412"), crease=i == 2,
+            )
+            for i, (le, c, twist) in enumerate(rows)
+        ]
+        return asb.Wing(loft="smooth", xsecs=xsecs[::-1] if reverse else xsecs)
+
+    right = wing(1)
+    points = _near(right, 150, seed=5)
+    d = right.signed_distance(points)
+    assert 20 < onp.sum(d < 0) < 130
+    for reverse in (False, True):
+        left = wing(-1, reverse)
+        assert left.signed_distance(points * [1, -1, 1]) == pytest.approx(d, abs=1e-9), reverse
+        pieces = left.subdivide_sections(16).signed_distance(points * [1, -1, 1])
+        assert onp.abs(pieces - d).max() < 1e-3
+        assert onp.all(onp.sign(pieces) == onp.sign(d))

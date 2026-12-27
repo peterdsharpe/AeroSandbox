@@ -1155,7 +1155,7 @@ class Wing(AeroSandboxObject):
                 curved,
                 _curve_coefficients(*loft_curve, len(curved)),
                 np.concatenate(
-                    [xyz_le, chords * cosines, chords * sines, chords, 0 * chords + x_axis],
+                    [xyz_le, chords * cosines, chords * sines, chords, 0 * chords + x_axis, 0 * chords + self._span_sign()],
                     axis=1,
                 ),
                 shared=all(are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
