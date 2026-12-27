@@ -17,7 +17,9 @@ that what they multiply drops out of the graph and its derivatives. Everything e
 
 This follows CasADi's rule for a single zero: zero times a variable, or over one, is zero, also where the variable is infinite
 or NaN, or a denominator is zero, where NumPy gives NaN. With constants, the numbers are NumPy's: zero times an infinite or
-NaN constant, and zero over a zero, is NaN. CasADi does not keep the sign of zero.
+NaN constant, and zero over a zero, is NaN, and 0 ** 0 is 1. Such zeros are +0, as CasADi's are: `np.arctan2(z, v * 0)` with
+`v < 0` gives 0 instead of pi, `c / (v * 0)` gives inf instead of -inf for c > 0 and v < 0, and `v / w` with `w` all such zeros
+gives NaN instead of inf.
 """
 
 import collections
@@ -335,13 +337,15 @@ def _keeps_zeros(name, args) -> bool:
     """Return whether an elementwise step keeps the structural zeros of its arguments."""
     if name not in KEEP_ZEROS:
         return False
-    if name == "multiply":  # Zero times a variable is zero, as CasADi makes it, but zero times infinity or NaN is NaN.
-        return all(type(x) is u.Node or np.all(np.isfinite(x)) for x in args)
-    if name == "divide":  # The same for zero over a variable, and over zero or NaN
+    # Zero times infinity or NaN, as from constants, is NaN. (The values of unsolved arrays are those of the first guess.)
+    values = [x.value if type(x) is u.Node else x for x in args]
+    if name == "multiply":
+        return all(np.all(np.isfinite(v)) for v in values)
+    if name == "divide":  # The same for zero over zero or NaN
         x, y = args
-        if type(y) is u.Node:
-            return not _is_sparse(_known_zeros(y))
-        return type(x) is u.Node and bool(np.all(np.abs(y) > 0))
+        return type(x) is u.Node and not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
+    if name in ("power", "float_power"):  # 0 ** y is 0 only for y > 0. (CasADi gives an empty pattern for MX(2, 1) ** MX(2, 1).)
+        return type(args[1]) is not u.Node and bool(np.all(np.asarray(args[1]) > 0))
     return True
 
 
@@ -722,8 +726,9 @@ def _translate(node, sparse=False):
         x, y = (*args, None)[:2]
         if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].nnz() == 0:
             # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN
-            stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel()
-            return cas.DM(np.broadcast_to(np.where(stored, 0, np.nan), math.prod(shape)))
+            stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
+            stored = np.broadcast_to(stored, math.prod(shape)) & ~np.isnan(np.broadcast_to(y.value, shape).ravel())
+            return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
         columns = [_spread(x, shape, sparse) for x in args]
         f = ELEMENTWISE[name]
         if cas.MX in map(type, columns):

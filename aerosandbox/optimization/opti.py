@@ -453,6 +453,10 @@ class Opti:
     The formulas and bounds can contain tensors of PyTorch and arrays of JAX. `Opti.solve()` uses their present values, and
     the solution has first and second derivatives by them.
 
+    Zeros, also those of numbers in arrays such as `np.array([x, 0, 0])`, follow CasADi's rule: zero times or over a variable
+    is +0, also where the variable is infinite or NaN or a denominator is zero (NumPy: NaN), and the sign of a zero, as in
+    `np.arctan2(0 * v, -1)` or `1 / (0 * v)`, is lost. With constants, zero times infinity is NaN, as in NumPy.
+
     Examples
     --------
     >>> opti = asb.Opti() # Initializes an optimization environment

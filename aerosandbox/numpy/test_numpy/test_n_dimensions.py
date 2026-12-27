@@ -238,12 +238,15 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
         cases = [arrays[:1], [zeros]]
     else:
         cases = [(arrays[0], SPECIAL), (SPECIAL, arrays[0]), (arrays[0], a), (b, arrays[0]), arrays]
-        cases += [(zeros, special), (special, zeros), (zeros, arrays[1][[1, 3, 4]])]
+        cases += [(zeros, special), (special, zeros), (zeros, arrays[1][[1, 3, 4]]), (zeros, arrays[1][[1, 2, 4]])]
+        cases += [(np.log(arrays[0]), arrays[1]), (zeros, np.log(arrays[0][[1, 3, 4]])), (zeros, b)]
     for args in cases:
-        y = cas.Function("y", [x], [to_casadi(getattr(np, name)(*args), flat=True)])([2, -3])
         with onp.errstate(all="ignore"):
+            result = getattr(np, name)(*args)
             expected = getattr(onp, name)(*[np.get_value(i) if np.is_symbolic(i) else i for i in args])
+        y, total = cas.Function("y", [x], [to_casadi(result, flat=True), to_casadi(np.sum(result))])([2, -3])
         onp.testing.assert_array_equal(onp.ravel(y), expected)
+        onp.testing.assert_array_equal(float(total), onp.sum(expected))  # (A sum leaves out the parts known to be zero.)
 
 
 def test_distances_of_all_pairs():
