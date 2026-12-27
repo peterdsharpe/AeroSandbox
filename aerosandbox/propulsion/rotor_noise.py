@@ -13,7 +13,8 @@ import aerosandbox.numpy as np
 # Gauss-Legendre points for the integral of the thickness along the chord, in an angle u with x/c = (1 - cos(u)) / 2,
 # where the thickness of a round leading edge is smooth. With 24, the thickness noise of a NACA 4412 and of a Clark Y
 # (from their coordinates, which `local_thickness()` joins by straight lines) changes by less than 0.01 dB from 24 to 96
-# points, and their area is within 0.1% of that of the polygon of their coordinates (both in `test_rotor_noise.py`).
+# points (in `test_rotor_noise.py`), and their area is within 0.01% of that of the polygon of their coordinates (0.1% for
+# an Eppler 63, a thin cambered plate).
 _CHORDWISE_RESOLUTION = 24
 
 _REFERENCE_PRESSURE = 20e-6  # [Pa]
