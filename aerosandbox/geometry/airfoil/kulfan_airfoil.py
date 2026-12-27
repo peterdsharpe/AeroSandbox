@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 # coefficients by less than 3e-5, and CM by up to about 1e-3 for airfoils with a very strong suction peak.
 _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
 
+# The compressibility model's beta^2, softened (softness 0.5, empirically tuned to data), at Mach 0: dividing by it
+# makes beta 1 there
+_BETA_SQUARED_AT_MACH_0 = np.softmax(1, -1, softness=0.5)
+
 
 def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     """
@@ -236,6 +240,9 @@ def _evaluate_neuralfoil(
     return aero
 
 
+_CRESTS: dict = {}  # Of `KulfanAirfoil._crest()` for numbers, the most recently used last
+
+
 @functools.cache
 def _crest_mode_shapes() -> tuple[np.ndarray, np.ndarray]:
     """Return `nf.bl_x_points`, and `_kulfan_mode_shapes()` there."""
@@ -407,6 +414,34 @@ class _Taylor2:
         d2 = p * a.d2 + q * b.d2 + p * q * e1 * e1
         d3 = p * a.d3 + q * b.d3 + 3 * p * q * e1 * e2 + p * q * (q - p) * e1 * e1 * e1
         return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness, d3 * softness)
+
+
+def _buffet_mach(Cpmin_0: _Taylor2, Cp_crest_0: _Taylor2) -> _Taylor2:
+    """The Mach number of buffet in `KulfanAirfoil._get_lift_with_derivatives()`, from the incompressible pressures."""
+    T = _Taylor2
+    n = len(Cpmin_0.value)
+    zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+    Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
+    Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
+
+    def get_sonic_mach(Cp_0):
+        return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
+
+    mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+    mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
+    mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
+    return -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+
+
+@functools.lru_cache(maxsize=64)
+def _buffet_mach_without_suction(n: int) -> _Taylor2:
+    """`_buffet_mach()` of n points without suction (where the pressures are left out), the same for every airfoil and
+    angle: so computed once for each n, in read-only arrays."""
+    zeros = [onp.zeros(n) for _ in range(4)]
+    result = _buffet_mach(_Taylor2(*zeros), _Taylor2(*zeros))
+    for x in (result.value, result.d1, result.d2, result.d3):
+        cast(onp.ndarray, x).setflags(write=False)
+    return result
 
 
 class KulfanAirfoil(Airfoil):
@@ -773,28 +808,17 @@ class KulfanAirfoil(Airfoil):
         is_separated = T.softmax(a - 20, -20 - a, 1.0) * (1 / 3)
         weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
         CL = CL_if_separated * weight + CL * (1 - weight)
+        ### Compressibility
         if not include_pressures:  # Then the buffet factor does not depend on the angle
-            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+            mach_buffet = _buffet_mach_without_suction(n)
         else:
             Cp_if_separated = -1 - 0.5 * sin * sin
             Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
             Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
-
-        ### Compressibility
-        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
-        Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
-        Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
-
-        def get_sonic_mach(Cp_0):
-            return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
-
-        mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
-        mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
-        mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
-        mach_buffet = -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+            mach_buffet = _buffet_mach(Cpmin_0, Cp_crest_0)
         beta_squared_ideal = 1 - mach**2
         beta = (
-            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / np.softmax(1, -1, softness=0.5)
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0
         ) ** 0.5
         high = np.blend((mach - 1) / 0.1, 1, 0.5)
         weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
@@ -1068,10 +1092,9 @@ class KulfanAirfoil(Airfoil):
 
         ### Step 2: adjust CL, CD, CM, Cpmin by compressibility effects
         beta_squared_ideal = 1 - mach**2
-        softness = 0.5  # Empirically tuned to data
         beta = (
-            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=softness)
-            / np.softmax(1, -1, softness=softness)  # Makes beta = 1 at Mach 0
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5)
+            / _BETA_SQUARED_AT_MACH_0  # Makes beta = 1 at Mach 0
         ) ** 0.5
 
         CL = CL / beta
@@ -1110,8 +1133,12 @@ class KulfanAirfoil(Airfoil):
         )
         CL = CL * buffet_factor * cla_supersonic_ratio_factor
 
-        # Step 4: Account for wave drag
-        t_over_c = self.max_thickness()
+        # Step 4: Account for wave drag. The thickness sets it from drag divergence on only, so it is not needed where
+        # every Mach number is below that: then, for numbers, also with their derivatives, `np.where()` never takes it.
+        is_below_dd = np.library_of([mach, mach_dd]) in (None, "dual") and onp.all(
+            np.get_value(mach) < np.get_value(mach_dd)
+        )
+        t_over_c = 0.0 if is_below_dd else self.max_thickness()
 
         CD_wave = np.where(
             mach < mach_drag_rise,
@@ -1446,7 +1473,24 @@ class KulfanAirfoil(Airfoil):
         """
         Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
         to where its slope is zero. If that sample is the first or the last one, return it.
+
+        For numbers, the results are kept for the next calls, by the values of the parameters and the samples.
         """
+        inputs = [self.upper_weights, self.lower_weights, self.leading_edge_weight, self.TE_thickness, self.N1, self.N2]
+        inputs.append(x_over_c_sample)
+        if not np.is_number(inputs):
+            return self._crest_steps(factors, x_over_c_sample)
+        key = (factors, *((onp.shape(x), onp.asarray(x, float).tobytes()) for x in inputs))
+        value = _CRESTS.pop(key, None)
+        if value is None:
+            value = self._crest_steps(factors, x_over_c_sample)
+        _CRESTS[key] = value
+        if len(_CRESTS) > 256:
+            _CRESTS.pop(next(iter(_CRESTS)), None)
+        return np.copy(value)
+
+    def _crest_steps(self, factors: tuple, x_over_c_sample) -> float:
+        """`_crest()`, computed."""
         c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
         x = np.reshape(np.array(x_over_c_sample), (-1,))
         values = powers @ c + constant_slope * x

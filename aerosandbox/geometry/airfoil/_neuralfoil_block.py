@@ -55,6 +55,18 @@ N_OUTPUTS = len(OUTPUTS)
 N_POINTS = 300
 
 
+def _any(x) -> bool:
+    """
+    `np.any(x)`, also true for NaN, for the curvatures of a step: at once if the first entry is not 0, as in most arrays of
+    them, and from all entries only otherwise.
+    """
+    if type(x) is float:
+        return x != 0
+    if isinstance(x, np.ndarray) and x.size:
+        return bool(x.flat[0]) or bool(x.any())
+    return bool(np.any(x))
+
+
 def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
     """
     Return x @ W along the last axis of x. If this is several times as long as W, multiply each part of it with W.
@@ -166,7 +178,7 @@ class _Sweep:
             y,
             self._times(x.slopes, dy[:, None]),
             lambda s, g: [(i, s._times(g, dy))],
-            [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
+            [(ddy, x.slopes, x.slopes)] if _any(ddy) else [],  # (Also for NaN)
         )
 
     def exp(self, x: _Variable) -> _Variable:
@@ -324,12 +336,12 @@ class _Jet(_Sweep):
         new_d2, new_d3 = self._times(d2, dy), self._times(d3, dy)
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
-        if np.any(ddy):
+        if _any(ddy):
             new_d2 += self._times(outer, ddy)
             products = self._times(d1[:, None], d2).reshape(-1, d2[0].size)
             terms = self._left_multiply(c.singles_and_pairs, products)
             new_d3 += self._times(terms.reshape(new_d3.shape), ddy)
-        if np.any(dddy):
+        if _any(dddy):
             products = self._times(outer[:, None], d1).reshape(-1, d1[0].size)
             terms = self._left_multiply(c.pairs_and_singles, products)
             new_d3 += self._times(terms.reshape(new_d3.shape), dddy)

@@ -62,6 +62,16 @@ def test_maxima_are_those_of_the_smooth_curves():
     ]
     assert left == pytest.approx(right, rel=1e-4)
 
+    # Kept for the next calls by the values of the parameters: so they follow a change in place, and a change of a
+    # result leaves them as they are
+    thickness, result = kulfan.max_thickness(), kulfan.max_thickness()
+    result += 1
+    assert kulfan.max_thickness() == thickness
+    weights = np.asarray(kulfan.upper_weights)  # The airfoil's own array
+    weights[1] += 0.05
+    assert kulfan.max_thickness() > thickness
+    assert kulfan.max_thickness() == asb.KulfanAirfoil(**kulfan.kulfan_parameters).max_thickness()
+
 
 def test_operations_agree_with_those_on_coordinates():
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
