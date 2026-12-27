@@ -210,7 +210,7 @@ for field in (None, slipstream):
 
 The coefficients keep the dynamic pressure of `op_point`, so the faster air shows as more lift. The field counts wherever the freestream does: in the angle of attack and the dynamic pressure of each strip, in `get_spanwise_loads()`, and in the profile drag. Only the trailing vortices keep their direction, and the fuselages of `LiftingLine` don't feel it. A uniform field gives the same loads as the same change of the freestream. The function is yours: this one leaves out the swirl of the propeller and the narrowing of its jet. Keep it smooth for an optimizer: a function of the squared distance from the axis, as here, not of the distance, which has a kink on the axis.
 
-The derivatives through the function are exact, also by the variables of an `Opti` in it, such as the strength of a gust. Give `NonlinearLiftingLine` that `opti`, since it can't see into the function. With tensors of PyTorch or JAX in it, write it with the functions of `aerosandbox.numpy`, such as `np.multiply()` and `np.add()`: NumPy's arrays and tensors don't mix in `*` and `+`.
+The derivatives through the function are exact, also by the variables of an `Opti` in it, such as the strength of a gust. With tensors of PyTorch or JAX in it, write it with the functions of `aerosandbox.numpy`, such as `np.multiply()` and `np.add()`: NumPy's arrays and tensors don't mix in `*` and `+`.
 
 ## A wing that stalls: lifting lines {#sec-aircraft-aero-liftingline}
 

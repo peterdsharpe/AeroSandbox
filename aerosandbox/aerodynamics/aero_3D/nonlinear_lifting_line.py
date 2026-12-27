@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import _runs_on_batches, find_in, get_numbers, _map_arrays
+from aerosandbox.optimization.opti import get_opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -161,7 +162,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         added_velocity : Callable[[np.ndarray], np.ndarray] | None
             The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
             in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function of points, as
-            in `LiftingLine`. If it contains variables of an `Opti`, pass that as `opti`.
+            in `LiftingLine`. If it contains variables of an `Opti`, the equations go into that problem, as with `opti`.
         opti
             An asb.Opti environment.
 
@@ -269,18 +270,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
-        if solve and given_vortex_strengths is None and not self.opti_provided:
-            inputs = [self]
-            if self.added_velocity is not None:  # Its arrays are within the function
-                inputs.append(self.added_velocity(np.zeros((1, 3))))
-            library = find_in(inputs, np.library_of)
-            if library == "dual":
-                return self._run_on_numbers_with_derivatives()
-            # Tensors whose values are known, so not in `jax.jit()`
-            if library in ("torch", "jax") and not find_in(
-                inputs, lambda x: np.is_symbolic(x) or None
-            ):
-                return self._run_on_tensors()
+        # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.
+        by_numbers = solve and given_vortex_strengths is None and not self.opti_provided
+        if by_numbers and self.added_velocity is None:
+            results = self._run_by_numbers()
+            if results is not None:
+                return results
 
         # If False, the outer optimization problem is expected to constrain the residuals to zero
         self.solve = solve and not self.opti_provided and given_vortex_strengths is None
@@ -461,6 +456,15 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.steady_freestream_velocity = steady_freestream_velocity
         self.steady_freestream_direction = steady_freestream_direction
         self.freestream_velocities = freestream_velocities
+        if by_numbers and self.added_velocity is not None:
+            results = self._run_by_numbers()
+            if results is not None:
+                return results
+            opti = find_in(freestream_velocities, get_opti)
+            if (
+                opti is not None
+            ):  # Variables of the user's problem in the field: its equations go there
+                self.opti, self.opti_provided, self.solve = opti, True, False
 
         ##### Calculate Vortex Strengths
         if self.verbose:
@@ -846,6 +850,18 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             }
         )
         return _map_arrays(total, results, ("dual",))
+
+    def _run_by_numbers(self) -> dict[str, Any] | None:
+        """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
+        numbers; None otherwise."""
+        library = find_in(self, np.library_of)
+        if library == "dual":
+            return self._run_on_numbers_with_derivatives()
+        if library in ("torch", "jax") and not find_in(
+            self, lambda x: np.is_symbolic(x) or None
+        ):
+            return self._run_on_tensors()
+        return None
 
     def _get_equations(self, results: dict) -> tuple | None:
         """With `opti=`, its residuals are equations of the user's problem, for the vortex strengths. See `_StabilityDerivatives`."""
