@@ -18,8 +18,9 @@ parameter, with derivatives in closed form (`_Airfoils`, `_Superellipses`).
 In a smooth loft (`loft="smooth"`), a patch between two cross-sections where the loft curves is not ruled: it is the
 surface that the loft's straight pieces approach, with the cross-sections placed, turned and sized along the curve
 (`_Curve`). Its points are a function P(p, t) of the parameter and of the fraction t between the cross-sections, with
-derivatives in closed form, too. Newton's method then runs in both (`_curved_candidates()`), and the last step in
-`_closest()` adds the curvature in t.
+derivatives in closed form, too. The search in 1. runs on straight pieces of it, with a rigorous bound of how far the
+two are apart, and Newton's method then runs in (p, t) on the curved surface from each piece that can hold the
+closest point (`_curved_candidates()`); the last step in `_closest()` adds the curvature in t.
 """
 
 import threading
@@ -673,7 +674,8 @@ def _straight_candidates(
         onp.nan,
     )
 
-    return i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
+    found = i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
+    return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
 
 
 def _search(
@@ -1547,9 +1549,9 @@ def _extent(curves, data):
         return one, one
     k, m = curves.exponents.shape[1], curves.intervals
     bounds = []
-    if m:  # The length of each interval of the splines, in the fraction along them
-        starts = data[..., 2 * k + 2 * m : 2 * k + 3 * m]
-        lengths = onp.abs(onp.diff(onp.concatenate([starts, onp.ones(starts.shape[:-1] + (1,))], -1), axis=-1))
+    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
+        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
+        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
     n = len(curves.binomials)
     for c in range(2):  # Each power of sin and cos is at most 1; a spline's power s^n at most its interval's length^n
         ### Except Kulfan's terms: weights times Bernstein polynomials, which sum to 1, times sin cos^2 <= 2 / 3^1.5
@@ -1692,9 +1694,12 @@ def _curved_candidates(
        within d + e_closest + e_piece: the smooth surface's closest point is within d + e_closest of the point, so
        the piece over it is within that plus its own e.
     2. From the closest point of each such piece, Newton's method on the curved surface (as in `_search()`, with t
-       at its closest for each p), in the piece's box: t between its cross-sections, p anywhere on its curve.
+       at its closest for each p), in its box: t between the piece's cross-sections, and p between the samples of
+       the piece, and their neighbours, that can be within its distance plus twice its bound (where the curved
+       surface's closest point can be, as the piece is within the bound of it).
     So the closest point is found whenever Newton's method, from the closest point of the piece over it, converges
-    to it within the piece's box. Straight sections are those of `_straight_candidates()`.
+    to it within that box. (Where the curved surface is within e of the piece, its closest point is near the
+    piece's; Newton's method then converges there, as on a straight patch.) Straight sections are those of `_straight_candidates()`.
     """
     from aerosandbox.geometry._loft import PIECES
 
@@ -1728,7 +1733,7 @@ def _curved_candidates(
     found = _straight_candidates(
         curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
     )
-    i_point, i_row, i_piece, param, t, on_surface, normal, mirrored, moves = found
+    i_point, i_row, i_piece, param, t, on_surface, normal, mirrored, moves, lines, samples, spacing = found
     distance = onp.linalg.norm(points[i_point] - on_surface, axis=-1)
     ### The closest of the pieces, and which pieces can be over the smooth surface's closest point
     best = onp.full(len(points), onp.inf)
@@ -1750,7 +1755,16 @@ def _curved_candidates(
     lo_t, hi_t = j / cells, (j + 1) / cells
     t = lo_t + t[polish] / cells
     param = param[polish]
-    lo_c, hi_c = lo[i_section, i_piece], hi[i_section, i_piece]
+    ### In p: the samples whose lines can be within the piece's distance plus twice its bound, and their neighbours
+    rows = i_row[polish]
+    near = (lines[i_point, rows, i_piece] - spacing[rows, i_piece][:, None]
+            <= (distance[polish] + 2 * slack[rows])[:, None])
+    k = onp.arange(_SAMPLES)
+    first_k = onp.maximum(onp.min(onp.where(near, k, _SAMPLES), axis=1) - 1, 0)
+    last_k = onp.minimum(onp.max(onp.where(near, k, -1), axis=1) + 1, _SAMPLES - 1)
+    first_k, last_k = onp.minimum(first_k, last_k), onp.maximum(first_k, last_k)
+    lo_c = onp.minimum(samples[rows, i_piece, first_k], param)
+    hi_c = onp.maximum(samples[rows, i_piece, last_k], param)
     q = points[i_point]
     c, v, d = _gather_curve(curve, coefficients, values, data, i_section, i_piece)
 

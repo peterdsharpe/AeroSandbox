@@ -981,6 +981,51 @@ def test_smooth_loft_finds_the_closest_point():
     assert c_wing.signed_distance(in_the_bend) == pytest.approx(
         c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
     )
+    ### A long interval that bends back inward after a short one: points on the surface (vertices of its pieces)
+    tight = asb.Wing(
+        symmetric=True,
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca0008"))
+            for le, c, twist in [([0, 0, 0], 1, 2), ([0.1, 2, 0], 0.8, 0), ([0.15, 2.05, 0.05], 0.6, 0), ([0.2, 1.2, 0.6], 0.4, -3)]
+        ],
+    )
+    on_tight = onp.array([[0.33503718, -2.02948538, 0.04208622], [0.8965, -2.0042, -0.0006]])  # Were -2.2e-3, -1.8e-3
+    assert onp.all(onp.abs(tight.signed_distance(on_tight)) < 3e-5)
+
+
+def test_smooth_loft_sag_bounds(monkeypatch):
+    """The bound of how far the curved surface is from its straight pieces holds, and is not far above it."""
+    import aerosandbox.geometry._signed_distance as sd
+
+    lofts = {}
+    original = sd.signed_distance_to_loft
+
+    def keep(points, loft, split_ends=False):
+        lofts[len(lofts)] = loft
+        return original(points, loft, split_ends)
+
+    monkeypatch.setattr(sd, "signed_distance_to_loft", keep)
+    for part in (_smooth_fuselage(), _smooth_wing()):
+        part.signed_distance(onp.zeros((1, 3)))
+    for loft in lofts.values():
+        curve, curves = loft.curve, loft.curves
+        first = curves.ends()[0]
+        data = first if curve.shared else curves.xsec_data()
+        lo, hi = curves.ranges(first)
+        bounds = sd._sag_bounds(curve, curves, curve.coefficients, curve.values, data, 4)
+        for i in onp.flatnonzero(curve.curved):
+            for j in range(4):
+                p, s = onp.meshgrid(onp.linspace(0, 1, 40), onp.linspace(0, 1, 11), indexing="ij")
+                for piece in range(first.shape[1]):
+                    param = lo[i, piece] + p.ravel() * (hi[i, piece] - lo[i, piece])
+                    gathered = sd._gather_curve(
+                        curve, curve.coefficients, curve.values, data, onp.full(p.size, i), onp.full(p.size, piece)
+                    )
+                    X = sd._curved_patch(curve, curves, *gathered, param, (j + s.ravel()) / 4)[0].reshape(40, 11, 3)
+                    line = (1 - s[..., None]) * X[:, :1] + s[..., None] * X[:, -1:]
+                    sag = onp.linalg.norm(X - line, axis=-1).max()
+                    assert sag <= bounds[i, j] < 100 * sag + 1e-12
 
 
 def test_smooth_left_wings_in_both_orders():
