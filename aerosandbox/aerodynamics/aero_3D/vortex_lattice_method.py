@@ -1135,13 +1135,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         Place the chordwise nodes of the strip behind a cross-section on the hinge lines of its control surfaces.
 
         Each hinge line moves the node of `chordwise_spacing_function` that is nearest to it onto it, deflected or not,
-        but not the leading or the trailing edge; the nodes between it and the next node that stays (or the next hinge's)
-        move in proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink
+        but not the leading or the trailing edge; the nodes between it and these (or the node of another hinge) move in
+        proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink
         as a hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves
         is decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by
         the same formula, with the index traced. The camber of an `Airfoil` given by coordinates is piecewise linear
         between them, so the results have small kinks where a node passes one (about 2% of the slope by the hinge's x on
-        a NACA 4412 of 399 points); a `KulfanAirfoil` has none.
+        a NACA 4412 of 399 points); a `KulfanAirfoil` has none. A hinge within about 1e-4 of the chord of the leading or
+        the trailing edge, or of another hinge, makes a panel too short for the vortex cores of the lattice, and the
+        results wrong (CL 0.40 against 0.18 with a hinge at 0.99999 on a test wing): bound the hinges away from there.
 
         A hinge deflects the fraction of each panel behind it instead, as in AVL, with one panel per strip, at 0 or 1
         (or beyond), and where a hinge before it in `control_surfaces` has the same nearest node; unless that is at the
@@ -1181,12 +1183,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         moves, whole = [], []  # Of each hinge: whether it moves a node, and whether it deflects whole panels
         for m, h in enumerate(hinges):
             moves.append(k[m] > 0)
-            same_place = False
+            same_place = False  # As a hinge before it that moves a node
             for i in range(m):
                 moves[m] = moves[m] & (k[i] != k[m])
                 difference = np.known_value(h - hinges[i])
-                same_place = same_place | (difference is not None and difference == 0)
-            whole.append(moves[m] | (same_place & (k[m] > 0)))
+                if difference is not None and difference == 0:
+                    same_place = same_place | moves[i]
+            whole.append(moves[m] | same_place)
 
         def is_false(a) -> bool:
             return np.library_of(a) is None and not a
