@@ -957,6 +957,8 @@ def _precision(*arrays):
     eps = onp.finfo(float).eps
     for x in arrays:
         dtype = getattr(x, "dtype", None)
+        if dtype is None:
+            continue  # A number, or a variable of an `Opti`: float64
         try:
             eps = max(eps, float(onp.finfo(dtype).eps))
         except (TypeError, ValueError):
