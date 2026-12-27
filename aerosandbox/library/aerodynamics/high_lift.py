@@ -648,7 +648,7 @@ def _find_maximum_of_lift(
         alphas = new_alphas
     if is_numbers:
         best = onp.argmax(onp.stack(values_at), axis=0)
-        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), best[None], axis=0)[0]  # noqa: E731
+        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), best[None], axis=0)[0]
         return pick(last_alphas), pick(values_at)
     inside = join([(a > lowest) & (a < highest) for a in alphas])
     alphas = split(
