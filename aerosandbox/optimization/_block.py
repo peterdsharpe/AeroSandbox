@@ -31,8 +31,9 @@ def _einsum(subscripts: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     `np.einsum()` of two factors, where a zero times anything is 0, as in the models: a slope of an output that the
     optimizer does not ask for may be infinite or NaN. Only then are the products formed one by one.
     """
-    if np.isfinite(a).all() and np.isfinite(b).all():
-        return np.einsum(subscripts, a, b)
+    result = np.einsum(subscripts, a, b)
+    if np.isfinite(result).all():
+        return result
     inputs, output = subscripts.split("->")
     each = "".join(dict.fromkeys(inputs.replace(",", "")))  # Each index once: the products, before the sum
     products = np.einsum(f"{inputs}->{each}", a, b)
