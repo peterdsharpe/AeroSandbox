@@ -73,7 +73,7 @@ class _WingPanels:
     is_bridge: Array
     width: Array
     normal: Array
-    bridge_share_alone: Scalar | None  # Before a junction at its root took the bridge away
+    bridge_share_alone: Scalar  # Before a junction at its root took the bridge away
 
     def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int):
         qc, chords, positions = p["quarter_chords"], p["chords"], p["positions"]
@@ -118,7 +118,7 @@ class _WingPanels:
         if wing.symmetric:  # Both sides have the same positions
             rows, columns = groups[0]
             hat = _hat_weights(middle_positions, strips["position"][columns])
-            weights = [hat @ _placement(c, n_strips).T for _, c in groups]
+            of_sides = [hat @ _placement(c, n_strips).T for _, c in groups]
         else:
 
             def weights_of(groups: list) -> Array:
@@ -141,7 +141,7 @@ class _WingPanels:
             left = np.concatenate([edges[:-1], mirrored[1:]])
             right = np.concatenate([edges[1:], mirrored[:-1]])
             chord = np.concatenate([chord, chord])
-            weights = np.concatenate(weights)
+            weights = np.concatenate(of_sides)
             # A bridge across the gap at the root, with the mean circulation of both roots (fading out for vertical
             # surfaces such as twin fins). At zero gap, it has no effect.
             left = np.concatenate([left, wide(qc[0] * np.array([1, -1, 1]))])
@@ -428,7 +428,7 @@ class AirplaneWake:
             pn.normal = normal * tall(1 - is_bridge) + tall(is_bridge) * np.array([0.0, 0.0, 1.0])
         self.groups, junction, root_touch = _junctions(panels)
         for pn, touches in zip(panels, root_touch):
-            pn.bridge_share_alone = getattr(pn, "bridge_share", None)  # Only symmetric wings have a bridge
+            pn.bridge_share_alone = getattr(pn, "bridge_share", 0.0)  # Only symmetric wings have a bridge
             if pn.bridge_row is not None and not are_known_to_be_equal(touches, 0.0):
                 # A root that joins another wing sheds its circulation into it: no bridge across the gap
                 pn.bridge_share = pn.bridge_share * (1 - touches)
