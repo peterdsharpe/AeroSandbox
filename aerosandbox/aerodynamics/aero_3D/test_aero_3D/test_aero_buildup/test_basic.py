@@ -2874,3 +2874,37 @@ def test_fin_off_the_plane_of_symmetry_on_a_tail():
     ).run()
     assert aero["CY"] == pytest.approx(-0.0583, rel=0.12)
     assert aero["Cl"] == pytest.approx(-0.00379, rel=0.12)
+
+
+def _tail_and_fin(y_fin=0.0, twist_deg=0.0, taper=1.0, v=lambda x: x):
+    """A tail with a fin on it, as in `test_fin_off_the_plane_of_symmetry_on_a_tail`; `v` makes the fin's chord a variable."""
+    airfoil = asb.Airfoil("naca0010")
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, twist_deg=twist_deg, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0, 1, 0], chord=0.5 * taper, twist_deg=twist_deg, airfoil=airfoil),
+        ],
+    )
+    fin = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y_fin, 0], chord=v(0.5), airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.15, y_fin, 0.6], chord=0.35, airfoil=airfoil),
+        ]
+    )
+    return asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+
+
+def test_fin_on_the_root_of_a_twisted_tail():
+    """
+    A fin on the plane of symmetry sits on the root of a symmetric tail exactly, whatever the tail's twist or taper
+    (`trefftz_wake._tee_layouts`), and its root vortex and the tail's are on each other. A twisted root's quarter chord is
+    above or below the fin's root, and without this, the two vortices were a near-singular pair: on a tail with -1 degree
+    of twist, the fin's side force in sideslip was 15% off the flat tail's, and with 8 / 16 / 32 / 64 panels per side it
+    jumped between 1.15, 0.78, 1.30 and 0.44 times the flat tail's (which converges, as the twisted tails now do).
+    """
+    op = asb.OperatingPoint(velocity=40, beta_deg=5)
+    flat = asb.AeroBuildup(_tail_and_fin(), op).run()
+    for twist_deg, taper in ((-1.0, 1.0), (-1.0, 0.6), (2.0, 0.6)):
+        aero = asb.AeroBuildup(_tail_and_fin(twist_deg=twist_deg, taper=taper), op).run()
+        assert aero["CY"] == pytest.approx(flat["CY"], rel=0.02)

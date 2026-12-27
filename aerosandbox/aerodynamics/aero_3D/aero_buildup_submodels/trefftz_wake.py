@@ -1160,9 +1160,15 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
     the wing's at the end in the other's (`_tees_at_vertices`): a moved vertex would leave a narrow panel there, and a
     fin's lowest collocation points would see the root's vortex next to it. (Where the end is at the vertex there, x = 0,
     this is today's layout.)
+    Where a T on a symmetric wing's root sits is decided by symmetry: an end on the plane of symmetry is at the root
+    exactly (u_f = 0), whatever the wing's twist, taper or dihedral, with its vortices moved there as next to any end. (A
+    twisted root's quarter chord is off the fin's root in z: the two vortices were a near-singular pair of about 5e-4 of
+    the chord, and a central fin's side force on a tail of -1 degree of twist jumped by a factor of 3 with the number of
+    panels.) The same layout holds on both sides of the root, so the results are C-infinity there; for a flat tail the
+    moves change nothing.
     A wing drawn from tip to tip counts from its middle, as a symmetric wing does, with both sides' vertices moved: so
     both drawings have the same panels. Returns the two layouts ({wing: [(vertex, u), ...]}, or {wing: "first" or "last"} for today's layout with the vortices at
-    the vertices) and w; None without a T, or with the end at a vertex of today's panels (x = 0). Only for today's
+    the vertices) and w; None without a T. Only for today's
     (plain) panels of a wing whose vertices and ends are numbers (with geometry variables, today's layout stays), and one
     T per airplane, the first found (more would need 2^n layouts; twin fins on a symmetric tail are one).
     """
@@ -1189,16 +1195,20 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
                 if not np.is_number(end):
                     continue
                 end = onp.asarray(end, dtype=float).ravel()
-                if symmetric:
-                    end = end * onp.array([1.0, onp.sign(end[1]) or 1.0, 1.0])
-                # Its place along this wing: on the nearest panel, in the y-z plane
-                a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
-                t = onp.clip(onp.sum((end[1:] - a) * d, axis=1) / (onp.sum(d**2, axis=1) + 1e-300), 0, 1)
-                p = int(onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1)))
-                fraction = (positions[p] + t[p] * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
-                u_f = float(pn.angle_of(fraction))
-                if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
-                    u_f = abs(2 * u_f - 1)
+                if symmetric and end[1] == 0:
+                    u_f = 0.0  # On the plane of symmetry: at the root
+                else:
+                    if symmetric:
+                        end = end * onp.array([1.0, onp.sign(end[1]) or 1.0, 1.0])
+                    # Its place along this wing: on the nearest panel, in the y-z plane
+                    a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
+                    t = onp.clip(onp.sum((end[1:] - a) * d, axis=1) / (onp.sum(d**2, axis=1) + 1e-300), 0, 1)
+                    p = int(onp.argmin(onp.sum((a + t[:, None] * d - end[1:]) ** 2, axis=1)))
+                    fraction = (positions[p] + t[p] * (positions[p + 1] - positions[p]) - positions[0]) / (positions[-1] - positions[0])
+                    u_f = float(pn.angle_of(fraction))
+                    if pn.two_halves:  # From the middle, as for the side of a symmetric wing; both sides' vertices move
+                        u_f = abs(2 * u_f - 1)
+                if pn.two_halves:
                     move = lambda v: {i: [(n + v, (1 + u_f) / 2), (n - v, (1 - u_f) / 2)]}
                 else:
                     move = lambda v: {i: [(v, u_f)]}
@@ -1210,8 +1220,6 @@ def _tee_layouts(plain: "_Wake") -> tuple[dict, dict, float] | None:
                     layouts = (move(n - 1), {i: "last"}, _flat_step(6 * x - 4))
                 else:
                     layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
-                if x == 0.0:
-                    return None  # At a vertex of today's panels (as a fin on the root of a symmetric tail)
                 return layouts[0], layouts[1], float(layouts[2])
     return None
 
