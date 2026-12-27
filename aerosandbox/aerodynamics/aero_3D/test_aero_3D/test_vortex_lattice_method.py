@@ -320,7 +320,10 @@ def test_operating_point_with_an_array_of_length_1(
 
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
-    """The analysis computes the influences at the collocation points and at the vortices only once."""
+    """
+    The analysis computes the influences at the collocation points and at the vortices only once, and keeps them only
+    while it runs: they would make the analysis large in memory and in files.
+    """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method as module
 
     calls = []
@@ -330,13 +333,53 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
         "calculate_induced_velocity_horseshoe",
         lambda **kwargs: calls.append(1) or original(**kwargs),
     )
-    asb.VortexLatticeMethod(
+    vlm = asb.VortexLatticeMethod(
         _airplane_with_tail(),
         asb.OperatingPoint(velocity=20),
         spanwise_resolution=1,
         chordwise_resolution=1,
-    ).run_with_stability_derivatives()
+    )
+    vlm.run_with_stability_derivatives()
     assert len(calls) == 2
+    assert "_influences" not in vars(vlm)
+    vlm.run()
+    assert "_influences" not in vars(vlm)
+
+
+def test_stability_derivatives_of_numbers_in_one_run(monkeypatch):
+    """For numbers, one run gives the derivatives and the results, and sets the attributes as `run()` does."""
+
+    def analyze():
+        return asb.VortexLatticeMethod(
+            _airplane_with_tail(),
+            asb.OperatingPoint(
+                velocity=20, alpha_deg=onp.array([0.0, 5.0]), beta_deg=2
+            ),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+        )
+
+    plain = analyze()
+    expected = plain.run()
+    runs = []
+    original = asb.VortexLatticeMethod.run
+    monkeypatch.setattr(
+        asb.VortexLatticeMethod, "run", lambda self: runs.append(1) or original(self)
+    )
+    vlm = analyze()
+    aero = vlm.run_with_stability_derivatives()
+    assert len(runs) == 1
+    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L"]:
+        assert aero[key] == pytest.approx(expected[key], rel=1e-13, abs=1e-13), key
+    assert type(aero["F_g"]) is type(expected["F_g"])  # A vector of results
+    for i in range(3):
+        assert aero["F_g"][..., i] == pytest.approx(expected["F_g"][..., i], rel=1e-13)
+    for name in ["vortex_strengths", "forces_geometry", "moment_wind"]:
+        attribute = getattr(vlm, name)
+        assert not np._dual.contains(attribute), name
+        assert onp.asarray(attribute) == pytest.approx(
+            onp.asarray(getattr(plain, name)), rel=1e-13, abs=1e-13
+        ), name
 
 
 def _airplane_above_ground():
@@ -1173,3 +1216,48 @@ def test_analysis_saved_with_an_older_version():
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
     assert analysis.copy().calculate_streamlines().ndim == 3
+
+
+def test_symbolic_stability_derivatives_in_one_solve():
+    """
+    For variables, the strengths at the operating point and their derivatives by its changes come from one solve with
+    several right-hand sides, since the influence matrix does not depend on them. This equals the general way.
+    """
+    import casadi as cas
+    from collections import Counter
+
+    from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+        _StabilityDerivatives,
+    )
+
+    x = cas.MX.sym("x", 2)  # A chord and the angle of attack
+    airplane = _airplane_with_tail()
+    airplane.s_ref, airplane.c_ref, airplane.b_ref = 1.0, 0.5, 3.0
+    airplane.wings[0].xsecs[0].chord = x[0]
+    op_point = asb.OperatingPoint(
+        velocity=20, alpha_deg=x[1], beta_deg=3, p=0.2, q=0.1, r=-0.1
+    )
+
+    def analyze():
+        return asb.VortexLatticeMethod(
+            airplane, op_point, spanwise_resolution=1, chordwise_resolution=2
+        )
+
+    one_solve = analyze().run_with_stability_derivatives()
+    general = _StabilityDerivatives.run_with_stability_derivatives(analyze())
+    keys = [k for k in general if k[:2] in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
+    keys = [k for k in keys if len(k) <= 3] + ["x_np", "x_np_lateral"]
+    f = cas.Function("f", [x], [cas.vertcat(*[one_solve[k] for k in keys])])
+    g = cas.Function("g", [x], [cas.vertcat(*[general[k] for k in keys])])
+    for value in ([1.0, 3.0], [0.6, -2.0]):
+        assert f(value).full() == pytest.approx(g(value).full(), rel=1e-12, abs=1e-14)
+    solves = Counter(f.instruction_id(i) for i in range(f.n_instructions()))
+    assert solves[cas.OP_SOLVE] == 1
+
+    # The results come from the same graph as the derivatives, with the values of `run()`
+    run = analyze().run()
+    keys = ["CL", "CD", "CY", "Cl", "Cm", "Cn", "L", "D"]
+    f = cas.Function("f", [x], [cas.vertcat(*[one_solve[k] for k in keys])])
+    g = cas.Function("g", [x], [cas.vertcat(*[run[k] for k in keys])])
+    for value in ([1.0, 3.0], [0.6, -2.0]):
+        assert np.all(f(value).full() == g(value).full())

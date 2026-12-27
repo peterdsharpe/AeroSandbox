@@ -1,6 +1,7 @@
 from itertools import accumulate
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dual
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
     interpolation_matrix,
@@ -559,7 +560,12 @@ def _get_widths(y) -> list:
 
 
 def _is_zero(x) -> bool:
-    """Return whether a number, or all of an array, is known to be zero. For optimization variables, this is False."""
+    """
+    Return whether a number, or all of an array, is known to be zero. For optimization variables, and for numbers with
+    derivatives (see `aerosandbox.numpy._dual`), this is False.
+    """
+    if _dual.contains(x):
+        return False
     return x.is_zero() if np.is_symbolic(x) else bool(np.all(x == 0))
 
 
@@ -568,6 +574,10 @@ def _are_equal(a, b) -> bool:
     if a is b:
         return True
     if np.is_symbolic(getattr(a, "__dict__", a)) or np.is_symbolic(
+        getattr(b, "__dict__", b)
+    ):
+        return False
+    if _dual.contains(getattr(a, "__dict__", a)) or _dual.contains(
         getattr(b, "__dict__", b)
     ):
         return False

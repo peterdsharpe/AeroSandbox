@@ -256,10 +256,14 @@ class OperatingPoint(AeroSandboxObject):
         self_length = len(self)
 
         def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
+            try:
+                length = len(a)
+            except TypeError:  # Not a sequence, such as an array of no dimensions, which has `__len__` too
+                return a
+            if hasattr(a, "__getitem__"):
+                if length == 1:
                     return a[0]
-                elif len(a) == self_length:
+                elif length == self_length:
                     return a[index]
                 else:
                     try:

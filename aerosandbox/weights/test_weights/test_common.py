@@ -354,10 +354,12 @@ def test_load_in_new_session(tmp_path):
 # analysis, should inherit from `asb.AeroSandboxObject` instead.
 _NOT_OBJECTS = {
     "BlackBox",
+    "Dual",  # In `aerosandbox.numpy._dual`, as `NoValue`
     "Figure3D",
     "GFG",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
+    "NoValue",
     "NaturalUnivariateSpline",
     "Version5Warning",
     "Opti",
@@ -1498,11 +1500,11 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
     ).run()
     assert "wing_aero" not in aero and "wing_aero" not in list(aero)
     with pytest.warns(Version5Warning, match="`wing_aero` is now `wing_aero_components`"):
-        assert aero["wing_aero"].L == 1375.8957476582427
+        assert aero["wing_aero"].L == pytest.approx(1375.8957476582427, rel=1e-12)
     assert sum(c.L for c in aero["wing_aero_components"]) == pytest.approx(aero["L"])
     for copy in (aero.copy(), asb.Opti().solve(verbose=False)(aero)):  # Keep the old keys
         with pytest.warns(Version5Warning, match="`wing_aero` is now"):
-            assert copy["wing_aero"].L == 1375.8957476582427
+            assert copy["wing_aero"].L == pytest.approx(1375.8957476582427, rel=1e-12)
 
     state = asb.OperatingPoint(alpha_deg=5).state
     assert "alpha" not in state

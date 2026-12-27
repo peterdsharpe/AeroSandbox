@@ -104,7 +104,10 @@ def test_results_in_all_axes_and_about_another_point(AnalysisClass):
         assert aero[coefficient] == pytest.approx(aero[load] / (qS * length))
     if AnalysisClass is asb.NonlinearLiftingLine:
         assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
-        for coefficient, load in (("CD_induced", "D_induced"), ("CD_profile", "D_profile")):
+        for coefficient, load in (
+            ("CD_induced", "D_induced"),
+            ("CD_profile", "D_profile"),
+        ):
             assert aero[coefficient] == pytest.approx(aero[load] / qS)
         assert aero["CL_over_CD"] == pytest.approx(aero["L"] / aero["D"])
 
@@ -149,14 +152,34 @@ def test_mirrored_airplane(AnalysisClass):
         (asb.VortexLatticeMethod, {}),
         (asb.VortexLatticeMethod, {"align_trailing_vortices_with_wind": True}),
         (asb.LiftingLine, {}),
+        (asb.NonlinearLiftingLine, {}),
     ],
-    ids=["VortexLatticeMethod", "with a wake along the wind", "LiftingLine"],
+    ids=[
+        "VortexLatticeMethod",
+        "with a wake along the wind",
+        "LiftingLine",
+        "NonlinearLiftingLine",
+    ],
 )
-def test_stability_derivatives_against_differences_of_run(AnalysisClass, options):
+def test_stability_derivatives_against_differences_of_run(
+    AnalysisClass, options, monkeypatch
+):
     """
-    All derivatives are per radian, where those by the rates are per radian of p b / (2 V), q c / (2 V) and
+    All derivatives are exact, per radian, where those by the rates are per radian of p b / (2 V), q c / (2 V) and
     r b / (2 V). About the neutral points, there is (almost) no moment due to angle of attack or sideslip.
     """
+    if (
+        AnalysisClass is asb.NonlinearLiftingLine
+    ):  # For differences, solve to the last digits
+        solve = asb.Opti.solve
+        options_of_ipopt = {"ipopt.tol": 1e-14, "ipopt.constr_viol_tol": 1e-14}
+        monkeypatch.setattr(
+            asb.Opti,
+            "solve",
+            lambda self, *args, options=None, **kwargs: solve(
+                self, *args, options={**(options or {}), **options_of_ipopt}, **kwargs
+            ),
+        )
     airplane, state = make_airplane(), {"alpha_deg": 3, "beta_deg": 2}
     aero = analyze(
         AnalysisClass, airplane, **state, **options
@@ -164,7 +187,7 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
 
     radians = {"alpha_deg": 180 / np.pi, "beta_deg": 180 / np.pi}
     radians |= {"p": 2 * 20 / 8, "q": 2 * 20 / 0.8, "r": 2 * 20 / 8}
-    step = 1e-4
+    step = 1e-6
     for name, radian in radians.items():
         ahead, behind = [
             analyze(
@@ -178,8 +201,8 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
         for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
             difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
             assert aero[coefficient + name[0]] == pytest.approx(
-                difference, rel=0.002, abs=0.002
-            ), coefficient + name[0]
+                difference, rel=1e-6, abs=1e-9
+            ), (coefficient + name[0])
 
     about_neutral_point, about_lateral_neutral_point = [
         analyze(
@@ -194,6 +217,126 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
     assert about_lateral_neutral_point["Cnb"] == pytest.approx(
         0, abs=1.1 * moment_of_drag
     )
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, *ANALYSES])
+def test_derivatives_of_numbers_with_derivatives_and_of_casadi_agree(AnalysisClass):
+    """
+    The stability derivatives come from numbers that carry their derivatives (`aerosandbox.numpy._dual`), and CasADi's
+    derivatives are those of the same function: on each test airplane, with and without flaps, at one operating point
+    and at several (only `AeroBuildup` and `VortexLatticeMethod` take several).
+    """
+    import copy
+
+    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries import (
+        conventional,
+        vanilla,
+    )
+
+    options = {"spanwise_resolution": 2} if AnalysisClass is not asb.AeroBuildup else {}
+    if AnalysisClass is asb.VortexLatticeMethod:
+        options["chordwise_resolution"] = 3
+    states = [{}, {"alpha_deg": 5, "beta_deg": -3, "p": 0.3, "q": -0.2, "r": 0.1}]
+    if AnalysisClass in (asb.AeroBuildup, asb.VortexLatticeMethod):
+        states.append(
+            {"alpha_deg": np.array([0, 4, 8]), "beta_deg": np.array([0, 2, -2])}
+        )
+    radians = {"alpha_deg": 1.0, "beta_deg": 2.0, "p": 3.0, "q": 4.0, "r": 5.0}
+    coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
+
+    for airplane in (conventional.airplane, vanilla.airplane):
+        with_flaps = copy.deepcopy(airplane)
+        with_flaps.wings[0].xsecs[0].control_surfaces = [
+            asb.ControlSurface(deflection_deg=10, hinge_point=0.7)
+        ]
+        for plane, state in [(a, s) for a in (airplane, with_flaps) for s in states]:
+            analysis = AnalysisClass(
+                plane, asb.OperatingPoint(velocity=20, **state), **options
+            )._sharing_geometry()
+            analysis.run()
+            dual = analysis._get_dual_derivatives(coefficients, radians)
+            exact, _ = analysis._get_derivatives(coefficients, radians)
+            for name in radians:
+                for key in coefficients:
+                    assert np.ravel(dual[name][key]) == pytest.approx(
+                        np.ravel(exact[name][key]), rel=1e-10, abs=1e-12
+                    ), (plane.name, state, key + name[0])
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.LiftingLine])
+def test_stability_derivatives_with_a_transition(AnalysisClass):
+    """
+    `n_crit` and the forced transitions reach every run of the stability derivatives: that on numbers with derivatives,
+    CasADi's, and those at changed operating points.
+    """
+    options = {"model_size": "medium"} if AnalysisClass is asb.LiftingLine else {}
+    state = {"velocity": 10, "alpha_deg": 3, "beta_deg": 2}
+    radians = {"alpha_deg": 1.0, "beta_deg": 1.0, "q": 1.0}
+    coefficients = ["CL", "CD", "Cm"]
+
+    def analyze(alpha_deg=3, **transition):
+        return AnalysisClass(
+            make_single_wing(),
+            asb.OperatingPoint(**{**state, "alpha_deg": alpha_deg}),
+            **options,
+            **transition,
+        )
+
+    transition = {"n_crit": 5.0, "xtr_upper": 0.5}
+    aero = analyze(**transition).run_with_stability_derivatives(beta=False, p=False)
+    default = analyze().run_with_stability_derivatives(beta=False, p=False)
+    assert aero["CDa"] != pytest.approx(default["CDa"], rel=1e-3)
+
+    step = 1e-6
+    ahead, behind = [
+        analyze(3 + sign * step * 180 / np.pi, **transition).run() for sign in (1, -1)
+    ]
+    for coefficient in coefficients:
+        difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
+        assert aero[coefficient + "a"] == pytest.approx(
+            difference, rel=1e-6, abs=1e-9
+        ), coefficient
+
+    analysis = analyze(**transition)._sharing_geometry()
+    analysis.run()
+    dual = analysis._get_dual_derivatives(coefficients, radians)
+    exact, _ = analysis._get_derivatives(coefficients, radians)
+    for name in radians:
+        for key in coefficients:
+            assert dual[name][key] == pytest.approx(
+                exact[name][key], rel=1e-10, abs=1e-12
+            ), (key + name[0])
+
+
+def test_stability_derivatives_by_a_variable_n_crit():
+    """With `n_crit` a variable of an `Opti`, a stability derivative has exact derivatives by it."""
+    import casadi as cas
+
+    opti = asb.Opti()
+    n_crit = opti.variable(init_guess=6)
+
+    def get_CDa(n_crit):
+        return asb.AeroBuildup(
+            make_single_wing(),
+            asb.OperatingPoint(velocity=10, alpha_deg=3),
+            n_crit=n_crit,
+        ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["CDa"]
+
+    CDa = get_CDa(n_crit)
+    [symbol] = cas.symvar(n_crit)  # The variable may be scaled
+    f = cas.Function(
+        "f",
+        [symbol],
+        [n_crit, cas.jacobian(CDa, symbol) / cas.jacobian(n_crit, symbol)],
+    )
+    value = float(f(0.0)[0])
+    symbol_at_6 = (6.0 - value) / (float(f(1.0)[0]) - value)
+    n_crit_value, slope = f(symbol_at_6)
+    assert float(n_crit_value) == pytest.approx(6.0)
+    step = 1e-5
+    difference = (get_CDa(6 + step) - get_CDa(6 - step)) / (2 * step)
+    assert abs(difference) > 1e-4
+    assert float(slope) == pytest.approx(difference, rel=1e-5)
 
 
 def make_single_wing() -> asb.Airplane:

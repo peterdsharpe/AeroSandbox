@@ -1,9 +1,22 @@
+import warnings
 from typing import Any, Callable, Sequence
+
+import casadi as cas
 
 import numpy as _onp
 
 import aerosandbox.numpy as np
-from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.numpy import _dual
+from aerosandbox.aerodynamics import (
+    AVL,
+    AeroBuildup,
+    LiftingLine,
+    NonlinearLiftingLine,
+    VortexLatticeMethod,
+)
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _get_own_airfoil_method,
+)
 from aerosandbox.common import ImplicitAnalysis, _VectorList
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Vectorizable
@@ -236,7 +249,39 @@ class Trim(ImplicitAnalysis):
                 [_onp.broadcast_to(error, (n,)) for error in errors], axis=1
             )
 
+        has_warned = False
+        functions = {}  # CasADi's Jacobian, made once
+
         def get_jacobian(x, errors):
+            nonlocal has_warned
+            if not isinstance(analysis, (AVL, NonlinearLiftingLine)):
+                try:
+                    return self._get_jacobian(airplane, op_point, unknowns, x)
+                except (
+                    Exception
+                ):  # Such as `_dual.NoValue`, for code that needs plain numbers
+                    pass
+                try:
+                    return self._get_jacobian(
+                        airplane, op_point, unknowns, x, "casadi", functions
+                    )
+                except Exception as error:
+                    method = _get_own_airfoil_method(error)
+                    if method is None and type(analysis) in (
+                        AeroBuildup,
+                        LiftingLine,
+                        VortexLatticeMethod,
+                    ):  # These have exact derivatives, unless an airfoil's own method needs numbers
+                        raise
+                    if method is not None and not has_warned:
+                        has_warned = True
+                        warnings.warn(
+                            f"{method} needs numbers, so finite differences give the Jacobian of `Trim`; write it "
+                            "with np.where() for an exact one.",
+                            stacklevel=4,
+                        )
+            # Differences for black boxes: AVL, `NonlinearLiftingLine`, whose solver needs numbers, or an airfoil's
+            # own method that needs numbers
             step = 0.01  # [deg]; large enough for AVL, whose output is rounded
             return _onp.stack(
                 [
@@ -251,10 +296,10 @@ class Trim(ImplicitAnalysis):
         # rejected steps, Broyden's method updates the Jacobian, which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
         errors = get_errors(x)
+        analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
         jacobian = get_jacobian(x, errors)
         damping = _onp.full(n, 1e-6)
         initial_lift_slope = jacobian[:, 0, 0]
-        analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
         tolerance = 3e-5 if isinstance(analysis, AVL) else 1e-6  # AVL rounds its output
 
         if self.controls and _onp.all(
@@ -291,7 +336,9 @@ class Trim(ImplicitAnalysis):
             is_better = get_size(new_errors) < 0.99 * get_size(errors)
             jacobian = jacobian + (
                 (new_errors - errors)[:, :, None] - jacobian @ step[:, :, None]
-            ) @ step[:, None, :] / (_onp.sum(step**2, axis=1) + 1e-30).reshape(-1, 1, 1)
+            ) @ step[:, None, :] / (_onp.sum(step**2, axis=1) + 1e-30).reshape(
+                -1, 1, 1
+            )
             x = _onp.where(is_better[:, None], new_x, x)
             errors = _onp.where(is_better[:, None], new_errors, errors)
             damping = _onp.where(is_better, damping / 10, damping * 10)
@@ -331,6 +378,59 @@ class Trim(ImplicitAnalysis):
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
             )
+
+    def _get_jacobian(
+        self,
+        airplane: Airplane,
+        op_point: OperatingPoint,
+        unknowns: list[str],
+        x: _onp.ndarray,
+        method: str = "dual",
+        functions: dict | None = None,
+    ) -> _onp.ndarray:
+        """
+        Get the derivatives of the errors by the unknowns, exact, of the shape (operating point, error, unknown).
+
+        With `method="dual"`, by one run on numbers with their derivatives (see `aerosandbox.numpy._dual`). With
+        `method="casadi"`, by CasADi's forward mode, at changes that stand for zeros. Each direction changes one unknown
+        at all operating points, which are independent. This sets the state, so set it again afterwards. CasADi's
+        Jacobian is a function of x, which is kept in `functions`, if given, for the next calls.
+        """
+        n, m = len(x), len(unknowns)
+        if method == "casadi" and functions:
+            return functions["jacobian"](x)
+        if method == "dual":
+            changes = [_dual.make(0.0, direction) for direction in _onp.eye(m)]
+            inputs = x
+        else:
+            changes = cas.MX.sym("changes", m)
+            inputs = cas.MX.sym("x", n, m)
+        self._set_state(
+            airplane,
+            op_point,
+            {
+                name: (inputs[:, i] if n > 1 else inputs[0, i]) + changes[i]
+                for i, name in enumerate(unknowns)
+            },
+        )
+        errors = self._get_errors()
+        if method == "dual":
+            return _onp.stack(
+                [
+                    _onp.broadcast_to(_dual.tangent_of(e, m).reshape(m, -1), (m, n))
+                    for e in errors
+                ],
+                axis=1,
+            ).transpose(2, 1, 0)
+        errors = cas.vertcat(*[cas.MX(e) * cas.DM.ones(n) for e in errors])
+        jacobian = cas.jtimes(errors, changes, cas.DM.eye(m))
+        jacobian = cas.Function("jacobian", [inputs, changes], [jacobian])
+        get = lambda x: (
+            _onp.array(jacobian(x, _onp.zeros(m))).reshape(-1, n, m).transpose(1, 0, 2)
+        )
+        if functions is not None:
+            functions["jacobian"] = get
+        return get(x)
 
     def _set_state(
         self,
@@ -433,7 +533,9 @@ class Trim(ImplicitAnalysis):
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
-                np.is_symbolic(value) or _onp.asarray(value).dtype.kind in "fi"
+                np.is_symbolic(value)
+                or _dual.contains(value)
+                or _onp.asarray(value).dtype.kind in "fi"
             ) and np.length(value) in (1, 3)
 
         def stack(values):

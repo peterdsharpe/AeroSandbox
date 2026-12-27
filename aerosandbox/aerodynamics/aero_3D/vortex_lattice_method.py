@@ -1,5 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
+import casadi as cas
+import functools
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _VECTORS, _vector
@@ -28,6 +30,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
+    _differentiate,
 )
 from itertools import pairwise
 from typing import Any, Callable
@@ -327,9 +330,115 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
-        self._make_lattice()
+        if not self._has_lattice:
+            self._make_lattice()
         [solution] = self._solve([self.op_point])
         return self._save_solution(solution)
+
+    # Whether the vortex lattice is already made: for the stability derivatives, see `_changed_by()`
+    _has_lattice = False
+
+    # For symbolic stability derivatives: the changes of the operating point, and the solutions for them. See
+    # `_solve_for_strengths()`.
+    _changes_in_one_solve = None
+
+    # The influences at the panels, while `run_with_stability_derivatives()` runs: see `_compute_influences_on_panels()`
+    _influences = None
+
+    @functools.wraps(_StabilityDerivatives.run_with_stability_derivatives)
+    def run_with_stability_derivatives(
+        self, alpha=True, beta=True, p=True, q=True, r=True
+    ) -> dict[str, Any]:
+        radians = self._get_radians(alpha, beta, p, q, r)
+        self._influences = {}  # Shared with the copies at changed operating points
+        if radians and not self.align_trailing_vortices_with_wind:
+            self._changes_in_one_solve = dict(
+                radians=radians,
+                changes=cas.MX.sym("changes", len(radians)),
+                op_point=self.op_point,
+                solutions={},
+            )
+        try:
+            return super().run_with_stability_derivatives(alpha, beta, p, q, r)
+        finally:
+            self.__dict__.pop("_changes_in_one_solve", None)
+            self.__dict__.pop("_influences", None)
+
+    def _solve_for_strengths(
+        self, AIC, right_hand_sides, columns, get_freestream_influences: Callable
+    ):
+        """
+        Solve for the vortex strengths. For symbolic stability derivatives, where the influence matrix A depends on the
+        geometry only, this solves for the derivatives of the strengths x = A^-1 b by the changes of the operating
+        point, A^-1 db, in the same solve: as more right-hand sides. The run at the changed operating point then has the
+        strengths x + A^-1 db * changes, whose value and first derivatives by the changes, at zero, are exact.
+        """
+        plan = self._changes_in_one_solve
+        key = tuple(columns)
+        is_at_changes = plan is not None and key in plan["solutions"]
+        is_at_point = plan is not None and self.op_point is plan["op_point"]
+        if not (is_at_changes or is_at_point) or not np._is_symbolic(
+            [AIC, right_hand_sides]
+        ):
+            return np.linalg.solve(AIC, right_hand_sides)
+        changes, m = plan["changes"], right_hand_sides.shape[1]
+        if is_at_point:  # The run at the operating point
+            changed = self._changed_by(plan["radians"], changes).op_point
+            b = cas.vec(-get_freestream_influences(changed)[:, columns])
+            zeros = cas.DM.zeros(changes.shape)
+            changes_of_b = [
+                cas.reshape(
+                    cas.graph_substitute(
+                        cas.jtimes(b, changes, cas.DM(direction)), [changes], [zeros]
+                    ),
+                    AIC.shape[0],
+                    m,
+                )
+                for direction in np.eye(len(plan["radians"]))
+            ]
+            solution = np.linalg.solve(
+                AIC, cas.horzcat(right_hand_sides, *changes_of_b)
+            )
+            plan["solutions"][key] = solution
+            return solution[:, :m]
+        solution = plan["solutions"][key]  # The run at the changed operating point
+        return solution[:, :m] + sum(
+            solution[:, (i + 1) * m : (i + 2) * m] * changes[i]
+            for i in range(changes.shape[0])
+        )
+
+    def _get_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]]:
+        """See `_StabilityDerivatives`, and `_solve_for_strengths()`."""
+        plan = self._changes_in_one_solve
+        if plan is None or not plan["solutions"]:
+            return super()._get_derivatives(coefficients, radians)
+        results = self._changed_by(radians, plan["changes"]).run()
+        return _differentiate(
+            [results[key] for key in coefficients],
+            coefficients,
+            radians,
+            plan["changes"],
+            results,
+        )
+
+    def _dual_run_gives_results(self) -> bool:
+        """See `_StabilityDerivatives`. This saves a run: the inputs of the solution are the lattice and the operating
+        point."""
+        if self.align_trailing_vortices_with_wind:
+            return False
+        self._make_lattice()
+        inputs = [x for key, x in vars(self).items() if key != "_changes_in_one_solve"]
+        return not np._is_symbolic(
+            [inputs, list(vars(self.op_point).values())], recursive=True
+        )
+
+    def _changed_by(self, radians: dict, changes) -> "VortexLatticeMethod":
+        """See `_StabilityDerivatives`. The copy keeps the lattice, unless the trailing vortices follow the wind."""
+        analysis = super()._changed_by(radians, changes)
+        analysis._has_lattice = not self.align_trailing_vortices_with_wind
+        return analysis
 
     def _make_lattice(self) -> None:
         """
@@ -603,23 +712,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         normals = _components(self.normal_directions)
 
         # The normal velocity of the freestream at each collocation point (rows), for all operating points
-        freestream_influences = np.concatenate(
-            [
-                sum(
-                    np.multiply(velocity, normal)
-                    for velocity, normal in zip(
-                        _compute_freestream_velocities(
-                            op_point,
-                            np.add(
-                                self.collocation_points, -wide(np.array(self.xyz_ref))
-                            ),
-                        ),
-                        normals,
-                    )
+        def get_freestream_influences(op_point):
+            return sum(
+                np.multiply(velocity, normal)
+                for velocity, normal in zip(
+                    _compute_freestream_velocities(
+                        op_point,
+                        np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+                    ),
+                    normals,
                 )
-                for op_point in op_points
-            ],
-            axis=1,
+            )
+
+        freestream_influences = np.concatenate(
+            [get_freestream_influences(op_point) for op_point in op_points], axis=1
         )
 
         ##### Calculate Vortex Strengths
@@ -657,7 +763,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
             if self.verbose:
                 print("Calculating vortex strengths...")
-            strengths = np.linalg.solve(AIC, -freestream_influences[:, columns])
+            strengths = self._solve_for_strengths(
+                AIC,
+                -freestream_influences[:, columns],
+                columns,
+                get_freestream_influences,
+            )
 
             # Calculate the induced velocity at the center of each bound leg, and the part of it that
             # the same wing (or one that is joined to it) induces
@@ -835,7 +946,14 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
         collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
         most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
+
+        For a Mach number that is a number, the influences are kept while `run_with_stability_derivatives()` runs, for
+        its runs at changed operating points.
         """
+        key = (id(points), mach)
+        kept = self._influences is not None and type(mach) in (float, int, np.float64)
+        if kept and key in self._influences:
+            return self._influences[key]
         distances = np.linalg.norm(
             np.cross(
                 self.collocation_points - self.vortex_centers, self.vortex_bound_leg
@@ -854,7 +972,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         cores["bound_solid_core_radius"] = np.minimum(
             tall(distances), cores["solid_core_radius"]
         )
-        return self._compute_influences(points, mach, cores)
+        influences = self._compute_influences(points, mach, cores)
+        if kept:
+            self._influences[key] = influences
+        return influences
 
     def _compute_influences(
         self,
@@ -1139,29 +1260,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 deflections.append(strip_deflections)
 
         return np.concatenate(deflections)
-
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """
-        Solve for all operating points together, since they share one influence matrix. (If the trailing
-        vortices follow the wind, they don't.) See `_StabilityDerivatives`.
-        """
-        uses_run_of_subclass = type(self).run is not VortexLatticeMethod.run
-        if uses_run_of_subclass or self.align_trailing_vortices_with_wind:
-            return super()._run_at(incremented_op_points)
-
-        self._make_lattice()
-        solutions = self._solve([self.op_point, *incremented_op_points.values()])
-
-        incremented_results = {}
-        for (name, op_point), solution in zip(
-            incremented_op_points.items(), solutions[1:]
-        ):
-            analysis = self.copy()
-            analysis.op_point = op_point
-            incremented_results[name] = analysis._save_solution(solution)
-        return self._save_solution(solutions[0]), incremented_results
 
     def get_induced_velocity_at_points(
         self,
