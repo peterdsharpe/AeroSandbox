@@ -245,8 +245,10 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
             result = getattr(np, name)(*args)
             expected = getattr(onp, name)(*[np.get_value(i) if np.is_symbolic(i) else i for i in args])
         y, total = cas.Function("y", [x], [to_casadi(result, flat=True), to_casadi(np.sum(result))])([2, -3])
-        onp.testing.assert_array_equal(onp.ravel(y), expected)
-        onp.testing.assert_array_equal(float(total), onp.sum(expected))  # (A sum leaves out the parts known to be zero.)
+        # Exact where it matters (zeros, inf, NaN); elsewhere CasADi's math library may differ from NumPy's in the last bit
+        ulps = {"rtol": 4 * onp.finfo(float).eps, "atol": 0}
+        onp.testing.assert_allclose(onp.ravel(y), expected, **ulps)
+        onp.testing.assert_allclose(float(total), onp.sum(expected), **ulps)  # (A sum leaves out the parts known to be zero.)
 
 
 def test_distances_of_all_pairs():
