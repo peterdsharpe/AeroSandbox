@@ -5,14 +5,16 @@ triangles: this picks their defaults (16 and 64).
 Three airplanes: a Sears-Haack body (length 10 m, radius 0.5 m: 0.0872 m^2 by its formula), a delta-wing airplane of
 sharp trailing edges with a 65-degree leading edge, and the worst case, a straight wing whose edges are supersonic.
 
-Results (D/q [m^2]; rows: roll angles, columns: 16, 32, 64, 128 terms):
+It prints D/q [m^2] for each number of roll angles (rows) and of terms (columns: 16, 32, 64, 128). Results:
 
-- Sears-Haack body: 0.0866 to 0.0872 at all resolutions and Mach numbers (the triangles have 0.7% less volume).
-- Delta wing at Mach 1.2, 1.6, 2.0: within 0.5% of the converged value from 16 roll angles on, for each number of
-  terms; 64 terms give 1% to 5% less than 128 (D_N - D_{N/2} is the estimate of that).
+- Sears-Haack body: 0.0867 to 0.0880, at all roll angles from 8 and all terms to 64, at Mach 1, 1.5 and 2 (the
+  triangles have 0.3% less volume). 128 terms give 0.5% more at Mach 1.5 and 2, and 7% more at Mach 1, where the kinks
+  between the cross-sections lie in the Mach planes.
+- Delta wing at Mach 1.2, 1.6, 2.0: 16 roll angles are within 0.7% of 64, for each number of terms; 64 terms give
+  1% to 5% less than 128, and 32 terms 1.5% to 5% less than 64 (so D_N - D_{N/2} estimates the error).
 - Straight wing: the drag of each roll angle has a peak, about c / (beta b) wide, where the Mach planes contain the
-  leading and trailing edges; the roll angles converge as 1 / n_roll_angles, so that it takes 256 for 6%. Its terms
-  converge from 32 on.
+  leading and trailing edges; the roll angles converge as 1 / n_roll_angles: 0.0408 at 64 angles, 0.0434 at 128 and
+  0.0447 at 256, against 0.046 of linear theory without the tips. Its terms converge from 32 on.
 """
 
 import numpy as onp

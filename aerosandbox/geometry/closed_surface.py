@@ -328,12 +328,13 @@ class ClosedSurface:
             area rule, with all roll angles alike.
         n_roll_angles : int
             The number of roll angles from -90 to 90 degrees. A resolution, whose default comes from a convergence test
-            (`studies/WaveDragAreaRule/convergence.py`): 16 angles are within 0.5% of 64 for a delta-wing airplane, and
+            (`studies/WaveDragAreaRule/convergence.py`): 16 angles are within 0.7% of 64 for a delta-wing airplane, and
             a body needs 1. A straight wing with supersonic edges needs many more: the drag has a peak, about chord /
             (beta * span) wide, where the Mach planes contain an edge, and converges as 1 / n_roll_angles.
         n_terms : int
             The number of terms of each series. A resolution, whose default comes from the same convergence test: 64
-            terms give 0.1% less drag than 128 for a Sears-Haack body, and 1% to 5% less for a delta-wing airplane.
+            terms give 0.6% less drag than 128 for a Sears-Haack body at Mach 1.5 and 2, and 1% to 5% less for a
+            delta-wing airplane from Mach 1.2 to 2.
             Fewer terms give less drag, and the drag with half as many terms tells how far it is from converged.
 
         Returns
