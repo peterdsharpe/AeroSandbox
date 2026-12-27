@@ -430,6 +430,8 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
     op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0])
 
+    calls = []
+
     def run(parts):
         airplane = asb.Airplane(wings=[wing], parts=parts)
         slipstreams = []
@@ -437,14 +439,22 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
             assert isinstance(placed, asb.Propeller)
             results = asb.BladeElementMomentum(propeller=placed, op_point=op_point, rpm=5000).run()
             slipstreams.append(asb.PropellerSlipstream(placed, op_point, results))
+
+        def field(points):
+            calls.append(np.array(points))
+            return sum(s(points) for s in slipstreams)
+
         return AnalysisClass(
             airplane=airplane,
             op_point=op_point,
             spanwise_resolution=12,
-            added_velocity=(lambda p: sum(s(p) for s in slipstreams)) if slipstreams else None,
+            added_velocity=field if slipstreams else None,
         ).run()
 
     without, right = run([]), run([propeller])
+    if AnalysisClass is not asb.NonlinearLiftingLine:  # Whose first guess is a LiftingLine, which takes it again
+        # The field once at each set of points
+        assert not any(np.array_equal(a, b) for i, a in enumerate(calls) for b in calls[:i])
     mirrored = asb.Propeller.from_diameter_and_pitch(
         diameter=0.3, pitch=0.2, xyz_c=[-0.15, -0.4, 0], rotation="left"
     )
