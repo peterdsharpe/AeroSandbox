@@ -1077,6 +1077,155 @@ def test_wing_given_from_tip_to_tip(name, has_center_section):
             )
 
 
+def glider_wing(root_twist: float = 2.0, symmetric: bool = True) -> Wing:
+    """A glider's wing with 5 degrees of dihedral, root twist and washout, as one half or from tip to tip."""
+    airfoil = Airfoil("sd7037")
+    half = [([0, 0, 0], 0.25, root_twist), ([0.016, 0.9, 0.079], 0.22, 1), ([0.079, 1.5, 0.131], 0.12, -1)]
+    if not symmetric:
+        half = [([x, -y, z], c, t) for (x, y, z), c, t in half[:0:-1]] + half
+    return Wing(
+        symmetric=symmetric,
+        xsecs=[WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil) for xyz, chord, twist in half],
+    )
+
+
+def test_halves_of_a_symmetric_wing_meet_at_the_root():
+    """
+    The skin of a symmetric wing is cut at its root by the plane of symmetry, along the first section's span, so that
+    the halves meet there, also with dihedral and root twist; the twist keeps its meaning. Without root twist, it is
+    the wing drawn from tip to tip.
+    """
+
+    def mesh_volume(wing):  # Exact for the quads of the mesh (bilinear patches): the mean of both triangulations
+        points, faces = wing.mesh_body(chordwise_resolution=200)
+        a, b, c, d = (points[faces[:, i]] for i in range(4))
+        return sum(np.sum(p * np.cross(q, r)) for p, q, r in ((a, b, d), (b, c, d), (a, b, c), (a, c, d))) / 12
+
+    wing = glider_wing()
+    points, _ = wing.mesh_body(mesh_symmetric=False)
+    root = points[:: len(wing.xsecs)]  # The first cross-section's points
+    assert root[:, 1] == pytest.approx(0, abs=1e-15)
+    assert wing._compute_frames()[1][0] == pytest.approx([0, np.cosd(5.0), np.sind(5.0)], abs=1e-3)
+    ### A V-tail of a cambered airfoil: the cut changes its volume by 1%, which `volume()` has, too
+    v_tail = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec([0, 0, 0], 0.5, twist_deg=-2, airfoil=Airfoil("naca4412")),
+            WingXSec([0.1, 0.82, 0.82 * np.tand(35.0)], 0.3, twist_deg=-2, airfoil=Airfoil("naca4412")),
+        ],
+    )
+    assert v_tail.volume() == pytest.approx(mesh_volume(v_tail), rel=1e-4)
+
+    flat, tip_to_tip = glider_wing(root_twist=0), glider_wing(root_twist=0, symmetric=False)
+    assert mesh_volume(flat) == pytest.approx(mesh_volume(tip_to_tip), rel=1e-13)
+    ### `volume()` is that of the skin exactly, with its kinks and twist, as the integrals of `mass_properties()`
+    assert flat.volume() == pytest.approx(tip_to_tip.volume(), rel=1e-13)
+    assert wing.volume() == pytest.approx(wing.mass_properties(density=1).mass, rel=1e-13)
+    near_root = np.random.default_rng(0).uniform([-0.01, -0.01, -0.03], [0.26, 0.01, 0.03], (200, 3))
+    assert flat.signed_distance(near_root) == pytest.approx(tip_to_tip.signed_distance(near_root), abs=1e-12)
+
+
+def test_root_cut_leaves_the_analyses_as_they_are(monkeypatch):
+    """The cut at the root of a symmetric wing is in its skin only: the analyses don't see it."""
+    airplane = asb.Airplane(wings=[glider_wing()], s_ref=0.6, c_ref=0.2, b_ref=3)
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=4, beta_deg=2)
+    results = []
+    for cut in (True, False):
+        if not cut:
+            monkeypatch.setattr(Wing, "_root_cut", lambda self: None)
+        results.append(
+            [
+                asb.VortexLatticeMethod(airplane, op_point).run(),
+                asb.AeroBuildup(airplane, op_point).run(),
+            ]
+        )
+    for with_cut, without in zip(*results):
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert with_cut[key] == without[key]
+
+
+def test_folds_beside_a_sharp_kink():
+    """
+    A winglet whose transition section is shorter than the airfoil's half thickness folds the skin over: volumes and
+    closed surfaces would be wrong, so they raise; meshes and signed distances warn. The sample airplanes don't fold.
+    """
+
+    def winglet(transition):  # Cant 80 degrees, in two kinks of 40 around the transition
+        xsecs = [([0, 0, 0], 1.0, 0), ([0.26, 3, 0.16], 0.8, -1)]
+        for length, angle in ((transition, 43), (0.6, 83)):
+            (x, y, z), chord, twist = xsecs[-1]
+            xsecs.append(([x + 0.4 * length, y + length * np.cosd(angle), z + length * np.sind(angle)], chord - 0.2, -2))
+        return Wing(
+            name="winglet",
+            symmetric=True,
+            xsecs=[WingXSec(xyz, chord, twist_deg=twist, airfoil=Airfoil("naca2412")) for xyz, chord, twist in xsecs],
+        )
+
+    folded = winglet(0.02)
+    with pytest.raises(ValueError, match=r"wing 'winglet' folds over in section 1 \(between cross-sections 1 and 2\)"):
+        folded.volume()
+    with pytest.raises(ValueError, match="Make the section longer than about"):
+        with pytest.warns(UserWarning, match="folds over"):  # Of its mesh, for the size of the triangles
+            asb.Airplane(wings=[folded]).closed_surface(triangles=2000)
+    with pytest.warns(UserWarning, match="folds over in section 1 "):
+        folded.mesh_body()
+    with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
+        folded.signed_distance([[0.5, 1, 0]])
+
+    ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
+    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry.wing import _fold_margins
+
+    pointed = winglet(0.1)
+    pointed.xsecs[-1].chord = 0.0
+    xyz_le, xg, _, zg = pointed._skin_frames()
+    directions, has_span = pointed._get_span_directions()
+    margins = _fold_margins(
+        has_span, xyz_le, xg, zg, directions, stack_attribute(pointed.xsecs, "chord"), pointed._outline_coordinates()
+    )
+    assert np.all(np.isfinite(margins)) and np.all(margins > 0)
+
+    ### The cheap test that spares most wings the margins passes no section that folds
+    from aerosandbox.geometry.wing import _cannot_fold
+
+    for wing, folds in ((winglet(0.02), [False, True, False]), (winglet(0.1), [False, False, False])):
+        xyz_le, xg, _, zg = wing._skin_frames()
+        directions, has_span = wing._get_span_directions()
+        args = (has_span, xyz_le, xg, zg, directions, stack_attribute(wing.xsecs, "chord"), wing._outline_coordinates())
+        assert list(_fold_margins(*args) <= 0) == folds
+        assert not np.any(_cannot_fold(*args) & np.array(folds))
+    assert np.all(_cannot_fold(*args))  # The unfolded winglet: no margins needed
+
+    ### Decided at the initial guess of an optimization
+    opti = asb.Opti()
+    with pytest.raises(ValueError, match="section 1 "):
+        winglet(opti.variable(init_guess=0.02, lower_bound=0.01)).volume()
+    winglet(opti.variable(init_guess=0.2, lower_bound=0.01)).volume()
+
+    from pathlib import Path
+
+    samples = Path(__file__).parent / "sample_airplanes"
+    with warnings.catch_warnings(action="ignore"):  # Of the readers
+        airplanes = [asb.Airplane.from_AVL(samples / "trainer.avl"), asb.Airplane.from_XFLR5(samples / "glider.xml")]
+    with warnings.catch_warnings(action="error"):
+        for wing in [winglet(0.1)] + [wing for airplane in airplanes for wing in airplane.wings]:
+            wing.volume()
+            wing.mesh_body()
+
+
+def test_kept_points_stay_bounded():
+    """The points and factors of airfoils kept for `volume()` and `mesh_body()` stay few, however many airfoils pass."""
+    from aerosandbox.geometry import wing as module
+
+    for i in range(module._CACHE_SIZE + 40):
+        airfoil = asb.KulfanAirfoil(lower_weights=-0.1 * np.ones(8), upper_weights=(0.2 + 1e-4 * i) * np.ones(8))
+        xsecs = [WingXSec([0, 0, 0], 1, airfoil=airfoil), WingXSec([0.2, 2, 0.2], 0.5, airfoil=airfoil)]
+        wing = Wing(symmetric=True, xsecs=xsecs)
+        wing.mesh_body(chordwise_resolution=4) if i % 2 else wing.volume()
+    assert len(module._CACHE) <= module._CACHE_SIZE
+    assert len(module._MOMENTS) <= module._CACHE_SIZE
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
