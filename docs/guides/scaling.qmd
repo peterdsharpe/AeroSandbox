@@ -118,9 +118,9 @@ print(f"{sol(energy):.2e} J, {sol(endurance(energy)):.2f} hours")
 
 A scale for a constraint matters most where its derivatives are small, since IPOPT does not enlarge them. To maximize `x` with `opti.subject_to(1e-9 * x**2 <= 1e-9)`, the solver stopped at x = 3.3 instead of 1, and reported success; with `scale=1e-9`, it finds 1. `scale=` takes a number, or an array for a constraint with several elements; with a list of constraints, it applies to each.
 
-## A slow solve
+## A slow solve, or one that stops early
 
-In problems with many variables, bad scaling costs time first. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
+In problems with many variables, bad scaling costs time, and it can stop a solve early. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
 
 ```{python}
 def solve_rocket(guesses, scales=(None, None, None, None)):
@@ -140,7 +140,9 @@ def solve_rocket(guesses, scales=(None, None, None, None)):
         mass >= 0, thrust >= 0,
     ])
     opti.minimize(-mass[-1])
-    return opti.solve(verbose=False).stats()["iter_count"]
+    sol = opti.solve(verbose=False)
+    stats = sol.stats()
+    return stats["iter_count"], stats["return_status"], sol(mass[-1])
 ```
 
 We compare guesses of zero, the same with rough scales, and realistic guesses:
@@ -152,14 +154,17 @@ with_scales = solve_rocket(guesses=(0, 0, 500e3, 0), scales=rough_scales)
 climb = np.linspace(0, 100e3, 100)  # m
 with_guesses = solve_rocket(guesses=(climb, 1e3, 500e3, 5e6))
 
-print("Guesses of zero:               ", from_zero, "iterations")
-print("Guesses of zero, with scales:  ", with_scales, "iterations")
-print("Realistic guesses, no scales:  ", with_guesses, "iterations")
+for name, (iterations, status, final_mass) in [
+    ("Guesses of zero:", from_zero),
+    ("Guesses of zero, with scales:", with_scales),
+    ("Realistic guesses, no scales:", with_guesses),
+]:
+    print(f"{name:30} {iterations:3} iterations, {final_mass:,.0f} kg left, {status}")
+
+propellant = 500e3 - from_zero[2], 500e3 - with_scales[2]  # kg
 ```
 
-All three find the same flight, but the first one needs `{python} f"{from_zero / with_scales:.0f}"` times as many iterations as the second. Both start at the same point, so only the scales make the difference. Realistic guesses are best: they give a good start and good scales at once.
-
-Bad scaling can also stop a solve too early. When we wrote the same equations in a slightly different way, the solve without scales needed only half as many iterations, but ended with 8% more propellant than necessary. The only sign was its status, `Solved_To_Acceptable_Level` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
+With scales, the solve finds the best flight in `{python} with_scales[0]` iterations, and with realistic guesses in `{python} with_guesses[0]`: these give a good start and good scales at once. From the same guesses of zero, but without scales, the solve stops early, at a worse flight that burns `{python} f"{propellant[0] / propellant[1] - 1:.0%}"` more propellant. Only its status shows this: `{python} from_zero[1]` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
 
 ## What to scale, and how
 

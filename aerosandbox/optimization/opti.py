@@ -2551,10 +2551,11 @@ class Opti:
             A dictionary that prints as readable text, i.e., `print(opti.check())`. For use in
             scripts, its key "problems" contains a list with one dictionary per problem, each
             with the keys "kind" ("not finite", "no effect", or "overdetermined") and
-            "message". Its key "scales" contains the ranking, with the keys "variables" and
-            "constraints" (the objective among them), each a list of dictionaries with the keys
-            "name" (its description, with the element furthest from 1) and "size" (that
-            element's largest derivative).
+            "message". Its key "scales" contains the ranking that it prints, with the keys
+            "variables" and "constraints" (the objective among them): each a list of up to 5
+            dictionaries with the keys "name" (its description, with the element furthest from 1)
+            and "size" (that element's largest derivative), then up to 5 whose derivatives are all
+            zero at the initial guess, with a "size" of 0.
 
         Examples
         --------
@@ -2702,42 +2703,50 @@ class Opti:
         _onp.fmax.at(row_sizes, entry_rows, sizes)
 
         def rank(
-            of_elements: np.ndarray, arrays: Sequence, describe: Callable
+            of_elements: np.ndarray, lengths: list[int], describe: Callable
         ) -> list[dict]:
-            """Return the element of each array whose size is furthest from 1 in orders of magnitude, the furthest first."""
-            ranked, end = [], 0
-            for i, array in enumerate(arrays):
-                start, end = end, end + np.size(array)
-                with np.errstate(divide="ignore"):
-                    distances = np.abs(np.log10(of_elements[start:end]))
-                if np.any(~np.isnan(distances)):
-                    worst = int(np.nanargmax(distances))
-                    entry = {
-                        "name": describe(i, worst),
-                        "size": float(of_elements[start + worst]),
-                    }
-                    ranked.append((distances[worst], entry))
-            return [entry for _, entry in sorted(ranked, key=lambda pair: -pair[0])]
+            """
+            Return the 5 arrays whose largest size is furthest from 1 in orders of magnitude, the furthest first, and then
+            up to 5 whose sizes are all 0, each with the elements that make it so. The arrays have these lengths.
+            """
+            with np.errstate(divide="ignore"):
+                distances = _onp.abs(
+                    _onp.log10(of_elements)
+                )  # Infinite for 0, NaN without derivatives
+            ranked, zero, ends = [], [], _onp.cumsum(lengths)
+            for i, (start, end) in enumerate(zip(ends - lengths, ends)):
+                part = distances[start:end]
+                if _onp.isfinite(part).any():
+                    worst = int(_onp.argmax(_onp.where(_onp.isfinite(part), part, -1)))
+                    ranked.append(
+                        (-part[worst], i, [worst], float(of_elements[start + worst]))
+                    )
+                elif _onp.isinf(part).any():
+                    zero.append((0, i, list(_onp.flatnonzero(_onp.isinf(part))), 0.0))
+            return [
+                {"name": describe(i, elements), "size": size}
+                for _, i, elements, size in sorted(ranked)[:5] + zero[:5]
+            ]
 
         declarations = {v.symbol.node: v.declaration for v in self._variables}
         variables, constraints = problem.variables, problem.constraints
         scales = {
             "variables": rank(
                 column_sizes,
-                variables,
-                lambda i, element: _describe_elements(
+                [v.size for v in variables],
+                lambda i, elements: _describe_elements(
                     *_describe_declaration(declarations[variables[i].node]),
-                    [element],
+                    elements,
                     variables[i].shape,
                 ),
             ),
             "constraints": rank(
                 row_sizes,
-                [problem.f, *(c.g for c in constraints)],
-                lambda i, element: (
+                [1, *(c.g.size for c in constraints)],
+                lambda i, elements: (
                     _describe_elements(
                         *self._describe_constraint(constraints[i - 1]),
-                        [element],
+                        elements,
                         constraints[i - 1].g.shape,
                     )
                     if i
@@ -2800,7 +2809,7 @@ class Opti:
             (
                 "Furthest from unit scale, the worst first. Each has its largest derivative at the initial guess, "
                 "after IPOPT's own scaling: of the objective or a constraint (not a bound) by the variable, or of the "
-                "constraint by any variable. Near 1 is best."
+                "constraint by any variable. Near 1 is best. Derivatives of zero come last."
             ),
         ]
         rows = [
@@ -2810,7 +2819,7 @@ class Opti:
                 entry["name"],
             )
             for kind in scales
-            for i, entry in enumerate(scales[kind][:5])
+            for i, entry in enumerate(scales[kind])
         ]
         lines += ["    " + row for row in _format_table(rows, "<><")]
 
@@ -4118,9 +4127,23 @@ class OptiSol:
         Returns
         -------
         None
-            Prints to the console.
+            Prints to the console, in the units of the constraint as written (for a `lower_bound`
+            or `upper_bound`, of the variable), without its `scale`.
         """
+        constraints = self.problem.constraints
         g, lbg, ubg = self._get_constraints()
+        # The solver sees them divided by their unit (a `scale`), and bounds of log-transformed variables as logarithms.
+        units = self._get_numbers([c.unit for c in constraints])
+        units = _flatten([_spread(u, c.g.shape) for u, c in zip(units, constraints)])
+        is_log = np.asarray(
+            _flatten(
+                [_spread(c.log_bound is not None, c.g.shape) for c in constraints]
+            ),
+            dtype=bool,
+        )
+        for x in (g, lbg, ubg):
+            x *= units
+            x[is_log] = np.exp(x[is_log])
 
         constraint_violated = np.logical_or(g + tol < lbg, g - tol > ubg)
 

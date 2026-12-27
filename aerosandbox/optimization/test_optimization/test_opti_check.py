@@ -174,7 +174,8 @@ def test_bound_of_frozen_variable_by_other_variable():
 def test_check_ranks_scales():
     """
     By the largest derivative of each, as IPOPT sees it: it divides the row of `1e6 * z` by 1e4, which makes its
-    derivative by `x` 1e-4. The bound of `y` has no effect on its own size.
+    derivative by `x` 1e-4. The bound of `y` has no effect on its own size. Up to 5 of each kind, and then those with
+    derivatives of zero (of `w` and of `w**2 <= 1`), which are not worse, but say nothing.
     """
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
@@ -182,14 +183,21 @@ def test_check_ranks_scales():
         init_guess=0, lower_bound=-1
     )  # Its scale is 1, but it has an effect of 1e-6.
     z = opti.variable(init_guess=1)
-    opti.subject_to([1e-3 * x <= 1, x + 1e6 * z >= 2, 1e-6 * y + x == 1])
-    opti.minimize(x**2 + z)
+    w = opti.variable(init_guess=0)
+    opti.subject_to(
+        [1e-3 * x <= 1, x + 1e6 * z >= 2, 1e-6 * y + x == 1, x <= 10, w**2 <= 1]
+    )
+    opti.minimize(x**2 + z + w**2)
     scales = opti.check()["scales"]
     sizes = [[entry["size"] for entry in scales[kind]] for kind in scales]
-    assert sizes == [pytest.approx([1e-6, 100, 2]), pytest.approx([1e-3, 100, 2, 1, 1])]
+    assert sizes == [
+        pytest.approx([1e-6, 100, 2, 0]),
+        pytest.approx([1e-3, 100, 2, 1, 1, 0]),
+    ]
     names = [entry["name"].split(" (")[0] for entry in scales["variables"]]
-    assert names == ["`y`", "`z`", "`x`"]
+    assert names == ["`y`", "`z`", "`x`", "`w`"]
     assert scales["constraints"][2]["name"] == "the objective"
+    assert scales["constraints"][-1]["name"].startswith("`w ** 2 <= 1`")
     assert "constraints  1e-03  `0.001 * x <= 1`" in str(opti.check())
 
 
