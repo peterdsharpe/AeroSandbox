@@ -321,6 +321,31 @@ def test_twist_of_a_left_wing_in_any_library(library):
     assert np.array(values) == pytest.approx([expected, expected], abs=1e-15)
 
 
+def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
+    """In an optimization, the sign of the span comes from the initial guess and holds: the frames keep turning with the
+    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart."""
+
+    def fin(cant_deg):
+        return Wing(
+            xsecs=[
+                WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=Airfoil("naca0012")),
+                WingXSec(xyz_le=np.stack([0, np.sind(cant_deg), np.cosd(cant_deg)]), chord=1, airfoil=Airfoil("naca0012")),
+            ]
+        )
+
+    opti = asb.Opti()
+    cant = opti.variable(init_guess=10.0)
+    opti.subject_to(cant == -10.0)
+    moved = opti.solve(verbose=False)(fin(cant)._compute_frames())  # x, y and z axes, one row per cross-section
+    held = fin(-10.0)
+    held._span_sign_given = 1.0  # As for the fin of the initial guess
+    for axis, expected in zip(moved, held._compute_frames()):
+        assert axis == pytest.approx(expected, abs=1e-12)
+    _, y_drawn, z_drawn = fin(-10.0)._compute_frames()
+    assert moved[1] == pytest.approx(-y_drawn, abs=1e-12)  # A half-turn about x
+    assert moved[2] == pytest.approx(-z_drawn, abs=1e-12)
+
+
 def test_a_left_wing_in_a_turned_frame():
     """A placed wing is a rigid copy of the one given: its frames turn with it, whichever way its sections run then."""
     for angle in (30.0, 180.0):

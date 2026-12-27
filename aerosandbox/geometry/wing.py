@@ -2294,9 +2294,14 @@ class Wing(AeroSandboxObject):
         -1. The frames of its cross-sections and sections have their y-axes along the span from -y to +y (or upward),
         their z-axes up, and their twists positive nose-up, whatever the order. So a left wing, from root to tip or from
         tip to root, is the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. Where
-        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames turn over.
+        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames of two such
+        wings, one on either side, differ by a half-turn.
 
-        A float if the geometry decides it, else an array, so that the formula holds for any value.
+        In an optimization, the sign comes from the initial guess, and holds while the optimizer moves the geometry: the
+        frames then keep turning with it, without a jump, through vertical too (Peter Sharpe's rule, 2026-12-27). Arrays
+        that JAX traces have no values: for them, the sign follows the traced values, by a formula.
+
+        A float, unless JAX traces the geometry.
         """
         if self._span_sign_given is not None:
             return self._span_sign_given
@@ -2304,10 +2309,12 @@ class Wing(AeroSandboxObject):
             return 1.0
         extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
         y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
-        known = np.known_value(y_or_z)
-        if known is not None:
-            return -1.0 if known < 0 else 1.0
-        return np.where(y_or_z < 0, -1.0, 1.0)  # With an unknown value (NaN), as `_is_turned_over()`
+        value = np.known_value(y_or_z)
+        if value is None:
+            value = np.get_value(y_or_z)  # Of an optimization: at the initial guess
+        if not np.isnan(value):
+            return -1.0 if value < 0 else 1.0
+        return np.where(y_or_z < 0, -1.0, 1.0)  # Traced by JAX, or a bare symbol of CasADi
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
