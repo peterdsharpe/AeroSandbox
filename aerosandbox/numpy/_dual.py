@@ -266,6 +266,17 @@ FLAT = {
 }  # fmt: skip
 
 
+def _times(tangent, slope):
+    """
+    The tangent times the slope of a function. Where the slope is infinite or NaN, as that of `np.sqrt()` at 0, a zero
+    tangent stays zero, as CasADi's structural zeros do.
+    """
+    result = tangent * slope
+    if not np.all(np.isfinite(slope)):
+        result = np.where(tangent == 0, 0.0, result)
+    return result
+
+
 def apply_ufunc(ufunc, inputs, kwargs):
     if kwargs:
         raise NoValue(f"np.{ufunc.__name__}() with {list(kwargs)}")
@@ -282,7 +293,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
         rule = rules[0]
         if type(rule) is float:
             return Dual(y, x.tangent if rule == 1.0 else x.tangent * rule)
-        return Dual(y, x.tangent * rule(y, x.value))
+        return Dual(y, _times(x.tangent, rule(y, x.value)))
     a, b = inputs
     a_value = a.value if type(a) is Dual else a
     b_value = b.value if type(b) is Dual else b
@@ -300,7 +311,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
             if rule != 1.0:
                 t = t * rule
         else:
-            t = t * rule(y, a_value, b_value)
+            t = _times(t, rule(y, a_value, b_value))
         tangent = t if tangent is None else tangent + t
     if tangent is None:
         return y
@@ -510,8 +521,7 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 def _norm(x, ord=None, axis=None, keepdims=False):
     """`np.linalg.norm()`, only the 2-norm of vectors, or the Frobenius norm."""
     if not (
-        ord is None
-        or (ord == 2 and (np.ndim(values(x)) == 1 or isinstance(axis, int)))
+        ord is None or (ord == 2 and (np.ndim(values(x)) == 1 or isinstance(axis, int)))
     ):
         raise NoValue(f"np.linalg.norm() with ord={ord}")
     return np.sqrt(_sum(x * x, axis=axis, keepdims=keepdims))
@@ -734,7 +744,8 @@ def _reverse_divide(self, other):
 def _power(self, other):
     if _is_scalar(other):
         return Dual(
-            self.value**other, self.tangent * (other * self.value ** (other - 1))
+            self.value**other,
+            _times(self.tangent, other * self.value ** (other - 1)),
         )
     return apply_ufunc(np.power, (self, other), {})
 
