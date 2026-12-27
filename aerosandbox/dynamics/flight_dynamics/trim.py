@@ -35,11 +35,12 @@ class Trim(ImplicitAnalysis):
     Finds the angle of attack, control deflections, and thrust at which an airplane flies steadily.
 
     By default, this is level, straight flight. With a bank angle, it is a steady (coordinated)
-    turn, and with a flight path angle, a steady climb or descent (or both: a spiral).
+    turn, and with a flight path angle, a steady climb or descent (or both: a spiral). With a
+    given thrust instead (0 for a glide), the flight path angle is found.
 
     The control surfaces that you name in `controls` determine which equations are solved. In all
     cases, the lift carries the weight, and the thrust balances the drag. The angle of attack and
-    the thrust are found from this. Then:
+    the thrust (or the flight path angle) are found from this. Then:
 
     * With one control (e.g., "Elevator"), the pitching moment about the center of gravity is
       zero.
@@ -66,13 +67,16 @@ class Trim(ImplicitAnalysis):
         The deflection of each control surface in `controls` [deg].
     thrust : float | np.ndarray
         The thrust [N]. Negative if the airplane needs a brake to hold this flight path.
+    flight_path_angle_deg : float | np.ndarray
+        The flight path angle [deg]: as given, or as found from the given `thrust`.
     aero : dict[str, Any]
         The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L".
     airplane : Airplane
         The airplane in trim: with the control deflections, and with the center of gravity as
         its `xyz_ref`.
     static_margin : float | np.ndarray
-        The static margin in trim, as a fraction of the mean chord. Positive is stable.
+        The static margin in trim, as a fraction of the mean chord. Positive is stable. Over a
+        range of angles of attack: `get_static_margin(alpha_step_deg=...)`.
 
     Examples
     --------
@@ -86,6 +90,8 @@ class Trim(ImplicitAnalysis):
     >>> )
     >>> trim.op_point.alpha_deg, trim.deflections_deg["Elevator"], trim.thrust, trim.aero["CD"]
 
+    With `thrust=0` instead, it glides, and `trim.flight_path_angle_deg` is the glide angle.
+
     Get its dynamic modes in trim:
 
     >>> aero = asb.AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()
@@ -96,17 +102,15 @@ class Trim(ImplicitAnalysis):
 
     >>> opti = asb.Opti()
     >>> velocity = opti.variable(init_guess=15, lower_bound=8)
-    >>> glide_angle = opti.variable(init_guess=-3)
     >>> trim = asb.Trim(
     >>>     airplane=airplane,
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
-    >>>     flight_path_angle_deg=glide_angle,
+    >>>     thrust=0,
     >>>     opti=opti,
     >>> )
-    >>> opti.subject_to(trim.thrust == 0)
-    >>> opti.maximize(glide_angle)
+    >>> opti.maximize(trim.flight_path_angle_deg)
     >>> sol = opti.solve()
     >>> trim = sol(trim)
     """
@@ -120,16 +124,20 @@ class Trim(ImplicitAnalysis):
         controls: Sequence[str],
         *,
         bank_angle_deg: Vectorizable = 0.0,
-        flight_path_angle_deg: Vectorizable = 0.0,
+        flight_path_angle_deg: Vectorizable | None = None,
+        thrust: Vectorizable | None = None,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
     ):
         """
         Trim an airplane.
 
-        If no `opti` is given, this raises a RuntimeError if there is no trim, for example since
-        the airplane flies too slowly, or since a control surface is too small. A trim that only
-        exists beyond stall may not be found.
+        If no `opti` is given, this raises a `Trim.TrimError` (a RuntimeError) if there is no trim,
+        for example since the airplane flies too slowly, or since a control surface is too small.
+        Its `trim` holds the trims of the other operating points, with NaN for those without one.
+        (The points of a batch are trimmed together: their trims agree with those of single points
+        within the tolerance of the solver, about 1e-5 degrees.)
+        A trim that only exists beyond stall may not be found.
 
         Parameters
         ----------
@@ -149,8 +157,12 @@ class Trim(ImplicitAnalysis):
         bank_angle_deg : Vectorizable
             The bank angle: that of the lift vector, about the flight path. Positive is a turn to
             the right. [degrees]
-        flight_path_angle_deg : Vectorizable
-            The angle between the flight path and the horizon. Positive is a climb. [degrees]
+        flight_path_angle_deg : Vectorizable | None
+            The angle between the flight path and the horizon. Positive is a climb. 0 if neither
+            this nor `thrust` is given. [degrees]
+        thrust : Vectorizable | None
+            The thrust, to find the flight path angle instead: 0 for a glide, or minus the drag
+            that the analysis leaves out. Give this or `flight_path_angle_deg`, not both. [N]
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
             `asb.AVL`. To set its options, use, e.g.,
@@ -168,8 +180,9 @@ class Trim(ImplicitAnalysis):
 
             If not provided, solves the equations right away.
 
-            In both cases, the angle of attack stays between -20 and 30 degrees, and the sideslip
-            angle and the control deflections between -30 and 30 degrees.
+            In both cases, the angle of attack stays between -20 and 30 degrees, the sideslip
+            angle and the control deflections between -30 and 30 degrees, and a flight path angle
+            that is found between -89 and 89 degrees.
         """
         super().__init__()
 
@@ -194,10 +207,20 @@ class Trim(ImplicitAnalysis):
                 f"pitch, roll, and yaw. Got: {list(controls)}."
             )
 
+        if flight_path_angle_deg is not None and thrust is not None:
+            raise ValueError(
+                "Give `flight_path_angle_deg` or `thrust`, not both: from the thrust, the flight path angle is found."
+            )
+        given_angle_deg = flight_path_angle_deg
+        if flight_path_angle_deg is None:
+            flight_path_angle_deg = 0.0  # The initial guess, if the thrust is given
+
         for name, angle in dict(
             bank_angle_deg=bank_angle_deg, flight_path_angle_deg=flight_path_angle_deg
         ).items():
-            if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
+            if not np.is_symbolic(angle) and _onp.any(
+                _onp.abs(np.get_value(angle)) >= 90
+            ):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
         if len(op_point._batch_shape()) > 1:
@@ -211,6 +234,7 @@ class Trim(ImplicitAnalysis):
         self.controls = list(controls)
         self.bank_angle_deg = bank_angle_deg
         self.flight_path_angle_deg = flight_path_angle_deg
+        self._required_thrust = thrust
         self.analysis = analysis
         self.g = g
 
@@ -218,14 +242,22 @@ class Trim(ImplicitAnalysis):
         n = max(
             np.length(x)
             for x in (op_point, mass_props, bank_angle_deg, flight_path_angle_deg)
+            + (() if thrust is None else (thrust,))
         )
-        unknowns = ["alpha_deg", *self.controls] + (
-            ["beta_deg"] if len(controls) >= 2 else []
+        unknowns = (
+            ["alpha_deg", *self.controls]
+            + (["beta_deg"] if len(controls) >= 2 else [])
+            + ([] if thrust is None else ["flight_path_angle_deg"])
         )
+        self._unknowns = unknowns
 
         init_guess = 0.0 if n == 1 else _onp.zeros(n)
-        lower_bound = {name: -20 if name == "alpha_deg" else -30 for name in unknowns}
-        upper_bound = {name: 30 for name in unknowns}
+        upper_bound = {
+            name: 89 if name == "flight_path_angle_deg" else 30 for name in unknowns
+        }
+        lower_bound = {
+            name: -20 if name == "alpha_deg" else -x for name, x in upper_bound.items()
+        }
 
         ##### Solve
         def add_to_opti():
@@ -246,7 +278,8 @@ class Trim(ImplicitAnalysis):
             op_point,
             mass_props,
             bank_angle_deg,
-            flight_path_angle_deg,
+            given_angle_deg,
+            thrust,
             g,
         )
         library = find_in(inputs, np.library_of)
@@ -295,26 +328,29 @@ class Trim(ImplicitAnalysis):
             )
 
         # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
-        # and damping for each, so that one without a trim does not hold up the others. Between
-        # rejected steps, Broyden's method updates the Jacobian, which saves runs of the analysis.
+        # and damping for each, so that one without a trim does not hold up the others. A point that
+        # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
+        # which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
-            *inputs, mass_props, bank_angle_deg, flight_path_angle_deg, g = get_numbers(
-                inputs
+            *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
+                get_numbers(inputs)
             )
             trim = Trim(
                 *inputs,
                 mass_props,
                 self.controls,
                 bank_angle_deg=bank_angle_deg,
-                flight_path_angle_deg=flight_path_angle_deg,
+                flight_path_angle_deg=given_angle_deg,
+                thrust=thrust,
                 analysis=analysis,
                 g=g,
             )
             solution = {
                 "alpha_deg": trim.op_point.alpha_deg,
                 "beta_deg": trim.op_point.beta_deg,
+                "flight_path_angle_deg": trim.flight_path_angle_deg,
                 **trim.deflections_deg,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
@@ -372,33 +408,47 @@ class Trim(ImplicitAnalysis):
             new_errors = get_errors(new_x)
             step = new_x - x
 
-            is_better = get_size(new_errors) < 0.99 * get_size(errors)
-            jacobian = jacobian + (
+            is_better = is_active & (get_size(new_errors) < 0.99 * get_size(errors))
+            updated = jacobian + (
                 (new_errors - errors)[:, :, None] - jacobian @ step[:, :, None]
             ) @ step[:, None, :] / (_onp.sum(step**2, axis=1) + 1e-30).reshape(-1, 1, 1)
+            jacobian = _onp.where(is_active[:, None, None], updated, jacobian)
             x = _onp.where(is_better[:, None], new_x, x)
             errors = _onp.where(is_better[:, None], new_errors, errors)
-            damping = _onp.where(is_better, damping / 10, damping * 10)
-            if _onp.any(is_active & ~is_better):
-                jacobian = get_jacobian(x, errors)
+            damping = _onp.where(
+                is_active, _onp.where(is_better, damping / 10, damping * 10), damping
+            )
+            is_rejected = is_active & ~is_better
+            if _onp.any(is_rejected):
+                jacobian = _onp.where(
+                    is_active[:, None, None], get_jacobian(x, errors), jacobian
+                )
 
         errors = get_errors(x)  # Also sets the state
 
         ##### Check the solution
         is_trimmed = get_size(errors) <= tolerance
         if not _onp.all(is_trimmed):
-            i = _onp.argmin(is_trimmed)
-            errors, x = errors[i], x[i]
-            velocity = float(_onp.broadcast_to(op_point.velocity, (n,))[i])
-            state = ", ".join(f"{k} = {v:.1f} deg" for k, v in zip(unknowns, x))
+            failed = _onp.flatnonzero(~is_trimmed)
+            velocities = _onp.broadcast_to(op_point.velocity, (n,))[failed]
+            i = failed[0]
+            first_errors, first_x = errors[i], x[i]
+            state = ", ".join(f"{k} = {v:.1f} deg" for k, v in zip(unknowns, first_x))
             names = ["lift", "pitching moment", "rolling moment", "yawing moment"]
-            remaining = ", ".join(
-                f"{k}: {v:.2g}" for k, v in zip([*names, "side force"], errors)
-            )
+            names = [*names, "side force"][: len(unknowns) - (thrust is not None)]
+            remaining = ", ".join(f"{k}: {v:.2g}" for k, v in zip(names, first_errors))
+            if thrust is not None:
+                remaining += f", and of the thrust, in degrees of flight path angle, {first_errors[-1]:.2g}"
 
-            if errors[0] < -1e-3 and jacobian[i, 0, 0] < 0.5 * initial_lift_slope[i]:
+            # The thrust error is in degrees: by more than one weight, no flight path angle balances it
+            if thrust is not None and abs(first_errors[-1]) > 180 / _onp.pi:
+                cause = "The thrust differs from the drag by more than the weight: no flight path angle balances it."
+            elif (
+                first_errors[0] < -1e-3
+                and jacobian[i, 0, 0] < 0.5 * initial_lift_slope[i]
+            ):
                 cause = "The lift is too low: the airplane flies too slowly for its weight (stall)."
-            elif len(self.controls) == 3 and _onp.all(_onp.abs(errors) < 1e-3):
+            elif len(self.controls) == 3 and _onp.all(_onp.abs(first_errors) < 1e-3):
                 cause = (
                     "The side force hardly depends on the sideslip angle, so it cannot be removed. "
                     "With two `controls` instead of three, it is allowed to remain."
@@ -409,20 +459,72 @@ class Trim(ImplicitAnalysis):
                     "is too small, or the center of gravity is too far from the neutral point."
                 )
 
-            raise RuntimeError(
-                f"Found no trim for {n - is_trimmed.sum()} of {n} operating point(s), first at "
-                f"velocity = {velocity:.4g} m/s.\n{cause}\n"
+            def show(values):
+                return _onp.array2string(
+                    values, separator=", ", threshold=20, precision=4
+                )
+
+            message = (
+                f"Found no trim for {len(failed)} of {n} operating point(s): those at the index(es) "
+                f"{show(failed)}, at velocity = {show(velocities)} m/s."
+                + (
+                    " This error's `trim` holds the trims of the others, with NaN for these."
+                    if _onp.any(is_trimmed)
+                    else ""
+                )
+                + f"\nAt the first one: {cause}\n"
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
             )
+            self._set_nan_where(~is_trimmed)
+            error = Trim.TrimError(message)
+            error.trim = self
+            raise error
+
+    class TrimError(RuntimeError):
+        """
+        There is no trim at some operating points. `trim` holds the others, with NaN for these. (Not in the lists
+        `trim.aero["wing_aero_components"]` and `["fuselage_aero_components"]`, which are those of the last iteration.)
+        """
+
+        trim: "Trim"
+
+    def _set_nan_where(self, is_failed: _onp.ndarray) -> None:
+        """Replace the state at the operating points where `is_failed` (of numbers) by NaN, without running the analysis."""
+
+        def mask(value):
+            if not isinstance(value, (float, _onp.ndarray, _onp.number)):
+                return value
+            array = _onp.asarray(value)
+            if array.dtype.kind != "f" or (len(is_failed) > 1 and array.ndim == 0):
+                return value  # The same for all points, such as a given angle
+            if len(is_failed) == 1:
+                return _onp.full_like(array, _onp.nan)
+            rows = is_failed.reshape(-1, *[1] * (array.ndim - 1))
+            return _onp.where(rows, _onp.nan, array)
+
+        self.deflections_deg = {k: mask(v) for k, v in self.deflections_deg.items()}
+        self.airplane = self.airplane.with_control_deflections(
+            deflections_deg=self.deflections_deg
+        )
+        self.op_point = self.op_point.get_new_instance_with_state(
+            {
+                k: mask(v) if k in ("alpha_deg", "beta_deg", "p", "q", "r") else v
+                for k, v in self.op_point.state.items()
+            }
+        )
+        if self._required_thrust is not None:
+            self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
+        self.thrust = mask(self.thrust)
+        self.aero = {k: mask(v) for k, v in self.aero.items()}
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
         """
         Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point.
         """
-        names = ["alpha_deg", *self.controls, "beta_deg"][: x.shape[1]]
         solution = {
-            name: x[:, i] if len(x) > 1 else x[0, i] for i, name in enumerate(names)
+            name: x[:, i] if len(x) > 1 else x[0, i]
+            for i, name in enumerate(self._unknowns)
         }
         self._set_state(airplane, op_point, solution)
         errors = self._get_errors()
@@ -446,6 +548,9 @@ class Trim(ImplicitAnalysis):
         self.op_point = op_point.copy()
         self.op_point.alpha_deg = solution["alpha_deg"]
         self.op_point.beta_deg = solution.get("beta_deg", op_point.beta_deg)
+        self.flight_path_angle_deg = solution.get(
+            "flight_path_angle_deg", self.flight_path_angle_deg
+        )
 
         # In a steady turn, the airplane rotates about the vertical, which is in wind axes:
         turn_rate = self.g * np.tand(self.bank_angle_deg) / op_point.velocity  # [rad/s]
@@ -493,13 +598,24 @@ class Trim(ImplicitAnalysis):
             self.aero["Y"] / qS,
         ]
         n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
-        return errors[:n_errors]
+        if self._required_thrust is None:
+            return errors[:n_errors]
+        # In degrees of the flight path angle, so that it is as exact as the other unknowns
+        return errors[:n_errors] + [
+            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
+        ]
 
-    def _run_analysis(self, run: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+    def _run_analysis(
+        self,
+        run: Callable[[Any], dict[str, Any]],
+        op_point: OperatingPoint | None = None,
+    ) -> dict[str, Any]:
         """
-        Run the aerodynamics analysis: once for each operating point, if it does not take arrays.
+        Run the aerodynamics analysis, at the trim or at `op_point`: once for each operating point, if it does not take
+        arrays.
         """
-        analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
+        op_point = self.op_point if op_point is None else op_point
+        analysis = self.analysis(airplane=self.airplane, op_point=op_point)
 
         if self.opti_provided and isinstance(analysis, (AVL, NonlinearLiftingLine)):
             raise ValueError(
@@ -507,7 +623,7 @@ class Trim(ImplicitAnalysis):
                 f"Use another `analysis`, or do not pass `opti`."
             )
 
-        n = max(len(self.op_point), len(self.mass_props))
+        n = max(len(op_point), len(self.mass_props))
         if n == 1 or isinstance(analysis, AeroBuildup):
             return run(analysis)
 
@@ -522,10 +638,10 @@ class Trim(ImplicitAnalysis):
                 }
             )
             airplane.xyz_ref = [get_item(x, i) for x in self.airplane.xyz_ref]
-            op_point = self.op_point.get_new_instance_with_state(
-                {key: get_item(x, i) for key, x in self.op_point.state.items()}
+            point = op_point.get_new_instance_with_state(
+                {key: get_item(x, i) for key, x in op_point.state.items()}
             )
-            results.append(run(self.analysis(airplane=airplane, op_point=op_point)))
+            results.append(run(self.analysis(airplane=airplane, op_point=point)))
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
@@ -547,11 +663,49 @@ class Trim(ImplicitAnalysis):
     @property
     def static_margin(self) -> float | np.ndarray:
         """
-        The static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
+        The static margin in trim, as a fraction of `airplane.c_ref`, from the local derivatives. Positive is stable.
 
-        This runs the aerodynamics analysis again. It does not work with
-        `asb.AeroelasticAnalysis`, which has no derivatives.
+        This is `get_static_margin()`, which also gives it over a range of angles of attack.
         """
+        return self.get_static_margin()
+
+    def get_static_margin(
+        self, alpha_step_deg: Vectorizable | None = None
+    ) -> float | np.ndarray:
+        """
+        Return the static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
+
+        By default, this is the local one, -Cma / CLa, from the derivatives of the analysis. With `alpha_step_deg`, it is the secant
+        -(Cm(alpha + step) - Cm(alpha - step)) / (CL(alpha + step) - CL(alpha - step)), from two runs of the analysis at
+        the angles of attack `alpha_step_deg` above and below the trim, with the control deflections, the angular rates
+        and the center of gravity of the trim.
+
+        Use a secant at transitional Reynolds numbers, below about 10^5, where the laminar separation bubble can make the
+        lift curve jump. There, the local margin describes the jump, not how the airplane responds to a gust. For example,
+        on a glider at a Reynolds number of 51,000, the lift slope of the wing doubles between 2.25 and 3.5 degrees
+        (XFoil, too, gives a jump for its AG13 airfoil, from CL = 0.35 to 0.59 between 2 and 3 degrees). In trim at 4,
+        4.5, 5, 5.5 and 6 m/s, its local margin is 0.090, -0.013, -0.108, 0.084 and 0.135, but over +-2 degrees
+        (`alpha_step_deg=2`), 0.023 to 0.050.
+
+        This runs the aerodynamics analysis again. The local margin does not work with `asb.AeroelasticAnalysis`, which
+        has no derivatives; the secant does.
+
+        Parameters
+        ----------
+        alpha_step_deg : Vectorizable | None
+            Half the range of angles of attack, about the trim, over which to take the margin. If None, the local
+            margin. [degrees]
+        """
+        if alpha_step_deg is not None:
+            results = []
+            for sign in (-1, 1):
+                op_point = self.op_point.copy()
+                op_point.alpha_deg = self.op_point.alpha_deg + sign * alpha_step_deg
+                results.append(
+                    self._run_analysis(lambda analysis: analysis.run(), op_point)
+                )
+            low, high = results
+            return -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"])
 
         def run(analysis):
             if not hasattr(analysis, "run_with_stability_derivatives"):

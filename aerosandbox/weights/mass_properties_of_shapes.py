@@ -3,7 +3,7 @@
 from typing import Sequence
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar, Vectorizable
 from aerosandbox.weights.mass_properties import MassProperties
 
 """
@@ -192,6 +192,51 @@ def mass_properties_of_cube(
         length_x=side_length,
         length_y=side_length,
         length_z=side_length,
+    )
+
+
+def mass_properties_of_rod(
+    mass: Vectorizable,
+    start: PointLike,
+    end: PointLike,
+) -> MassProperties:
+    """
+    Return the mass properties of a thin, straight rod of uniform density between two points.
+
+    It has no inertia about its own axis.
+
+    Parameters
+    ----------
+    mass : Vectorizable
+        Mass [kg].
+    start : PointLike
+        One end of the rod, [x, y, z] [m].
+    end : PointLike
+        The other end of the rod, [x, y, z] [m].
+
+    Returns
+    -------
+    MassProperties
+        MassProperties object.
+    """
+    d = [end[i] - start[i] for i in range(3)]
+    length_squared = d[0] ** 2 + d[1] ** 2 + d[2] ** 2
+
+    def inertia(i: int, j: int) -> Vectorizable:
+        """Of a rod about its center: m / 12 * (L^2 * delta_ij - d_i * d_j)."""
+        return mass / 12 * ((length_squared if i == j else 0) - d[i] * d[j])
+
+    return MassProperties(
+        mass=mass,
+        x_cg=(start[0] + end[0]) / 2,
+        y_cg=(start[1] + end[1]) / 2,
+        z_cg=(start[2] + end[2]) / 2,
+        Ixx=inertia(0, 0),
+        Iyy=inertia(1, 1),
+        Izz=inertia(2, 2),
+        Ixy=inertia(0, 1),
+        Iyz=inertia(1, 2),
+        Ixz=inertia(0, 2),
     )
 
 
