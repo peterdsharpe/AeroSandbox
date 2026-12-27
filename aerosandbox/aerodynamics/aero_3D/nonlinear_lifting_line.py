@@ -15,7 +15,10 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
 )
-from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
+    _get_numbers_of_field,
+    _SpanwiseLoads,
+)
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
@@ -108,6 +111,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        *,
+        added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -153,6 +158,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
             only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
+        added_velocity : Callable[[np.ndarray], np.ndarray] | None
+            The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
+            in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function of points, as
+            in `LiftingLine`. If it contains variables of an `Opti`, pass that as `opti`.
         opti
             An asb.Opti environment.
 
@@ -174,6 +183,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.verbose = verbose
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
+        self.added_velocity = added_velocity
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -260,12 +270,15 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         if solve and given_vortex_strengths is None and not self.opti_provided:
-            library = find_in(self, np.library_of)
+            inputs = [self]
+            if self.added_velocity is not None:  # Its arrays are within the function
+                inputs.append(self.added_velocity(np.zeros((1, 3))))
+            library = find_in(inputs, np.library_of)
             if library == "dual":
                 return self._run_on_numbers_with_derivatives()
             # Tensors whose values are known, so not in `jax.jit()`
             if library in ("torch", "jax") and not find_in(
-                self, lambda x: np.is_symbolic(x) or None
+                inputs, lambda x: np.is_symbolic(x) or None
             ):
                 return self._run_on_tensors()
 
@@ -435,6 +448,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             wide(steady_freestream_velocity), rotation_freestream_velocities
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
+        added_changes_along_half_chord = None
+        if self.added_velocity is not None:
+            added_velocities = self.added_velocity(vortex_centers)
+            freestream_velocities = freestream_velocities + added_velocities
+            added_changes_along_half_chord = (
+                self.added_velocity(vortex_centers + chord_vectors / 2)
+                - added_velocities
+            )
 
         ### Save things to the instance for later access
         self.steady_freestream_velocity = steady_freestream_velocity
@@ -475,10 +496,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         ### Find the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord.
+        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
         velocity_changes_along_half_chord = (
             self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
+        if added_changes_along_half_chord is not None:
+            velocity_changes_along_half_chord = (
+                velocity_changes_along_half_chord + added_changes_along_half_chord
+            )
         V_normal = np.sum(
             (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
         )
@@ -583,6 +608,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             left_trailing_edge_vertices=left_wake_vertices,
             right_trailing_edge_vertices=right_wake_vertices,
             vortex_strengths=tall(self.vortex_strengths),
+            added_velocity=self.added_velocity,
         )
         forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
             leg_forces_geometry, axis=1
@@ -774,7 +800,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         from aerosandbox.numpy import _dual
 
-        numbers = get_numbers(self)
+        numbers = self._get_numbers()
         numbers.run()
         strengths = numbers.vortex_strengths
         m = np.size(strengths)
@@ -834,7 +860,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
         and second derivatives, also in forward mode, as for the stability derivatives.
         """
-        numbers = get_numbers(self)
+        numbers = self._get_numbers()
         numbers.run()
 
         def get_residuals(analysis, vortex_strengths):
@@ -897,6 +923,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 spanwise_spacing_function=self.spanwise_spacing_function,
                 vortex_core_radius=self.vortex_core_radius,
                 align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
+                added_velocity=_get_numbers_of_field(self.added_velocity),
             )
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
@@ -996,6 +1023,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         freestream_velocities = np.add(
             wide(self.steady_freestream_velocity), rotation_freestream_velocities
         )
+        if self.added_velocity is not None:
+            freestream_velocities = freestream_velocities + self.added_velocity(points)
 
         V = V_induced + freestream_velocities
 

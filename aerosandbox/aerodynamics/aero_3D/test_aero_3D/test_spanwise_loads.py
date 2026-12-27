@@ -1,5 +1,7 @@
 """Tests `get_spanwise_loads()` of the analyses that divide wings into strips."""
 
+from typing import Any
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -156,7 +158,7 @@ def test_against_avl():
 @pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
 def test_lifting_lines_against_vortex_lattice(AnalysisClass):
     """All three analyses have the same keys, and similar loads."""
-    options = dict(
+    options: dict[str, Any] = dict(
         airplane=asb.Airplane(
             wings=[make_wing(([0, 0, 0], 1.2, 1), ([0.5, 5, 0.2], 0.6, 0))]
         ),
