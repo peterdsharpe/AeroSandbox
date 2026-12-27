@@ -840,6 +840,8 @@ def _left_panel(order=1):
             chord=0.2 - 0.1 * y,
             twist_deg=3 - 4 * y,
             airfoil=asb.Airfoil("naca4412"),
+            # Without AVL's thickness correction, as the VLM has none: with it, AVL's lift is 9% higher here
+            analysis_specific_options={asb.AVL: {"cl_alpha_factor": 1}},
         )
         for y in (0, 0.5, 1)
     ]
