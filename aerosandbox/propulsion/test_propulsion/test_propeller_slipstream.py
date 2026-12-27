@@ -312,6 +312,38 @@ def test_results_of_another_propeller_fail(propeller):
         asb.PropellerSlipstream(other, asb.OperatingPoint(velocity=10), results)(np.zeros((1, 3)))
 
 
+def test_kept_terms_follow_every_input(propeller):
+    """
+    With numbers, what doesn't depend on the points is kept for the next calls, by the values of all that it depends on:
+    a change of the results, the propeller, its sense of rotation, the operating point or the number of terms, also in
+    the object after a call, gives the field that a new slipstream gives without anything kept.
+    """
+    from aerosandbox.propulsion import propeller_slipstream
+
+    slipstream, results = _analyze(propeller, 10.0, alpha_deg=3)
+    points = np.array([[0.2, 0.42, -0.04], [0.5, 0.35, 0.0]])
+    changes = {
+        "results": {**results, "thrust_per_length": 1.1 * results["thrust_per_length"]},
+        "propeller": asb.Propeller.from_diameter_and_pitch(
+            diameter=0.25, pitch=0.13, xyz_c=[0.1, 0.4, -0.05], xyz_normal=[1, 0.1, 0]
+        ),
+        "rotation": asb.Propeller.from_diameter_and_pitch(
+            diameter=0.25, pitch=0.13, xyz_c=[0.1, 0.4, -0.05], rotation="left"
+        ),
+        "op_point": asb.OperatingPoint(velocity=10.0, alpha_deg=6),
+        "n_terms": 24,
+    }
+    for name, value in changes.items():
+        edited = asb.PropellerSlipstream(propeller, slipstream.op_point, results)
+        before = edited(points)
+        setattr(edited, "propeller" if name == "rotation" else name, value)
+        after = edited(points)
+        propeller_slipstream._TERMS.clear()
+        expected = asb.PropellerSlipstream(edited.propeller, edited.op_point, edited.results, n_terms=edited.n_terms)(points)
+        assert np.max(np.abs(after - before)) > 1e-3 * np.max(np.abs(before)), name
+        assert np.array_equal(after, expected), name
+
+
 def test_rotation_sense_and_mirror_image(propeller):
     """A symmetric pair turns in opposite senses, and their slipstreams are mirror images."""
     airplane = asb.Airplane(parts=[asb.Group(parts=[propeller], symmetric=True)])

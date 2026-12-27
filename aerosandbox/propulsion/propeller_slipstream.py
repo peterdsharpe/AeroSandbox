@@ -1,4 +1,5 @@
 import functools
+import threading
 
 import numpy as onp
 
@@ -148,9 +149,26 @@ class PropellerSlipstream(AeroSandboxObject):
         Return what doesn't depend on the points: the coefficients of the axial and swirl profiles and of the field, the
         mean added velocity at the disk, the blades' depth, the axis downstream, the axial speed at the disk, and the skew.
 
-        Each call computes them anew from the attributes, so that derivatives by them, also through the object as a tree
-        of JAX or PyTorch, and changes to them, reach the field.
+        They are computed from the attributes at each call, so that derivatives by them, also through the object as a
+        tree of JAX or PyTorch, and changes to them, reach the field. Where the attributes are all numbers, they are kept
+        in `_TERMS` for the next calls with the same values, of this or another slipstream.
         """
+        try:
+            key = _key((self.propeller, self.op_point, self.results, self.n_terms), set())
+        except _NotNumbers:
+            return self._compute_terms()
+        with _TERMS_LOCK:
+            terms = _TERMS.pop(key, None)
+        if terms is None:  # Computed outside the lock, so that threads don't wait on each other
+            terms = tuple(_read_only(x) for x in self._compute_terms())
+        with _TERMS_LOCK:
+            _TERMS[key] = terms
+            if len(_TERMS) > _TERMS_SIZE:
+                _TERMS.pop(next(iter(_TERMS)), None)
+        return terms
+
+    def _compute_terms(self) -> tuple:
+        """`_terms()`, computed."""
         propeller, op_point, n_terms = self.propeller, self.op_point, self.n_terms
         results = {k: np.adopt(v) for k, v in self.results.items()}
         r = results["r"]
@@ -293,6 +311,47 @@ class PropellerSlipstream(AeroSandboxObject):
             + radial * offsets / contraction2**0.5
             + sense * swirl * np.cross(normal, offsets)
         )
+
+
+_TERMS: dict = {}  # Of `_terms()`, by `_key()` of what they depend on: the most recently used last
+_TERMS_SIZE = 256
+_TERMS_LOCK = threading.Lock()  # Threads share `_TERMS`: its evictions go under it
+
+
+class _NotNumbers(Exception):
+    """Something in the inputs of `_terms()` is not a plain number: an unknown, a tensor, or of an unknown kind."""
+
+
+def _key(x, seen: set) -> tuple:
+    """
+    Return all that `x` is made of, exactly, as a key: of objects their class and attributes, of lists, tuples and
+    dictionaries their items, of arrays of NumPy their type, shape and bytes. Raise `_NotNumbers` if something is not a
+    plain number, string, or None, or `x` contains itself.
+    """
+    if isinstance(x, (AeroSandboxObject, list, tuple, dict)):
+        if id(x) in seen:
+            raise _NotNumbers
+        seen = seen | {id(x)}
+        if isinstance(x, AeroSandboxObject):
+            return (type(x).__qualname__, _key(vars(x), seen))
+        if isinstance(x, dict):
+            if not all(isinstance(k, str) for k in x):
+                raise _NotNumbers
+            return (type(x).__name__,) + tuple((k, _key(v, seen)) for k, v in x.items())
+        return (type(x).__name__,) + tuple(_key(v, seen) for v in x)
+    if x is None or isinstance(x, (str, bool, int, onp.bool_)):
+        return (type(x).__name__, x)
+    if isinstance(x, (float, onp.number, onp.ndarray)) and onp.asarray(x).dtype.kind in "biuf":
+        x = onp.asarray(x)  # By its bits: -0.0 is not 0.0
+        return (type(x).__name__, x.dtype.str, x.shape, x.tobytes())
+    raise _NotNumbers
+
+
+def _read_only(x):
+    """A copy of a number or an array of NumPy, read-only."""
+    x = onp.array(x)
+    x.setflags(write=False)
+    return x
 
 
 @functools.cache
