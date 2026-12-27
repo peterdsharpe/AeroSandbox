@@ -81,9 +81,10 @@ def test_CDA_control_surface_gaps():
     )
 
     # By default, the side gaps are about the largest of 2 mm, 0.6% of the chord and 1% of the span wide, but smoothly
-    # (the root of the sum of their squares, with no kink where two of them cross), and the hinge gap 3% of the chord
+    # (their 100-norm, with no kink where two of them cross), and the hinge gap 3% of the chord
     del kwargs["side_gap_width"], kwargs["hinge_gap_width"]
-    side_gap_width = (0.002**2 + 0.003**2 + 0.02**2) ** 0.5
+    side_gap_width = (0.002**100 + 0.003**100 + 0.02**100) ** 0.01
+    assert side_gap_width == pytest.approx(0.02, rel=1e-12)
     assert CDA_control_surface_gaps(**kwargs) == pytest.approx(
         CDA_control_surface_gaps(
             **kwargs, side_gap_width=side_gap_width, hinge_gap_width=0.015

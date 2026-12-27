@@ -143,11 +143,12 @@ def CDA_control_surface_gaps(
         added to the "clean" wing drag to get a more realistic drag estimate.
     """
     if side_gap_width is None:
-        # The largest of the three, but smooth (and up to 73% more where all three are equal), so that an optimizer
-        # sees no kink where they cross
-        side_gap_width = (
-            0.002**2 + (0.006 * local_chord) ** 2 + (0.01 * control_surface_span) ** 2
-        ) ** 0.5
+        # The largest of the three, but smooth, so that an optimizer sees no kink where they cross: their 100-norm, as
+        # AeroBuildup's smooth maximum, which is at most 1.1% more (where all three are equal). The largest of them
+        # cancels out, also in the derivatives; it only keeps the powers in the range of floats.
+        widths = [0.002 + 0 * local_chord, 0.006 * local_chord, 0.01 * control_surface_span]
+        largest = np.fmax(np.fmax(widths[0], widths[1]), widths[2])
+        side_gap_width = largest * sum((w / largest) ** 100 for w in widths) ** 0.01
     if hinge_gap_width is None:
         hinge_gap_width = 0.03 * local_chord
 
