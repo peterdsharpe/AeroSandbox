@@ -1,6 +1,5 @@
 """Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
 
-import importlib
 from concurrent.futures import ThreadPoolExecutor
 
 import casadi as cas
@@ -66,6 +65,42 @@ def beyond_the_limits(opti, x):
         xtr_lower=x[4],
         model_size="xsmall",
     )
+
+
+def just_beyond_the_limits(opti, x):
+    """Within 0.01 beyond a limit, in NeuralFoil's scaled units, a cubic joins the limit to the valid values."""
+    return beyond_the_limits(opti, x)
+
+
+def transition_near_the_ends(opti, x):
+    """Within 0.01 of 0 and of 1, a cubic joins the transitions to their limits: here, 0.008, 1e-5 and 0.9993."""
+    return asb.KulfanAirfoil("naca2412").get_aero_from_neuralfoil(
+        alpha_deg=np.array([3.0, 4.0, 5.2]),
+        Re=1e6,
+        n_crit=x[0],
+        xtr_upper=x[1],
+        xtr_lower=x[2],
+        model_size="xsmall",
+        include_360_deg_effects=False,
+    )
+
+
+def crossing_sides(opti, x):
+    """The confidence is lower for an airfoil whose sides cross."""
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=x[:8],
+        lower_weights=x[8:16],
+        leading_edge_weight=x[16],
+        TE_thickness=x[17],
+    )
+    return airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[18], Re=1e6, model_size="xsmall"
+    )
+
+
+def sides_starting_to_cross(opti, x):
+    """Where the confidence falls with the crossing."""
+    return crossing_sides(opti, x)
 
 
 def shape_and_flap(opti, x):
@@ -140,6 +175,14 @@ def derivatives_in_the_model(opti, x):
 
 rng = np.random.default_rng(0)
 naca2412 = asb.KulfanAirfoil("naca2412")
+# From NeuralFoil's tests: the lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord
+CROSSING_KULFAN = np.array(
+    [
+        *(0.1518, 0.3294, -0.2472, 0.4964, -0.2469, 0.2826, -0.1394, 0.4847),
+        *(-0.0271, 0.2600, -0.3761, 0.4851, -0.2461, 0.3181, 0.4988, -0.1359),
+        *(-0.3709, 0.00087),
+    ]
+)
 CASES = {
     operating_points: np.concatenate(
         [
@@ -152,6 +195,11 @@ CASES = {
     known_low_mach_without_360_deg_effects: np.array([-4.0, 3.0, 12.0]),
     transition: np.array([7.0, 0.3, 0.6]),
     beyond_the_limits: np.array([-0.002, 3.0, -1.0, -0.1, 1.2]),
+    just_beyond_the_limits: np.array([-0.0001, 3.0, -0.02, -0.005, 1.005]),
+    transition_near_the_ends: np.array([7.0, 0.005, 0.995]),
+    crossing_sides: np.r_[CROSSING_KULFAN, 4.0],
+    # A confidence of about 0.4: the upper side higher by 0.11 times the class function
+    sides_starting_to_cross: np.r_[CROSSING_KULFAN + 0.11 * (np.arange(18) < 8), 4.0],
     shape_and_flap: np.concatenate(
         [
             naca2412.lower_weights + rng.normal(0, 0.02, 8),
@@ -200,34 +248,7 @@ def compare(monkeypatch, model, x_value):
     return results
 
 
-def neuralfoil_blends_at_its_limits() -> bool:
-    """
-    NeuralFoil 0.4.5 and later join the clips at its limits by cubics with continuous slopes, over 0.01 of the scaled
-    input, or of x/c at the ends of a transition. Results at and beyond those blends stay the same. The block keeps
-    the clips of earlier versions, so a transition near 0 or 1, as for `beyond_the_limits`, differs by up to 0.0015.
-    """
-    try:
-        return hasattr(importlib.import_module("neuralfoil._core"), "LIMIT_WIDTH")
-    except ImportError:
-        return False
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        pytest.param(
-            model,
-            marks=pytest.mark.xfail(
-                model is beyond_the_limits and neuralfoil_blends_at_its_limits(),
-                reason="NeuralFoil blends the forced transition near the leading edge, which the block clips",
-                raises=AssertionError,
-                strict=True,
-            ),
-        )
-        for model in CASES
-    ],
-    ids=lambda model: model.__name__,
-)
+@pytest.mark.parametrize("model", CASES, ids=lambda model: model.__name__)
 def test_equals_graph_of_neuralfoil(monkeypatch, model):
     results = compare(monkeypatch, model, CASES[model])
     assert all(np.all(np.isfinite(result)) for result in results)

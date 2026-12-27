@@ -78,7 +78,7 @@ requires-dist = [
     { name = "dill", specifier = ">=0.3.6" },
     { name = "matplotlib", specifier = ">=3.8.4" },
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
-    { name = "neuralfoil", specifier = ">=0.4.2" },
+    { name = "neuralfoil", specifier = ">=0.4.5" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "plotly", marker = "extra == 'full'", specifier = ">=5.20.0" },
@@ -1769,15 +1769,15 @@ wheels = [
 
 [[package]]
 name = "neuralfoil"
-version = "0.4.2"
+version = "0.4.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aerosandbox" },
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/c3/ba36d32738f02b57e5b280b2f9dbf6d955908cd82ca0a78152114e1426b3/neuralfoil-0.4.2.tar.gz", hash = "sha256:42c471b163eed5134502417cca3695e95e067104fb9b92a3ec640a10eafcb267", size = 6762076, upload-time = "2026-12-25T14:42:35.864Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/0e/602c04b744dc4a99422298c641a03a1a7aee42192faa12e939b995a523e4/neuralfoil-0.4.5.tar.gz", hash = "sha256:55d17389d9f7c4454fc3b869337f827dd887e0d0e2c201d4021a55e2fa8be67f", size = 6774799, upload-time = "2026-12-27T15:54:23.961Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/b6/d2672b4671f91c9560640943f0351e2d8d4c52b467c6b8314e8ffb1d62b7/neuralfoil-0.4.2-py3-none-any.whl", hash = "sha256:37ebd8817e494979f7c8de60ee2ce4eaef027401c8270e01773add1e281c2221", size = 6750697, upload-time = "2026-12-25T14:42:34.422Z" },
+    { url = "https://files.pythonhosted.org/packages/93/37/119d243396c92123c26659f9545c5905d9316bd433a46718acc02aa84b20/neuralfoil-0.4.5-py3-none-any.whl", hash = "sha256:17b283eb4ddf80f0959b45f5e87f9318e4d272313e032f732deb9552b8f11d46", size = 6765603, upload-time = "2026-12-27T15:54:21.941Z" },
 ]
 
 [[package]]

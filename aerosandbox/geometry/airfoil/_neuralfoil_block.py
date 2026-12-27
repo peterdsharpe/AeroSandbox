@@ -476,7 +476,7 @@ def _n_columns(model_size) -> int:
 @functools.cache
 def _load_matrices(model_size: str) -> SimpleNamespace:
     """Return the matrices of `_run()`, for `_Sweep.linear()`."""
-    from neuralfoil import _spec
+    from neuralfoil import _core, _spec
     from neuralfoil.main import _load_model
 
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_mode_shapes
@@ -500,6 +500,17 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     scale[21, 21], shift[21] = 1 / _spec.LN_RE_SCALE, -_spec.LN_RE_CENTER
     scale[23, 23], shift[23] = 1 / _spec.N_CRIT_SCALE, -_spec.N_CRIT_CENTER
     shift = shift @ scale[:-1]
+    # The limits of the trailing-edge thickness, `n_crit` and the forced transitions, in these scaled units, as in
+    # `neuralfoil._core.encode_inputs()`: (column, scale, shift, lower, upper)
+    m.limits = [
+        (column, scale[column, column], shift[column], lower, upper)
+        for column, lower, upper in [
+            (17, 0.0, None),
+            (23, _core.N_CRIT_LIMIT, None),
+            (24, *_core.XTR_LIMITS),
+            (25, *_core.XTR_LIMITS),
+        ]
+    ]
 
     ### The network. Its first half takes the airfoil, and its second half the same airfoil upside down.
     layers = [(W.T.astype(float), np.tile(b, 2)) for W, b in model.layers]
@@ -528,6 +539,17 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     m.whitener = scale @ W, (shift - mean) @ W
     m.distance = np.ones((n_latent, 1)) * decode[:1] / (-2 * n_latent)
 
+    ### And for airfoils whose sides cross, see `neuralfoil._core.crossing_factor()`: the local thicknesses at the stations,
+    # plus a tolerance, and the sum of the squares of those below zero, divided by the square of the standard deviation
+    m.thickness = (
+        scale @ _core.THICKNESS_MATRIX,
+        shift @ _core.THICKNESS_MATRIX + _core.CROSSING_TOLERANCE,
+    )
+    m.crossing = np.full(
+        (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
+    )
+    m.to_confidence = np.eye(1, N_OUTPUTS), np.r_[0.0, np.ones(N_OUTPUTS - 1)]
+
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
     x_c, modes = _spec.BL_X_POINTS, _kulfan_mode_shapes(_spec.BL_X_POINTS).T
@@ -551,6 +573,9 @@ def _run(
     """
     if isinstance(model_size, tuple):  # J(X) V, see `_run_tangent()`
         return _run_tangent(X, n, model_size[0], active, D)
+    from neuralfoil._casadi_block import _limit_derivatives
+    from neuralfoil._core import limit, limit_transitions
+
     m = _load_matrices(model_size)
     X = np.frombuffer(X).reshape(N_COLUMNS, n).T
     D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
@@ -581,10 +606,13 @@ def _run(
         2 / Re**3,
     )
     y[:, 26], dy[:, 26], ddy[:, 26], dddy[:, 26] = sin, cos, -sin, -cos
-    # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
-    limited = [17, 23, 24, 25]
-    y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
-    dy[:, limited] = y[:, limited] == x[:, limited]
+    # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit,
+    # joined to the valid values by a cubic with continuous slopes, see `neuralfoil._core.limit()`. Valid values stay exact.
+    for column, a, b, lower, upper in m.limits:
+        u = a * x[:, column] + b
+        d1, d2, d3 = _limit_derivatives(u, lower, upper)
+        y[:, column] = x[:, column] + (limit(u, lower, upper) - u) / a
+        dy[:, column], ddy[:, column], dddy[:, column] = d1, a * d2, a**2 * d3
     directions = np.concatenate(
         [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
     )
@@ -599,6 +627,17 @@ def _run(
             branch = s.squareplus(h)
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
+
+    ### The factor of the confidence where the sides of the airfoil cross
+    thickness = s.linear(x, *m.thickness)
+    t, is_negative = thickness.value, thickness.value < 0
+    squares = s.elementwise(
+        thickness,
+        np.where(is_negative, t, 0.0) ** 2,
+        np.where(is_negative, 2 * t, 0.0),
+        np.where(is_negative, 2.0, 0.0),
+    )
+    crossing_factor = s.exp(s.linear(squares, m.crossing))
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
@@ -625,9 +664,12 @@ def _run(
     ddy[:, 0] = -tanh * (1 - tanh**2)
     dddy[:, 0] = -(1 - tanh**2) * (1 - 3 * tanh**2)
     y[:, 2] = dy[:, 2] = ddy[:, 2] = dddy[:, 2] = np.exp(x[:, 2])
-    y[:, 4:6] = np.clip(x[:, 4:6], 0, 1)
-    dy[:, 4:6] = y[:, 4:6] == x[:, 4:6]
-    return s.elementwise(outputs, y, dy, ddy, dddy), s
+    y[:, 4:6] = limit_transitions(x[:, 4:6])
+    dy[:, 4:6], ddy[:, 4:6], dddy[:, 4:6] = _limit_derivatives(
+        x[:, 4:6], 0.0, 1.0, inside=True
+    )
+    outputs = s.elementwise(outputs, y, dy, ddy, dddy)
+    return s.multiply(outputs, s.linear(crossing_factor, *m.to_confidence)), s
 
 
 def _tensors(X: bytes, n: int, model_size: str, active: tuple, D: bytes) -> tuple:
@@ -961,8 +1003,8 @@ def is_in_optimization(inputs: list) -> bool:
 @functools.cache
 def agrees_with_neuralfoil(model_size: str) -> bool:
     """
-    Return whether the block gives the results of NeuralFoil, at a point where all inputs matter, and at one beyond
-    the limits of the inputs.
+    Return whether the block gives the results of NeuralFoil, at a point where all inputs matter, at one beyond the
+    limits of the inputs, at one within the smooth joins at the limits, and for an airfoil whose sides cross.
 
     The block copies parts of NeuralFoil that a later version can change. Then, optimizations use NeuralFoil's own graph.
     """
@@ -971,12 +1013,21 @@ def agrees_with_neuralfoil(model_size: str) -> bool:
     weights, camber_weights = np.linspace(0.1, 0.3, 8), np.linspace(-0.02, 0.05, 9)
     inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
     inputs = np.array([*inputs, *camber_weights])
-    beyond = inputs.copy()
+    beyond, near_limits, crossing = inputs.copy(), inputs.copy(), inputs.copy()
     beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
-    inputs = np.stack([inputs, beyond], axis=1)
+    # Within 0.01 of the limits, in NeuralFoil's scaled units: a trailing-edge thickness just below zero, and, for each
+    # model size, an upper transition just behind the leading edge
+    near_limits[[17, 18, 21, 22]] = -0.0001, 1, 0.008, 0.99
+    # The lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord (from NeuralFoil's tests)
+    crossing[:18] = [
+        *(0.1518, 0.3294, -0.2472, 0.4964, -0.2469, 0.2826, -0.1394, 0.4847),
+        *(-0.0271, 0.2600, -0.3761, 0.4851, -0.2461, 0.3181, 0.4988, -0.1359),
+        *(-0.3709, 0.00087),
+    ]
+    inputs = np.stack([inputs, beyond, near_limits, crossing], axis=1)
     try:
-        X = np.concatenate([inputs, np.zeros((1, 2))])  # No blend, see `N_COLUMNS`
-        (Y, *_), _ = _run(X.tobytes(), 2, model_size, active=(), D=b"")
+        X = np.concatenate([inputs, np.zeros((1, 4))])  # No blend, see `N_COLUMNS`
+        (Y, *_), _ = _run(X.tobytes(), 4, model_size, active=(), D=b"")
         aero = _evaluate_neuralfoil(list(inputs), model_size)
         return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
     except Exception:  # noqa: BLE001 - whatever a later version changes
