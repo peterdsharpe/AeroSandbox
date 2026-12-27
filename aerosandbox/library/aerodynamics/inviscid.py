@@ -43,8 +43,10 @@ def _inviscid_span_efficiency(
     lifting-line theory. It leaves out their factor `k_e_D0`, which accounts for the growth of the viscous drag with
     lift. Use it when the profile drag is computed at the actual lift coefficient, as with NeuralFoil or XFoil.
 
-    For forward sweep, see `optimal_taper_ratio()`: against the vortex-lattice method, this is within -7% for taper
-    ratios of 0.4 and more and sweeps down to -20 degrees, and down to -17% at -30 degrees with a taper ratio of 0.2.
+    Against a converged vortex-lattice method, for planar wings with a straight quarter-chord line at aspect ratios of 4
+    to 12 and taper ratios of 0.2 to 1, this is 0.2 to 3.8% low without sweep, up to 4.1% low with sweeps back to 30
+    degrees, and from 5.2% low to 0.4% high with sweeps forward to -20 degrees. For forward sweep, see
+    `optimal_taper_ratio()`: at -30 to -40 degrees, which the fit does not cover, this is from 4.2% low to 5.5% high.
     """
 
     def f(
@@ -156,8 +158,7 @@ def oswalds_efficiency(
 
     Implementation of Section 5 from the above paper.
 
-    The fit is for backwards-swept wings (0 <= sweep_deg < 90); forward sweep is an extrapolation, as in
-    `optimal_taper_ratio()`.
+    The fit is for backwards-swept wings (0 <= sweep_deg < 90); for forward sweep, see `optimal_taper_ratio()`.
 
     Parameters
     ----------
@@ -230,9 +231,21 @@ def optimal_taper_ratio(
 
     The fit, 0.45 * exp(-0.0375 * sweep_deg), is for backwards-swept wings (0 <= sweep_deg < 90). For forward sweep, it
     would grow without bound, and the span efficiency with it would fall far below that of the vortex-lattice method
-    (to a quarter at -30 degrees). There, this is its reflection about zero sweep, 0.45 * (2 - exp(0.0375 * sweep_deg)),
-    which has the same value and slope at zero sweep, so that the span efficiency has a continuous slope; it rises to
-    at most 0.9. This is an extrapolation from the backwards-swept fit.
+    (to a quarter at -30 degrees). There, with the forward sweep s = -sweep_deg and k = 0.45 * 0.0375, this is
+    0.45 + k * s / (1 + k * s / 0.1). It has the fit's value and slope at zero sweep, so that the span efficiency has a
+    continuous slope, and it levels off at 0.55.
+
+    The 0.1 is fitted to the span efficiency of a converged vortex-lattice method (`VortexLatticeMethod`, with the
+    induced drag from the Trefftz plane) of planar, untwisted wings with a straight quarter-chord line and a NACA 0012
+    section, at aspect ratios of 4 to 12, taper ratios of 0.2 to 1, and sweeps of 0 to -20 degrees. There, the span
+    efficiency of `_inviscid_span_efficiency()`, relative to its own at zero sweep, is within 1.5% of that of the
+    vortex-lattice method (RMS 0.5%; with the sweep clipped to zero, 4.6% and 1.2%), and the span efficiency itself is
+    as close as with the clip (RMS 2.1%). Beyond -20 degrees, this is extrapolated: at -40 degrees, it is up to 8.3% too
+    high at low taper ratios. Near zero sweep, the span efficiency changes faster with sweep than in the vortex-lattice
+    method, 3 to 5 times as fast at a taper ratio of 0.2, since the slope there is that of the fit for backwards-swept
+    wings. So trapezoidal wings with a straight leading edge and a taper ratio of 0.3 or less, which are swept forward
+    by a few degrees, get a span efficiency up to 5.0% low (with the clip, 3.3%). Only the value and the slope are
+    continuous at zero sweep, not the curvature.
 
     Parameters
     ----------
@@ -247,13 +260,14 @@ def optimal_taper_ratio(
     is_forward = sweep_deg < 0
     # Each branch gets only the sweeps that it takes, so that the other one cannot overflow
     forward, aft = (
-        np.where(is_forward, sweep_deg, 0),
+        np.where(is_forward, -sweep_deg, 0),
         np.where(is_forward, 0, sweep_deg),
     )
-    return 0.45 * np.where(
+    rise = 0.45 * 0.0375 * forward  # The fit continued with its slope at zero sweep
+    return np.where(
         is_forward,
-        2 - np.exp(0.0375 * forward),
-        np.exp(-0.0375 * aft),
+        0.45 + rise / (1 + rise / 0.1),
+        0.45 * np.exp(-0.0375 * aft),
     )  # Same value and slope at zero
 
 
