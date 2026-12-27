@@ -825,7 +825,7 @@ def _direction_at_ends(pn: "_WingPanels", at_vertices: Array, pn_end: "_WingPane
     """
     total = onp.zeros(2)
     for m, weight in enumerate(on_it):
-        if are_known_to_be_equal(weight, 0.0):
+        if _is_zero_here(weight):
             continue
         vertex = (0 if m == 0 else (pn_end.n - 1) // 2 + 1) if pn_end.bridge_row is not None else (0 if m == 0 else pn_end.n_real)
         indices, _, seen = _tee_weights(pn_end.vertices[vertex], pn)
@@ -973,7 +973,7 @@ def _junctions(
 
     def union(values: list) -> Scalar:
         """1 - prod(1 - v): 1 if any is 1, 0 if all are 0. Plain numbers that are 0 are left out."""
-        values = [v for v in values if not are_known_to_be_equal(v, 0.0)]
+        values = [v for v in values if not _is_zero_here(v)]
         if not values:
             return 0.0
         result = 1 - values[0]
@@ -998,7 +998,7 @@ def _junctions(
         [
             [
                 0.0
-                if j == i or (is_root and are_known_to_be_equal(gaps[i], 0.0))
+                if j == i or (is_root and _is_zero_here(gaps[i]))
                 else _touching(e, c, panels[j]) * (gaps[i] if is_root else 1.0)
                 for e, c, is_root in ends[i]
             ]
@@ -1015,7 +1015,7 @@ def _junctions(
     def between_ends(i: int, j: int) -> list:
         values = []
         for m, (e, c, _) in enumerate(ends[i]):
-            if are_known_to_be_equal(touch[i][j][m], 0.0):
+            if _is_zero_here(touch[i][j][m]):
                 values.append(0.0)
                 continue
             on_end = union([_touching(e, c, panels[j], at_its_ends="tips"), gaps[j] * _touching(e, c, panels[j], at_its_ends="roots")])
@@ -1054,7 +1054,7 @@ def _junctions(
                     + [
                         weights[i][m] * weights[m][j]
                         for m in range(n)
-                        if m not in (i, j) and not are_known_to_be_equal(weights[i][m], 0.0) and not are_known_to_be_equal(weights[m][j], 0.0)
+                        if m not in (i, j) and not _is_zero_here(weights[i][m]) and not _is_zero_here(weights[m][j])
                     ]
                 )
                 for j in range(n)
@@ -1748,7 +1748,7 @@ class _Wake:
         for i in tee_vortices or ():
             for j in range(n_wings):
                 for m, weight in enumerate(tee_ends[j][i]):
-                    if are_known_to_be_equal(weight, 0.0):
+                    if _is_zero_here(weight):
                         continue
                     pn_j = panels[j]
                     vertex = (0 if m == 0 else (pn_j.n - 1) // 2 + 1) if pn_j.bridge_row is not None else (0 if m == 0 else pn_j.n_real)
@@ -1760,9 +1760,9 @@ class _Wake:
                 # bridge carries all of the roots' mean circulation, so that the trailing vorticity at the root is that of
                 # the jump between both roots, spread along both sides, as for the same wing drawn from tip to tip (with
                 # a part of it at each root, the sheets of both sides would carry opposite vorticity in a V).
-                pn.bridge_share = 1.0 if are_known_to_be_equal(gap, 0.0) else 1 - gap * (1 - pn.bridge_share)
+                pn.bridge_share = 1.0 if _is_zero_here(gap) else 1 - gap * (1 - pn.bridge_share)
             pn.bridge_share_alone = getattr(pn, "bridge_share", 0.0)  # Only symmetric wings have a bridge
-            if pn.bridge_row is not None and not are_known_to_be_equal(touches, 0.0):
+            if pn.bridge_row is not None and not _is_zero_here(touches):
                 # A root that joins another wing sheds its circulation into it: no bridge across the gap
                 pn.bridge_share = pn.bridge_share * (1 - touches)
         for i, j, w, reverse in chain_list:
@@ -1818,7 +1818,7 @@ class _Wake:
         # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets
         # (section 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
         is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
-        is_zero = onp.array([[are_known_to_be_equal(w, 0.0) for w in row] for row in junction])
+        is_zero = onp.array([[_is_zero_here(w) for w in row] for row in junction])
         wing_of_vertex = onp.concatenate([onp.full(pn.D.shape[0], i) for i, pn in enumerate(panels)])
         wing_of_end = onp.concatenate([wing_of_strip, wing_of_strip])
         # The sheets in pieces (`_WingPanels.pieces`): their kernels, then put together per vertex
