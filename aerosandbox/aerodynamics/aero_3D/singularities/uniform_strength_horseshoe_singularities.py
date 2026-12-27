@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+import numpy as onp
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -39,11 +40,32 @@ def _get_solid_core_factor(
 
     Several radii give a core whose edge is at the least of them: 1 minus the factor is the product of those of each
     radius. This is smooth where two of them cross, as their minimum is not.
+
+    For NumPy arrays, the factor is computed only where a point can be in all cores, which is rare, and is exactly 1
+    elsewhere, as the formula gives it there.
     """
-    product = 1
-    for r in radius if isinstance(radius, tuple) else (radius,):
-        product = product * (1 - _smooth_step(np.multiply(distance_squared, 1 / r**2)))
-    return 1 - product
+    radii = radius if isinstance(radius, tuple) else (radius,)
+    scales = [1 / r**2 for r in radii]
+    if not np.is_number([distance_squared, *scales]):
+        product = 1
+        for c in scales:
+            product = product * (1 - _smooth_step(np.multiply(distance_squared, c)))
+        return 1 - product
+    # Where the least radius has q >= 1 - 1/750, its S(q) is exactly 1 (see `_smooth_step()`), so the product is 0. As
+    # fl(d^2 * c) does not fall as c grows, that q is the largest one. NaN goes to the formula.
+    largest = scales[0]
+    for c in scales[1:]:
+        largest = onp.maximum(largest, c)
+    inside = ~(onp.multiply(distance_squared, largest) >= 1 - 1 / 750)
+    factor = onp.ones(inside.shape)
+    if onp.any(inside):
+        d2 = onp.broadcast_to(distance_squared, inside.shape)[inside]
+        product = 1
+        for c in scales:
+            q = onp.multiply(d2, onp.broadcast_to(c, inside.shape)[inside])
+            product = product * (1 - _smooth_step(q))
+        factor[inside] = 1 - product
+    return factor
 
 
 def calculate_induced_velocity_horseshoe(
@@ -204,7 +226,10 @@ def calculate_induced_velocity_horseshoe(
 
     ### Calculate Vij
 
-    term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(norm_a * norm_b + a_dot_b)
+    # |a||b| + a.b is about 2 d^2 at a distance d from the middle of the bound leg: an area, so its core is the square
+    term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(
+        norm_a * norm_b + a_dot_b, vortex_core_radius**2
+    )
     term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
     term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
     if bound_solid_core_radius is not None:

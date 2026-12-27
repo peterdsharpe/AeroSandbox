@@ -480,6 +480,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         n_strips = len(is_trailing_edge) // self.chordwise_resolution
         strip = np.repeat(np.arange(n_strips), self.chordwise_resolution)
         strip_nodes = np.stack(strip_nodes)
+        self._strip_nodes = strip_nodes
 
         def get_points(x_over_c):
             """Get a point on the left and right edge of each panel, at a fraction of the whole chord."""
@@ -927,10 +928,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         `_get_vortex_cores()`, and a solid core of the bound vortices.
 
         The bound vortices of two wings may cross, such as at the root of a fin. So a point next to a bound vortex of
-        another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
-        collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
-        most those for the trailing vortices (the core ends smoothly at the least of these radii). So nothing changes for
-        the bound vortices of the same wing.
+        another wing should not feel a line vortex either. Here, the core ends smoothly at the least of these radii: the
+        distance from the collocation point of the panel to its own bound vortex, that to the bound vortex of the next
+        panel (with the nodes of each strip, which move with the hinges), and those for the trailing vortices. So nothing
+        changes for the bound vortices of the same wing, and the core has no kink where two of these distances cross, as
+        a node moves.
         """
         distances = np.linalg.norm(
             np.cross(
@@ -938,17 +940,22 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             ),
             axis=1,
         ) / np.linalg.norm(self.vortex_bound_leg, axis=1)
-        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
-        lengths = np.diff(x)  # Of the panels
-        next_lengths = np.append(lengths[1:], lengths[-1])
-        ratios = np.minimum((1 + next_lengths / lengths) / 2, 1)
-        n_strips = len(self._wing_indices) // self.chordwise_resolution
         # On a tapered wing, bound vortices are not quite parallel, so take a little less.
-        distances = 0.95 * distances * np.tile(ratios, n_strips)
+        to_own = 0.95 * distances
+        # The next bound vortex is (L + L_next) / 4 away, the own one L / 2; the last panel has none behind it.
+        lengths = np.diff(self._strip_nodes, axis=1)
+        ratios = np.concatenate(
+            [(1 + lengths[:, 1:] / lengths[:, :-1]) / 2, np.ones((len(lengths), 1))],
+            axis=1,
+        )
+        to_next = np.where(
+            self.is_trailing_edge, np.inf, to_own * np.reshape(ratios, -1)
+        )
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
         cores["bound_solid_core_radius"] = (
-            tall(distances),
+            tall(to_own),
+            tall(to_next),
             *self._get_solid_core_radii(self.vortex_bound_leg),
         )
         return self._compute_influences(points, mach, cores)
@@ -1139,11 +1146,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink
         as a hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves
         is decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by
-        the same formula, with the index traced. The camber of an `Airfoil` given by coordinates is piecewise linear
+        the same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
+        where the nearest node changes, halfway between two nodes (CL by about 0.2% with 10 panels). The camber of an `Airfoil` given by coordinates is piecewise linear
         between them, so the results have small kinks where a node passes one (about 2% of the slope by the hinge's x on
-        a NACA 4412 of 399 points); a `KulfanAirfoil` has none. A hinge within about 1e-4 of the chord of the leading or
-        the trailing edge, or of another hinge, makes a panel too short for the vortex cores of the lattice, and the
-        results wrong (CL 0.40 against 0.18 with a hinge at 0.99999 on a test wing): bound the hinges away from there.
+        a NACA 4412 of 399 points); a `KulfanAirfoil` has none. A hinge nearer to the leading or the trailing edge, or
+        to another hinge, than about `vortex_core_radius` (1e-8 m) makes a panel shorter than the vortex cores, and the
+        results wrong.
 
         A hinge deflects the fraction of each panel behind it instead, as in AVL, with one panel per strip, at 0 or 1
         (or beyond), and where a hinge before it in `control_surfaces` has the same nearest node; unless that is at the
