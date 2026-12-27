@@ -43,24 +43,48 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
     cas.GlobalOptions.setNumpyMode(-1)
 
 
-def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
+def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     """
-    Return the options for CasADi's Jacobian of g by x: use the mode of differentiation that needs fewer directions.
+    Return the Jacobian of some columns, one below the other, by x: the rows with the most entries in reverse mode, the
+    others in forward mode.
 
-    Reverse mode takes one direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number`
-    wrong: only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
-    Forward mode is right, and faster with several directions, up to twice for `AeroBuildup` at many operating points.
+    CasADi takes one mode for all rows, with one direction for each group of columns that share no row (forward), or of rows
+    that share no column (reverse). If a few rows depend on all variables, such as a mean over the points of a trajectory,
+    and each of the others on a few, both modes need about as many directions as there are points. Split, they need few.
+    The limit is the one with the fewest directions, where one in reverse mode counts twice, as in CasADi.
 
-    Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    The rows that contain derivatives of a block, such as stability derivatives from NeuralFoil, are split on their own:
+    each direction needs second derivatives of the block there, which cost far more than the other steps.
     """
-    # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
-    # a direction costs twice as much in reverse mode.
-    entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
-    forward = np.max(_to_numpy(cas.sum2(entries)), initial=0)
-    reverse = np.max(_to_numpy(cas.sum1(entries)), initial=0)
-    if forward <= 2 * reverse:
-        return {"helper_options": {"ad_weight": 0}}
-    return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
+    g = cas.vertcat(*columns)
+    pattern = cas.jacobian_sparsity(g, x)
+    has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns), bool), [c.numel() for c in columns])
+    rows = np.array(pattern.get_triplet()[0], int)
+    n_entries = np.bincount(rows, minlength=g.numel())
+    every_column = range(pattern.size2())
+
+    def n_directions(rows, reverse=False) -> int:
+        part = pattern.sub(rows.tolist(), every_column)[0]
+        return (part.T if reverse else part).uni_coloring().size2() if part.nnz() else 0
+
+    is_reverse = np.zeros(g.numel(), bool)
+    for group in (np.flatnonzero(~has_derivatives), np.flatnonzero(has_derivatives)):
+        limits = [0, *2 ** np.arange(int(np.max(n_entries[group], initial=0)).bit_length() + 1)]
+        costs = [2 * n_directions(group[n_entries[group] > n], True) + n_directions(group[n_entries[group] <= n]) for n in limits]  # fmt: skip
+        is_reverse[group] = n_entries[group] > limits[int(np.argmin(costs))]
+
+    # Each part takes the rows of each column, so that the other columns are not in its graph
+    starts = np.cumsum([0, *[c.numel() for c in columns]])
+    parts, order = [], []
+    for mode, selected in ((0, ~is_reverse), (1, is_reverse)):
+        rows = [np.flatnonzero(selected[i:j]) for i, j in zip(starts, starts[1:])]
+        part = [c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, rows) if len(r)]
+        if part:
+            parts.append(cas.jacobian(cas.vertcat(*part), x, {"helper_options": {"ad_weight": mode}}))
+            order += [i + r for i, r in zip(starts, rows)]
+    if len(parts) <= 1:  # (Then with all rows in their order)
+        return parts[0] if parts else cas.MX(0, x.numel())
+    return cas.vertcat(*parts)[np.argsort(np.concatenate(order)).tolist(), :]
 
 
 # Steps whose derivatives are constant almost everywhere, although they are not linear
@@ -351,13 +375,27 @@ def _keeps_zeros(name, args) -> bool:
 
 
 def _spread(x, shape, sparse=False):
-    """Broadcast an array, except for a single number: CasADi's formulas do it themselves. For `sparse`, see `_broadcast()`."""
+    """
+    Broadcast an array, except for a constant number: CasADi's formulas do that themselves. For `sparse`, see `_broadcast()`.
+
+    A single number that depends on variables is repeated, too. With a vector, CasADi up to 3.8.2 gets the derivatives of
+    some steps wrong in reverse mode with several directions, such as those of `vector + number`: only the first row has
+    the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    """
     own = _shape(x)
-    if type(x) is u.Node and (own == shape or math.prod(own) == 1):  # (As `_broadcast()` does, in less time)
+    if type(x) is u.Node and own == shape:  # (As `_broadcast()` does, in less time)
         return _known_zeros(x) if sparse else _column(x)
+    if type(x) is u.Node and math.prod(own) == 1:
+        return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
         return _constant(x)
     return _broadcast(x, shape, sparse)
+
+
+def _repeat(column, n):
+    """Return a column of one element that depends on variables as n elements (see `_spread()`). Others stay."""
+    # (`cas.repmat(column, n, 1)` would be a step with n arguments.)
+    return cas.vec(cas.repmat(column, 1, n)) if type(column) is cas.MX and column.numel() == 1 < n else column
 
 
 # The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
@@ -642,9 +680,10 @@ def _interp(x, xp, fp):
         table = cas.interpolant(
             "cs_interp", "linear", [int(np.prod(_shape(xp)))], 1, {"inline": True}
         )
-        xp = cas.MX(_column(xp))
+        xp, n = cas.MX(_column(xp)), math.prod(_shape(x))
         x = _column(x)
-        x = cas.if_else(x < xp[0], xp[0], cas.if_else(x > xp[-1], xp[-1], x))
+        first, last = (_repeat(xp[i], n) for i in (0, -1))  # (See `_spread()`.)
+        x = cas.if_else(x < first, first, cas.if_else(x > last, last, x))
         return table(cas.MX(x).T, xp, _column(fp)).T
     # The result is linear in `fp`, with weights for the two data points around each `x`. NumPy finds these: it
     # interpolates the index of the data points.
@@ -790,9 +829,8 @@ def to_casadi(x, flat=False):
     try:
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
             column = _translate_input(node) if node.fn is None else _translate(node)
-            if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
-                # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-                column = cas.repmat(column, np.size(node.value), 1)
+            # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
+            column = _repeat(column, np.size(node.value))
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
             if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
@@ -1116,7 +1154,8 @@ class CasadiEngine(Engine):
         self.problem, constraints = problem, problem.constraints
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
-        g = _join(_get_columns([c.g for c in constraints]))
+        columns = _get_columns([c.g for c in constraints])
+        g = _join(columns)
         lower = _join(_get_columns([c.lower for c in constraints]))
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
@@ -1133,7 +1172,6 @@ class CasadiEngine(Engine):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
-            "specific_options": {"nlp_jac_g": _get_jacobian_options(g, x)},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -1172,6 +1210,11 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
         try:
+            # Our own Jacobian (see `_get_jacobian()`), unless CasADi changes the problem or compiles it: then CasADi's own
+            chosen = {**all_options, **options}
+            if not (any(map(chosen.get, ("detect_simple_bounds", "expand", "jit"))) or chosen.keys() & {"jac_g", "specific_options"}):  # fmt: skip
+                jacobian = _get_jacobian(columns, x)
+                all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
             self._solver = cas.nlpsol(
                 "solver",
                 "ipopt",
@@ -1251,9 +1294,7 @@ class CasadiEngine(Engine):
     def jacobian(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
         symbols = _get_symbols(x)
-        derivatives = cas.jacobian(
-            column, symbols, _get_jacobian_options(column, symbols)
-        )
+        derivatives = _get_jacobian([column], symbols)
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries

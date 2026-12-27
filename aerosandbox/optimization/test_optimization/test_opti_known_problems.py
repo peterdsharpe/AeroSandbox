@@ -36,10 +36,16 @@ def test_rosenbrock_in_many_dimensions():
     assert opti.solve(verbose=False)(x) == pytest.approx(1, abs=1e-4)
 
 
-def test_vector_limited_by_one_number():
+# The Jacobian of the constraints in reverse mode, with several directions at once
+REVERSE = {"specific_options": {"nlp_jac_g": {"helper_options": {"ad_weight": 1}}}}
+
+
+@pytest.mark.parametrize("options", [{}, REVERSE], ids=["own choice", "reverse mode"])
+def test_vector_limited_by_one_number(options):
     """
     Each element of a vector has the same limit, a number that depends on many variables. CasADi up to 3.8.2 loses some
-    of its derivatives, unless `Opti` avoids this, and IPOPT then stops at a wrong point and reports success.
+    of its derivatives in reverse mode with several directions, unless `Opti` avoids this, and IPOPT then stops at a wrong
+    point and reports success.
     """
     ### By symmetry, a = 4 b, where 2 (a - 5)**2 + 4 b**2 is least
     opti = asb.Opti()
@@ -48,7 +54,7 @@ def test_vector_limited_by_one_number():
     opti.subject_to(a <= np.sum(b))
     opti.minimize(np.sum((a - 5) ** 2) + np.sum(b**2))
     assert opti.check()["problems"] == []
-    assert opti.solve(verbose=False)(a) == pytest.approx(np.full(2, 40 / 9), rel=1e-5)
+    assert opti.solve(verbose=False, options=options)(a) == pytest.approx(np.full(2, 40 / 9), rel=1e-5)
 
     ### A wing carries its weight in three flight conditions, and thin wings are heavy. By symmetry, all chords are equal
     q = np.array([240, 135, 86.4])  # Dynamic pressures
@@ -70,7 +76,7 @@ def test_vector_limited_by_one_number():
         lift, weight, _ = lift_weight_drag(chords, CL=1)
         return lift_weight_drag(chords, CL=weight / lift)[2]
 
-    assert opti.solve(verbose=False)(drag) == pytest.approx(
+    assert opti.solve(verbose=False, options=options)(drag) == pytest.approx(
         optimize.minimize_scalar(least_drag, bounds=(0.2, 10), method="bounded").fun,
         rel=1e-6,
     )
