@@ -244,10 +244,13 @@ def optimal_taper_ratio(
     float
         Optimal taper ratio
     """
+    is_forward = sweep_deg < 0
+    # Each branch gets only the sweeps that it takes, so that the other one cannot overflow
+    forward, aft = np.where(is_forward, sweep_deg, 0), np.where(is_forward, 0, sweep_deg)
     return 0.45 * np.where(
-        sweep_deg < 0,
-        2 - np.exp(0.0375 * sweep_deg),
-        np.exp(-0.0375 * sweep_deg),
+        is_forward,
+        2 - np.exp(0.0375 * forward),
+        np.exp(-0.0375 * aft),
     )  # Same value and slope at zero
 
 
