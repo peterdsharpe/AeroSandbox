@@ -843,7 +843,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         centers = self._get_control_points(
             self._left_wake_vertices, self._right_wake_vertices
         )[::n, :]
-        solid_core_radius = self._get_solid_core_radii(self.vortex_bound_leg)[::n, :]
+        solid_core_radius = tuple(
+            radii[::n, :] for radii in self._get_solid_core_radii(self.vortex_bound_leg)
+        )
 
         def compute(left_wake_vertices, right_wake_vertices):
             return _compute_wake_drag_influences(
@@ -890,7 +892,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         The bound vortices of two wings may cross, such as at the root of a fin. So a point next to a bound vortex of
         another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
         collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
-        most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
+        most those for the trailing vortices (the core ends smoothly at the least of these radii). So nothing changes for
+        the bound vortices of the same wing.
         """
         distances = np.linalg.norm(
             np.cross(
@@ -907,8 +910,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         distances = 0.95 * distances * np.tile(ratios, n_strips)
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
-        cores["bound_solid_core_radius"] = np.minimum(
-            tall(distances), cores["solid_core_radius"]
+        cores["bound_solid_core_radius"] = (
+            tall(distances),
+            *self._get_solid_core_radii(self.vortex_bound_leg),
         )
         return self._compute_influences(points, mach, cores)
 
@@ -916,7 +920,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self,
         points: np.ndarray,
         mach: float,
-        vortex_cores: dict[str, float | np.ndarray] | None = None,
+        vortex_cores: dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None = None,
     ) -> list[np.ndarray]:
         """
         Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
@@ -927,7 +931,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             A Mx3 array of points, in geometry axes [m].
         mach : float
             The Mach number of the freestream [-].
-        vortex_cores : dict[str, float | np.ndarray] | None
+        vortex_cores : dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None
             The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
 
@@ -953,6 +957,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         cores = vortex_cores or dict(vortex_core_radius=self.vortex_core_radius)
 
         def compute_rows(z, rows):
+            def get_rows(radius):
+                if isinstance(radius, tuple):  # Several radii of one core
+                    return tuple(get_rows(r) for r in radius)
+                return radius[rows, :] if len(np.shape(radius)) == 2 else radius
+
             u, v, w = calculate_induced_velocity_horseshoe(
                 x_field=tall(points[rows, 0]) / B,
                 y_field=tall(points[rows, 1]),
@@ -965,10 +974,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 z_right=wide(self.right_vortex_vertices[:, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{
-                    name: radius[rows, :] if len(np.shape(radius)) == 2 else radius
-                    for name, radius in cores.items()
-                },
+                **{name: get_rows(radius) for name, radius in cores.items()},
             )
             return u / B, v, w
 

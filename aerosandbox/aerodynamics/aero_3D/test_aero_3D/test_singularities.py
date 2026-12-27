@@ -8,8 +8,14 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _get_solid_core_factor,
     calculate_induced_velocity_horseshoe,
 )
+
+
+def smooth_step(q):
+    """The factor of a solid core within it, S(q) = 1 / (1 + exp(1 / q - 1 / (1 - q))), for 0 < q < 1."""
+    return 1 / (1 + np.exp(1 / q - 1 / (1 - q)))
 
 
 def get_horseshoe_velocity(point, left, right, **kwargs) -> np.ndarray:
@@ -143,8 +149,8 @@ def test_velocities_of_several_horseshoes_at_several_points():
 @pytest.mark.parametrize("side", [1, -1])
 def test_solid_core_of_the_trailing_legs(side):
     """
-    Far downstream, each trailing leg is a line vortex with a speed of 1 / (2 pi r). Within the core, it turns like a
-    solid body, so that the speed is r / (2 pi radius^2).
+    Far downstream, each trailing leg is a line vortex with a speed of 1 / (2 pi r). Within the core, this falls by the
+    factor S(r^2 / radius^2).
     """
     radius = 0.1
     distances = np.array([[0.01], [0.05], [0.1], [0.3]])
@@ -160,13 +166,15 @@ def test_solid_core_of_the_trailing_legs(side):
         trailing_vortex_direction=downstream, solid_core_radius=radius,
     )  # fmt: skip
     # On the right leg, the circulation goes downstream, so the vortex turns counterclockwise as seen from there.
-    speeds = np.minimum(distances / radius**2, 1 / distances) / (2 * np.pi)
+    q = np.minimum((distances / radius) ** 2, 1 - 1e-9)
+    speeds = np.where(distances < radius, smooth_step(q), 1) / (2 * np.pi * distances)
     expected = side * speeds * (-0.8 * right + 0.6 * up)
-    assert np.array(velocity) == pytest.approx(expected.T, rel=1e-3, abs=2e-6)
+    # Apart from the bound leg, 1 km upstream, which induces up to 1e-4
+    assert np.array(velocity) == pytest.approx(expected.T, rel=1e-3, abs=1e-4)
 
 
 def test_solid_core_of_the_bound_leg():
-    """Within the core, the velocity of the bound leg alone falls to zero linearly. Beyond its ends, nothing changes."""
+    """Within the core, the velocity of the bound leg alone falls smoothly to zero. Beyond its ends, nothing changes."""
     left, right = np.array([0, -1, 0]), np.array([0, 1, 0])
 
     def get_difference(point):
@@ -178,9 +186,47 @@ def test_solid_core_of_the_bound_leg():
         # The velocity in the middle of a straight filament with a semispan of 1
         bound = np.array([1, 0, 0]) / (2 * np.pi * distance * np.sqrt(1 + distance**2))
         assert get_difference([0, 0, distance]) == pytest.approx(
-            bound * (min(distance / 0.1, 1) ** 2 - 1)
+            bound * ((smooth_step((distance / 0.1) ** 2) if distance < 0.1 else 1) - 1)
         )
     assert get_difference([0, 1.11, 0.001]) == pytest.approx(0)
+
+
+def test_solid_core_is_smooth():
+    """
+    The factor of the core has no kink at its edge (a Rankine core has one there, which misleads an optimizer): it is
+    exactly 1 outside, and all of its derivatives vanish at the edge and on the axis. Its mean over q is 1/2, as for
+    a Rankine core. Several radii end the core at the least of them, smoothly. No library gives NaN at the ends.
+    """
+    import torch
+
+    def factor_and_derivatives(q, radius=1.0):
+        q = torch.tensor(q, dtype=torch.float64, requires_grad=True)
+        factor = _get_solid_core_factor(q, radius)
+        (slope,) = torch.autograd.grad(factor, q, create_graph=True)
+        (curvature,) = torch.autograd.grad(slope, q)
+        return [float(x.detach()) for x in (factor, slope, curvature)]
+
+    for q in (0.0, 1.0, 1 + 1e-12, 4.0):
+        assert factor_and_derivatives(q) == [float(q > 0), 0, 0]
+    for q in (1e-3, 1 - 1e-3):  # Both sides of the ends meet with value, slope and curvature
+        assert factor_and_derivatives(q) == pytest.approx([float(q > 0.5), 0, 0], abs=1e-12)
+    assert factor_and_derivatives(0.5) == pytest.approx([0.5, 2, 0])
+    q = np.linspace(0.001, 0.999, 999)
+    assert np.mean(_get_solid_core_factor(q, 1.0)) == pytest.approx(0.5)
+    assert _get_solid_core_factor(0.01, np.inf) == 0
+
+    # Two radii: the core ends at the smaller one, and the value is smooth where they cross
+    assert _get_solid_core_factor(0.25, (0.5, 1.0)) == 1
+    assert _get_solid_core_factor(0.04, (0.5, 3.0)) == pytest.approx(
+        _get_solid_core_factor(0.04, 0.5), rel=1e-6
+    )
+    x = cas.MX.sym("x")
+    factor = _get_solid_core_factor(0.36, (x, 1 - x))  # The radii cross at x = 0.5
+    slope = cas.Function("f", [x], [cas.jacobian(factor, x)])
+    assert float(slope(0.5 - 1e-6)) == pytest.approx(float(slope(0.5 + 1e-6)), abs=1e-4)
+    for q in (0.0, 1.0, 1.01):
+        derivatives = cas.Function("g", [x], [cas.gradient(_get_solid_core_factor(x, 1.0), x)])
+        assert float(derivatives(q)) == 0
 
 
 def test_velocity_on_a_vortex_is_finite():

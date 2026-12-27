@@ -20,18 +20,25 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _smooth_step,
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _combine,
     _compute_forward_directions,
     _find_nearby_parts_of_lifting_lines,
     _get_positions_along_wings,
     _straighten_lifting_line,
+    _unite,
 )
 from aerosandbox.common import get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.parts import _source
-from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
+from aerosandbox.library.aerodynamics.high_lift import (
+    _ALPHAS_FOR_CL_MAX,
+    _Cl_max_from_charts,
+    _find_maximum_of_lift,
+)
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -50,8 +57,13 @@ def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable
     Get where the sections of a wing (1 in `sides`) and of its mirror image (-1) lie.
 
     Each is a tuple with the leading edge (x, y, z) and the chord at both cross-sections: 8 numbers [m]. As in
-    `Wing.mesh_thin_surface()`, sections without span are left out.
+    `Wing.mesh_thin_surface()`, sections without span are left out, and so are the mirror images of sections that lie
+    on the plane of symmetry, such as those of a fin, which are the sections themselves.
     """
+
+    def is_on_plane(i: int) -> bool:
+        return all(_coincide((xsec.xyz_le[1],), (0,)) for xsec in wing.xsecs[i : i + 2])
+
     return [
         tuple(
             quantity
@@ -65,50 +77,69 @@ def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable
         )
         for side in sides
         for i in range(len(wing.xsecs) - 1)
-        if wing._section_has_span(i)
+        if wing._section_has_span(i) and not (side == -1 and is_on_plane(i))
     ]
 
 
 def _get_closeness(
     place: tuple[Vectorizable, ...],
-    sections: list[tuple[Vectorizable, ...]],
+    sections: list[tuple[Vectorizable, ...]] | list[list[tuple[Vectorizable, ...]]],
     compare_chords: bool = True,
 ) -> Vectorizable:
     """
     Get how close a place is to a wing, from 0 to 1.
 
-    This is 1 if the place is on the wing, 0.37 at a gap of 5% of the chord, and 0.02 at 10%. So it has no jumps, which
-    would mislead an optimizer.
+    This is exactly 1 if the place is on the wing, and exactly 0 at a gap of 10% of the chord of the place or more; in
+    between, it falls by the smooth step `_smooth_step()` of the squared gap. If the chords must overlap, too, the overlap
+    rises by the same step, from 0 to 10% of their harmonic mean. It has no jumps or kinks, which would mislead an
+    optimizer: the gap is the exact distance, whose square is smooth up to its first derivatives; the chord of the wing
+    and its leading edge go on linearly beyond the ends of its sections, as they run along them; the ends of the two
+    chords are compared smoothly (see below); and the sections combine smoothly, too.
 
     Parameters
     ----------
     place : tuple[Vectorizable, ...]
         A cross-section of another wing: the x, y and z of its leading edge, and its chord [m].
     sections : list[tuple[Vectorizable, ...]]
-        The sections of the wing, from `_get_sections()`.
+        The sections of the wing, from `_get_sections()`: the place is as close to the wing as to any of them, by
+        `_unite()`, without a dip where it passes from one section to the next. Or a list of such lists, one for each
+        side of a symmetric wing: these combine by `_combine()`, so that a place that both sides see alike, such as a
+        fin at the root, counts once.
     compare_chords : bool
         If True, the two chords must overlap, too. If False, this looks along the x-axis, and only sees the gap in the
         y-z plane.
     """
+    if sections and isinstance(sections[0], list):  # Groups: the two sides of a symmetric wing, which see alike
+        return _combine(
+            _get_closeness(place, group, compare_chords)
+            for group in sections
+            if isinstance(group, list) and group
+        )
     if not sections:
         return 0.0
     x, y, z, chord = place
     x_a, y_a, z_a, chord_a, x_b, y_b, z_b, chord_b = [
         np.array(list(quantity)) for quantity in zip(*sections)
     ]
-    # The closest point on each section
+    # The closest point on each section, and how far along it this is from its first cross-section
     dy, dz = y_b - y_a, z_b - z_a
-    t = np.clip(((y - y_a) * dy + (z - z_a) * dz) / (dy**2 + dz**2), 0, 1)
+    along = ((y - y_a) * dy + (z - z_a) * dz) / (dy**2 + dz**2)
+    t = np.clip(along, 0, 1)
     gap_squared = (y - y_a - t * dy) ** 2 + (z - z_a - t * dz) ** 2
 
-    chord_there = chord_a + t * (chord_b - chord_a)
-    smaller_chord = np.minimum(chord, chord_there) + 1e-6  # [m]
-    closeness = np.exp(-gap_squared / (0.05 * smaller_chord) ** 2)
+    closeness = 1 - _smooth_step(gap_squared / (0.1 * chord + 1e-6) ** 2)
     if compare_chords:
-        x_there = x_a + t * (x_b - x_a)
-        overlap = np.minimum(x + chord, x_there + chord_there) - np.maximum(x, x_there)
-        closeness = closeness * np.clip(10 * overlap / smaller_chord, 0, 1)
-    return np.max(closeness)
+        x_there = x_a + along * (x_b - x_a)
+        chord_there = chord_a + along * (chord_b - chord_a)
+        # About the smaller chord, but positive and smooth: the harmonic mean with the mean chord of the section
+        scale = 2 * chord * (chord_a + chord_b) / (2 * chord + chord_a + chord_b + 1e-12) + 1e-6  # [m]
+
+        def get_extreme(a, b, sign):  # The larger (1) or smaller (-1): smooth, within 5% of the scale where a = b
+            return (a + b) / 2 + sign * ((a - b) ** 2 + (0.1 * scale) ** 2) ** 0.5 / 2
+
+        overlap = get_extreme(x + chord, x_there + chord_there, -1) - get_extreme(x, x_there, 1)
+        closeness = closeness * _smooth_step(10 * overlap / scale)
+    return _unite(closeness[i] for i in range(len(sections)))
 
 
 def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
@@ -226,13 +257,18 @@ def _compute_strip_centers(
         The location of each control point: 0 is at the first edge of its strip, and 1 at the last. With
         even spacing, it is 0.5, except for 0.625 (or 0.375) next to a wing tip.
     """
-    # How fast the location of each edge changes with the parameter. The limit keeps the interpolation
-    # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980.
+    # How fast the location of each edge changes with the parameter: the mean of the widths on both sides. Below 3 times
+    # the smaller width, which keeps the interpolation monotone (F. Fritsch and R. Carlson, SIAM Journal on Numerical
+    # Analysis, 1980), it rises smoothly to that limit where one width is more than 3 times the other: 3 - 2 / (r - 1)
+    # times the smaller one, for a ratio r, whose value and slope are those of the mean at r = 3.
     a, b = widths[:-1], widths[1:]
+    smaller, larger = np.minimum(a, b), np.maximum(a, b)
+    is_limited = larger > 3 * smaller
+    difference = np.where(is_limited, larger - smaller, 1)
     slopes = np.concatenate(
         [
             np.array([joints[0] * widths[0]]),
-            np.minimum((a + b) / 2, 3 * np.minimum(a, b)),
+            np.where(is_limited, 3 * smaller - 2 * smaller**2 / difference, (a + b) / 2),
             np.array([joints[1] * widths[-1]]),
         ]
     )
@@ -300,6 +336,11 @@ class _SpanwiseLoads:
         An end is joined to another wing if it lies on it, such as the root of a winglet, or of a fin that stands on the
         other wing. But it is not if the first wing also runs along the other one from there, such as a strake and a
         wing that both start at the root. These two only overlap.
+
+        So how well it is joined is how close the end is to the other wing, times 1 minus how close the place further
+        along it is (`_get_closeness()`): smooth, so that the results have no jumps or kinks as the geometry changes, and
+        exactly 1 where the end lies on the other wing and the place further along does not, as for the two halves of a
+        wing drawn as two wings.
         """
         self._strips = {}
         self._strip_centers = {}
@@ -311,7 +352,9 @@ class _SpanwiseLoads:
             others = []  # The sections of all wings that this one may be joined to
             for j, other in enumerate(wings):
                 sides = (1, -1) if wing.symmetric or other.symmetric else (1,)
-                others.append(_get_sections(other, sides[1:] if i == j else sides))
+                others.append(
+                    [_get_sections(other, (side,)) for side in (sides[1:] if i == j else sides)]
+                )
             self._joints.append(
                 [
                     (
@@ -319,11 +362,8 @@ class _SpanwiseLoads:
                         further,
                         np.array(
                             [
-                                np.maximum(
-                                    _get_closeness(end, sections)
-                                    - _get_closeness(further, sections, False),
-                                    0,
-                                )
+                                _get_closeness(end, sections)
+                                * (1 - _get_closeness(further, sections, False))
                                 for sections in others
                             ]
                         ),
@@ -357,7 +397,11 @@ class _SpanwiseLoads:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
             self._strip_centers[wing_index, side] = _compute_strip_centers(
-                widths, [np.max(joined) for *_, joined in self._joints[wing_index]]
+                widths,
+                tuple(  # At the first and the last end
+                    _unite(joined[j] for j in range(np.length(joined)))
+                    for *_, joined in self._joints[wing_index]
+                ),
             )
 
     def _get_positions_along_lifting_lines(
@@ -427,21 +471,21 @@ class _SpanwiseLoads:
         joints = np.array(
             [
                 [
-                    1.0 if i == j else np.max(np.array([x[j] for *_, x in ends]))
+                    1.0 if i == j else _unite(x[j] for *_, x in ends)
                     for j in range(len(self._joints))
                 ]
                 for i, ends in enumerate(self._joints)
             ]
         )
-        return np.maximum(joints, joints.T)
+        return _combine([joints, joints.T])  # Smooth where both are joined to each other
 
-    def _get_solid_core_radii(self, spans: np.ndarray) -> np.ndarray:
+    def _get_solid_core_radii(self, spans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
-        Get the radius of the solid core that each control point sees in all trailing vortices [m], as an Nx1 array.
+        Get the radii of the solid core that each control point sees in all trailing vortices [m], as two Nx1 arrays.
 
-        This is the distance from the control point to the nearer edge of its strip, as seen along the wake. The
-        vortices of its own strip, of the neighbors, and of any wing that is joined to an edge of the strip are not
-        closer than this, so nothing changes for them. But a trailing vortex of another wing may run across the
+        These are the distances from the control point to the two edges of its strip, as seen along the wake. The core
+        ends at the nearer one, smoothly (`_get_solid_core_factor()`). The vortices of its own strip, of the neighbors,
+        and of any wing that is joined to an edge of the strip are not closer than this, so nothing changes for them. But a trailing vortex of another wing may run across the
         strip, such as from a wing to a tail at the same height. It drives the flow on one side of the strip up, and
         on the other side down. The control point should feel the mean of the two, and not the velocity next to a line
         vortex, which has no limit. This core comes close to that.
@@ -453,11 +497,11 @@ class _SpanwiseLoads:
         """
         widths = (np.sum(spans**2, axis=1) - (spans @ self._wake_direction) ** 2) ** 0.5
         centers = self._get_panel_centers()
-        return np.reshape(widths * np.minimum(centers, 1 - centers), (-1, 1))
+        return tuple(np.reshape(widths * c, (-1, 1)) for c in (centers, 1 - centers))
 
     def _get_vortex_cores(
         self, wing_indices: np.ndarray, spans: np.ndarray
-    ) -> dict[str, float | np.ndarray]:
+    ) -> dict[str, float | np.ndarray | tuple[np.ndarray, ...]]:
         """
         Get the vortex cores for the influence of all vortices on all control points, as arguments of
         `calculate_induced_velocity_horseshoe()`.
@@ -566,10 +610,14 @@ class _SpanwiseLoads:
             )
             / 2
         ) ** 0.5
-        is_same_wing = 1.0 * np.equal.outer(lifting_lines, lifting_lines)
-        bound_core_radii = np.multiply(
-            is_same_wing, self._get_solid_core_radii(spans)
-        ) + (1 - is_same_wing) * (0.25 * mean_chords)
+        is_same_wing = np.equal.outer(lifting_lines, lifting_lines)
+        # For the same wing, the core ends at the nearer edge of the strip; for others, at the core of the chord.
+        bound_core_radii = tuple(
+            np.where(is_same_wing, radii, other)
+            for radii, other in zip(
+                self._get_solid_core_radii(spans), (0.25 * mean_chords, np.inf)
+            )
+        )
 
         influences = calculate_induced_velocity_horseshoe(
             *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],
@@ -1110,7 +1158,7 @@ class _SpanwiseLoads:
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Compute the maximum lift coefficient of the airfoil at each strip [-], and the angle of attack along the chord
-        where NeuralFoil has it [degrees]: two n x K arrays.
+        where NeuralFoil has it [degrees]: two n x K arrays. Both are smooth, as in `_find_maximum_of_lift()`.
 
         See `Cl_max_airfoil()` for the methods. "datcom" ignores control surfaces.
         """
@@ -1118,21 +1166,32 @@ class _SpanwiseLoads:
         Re = np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T
         mach = np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T
         n_points = Re.shape[0]
-        alphas = np.arange(26)
+        alphas = _ALPHAS_FOR_CL_MAX
 
         def get_CL_max_from_neuralfoil(Re, mach):
-            look_up, cos_sweeps = self._get_section_aerodynamics(
+            look_up_samples, cos_sweeps = self._get_section_aerodynamics(
                 strips,
                 Re=np.concatenate([Re] * len(alphas)),
                 mach=np.concatenate([mach] * len(alphas)),
             )
-            CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
-            CL_max = CLs[:n_points, :]
-            stall_alpha = 0 * CL_max
-            for i, alpha in enumerate(alphas):
-                CL = CLs[i * n_points : (i + 1) * n_points, :]
-                stall_alpha = np.where(CL > CL_max, alpha, stall_alpha)
-                CL_max = np.fmax(CL_max, CL)
+            CLs, _ = look_up_samples(
+                np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape))
+            )
+            look_ups = {}
+
+            def get_CLs(angles):  # For a list of arrays of angles, in one pass
+                m = len(angles)
+                if m not in look_ups:
+                    look_ups[m], _ = self._get_section_aerodynamics(
+                        strips, Re=np.concatenate([Re] * m), mach=np.concatenate([mach] * m)
+                    )
+                CLs, _ = look_ups[m](np.concatenate(angles))
+                return [CLs[i * n_points : (i + 1) * n_points, :] for i in range(m)]
+
+            stall_alpha, CL_max = _find_maximum_of_lift(
+                get_CLs,
+                [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+            )
             return CL_max, stall_alpha, cos_sweeps[:n_points, :]
 
         CL_max, stall_alpha, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)

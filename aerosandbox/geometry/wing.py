@@ -2387,25 +2387,37 @@ class Wing(AeroSandboxObject):
         """
         Return whether a wing with `symmetric=False` runs from one side of the airplane to the other.
 
+        In an optimization, the answer comes from the initial guess, and holds while the optimizer moves the geometry,
+        as for `_span_sign()` (Peter Sharpe's rule, 2026-12-27): a switch between the two answers would make the results
+        jump.
+
         Returns
         -------
         bool | Array
-            False for a wing with `symmetric=True`. If this depends on the values of optimization
-            variables, or of arrays in `jax.jit()`, an array without values yet. Analyses then use
-            formulas for both cases, whose moments can differ from those of a known answer by up to
+            False for a wing with `symmetric=True`. For arrays that JAX traces, which have no values yet, an array.
+            Analyses then use formulas for both cases, whose moments can differ from those of a known answer by up to
             about 1%.
         """
         if self.symmetric:
             return False
         # Below a small negative number, so that a fin with rounding errors in y has one half
-        crosses = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1] < -1e-16
+        product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
+        crosses = product < -1e-16
         known = np.known_value(crosses)
         if known is None and varies_in_batch(crosses):
             raise NotImplementedError(
                 f"The wing '{self.name}' crosses y = 0 in some airplanes of this batch, but not in others. "
                 "Analyze these in separate batches, or in a loop."
             )
-        return crosses if known is None else bool(known)
+        if known is not None:
+            return bool(known)
+        two_halves = hold(
+            lambda y0, y1: y0 * y1 < -1e-16,
+            self.xsecs[0].xyz_le[1],
+            self.xsecs[-1].xyz_le[1],
+            message=f"whether the wing '{self.name}' runs from one side of the airplane to the other",
+        )
+        return bool(np.all(two_halves)) if np.library_of(two_halves) is None else two_halves
 
     def _get_roots_and_tips(self, values: np.ndarray) -> list[tuple]:
         """

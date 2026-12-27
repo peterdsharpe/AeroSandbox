@@ -524,6 +524,55 @@ def test_gap_between_a_wing_and_its_winglet():
     assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
 
 
+def test_joint_is_smooth():
+    """
+    How well a winglet is joined to the wing changes smoothly with the geometry, and its derivatives are exact in an
+    optimization and in PyTorch: as the winglet's chord stops overlapping the tip's by 10%, too, where the slope of the drag by
+    x had a kink (0.0017 on one side, 0.0032 on the other).
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_drag(x):
+        return _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(x, 4, 0, 0.4), (x + 0.6, 4.1, 0.8, 0.3)],
+        )["CD"]
+
+    step = 1e-6
+    for x0 in (1.16 - 1e-4, 1.16, 1.16 + 1e-4):
+        expected = (get_drag(x0 + step) - get_drag(x0 - step)) / (2 * step)
+        opti = asb.Opti()
+        x = opti.variable(init_guess=x0)
+        assert opti.debug.value(np.gradient_of(get_drag, x)) == pytest.approx(expected, rel=1e-4)
+        x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_drag(x), x)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
+
+
+def test_joint_is_smooth_where_it_passes_the_end_of_a_section():
+    """
+    The same, where the winglet's chord overlaps the tip's by only 5% of it, and its root passes the tip along the span:
+    the end of the section of the wing, where the closest point stops. The slope had a kink there.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_drag(y):
+        return _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(1.18, y, 0, 0.4), (1.78, y + 0.1, 0.8, 0.3)],
+        )["CD"]
+
+    step = 1e-6
+    for y0 in (4 - 1e-4, 4.0, 4 + 1e-4):
+        expected = (get_drag(y0 + step) - get_drag(y0 - step)) / (2 * step)
+        opti = asb.Opti()
+        y = opti.variable(init_guess=y0)
+        assert opti.debug.value(np.gradient_of(get_drag, y)) == pytest.approx(expected, rel=1e-4)
+        y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_drag(y), y)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
+
+
 def test_fin_slides_along_a_wing():
     """The lift must not jump when a trailing vortex of the fin crosses a control point of the wing."""
     aeros = [
@@ -534,7 +583,9 @@ def test_fin_slides_along_a_wing():
         )
         for y in np.linspace(1.5, 2.5, 21)
     ]
-    for key, scatter in (("CL", 0.01), ("CD", 0.0005)):
+    # The smooth solid cores (`_get_solid_core_factor()`) let CL ripple by 0.014 here (0.0058 with the kinked cores of
+    # Rankine vortices): the cost of a core without kinks, which ends at the nearer edge of a strip.
+    for key, scatter in (("CL", 0.015), ("CD", 0.0008)):
         values = [aero[key] for aero in aeros]
         assert max(values) - min(values) < scatter
 

@@ -1,6 +1,10 @@
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _smooth_step,
+)
 from aerosandbox.geometry import ControlSurface
+from aerosandbox.numpy.typing import Vectorizable
 
 
 def _tall(array):
@@ -9,6 +13,33 @@ def _tall(array):
 
 def _wide(array):
     return np.reshape(array, (1, -1))
+
+
+def _unite(values) -> Vectorizable:
+    """
+    Combine numbers from 0 to 1 for different things, such as how close a place is to each section of a wing, into how
+    close it is to any of them: 1 minus the product of 1 minus each. This is at least their maximum, exactly 1 where one
+    is, and smooth where two of them cross. (For the same thing seen twice, see `_combine()`.)
+    """
+    product = 1
+    for value in values:
+        product = product * (1 - value)
+    return 1 - product
+
+
+def _combine(values, squares=None) -> Vectorizable:
+    """
+    Combine numbers from 0 to 1 that say the same thing, seen twice, such as how close a fin at the root is to each half of
+    a symmetric wing, or a joint seen from both wings, into one: the sum of their squares over their sum (a Lehmer mean).
+    Where one is much larger than the others, it is about that one, as their maximum is; where several are equal, it is
+    exactly their value, so that a wing drawn as two halves gives what the whole one gives; zeros do not count. Unlike the
+    maximum, it is smooth where two of them cross. With `squares`, the values are sums of numbers, and `squares` the sums
+    of their squares.
+    """
+    values = list(values)
+    total = sum(values)
+    total_of_squares = sum(squares) if squares is not None else sum(value**2 for value in values)
+    return np.where(total > 0, total_of_squares / np.where(total > 0, total, 1), 0)
 
 
 def _get_positions_along_wings(
@@ -223,19 +254,20 @@ def _find_nearby_parts_of_lifting_lines(
         # Find the angle between this wing and each direction in which the other one goes on from the joint. At a
         # small angle, the offset between the two lines matters over a long way, as for a strut. At a right angle or
         # more, as for a winglet, a fin or an H-tail, the strong vortices at the joint only cancel without it.
-        cosines = 0
+        # At an angle below 60 degrees, the offset counts in full, and above 90, not at all; in between, it fades by the
+        # smooth step S(2 cos), combined over the strips of each wing near the joint. Each strip is seen from its closest
+        # point toward both of its ends, each by the part of the strip on that side: so for a strip that ends at the joint,
+        # the cosine is exact, and the side of no length has none, without dividing by its length.
+        span_lengths = (spans[:, 1] ** 2 + spans[:, 2] ** 2) ** 0.5
+        steps = []
         for vertices in (left_vortex_vertices, right_vortex_vertices):
             dy, dz = [vertices[:, k] - closest_points[:, k] for k in (1, 2)]
-            cosines = np.maximum(
-                cosines,
-                closeness
-                * (dy * direction[0] + dz * direction[1])
-                / (dy**2 + dz**2 + 1e-12) ** 0.5,
-            )
+            cosines = (dy * direction[0] + dz * direction[1]) / span_lengths
+            steps.append(_smooth_step(2 * closeness * cosines))
         has_offset = sum(
-            (wing_indices == i)
-            * np.clip(2 * np.max(cosines * (wing_indices == i)), 0, 1)
+            (wing_indices == i) * _combine([np.sum(step * (wing_indices == i)) for step in steps], squares)
             for i in others
+            for squares in [[np.sum(step**2 * (wing_indices == i)) for step in steps]]
         )
 
         def pair(quantity):
@@ -249,9 +281,16 @@ def _find_nearby_parts_of_lifting_lines(
             -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
         )
         offsets_here = np.add(_wide(x_at_joint), -_tall(x_at_joint)) * pair(has_offset)
-        is_closer = weights_here > weights
-        weights = np.where(is_closer, weights_here, weights)
-        offsets = np.where(is_closer, offsets_here, offsets)
+        # The offset is that of the closer part, by the weights squared: continuous where two parts are equally close,
+        # where it used to jump from one offset to the other. Only the weight times the offset counts
+        # (`_straighten_lifting_line()`), and that goes to 0 with the weight, also where the offset has no limit.
+        total = weights**2 + weights_here**2
+        offsets = np.where(
+            total > 0,
+            (weights**2 * offsets + weights_here**2 * offsets_here) / np.where(total > 0, total, 1),
+            0,
+        )
+        weights = np.fmax(weights, weights_here)
 
     return weights, offsets
 

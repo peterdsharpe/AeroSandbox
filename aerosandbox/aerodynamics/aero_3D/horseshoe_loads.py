@@ -269,7 +269,7 @@ def _compute_wake_drag_influences(
     right_wake_vertices: np.ndarray,
     wake_direction: np.ndarray,
     vortex_core_radius: float,
-    solid_core_radius: np.ndarray,
+    solid_core_radius: np.ndarray | tuple[np.ndarray, ...],
 ) -> np.ndarray:
     """
     Compute the induced drag that the wakes of some strips cause on others, far downstream.
@@ -294,7 +294,7 @@ def _compute_wake_drag_influences(
         The direction of the trailing vortices: a unit vector in geometry axes.
     vortex_core_radius, solid_core_radius : float, np.ndarray
         The radii of the vortex cores [m], as in `calculate_induced_velocity_horseshoe()`. The second is an
-        Mx1 array, for the M strips.
+        Mx1 array, for the M strips, or a tuple of them.
 
     Returns
     -------
