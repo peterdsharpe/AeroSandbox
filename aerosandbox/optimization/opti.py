@@ -95,6 +95,20 @@ def get_opti(x) -> "Opti | None":
     return None
 
 
+def _hold(decide, args, decision, message: str, same) -> None:
+    """Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it after each solve."""
+    opti = get_opti(args)
+    if opti is not None:
+        opti._held.setdefault((message, _unsolved._key(args)), (decide, args, decision, same))
+
+
+_unsolved.hold = _hold
+
+
+def _are_equal(held, new, *values) -> bool:
+    return bool(_onp.array_equal(held, new))
+
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _T = TypeVar("_T")
@@ -594,6 +608,9 @@ class Opti:
         # `Opti`, so both would stay in memory until Python's garbage collector runs.)
         self._newest_values, self._newest_stats = {}, None
         self._is_solved = False
+        # The choices that the model made from the initial guess and holds (see `_hold()`): (how to choose, from what, the
+        # choice, how to compare two), by what is chosen and from what
+        self._held: dict[tuple, tuple] = {}
 
     ### Primary Methods
 
@@ -1850,10 +1867,38 @@ class Opti:
 
             warnings.warn(f"Optimization failed. Returning last solution. {advice}")
 
-        elif self.save_to_cache_on_solve:
-            self.save_solution()
+        else:
+            self._check_held(sol)
+            if self.save_to_cache_on_solve:
+                self.save_solution()
 
         return sol
+
+    def _check_held(self, sol: "OptiSol") -> None:
+        """Warn once if choices that the model holds from the initial guess are other ones at the solution."""
+        if not self._held:
+            return
+        held = list(self._held.items())
+        try:
+            values = sol._get_numbers([args for _, (_, args, _, _) in held])
+        except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
+            return  # Some are of an analysis that the problem does not contain
+        changed = [
+            message
+            for ((message, _), (decide, _, choice, same)), v in zip(held, values)
+            if not (same or _are_equal)(choice, decide(*v), *v)
+        ]
+        if changed:
+            import warnings
+
+            warnings.warn(
+                "The model made these choices at the initial guess and held them while the optimizer moved the design, "
+                "but at the solution, they are other ones: " + "; ".join(changed) + ". What depends on them may be wrong "
+                "there, such as a load factor too conservative or the names of modes. To choose again, build the problem "
+                "again, in a new `Opti` with the solution as its initial guess, and solve it: `opti.set_initial_from_sol()` "
+                "alone does not choose again.",
+                stacklevel=4,  # Where `opti.solve()` was called
+            )
 
     @overload
     def solve_sweep(
