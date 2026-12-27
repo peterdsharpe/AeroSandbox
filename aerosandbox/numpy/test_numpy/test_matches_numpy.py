@@ -22,7 +22,7 @@ import pytest
 import scipy
 
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 S = ()  # Shapes: a scalar, vectors, and matrices
 V = (4,)
@@ -722,10 +722,10 @@ def test_names_of_arguments_in_version_5(make):
     }
     for name, (ours, numpys) in calls.items():
         with warnings.catch_warnings():
-            warnings.simplefilter("error", Version5Warning)
+            warnings.simplefilter("error", AeroSandboxFutureWarning)
             expected = numpys()
         with pytest.warns(
-            Version5Warning, match=rf"np\.(linalg\.)?{name}\(.*AeroSandbox 5\.0"
+            AeroSandboxFutureWarning, match=rf"np\.(linalg\.)?{name}\(.*AeroSandbox 5\.0"
         ):
             result = ours()
         assert type(result) is type(expected), name
@@ -765,7 +765,7 @@ def test_modules_that_are_gone_in_version_5_warn_on_import():
 import importlib, importlib.util, warnings
 warnings.filterwarnings("error", ".*AeroSandbox 5.0")
 import aerosandbox, aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 modules = [
     *[f"aerosandbox.numpy.{name}" for name in ["determine_type", "logicals", "conditionals", "arithmetic_monadic"]],
@@ -776,13 +776,13 @@ modules = [
 ]
 if importlib.util.find_spec("sympy") and importlib.util.find_spec("IPython"):
     modules.append("aerosandbox.tools.sympy_interactive")
-assert aerosandbox.Version5Warning is Version5Warning
+assert aerosandbox.AeroSandboxFutureWarning is AeroSandboxFutureWarning
 for name in modules:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         importlib.import_module(name)
     # At the line that imports it, here
-    assert [(w.category, name in str(w.message), w.filename) for w in caught] == [(Version5Warning, True, "<string>")], (
+    assert [(w.category, name in str(w.message), w.filename) for w in caught] == [(AeroSandboxFutureWarning, True, "<string>")], (
         name,
         caught,
     )
@@ -792,6 +792,6 @@ with warnings.catch_warnings(record=True) as caught:
     assert np.linalg_top_level.dot is np.dot
     from aerosandbox.numpy import arithmetic_dyadic
     assert arithmetic_dyadic.mod is np.mod
-assert [w.category for w in caught] == [Version5Warning] * 2, caught
+assert [w.category for w in caught] == [AeroSandboxFutureWarning] * 2, caught
 """
     subprocess.run([sys.executable, "-c", code], check=True)

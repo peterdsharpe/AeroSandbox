@@ -3,8 +3,8 @@ The warning for what AeroSandbox 5.0 changes: a script that runs without one run
 AeroSandbox 4 can tell.
 
 To find each place in a script that 5.0 would refuse, turn these warnings into errors, with
-`warnings.simplefilter("error", asb.Version5Warning)` at the top of the script, or `pytest -W
-error::aerosandbox.Version5Warning`. (Python's own `-W` can't name it, since it reads its options before any import:
+`warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` at the top of the script, or `pytest -W
+error::aerosandbox.AeroSandboxFutureWarning`. (Python's own `-W` can't name it, since it reads its options before any import:
 `python -W error::FutureWarning` works, but also stops at the FutureWarnings of other libraries.)
 """
 
@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 
-class Version5Warning(FutureWarning):
-    """Something that works in AeroSandbox 4.6, but gives an error or another result in AeroSandbox 5.0."""
+class AeroSandboxFutureWarning(FutureWarning):
+    """Something that works in this version, but gives an error or another result in the next major version (here: 5.0)."""
 
 
 _PACKAGE = str(Path(__file__).parent)
@@ -46,7 +46,7 @@ def _is_skipped_by_warnings(frame) -> bool:
 
 def warn(message: str) -> None:
     """
-    Warn with a `Version5Warning` at the first line outside of AeroSandbox, of NumPy, pandas, and CasADi, and of Python's
+    Warn with an `AeroSandboxFutureWarning` at the first line outside of AeroSandbox, of NumPy, pandas, and CasADi, and of Python's
     frozen modules, which is the line of the script to change. (The tests of AeroSandbox count as outside.)
     """
     frame, stacklevel = sys._getframe(1), 2
@@ -57,7 +57,7 @@ def warn(message: str) -> None:
         frame = frame.f_back
         if frame is not None and not _is_skipped_by_warnings(frame):
             stacklevel += 1
-    warnings.warn(message, Version5Warning, stacklevel=stacklevel)
+    warnings.warn(message, AeroSandboxFutureWarning, stacklevel=stacklevel)
 
 
 def items(x: Iterable) -> Iterator:

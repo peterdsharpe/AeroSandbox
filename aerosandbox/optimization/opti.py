@@ -2902,7 +2902,7 @@ class Opti(cas.Opti):
         warnings.warn(  # At the line of `copy.copy()`, which is outside of AeroSandbox
             "`copy.copy(opti)` is gone in AeroSandbox 5.0 (and gives an empty problem): make the problem again, for "
             "example in a function that returns it.",
-            _version5.Version5Warning,
+            _version5.AeroSandboxFutureWarning,
             stacklevel=3,
         )
         return super().__copy__()

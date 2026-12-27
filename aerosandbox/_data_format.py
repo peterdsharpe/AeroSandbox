@@ -45,7 +45,7 @@ import casadi as cas
 import numpy as np
 
 from aerosandbox import _version5
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 from aerosandbox.numpy import cosspace, geomspace, linspace, logspace, sinspace
 
 # Increase this if older versions of AeroSandbox cannot read the new files.
@@ -92,7 +92,7 @@ def _get_classes() -> dict[str, type]:
         with (
             warnings.catch_warnings()
         ):  # That `linear_potential_flow` is gone in AeroSandbox 5.0
-            warnings.simplefilter("ignore", Version5Warning)
+            warnings.simplefilter("ignore", AeroSandboxFutureWarning)
             importlib.import_module(module)
 
     classes = {}

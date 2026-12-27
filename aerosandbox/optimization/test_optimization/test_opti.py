@@ -13,7 +13,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 
 def get_initial_guess(opti, x):
@@ -376,11 +376,11 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
     opti.minimize((x - p) ** 2)
     opti.subject_to(x >= 0)
     assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
-    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="earlier solve gave to `p`"):
         assert opti.solve(verbose=False)(x) == pytest.approx(2)  # As before
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         assert opti.solve({p: 3}, verbose=False)(x) == pytest.approx(3)
         opti.set_value(p, 4)
         assert opti.solve(verbose=False)(x) == pytest.approx(4)
@@ -389,7 +389,7 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
         assert opti.solve(verbose=False)(x) == pytest.approx(4)
         opti.solve_sweep({p: np.array([5, 6])}, verbose=False)
     for later in [opti.check, opti.explain_infeasibility, opti.solve_multistart]:
-        with pytest.warns(Version5Warning, match="earlier solve gave to `p`") as caught:
+        with pytest.warns(AeroSandboxFutureWarning, match="earlier solve gave to `p`") as caught:
             later()
         assert caught[0].filename == __file__  # The line that called it
 
@@ -399,22 +399,22 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
     x = opti.variable(init_guess=[0, 0])
     opti.minimize(np.sum((x - p) ** 2))
     assert opti.solve({p[0]: 5}, verbose=False)(x) == pytest.approx([5, 2])
-    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="earlier solve gave to `p`"):
         assert opti.solve(verbose=False)(x) == pytest.approx([5, 2])  # As before
     opti.set_value(p[1], 3)  # Still uses the 5
-    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="earlier solve gave to `p`"):
         assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
     opti.set_value(p[0], 5)
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
     # Then another element: in AeroSandbox 5.0, the first one is back to its set value
     opti.set_value(p, [1, 2])
     opti.solve({p[0]: 5}, verbose=False)
-    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="earlier solve gave to `p`"):
         assert opti.solve({p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         assert opti.solve({p[0]: 5, p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
 
 
@@ -426,7 +426,7 @@ def test_check_and_explain_infeasibility_take_a_parameter_mapping():
     opti.subject_to(x >= p)
     opti.minimize(x**2)
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         opti.check({p: 5}), opti.explain_infeasibility({p: 5})
         assert not opti.explain_infeasibility({p: 12})["feasible"]
         assert opti.value(p) == 1
@@ -623,7 +623,7 @@ def test_methods_that_are_gone_in_version_5_warn():
     }
     for name, call in calls.items():
         with pytest.warns(
-            Version5Warning, match=f"`{re.escape(name)}` is gone"
+            AeroSandboxFutureWarning, match=f"`{re.escape(name)}` is gone"
         ) as caught:
             assert call(), name
         assert caught[0].filename == __file__, name
@@ -836,13 +836,13 @@ def test_derivative_of_an_array_with_two_axes_warns():
     time = np.linspace(0, 1, 5)
     for shape, error in [((5, 3), "Dimension mismatch"), ((3, 5), "same length")]:
         with pytest.warns(
-            Version5Warning, match=re.escape(f"{shape}") + ".*need `axis=`"
+            AeroSandboxFutureWarning, match=re.escape(f"{shape}") + ".*need `axis=`"
         ) as caught:
             with pytest.raises((RuntimeError, ValueError), match=error):  # As before
                 opti.derivative_of(np.ones(shape), time, derivative_init_guess=0)
         assert len(caught) == 1
     x = opti.variable(init_guess=time)
-    with pytest.warns(Version5Warning, match=r"\(5, 1\)"):
+    with pytest.warns(AeroSandboxFutureWarning, match=r"\(5, 1\)"):
         opti.constrain_derivative(np.ones((5, 1)), x, time)
     # As before: the derivative of a vector, compared with each element of this column
     assert opti.ng == 16

@@ -5,7 +5,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 from aerosandbox.aerodynamics.aero_3D import lifting_line
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
@@ -1123,13 +1123,13 @@ def test_run_of_nonlinear_lifting_line_with_opti_warns():
         spanwise_resolution=2,
     )
     expected = asb.NonlinearLiftingLine(**kwargs).run()["CL"]
-    with pytest.warns(Version5Warning, match=r"run\(solve=False\)") as caught:
+    with pytest.warns(AeroSandboxFutureWarning, match=r"run\(solve=False\)") as caught:
         aero = asb.NonlinearLiftingLine(**kwargs, opti=asb.Opti()).run()
     assert caught[0].filename == __file__
     assert aero["CL"] == pytest.approx(expected)
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         opti = asb.Opti()
         aero = asb.NonlinearLiftingLine(**kwargs, opti=opti).run(solve=False)
         opti.subject_to(aero["residuals"] == 0)

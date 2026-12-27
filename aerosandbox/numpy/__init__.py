@@ -59,7 +59,7 @@ def __getattr__(name: str):
         from aerosandbox import _version5
 
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", _version5.Version5Warning)
+            warnings.simplefilter("ignore", _version5.AeroSandboxFutureWarning)
             module = importlib.import_module(f"{__name__}.{name}")
         _version5.warn(module._MESSAGE)
         return module

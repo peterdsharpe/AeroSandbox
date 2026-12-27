@@ -18,7 +18,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 _ROOT = Path(asb.__file__).parent
 
@@ -145,7 +145,7 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
 
     airplane = _make_airplane()
     with warnings.catch_warnings():  # For the modules that are gone in AeroSandbox 5.0
-        warnings.simplefilter("ignore", Version5Warning)
+        warnings.simplefilter("ignore", AeroSandboxFutureWarning)
         module = importlib.import_module(name.split(":")[0])
     test = doctest.DocTest(
         examples=_get_examples(DOCSTRINGS[name]),

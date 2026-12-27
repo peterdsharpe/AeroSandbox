@@ -8,7 +8,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 from aerosandbox.geometry import (
     Airfoil,
     Airplane,
@@ -85,7 +85,7 @@ def test_reference_values_warn_if_the_geometry_changed(tmp_path):
         return Airplane(wings=[wing], **kwargs)
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         airplane, given = made(), made(s_ref=4, c_ref=1, b_ref=4)  # The same values
         assert CL(airplane) == CL(given)
         for a in (airplane, given):  # Another area and chord, with the same span
@@ -94,15 +94,15 @@ def test_reference_values_warn_if_the_geometry_changed(tmp_path):
         airplane.save(tmp_path / "airplane.asb")
         # From a file, as in AeroSandbox 5.0
         assert CL(asb.load(tmp_path / "airplane.asb")) == expected
-    with pytest.warns(Version5Warning, match="`s_ref`, `c_ref` came from") as caught:
+    with pytest.warns(AeroSandboxFutureWarning, match="`s_ref`, `c_ref` came from") as caught:
         assert CL(airplane.copy()) == expected  # As before
     assert caught[0].filename == __file__
     airplane.s_ref = airplane.s_ref  # Set now, as in AeroSandbox 5.0
-    with pytest.warns(Version5Warning, match="`c_ref` came from"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`c_ref` came from"):
         CL(airplane)
     airplane.c_ref = 2
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         CL(airplane)
 
 
@@ -122,7 +122,7 @@ def test_lists_of_parts_warn_where_version_5_raises(tmp_path):
     assert Airplane(wings=airplane.wings).wings is not airplane.wings  # Also of another
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         # Reading, and setting a new list, as in AeroSandbox 5.0
         assert airplane.wings[0] is wing and len(airplane.wings[:]) == 1
         assert list(airplane.wings + airplane.fuselages) == [wing, fuselage]
@@ -166,17 +166,17 @@ def test_lists_of_parts_warn_where_version_5_raises(tmp_path):
         "`airplane.wings.copy()`": lambda parts: parts.copy(),
     }
     for shown, change in changes.items():
-        with pytest.warns(Version5Warning, match=re.escape(shown)) as caught:
+        with pytest.warns(AeroSandboxFutureWarning, match=re.escape(shown)) as caught:
             change(airplane.deepcopy().wings)
         assert caught[0].filename == __file__
     for kind in ("fuselages", "propulsors"):
-        with pytest.warns(Version5Warning, match="`.clear\\(\\)`"):
+        with pytest.warns(AeroSandboxFutureWarning, match="`.clear\\(\\)`"):
             getattr(airplane.deepcopy(), kind).clear()
-    with pytest.warns(Version5Warning, match="`airplane.wings = \\[\\*airplane.wings"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`airplane.wings = \\[\\*airplane.wings"):
         airplane.wings += [tail]  # Also an error in AeroSandbox 5.0
-    with pytest.warns(Version5Warning, match="`\\+` of"):  # By `_PartsList.__radd__`
+    with pytest.warns(AeroSandboxFutureWarning, match="`\\+` of"):  # By `_PartsList.__radd__`
         assert type([tail] + airplane.wings) is list
-    with pytest.warns(Version5Warning, match="`==`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`==`"):
         assert [wing] != airplane.wings  # By `_PartsList.__ne__`
 
 

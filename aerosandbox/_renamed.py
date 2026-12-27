@@ -3,7 +3,7 @@ The names of angles in degrees before AeroSandbox 4.6, which still work, with a 
 
 AeroSandbox 5.0 names each angle in degrees with `_deg`: `alpha_deg`, `twist_deg`, `mean_sweep_angle_deg()`. A name
 without a suffix is SI, so radians for an angle. Since 4.6, these new names are the real ones. An argument, attribute,
-result, method, or function by an old name still works, and gives a `Version5Warning` that names the new one (5.0 raises
+result, method, or function by an old name still works, and gives an `AeroSandboxFutureWarning` that names the new one (5.0 raises
 an error), also in a method that overrides one of AeroSandbox's. In 5.0, arguments in degrees, and those after them, are
 given by name only, never by position, so that each call names the unit; given by position, they warn. The exception is a
 method of an external program named for its one angle, such as `XFoil.alpha(5)`: the program defines that angle in

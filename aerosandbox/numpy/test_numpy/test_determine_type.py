@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 import aerosandbox.numpy as asb_np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 from aerosandbox.numpy._determine_type import _is_symbolic, is_symbolic, is_iterable
 
 
@@ -36,7 +36,7 @@ def test_is_symbolic(x, is_one, contains_one):
 def test_is_casadi_type_is_the_old_name_of_is_symbolic():
     x = [1, cas.MX(1)]
     with pytest.warns(
-        Version5Warning, match=r"`np\.is_symbolic\(x\)` in AeroSandbox 5\.0"
+        AeroSandboxFutureWarning, match=r"`np\.is_symbolic\(x\)` in AeroSandbox 5\.0"
     ):
         assert asb_np.is_casadi_type(x) and not asb_np.is_casadi_type(
             x, recursive=False

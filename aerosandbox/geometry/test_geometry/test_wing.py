@@ -897,7 +897,7 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
     """
     import gc
 
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
     from aerosandbox.geometry.wing import _warned_upside_down
 
     def make_wing(
@@ -917,13 +917,13 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
         ).run()["CL"]
 
     wing = make_wing([0, -0.3])
-    with pytest.warns(Version5Warning, match="upside down") as caught:
+    with pytest.warns(AeroSandboxFutureWarning, match="upside down") as caught:
         CL_here = CL(wing)
     assert len(caught) == 1 and caught[0].filename == __file__
     upright = make_wing([-0.3, 0])
     flipped = make_wing([-0.3, 0], -3.0, Airfoil("naca0012").scale(1, -1))
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         CL(wing)  # Once per wing
         assert CL(upright) == pytest.approx(-CL_here, rel=1e-9) and CL_here < 0
         assert CL(flipped) == pytest.approx(CL_here, rel=1e-9)
@@ -933,11 +933,11 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
         CL(make_wing([0, 0.3], symmetric=True))
         opti = asb.Opti()
         CL(make_wing([0, opti.variable(init_guess=-0.3)]))  # Can't tell
-    with pytest.warns(Version5Warning, match="toward -z"):  # A fin, drawn downward
+    with pytest.warns(AeroSandboxFutureWarning, match="toward -z"):  # A fin, drawn downward
         CL(make_wing([0, 0], twist=0, airfoil=Airfoil("naca2412"), zs=(0, -0.3)))
-    with pytest.warns(Version5Warning, match="upside down"):  # Its camber is below zero
+    with pytest.warns(AeroSandboxFutureWarning, match="upside down"):  # Its camber is below zero
         CL(make_wing([0, -0.3], twist=0, airfoil=Airfoil("naca2412").scale(1, -1)))
-    with pytest.warns(Version5Warning, match="upside down"):  # From tip to root
+    with pytest.warns(AeroSandboxFutureWarning, match="upside down"):  # From tip to root
         assert CL(make_wing([0.3, 0], symmetric=True)) == pytest.approx(
             -CL(make_wing([0, 0.3], symmetric=True)), rel=1e-9
         )

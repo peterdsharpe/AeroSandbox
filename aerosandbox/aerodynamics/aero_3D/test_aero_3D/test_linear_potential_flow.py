@@ -4,10 +4,10 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 with warnings.catch_warnings():  # That this module is gone in AeroSandbox 5.0
-    warnings.simplefilter("ignore", Version5Warning)
+    warnings.simplefilter("ignore", AeroSandboxFutureWarning)
     from aerosandbox.aerodynamics.aero_3D.linear_potential_flow import (
         LinearPotentialFlow,
     )

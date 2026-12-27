@@ -361,12 +361,12 @@ _NOT_OBJECTS = {
     "LogAutoMinorLocator",
     "NoValue",
     "NaturalUnivariateSpline",
-    "Version5Warning",
+    "AeroSandboxFutureWarning",
     "Opti",
     "OptiSol",
     "OptimizationState",
     "Timer",
-    "Version5Warning",
+    "AeroSandboxFutureWarning",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
@@ -1433,11 +1433,11 @@ def test_old_names_of_angles_work_with_a_warning():
     AeroSandbox 5.0 names each angle in degrees with `_deg`, and raises an error for the old names. Since 4.6, these work
     with a warning that names the new one. One case for each kind of name; the values are those of AeroSandbox 4.5.0.
     """
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
     from aerosandbox.library import power_solar
 
     def warns(old, new):
-        return pytest.warns(Version5Warning, match=f"`{old}` is now `{new}`")
+        return pytest.warns(AeroSandboxFutureWarning, match=f"`{old}` is now `{new}`")
 
     airfoil = asb.Airfoil("naca0012")
     # Arguments
@@ -1460,14 +1460,14 @@ def test_old_names_of_angles_work_with_a_warning():
         assert airfoil.TE_angle() == 15.973451470660269
     with warns("solar_elevation_angle", "solar_elevation_angle_deg"):
         from aerosandbox.library.power_solar import solar_elevation_angle
-    with pytest.warns(Version5Warning, match="give latitude_deg, day_of_year, time"):
+    with pytest.warns(AeroSandboxFutureWarning, match="give latitude_deg, day_of_year, time"):
         assert solar_elevation_angle(40, 1, 43200) == -73.02139941002869
 
     # Degrees given by position, except the one angle of a method of a program, such as `XFoil.alpha(5)`
-    with pytest.warns(Version5Warning, match="give alpha_deg, beta_deg by name"):
+    with pytest.warns(AeroSandboxFutureWarning, match="give alpha_deg, beta_deg by name"):
         op_point = asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5, 1)
     assert (op_point.alpha_deg, op_point.beta_deg) == (5, 1)
-    with pytest.warns(Version5Warning, match="give alpha_deg, Re by name"):
+    with pytest.warns(AeroSandboxFutureWarning, match="give alpha_deg, Re by name"):
         assert airfoil.get_aero_from_neuralfoil(5, 1e6)["CL"] == aero["CL"]
     kind = inspect.signature(asb.XFoil.alpha).parameters["alpha_deg"].kind
     assert kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
@@ -1487,7 +1487,7 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
     As in AeroSandbox 5.0, results have only the new keys; an old one can still be read, with a warning. The values are
     those of AeroSandbox 4.5.0.
     """
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
 
     wing = asb.Wing(
         symmetric=True,
@@ -1499,18 +1499,18 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
         asb.Airplane(wings=[wing, tail]), asb.OperatingPoint(velocity=20, alpha_deg=3)
     ).run()
     assert "wing_aero" not in aero and "wing_aero" not in list(aero)
-    with pytest.warns(Version5Warning, match="`wing_aero` is now `wing_aero_components`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`wing_aero` is now `wing_aero_components`"):
         assert aero["wing_aero"].L == 1375.8957476582427  # As in AeroSandbox 4.5.0
     assert sum(c.L for c in aero["wing_aero_components"]) == pytest.approx(aero["L"])
     for copy in (aero.copy(), asb.Opti().solve(verbose=False)(aero)):  # Keep the old keys
-        with pytest.warns(Version5Warning, match="`wing_aero` is now"):
+        with pytest.warns(AeroSandboxFutureWarning, match="`wing_aero` is now"):
             assert copy["wing_aero"].L == 1375.8957476582427
 
     state = asb.OperatingPoint(alpha_deg=5).state
     assert "alpha" not in state
-    with pytest.warns(Version5Warning, match="`alpha` is now `alpha_deg`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`alpha` is now `alpha_deg`"):
         assert state["alpha"] == 5
-    with pytest.warns(Version5Warning, match="`alpha` is now `alpha_deg`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`alpha` is now `alpha_deg`"):
         assert state.get("alpha") == 5
     with warnings.catch_warnings():  # No warning for the new keys, as for a DataFrame
         warnings.simplefilter("error")
@@ -1527,7 +1527,7 @@ def test_vectors_of_results_warn_where_version_5_differs(tmp_path):
     """
     import copy
     import numpy as onp
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
 
     wing = asb.Wing(
         symmetric=True,
@@ -1542,7 +1542,7 @@ def test_vectors_of_results_warn_where_version_5_differs(tmp_path):
         return [F[..., i] for i in range(3)]
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         single = run(3.0)
         Fx, Fy, Fz = single["F_w"]  # The same in both versions
         assert single["F_w"][2] == single["F_w"][..., 2] == Fz == -single["L"]
@@ -1575,28 +1575,28 @@ def test_vectors_of_results_warn_where_version_5_differs(tmp_path):
         list,
         lambda F: pytest.importorskip("pandas").DataFrame(F),
     ):
-        with pytest.warns(Version5Warning, match="For a batch") as caught:
+        with pytest.warns(AeroSandboxFutureWarning, match="For a batch") as caught:
             use(F)
         assert caught[0].filename == __file__  # Also from inside NumPy and pandas
-    with pytest.warns(Version5Warning, match="iterating"):
+    with pytest.warns(AeroSandboxFutureWarning, match="iterating"):
         Fx, Fy, Fz = F
     vectors = [batch["wing_aero_components"][0].F_g, run(onp.array([3.0]))["F_g"]]
     for vector in vectors:
-        with pytest.warns(Version5Warning, match="For a batch"):
+        with pytest.warns(AeroSandboxFutureWarning, match="For a batch"):
             vector[0]
 
 
 def test_unstack():
     """`*np.unstack(aero["F_w"], axis=-1)`, the form of AeroSandbox 5.0 for the three components, works here, too."""
     import numpy as onp
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
 
     xsecs = [asb.WingXSec(xyz_le=[0, y, 0]) for y in (0, 4)]
     wing = asb.Wing(symmetric=True, xsecs=xsecs)
     opti = asb.Opti()
     alphas = (3.0, onp.array([3.0, 5.0]), opti.variable(init_guess=[3.0, 5.0]))
     with warnings.catch_warnings():
-        warnings.simplefilter("error", Version5Warning)
+        warnings.simplefilter("error", AeroSandboxFutureWarning)
         for alpha_deg in alphas:
             op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha_deg)
             aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
@@ -1609,7 +1609,7 @@ def test_unstack():
         x = cas.MX.sym("x", 2, 3)
         assert [p.shape for p in np.unstack(x, axis=0)] == [(1, 3)] * 2
         assert [p.shape for p in np.unstack(x, axis=-1)] == [(2, 1)] * 3
-    with pytest.warns(Version5Warning, match="Write `axis=-1`"):
+    with pytest.warns(AeroSandboxFutureWarning, match="Write `axis=-1`"):
         assert len(np.unstack(aero["F_w"])) == 3  # Rows in 5.0
 
 
@@ -1618,7 +1618,7 @@ def test_old_names_of_methods_call_overrides():
     By its old name, a method calls an override of the new one. An override of the old name gets the method that it
     overrides by `super()`.
     """
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
 
     xsecs = [asb.WingXSec(xyz_le=[0, 0, 0]), asb.WingXSec(xyz_le=[0.5, 3, 0])]
     base = asb.Wing(xsecs=xsecs).mean_sweep_angle_deg()
@@ -1627,7 +1627,7 @@ def test_old_names_of_methods_call_overrides():
         def mean_sweep_angle_deg(self, x_nondim=0.25):
             return super().mean_sweep_angle_deg(x_nondim) + 2
 
-    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`mean_sweep_angle` is now"):
         assert NewName(xsecs=xsecs).mean_sweep_angle() == base + 2
         class OldName(asb.Wing):
             def mean_sweep_angle(self, x_nondim=0.25):
@@ -1639,10 +1639,10 @@ def test_old_names_of_methods_call_overrides():
 
 def test_overriding_methods_with_old_names_work_with_a_warning():
     """A method that overrides one of AeroSandbox's, by an old name or with old names of its arguments, still works."""
-    from aerosandbox._version5 import Version5Warning
+    from aerosandbox._version5 import AeroSandboxFutureWarning
 
     with pytest.warns(
-        Version5Warning,
+        AeroSandboxFutureWarning,
         match="MyAirfoil.get_aero_from_neuralfoil.*`alpha` is now `alpha_deg`",
     ):
 
@@ -1654,7 +1654,7 @@ def test_overriding_methods_with_old_names_work_with_a_warning():
         "CL": 2 * np.pi * np.radians(5),
         "Re": 1e6,
     }
-    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`mean_sweep_angle` is now"):
 
         class MyWing(asb.Wing):
             def mean_sweep_angle(self, x_nondim=0.25):
@@ -1664,7 +1664,7 @@ def test_overriding_methods_with_old_names_work_with_a_warning():
     wing = MyWing(
         xsecs=[asb.WingXSec(xyz_le=[x, x, 0], airfoil=airfoil) for x in (0, 1)]
     )
-    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+    with pytest.warns(AeroSandboxFutureWarning, match="`mean_sweep_angle` is now"):
         assert wing.mean_sweep_angle_deg() == pytest.approx(55)
 
 

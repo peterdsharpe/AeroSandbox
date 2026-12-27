@@ -5,10 +5,10 @@ import warnings
 import numpy as onp
 import pytest
 
-from aerosandbox._version5 import Version5Warning
+from aerosandbox._version5 import AeroSandboxFutureWarning
 
 with warnings.catch_warnings():  # That this module is gone in AeroSandbox 5.0
-    warnings.simplefilter("ignore", Version5Warning)
+    warnings.simplefilter("ignore", AeroSandboxFutureWarning)
     from aerosandbox.visualization.carpet_plot_utils import (
         patch_nans,
         remove_nans,
