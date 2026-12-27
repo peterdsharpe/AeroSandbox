@@ -83,7 +83,7 @@ def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable
 
 def _get_closeness(
     place: tuple[Vectorizable, ...],
-    sections: list[tuple[Vectorizable, ...]],
+    sections: list[tuple[Vectorizable, ...]] | list[list[tuple[Vectorizable, ...]]],
     compare_chords: bool = True,
 ) -> Vectorizable:
     """
@@ -110,7 +110,11 @@ def _get_closeness(
         y-z plane.
     """
     if sections and isinstance(sections[0], list):  # Groups: the two sides of a symmetric wing, which see alike
-        return _combine(_get_closeness(place, group, compare_chords) for group in sections if group)
+        return _combine(
+            _get_closeness(place, group, compare_chords)
+            for group in sections
+            if isinstance(group, list) and group
+        )
     if not sections:
         return 0.0
     x, y, z, chord = place
