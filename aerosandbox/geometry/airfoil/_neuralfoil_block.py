@@ -62,6 +62,8 @@ def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
     these short products, threads would mostly wait for each other. That costs processor time, which IPOPT limits. A product
     with fewer multiplications is one block.
     """
+    if not np.isfinite(x).all():
+        return _multiply_nonfinite(x, W)
     n_in, n_out = W.shape
     rows = x.reshape(-1, n_in)
     shape = (*x.shape[:-1], x.shape[-1] // n_in * n_out)
@@ -80,6 +82,35 @@ def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
         )
         np.matmul(rows[n:], W[:, columns], out=result[n:, columns])
     return result.reshape(shape)
+
+
+def _multiply_nonfinite(x: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """
+    `_multiply()` where x has inf or NaN, and a zero of W times anything is 0, as in NeuralFoil's own block: the finite
+    entries of x as usual, and an infinite or NaN entry only through the non-zeros of W, by their signs.
+    """
+
+    def reaches(entries, weights):
+        return _multiply(entries.astype(float), weights.astype(float)) > 0
+
+    up = reaches(x == np.inf, W > 0) | reaches(x == -np.inf, W < 0)
+    down = reaches(x == np.inf, W < 0) | reaches(x == -np.inf, W > 0)
+    is_nan = reaches(np.isnan(x), W != 0) | (up & down)
+    y = _multiply(np.where(np.isfinite(x), x, 0.0), W)
+    return np.where(is_nan, np.nan, np.where(up, np.inf, np.where(down, -np.inf, y)))
+
+
+def _times(a, b):
+    """a * b, where a zero times anything is 0. Only where the product has inf or NaN does this cost more."""
+    product = a * b
+    if np.isfinite(product).all():  # (A method is faster than `np.all()`)
+        return product
+    return np.where((a == 0) | (b == 0), 0.0, product)
+
+
+def _left_multiply(M: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """M @ x, where a zero of M times anything is 0."""
+    return M @ x if np.isfinite(x).all() else _multiply(x.T, M.T).T
 
 
 class _Variable(NamedTuple):
@@ -130,8 +161,8 @@ class _Sweep:
         i = x.index
         return self._add(
             y,
-            x.slopes * dy[:, None],
-            lambda g: [(i, g * dy)],
+            _times(x.slopes, dy[:, None]),
+            lambda g: [(i, _times(g, dy))],
             [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
         )
 
@@ -161,9 +192,9 @@ class _Sweep:
 
     def multiply(self, x: _Variable, y: _Variable) -> _Variable:
         return self._add(
-            x.value * y.value,
-            x.slopes * y.value[:, None] + y.slopes * x.value[:, None],
-            lambda g: [(x.index, g * y.value), (y.index, g * x.value)],
+            _times(x.value, y.value),
+            _times(x.slopes, y.value[:, None]) + _times(y.slopes, x.value[:, None]),
+            lambda g: [(x.index, _times(g, y.value)), (y.index, _times(g, x.value))],
             [(1.0, x.slopes, y.slopes), (1.0, y.slopes, x.slopes)],
         )
 
@@ -184,7 +215,11 @@ class _Sweep:
             for i, g_i in pull_back(g):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                H = H + _outer_products((g * c)[:, None] * dx, dy)
+                w = _times(g, c)
+                if not (np.isfinite(dx).all() and np.isfinite(dy).all()):
+                    is_used = (w != 0)[:, None]  # A zero times anything is 0
+                    dx, dy = np.where(is_used, dx, 0.0), np.where(is_used, dy, 0.0)
+                H = H + _outer_products(w[:, None] * dx, dy)
         return H
 
 
@@ -265,34 +300,32 @@ class _Jet(_Sweep):
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
         c = self.c
-        outer = d1[c.I] * d1[c.J]  # The products of pairs of first derivatives
-        new_d2, new_d3 = d2 * dy, d3 * dy
+        outer = _times(d1[c.I], d1[c.J])  # The products of pairs of first derivatives
+        new_d2, new_d3 = _times(d2, dy), _times(d3, dy)
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
         if np.any(ddy):
-            new_d2 += outer * ddy
-            products = (d1[:, None] * d2).reshape(-1, d2[0].size)
-            terms = (c.singles_and_pairs @ products).reshape(new_d3.shape)
-            terms *= ddy
-            new_d3 += terms
+            new_d2 += _times(outer, ddy)
+            products = _times(d1[:, None], d2).reshape(-1, d2[0].size)
+            terms = _left_multiply(c.singles_and_pairs, products)
+            new_d3 += _times(terms.reshape(new_d3.shape), ddy)
         if np.any(dddy):
-            products = (outer[:, None] * d1).reshape(-1, d1[0].size)
-            terms = (c.pairs_and_singles @ products).reshape(new_d3.shape)
-            terms *= dddy
-            new_d3 += terms
-        return _JetVariable(y, d1 * dy, new_d2, new_d3)
+            products = _times(outer[:, None], d1).reshape(-1, d1[0].size)
+            terms = _left_multiply(c.pairs_and_singles, products)
+            new_d3 += _times(terms.reshape(new_d3.shape), dddy)
+        return _JetVariable(y, _times(d1, dy), new_d2, new_d3)
 
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
         v, w = x.value, y.value
-        d2 = x.d2 * w + y.d2 * v
-        d2 += x.d1[c.I] * y.d1[c.J]
-        d2 += y.d1[c.I] * x.d1[c.J]
-        d3 = x.d3 * w + y.d3 * v
+        d2 = _times(x.d2, w) + _times(y.d2, v)
+        d2 += _times(x.d1[c.I], y.d1[c.J])
+        d2 += _times(y.d1[c.I], x.d1[c.J])
+        d3 = _times(x.d3, w) + _times(y.d3, v)
         for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij)):
-            d3 += x.d1[single] * y.d2[pair]
-            d3 += y.d1[single] * x.d2[pair]
-        return _JetVariable(x.value * y.value, x.d1 * w + y.d1 * v, d2, d3)
+            d3 += _times(x.d1[single], y.d2[pair])
+            d3 += _times(y.d1[single], x.d2[pair])
+        return _JetVariable(_times(v, w), _times(x.d1, w) + _times(y.d1, v), d2, d3)
 
     def add(self, *terms: _JetVariable) -> _JetVariable:
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
