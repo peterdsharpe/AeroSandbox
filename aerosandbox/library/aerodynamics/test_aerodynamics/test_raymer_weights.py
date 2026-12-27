@@ -319,8 +319,14 @@ def test_thickness_to_chord():
         assert default == pytest.approx(thinnest, rel=5e-3)
         assert root / thinnest == pytest.approx(1.5**exponent)
 
-    # A smooth minimum: where the root and the tip are equally thick, the slope is continuous
+    # A smooth minimum: exact for equal sections, however many; close to the thinnest of different ones; and where
+    # the root and the tip are equally thick, the slope is continuous
     airfoil = asb.KulfanAirfoil("naca0012")
+    t = airfoil.max_thickness()
+    for n in [1, 2, 50]:
+        assert raymer_ct._thinnest([t] * n) == pytest.approx(t, rel=1e-14)
+    thinner = raymer_ct._thinnest([t] * 49 + [0.9 * t])
+    assert 0.9 * t < thinner < 0.9 * t + 0.01 * t
 
     def mass(x):
         for xsec, scale in zip(wing.xsecs, [1 + 2 * x, 1 - x]):
