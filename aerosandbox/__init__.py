@@ -82,9 +82,11 @@ from aerosandbox.structures.aeroelasticity import AeroelasticAnalysis
 
 _asb_root = Path(__file__).parent
 
+__version__: str  # Found by `__getattr__()` when first asked for
+
 
 def __getattr__(name: str):
-    if name == "__version__":  # Found when first asked for: its module is slow to load
+    if name == "__version__":  # `importlib.metadata` is slow to load
         global __version__
         try:
             from importlib.metadata import version
