@@ -10193,20 +10193,6 @@
         "lineCount": 1
       }
     ],
-    "aerosandbox/library/winds.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 21,
-        "endColumn": 85,
-        "lineCount": 1
-      },
-      {
-        "rule": "too-many-positional-arguments",
-        "startColumn": 41,
-        "endColumn": 60,
-        "lineCount": 1
-      }
-    ],
     "aerosandbox/modeling/black_box.py": [
       {
         "rule": "unsupported-operator",
