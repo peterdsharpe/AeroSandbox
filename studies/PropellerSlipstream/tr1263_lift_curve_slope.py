@@ -25,7 +25,8 @@ and of the wing and propeller separately at angles of attack up to 90 degrees", 
   with its nacelles.
 
 The wing here is the right one of a symmetric wing (the ceiling as a plane of symmetry), so the mirror images of the
-propellers turn the other way. Run: python tr1263_lift_curve_slope.py (a few minutes).
+propellers turn the other way. Run: python tr1263_lift_curve_slope.py [spanwise resolution] (a few minutes), or with
+"n_terms" for the convergence of the lift slope with the number of terms of `PropellerSlipstream`'s radial profiles.
 """
 
 import numpy as onp
@@ -100,7 +101,7 @@ def make_propeller(xyz_c, rotation, blade_angle):
     )
 
 
-def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution):
+def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution, n_terms=10):
     """The lift coefficient based on q and the wing's area, and the thrust of one propeller [N]."""
     if thrust_coefficient == 0:
         airplane, rpm = asb.Airplane(wings=[wing]), None
@@ -124,7 +125,7 @@ def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution):
         slipstreams = []
         for propeller in placed:
             results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=rpm).run()
-            slipstreams.append(asb.PropellerSlipstream(propeller, op_point, results))
+            slipstreams.append(asb.PropellerSlipstream(propeller, op_point, results, n_terms=n_terms))
         thrust = results["thrust"]
         added_velocity = lambda points: sum(s(points) for s in slipstreams)
 
@@ -135,18 +136,36 @@ def analyze(AnalysisClass, thrust_coefficient, alpha_deg, resolution):
     return aero["CL"], thrust, rpm
 
 
+def slope(AnalysisClass, thrust_coefficient, resolution, n_terms=10):
+    """dCL''/dalpha [1/deg], based on q'' = q / (1 - Tc''), by a central difference of 1 degree."""
+    high, low = (
+        analyze(AnalysisClass, thrust_coefficient, a, resolution, n_terms)[0] for a in (1.0, -1.0)
+    )
+    return (1 - thrust_coefficient) * (high - low) / 2
+
+
 if __name__ == "__main__":
     import sys
+
+    if sys.argv[1:] == ["n_terms"]:
+        print("n_terms  dCL''/dalpha of the vortex lattice at Tc'' = 0.50, 0.71, 0.91")
+        for n_terms in (4, 6, 8, 10, 11, 12, 14):
+            values = [slope(asb.VortexLatticeMethod, t, 24, n_terms) for t in (0.50, 0.71, 0.91)]
+            print(f"{n_terms:7d}  " + "  ".join(f"{v:.5f}" for v in values), flush=True)
+        sys.exit()
 
     resolution = int(sys.argv[1]) if len(sys.argv) > 1 else 40
     print(f"Spanwise resolution {resolution}; blade angle at 0.75 R of Fig. 4: {blade_angle_at_75:.1f} deg")
     print("Tc''   measured  " + "  ".join(f"{c.__name__:>22}" for c in (asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine)))
-    for thrust_coefficient, slope in measured:
+    for thrust_coefficient, measured_slope in measured:
         row = []
         for AnalysisClass in (asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine):
-            (high, thrust, rpm), (low, _, _) = (
-                analyze(AnalysisClass, thrust_coefficient, a, resolution) for a in (1.0, -1.0)
-            )
-            computed = (1 - thrust_coefficient) * (high - low) / 2  # Based on q'' = q / (1 - Tc'')
-            row.append(f"{computed:.4f} ({100 * (computed / slope - 1):+5.1f}%)")
-        print(f"{thrust_coefficient:4.2f}   {slope:.4f}    " + "  ".join(f"{r:>22}" for r in row) + (f"   rpm {rpm:.0f}" if rpm else ""), flush=True)
+            computed = slope(AnalysisClass, thrust_coefficient, resolution)
+            row.append(f"{computed:.4f} ({100 * (computed / measured_slope - 1):+5.1f}%)")
+        rpm = analyze(asb.VortexLatticeMethod, thrust_coefficient, 0.0, 4)[2] if thrust_coefficient else None
+        print(
+            f"{thrust_coefficient:4.2f}   {measured_slope:.4f}    "
+            + "  ".join(f"{r:>22}" for r in row)
+            + (f"   rpm {rpm:.0f}" if rpm else ""),
+            flush=True,
+        )
