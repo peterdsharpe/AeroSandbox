@@ -95,17 +95,15 @@ def _get_Cp_at_crest(
     Cp : Vectorizable
         The pressure coefficients on this side, at each `nf.bl_x_points` (the last axis), as NeuralFoil gives them.
     """
-    import neuralfoil as nf
-
     sign = 1 if side == "upper" else -1
     weights = [
         *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
-    x = np.array(nf.bl_x_points)
+    x, modes = _crest_mode_shapes()
     y = np.transpose(
-        _kulfan_mode_shapes(x)
+        modes
         @ np.concatenate(
             [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
         )
@@ -123,7 +121,10 @@ def _get_Cp_at_crest(
 
 
 def _evaluate_neuralfoil(
-    inputs: list[Vectorizable], model_size: str, include_boundary_layer: bool = True
+    inputs: list[Vectorizable],
+    model_size: str,
+    include_boundary_layer: bool = True,
+    include_pressures: bool = True,
 ) -> dict[str, Vectorizable]:
     """
     Evaluate NeuralFoil, and get the pressure coefficients that the transonic model needs.
@@ -138,6 +139,8 @@ def _evaluate_neuralfoil(
         The size of the NeuralFoil model.
     include_boundary_layer : bool
         Whether to include "Cpmin", "Cp_crest" and "boundary_layer".
+    include_pressures : bool
+        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too.)
     """
     import neuralfoil as nf
 
@@ -162,7 +165,7 @@ def _evaluate_neuralfoil(
     aero["Top_Xtr"] = nf_aero["transition"]["upper"]
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
 
-    if include_boundary_layer:
+    if include_boundary_layer and include_pressures:
         # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points` (the last axis)
         Cp_0 = {
             side: 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
@@ -180,9 +183,19 @@ def _evaluate_neuralfoil(
             ),
             softness=0.01,
         )
+    if include_boundary_layer:
         aero["boundary_layer"] = nf_aero["boundary_layer"]
 
     return aero
+
+
+@functools.cache
+def _crest_mode_shapes() -> tuple[np.ndarray, np.ndarray]:
+    """Return `nf.bl_x_points`, and `_kulfan_mode_shapes()` there."""
+    import neuralfoil as nf
+
+    x = np.array(nf.bl_x_points)
+    return x, _kulfan_mode_shapes(x)
 
 
 @functools.cache
@@ -661,7 +674,9 @@ class KulfanAirfoil(Airfoil):
             use_fast = agrees_with_neuralfoil(model_size)
         nf_aero = {}
         if not (use_fast and self._only_forces):
-            nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
+            nf_aero = _evaluate_neuralfoil(
+                inputs, model_size, include_boundary_layer, not use_fast
+            )
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
             if self._blend is None:
                 nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)

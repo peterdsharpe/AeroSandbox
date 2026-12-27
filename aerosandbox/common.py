@@ -14,7 +14,6 @@ import copy
 import functools
 import inspect
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
-import dill
 from pathlib import Path
 import platform
 import sys
@@ -1002,6 +1001,8 @@ class AeroSandboxObject(ABC):
                     f"such a file. That can run code, so others should only do it if they trust you."
                 ) from e
             self._asb_metadata = metadata
+            import dill  # Slow to load, so only when used
+
             contents = dill.dumps(self)
 
         if verbose:
@@ -1153,6 +1154,8 @@ def load(
             raise ValueError(f"Cannot load '{filename}': {reason}.") from e
         obj._asb_metadata = metadata
     elif allow_pickle:
+        import dill  # Slow to load, so only when used
+
         obj = dill.loads(contents)
     else:
         raise ValueError(
