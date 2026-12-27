@@ -7,8 +7,6 @@ import math
 from functools import lru_cache as _lru_cache
 from typing import Literal, Sequence
 
-import scipy as _scipy  # Loads its submodules when they are used, since that is slow
-
 from aerosandbox.numpy._dispatch import (
     get_value,
     is_symbolic,
@@ -30,6 +28,7 @@ _DEGREES = {"linear": 1, "bspline": 3}
 @_lru_cache(maxsize=16)
 def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int):
     """Return SciPy's spline through a table in Fortran's order."""
+    import scipy as _scipy  # Slow to load, so only when used
     grid = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
         [len(axis) for axis in grid], order="F"
@@ -52,6 +51,7 @@ def _evaluate(xi, *table):
 
 def _evaluate_formula(xi, *table):
     """Do the same with NumPy's functions only, and so for arrays of any library: one axis at a time, with polynomials."""
+    import scipy as _scipy  # Slow to load, so only when used
     spline = _get_spline(*table)
     knots, result = spline.t, spline.c
     degree = table[-1]
@@ -229,6 +229,7 @@ def interpn(
     --------
     scipy.interpolate.interpn : https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.interpn.html
     """
+    import scipy as _scipy  # Slow to load, so only when used
     if library_of([points, values]):
         raise TypeError(
             "The underlying dataset (points, values) must consist of NumPy arrays."

@@ -5,8 +5,6 @@ Attributes not defined here fall back to scipy.integrate.
 
 from typing import Any, Callable, Literal, Sequence
 
-import scipy as _scipy  # Loads its submodules when they are used, since that is slow
-
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     convert_like,
@@ -34,6 +32,7 @@ def __getattr__(name: str):
     """
     if name.startswith("__"):  # Python looks for some of these during the import
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import scipy as _scipy  # Slow to load, so only when used
     try:
         return getattr(_scipy.integrate, name)
     except AttributeError:
@@ -88,6 +87,7 @@ def cumulative_trapezoid(
     >>> shear
     array([1000.,  750.,  500.,  250.,    0.])
     """
+    import scipy as _scipy  # Slow to load, so only when used
     if library_of([y, x, dx]) is None:
         return _scipy.integrate.cumulative_trapezoid(
             y, x=x, dx=dx, axis=axis, initial=initial
@@ -201,6 +201,7 @@ def solve_ivp(
     ...             y[0] * y[1] - beta * y[2]]
     >>> sol = solve_ivp(lorenz, t_span=(0, 40), y0=[0, 1, 1.05])
     """
+    import scipy as _scipy  # Slow to load, so only when used
     args = args or ()
     y0 = _onp.asarray(y0)
     t0, tf = t_span
@@ -300,6 +301,7 @@ def _solve_ivp_with_derivatives(
     Two Newton steps with these equations, for all steps at once, give the derivatives, as in `differentiate_root()`. This is
     stable for stiff systems, too. The values stay those of SciPy.
     """
+    import scipy as _scipy  # Slow to load, so only when used
     if events is not None or dense_output:
         raise NotImplementedError(
             "`dense_output` and `events` do not work with arrays of other libraries than NumPy."
@@ -453,6 +455,7 @@ def quad(
     tuple[Scalar, Scalar]
         The integral of ``func`` from ``a`` to ``b``, and SciPy's estimate of the absolute error.
     """
+    import scipy as _scipy  # Slow to load, so only when used
 
     def get_number(*args):
         value = func(*args)

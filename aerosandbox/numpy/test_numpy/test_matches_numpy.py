@@ -1249,4 +1249,5 @@ def test_import_does_not_load_slow_packages():
     ).stdout.split()
     slow = {"matplotlib", "pandas", "neuralfoil", "numpy.f2py", "numpy.testing"}
     slow |= {"scipy.integrate", "scipy.interpolate", "scipy.optimize", "scipy.special"}
+    slow |= {"scipy", "dill"}
     assert slow.isdisjoint(modules)

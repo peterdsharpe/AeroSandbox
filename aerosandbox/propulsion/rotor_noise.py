@@ -8,8 +8,10 @@ import numpy as onp
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox.common import ExplicitAnalysis, are_known_to_be_equal
 from aerosandbox.library.aeroacoustics import (
+    _airfoil_self_noise,
+    _blended_sin_phi_squared,
+    _directivities_from_direction,
     a_weighting_dB,
-    airfoil_self_noise,
     third_octave_band_centers,
     third_octave_band_weights,
 )
@@ -25,6 +27,15 @@ import aerosandbox.numpy as np
 _CHORDWISE_RESOLUTION = 24
 
 _REFERENCE_PRESSURE = 20e-6  # [Pa]
+
+# Azimuths of a blade at which the sharp factor of the broadband directivity, sin(Phi_e)^2, is sampled for its
+# projection on the trigonometric polynomials that `azimuth_resolution` resolves (see `RotorNoise._broadband()`): the
+# greater of these two, the second per azimuth, so that the error keeps falling with `azimuth_resolution` (these samples
+# are of the direction alone, which is cheap). With 16 azimuths, on the two rotors and the observers of the study in
+# `azimuth_resolution`'s description, the worst band errs by 0.020 dB with 256 samples, 0.010 with 512, 0.0086 with
+# 1,024 and 2,048 (then the 16 azimuths decide), against 4,096.
+_DIRECTIVITY_AZIMUTH_RESOLUTION = 1024
+_DIRECTIVITY_OVERSAMPLING = 64
 
 
 def _bessel(order: ArrayLike, x: Array, y: Array) -> tuple[Array, Array]:
@@ -159,12 +170,19 @@ class RotorNoise(ExplicitAnalysis):
     9 degrees at these Mach numbers) or past it, which gives a warning; there, separation noise replaces the trailing-
     edge noise of attached flow. Against the measurements below, the geometric angle gives 11 to 13 such stations, and
     CL / (2 pi), which falls again past the maximum lift, 19 to 21; their broadband spectra are 2.4 and 2.8 dB higher on
-    average (RMS errors 8.9 and 9.0 dB, against 14.2), their overall levels 1.8 and 0.9 dB lower, and their A-weighted levels 2.2 and 1.1 dB lower.
+    average (RMS errors 8.9 and 9.0 dB, against 14.2), their overall levels 1.8 and 0.8 dB lower, and their A-weighted
+    levels 2.3 and 1.1 dB lower.
 
     The observer is placed in each section's axes (RP-1218's: from its trailing edge, along the chord downstream, along
     the radius, and normal to the chord towards the suction side) when the sound it hears left the section, at
     `azimuth_resolution` azimuths of the blade, equally spaced (the periodic trapezoid rule over a revolution); BPM gets
-    the distance and the direction of the sound in these axes. The sections move through the air, so the band that an
+    the distance and the direction of the sound in these axes. Where an observer passes near a section's chord line, the
+    directivity's factor sin(Phi_e)^2 changes within about a degree of azimuth, which no affordable number of equal
+    steps resolves; the integrand is the product of that factor and of smooth ones, so the factor is replaced by its
+    projection on the trigonometric polynomials that the azimuths resolve (of order `azimuth_resolution` / 2), computed
+    from the direction alone at many more azimuths: the sum over the azimuths is then the integral of that factor times
+    the trigonometric interpolant of the smooth ones (product integration), whose error is only that of the smooth
+    factors. It is a linear filter, so the result stays C-infinity, with exact derivatives. The sections move through the air, so the band that an
     observer hears at a frequency f comes from the band at f d, with d = (1 - M_r) / (1 - M_o), the Mach numbers M_r of
     the section (from its motion, without the induced velocities: the air far away is at rest) and M_o of the observer
     towards the observer; and the band mean squares are weighted by d, the observer's time per time of the source (so
@@ -218,7 +236,7 @@ class RotorNoise(ExplicitAnalysis):
       turbulence ingested from the chamber's recirculation and the motor's broadband noise, which are not modelled, may
       add; and 12.0 dB too low from 16 kHz, where laminar trailing edges (above) and the blades' real trailing edges are
       candidates. The overall levels, with the motor's noise in the measurements, are 2.4 dB too low on average (from
-      -4.4 to +0.7 dB), and the A-weighted ones 3.2 dB too low (from -7.7 to +2.3 dB).
+      -4.4 to +0.7 dB), and the A-weighted ones 3.1 dB too low (from -7.6 to +2.3 dB).
 
     Examples
     --------
@@ -269,7 +287,7 @@ class RotorNoise(ExplicitAnalysis):
         *,
         n_harmonics: int = 10,
         broadband: bool = True,
-        azimuth_resolution: int = 24,
+        azimuth_resolution: int = 16,
         band_frequencies: ArrayLike | None = None,
         analysis_results: dict[str, Any] | None = None,
     ):
@@ -297,15 +315,15 @@ class RotorNoise(ExplicitAnalysis):
             Whether to compute the broadband noise and the bands. Without, `run()` gives only the tones, much faster.
         azimuth_resolution : int
             Number of azimuths of a blade, over a revolution, at which the broadband noise is computed (the periodic
-            trapezoid rule). Away from the blades' chord lines, the error falls exponentially: on a 0.28 m rotor in hover
-            (twist 25 to 7 degrees), at observers 1.9 m away from 0 to 26 degrees above the plane every 0.5 degree,
-            against 1,024 azimuths, the median of each observer's worst band (within 30 dB of the peak) errs by 0.10 dB
-            with 24, and 0.003 dB with 64. But where the observer's elevation is near the twist of the outer blade (8 to
-            10 degrees here), it comes close to the chord lines, within the 1-degree cone of the smoothed directivity,
-            which 15-degree steps don't resolve: with 24, the worst band there errs by 2.0 dB and the overall level by
-            0.19 dB; with 16, 32, 48, 64, 128 and 256, the worst band by 1.3, 2.3, 2.1, 1.1, 0.48 and 0.018 dB, and the
-            overall level by 0.14, 0.21, 0.16, 0.078, 0.044 and 0.001 dB. The broadband noise takes most of the time of
-            `run()`, in proportion to this.
+            trapezoid rule, with the sharp factor of the directivity integrated exactly: see above). On two rotors (the
+            0.28 m one of the tests, twist 27 to 7 degrees, at 5000 rpm, and Zawodny et al.'s APC 11x4.7 with NACA 4412
+            sections, 22 to 4 degrees, at 4800 rpm) in hover, and at 15 m/s and 6000 rpm, at observers 1.9 m away from
+            2 degrees below the least twist to 2 above the greatest, every 0.25 degree, against 4,096 azimuths, the worst
+            band within 30 dB of the peak errs by 0.089 dB with 8, 0.021 with 12, and 0.0086 with 16; the overall level
+            by 0.0017, 0.0009 and 0.0003 dB. At the worst elevations of three of those cases, against 8,192 azimuths,
+            it keeps falling: 0.0074 dB with 16, 0.0011 with 24, 0.0004 with 32, 0.00005 with 48, 0.00002 with 64, and
+            below 0.000005 from 96. At tip Mach 0.69 (the 0.28 m rotor at 16,000 rpm), in hover and at 60 m/s, the
+            worst band errs by at most 0.0006 dB with 16, against 2,048.
         band_frequencies : ArrayLike | None
             The centre frequencies of the 1/3-octave bands [Hz]. By default, those from 20 Hz to 20 kHz, the audible range:
             `third_octave_band_centers(20, 20000)` of `aerosandbox.library.aeroacoustics`.
@@ -618,40 +636,82 @@ class RotorNoise(ExplicitAnalysis):
         r = np.reshape(results["r"], (1, 1, -1, 1, 1))
         chord = np.reshape(results["chord"], (1, 1, -1, 1, 1))
         twist = np.radians(np.reshape(results["twist_deg"], (1, 1, -1, 1, 1)))
-        azimuth = np.reshape(
-            2 * onp.pi * onp.arange(self.azimuth_resolution) / self.azimuth_resolution,
-            (1, 1, 1, -1, 1),
-        )
-        cos_azimuth, sin_azimuth = onp.cos(azimuth), onp.sin(azimuth)
 
-        ##### The sound that reaches the observer from the trailing edge of each station, at each azimuth when it left
-        # The chord, from the leading to the trailing edge, is -(cos(twist) e_phi + sin(twist) e_axis), as the blade moves
-        # along e_phi, with e_r = (cos, sin) and e_phi = (-sin, cos) in the disk. The load acts at the quarter chord, on
-        # the radius.
-        aft = 0.75 * chord * np.cos(twist)
-        X_axis = x + 0.75 * chord * np.sin(twist)
-        X_1 = y1 - (r * cos_azimuth + aft * sin_azimuth)
-        X_2 = y2 - (r * sin_azimuth - aft * cos_azimuth)
-        # In the air, the hub moves forwards at Mx: the sound travels R = c0 (t - tau) from where the trailing edge was
-        R = (
-            Mx * X_axis
-            + (Mx**2 * X_axis**2 + (1 - Mx**2) * (X_axis**2 + X_1**2 + X_2**2)) ** 0.5
-        ) / (1 - Mx**2)
-        n_axis, n_1, n_2 = (X_axis + Mx * R) / R, X_1 / R, X_2 / R
-        n_phi = -sin_azimuth * n_1 + cos_azimuth * n_2
-        n_chord = (
-            -np.sin(twist) * n_axis - np.cos(twist) * n_phi
-        )  # RP-1218's x_e, downstream
-        n_span = cos_azimuth * n_1 + sin_azimuth * n_2  # y_e
-        n_normal = (
-            np.cos(twist) * n_axis - np.sin(twist) * n_phi
-        )  # z_e, towards the suction side
+        def emission(azimuth):
+            """
+            The distance [m] and direction, in the disk's and the section's axes, from which the sound reaches the
+            observer from the trailing edge of each station, at each azimuth (axis 3) when it left.
+            """
+            cos_azimuth, sin_azimuth = onp.cos(azimuth), onp.sin(azimuth)
+            # The chord, from the leading to the trailing edge, is -(cos(twist) e_phi + sin(twist) e_axis), as the blade
+            # moves along e_phi, with e_r = (cos, sin) and e_phi = (-sin, cos) in the disk. The load acts at the quarter
+            # chord, on the radius.
+            aft = 0.75 * chord * np.cos(twist)
+            X_axis = x + 0.75 * chord * np.sin(twist)
+            X_1 = y1 - (r * cos_azimuth + aft * sin_azimuth)
+            X_2 = y2 - (r * sin_azimuth - aft * cos_azimuth)
+            # In the air, the hub moves forwards at Mx: the sound travels R = c0 (t - tau) from where the trailing edge
+            # was
+            R = (
+                Mx * X_axis
+                + (Mx**2 * X_axis**2 + (1 - Mx**2) * (X_axis**2 + X_1**2 + X_2**2))
+                ** 0.5
+            ) / (1 - Mx**2)
+            n_axis, n_1, n_2 = (X_axis + Mx * R) / R, X_1 / R, X_2 / R
+            n_phi = -sin_azimuth * n_1 + cos_azimuth * n_2
+            n_chord = (
+                -np.sin(twist) * n_axis - np.cos(twist) * n_phi
+            )  # RP-1218's x_e, downstream
+            n_span = cos_azimuth * n_1 + sin_azimuth * n_2  # y_e
+            n_normal = (
+                np.cos(twist) * n_axis - np.sin(twist) * n_phi
+            )  # z_e, towards the suction side
+            return R, n_axis, n_phi, (n_chord, n_span, n_normal)
+
+        def azimuths(n):
+            return np.reshape(2 * onp.pi * onp.arange(n) / n, (1, 1, 1, -1, 1))
+
+        n_azimuths = self.azimuth_resolution
+        R, n_axis, n_phi, direction = emission(azimuths(n_azimuths))
         # Doppler: the source moves at Mx e_axis + Omega r / c0 e_phi through the air, the observer at Mx e_axis. A
         # band at the observer comes from one at this factor times its frequency, and an interval of the observer's time
         # is this factor times one of the source's.
         doppler = (1 - Mx * n_axis - omega * r / speed_of_sound * n_phi) / (
             1 - Mx * n_axis
         )
+
+        ##### The sharp factor of the directivity, by product integration over the azimuth
+        # The integrand is A sin(Phi_e)^2 + B, with A and B smooth in the azimuth, and sin(Phi_e)^2 sharp where the
+        # observer passes near a section's chord line, within about a degree of it. The trapezoid rule's sum of A g
+        # over n azimuths is the integral of A g, up to the modes of A of order n / 2 and above, if g is a trigonometric
+        # polynomial of order n / 2 (half the top mode for an even n), so sin(Phi_e)^2 is replaced by its projection on
+        # those, from many samples of the direction alone: the trapezoid rule's accuracy for A, with sin(Phi_e)^2
+        # integrated exactly. A linear filter, so C-infinity and differentiable.
+        n_fine = max(
+            _DIRECTIVITY_AZIMUTH_RESOLUTION, _DIRECTIVITY_OVERSAMPLING * n_azimuths
+        )
+        if n_fine == n_azimuths:  # The projection is the identity
+            sin_phi_squared = _blended_sin_phi_squared(*direction[1:])
+        else:
+            _, _, _, (_, n_span_fine, n_normal_fine) = emission(azimuths(n_fine))
+            modes = onp.arange(n_azimuths // 2 + 1)
+            weights = onp.where(
+                (modes == 0) | (2 * modes == n_azimuths), 1.0, 2.0
+            )  # Cosines of +-m, of the top mode once for an even n
+
+            def cosines_and_sines(n):
+                angle = 2 * onp.pi * onp.arange(n)[:, None] / n * modes
+                return onp.cos(angle), onp.sin(angle)
+
+            (cos_coarse, sin_coarse), (cos_fine, sin_fine) = map(
+                cosines_and_sines, (n_azimuths, n_fine)
+            )
+            projection = (
+                weights * cos_coarse @ cos_fine.T + weights * sin_coarse @ sin_fine.T
+            ) / n_fine
+            sin_phi_squared = projection @ _blended_sin_phi_squared(
+                n_span_fine, n_normal_fine
+            )
 
         ##### The boundary layers at the trailing edge, from NeuralFoil, as in `BladeElementMomentum`
         airfoils = []  # Pairs of an airfoil and its share at each station
@@ -730,7 +790,10 @@ class RotorNoise(ExplicitAnalysis):
             ),
         }
 
-        noise = airfoil_self_noise(
+        noise = _airfoil_self_noise(
+            _directivities_from_direction(
+                at_stations("velocity") / speed_of_sound, direction, sin_phi_squared
+            ),
             np.reshape(bands, (1, -1, 1, 1, 1)) * doppler,
             velocity=at_stations("velocity"),
             chord=chord,
@@ -741,7 +804,6 @@ class RotorNoise(ExplicitAnalysis):
             boundary_layer_thickness_pressure=boundary_layer_pressure,
             boundary_layer_thickness_suction=boundary_layer_suction,
             distance=R,
-            direction=(n_chord, n_span, n_normal),
             tripped=True,
             tip_alpha_deg=alpha_deg * tip,
             speed_of_sound=speed_of_sound,

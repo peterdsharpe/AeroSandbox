@@ -2,7 +2,6 @@ from typing import Any
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
 from aerosandbox.modeling.surrogate_model import _as_arrays
-import scipy
 
 
 class UnstructuredInterpolatedModel(InterpolatedModel):
@@ -177,6 +176,8 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             raise TypeError("`x_data` must be a dict-like object!")
 
         # Make the interpolator, based on x_data and y_data.
+        import scipy.interpolate  # Slow to load, so only when used
+
         if resampling_interpolator is None:
             resampling_interpolator = scipy.interpolate.RBFInterpolator
         if resampling_interpolator == scipy.interpolate.RBFInterpolator:

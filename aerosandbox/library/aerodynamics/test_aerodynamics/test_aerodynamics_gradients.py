@@ -40,7 +40,7 @@ cases = [
         by_position(inviscid.oswalds_efficiency),
         [(0.4, 9.0, 5.0, 0.1), (0.4, 9.0, 30.0, 0.1)],
     ),
-    (by_position(inviscid.optimal_taper_ratio), [(20.0,)]),
+    (by_position(inviscid.optimal_taper_ratio), [(20.0,), (-20.0,), (-1e6,), (1e6,)]),
     (by_position(inviscid.CL_over_Cl), [(8.0, 0.3, 20.0), (8.0, 1.0, 20.0)]),
     (inviscid.induced_drag_ratio_from_ground_effect, [(0.0,), (0.2,), (3.0,)]),
     (transonic.sears_haack_drag, [(0.5, 10.0)]),

@@ -214,13 +214,14 @@ def test_field_is_smooth(propeller):
 
 
 @pytest.mark.parametrize("n_terms", [8, 48])
-def test_legendre_functions_switch_smoothly(n_terms):
+def test_legendre_functions_blend_smoothly(n_terms):
     """
-    The q_n come from the recurrence upwards for lambda below a switch, and from Miller's method above: on the axis,
-    lambda = |z| / R. Both agree to rounding there, in value and slope, and so does the field of the highest profile.
+    The q_n come from the recurrence upwards for small lambda and from Miller's method for larger, blended by a
+    C^infinity step in between; on the axis, lambda = |z| / R. At the blend's ends and middle, and at the old switch,
+    the field and its slope have no step: their differences across +-d shrink in proportion to d, to rounding.
     """
     order = 2 * n_terms + 4
-    switch = np.sinh(10 / (2 * order + 1))
+    upper = np.log(1e-12 / np.finfo(float).eps) / (2 * order + 1)
     n = n_terms - 1
 
     def field(point):
@@ -229,10 +230,18 @@ def test_legendre_functions_switch_smoothly(n_terms):
         axial, radial = _field(x**2 + y**2, z, np.abs(z), 1.0, coefficients, load)
         return np.stack([radial * x, radial * y, axial], axis=-1)
 
-    for side in (1, -1):
-        below, above = (np.array([0.0, 0.0, side * switch * (1 + step)]) for step in (-1e-9, 1e-9))
-        assert field(below) == pytest.approx(field(above), rel=1e-8, abs=1e-12)
-        assert jacobian_of(field, below) == pytest.approx(jacobian_of(field, above), rel=1e-6, abs=1e-9)
+    # The blend's lower end and middle, where the field near the disk loses a few digits to rounding, its upper end, and
+    # the old switch, where a step of 1e-14 of the slope would fail
+    for k, rounding in [(0.5, 1e-9), (0.75, 1e-10), (1, 1e-12), (10 / np.log(1e-12 / np.finfo(float).eps), 1e-12)]:
+        lam = np.sinh(k * upper)
+        for side in (1, -1):
+            for f in (field, lambda p: jacobian_of(field, p)):
+                scale = np.max(np.abs(f(np.array([0.0, 0, side * lam]))))
+                wide, narrow = (
+                    f(np.array([0.0, 0, side * lam * (1 + d)])) - f(np.array([0.0, 0, side * lam * (1 - d)]))
+                    for d in (1e-9, 1e-11)
+                )
+                assert 100 * narrow == pytest.approx(wide, abs=rounding * scale), (k, side)
 
 
 def test_profiles_converge(propeller):

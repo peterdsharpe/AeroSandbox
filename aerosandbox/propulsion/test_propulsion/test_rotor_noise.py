@@ -591,6 +591,36 @@ def test_broadband_on_the_axis_against_one_section():
     assert noise["broadband_mean_square"][0] == pytest.approx(3 * expected, rel=1e-9)
 
 
+@pytest.mark.filterwarnings("ignore:The angle of attack")
+def test_broadband_azimuths_near_the_chord_lines(monkeypatch):
+    """
+    At an elevation near the outer blade's twist, the observer passes within a degree of the sections' chord lines,
+    where the directivity is sharp: at the default azimuths, every band is within 0.05 dB and the overall level within
+    0.01 dB of the trapezoid rule at 512 azimuths, which resolves that degree, while the trapezoid rule at the same
+    azimuths is off by over 0.5 dB.
+    """
+    analysis = hovering_rotor()
+    aero = analysis.run()
+    elevation = np.radians(9.0)
+    observer = [[1.9 * np.cos(elevation), 0.0, 1.9 * np.sin(elevation)]]
+
+    def noise(**kwargs):
+        return asb.RotorNoise(analysis, observer, analysis_results=aero, **kwargs).run()
+
+    default = noise()
+    monkeypatch.setattr(rotor_noise, "_DIRECTIVITY_AZIMUTH_RESOLUTION", 1)
+    monkeypatch.setattr(rotor_noise, "_DIRECTIVITY_OVERSAMPLING", 1)
+    reference, trapezoid = noise(azimuth_resolution=512), noise()
+    audible = reference["broadband_SPL"] > np.max(reference["broadband_SPL"]) - 30
+    error = np.abs(default["broadband_SPL"] - reference["broadband_SPL"])[audible]
+    assert np.max(error) < 0.05
+    assert default["OASPL"] == pytest.approx(reference["OASPL"], abs=0.01)
+    assert (
+        np.max(np.abs(trapezoid["broadband_SPL"] - reference["broadband_SPL"])[audible])
+        > 0.5
+    )
+
+
 @pytest.mark.parametrize("ahead", [True, False])
 def test_directivity_smooth_on_the_chord_line(ahead):
     """
@@ -937,4 +967,4 @@ def test_broadband_against_zawodny_2016():
             analysis, observer_positions=observers, analysis_results=aero
         ).run()
     assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-2.4, abs=0.1)
-    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-3.2, abs=0.1)
+    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-3.1, abs=0.1)

@@ -161,7 +161,7 @@ def test_top_level_names_are_shown_as_such():
     """What is in `asb` itself must not be in the reference under a longer name."""
     shown = get_shown_names()
     for name, obj in vars(asb).items():
-        if getattr(obj, "__module__", "").startswith("aerosandbox"):
+        if not name.startswith("_") and getattr(obj, "__module__", "").startswith("aerosandbox"):
             assert name in shown
 
 

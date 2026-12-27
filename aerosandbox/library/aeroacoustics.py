@@ -467,22 +467,28 @@ def _directivity_low(mach, theta_deg, phi_deg):
     ) ** 4
 
 
-def _directivities_from_direction(mach, direction):
+def _blended_sin_phi_squared(n_y, n_z):
+    """sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), blended with its mean, 1/2, within 1 degree of the chord line."""
+    transverse = n_y**2 + n_z**2
+    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
+    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
+    return beside * sin_phi_squared + (1 - beside) / 2
+
+
+def _directivities_from_direction(mach, direction, sin_phi_squared=None):
     """
     RP-1218 eqs. B1 and B2 in terms of the direction (n_x, n_y, n_z) to the observer in the section's axes: with
     cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = (1 - n_x)
     sin(Phi_e)^2, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. Only sin(Phi_e)^2 has no limit on the chord line (n_y = n_z =
     0), so within 1 degree of it (the width of the blends of regimes), it is blended with its mean over Phi_e, 1/2, by
-    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone.
+    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone. A given
+    `sin_phi_squared` replaces that blend.
     """
     n_x, n_y, n_z = direction
-    transverse = n_y**2 + n_z**2
-    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
-    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
+    if sin_phi_squared is None:
+        sin_phi_squared = _blended_sin_phi_squared(n_y, n_z)
     high = (
-        (1 - n_x)
-        * (beside * sin_phi_squared + (1 - beside) / 2)
-        / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
+        (1 - n_x) * sin_phi_squared / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
     )
     low = n_z**2 / (1 + mach * n_x) ** 4
     return high, low
@@ -656,6 +662,62 @@ def airfoil_self_noise(
     >>> np.round(spl["total"][[0, 5, 10]], 1)
     array([62.7, 59. , 50. ])
     """
+    mach = np.adopt(velocity) / np.adopt(speed_of_sound)
+    if direction is None:
+        theta_deg, phi_deg = np.adopt(theta_deg), np.adopt(phi_deg)
+        directivities = (
+            _directivity_high(mach, theta_deg, phi_deg),
+            _directivity_low(mach, theta_deg, phi_deg),
+        )
+    else:
+        directivities = _directivities_from_direction(
+            mach, tuple(map(np.adopt, direction))
+        )
+    return _airfoil_self_noise(
+        directivities,
+        frequency,
+        velocity,
+        chord,
+        span,
+        alpha_deg,
+        displacement_thickness_pressure=displacement_thickness_pressure,
+        displacement_thickness_suction=displacement_thickness_suction,
+        boundary_layer_thickness_pressure=boundary_layer_thickness_pressure,
+        boundary_layer_thickness_suction=boundary_layer_thickness_suction,
+        distance=distance,
+        tripped=tripped,
+        tip_alpha_deg=tip_alpha_deg,
+        trailing_edge_thickness=trailing_edge_thickness,
+        trailing_edge_angle_deg=trailing_edge_angle_deg,
+        speed_of_sound=speed_of_sound,
+        kinematic_viscosity=kinematic_viscosity,
+    )
+
+
+def _airfoil_self_noise(
+    directivities,
+    frequency,
+    velocity,
+    chord,
+    span,
+    alpha_deg,
+    *,
+    displacement_thickness_pressure,
+    displacement_thickness_suction,
+    boundary_layer_thickness_pressure,
+    boundary_layer_thickness_suction,
+    distance,
+    tripped,
+    tip_alpha_deg,
+    trailing_edge_thickness,
+    trailing_edge_angle_deg,
+    speed_of_sound,
+    kinematic_viscosity,
+) -> dict[str, Any]:
+    """
+    `airfoil_self_noise()`, given the directivities (high, low) of RP-1218's eqs. B1 and B2 with their convective
+    factors.
+    """
     frequency, velocity, chord, span, alpha_deg = map(
         np.adopt, (frequency, velocity, chord, span, alpha_deg)
     )
@@ -665,8 +727,8 @@ def airfoil_self_noise(
     boundary_layer_thickness_pressure, boundary_layer_thickness_suction = map(
         np.adopt, (boundary_layer_thickness_pressure, boundary_layer_thickness_suction)
     )
-    distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity = map(
-        np.adopt, (distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity)
+    distance, speed_of_sound, kinematic_viscosity = map(
+        np.adopt, (distance, speed_of_sound, kinematic_viscosity)
     )
     if tip_alpha_deg is not None:
         tip_alpha_deg = np.adopt(tip_alpha_deg)
@@ -688,15 +750,9 @@ def airfoil_self_noise(
         warnings.warn(
             "The angle of attack is within 0.5 degree of BPM's stall angle alpha*_0, or past it: the noise is "
             "blended into, or is, that of BPM's model of stalled flow.",
-            stacklevel=2,
+            stacklevel=3,
         )
-    if direction is None:
-        directivity_high = _directivity_high(mach, theta_deg, phi_deg)
-        directivity_low = _directivity_low(mach, theta_deg, phi_deg)
-    else:
-        directivity_high, directivity_low = _directivities_from_direction(
-            mach, tuple(map(np.adopt, direction))
-        )
+    directivity_high, directivity_low = directivities
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
