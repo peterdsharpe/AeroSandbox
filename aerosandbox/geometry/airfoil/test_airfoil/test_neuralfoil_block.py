@@ -247,6 +247,31 @@ def make_problem():
     return opti, alpha, Re, aero
 
 
+def test_fourth_derivatives():
+    """
+    The block has derivatives up to the third. A limit on a second derivative needs fourth ones in the Hessian: it says so,
+    and solves without the exact Hessian.
+    """
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+
+    def get_CL(alpha):
+        airfoil = asb.KulfanAirfoil("e387")
+        return airfoil.get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=1e6, model_size="xsmall"
+        )["CL"]
+
+    curvature = asb.numpy.gradient_of(
+        lambda alpha: asb.numpy.gradient_of(get_CL, alpha), alpha
+    )
+    opti.subject_to(curvature <= 1)
+    opti.minimize((alpha - 4) ** 2)
+    with pytest.raises(NotImplementedError, match="fourth derivatives of neuralfoil"):
+        opti.solve(verbose=False)
+    sol = opti.solve(verbose=False, exact_hessian=False)
+    assert sol(alpha) == pytest.approx(4, abs=1e-6)
+
+
 def test_optimization(monkeypatch):
     """All ways to solve a problem give the same optimum."""
     monkeypatch.setattr(_neuralfoil_block, "is_in_optimization", lambda inputs: False)
