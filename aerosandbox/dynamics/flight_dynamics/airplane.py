@@ -294,6 +294,18 @@ def _resolvent_roots(a):
     return R**2 >= P**3, R, y_if_one, y_if_three
 
 
+def _gives_real_factors(a, y):
+    """
+    Whether the root y of the resolvent cubic pairs the eigenvalues into two real factors: then (p1 - p2)^2 and
+    (q1 - q2)^2 are not negative, up to the accuracy of y, about 1e-8 of its size near a double root of the cubic.
+    """
+    a3, a2, a1, a0 = a
+    return np.logical_and(
+        a3**2 - 4 * (a2 - y) >= -1e-8 * (a3**2 + 4 * np.abs(a2) + 4 * np.abs(y)),
+        y**2 - 4 * a0 >= -1e-8 * (y**2 + 4 * np.abs(a0)),
+    )
+
+
 def _factor_characteristic_polynomial(
     a: tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable],
     choice: Vectorizable,
@@ -307,13 +319,20 @@ def _factor_characteristic_polynomial(
     `direction`, the factors are smooth functions of the coefficients (C-infinity), through the points where a pair of
     eigenvalues turns from complex to real, too.
 
+    Where the pairing that `choice` gives has no real factors, the factors are NaN: where two eigenvalues of different
+    factors have merged into a complex pair, which shows as a root of the resolvent cubic that gives no real factors, or
+    as a cubic with one real root that does not continue the chosen one. They are NaN also where Newton's method has
+    not converged to 1e-8 (of the coefficients' scale), as for two complex pairs that are almost the same.
+
     Parameters
     ----------
     a : tuple
         The coefficients (a3, a2, a1, a0).
     choice : Vectorizable
         Which root of the resolvent cubic, if it has three real ones: 0 for the largest, 1 for the smallest, 2 for the
-        middle one. See `_resolvent_roots()`.
+        middle one; if it has one, that one, as long as it continues the chosen one (as `_resolvent_roots()` says, while
+        R keeps its sign). A cut is needed somewhere, since the roots of a cubic swap places around a double root; there,
+        where the cubic has one root and R has the other sign, the factors are NaN.
     direction : tuple[Vectorizable, Vectorizable]
         (u_p, u_q): the first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0.
 
@@ -323,7 +342,7 @@ def _factor_characteristic_polynomial(
         The coefficients (p, q) of the factors s^2 + p * s + q.
     """
     a3, a2, a1, a0 = a
-    has_one, _, y_if_one, y_if_three = _resolvent_roots(a)
+    has_one, R, y_if_one, y_if_three = _resolvent_roots(a)
     y = np.where(
         has_one,
         y_if_one,
@@ -376,7 +395,35 @@ def _factor_characteristic_polynomial(
             newton_step(p2, q2, p1, q1, *residuals),
         )
 
-    return [(p1, q1), (p2, q2)]
+    ##### Where the chosen pairing has no real factors, or Newton's method has not converged: NaN
+    scale = np.abs(a3) + np.abs(a2) ** 0.5 + np.abs(a1) ** (1 / 3) + np.abs(a0) ** 0.25
+    residuals = (
+        a3 - (p1 + p2),
+        a2 - (q1 + q2 + p1 * p2),
+        a1 - (p1 * q2 + p2 * q1),
+        a0 - q1 * q2,
+    )
+    has_converged = functools.reduce(
+        np.logical_and,
+        [
+            np.abs(r) <= 1e-8 * scale ** (i + 1) + 1e-300
+            for i, r in enumerate(residuals)
+        ],
+    )
+    is_valid = functools.reduce(
+        np.logical_and,
+        [
+            np.logical_or(  # The root continues the chosen one
+                np.logical_not(has_one), choice == np.where(R > 0, 0, 1)
+            ),
+            _gives_real_factors(a, y),
+            has_converged,
+        ],
+    )
+    return [
+        (np.where(is_valid, p, np.nan), np.where(is_valid, q, np.nan))
+        for p, q in ((p1, q1), (p2, q2))
+    ]
 
 
 def _roots(p, q):
@@ -413,13 +460,16 @@ def _decide_factors(a, roll_damping=None):
         sign of the square root in the roll subsidence, -p / 2 + sign * sqrt(p^2 / 4 - q), of the other factor.
     """
     has_one, R, _, y_if_three = _resolvent_roots(a)
-    # Where the cubic has three real roots, the largest one in magnitude pairs complex conjugates, or else the two
-    # largest eigenvalues. Where it has one, the root that would continue it.
-    choice = np.where(
-        has_one,
-        np.where(R > 0, 0, 1),
-        np.where(np.abs(y_if_three[0]) >= np.abs(y_if_three[1]), 0, 1),
+    # Where the cubic has three real roots, the largest one in magnitude of those that give real factors: it pairs
+    # complex conjugates, or else the two largest eigenvalues (by time scale). Where it has one, the root that would
+    # continue it.
+    sizes = [np.where(_gives_real_factors(a, y), np.abs(y), -1) for y in y_if_three]
+    largest = np.where(
+        np.logical_and(sizes[0] >= sizes[1], sizes[0] >= sizes[2]),
+        0,
+        np.where(sizes[1] >= sizes[2], 1, 2),
     )
+    choice = np.where(has_one, np.where(R > 0, 0, 1), largest)
     (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, (0, 1))
     roots = [_roots(p1, q1), _roots(p2, q2)]
     first_is_faster = _magnitude(roots[0][0]) >= _magnitude(roots[1][0])
@@ -547,7 +597,8 @@ def get_modes(
           oscillate.
 
         Both are NaN if q < 0, where one of the two eigenvalues is real and positive (e.g., the
-        short period of an airplane that is statically unstable). For constraints in an
+        short period of an airplane that is statically unstable), and in an optimization where the
+        named pairs no longer exist (see the notes). For constraints in an
         optimization, use these two: they are smooth (C-infinity) for q > 0, also where the mode
         starts to oscillate.
 
@@ -591,9 +642,17 @@ def get_modes(
 
     In an optimization, the rules apply at the initial guess, and the names stay with these
     eigenvalues while the optimizer moves them, so that no mode jumps from one pair of
-    eigenvalues to another: a mode that starts to oscillate, or stops, keeps its name. (They
-    would change only if two eigenvalues of different modes merged into a complex pair.) For
+    eigenvalues to another: a mode that starts to oscillate, or stops, keeps its name. For
     arrays that JAX traces, which have no values, the rules apply to the traced values.
+
+    If the optimizer moves two eigenvalues of different modes until they merge into a complex
+    pair, these modes no longer exist as named, and all outputs of the two pairs (of the
+    longitudinal or the lateral modes) are NaN, so that the solve stops or steps back. This is
+    common from a statically unstable initial guess (`Cma > 0`): there, the fast pitch root pairs
+    with the divergence, and the slow pair oscillates; on the way to stability, the slow pair
+    splits between the short period and the phugoid. So start from an initial guess whose modes
+    are of the same kind as at the solution, such as a statically stable one, or build the
+    problem again from a solution (the names are decided when `get_modes()` runs).
     """
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g

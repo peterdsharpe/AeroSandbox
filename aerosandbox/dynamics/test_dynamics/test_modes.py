@@ -606,6 +606,47 @@ def test_modes_are_smooth_where_they_stop_oscillating():
             )
 
 
+def test_modes_are_nan_where_their_pairing_is_gone():
+    """
+    From a statically unstable initial guess, the slow pair splits between the short period and
+    the phugoid on the way to stability, so the pairs that the initial guess names are gone: NaN,
+    and not a wrong number. Two complex pairs that almost coincide are factored right.
+    """
+    aero = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
+    aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
+    aero |= dict(CYr=0, Clr=0.107, Cnr=-0.125)
+    inputs = dict(
+        airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+        op_point=asb.OperatingPoint(velocity=53.6),
+        mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+    )
+    opti = asb.Opti()
+    Cma = opti.variable(init_guess=0.3)
+    held = asb.get_modes(**inputs, aero=aero | dict(Cma=Cma))
+    opti.subject_to(Cma == -0.683)
+    sol = opti.solve(verbose=False)
+    exact = asb.get_modes(**inputs, aero=aero | dict(Cma=-0.683))
+    for name in ("phugoid", "short_period"):
+        for key in ("damping_ratio", "natural_frequency", "eigenvalue_real"):
+            assert np.isnan(sol(held[name][key]))
+            assert np.isfinite(exact[name][key])
+    assert sol(held["dutch_roll"]["damping_ratio"]) == pytest.approx(
+        exact["dutch_roll"]["damping_ratio"]
+    )
+
+    ### Two complex pairs, 1e-6 apart
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    z, w = -1 + 2j, -1 + 2j + 1e-6 * np.exp(0.7j)
+    a = [c.real for c in onp.poly([z, z.conjugate(), w, w.conjugate()])[1:]]
+    factors = _factor_characteristic_polynomial(a, *_decide_factors(a)[:2])
+    for p, q in factors:
+        assert (p, q) == pytest.approx((2, 5), rel=1e-4) or np.isnan(p)
+
+
 def test_modes_without_inertia_raise_an_error():
     """These used to be NaN, with only NumPy's warnings about a division by zero."""
     inputs = make_random_airplanes(1)

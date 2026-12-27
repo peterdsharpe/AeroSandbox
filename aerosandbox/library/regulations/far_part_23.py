@@ -433,7 +433,15 @@ def flight_envelope(
           the others. In an optimization, a structure must carry each of them: each is smooth,
           and which branch of the envelope it is on (e.g., whether stall limits it) is decided at
           the initial guess and held. A held branch is at least the true load factor, and exact
-          while it stays.
+          while it stays; where a line comes to meet the stall line only during the
+          optimization, the corners on either side still bound its peak, since the stall line is
+          convex. But a held branch can be far above the true one at the solution (in random
+          moves of the mass, the wing area and CL_max by up to 60%, by 0.12 g at the 90th
+          percentile, and by up to 6.9 g), which makes the structure heavier than it needs to be.
+          So after the solve, compare these cases with those of `flight_envelope()` with the
+          solution's numbers. If they differ, build the problem again with the solution as the
+          initial guess: the branches are decided when `flight_envelope()` runs, so
+          `opti.set_initial_from_sol()` alone does not change them.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
