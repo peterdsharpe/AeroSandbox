@@ -1,6 +1,6 @@
 """Compute mass properties of simple geometric shapes."""
 
-from typing import Sequence
+from typing import Any, Sequence
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar, Vectorizable
@@ -247,6 +247,7 @@ def _mass_properties_of_loft(
     areal_density: Scalar,
     linear_density: Scalar,
     name: str,
+    volume_moments: tuple[Sequence, Any] | None = None,
 ) -> MassProperties:
     """
     Return the mass properties of a body that is lofted linearly between cross-sections.
@@ -274,6 +275,10 @@ def _mass_properties_of_loft(
         Mass per length of the center line [kg/m].
     name : str
         What to call the body in error messages.
+    volume_moments : tuple[Sequence, Any] | None
+        The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the volume, relative to `center_line[0]`, of either
+        sign, and the sum of the absolute values of the volume's parts, in place of those of the outlines, which then
+        give only the skin (for outlines that stand for curves, whose volume has a closed form).
 
     Returns
     -------
@@ -326,7 +331,6 @@ def _mass_properties_of_loft(
     skin_weights = volume_weights * np.tile(is_skin, 3)
 
     normal = np.cross(r_s, r_t, manual=True)  # Its length is the area
-    volume = volume_weights * np.dot(r, normal, manual=True)
     # The small number keeps the derivatives finite where a patch has no area.
     area = skin_weights * (np.dot(normal, normal, manual=True) + 1e-30) ** 0.5
 
@@ -335,10 +339,15 @@ def _mass_properties_of_loft(
         x, y, z = xyz
         return [1, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
 
-    volume_moments = [
-        np.sum(volume * moment) / (3 + degree)
-        for moment, degree in zip(moments(r), [0, 1, 1, 1, 2, 2, 2, 2, 2, 2])
-    ]
+    if volume_moments is None:
+        volume = volume_weights * np.dot(r, normal, manual=True)
+        volume_scale = np.sum(np.abs(volume))
+        volume_moments = [
+            np.sum(volume * moment) / (3 + degree)
+            for moment, degree in zip(moments(r), [0, 1, 1, 1, 2, 2, 2, 2, 2, 2])
+        ]
+    else:
+        volume_moments, volume_scale = volume_moments
     skin_moments = [np.sum(area * moment) for moment in moments(r)]
 
     line_moments = [0.0] * 10
@@ -358,7 +367,7 @@ def _mass_properties_of_loft(
     ]
     # What the mass would be if no parts of the volume integral canceled, as they do for a flat plate
     mass_scale = (
-        density * np.sum(np.abs(volume))
+        density * volume_scale
         + areal_density * skin_moments[0]
         + linear_density * line_moments[0]
     )

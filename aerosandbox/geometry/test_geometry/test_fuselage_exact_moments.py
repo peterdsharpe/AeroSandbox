@@ -1,0 +1,188 @@
+"""The exact areas, volumes and moments of fuselages' superellipses (`aerosandbox.geometry._superellipse`)."""
+
+import math
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.geometry._superellipse import beta, log_gamma
+
+SHAPES = [0.7, 1, 1.5, 2, 3, 10, 100]
+
+
+def test_log_gamma_and_beta():
+    """Lanczos's log-gamma is within 4e-15 of `math.lgamma()` (times max(1, lgamma)) from 1 to 1000."""
+    x = onp.concatenate([onp.linspace(1, 3, 2001), onp.geomspace(3, 1000, 2000)])
+    exact = onp.array([math.lgamma(v) for v in x])
+    assert onp.all(onp.abs(log_gamma(x) - exact) <= 4e-15 * onp.maximum(1, onp.abs(exact)))
+    for a, b in [(1, 1), (1.5, 2.5), (1.01, 30), (7.3, 4.2)]:
+        exact = math.exp(math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
+        assert beta(a, b) == pytest.approx(exact, rel=2e-14)
+
+
+def test_cross_sectional_area():
+    """gamma(1 + 1/s)^2 / gamma(1 + 2/s), to rounding, also of a box (s = inf), and for shapes of arrays."""
+    for shape in [*SHAPES, 1000, math.inf]:
+        exact = math.gamma(1 + 1 / shape) ** 2 / math.gamma(1 + 2 / shape)
+        assert asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area() == pytest.approx(6 * exact, rel=1e-14)
+    shapes = onp.array(SHAPES)
+    exact = [math.gamma(1 + 1 / s) ** 2 / math.gamma(1 + 2 / s) for s in SHAPES]
+    assert asb.FuselageXSec(width=1, height=1, shape=shapes).xsec_area() == pytest.approx(exact, rel=1e-14)
+
+
+def _fuselage(shapes, tilt: bool = True, seed: int = 1) -> asb.Fuselage:
+    rng = onp.random.default_rng(seed)
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(
+                xyz_c=[1.3 * i, *(rng.uniform(-0.2, 0.2, 2) if tilt else (0, 0))],
+                xyz_normal=[1, *(rng.uniform(-0.3, 0.3, 2) if tilt else (0, 0))],
+                width=rng.uniform(0.5, 1.2),
+                height=rng.uniform(0.5, 1.2),
+                shape=shape,
+                xyz_up=[0, rng.uniform(-0.3, 0.3), 1] if tilt else None,
+            )
+            for i, shape in enumerate(shapes)
+        ]
+    )
+
+
+def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the straight loft, relative to the first center, from its
+    parametrization X = C(t) + rho Q(t, theta) (`straight_loft_moments()`): by Gauss in t and rho (exact, as the
+    integrand is a polynomial in them), and in theta, on each eighth of a turn, by tanh-sinh quadrature, after
+    theta = axis + (pi/4) v^k with k >= 1/p, which makes the derivatives' singularities |cos|^(p - 1) bounded.
+    """
+    xsecs = fuselage._stack_xsecs()
+    _, yg, zg = fuselage._compute_frames()
+    C = xsecs.xyz_c - xsecs.xyz_c[0]
+    U, V = yg * (xsecs.width / 2)[:, None], zg * (xsecs.height / 2)[:, None]
+    p = 2 / (xsecs.shape * onp.ones(len(fuselage.xsecs)))
+    gauss, gauss_weights = onp.polynomial.legendre.leggauss(4)
+    gauss, gauss_weights = (gauss + 1) / 2, gauss_weights / 2
+    tau = onp.linspace(-4, 4, 513)
+    log_v = -onp.logaddexp(0, -onp.pi * onp.sinh(tau))  # Tanh-sinh on [0, 1], v = exp(log_v)
+    v = onp.exp(log_v)
+    log_v_weights = onp.log((tau[1] - tau[0]) * onp.pi * onp.cosh(tau) * (1 - v)) + log_v
+    total = onp.zeros(10)
+    for i in range(len(fuselage.xsecs) - 1):
+        k = max(1.0, 1 / min(p[i], p[i + 1]))
+        log_delta = onp.log(onp.pi / 4) + k * log_v
+        delta = onp.exp(log_delta)
+        log_weights = log_v_weights + onp.log(onp.pi / 4 * k) + (k - 1) * log_v  # Of the derivatives, as logarithms
+        small = (onp.sin(delta), log_delta + onp.log(onp.sinc(delta / onp.pi)))  # sin(delta), log(sin(delta))
+        large = (onp.cos(delta), onp.log(onp.cos(delta)))
+        for quarter in range(4):
+            for sense in (1, -1):
+                c, s = large, (sense * small[0], small[1])  # Exactly, from the axis: (value, log of its size)
+                if sense < 0:  # The eighth before the next axis
+                    c, s = (-s[0], s[1]), c
+                for _ in range(quarter):
+                    c, s = (-s[0], s[1]), c
+
+                def outline(j):
+                    cc, ss = onp.sign(c[0]) * onp.exp(p[j] * c[1]), onp.sign(s[0]) * onp.exp(p[j] * s[1])
+                    dc = -p[j] * onp.exp((p[j] - 1) * c[1] + log_weights) * s[0]  # Times the weights
+                    ds = p[j] * onp.exp((p[j] - 1) * s[1] + log_weights) * c[0]
+                    return onp.outer(cc, U[j]) + onp.outer(ss, V[j]), onp.outer(dc, U[j]) + onp.outer(ds, V[j])
+
+                (q0, d0), (q1, d1) = outline(i), outline(i + 1)
+                D = C[i + 1] - C[i]
+                for t, wt in zip(gauss, gauss_weights):
+                    q, dq = (1 - t) * q0 + t * q1, (1 - t) * d0 + t * d1
+                    for r, wr in zip(gauss, gauss_weights):
+                        x, y, z = (C[i] + t * D + r * q).T
+                        jacobian = onp.sum((D + r * (q1 - q0)) * onp.cross(q, r * dq), axis=1)
+                        f = [1 + 0 * x, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
+                        total += [wt * wr * onp.sum(jacobian * g) for g in f]
+    return total
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [[s, s] for s in SHAPES] + [[2, 3], [0.7, 10], [1.5, 2, 5, 100]],
+)
+def test_straight_loft_is_exact(shapes):
+    """
+    Volume, center and second moments of straight lofts between tilted superellipses, also of different shapes, match a
+    quadrature of their surface to rounding (where the polygons of 360 points of 5.0's betas were off by 5e-5 to 5e-3).
+    """
+    fuselage = _fuselage(shapes)
+    exact = onp.array([float(m) for m in fuselage._moments_of_straight_sections()[0]])
+    reference = _by_quadrature(fuselage)
+    assert onp.abs(exact - reference).max() < 2e-14 * onp.abs(reference).max()
+    assert fuselage.volume() == pytest.approx(abs(reference[0]), rel=2e-15 * len(shapes))
+    mass = fuselage.mass_properties(density=1.0)
+    assert mass.mass == pytest.approx(fuselage.volume(), rel=1e-14)
+
+
+def test_cylinders_and_cones():
+    """Closed forms of a circular cylinder and of a cone of square cross-sections, to rounding."""
+    cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (1, 3)])
+    mass = cylinder.mass_properties(density=2.0)
+    m = 2.0 * math.pi * 0.25 * 2
+    assert [mass.mass, mass.x_cg, mass.Ixx, mass.Iyy] == pytest.approx(
+        [m, 2, m * 0.25 / 2, m * (0.25 / 4 + 4 / 12)], rel=1e-14
+    )
+    # A pyramid of a square base a x a (a box: shape inf), height h: I about its axis, m a^2 / 10
+    a, h = 0.8, 1.5
+    pyramid = asb.Fuselage(
+        xsecs=[asb.FuselageXSec(xyz_c=[0, 0, 0], width=0, height=0, shape=math.inf),
+               asb.FuselageXSec(xyz_c=[h, 0, 0], width=a, height=a, shape=math.inf)]
+    )
+    mass = pyramid.mass_properties(density=1.0)
+    assert [mass.mass, mass.x_cg, mass.Ixx] == pytest.approx([a * a * h / 3, 3 * h / 4, a**4 * h / 30], rel=1e-14)
+
+
+@pytest.mark.parametrize("shapes", [[2] * 5, [2, 3, 1.5, 4, 2]])
+def test_smooth_loft_is_exact(shapes):
+    """
+    The moments of a smooth loft's curved surface are converged in t (16 Gauss points as 48), and are the limit of
+    its straight pieces, whose moments are exact, also where the shape blends from one cross-section to the next.
+    """
+    fuselage = _fuselage(shapes, seed=3)
+    fuselage.loft = "smooth"
+    curve = fuselage._moments_of_curve()
+    finer = fuselage._moments_of_curve(n_nodes=48)
+    for i in curve:
+        assert onp.array(curve[i], float) == pytest.approx(onp.array(finer[i], float), rel=1e-13, abs=1e-15)
+    totals = onp.array([sum(float(m[k]) for m in curve.values()) for k in range(10)])
+    pieces = [onp.array(fuselage.subdivide_sections(n)._moments_of_straight_sections()[0], float) for n in (128, 256)]
+    assert totals == pytest.approx((4 * pieces[1] - pieces[0]) / 3, rel=0, abs=1e-10 * onp.abs(totals).max())
+    mass = fuselage.mass_properties(density=1.0)
+    assert mass.mass == pytest.approx(fuselage.volume(), rel=1e-14)
+
+
+def test_derivatives_through_a_variable_shape():
+    """
+    The slopes by the shape of the area, the volume and the inertia, of an Opti, PyTorch and JAX, match central
+    differences of the numbers, at shapes where nothing switches (the formulas have no branch).
+    """
+    torch = pytest.importorskip("torch")
+    jax = pytest.importorskip("jax")
+
+    def measures(shape):
+        fuselage = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[0, 0, 0], width=0.6, height=0.8, shape=2.5),
+                asb.FuselageXSec(xyz_c=[1, 0, 0.1], xyz_normal=[1, 0, 0.2], width=0.9, height=0.7, shape=shape),
+                asb.FuselageXSec(xyz_c=[2, 0.1, 0], width=0.3, height=0.4, shape=1.5 * shape),
+            ]
+        )
+        mass = fuselage.mass_properties(density=1.0)
+        return np.stack([fuselage.xsecs[1].xsec_area(), fuselage.volume(), mass.Ixx, mass.Iyy, mass.x_cg, mass.Ixz])
+
+    for shape in (0.8, 2.0, 3.0, 12.0):
+        h = 1e-5 * shape
+        central = (measures(shape + h) - measures(shape - h)) / (2 * h)
+        found = {
+            "opti": [np.gradient_of(lambda s, k=k: measures(s)[k], shape) for k in range(6)],
+            "torch": torch.autograd.functional.jacobian(measures, torch.tensor(shape, dtype=torch.float64)).numpy(),
+        }
+        with jax.enable_x64(True):
+            found["jax"] = onp.asarray(jax.jacfwd(measures)(jax.numpy.asarray(shape)))
+        for name, slopes in found.items():
+            assert onp.array([float(d) for d in slopes]) == pytest.approx(central, rel=1e-7, abs=1e-9), name

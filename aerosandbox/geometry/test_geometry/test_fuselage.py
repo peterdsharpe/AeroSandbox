@@ -330,14 +330,14 @@ def test_volume_with_changing_aspect_ratio():
 def test_cross_sectional_area_of_superellipses():
     """
     Compares with the exact formula, which has gamma functions, from a diamond (`shape=1`) to a box.
-    (Before, the error was up to 0.6%.)
+    (Before, the error was up to 0.6%, and with the fit of 4.x, 0.02%.)
     """
     from scipy.special import gamma
 
     shape = np.concatenate([np.linspace(1, 10, 100), [30, 1000]])
     area = asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area()
     exact = 6 * gamma(1 + 1 / shape) ** 2 / gamma(1 + 2 / shape)
-    assert area == pytest.approx(exact, rel=2e-4)
+    assert area == pytest.approx(exact, rel=1e-14)
     for shape, exact in [(1, 1 / 2), (2, np.pi / 4), (np.inf, 1)]:
         xsec = asb.FuselageXSec(width=1, height=1, shape=shape)
         assert xsec.xsec_area() == pytest.approx(exact, rel=1e-12)
@@ -516,8 +516,8 @@ def test_AeroBuildup_of_a_vertical_pod():
 def test_volume_and_wetted_area_match_mesh(seed):
     """
     Compares random bodies, with tilted, offset, and non-round cross-sections of equal shape, with
-    their meshes. The volume is exact, except for the area of the cross-sections themselves (within
-    0.02%, see `FuselageXSec.xsec_area()`). The wetted area is an approximation.
+    their meshes. The volume is exact (the mesh's polygons lack some of the area). The wetted area is an
+    approximation.
     """
     trimesh = pytest.importorskip("trimesh")
     rng = np.random.default_rng(seed)
@@ -605,8 +605,9 @@ def test_volume_and_mass_of_a_smooth_loft_are_those_of_the_curved_surface():
     A smooth fuselage's `volume()` is `mass_properties(density=1).mass`, and of elliptic cross-sections, both are the
     volume of its curved surface, as `signed_distance()` defines it (an independent integral: its cross-sections at 64
     and 128 steps of each section, joined by straight pieces, extrapolated, with their polygons' area made the
-    ellipses'). So are the center of gravity and the inertia, within the 5e-5 by which the polygons of
-    `mass_properties()` lack the ellipses' area. (Before, the mass was 7e-3 less: that of the pieces.)
+    ellipses'). So are the center of gravity and the inertia, within the 5e-5 by which these polygons of 360 points
+    lack the ellipses' area (`test_fuselage_exact_moments.py` checks them to rounding). (Before, the mass was 7e-3
+    less: that of the pieces.)
     """
     import numpy as onp
 
