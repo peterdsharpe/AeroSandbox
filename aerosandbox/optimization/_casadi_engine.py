@@ -1206,8 +1206,8 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp, self._options = {"x": x, "p": p, "f": f, "g": g}, {**all_options, **options}
-        self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**self._options, **smf})
-        self._mumps = None
+        self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
+        self._mumps: cas.Function | None = None
 
     def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         if self._callback is not None:
