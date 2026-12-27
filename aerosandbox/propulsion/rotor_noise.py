@@ -19,28 +19,32 @@ _CHORDWISE_RESOLUTION = 24
 _REFERENCE_PRESSURE = 20e-6  # [Pa]
 
 
-def _bessel_j(order: ArrayLike, x: Array) -> Array:
+def _bessel(order: ArrayLike, x: Array, y: Array) -> tuple[Array, Array]:
     """
-    Return the Bessel functions of the first kind J_n(x), for integer orders n >= 1 and 0 <= x <= n, in any array
-    library and in `Opti`, with exact derivatives.
+    Return the real and imaginary parts of B_n = 1 / (2 pi) * (integral of exp(i (n t - x cos(t) - y sin(t))) over a
+    period), for integer orders n >= 1, in any array library and in `Opti`, with exact derivatives.
 
-    This is the trapezoid rule on Bessel's integral, J_n(x) = 1 / (2 pi) * (integral of cos(n t - x sin(t)) over a
-    period), with N points. As the integrand is periodic, the rule gives J_n(x) plus aliases J_(kN - n)(x) and
-    J_(kN + n)(x) for k >= 1, and |J_j(x)| <= (x / 2)^j / j!. N is n plus the smallest count j for which this bound, at
-    x = n and for j - 1 (which bounds the derivative too), is below the machine epsilon of double precision. So, N
-    depends on the largest order alone, and the result is J_n(x) to rounding.
+    With x = z cos(phi) and y = z sin(phi), B_n = (-i)^n exp(i n phi) J_n(z), where J_n is the Bessel function of the
+    first kind. So |B_n| = |J_n(z)|, and with y = 0, B_n = (-i)^n J_n(x). In terms of x and y, B_n has no kink where z =
+    sqrt(x^2 + y^2) is zero, as it is a sum of smooth functions of x and y: it is C-infinity there.
+
+    This is the trapezoid rule with N points. As the integrand is periodic, the rule gives B_n plus aliases of the orders
+    kN - n and kN + n for k >= 1, each at most (z / 2)^j / j! in size, of order j. N is n plus the smallest count j for
+    which this bound, at z = n and for j - 1 (which bounds the derivative too), is below the machine epsilon of double
+    precision. So, N depends on the largest order alone, and the result is B_n to rounding for z <= n.
 
     Parameters
     ----------
     order : ArrayLike
-        The orders n, integers of at least 1. They broadcast with `x`.
-    x : Array
-        The arguments, from 0 to n. Beyond n (supersonic sources), the error is larger.
+        The orders n, integers of at least 1. They broadcast with `x` and `y`.
+    x, y : Array
+        The two components of the argument, with sqrt(x^2 + y^2) from 0 to n. Beyond n (supersonic sources), the error
+        is larger.
 
     Returns
     -------
-    Array
-        J_n(x), in the shape that `order` and `x` broadcast to.
+    tuple[Array, Array]
+        The real and the imaginary parts of B_n, in the shape that `order`, `x` and `y` broadcast to.
     """
     order = onp.asarray(order)
     n_max = max(int(onp.max(order)), 1)
@@ -49,8 +53,15 @@ def _bessel_j(order: ArrayLike, x: Array) -> Array:
         extra += 1
     n_points = n_max + extra + 1
     t = 2 * onp.pi * onp.arange(n_points) / n_points
-    x = np.reshape(x, (*np.shape(x), 1))  # A last axis for the points
-    return np.sum(np.cos(order[..., None] * t - x * onp.sin(t)), axis=-1) / n_points
+
+    def with_points(a):  # A last axis for the points
+        return np.reshape(a, (*np.shape(a), 1))
+
+    angle = order[..., None] * t - with_points(x) * onp.cos(t) - with_points(y) * onp.sin(t)
+    return (
+        np.sum(np.cos(angle), axis=-1) / n_points,
+        np.sum(np.sin(angle), axis=-1) / n_points,
+    )
 
 
 class RotorNoise(ExplicitAnalysis):
@@ -96,7 +107,9 @@ class RotorNoise(ExplicitAnalysis):
 
     * Several propellers add their mean square pressures (no coherence). No ground reflection.
 
-    * On the propeller's axis, the steady loads give no tones (their SPL is -inf).
+    * On the propeller's axis, the steady loads give no tones: their mean square is zero, and their SPL is -inf. The mean
+      squares are smooth functions of the position (C-infinity, also on the axis, as the Bessel functions take the two
+      coordinates of the observer in the propeller's disk, not its distance from the axis) and of all other inputs.
 
     * Compared with the measurements of Zawodny, Boyd and Burley (NASA, 2016) of an APC 11x4.7 SF rotor in hover (2
       blades, at 3600, 4200 and 4800 rpm, at 1.9 m, from 45 degrees below to 45 degrees above its plane), with its
@@ -201,9 +214,10 @@ class RotorNoise(ExplicitAnalysis):
             A dictionary. Each result has a last axis with one element per operating point if the analysis has several:
 
             - "tone_frequency" : frequency of each harmonic, m B rpm / 60 [Hz]. Shape (n_harmonics,).
-            - "tone_pressure" : root mean square pressure of each tone [Pa]. Shape (n_observers, n_harmonics).
-            - "tone_pressure_loading", "tone_pressure_thickness" : the same, of the loads alone and of the thickness
-              alone [Pa]. They have a phase between them, so their mean squares do not add up to that of the tone.
+            - "tone_mean_square" : mean square pressure of each tone, its rms pressure squared [Pa^2]. Shape
+              (n_observers, n_harmonics). Those of other sources, such as other propellers, add to it.
+            - "tone_mean_square_loading", "tone_mean_square_thickness" : the same, of the loads alone and of the thickness
+              alone [Pa^2]. They have a phase between them, so they do not add up to that of the tone.
             - "tone_SPL" : sound pressure level of each tone [dB re 20 micropascals]. Shape (n_observers, n_harmonics).
             - "tonal_OASPL" : the overall level of these tones, from the sum of their mean squares [dB re 20
               micropascals]. Shape (n_observers,).
@@ -246,23 +260,31 @@ class RotorNoise(ExplicitAnalysis):
             np.array(propeller.xyz_c), (1, 3)
         )
         normal = propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)
-        x = positions @ normal  # Along the axis, forwards
-        side = positions - np.reshape(x, (-1, 1)) * np.reshape(normal, (1, 3))
-        y_squared = np.reshape(np.sum(side**2, axis=1), (-1, 1, 1, 1))  # From the axis, squared
-        x = np.reshape(x, (-1, 1, 1, 1))
+        # Two directions in the propeller's disk. Any pair gives the same results. Here, from the axis of the geometry
+        # that is farthest from the normal (by its value, which is fixed).
+        reference = onp.eye(3)[onp.argmin(onp.abs(onp.ravel(np.get_value(normal))))]
+        first = reference - (reference @ normal) * normal
+        first = first / np.linalg.norm(first)  # At least sqrt(2/3) before
+        second = np.cross(normal, first)
 
-        S0 = (x**2 + (1 - Mx**2) * y_squared) ** 0.5
+        def as_observers(a):
+            return np.reshape(a, (-1, 1, 1, 1))
+
+        x = as_observers(positions @ normal)  # Along the axis, forwards
+        y1 = as_observers(positions @ first)  # In the disk. The distance from the axis would have a kink on it.
+        y2 = as_observers(positions @ second)
+
+        S0 = (x**2 + (1 - Mx**2) * (y1**2 + y2**2)) ** 0.5  # Zero only at the hub
         distance = (Mx * x + S0) / (1 - Mx**2)
         doppler = S0 / distance  # 1 - Mx cos(theta)
         cos_theta = (x + Mx * distance) / distance
-        sin_theta = y_squared**0.5 / distance
 
         ##### The harmonics
         harmonic = onp.arange(1, self.n_harmonics + 1).reshape(1, -1, 1, 1)
         order = harmonic * n_blades
-        bessel = _bessel_j(
-            order, order * omega * r * sin_theta / (speed_of_sound * doppler)
-        )
+        # The argument of the Bessel functions is mB Omega r' sin(theta) / (c0 Dp), with y / distance for sin(theta)
+        scale = order * omega * r / (speed_of_sound * doppler * distance)
+        bessel_real, bessel_imaginary = _bessel(order, scale * y1, scale * y2)
 
         # Loading: thrust and torque at mid-chord
         loading = (
@@ -274,7 +296,8 @@ class RotorNoise(ExplicitAnalysis):
                 - torque_per_length / r**2
             )
         )
-        loading = np.sum(loading * bessel * dr, axis=2)  # Imaginary part
+        loading_real = np.sum(loading * bessel_real * dr, axis=2)
+        loading_imaginary = np.sum(loading * bessel_imaginary * dr, axis=2)
 
         # Thickness: the airfoil's thickness along the chord, at Gauss points in u, with x/c = (1 - cos(u)) / 2
         u, weights = onp.polynomial.legendre.leggauss(_CHORDWISE_RESOLUTION)
@@ -296,15 +319,22 @@ class RotorNoise(ExplicitAnalysis):
             * omega**2
             / (4 * np.pi * distance * doppler**3)
             * chord**2
-            * bessel
             * dr
         )
-        thickness_real = np.sum(factor * np.sum(thickness * np.cos(phase), axis=-1), axis=2)
-        thickness_imaginary = np.sum(factor * np.sum(thickness * np.sin(phase), axis=-1), axis=2)
+        spectrum_real = np.sum(thickness * np.cos(phase), axis=-1)
+        spectrum_imaginary = np.sum(thickness * np.sin(phase), axis=-1)
+        thickness_real = np.sum(
+            factor * (spectrum_real * bessel_real - spectrum_imaginary * bessel_imaginary), axis=2
+        )
+        thickness_imaginary = np.sum(
+            factor * (spectrum_real * bessel_imaginary + spectrum_imaginary * bessel_real), axis=2
+        )
 
-        ##### Levels
-        mean_square = 2 * (thickness_real**2 + (loading + thickness_imaginary) ** 2)
-        mean_square_loading = 2 * loading**2
+        ##### Levels. The loading noise is i times its sum.
+        mean_square = 2 * (
+            (thickness_real - loading_imaginary) ** 2 + (thickness_imaginary + loading_real) ** 2
+        )
+        mean_square_loading = 2 * (loading_real**2 + loading_imaginary**2)
         mean_square_thickness = 2 * (thickness_real**2 + thickness_imaginary**2)
         frequency = np.reshape(harmonic, (-1, 1)) * n_blades * np.reshape(omega, (1, -1)) / (2 * np.pi)
 
@@ -313,9 +343,9 @@ class RotorNoise(ExplicitAnalysis):
 
         return {
             "tone_frequency": finalize(frequency),
-            "tone_pressure": finalize(mean_square**0.5),
-            "tone_pressure_loading": finalize(mean_square_loading**0.5),
-            "tone_pressure_thickness": finalize(mean_square_thickness**0.5),
+            "tone_mean_square": finalize(mean_square),
+            "tone_mean_square_loading": finalize(mean_square_loading),
+            "tone_mean_square_thickness": finalize(mean_square_thickness),
             "tone_SPL": finalize(10 * np.log10(mean_square / _REFERENCE_PRESSURE**2)),
             "tonal_OASPL": finalize(
                 10 * np.log10(np.sum(mean_square, axis=1) / _REFERENCE_PRESSURE**2)

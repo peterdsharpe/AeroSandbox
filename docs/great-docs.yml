@@ -67,7 +67,7 @@ sections:
       - section: Airplanes and aerodynamics
         contents: [airplane-geometry.qmd, parts-and-frames.qmd, does-it-fit.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, results.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd, many-airplanes.qmd]
       - section: Propulsion, weights, and structures
-        contents: [propellers-and-motors.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
+        contents: [propellers-and-motors.qmd, propeller-noise.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
       - section: Trajectories and flight dynamics
         contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
       - section: Data and other programs
@@ -291,6 +291,7 @@ reference:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec
         - BladeElementMomentum
+        - RotorNoise
         - kind: page
           path: library.propulsion_electric
           summary: {name: library.propulsion_electric, desc: "Motors, speed controllers, batteries and wires."}

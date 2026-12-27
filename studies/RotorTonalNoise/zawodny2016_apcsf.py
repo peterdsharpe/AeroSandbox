@@ -82,7 +82,7 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
         noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=observers, n_harmonics=2).run()
         error = noise["tone_SPL"][:, 0] - data[f"SPL_{rpm}rpm"].to_numpy()
         errors.append(error)
-        thickness = 20 * np.log10(noise["tone_pressure_thickness"][:, 0] / 20e-6)
+        thickness = 10 * np.log10(noise["tone_mean_square_thickness"][:, 0] / 20e-6**2)
         print(
             f"  {rpm} rpm: thrust of BEM {thrust:.2f} N ({thrust / measured_thrust[rpm] - 1:+.0%} of measured); "
             "error at theta = "

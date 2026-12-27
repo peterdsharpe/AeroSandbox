@@ -1,0 +1,187 @@
+---
+title: "Noise of propellers and rotors"
+description: "Calculate the tones of a propeller or a drone's rotor in Python: their frequencies and sound pressure levels at microphones, from the shape of the blades, with exact derivatives for optimization."
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A propeller hums. Each time a blade passes, the air near it gets a push, so the propeller makes a tone at the *blade passing frequency* (BPF), the number of blades times the revolutions per second, and at its multiples. `asb.RotorNoise` calculates these tones from the loads of [`asb.BladeElementMomentum`](propellers-and-motors.qmd) and the thickness of the blades, at the microphones that you place:
+
+| Result | What it is | Shape |
+|:------|:------|:------|
+| `"tone_frequency"` | frequency of each harmonic of the BPF [Hz] | (harmonics,) |
+| `"tone_SPL"` | sound pressure level of each tone [dB] | (microphones, harmonics) |
+| `"tonal_OASPL"` | overall level of these tones [dB] | (microphones,) |
+| `"tone_mean_square"` | mean square pressure of each tone, its rms pressure squared [Pa²] | (microphones, harmonics) |
+| `"tone_mean_square_loading"`, `"tone_mean_square_thickness"` | the same, of the loads alone and of the thickness alone [Pa²] | (microphones, harmonics) |
+
+: The results of `RotorNoise.run()`. With several operating points, each has a last axis for them. {#tbl-rotor-noise-results}
+
+The levels are in decibels relative to 20 µPa, the threshold of hearing. The method is Hanson's (1980), in the frequency domain: the loads and the thickness of each piece of a blade make a tone whose strength comes from a Bessel function. For forces at one radius, it gives the formulas of Gutin (hover) and of Garrick and Watkins (forward flight), and `RotorNoise` matches them to 10 digits.
+
+## The tones of a drone's rotor
+
+Zawodny, Boyd and Burley (NASA, 2016) measured the noise of an APC 11x4.7 SF rotor, a common drone propeller with two blades, in an anechoic chamber. Their microphones were on an arc at 1.905 m from the hub, from 45 degrees below the rotor's plane to 45 degrees above it. The blade's chord and twist are those of the UIUC Propeller Database; its airfoils are not known, so we take a NACA 4412:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+
+# r/R, c/R, twist [deg] of the APC 11x4.7 SF, from the UIUC Propeller Database
+blade = np.array([
+    [0.15, 0.112, 19.64], [0.20, 0.137, 21.81], [0.25, 0.160, 22.45],
+    [0.30, 0.181, 21.88], [0.35, 0.198, 20.73], [0.40, 0.211, 19.14],
+    [0.45, 0.221, 17.30], [0.50, 0.227, 15.58], [0.55, 0.230, 14.06],
+    [0.60, 0.228, 12.71], [0.65, 0.222, 11.53], [0.70, 0.213, 10.47],
+    [0.75, 0.199, 9.53], [0.80, 0.181, 8.63], [0.85, 0.158, 7.71],
+    [0.90, 0.132, 6.61], [0.95, 0.084, 5.28], [1.00, 0.035, 3.93],
+])  # fmt: skip
+radius = 11 * u.inch / 2
+
+
+def make_rotor(extra_pitch_deg=0.0) -> asb.Propeller:
+    return asb.Propeller(
+        n_blades=2,
+        xyz_normal=[0, 0, 1],  # Thrust upwards: a rotor in hover
+        xsecs=[
+            asb.PropellerXSec(
+                radius=r * radius,
+                chord=c * radius,
+                twist_deg=twist + extra_pitch_deg,
+                airfoil=asb.Airfoil("naca4412"),
+            )
+            for r, c, twist in blade
+        ],
+    )
+
+
+angles = np.radians([45, 22.5, 0, -22.5, -45])  # From the rotor's plane, upwards
+microphones = 1.905 * np.stack(
+    [np.cos(angles), 0 * angles, np.sin(angles)], axis=1
+)  # [m], in the same axes as the rotor
+
+analysis = asb.BladeElementMomentum(
+    make_rotor(), asb.OperatingPoint(velocity=0), rpm=4800
+)
+noise = asb.RotorNoise(analysis, observer_positions=microphones).run()
+
+print(f"Thrust: {analysis.run()['thrust']:.2f} N")
+print("Frequency [Hz]:", noise["tone_frequency"][:3])
+print("Level in the rotor's plane [dB]:", noise["tone_SPL"][2, :3].round(1))
+print(f"Overall level of the tones there: {noise['tonal_OASPL'][2]:.1f} dB")
+```
+
+The positions of the microphones are in the same axes as the rotor's `xyz_c` and `xyz_normal`, usually the geometry axes of the airplane. They move with the rotor, as in a wind tunnel, so the tones have no Doppler shift.
+
+The tones fall fast with the harmonic: at this tip speed, `{python} f"{4800 / 60 * 2 * np.pi * radius / 343:.0%}"` of the speed of sound, the second one is already much quieter than the first. They are loudest a little below the rotor's plane, where the noise of the thrust and that of the torque add up (@fig-rotor-directivity):
+
+```{python}
+#| label: fig-rotor-directivity
+#| fig-cap: "Level of the blade passing tone of the APC 11x4.7 SF rotor at 1.905 m, calculated (lines) and measured by Zawodny et al., 2016 (dots, digitized from their Fig. 16)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+measured = {  # dB at the angles of the microphones, from 45 to -45 degrees
+    3600: [40.9, 45.1, 47.0, 46.6, 41.9],
+    4200: [42.9, 48.2, 50.8, 51.8, 49.0],
+    4800: [49.1, 53.6, 56.4, 57.0, 54.4],
+}
+arc = np.radians(np.linspace(80, -80, 81))
+on_arc = 1.905 * np.stack([np.cos(arc), 0 * arc, np.sin(arc)], axis=1)
+
+fig, ax = plt.subplots(figsize=(7, 4.5))
+for (rpm, levels), color in zip(measured.items(), ["C2", "C1", "C0"]):
+    calculated = asb.RotorNoise(
+        asb.BladeElementMomentum(make_rotor(), asb.OperatingPoint(velocity=0), rpm),
+        observer_positions=on_arc,
+        n_harmonics=1,
+    ).run()["tone_SPL"][:, 0]
+    ax.plot(calculated, np.degrees(arc), color=color, label=f"{rpm} rpm")
+    ax.plot(levels, np.degrees(angles), "o", color="black")
+ax.plot([], [], "o", color="black", label="measured")
+ax.set_xlim(25, 62)
+ax.set_ylim(-90, 90)
+ax.set_yticks([-90, -45, 0, 45, 90])
+ax.set_xlabel("Level of the blade passing tone [dB]")
+ax.set_ylabel("Angle above the rotor's plane [°]")
+ax.set_title("Loudest just below the rotor, silent on its axis")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in [*ax.lines[:4], ax.lines[-1]]:  # Only 4800 rpm stays
+    _line.remove()
+ax.get_legend().remove()
+ax.set_ylabel("Angle")
+_common.card(ax, (44, 62, "4800 rpm", "C0"), (56, -72, "measured"))
+```
+
+```{python}
+#| include: false
+_errors = np.concatenate([
+    asb.RotorNoise(
+        asb.BladeElementMomentum(make_rotor(), asb.OperatingPoint(velocity=0), _rpm),
+        observer_positions=microphones,
+        n_harmonics=1,
+    ).run()["tone_SPL"][:, 0] - np.array(_levels)
+    for _rpm, _levels in measured.items()
+])
+```
+
+The calculated tone is `{python} f"{-np.mean(_errors):.1f}"` dB lower than measured on average, and from `{python} f"{-np.max(_errors):.1f}"` to `{python} f"{-np.min(_errors):.1f}"` dB lower at each microphone. Part of this comes from the thrust: `BladeElementMomentum` gives 17 to 19% less than measured for these thin, wide blades, without their real airfoils. The largest errors are upstream, at 45 degrees above the plane, where the noise of the thrust and that of the torque partly cancel. On the axis itself, the steady loads make no tones at all.
+
+## A quieter rotor
+
+`RotorNoise` takes optimization variables, with exact derivatives. Pass it the results of `BladeElementMomentum`, so that the analysis runs only once. Which pitch and rotation speed give 5 N of thrust with the least noise, at the microphone 22.5 degrees below the plane?
+
+```{python}
+microphone = microphones[3:4]
+
+
+def quietest(pitch_is_free: bool):
+    opti = asb.Opti()
+    rpm = opti.variable(init_guess=4800, lower_bound=1000)
+    extra_pitch_deg = (
+        opti.variable(init_guess=0, lower_bound=-10, upper_bound=20)
+        if pitch_is_free
+        else 0.0
+    )
+    analysis = asb.BladeElementMomentum(
+        make_rotor(extra_pitch_deg), asb.OperatingPoint(velocity=0), rpm
+    )
+    aero = analysis.run()
+    noise = asb.RotorNoise(
+        analysis, results=aero, observer_positions=microphone
+    ).run()
+    opti.subject_to(aero["thrust"] == 5)
+    opti.minimize(noise["tonal_OASPL"][0] / 10)
+    sol = opti.solve(verbose=False)
+    print(
+        f"Extra pitch {sol(extra_pitch_deg):4.1f}°, {sol(rpm):4.0f} rpm: "
+        f"{sol(noise['tonal_OASPL'][0]):.1f} dB, {sol(aero['power']):.1f} W"
+    )
+
+
+quietest(pitch_is_free=False)  # Only the rotation speed for 5 N
+quietest(pitch_is_free=True)
+```
+
+More pitch lets the rotor turn slower, which makes it quieter, here for about the same power. To trade noise against power or mass, put a limit on one and minimize the other.
+
+## What is not included
+
+- **Broadband noise.** `RotorNoise` gives only the tones of the steady loads. The turbulent boundary layers of the blades and their trailing edges also make a hiss over a wide range of frequencies, which on small rotors can be as loud as the tones above the first few harmonics.
+- **Unsteady loads.** Tones from turbulence that the rotor ingests, from a rotor in edgewise flight, or from the wake of a wing or a boom in front of it. These make the higher harmonics louder than calculated here.
+- **Microphones that stand still** while the airplane flies past (Doppler shift), the reflection from the ground, and microphones close to the rotor (the near field, within a few radii and a fraction of a wavelength).
+- **Several rotors:** add their mean square pressures, `tone_mean_square`. Rotors that turn at exactly the same speed can interfere, which this ignores.
+
+The docstring of `asb.RotorNoise` gives the formulas and the limits.

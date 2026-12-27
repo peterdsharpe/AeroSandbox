@@ -7,7 +7,7 @@ from scipy.special import jv, jvp
 
 from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.propulsion import rotor_noise
-from aerosandbox.propulsion.rotor_noise import _bessel_j
+from aerosandbox.propulsion.rotor_noise import _bessel
 
 NACA4412 = asb.Airfoil("naca4412")
 SPEED_OF_SOUND = asb.Atmosphere().speed_of_sound()
@@ -55,23 +55,34 @@ def garrick_watkins(aero, rpm, n_blades, Mx, forward, side, n_harmonics):
 ##### The Bessel functions
 
 
+def bessel_j(order, x):
+    """J_n(x) from `_bessel()`, which gives (-i)^n J_n(x) for y = 0."""
+    real, imaginary = _bessel(order, x, 0 * x)
+    return np.where(order % 2 == 0, real * (-1) ** (order // 2), imaginary * (-1) ** ((order + 1) // 2))
+
+
 def test_bessel_against_scipy():
     n = np.arange(1, 61).reshape(-1, 1)
     x = n * np.linspace(0, 1, 101)
-    assert np.max(np.abs(_bessel_j(n, x) - jv(n, x))) < 1e-13
+    assert np.max(np.abs(bessel_j(n, x) - jv(n, x))) < 1e-13
     # The number of points depends on the largest order alone
-    assert _bessel_j(n[:5], x[:5]) == pytest.approx(jv(n[:5], x[:5]), abs=1e-14)
+    assert bessel_j(n[:5], x[:5]) == pytest.approx(jv(n[:5], x[:5]), abs=1e-14)
+    # In any direction, with the phase exp(i n phi)
+    phi = np.linspace(0, 2 * np.pi, 101)
+    real, imaginary = _bessel(n, x * np.cos(phi), x * np.sin(phi))
+    expected = (-1j) ** n * np.exp(1j * n * phi) * jv(n, x)
+    assert np.max(np.abs(real + 1j * imaginary - expected)) < 1e-13
 
 
 @pytest.mark.parametrize("library", ["numpy", "opti", "torch", "jax"])
 def test_bessel_derivatives(library):
     """Derivatives of NumPy (dual numbers), of `Opti` (CasADi), of PyTorch and of JAX."""
-    order = np.arange(2, 42, 2)
+    order = np.arange(1, 41)
     x = order * np.linspace(0.05, 1, len(order))
     if library == "numpy":
-        slopes = np.diag(jacobian_of(lambda x: _bessel_j(order, x), x))
+        slopes = np.diag(jacobian_of(lambda x: bessel_j(order, x), x))
     elif library == "opti":
-        slopes = np.gradient_of(lambda x: np.sum(_bessel_j(order, x)), x)
+        slopes = np.gradient_of(lambda x: np.sum(bessel_j(order, x)), x)
     else:
         module = pytest.importorskip(library)
         if library == "jax":
@@ -79,8 +90,8 @@ def test_bessel_derivatives(library):
             values = module.numpy.asarray(x)
         else:
             values = module.tensor(x, dtype=module.float64)
-        assert np.get_value(_bessel_j(order, values)) == pytest.approx(jv(order, x), abs=1e-13)
-        slopes = np.gradient_of(lambda x: np.sum(_bessel_j(order, x)), values)
+        assert np.get_value(bessel_j(order, values)) == pytest.approx(jv(order, x), abs=1e-13)
+        slopes = np.gradient_of(lambda x: np.sum(bessel_j(order, x)), values)
     assert np.get_value(slopes) == pytest.approx(jvp(order, x), abs=1e-13)
 
 
@@ -96,9 +107,9 @@ def test_gutin_in_hover():
     observers, angle = ring(3.0)
     noise = asb.RotorNoise(analysis=analysis, observer_positions=observers, n_harmonics=4).run()
     expected = garrick_watkins(analysis.run(), rpm, 2, 0, 3 * np.cos(angle), 3 * np.sin(angle), 4)
-    assert noise["tone_pressure_loading"] == pytest.approx(expected, rel=1e-10, abs=1e-10 * np.max(expected))
+    assert noise["tone_mean_square_loading"] ** 0.5 == pytest.approx(expected, rel=1e-10, abs=1e-10 * np.max(expected))
     assert noise["tone_frequency"] == pytest.approx([200, 400, 600, 800], rel=1e-14)
-    assert noise["tone_SPL"] == pytest.approx(20 * np.log10(noise["tone_pressure"] / 20e-6), rel=1e-12)
+    assert noise["tone_SPL"] == pytest.approx(10 * np.log10(noise["tone_mean_square"] / 20e-6**2), rel=1e-12)
 
 
 @pytest.mark.parametrize("velocity", [15.0, 60.0])
@@ -112,7 +123,7 @@ def test_garrick_watkins_in_forward_flight(velocity):
     expected = garrick_watkins(
         analysis.run(), rpm, 2, velocity / SPEED_OF_SOUND, -observers[:, 0], observers[:, 2], 3
     )
-    assert noise["tone_pressure_loading"] == pytest.approx(expected, rel=1e-10, abs=1e-10 * np.max(expected))
+    assert noise["tone_mean_square_loading"] ** 0.5 == pytest.approx(expected, rel=1e-10, abs=1e-10 * np.max(expected))
 
 
 def test_no_tones_on_the_axis_and_inverse_distance():
@@ -126,10 +137,41 @@ def test_no_tones_on_the_axis_and_inverse_distance():
     hub = np.array([1, 2, 3])
     observers = hub + np.array([2 * axis, -3 * axis, 2 * axis + 1.5 * side, 4 * axis + 3 * side])
     noise = asb.RotorNoise(analysis=analysis, observer_positions=observers).run()
-    assert np.all(noise["tone_pressure"][:2] < 1e-10 * np.max(noise["tone_pressure"]))
-    near, far = noise["tone_pressure"][2], noise["tone_pressure"][3]
-    assert far == pytest.approx(near / 2, rel=1e-10, abs=1e-12 * np.max(near))
+    assert np.all(noise["tone_mean_square"][:2] < 1e-20 * np.max(noise["tone_mean_square"]))
+    near, far = noise["tone_mean_square"][2], noise["tone_mean_square"][3]
+    assert far == pytest.approx(near / 4, rel=1e-10, abs=1e-16 * np.max(near))
     assert noise["tonal_OASPL"][2] - noise["tonal_OASPL"][3] == pytest.approx(20 * np.log10(2), rel=1e-10)
+
+
+@pytest.mark.parametrize("n_blades", [1, 2, 3])
+def test_smooth_on_the_axis(n_blades):
+    """
+    The mean squares are smooth functions of the observer's position, also where it crosses the propeller's axis, where
+    its distance from the axis has a kink. With B blades, those of the m-th harmonic grow as that distance to the power
+    2 m B, so their first 2 m B - 1 derivatives are zero on the axis.
+    """
+    analysis = asb.BladeElementMomentum(make_rotor(n_blades=n_blades), asb.OperatingPoint(velocity=10), 6000)
+    aero = analysis.run()
+
+    def mean_squares(position):
+        noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=np.reshape(position, (1, 3)), n_harmonics=2)
+        return noise.run()["tone_mean_square"][0]
+
+    torch = pytest.importorskip("torch")
+    scale = np.max(mean_squares(np.array([-2.0, 0, 1.0])))  # At 1 m from the axis
+    for side in ([0.0, 0.0], [0.0, 1e-6], [1e-3, -2e-3]):
+        position = torch.tensor([-2.0, *side], dtype=torch.float64, requires_grad=True)
+        slopes = torch.autograd.functional.jacobian(mean_squares, position).numpy()
+        # Zero on the axis, and they go to zero at least as fast as the distance from it
+        assert np.max(np.abs(slopes)) <= 1e-12 * scale + 10 * scale * np.max(np.abs(side))
+    # Away from the axis, the slopes are those of central differences
+    position = onp.array([-2.0, 0.3, 0.8])
+    slopes = torch.autograd.functional.jacobian(mean_squares, torch.tensor(position, requires_grad=True)).numpy()
+    h = 1e-6
+    expected = onp.stack(
+        [(mean_squares(position + step) - mean_squares(position - step)) / (2 * h) for step in h * onp.eye(3)], axis=1
+    )
+    assert slopes == pytest.approx(expected, rel=1e-6, abs=1e-9 * onp.abs(expected).max())
 
 
 def test_thickness_noise_of_a_compact_chord():
@@ -147,7 +189,7 @@ def test_thickness_noise_of_a_compact_chord():
         np.sqrt(2) * rho * n**2 * B * omega**2 / (4 * np.pi * 3.0) * chord**2 * NACA4412.area() * dr
         * np.abs(jv(n, n * omega * r * np.sin(angle).reshape(-1, 1) / SPEED_OF_SOUND))
     )
-    assert noise["tone_pressure_thickness"] == pytest.approx(expected, rel=1e-3)
+    assert noise["tone_mean_square_thickness"] ** 0.5 == pytest.approx(expected, rel=1e-3)
 
 
 ##### Resolution
@@ -164,7 +206,7 @@ def test_chordwise_resolution(airfoil, monkeypatch):
         )
         observers, _ = ring(3.0, n=5)
         noise = asb.RotorNoise(analysis=analysis, observer_positions=observers, n_harmonics=6).run()
-        return 20 * np.log10(noise["tone_pressure_thickness"])
+        return 10 * np.log10(noise["tone_mean_square_thickness"])
 
     default = thickness_noise()
     monkeypatch.setattr(rotor_noise, "_CHORDWISE_RESOLUTION", 96)
@@ -241,8 +283,8 @@ def test_in_an_optimization():
     opti.minimize(noise["tonal_OASPL"][0] / 10)
     sol = opti.solve(verbose=False, max_runtime=60)
     numbers = asb.RotorNoise(analysis=make(sol(chord), sol(rpm)), observer_positions=observers, n_harmonics=4).run()
-    expected = numbers["tone_pressure"]
-    assert sol(noise["tone_pressure"]) == pytest.approx(expected, rel=1e-6, abs=1e-9 * np.max(expected))
+    expected = numbers["tone_mean_square"]
+    assert sol(noise["tone_mean_square"]) == pytest.approx(expected, rel=1e-6, abs=1e-12 * np.max(expected))
     assert 0.01 < sol(chord) < 0.05
 
     def level_at_thrust(chord):
