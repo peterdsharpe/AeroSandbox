@@ -16,6 +16,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
     _hat_weights,
     _node_widths,
     _hinge,
+    _is_zero_here,
     _smooth_step,
     _soft_abs,
     _touching,
@@ -443,7 +444,7 @@ class WingStrips:
                     # one with the k-th of the other, whatever their spans. So the pairing is constant, a mirror image's strip
                     # for each strip; interpolation at the mirrored distance would have a kink in the geometry wherever a
                     # strip passed one of the other half's (Peter, 2026-12-27: no kinks, C1 at least).
-                    if are_known_to_be_equal(w, 0.0) or len(x) != len(nodes):
+                    if _is_zero_here(w) or len(x) != len(nodes):
                         continue
                     M = onp.eye(len(x))[::-1]
                     blocks[i][j] = w * M if blocks[i][j] is None else blocks[i][j] + w * M
@@ -489,7 +490,7 @@ class WingStrips:
                     (gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False),
                     (0.0 if rooted_off[i] else _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True),
                 ):
-                    if are_known_to_be_equal(w, 0.0):
+                    if _is_zero_here(w):
                         continue
                     key = (min(i, j), max(i, j))
                     pair_weight[key] = pair_weight.get(key, 0.0) + w

@@ -138,6 +138,23 @@ def _stretched(u: onp.ndarray, moves: dict, fixed: list) -> Array:
     return _stack(out + [value(anchors[-1])], like=like)
 
 
+def _is_zero_here(weight: ArrayLike) -> bool:
+    """
+    Whether a weight of structure (a fold, wings that join) is 0 at the values: known to be 0, or, of an optimization, 0
+    at the initial guess, as whether there is a T (`_tee_layouts`). Its terms are then left out: they are 0 with all their
+    derivatives wherever the weight is, since every such weight is flat where it is 0 (`_smooth_step`). An optimization
+    whose initial guess has none builds none, also where the optimizer then takes the weight above 0 (the model without
+    them, smooth); the same airplane with numbers has them. So does a parameter: one given a new value by
+    `opti.set_value()`, without building the problem again, keeps the structure of its value at the build. Without values
+    (`jax.jit()`), only what is known. (When the branch has 5.0's `np.hold()`, which decides at the present initial guess
+    and warns after a solve when a decision changed, this is to use it.)
+    """
+    if are_known_to_be_equal(weight, 0.0):
+        return True
+    value = onp.asarray(np.get_value(weight), dtype=float)
+    return bool(onp.all(value == 0.0))
+
+
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
     """The n x len(indices) matrix that puts a vector at the given indices of a vector of length n."""
     P = onp.zeros((n, len(indices)))
@@ -1167,7 +1184,7 @@ def _joined_plain(
     pair_spread = list(plain.pair_spread)
     kept = [1.0] * n  # Of each wing: the weight of the pieces' rows of its panels, 1 - sum W
     for members, W, flipped in segments:
-        if are_known_to_be_equal(W, 0.0):
+        if _is_zero_here(W):
             continue
         # Where W is 0, the wing of all in this way may be degenerate (a way that the geometry does not take, such as
         # wings folded back on each other): its terms do not count there, also not as NaN. Not a switch between values:
@@ -1515,10 +1532,10 @@ class AirplaneWake:
             for f_x in junction_folds:
                 rest = rest * (1 - f_x)
             both = 1 - rest
-            if not (are_known_to_be_equal(both, 0.0) and all(are_known_to_be_equal(own_folds[m], 0.0) for m in members)):
+            if not (_is_zero_here(both) and all(_is_zero_here(own_folds[m]) for m in members)):
                 for m in members:
                     folds[m] = folds[m] + w * (both - own_folds[m])
-        no_folds = all(are_known_to_be_equal(f, 0.0) for f in folds)  # The split panels would have no weight
+        no_folds = all(_is_zero_here(f) for f in folds)  # The split panels would have no weight
         # A vertex at each T: the wakes of its two layouts, blended (`_tee_layouts`), in place of the plain wake. The plain
         # wake stops where its T's are known, unless it has none or the T moves vortices only.
         plain = _Wake(

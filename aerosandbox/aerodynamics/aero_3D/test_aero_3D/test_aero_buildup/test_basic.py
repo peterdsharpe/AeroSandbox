@@ -2996,6 +2996,54 @@ def test_fin_landing_on_a_tail_in_an_optimization_that_starts_with_it_off():
             assert second[0] / second[1] == pytest.approx(4, abs=0.2)
 
 
+def test_structure_that_is_zero_at_the_initial_guess_is_not_built(monkeypatch):
+    """
+    In an optimization with the geometry as variables, a straight wing of three sections (its fold weight a formula that
+    is 0 at the initial guess) and a tail whose root lies off the plane of symmetry (the weight of a chain with the wing's
+    tip, 0 there) build only the plain wake, as the same airplane with numbers does (`trefftz_wake._is_zero_here`), and
+    their results at the initial guess are those with numbers.
+    """
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import trefftz_wake
+
+    built = []
+    init = trefftz_wake._Wake.__init__
+
+    def counted(self, *args, **kwargs):
+        built.append(kwargs.get("split", False))
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(trefftz_wake._Wake, "__init__", counted)
+    airfoil = asb.Airfoil("naca0012")
+
+    def airplane(span, tail_root):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=airfoil)
+                for y, c in [(0, 1), (span / 2, 0.8), (span, 0.5)]
+            ],
+        )
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[3, y, 0.2], chord=0.4, airfoil=airfoil)
+                for y in (tail_root, tail_root + 1)
+            ],
+        )
+        return asb.Airplane(wings=[wing, tail], s_ref=4, c_ref=0.8, b_ref=5)
+
+    op = asb.OperatingPoint(velocity=30, alpha_deg=3, beta_deg=2)
+    opti = asb.Opti()
+    span, tail_root = opti.variable(init_guess=2.5), opti.variable(init_guess=0.1)
+    aero = asb.AeroBuildup(airplane(span, tail_root), op).run()
+    assert built == [False]
+    built.clear()
+    with_numbers = asb.AeroBuildup(airplane(2.5, 0.1), op).run()
+    assert built == [False]
+    for key in ("CL", "CD", "Cm", "Cl", "Cn"):
+        assert opti.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-13, abs=1e-15)
+
+
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
 def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     """
