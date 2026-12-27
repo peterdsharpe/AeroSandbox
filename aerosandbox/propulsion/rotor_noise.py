@@ -687,7 +687,10 @@ class RotorNoise(ExplicitAnalysis):
         # over n azimuths is the integral of A g, up to the modes of A of order n / 2 and above, if g is a trigonometric
         # polynomial of order n / 2 (half the top mode for an even n), so sin(Phi_e)^2 is replaced by its projection on
         # those, from many samples of the direction alone: the trapezoid rule's accuracy for A, with sin(Phi_e)^2
-        # integrated exactly. A linear filter, so C-infinity and differentiable.
+        # integrated exactly. A linear filter, so C-infinity and differentiable. The projection goes below 0 at some
+        # azimuths (to about -0.1), and the sum equals the integral of A sin(Phi_e)^2, which is not negative, only up to
+        # A's modes of order n / 2 and above: a band's total is not positive by construction, only where A varies slowly
+        # around the azimuth (as on the tests' rotors, at every elevation). No floor, which would be a kink.
         n_fine = max(
             _DIRECTIVITY_AZIMUTH_RESOLUTION, _DIRECTIVITY_OVERSAMPLING * n_azimuths
         )

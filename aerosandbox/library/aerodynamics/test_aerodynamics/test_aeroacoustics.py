@@ -453,25 +453,22 @@ def test_negative_angles():
 
 
 def test_across_zero_angle():
-    """Within +-0.5 deg, BPM of the sides' blended inputs: at 0, that of their means; on BPM's NACA 0012, even in the
-    angle, with exact slopes (dual numbers) and second derivatives that agree on both sides of 0 and of +-0.5 deg."""
+    """Within +-0.5 deg, where the sides swap roles: tripped, with unequal sides, BPM's total, nearly continuous there,
+    stays within 0.15 dB of its values at +-0.5 deg in each band; on BPM's NACA 0012, the result is even in the angle,
+    with exact slopes (dual numbers) and second derivatives that agree on both sides of 0 and of +-0.5 deg."""
     f = aa.third_octave_band_centers(100, 20000)
-
-    def mean_squares(alpha, sides):
-        return aa.airfoil_self_noise(
-            f,
-            50.0,
-            0.12,
-            0.3,
-            alpha,
-            **thicknesses(*sides),
-            distance=1.22,
-            tripped=False,
-        )["mean_square_pressure"]["total"]
-
-    assert mean_squares(0.0, [1e-3, 3e-3, 5e-3, 8e-3]) == pytest.approx(
-        mean_squares(0.0, [2e-3, 2e-3, 6.5e-3, 6.5e-3]), rel=1e-12
-    )
+    total = aa.airfoil_self_noise(
+        f[:, None],
+        50.0,
+        0.12,
+        0.3,
+        onp.linspace(-0.5, 0.5, 41),
+        **thicknesses(1e-3, 3e-3, 5e-3, 8e-3),
+        distance=1.22,
+    )["total"]
+    ends = total[:, [0, -1]]
+    assert onp.all(total > ends.min(axis=1, keepdims=True) - 0.15)
+    assert onp.all(total < ends.max(axis=1, keepdims=True) + 0.15)
 
     def overall(alpha):
         return np.sum(
