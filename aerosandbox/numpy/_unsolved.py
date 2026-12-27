@@ -1039,7 +1039,11 @@ def gradient(f, x):
     x = as_array(x)
     x = x if type(x) is Unsolved else np.asarray(x, float)
     symbol = make_input(value_of(x), "x")
-    y = as_array(f(symbol))
+    _differentiating.append(symbol.node)
+    try:
+        y = as_array(f(symbol))
+    finally:
+        _differentiating.pop()
     if np.size(y) != 1:
         raise ValueError(
             f"`f(x)` must be one number, but has the shape {np.shape(y)}. If each element depends only on the same element of "
@@ -1056,7 +1060,16 @@ def gradient(f, x):
     return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
 
 
-_differentiating = []  # The inputs by which the calls of `jacobian()` that are running differentiate
+_differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
+
+
+def n_newton_steps() -> int:
+    """
+    Return how many Newton steps with a fixed Jacobian give a root of equations all the derivatives that are needed: one
+    for each order. An optimizer needs the second ones, and each `gradient()` or `jacobian()` that is running needs one
+    more.
+    """
+    return 2 + len(_differentiating)
 
 
 def jacobian(f, x, has_aux: bool = False):
