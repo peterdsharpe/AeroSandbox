@@ -133,6 +133,18 @@ def test_optimal_taper_ratio():
         )
         assert 0.96 < np.max(e) < 1
 
+    # Forward sweep: the reflection of the fit, with the same value and slope at zero sweep, and bounded
+    assert optimal_taper_ratio(sweep_deg=30) == 0.45 * np.exp(-0.0375 * 30)
+    assert optimal_taper_ratio(sweep_deg=-30) == pytest.approx(
+        0.45 * (2 - np.exp(-0.0375 * 30))
+    )
+    assert optimal_taper_ratio(sweep_deg=-1e6) == pytest.approx(0.9)
+    h = 1e-6
+    for taper in [0.3, 1.0]:
+        e = _inviscid_span_efficiency(taper, aspect_ratio=8, sweep_deg=np.array([-h, 0, h]))
+        assert (e[1] - e[0]) / h == pytest.approx((e[2] - e[1]) / h, rel=1e-5)
+        assert abs((e[2] - e[1]) / h) > 1e-3
+
 
 def test_CL_over_Cl():
     """
