@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 # coefficients by less than 3e-5, and CM by up to about 1e-3 for airfoils with a very strong suction peak.
 _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
 
+# The compressibility model's beta^2, softened (softness 0.5, empirically tuned to data), at Mach 0: dividing by it
+# makes beta 1 there
+_BETA_SQUARED_AT_MACH_0 = np.softmax(1, -1, softness=0.5)
+
 
 def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     """
@@ -794,7 +798,7 @@ class KulfanAirfoil(Airfoil):
         mach_buffet = -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
         beta_squared_ideal = 1 - mach**2
         beta = (
-            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / np.softmax(1, -1, softness=0.5)
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0
         ) ** 0.5
         high = np.blend((mach - 1) / 0.1, 1, 0.5)
         weight = ((50 * (mach - mach_buffet)).tanh() + 1) * 0.5
@@ -1068,10 +1072,9 @@ class KulfanAirfoil(Airfoil):
 
         ### Step 2: adjust CL, CD, CM, Cpmin by compressibility effects
         beta_squared_ideal = 1 - mach**2
-        softness = 0.5  # Empirically tuned to data
         beta = (
-            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=softness)
-            / np.softmax(1, -1, softness=softness)  # Makes beta = 1 at Mach 0
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5)
+            / _BETA_SQUARED_AT_MACH_0  # Makes beta = 1 at Mach 0
         ) ** 0.5
 
         CL = CL / beta
@@ -1110,8 +1113,10 @@ class KulfanAirfoil(Airfoil):
         )
         CL = CL * buffet_factor * cla_supersonic_ratio_factor
 
-        # Step 4: Account for wave drag
-        t_over_c = self.max_thickness()
+        # Step 4: Account for wave drag. The thickness sets it from drag divergence on only, so it is not needed where
+        # every Mach number is below that.
+        is_below_dd = np.is_number([mach, mach_dd]) and onp.all(mach < mach_dd)
+        t_over_c = 0.0 if is_below_dd else self.max_thickness()
 
         CD_wave = np.where(
             mach < mach_drag_rise,
