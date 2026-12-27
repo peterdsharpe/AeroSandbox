@@ -271,6 +271,21 @@ def test_equals_graph_of_neuralfoil(monkeypatch, model):
     assert all(np.all(np.isfinite(result)) for result in results)
 
 
+def test_far_beyond_a_limit():
+    """An input far beyond a limit, such as a transition forced at 1e17, gives the results at the limit, with all digits."""
+    airfoil = asb.KulfanAirfoil("naca2412")
+    opti = cas.Opti()
+    alpha = opti.variable()
+    for xtr_upper in [1.5, 1e17]:
+        kwargs = dict(Re=1e6, xtr_upper=xtr_upper, model_size="xsmall")
+        aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, **kwargs)
+        function = cas.Function("f", [alpha], [aero["CL"], aero["Top_Xtr"]])
+        expected = airfoil.get_aero_from_neuralfoil(alpha_deg=3.0, **kwargs)
+        assert [float(v) for v in function(3.0)] == pytest.approx(
+            [float(expected["CL"]), float(expected["Top_Xtr"])], rel=1e-12
+        )
+
+
 def test_blends_are_one_input(monkeypatch):
     """The 18 Kulfan parameters of blended airfoils depend on one fraction each, which is the only input for them."""
     get_block, actives = _neuralfoil_block._get_block, []

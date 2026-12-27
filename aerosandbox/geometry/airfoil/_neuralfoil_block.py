@@ -566,11 +566,12 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
 
 def _limits(z: np.ndarray, limits: np.ndarray, width: float, inside: bool) -> tuple:
     """
-    Return the change of each column of z by `neuralfoil._core.limit()` between the `limits` [lower or upper, column]
-    (inf for none), and the first three derivatives of the result. With u = z - lower, or upper - z, a cubic p(u) joins
+    Return each column of z limited by `neuralfoil._core.limit()` between the `limits` [lower or upper, column] (inf for
+    none), where it is unchanged, and the first three derivatives of the result. With u = z - lower, or upper - z, a cubic p(u) joins
     the limit to z within `width`: outside the limit, p = u (u + width)^2 / width^2 for -width <= u < 0, which keeps valid
     values exact, or inside it, p = u^2 (2 / width - u / width^2) for 0 <= u < width. NaN counts as in the cubic, as
-    in CasADi's graph. The two limits of a column are far apart, so their changes add up.
+    in CasADi's graph. The two limits of a column are far apart, so at most one of them acts. The limited values are
+    taken from the limits themselves, so that values far beyond one don't lose their digits.
     """
     w, sign = width, np.array([1.0, -1.0])[:, None, None]
     u = sign * (z - limits[:, None])
@@ -593,10 +594,12 @@ def _limits(z: np.ndarray, limits: np.ndarray, width: float, inside: bool) -> tu
             6 / w**2,
         )
     is_cubic = ~(is_unchanged | is_limit)
-    change = np.where(is_unchanged, 0.0, limits[:, None] + sign * p - z)
+    limited = limits[:, None] + sign * p
+    value = np.where(is_unchanged[0], limited[1], limited[0])
     d1 = np.where(is_unchanged, 1.0, d1)
     d2, d3 = np.where(is_cubic, sign * d2, 0.0), np.where(is_cubic, d3, 0.0)
-    return change.sum(axis=0), d1[0] + d1[1] - 1, d2.sum(axis=0), d3.sum(axis=0)
+    unchanged = is_unchanged[0] & is_unchanged[1]
+    return value, unchanged, d1[0] + d1[1] - 1, d2.sum(axis=0), d3.sum(axis=0)
 
 
 def _run(
@@ -641,10 +644,10 @@ def _run(
     # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit,
     # joined to the valid values by a cubic with continuous slopes, see `neuralfoil._core.limit()`. Valid values stay exact.
     a, columns = m.limit_scale, m.limited
-    change, d1, d2, d3 = _limits(
+    value, unchanged, d1, d2, d3 = _limits(
         a * x[:, columns] + m.limit_shift, m.limits, m.limit_width, inside=False
     )
-    y[:, columns] += change / a
+    y[:, columns] = np.where(unchanged, x[:, columns], (value - m.limit_shift) / a)
     dy[:, columns], ddy[:, columns], dddy[:, columns] = d1, a * d2, a**2 * d3
     directions = np.concatenate(
         [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
@@ -706,10 +709,10 @@ def _run(
     dddy[:, 0] = -(1 - tanh**2) * (1 - 3 * tanh**2)
     y[:, 2] = dy[:, 2] = ddy[:, 2] = dddy[:, 2] = np.exp(x[:, 2])
     # The transitions, within 0 and 1
-    change, dy[:, 4:6], ddy[:, 4:6], dddy[:, 4:6] = _limits(
+    value, unchanged, dy[:, 4:6], ddy[:, 4:6], dddy[:, 4:6] = _limits(
         x[:, 4:6], np.array([[0.0], [1.0]]), m.limit_width, inside=True
     )
-    y[:, 4:6] += change
+    y[:, 4:6] = np.where(unchanged, x[:, 4:6], value)
     outputs = s.elementwise(outputs, y, dy, ddy, dddy)
     if (
         is_crossing

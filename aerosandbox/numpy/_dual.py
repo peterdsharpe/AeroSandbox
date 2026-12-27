@@ -266,11 +266,13 @@ FLAT = {
 }  # fmt: skip
 
 
-# Functions whose slope can be infinite or NaN where their inputs are finite, as that of `np.sqrt()` at 0. Only these pay
-# for `_slope()` and `_times()`; the others multiply as they are.
+# Functions whose slope can be infinite or NaN where their inputs are finite, as that of `np.sqrt()` at 0, or that of
+# `np.exp()` above about 709, where it overflows. Only these pay for `_slope()` and `_times()`; the others multiply as they
+# are.
 SINGULAR = {
     np.sqrt, np.cbrt, np.arcsin, np.arccos, np.arccosh, np.arctanh, np.log, np.log2, np.log10, np.log1p, np.reciprocal,
     np.divide, np.power, np.float_power, np.arctan2, np.hypot, np.remainder, np.fmod,
+    np.exp, np.exp2, np.expm1, np.sinh, np.cosh,
 }  # fmt: skip
 
 
