@@ -848,8 +848,8 @@ def call(path: str, *args, **kwargs):
         type(x) is list or type(x) is tuple for x in args
     ):
         args = [as_array(x) for x in args]
-    if kwargs:
-        kwargs = {k: as_array(v) for k, v in kwargs.items()}
+    if kwargs:  # A tuple of axes stays one
+        kwargs = {k: v if k == "axis" else as_array(v) for k, v in kwargs.items()}
     if type(function) is np.ufunc and not kwargs and all(type(x) is Dual for x in args):
         return apply_ufunc(function, args, kwargs)
     return function(*args, **kwargs)
