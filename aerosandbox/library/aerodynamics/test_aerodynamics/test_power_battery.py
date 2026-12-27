@@ -81,7 +81,7 @@ def test_identities():
 
 
 def test_open_circuit_voltage_LG_M50():
-    """The fits of Chen et al. (2020), as in PyBaMM's `Chen2020.py`, between the stoichiometries of their Table VII."""
+    """The fits of Chen et al. (2020), eqs. (8) and (9), between the stoichiometries of their Table VII."""
     assert open_circuit_voltage_LG_M50(onp.linspace(0, 1, 5)) == pytest.approx(
         [
             2.497664204913834,
