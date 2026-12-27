@@ -177,7 +177,12 @@ def test_solar_flux_on_tilted_panels():
     # horizontal or faces down
     h = 1e-6
     for tilt in [0, 180]:
-        flux = solar_flux(**kwargs, panel_tilt_angle_deg=tilt + np.array([-h, 0, h]))
+        flux = solar_flux(
+            latitude_deg=40,
+            day_of_year=100,
+            time=3000,
+            panel_tilt_angle_deg=tilt + np.array([-h, 0, h]),
+        )
         assert flux[1] - flux[0] == pytest.approx(flux[2] - flux[1], rel=1e-4, abs=1e-9)
 
     with pytest.raises(ValueError, match="air_quality"):

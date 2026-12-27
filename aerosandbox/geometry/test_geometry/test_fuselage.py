@@ -63,7 +63,10 @@ def test_perimeter_is_smooth_where_width_and_height_are_equal():
             asb.FuselageXSec(width=width, height=0.3, shape=shape).xsec_perimeter()
             for width in (0.3 - h, 0.3, 0.3 + h)
         ]
-        left, right = (perimeter[1] - perimeter[0]) / h, (perimeter[2] - perimeter[1]) / h
+        left, right = (
+            (perimeter[1] - perimeter[0]) / h,
+            (perimeter[2] - perimeter[1]) / h,
+        )
         assert left == pytest.approx(right, rel=1e-5)
         assert left == pytest.approx(perimeter[1] / 2 / 0.3, rel=1e-5)
 

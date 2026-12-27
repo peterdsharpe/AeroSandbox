@@ -325,7 +325,9 @@ def test_thickness_to_chord():
     def mass(x):
         for xsec, scale in zip(wing.xsecs, [1 + 2 * x, 1 - x]):
             xsec.airfoil = airfoil.scale(scale_y=scale)
-        return raymer_ct.mass_wing(wing, **kwargs)
+        return raymer_ct.mass_wing(
+            wing, design_mass_TOGW=1000, ultimate_load_factor=5.7
+        )
 
     h = 1e-7
     left, right = (mass(0) - mass(-h)) / h, (mass(h) - mass(0)) / h

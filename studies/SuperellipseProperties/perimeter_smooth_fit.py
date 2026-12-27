@@ -19,11 +19,13 @@ def quadrant_length(k, s):
     if s == 1:
         return np.hypot(1, k)
     m = 0.5 ** (1 / s)
-    near_x_axis = lambda t: k * np.sqrt(
-        1 + (t ** (s - 1) * (1 - t**s) ** (1 / s - 1)) ** 2 / k**2
+    near_x_axis = lambda t: (
+        k * np.sqrt(1 + (t ** (s - 1) * (1 - t**s) ** (1 / s - 1)) ** 2 / k**2)
     )  # t = y / k
-    near_y_axis = lambda x: np.sqrt(1 + (k * x ** (s - 1) * (1 - x**s) ** (1 / s - 1)) ** 2)
-    options = dict(limit=500, epsabs=1e-14, epsrel=1e-13)
+    near_y_axis = lambda x: np.sqrt(
+        1 + (k * x ** (s - 1) * (1 - x**s) ** (1 / s - 1)) ** 2
+    )
+    options = {"limit": 500, "epsabs": 1e-14, "epsrel": 1e-13}
     return quad(near_x_axis, 0, m, **options)[0] + quad(near_y_axis, 0, m, **options)[0]
 
 
@@ -43,8 +45,12 @@ r = 2 - 2**0.5
 
 
 def corners(c, u):
-    return r * u * (1 + u * (c[0] + u * c[1])) / (1 + u * (c[2] + u * c[3])) * (
-        (1 + c[2] + c[3]) / (1 + c[0] + c[1])
+    return (
+        r
+        * u
+        * (1 + u * (c[0] + u * c[1]))
+        / (1 + u * (c[2] + u * c[3]))
+        * ((1 + c[2] + c[3]) / (1 + c[0] + c[1]))
     )
 
 
@@ -60,6 +66,13 @@ def model(pq, U, H):
 pq = least_squares(lambda pq: (model(pq, U, H) / F - 1).ravel(), np.zeros(8)).x
 error = model(pq, U, H) / F - 1
 print("c(u) = u * (m0 + u * (m1 + u * m2)) / (1 + u * (d0 + u * d1)) with")
-print("  m:", r * np.array([1, c[0], c[1]]) * (1 + c[2] + c[3]) / (1 + c[0] + c[1]), "d:", c[2:])
+print(
+    "  m:",
+    r * np.array([1, c[0], c[1]]) * (1 + c[2] + c[3]) / (1 + c[0] + c[1]),
+    "d:",
+    c[2:],
+)
 print("p:", pq[:4], "q:", pq[4:])
-print(f"Largest error: {np.abs(error).max():.2e}; for ellipses (shape 2): {np.abs(error[50]).max():.2e}")
+print(
+    f"Largest error: {np.abs(error).max():.2e}; for ellipses (shape 2): {np.abs(error[50]).max():.2e}"
+)

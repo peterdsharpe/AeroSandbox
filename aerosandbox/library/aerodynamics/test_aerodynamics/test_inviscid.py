@@ -141,7 +141,10 @@ def test_optimal_taper_ratio():
     assert optimal_taper_ratio(sweep_deg=-1e6) == pytest.approx(0.9)
     h = 1e-6
     for taper in [0.3, 1.0]:
-        e = _inviscid_span_efficiency(taper, aspect_ratio=8, sweep_deg=np.array([-h, 0, h]))
+        e = [
+            _inviscid_span_efficiency(taper, aspect_ratio=8, sweep_deg=sweep)
+            for sweep in (-h, 0, h)
+        ]
         assert (e[1] - e[0]) / h == pytest.approx((e[2] - e[1]) / h, rel=1e-5)
         assert abs((e[2] - e[1]) / h) > 1e-3
 

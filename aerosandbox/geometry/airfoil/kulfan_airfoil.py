@@ -1158,7 +1158,9 @@ class KulfanAirfoil(Airfoil):
         values = get_values(x)
         largest = np.max(values)
         is_largest = values == largest
-        is_first = np.logical_and(is_largest, np.cumsum(np.where(is_largest, 1, 0)) == 1)
+        is_first = np.logical_and(
+            is_largest, np.cumsum(np.where(is_largest, 1, 0)) == 1
+        )
         start = np.sum(np.where(is_first, x, 0))
         # The positions depend on the samples only; the steps take them to the crest, with continuous derivatives
         is_inside = np.logical_and(start > 0, start < 1)
@@ -1423,7 +1425,8 @@ class _VariableBlend(KulfanAirfoil):
     def _crest(self, get_values, factors, x_over_c_sample):
         if all(isinstance(airfoil, KulfanAirfoil) for airfoil in self._airfoils):
             return super()._crest(get_values, factors, x_over_c_sample)
-        return np.max(get_values(np.array(x_over_c_sample)))  # Coordinates: see `Airfoil.max_thickness()`
+        # Coordinates: see `Airfoil.max_thickness()`
+        return np.max(get_values(np.array(x_over_c_sample)))
 
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)

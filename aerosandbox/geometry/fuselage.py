@@ -1462,9 +1462,12 @@ class FuselageXSec(AeroSandboxObject):
         _, width, height = self._size_and_proportions()
         h = ((width - height) / (width + height)) ** 2
         u = 1 / self.shape
-        corners = u * (1.11199 + u * (3.61966 - 2.3236 * u)) / (
-            1 + u * (3.79503 - 0.68424 * u)
-        )  # How much a section with equal width and height lacks of a square's
+        # How much a section with equal width and height lacks of a square's
+        corners = (
+            u
+            * (1.11199 + u * (3.61966 - 2.3236 * u))
+            / (1 + u * (3.79503 - 0.68424 * u))
+        )
         p = -0.63933 + u * (1.66563 + u * (-3.56338 + 2.94016 * u))
         q = -0.88516 + u * (1.52374 + u * (-2.30958 + 2.30421 * u))
         return 2 - corners * (1 - h) * (1 + h * p) / (1 + h * q)
