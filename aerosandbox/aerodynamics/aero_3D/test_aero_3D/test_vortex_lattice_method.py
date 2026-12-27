@@ -172,7 +172,7 @@ def test_control_surface_deflection_is_differentiable():
 def test_hinge_moves_without_a_kink():
     """
     A chordwise node of the lattice is on each hinge line, so the lift changes smoothly as the hinge moves: on either side
-    of a node of the cosine spacing, its slope by the hinge's x/c was -0.27 and -0.40, where the panel that the hinge
+    of a node of the cosine spacing, its slope by the hinge's x/c was -0.48 and -0.71, where the panel that the hinge
     crossed was deflected in part. Its derivatives are exact in an optimization, in PyTorch and in JAX. A hinge on a node
     leaves the lattice as it is.
     """
