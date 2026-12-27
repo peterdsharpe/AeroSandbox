@@ -1,3 +1,5 @@
+from typing import Any
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
@@ -6,6 +8,7 @@ import pytest
 from scipy.special import jv, jvp
 
 from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.library import aeroacoustics
 from aerosandbox.propulsion import rotor_noise
 from aerosandbox.propulsion.rotor_noise import _bessel
 
@@ -436,6 +439,129 @@ def test_number_of_harmonics():
     assert np.max(np.abs(levels[0] - levels[1])) < 0.01
 
 
+##### Broadband noise
+
+
+def hovering_rotor(n_blades=2):
+    return asb.BladeElementMomentum(
+        asb.Propeller.from_diameter_and_pitch(
+            0.28, 0.12, n_blades=n_blades, xyz_normal=[0, 0, 1]
+        ),
+        asb.OperatingPoint(velocity=0),
+        5000,
+    )
+
+
+@pytest.mark.filterwarnings("ignore:The angle of attack")
+def test_broadband_sums():
+    """B blades: +10 log10(B) dB of broadband noise at the same loads. On the axis, where there are no tones, the bands
+    and the overall levels are those of the broadband noise alone."""
+    two, four = hovering_rotor(2), hovering_rotor(4)
+    aero = two.run()
+    observers = [[0, 0, -2.0], [1.5, 0.3, -1.0]]
+    options: dict[str, Any] = dict(
+        observer_positions=observers, analysis_results=aero, azimuth_resolution=16
+    )
+    noise_two = asb.RotorNoise(two, **options).run()
+    noise_four = asb.RotorNoise(four, **options).run()
+    assert noise_four["broadband_mean_square"] == pytest.approx(
+        2 * noise_two["broadband_mean_square"], rel=1e-12
+    )
+    on_axis = noise_two["broadband_mean_square"][0]
+    assert noise_two["band_mean_square"][0] == pytest.approx(on_axis, rel=1e-12)
+    assert noise_two["OASPL"][0] == pytest.approx(
+        10 * np.log10(np.sum(on_axis) / 20e-6**2), rel=1e-12
+    )
+    a_weights = 10 ** (aeroacoustics.a_weighting_dB(noise_two["band_frequency"]) / 10)
+    assert noise_two["dBA"][0] == pytest.approx(
+        10 * np.log10(np.sum(on_axis * a_weights) / 20e-6**2), rel=1e-12
+    )
+    # Off the axis, the tones add to the bands, and their mean squares, to the overall level
+    off = noise_two["band_mean_square"][1] - noise_two["broadband_mean_square"][1]
+    assert np.all(off > 0)
+    assert np.sum(off) == pytest.approx(
+        np.sum(noise_two["tone_mean_square"][1]), rel=0.05
+    )
+    assert noise_two["OASPL"][1] == pytest.approx(
+        10
+        * np.log10(
+            (
+                np.sum(noise_two["broadband_mean_square"][1])
+                + np.sum(noise_two["tone_mean_square"][1])
+            )
+            / 20e-6**2
+        ),
+        rel=1e-12,
+    )
+
+
+@pytest.mark.filterwarnings("ignore:The angle of attack")
+@pytest.mark.parametrize("library", ["numpy", "opti"])
+def test_broadband_derivatives(library):
+    """By the observer's position, with numbers (dual numbers) and in `Opti`, against central differences."""
+    analysis = hovering_rotor()
+    aero = analysis.run()
+
+    def levels(position):
+        noise = asb.RotorNoise(
+            analysis,
+            observer_positions=np.reshape(position, (1, 3)),
+            analysis_results=aero,
+            azimuth_resolution=8,
+        ).run()
+        return np.concatenate([noise["OASPL"], noise["dBA"]])
+
+    x0 = onp.array([1.2, 0.4, -0.9])
+    h = 1e-6
+    expected = onp.stack(
+        [(levels(x0 + step) - levels(x0 - step)) / (2 * h) for step in h * onp.eye(3)],
+        axis=1,
+    )
+    if library == "numpy":
+        slopes = jacobian_of(levels, x0)
+    else:
+        slopes = onp.stack(
+            [np.gradient_of(lambda x: levels(x)[i], x0) for i in range(2)]
+        )
+    assert np.get_value(slopes) == pytest.approx(expected, rel=1e-6, abs=1e-8)
+
+
+def test_broadband_smooth_across_zero_angle():
+    """At one station, the broadband noise is C1 in the section's angle where it crosses zero, and at BPM's blends
+    0.5 degree to each side, where the sides change roles."""
+    torch = pytest.importorskip("torch")
+    analysis = asb.BladeElementMomentum(
+        make_rotor(chord=0.03),
+        asb.OperatingPoint(velocity=0),
+        6000,
+        radial_resolution=1,
+    )
+    aero = analysis.run()
+
+    def mean_square(alpha_deg):
+        results = {
+            **aero,
+            "alpha_deg": np.reshape(alpha_deg, (1,)),
+            "CL": np.reshape(2 * np.pi * np.radians(alpha_deg), (1,)),
+        }
+        noise = asb.RotorNoise(
+            analysis,
+            observer_positions=[[-0.5, 0.3, 1.5]],
+            analysis_results=results,
+            azimuth_resolution=8,
+        ).run()
+        return np.sum(noise["broadband_mean_square"])
+
+    h = 1e-5
+    for alpha in (-0.5, 0.0, 0.5):
+        left = (mean_square(alpha) - mean_square(alpha - h)) / h
+        right = (mean_square(alpha + h) - mean_square(alpha)) / h
+        x = torch.tensor(alpha, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(mean_square(x), x)
+        assert left == pytest.approx(right, rel=1e-3)
+        assert slope.item() == pytest.approx((left + right) / 2, rel=1e-4)
+
+
 ##### Arrays and derivatives
 
 
@@ -533,11 +659,10 @@ def test_in_an_optimization():
 ##### Measurements
 
 
-def test_against_zawodny_2016():
+def zawodny_2016_analysis():
     """
-    The blade passing tone of an APC 11x4.7 SF rotor in hover, at 1.905 m. Zawodny, Boyd and Burley, AHS Forum 72, 2016
-    (NTRS 20160009054), digitized from Fig. 16(a); see `studies/RotorTonalNoise`. Blades from the UIUC Propeller
-    Database, as NACA 4412 blades, at the thrust of `BladeElementMomentum`.
+    The APC 11x4.7 SF rotor of Zawodny, Boyd and Burley, AHS Forum 72, 2016 (NTRS 20160009054), in hover at 3600, 4200
+    and 4800 rpm: blades from the UIUC Propeller Database, as NACA 4412 blades. See `studies/RotorTonalNoise`.
     """
     # r/R, c/R, twist [deg]: apcsf_11x4.7_geom.txt, UIUC Propeller Database
     geometry = [
@@ -558,6 +683,15 @@ def test_against_zawodny_2016():
             for r, c, twist in geometry
         ],
     )
+    return asb.BladeElementMomentum(
+        rotor, asb.OperatingPoint(velocity=0), np.array([3600.0, 4200.0, 4800.0])
+    )
+
+
+def test_against_zawodny_2016():
+    """
+    The blade passing tone at 1.905 m, digitized from Fig. 16(a), at the thrust of `BladeElementMomentum`.
+    """
     theta = np.radians([45, 22.5, 0, -22.5, -45])  # From the rotor's plane, upwards
     observers = 1.905 * np.stack([np.cos(theta), 0 * theta, np.sin(theta)], axis=1)
     measured = np.array(
@@ -567,13 +701,52 @@ def test_against_zawodny_2016():
             [49.1, 53.6, 56.4, 57.0, 54.4],  # 4800 rpm
         ]
     )
-    analysis = asb.BladeElementMomentum(
-        rotor, asb.OperatingPoint(velocity=0), np.array([3600.0, 4200.0, 4800.0])
-    )
     noise = asb.RotorNoise(
-        analysis=analysis, observer_positions=observers, n_harmonics=1
+        analysis=zawodny_2016_analysis(),
+        observer_positions=observers,
+        n_harmonics=1,
+        azimuth_resolution=2,  # The broadband noise isn't tested here
     ).run()
     error = noise["tone_SPL"][:, 0, :].T - measured
     assert np.mean(error) == pytest.approx(-1.2, abs=0.1)
     assert np.min(error) == pytest.approx(-3.5, abs=0.1)
     assert np.max(error) == pytest.approx(0.2, abs=0.1)
+
+
+@pytest.mark.filterwarnings("ignore:The angle of attack")
+def test_broadband_against_zawodny_2016():
+    """
+    The broadband noise at 1.905 m and 45 degrees below the plane (Fig. 18), and the overall levels at the five
+    microphones (Fig. 12(a), with the motor), digitized; see `studies/RotorTonalNoise`. The errors as they are.
+    """
+    measured_spectrum = np.array(
+        [
+            [37.7, 40.3, 40.9, 39.9, 40.5, 39.3, 39.3, 36.5, 37.3, 39.0, 39.8, 39.6, 38.1, 36.1, 40.7, 35.6, 31.6, 32.0],
+            [35.1, 38.8, 39.9, 38.8, 40.1, 39.6, 40.6, 39.7, 41.5, 43.8, 44.4, 44.5, 44.9, 44.1, 44.1, 41.7, 39.9, 39.2],
+            [36.2, 39.9, 42.7, 39.9, 41.6, 41.2, 42.4, 45.9, 43.6, 45.4, 48.6, 46.6, 47.9, 47.0, 47.5, 47.8, 42.9, 41.3],
+        ]
+    ).T  # fmt: skip
+    measured_OASPL = np.array(
+        [[51.8, 56.6, 58.0], [52.6, 55.5, 57.9], [52.0, 55.3, 59.1], [53.4, 58.3, 60.6], [54.3, 58.8, 60.7]]
+    )  # fmt: skip
+    measured_dBA = np.array(
+        [[50.5, 55.4, 56.2], [51.1, 53.7, 55.3], [49.7, 52.7, 55.3], [51.9, 56.4, 56.9], [54.0, 57.7, 58.8]]
+    )  # fmt: skip
+    analysis = zawodny_2016_analysis()
+    aero = analysis.run()
+    theta = np.radians([45, 22.5, 0, -22.5, -45])
+    observers = 1.905 * np.stack([np.cos(theta), 0 * theta, np.sin(theta)], axis=1)
+    spectrum = asb.RotorNoise(
+        analysis,
+        observer_positions=observers[-1:],
+        analysis_results=aero,
+        band_frequencies=aeroacoustics.third_octave_band_centers(630, 31500),
+    ).run()["broadband_SPL"][0]
+    error = spectrum - measured_spectrum
+    assert np.mean(error) == pytest.approx(-6.5, abs=0.1)
+    assert np.sqrt(np.mean(error**2)) == pytest.approx(9.0, abs=0.1)
+    noise = asb.RotorNoise(
+        analysis, observer_positions=observers, analysis_results=aero
+    ).run()
+    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-3.3, abs=0.1)
+    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-4.3, abs=0.1)

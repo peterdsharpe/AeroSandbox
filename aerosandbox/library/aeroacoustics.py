@@ -523,6 +523,16 @@ def airfoil_self_noise(
     numeric inputs above alpha*_0 - 0.5 degree give a warning. In an optimization, constrain the angle below
     alpha*_0 - 0.5 degree to stay in BPM's attached regime.
 
+    Smooth forms, and what they change: where BPM's published model jumps between regimes (the swap of the sides' roles
+    at zero angle, the stall at alpha*_0, the ends of the separation-noise ellipse), this blends the two regimes' mean-
+    square pressures over a width of 1 degree of the angle of attack. The width is a choice: the result is exactly BPM's
+    outside that degree (0.5 degree to either side of the swap and of the stall; for the ellipse, the degree lies just
+    inside each end), and inside the blend it differs from the published jump (by up to
+    18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's pieces join continuously, the
+    joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
+    Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
+    width.
+
     Parameters
     ----------
     frequency : ArrayLike

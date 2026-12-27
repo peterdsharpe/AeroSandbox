@@ -76,8 +76,12 @@ def _bessel(order: ArrayLike, x: Array, y: Array) -> tuple[Array, Array]:
 
 class RotorNoise(ExplicitAnalysis):
     """
-    The tonal noise of a propeller or a rotor: the tones at the blade passing frequency and its harmonics, from the
-    steady loads and the thickness of its blades, at observers in the far field.
+    The noise of a propeller or a rotor at observers in the far field: the tones at the blade passing frequency and its
+    harmonics, from the steady loads and the thickness of its blades, and the broadband noise of their boundary layers
+    and tips, in 1/3-octave bands, with overall and A-weighted levels.
+
+    Tones
+    -----
 
     This is Hanson's helicoidal-surface theory, in the frequency domain:
 
@@ -106,16 +110,57 @@ class RotorNoise(ExplicitAnalysis):
     to the helix that the blade follows, so it has a thrust of Omega r' / W and a torque of -Vx r' / W per unit force.
     The integrals are sums over the stations of `BladeElementMomentum`.
 
-    Assumptions and limits:
+    Broadband noise
+    ---------------
+    Each station of each blade is an airfoil section of BPM's model (`aerosandbox.library.aeroacoustics
+    .airfoil_self_noise()`, NASA RP-1218): turbulent-boundary-layer trailing-edge noise of both sides, separation noise,
+    the tip vortex at the last station, and the bluntness of the trailing edge if every cross-section's airfoil has a
+    thick one (`Airfoil.TE_thickness` and `TE_angle_deg()`). Its inputs are the station's chord, its width as the span,
+    the local speed W of `BladeElementMomentum` (with the induced velocities), and the boundary layers at the trailing
+    edge from NeuralFoil at the station's angle of attack, Reynolds and Mach numbers, with the analysis's n_crit, xtr and
+    model size: each side's displacement thickness H theta, and its thickness theta (3.15 + 1.72 / (H - 1)) + H theta, as
+    XFoil sets it (Green's correlation, in BLVAR; XFoil caps it at 12 theta, a kink that only acts for H below about 1.2,
+    which is left out). The boundary layers are taken as turbulent at the trailing edge (BPM's "tripped"), so laminar
+    vortex shedding is left out, as in Zawodny et al.'s predictions with BPM.
 
+    BPM's angle of attack is that of a thin symmetric airfoil with the same lift, CL / (2 pi) [rad], the angle from
+    zero lift in thin-airfoil theory. BPM was fitted to the symmetric NACA 0012, for which this and the geometric angle
+    are the same; on a cambered section, the angle sets how hard the suction side is loaded, which follows the lift,
+    while the camber's effect on the boundary layers is already in NeuralFoil's. On the Zawodny rotor below, the
+    geometric angle instead gives 0.9 dB lower overall levels and 1.1 dB lower A-weighted levels (mean over the
+    microphones), and the same broadband spectrum within 0.4 dB on average.
+
+    The observer is placed in each section's axes (RP-1218's r_e, Theta_e, Phi_e: from its trailing edge, along the
+    chord downstream, along the radius, and normal to the chord) when the sound it hears left the section, at
+    `azimuth_resolution` azimuths of the blade, equally spaced (the periodic trapezoid rule over a revolution). The
+    sections move through the air, so the band that an observer hears at a frequency f comes from the band at
+    f (1 - M_r) / (1 - M_o), with the Mach numbers M_r of the section (without induced velocities) and M_o of the
+    observer towards the observer, and the mean squares are weighted by the same factor, the observer's time per source
+    time. Mean squares add over mechanisms, stations, azimuths and blades. The tones go into the bands by the weights of
+    ANSI S1.11's band filters; the overall level is the sum of the bands' broadband mean squares and of the tones', and
+    the A-weighted level weights each band at its centre and each tone at its own frequency (IEC 61672-1).
+
+    This composition adds no blends of its own. Within BPM's model, its regime switches (the sides' roles at zero angle,
+    the stall) are blended over 1 degree of the angle of attack, a choice: exactly BPM's outside that degree, and
+    between BPM's two regimes inside it; its continuous joins are within 0.1 dB of the published pieces. See
+    `airfoil_self_noise()`.
+
+    Assumptions and limits
+    ----------------------
     * The observers move with the propeller, as in a wind tunnel, or as a microphone on the airplane, so the tones have
       no Doppler shift. Their positions are in the same axes as the propeller's `xyz_c` and `xyz_normal` (geometry axes).
 
     * Far field: the observers are much farther away than the propeller's radius and than a wavelength / (2 pi). At 13
       radii and a wavelength of 1.5 times the distance, the dipole's near field is about 0.2 dB.
 
-    * Only the steady loads of axial flow: no tones from inflow distortion, edgewise flight, or the airframe's wakes, and
-      no broadband noise. On a small rotor, these can be as loud as the tones above the first few harmonics.
+    * Only the steady loads of axial flow: no tones from inflow distortion, edgewise flight, or the airframe's wakes,
+      and no broadband noise from turbulence that the rotor ingests. On a small rotor, these can be as loud as the
+      tones above the first few harmonics.
+
+    * BPM's directivity has no limit where an observer lies on the extension of a section's chord line ahead of its
+      leading edge: there, and on the chord line behind it, the broadband noise is continuous but has no derivative by
+      the observer's position. These are lines in space, which observers cross only by chance; elsewhere, all results
+      are C-infinity.
 
     * Subsonic helical tip speeds (no quadrupoles, no shocks). Blades without sweep and lean, as `Propeller` has none.
 
@@ -133,6 +178,13 @@ class RotorNoise(ExplicitAnalysis):
       loads scaled to the measured thrust, the tone is 0.2 dB too low on average, from 2.7 dB too low to 1.2 dB too
       high. The largest errors are at 45 degrees above the plane, upstream, where the noise of the thrust and that of the
       torque partly cancel. See `studies/RotorTonalNoise`.
+
+      The broadband spectrum 45 degrees below the plane (630 Hz to 31.5 kHz, of the paper's broadband-extracted signal)
+      is 6.5 dB too low on average (RMS 9.0 dB). From 3.15 to 12.5 kHz, around its peak, it is 0.3 dB too low on
+      average (from -7.3 to +6.8 dB); below 2 kHz, 10.8 dB too low (from -16.4 to -3.5 dB), and from 16 kHz, 11.8 dB
+      too low (from -16.6 to -6.4 dB). Their own predictions with BPM also miss the low frequencies, where they note
+      tonal content left in the extracted signal. The overall levels, with the motor's noise in the measurements, are
+      3.3 dB too low on average (from -4.9 to -0.6 dB), and the A-weighted ones 4.3 dB too low (from -8.3 to +1.1 dB).
 
     Examples
     --------
@@ -206,6 +258,14 @@ class RotorNoise(ExplicitAnalysis):
             of that with 40 for tip Mach numbers up to 0.7 (in `test_rotor_noise.py`). With 2 blades, it is within 0.13 dB
             at 0.8, and 0.5 dB at 0.85, in hover and at a flight Mach number of 0.09. With more blades, the error is
             smaller.
+        azimuth_resolution : int
+            Number of azimuths of a blade, over a revolution, at which the broadband noise is computed. With 64, the
+            bands with more than 10 dB on the Zawodny rotor are within 0.01 dB of those with 256, at observers from 80
+            degrees below to 80 degrees above the plane, in hover and at 15 m/s; the hardest are near the plane, where
+            observers are close to the sections' chord lines (0.3 dB with 24 or 32).
+        band_frequencies : ArrayLike | None
+            The centre frequencies of the 1/3-octave bands [Hz]. By default, those from 20 Hz to 20 kHz, the audible range:
+            `third_octave_band_centers(20, 20000)` of `aerosandbox.library.aeroacoustics`.
         analysis_results : dict[str, Any] | None
             The results of `analysis.run()`, if you have them already. Otherwise, `run()` runs the analysis. In an
             optimization, pass them, since each run adds the unknowns of the analysis to the problem again.
@@ -246,6 +306,16 @@ class RotorNoise(ExplicitAnalysis):
             - "tone_SPL" : sound pressure level of each tone [dB re 20 micropascals]. Shape (n_observers, n_harmonics).
             - "tonal_OASPL" : the overall level of these tones, from the sum of their mean squares [dB re 20
               micropascals]. Shape (n_observers,).
+            - "band_frequency" : the centre frequencies of the bands [Hz]. Shape (n_bands,).
+            - "broadband_mean_square", "broadband_SPL" : the broadband noise in each band [Pa^2, and dB re 20
+              micropascals]. Shape (n_observers, n_bands).
+            - "band_mean_square", "band_SPL" : the same, of the broadband noise and the tones [Pa^2, and dB].
+            - "OASPL" : the overall level of the bands' broadband noise and of the tones [dB re 20 micropascals]. Shape
+              (n_observers,).
+            - "dBA" : the same, A-weighted [dBA].
+
+            The levels are -inf where the mean squares are zero, as for the tones on the axis, with derivatives that are
+            NaN there: differentiate the mean squares, or constrain them.
         """
         analysis = self.analysis
         propeller = analysis.propeller
@@ -427,13 +497,19 @@ class RotorNoise(ExplicitAnalysis):
             speed_of_sound=speed_of_sound,
             bands=bands,
         )  # Axes: observer, band, point
-        tones = np.reshape(mean_square, (*np.shape(mean_square), 1))  # A last axis for the bands
-        weights = third_octave_band_weights(np.reshape(frequency, (1, *np.shape(frequency))), bands)
-        band_mean_square = broadband + np.transpose(np.sum(tones * weights, axis=1), (0, 2, 1))
-        a_weights = 10 ** (a_weighting_dB(bands) / 10)
-        a_weighted = np.sum(broadband * np.reshape(a_weights, (1, -1, 1)), axis=1) + np.sum(
-            mean_square * 10 ** (a_weighting_dB(frequency) / 10)[None], axis=1
+        tones = np.reshape(
+            mean_square, (*np.shape(mean_square), 1)
+        )  # A last axis for the bands
+        weights = third_octave_band_weights(
+            np.reshape(frequency, (1, *np.shape(frequency))), bands
         )
+        band_mean_square = broadband + np.transpose(
+            np.sum(tones * weights, axis=1), (0, 2, 1)
+        )
+        a_weights = 10 ** (a_weighting_dB(bands) / 10)
+        a_weighted = np.sum(
+            broadband * np.reshape(a_weights, (1, -1, 1)), axis=1
+        ) + np.sum(mean_square * 10 ** (a_weighting_dB(frequency) / 10)[None], axis=1)
         overall = np.sum(broadband, axis=1) + np.sum(mean_square, axis=1)
 
         def finalize(x):  # Without the axis of the points, if there is a single one
@@ -516,15 +592,21 @@ class RotorNoise(ExplicitAnalysis):
         ) / (1 - Mx**2)
         n_axis, n_1, n_2 = (X_axis + Mx * R) / R, X_1 / R, X_2 / R
         n_phi = -sin_azimuth * n_1 + cos_azimuth * n_2
-        n_chord = -np.sin(twist) * n_axis - np.cos(twist) * n_phi  # RP-1218's x_e, downstream
+        n_chord = (
+            -np.sin(twist) * n_axis - np.cos(twist) * n_phi
+        )  # RP-1218's x_e, downstream
         n_span = cos_azimuth * n_1 + sin_azimuth * n_2  # y_e
-        n_normal = np.cos(twist) * n_axis - np.sin(twist) * n_phi  # z_e, towards the suction side
+        n_normal = (
+            np.cos(twist) * n_axis - np.sin(twist) * n_phi
+        )  # z_e, towards the suction side
         theta_deg = np.arctan2d((n_span**2 + n_normal**2) ** 0.5, n_chord)
         phi_deg = np.arctan2d(n_normal, n_span)
         # Doppler: the source moves at Mx e_axis + Omega r / c0 e_phi through the air, the observer at Mx e_axis. A
         # band at the observer comes from one at this factor times its frequency, and an interval of the observer's time
         # is this factor times one of the source's.
-        doppler = (1 - Mx * n_axis - omega * r / speed_of_sound * n_phi) / (1 - Mx * n_axis)
+        doppler = (1 - Mx * n_axis - omega * r / speed_of_sound * n_phi) / (
+            1 - Mx * n_axis
+        )
 
         ##### The boundary layers at the trailing edge, from NeuralFoil, as in `BladeElementMomentum`
         airfoils = []  # Pairs of an airfoil and its share at each station
@@ -535,7 +617,12 @@ class RotorNoise(ExplicitAnalysis):
                     break
             else:
                 airfoils.append((xsec.airfoil, interpolate[:, i]))
-        keys = ("upper_bl_theta_31", "upper_bl_H_31", "lower_bl_theta_31", "lower_bl_H_31")
+        keys = (
+            "upper_bl_theta_31",
+            "upper_bl_H_31",
+            "lower_bl_theta_31",
+            "lower_bl_H_31",
+        )
         layers = {key: 0 for key in keys}
         n_points = np.shape(results_at_stations("Re"))[1]
         for airfoil, share in airfoils:
@@ -561,7 +648,10 @@ class RotorNoise(ExplicitAnalysis):
                 )
 
         def thicknesses(side):  # Displacement and boundary layer thicknesses [m]
-            theta = np.reshape(layers[f"{side}_bl_theta_31"], (1, 1, n_stations, 1, -1)) * chord
+            theta = (
+                np.reshape(layers[f"{side}_bl_theta_31"], (1, 1, n_stations, 1, -1))
+                * chord
+            )
             H = np.reshape(layers[f"{side}_bl_H_31"], (1, 1, n_stations, 1, -1))
             # delta from Green's correlation, as in XFoil (BLVAR), without its cap at 12 theta, which is a kink and
             # only acts for H below about 1.2
@@ -579,9 +669,15 @@ class RotorNoise(ExplicitAnalysis):
         TE_thickness = np.stack([xsec.airfoil.TE_thickness for xsec in propeller.xsecs])
         if onp.all(onp.asarray(np.get_value(TE_thickness)) > 0):
             bluntness = {
-                "trailing_edge_thickness": np.reshape(interpolate @ TE_thickness, (1, 1, -1, 1, 1)) * chord,
+                "trailing_edge_thickness": np.reshape(
+                    interpolate @ TE_thickness, (1, 1, -1, 1, 1)
+                )
+                * chord,
                 "trailing_edge_angle_deg": np.reshape(
-                    interpolate @ np.stack([xsec.airfoil.TE_angle_deg() for xsec in propeller.xsecs]),
+                    interpolate
+                    @ np.stack(
+                        [xsec.airfoil.TE_angle_deg() for xsec in propeller.xsecs]
+                    ),
                     (1, 1, -1, 1, 1),
                 ),
             }
@@ -605,7 +701,9 @@ class RotorNoise(ExplicitAnalysis):
             tip_alpha_deg=alpha_deg * tip,
             speed_of_sound=speed_of_sound,
             kinematic_viscosity=expand(
-                np.reshape(np.ones(n_points) * atmosphere.kinematic_viscosity(), (1, 1, 1, -1))
+                np.reshape(
+                    np.ones(n_points) * atmosphere.kinematic_viscosity(), (1, 1, 1, -1)
+                )
             ),
             **bluntness,
         )
