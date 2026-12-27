@@ -1,3 +1,4 @@
+import re
 import sys
 import warnings
 import xml.etree.ElementTree as ET
@@ -69,7 +70,7 @@ def test_reference_values():
     airplane = Airplane(wings=[wing])
     assert airplane.name == "Untitled"
     assert np.all(airplane.xyz_ref == 0) and len(airplane.xyz_ref) == 3
-    assert airplane.fuselages == airplane.propulsors == []
+    assert list(airplane.fuselages) == list(airplane.propulsors) == []
 
 
 def test_reference_values_warn_if_the_geometry_changed(tmp_path):
@@ -103,6 +104,77 @@ def test_reference_values_warn_if_the_geometry_changed(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error", Version5Warning)
         CL(airplane)
+
+
+def test_lists_of_parts_warn_where_version_5_raises(tmp_path):
+    """In AeroSandbox 5.0, `airplane.wings` and the others are tuples: changing them raises. Here, it warns."""
+    import copy
+    import pickle
+
+    wing, tail = make_wing(2, 1, symmetric=True), make_wing(1, 0.5)
+    fuselage = Fuselage(xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)])
+    given = [wing]
+    airplane = Airplane(wings=given, fuselages=[fuselage])
+    given.append(tail)  # The airplane keeps its own list, as in AeroSandbox 5.0
+    assert len(airplane.wings) == 1
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        # Reading, and setting a new list, as in AeroSandbox 5.0
+        assert airplane.wings[0] is wing and len(airplane.wings[:]) == 1
+        assert list(airplane.wings + airplane.fuselages) == [wing, fuselage]
+        assert wing in airplane.wings and list(airplane.propulsors) == []
+        assert np.array(airplane.wings).shape == (1,)
+        assert airplane.wings == airplane.deepcopy().wings
+        for copied in (copy.copy(airplane.wings), copy.deepcopy(airplane.wings)):
+            assert type(copied) is list
+        assert airplane.copy().wings is airplane.wings  # A shallow copy, as before
+        airplane.wings = [*airplane.wings, tail]
+        airplane.save(tmp_path / "airplane.asb")
+        opti = asb.Opti()
+        opti.minimize(opti.variable(init_guess=1) ** 2)
+        sol = opti.solve(verbose=False)
+        for loaded in (
+            pickle.loads(pickle.dumps(airplane)),
+            airplane.deepcopy(),
+            sol(airplane),
+            asb.load(tmp_path / "airplane.asb"),  # Written as before AeroSandbox 4.6
+        ):
+            assert loaded == airplane and type(loaded.wings) is type(airplane.wings)
+    # Pickles and files hold plain lists, as before AeroSandbox 4.6
+    assert b"_PartsList" not in pickle.dumps(airplane)
+    assert type(pickle.loads(pickle.dumps(airplane.wings))) is list
+
+    changes = {
+        "`.append()`": lambda parts: parts.append(tail),
+        "`.extend()`": lambda parts: parts.extend([tail]),
+        "`.insert()`": lambda parts: parts.insert(0, tail),
+        "`.pop()`": lambda parts: parts.pop(),
+        "`.remove()`": lambda parts: parts.remove(wing),
+        "`.clear()`": lambda parts: parts.clear(),
+        "`.sort()`": lambda parts: parts.sort(key=id),
+        "`.reverse()`": lambda parts: parts.reverse(),
+        "`[i] = ...`": lambda parts: parts.__setitem__(0, tail),
+        "`del [i]`": lambda parts: parts.__delitem__(0),
+        "`+=`": lambda parts: parts.__iadd__([tail]),
+        "`*=`": lambda parts: parts.__imul__(2),
+        "`+` of": lambda parts: parts + [tail],
+        "`==` (or `!=`)": lambda parts: parts == [wing, tail],
+        "`airplane.wings.copy()`": lambda parts: parts.copy(),
+    }
+    for shown, change in changes.items():
+        with pytest.warns(Version5Warning, match=re.escape(shown)) as caught:
+            change(airplane.deepcopy().wings)
+        assert caught[0].filename == __file__
+    for kind in ("fuselages", "propulsors"):
+        with pytest.warns(Version5Warning, match="`.clear\\(\\)`"):
+            getattr(airplane.deepcopy(), kind).clear()
+    with pytest.warns(Version5Warning, match="`airplane.wings = \\[\\*airplane.wings"):
+        airplane.wings += [tail]  # Also an error in AeroSandbox 5.0
+    with pytest.warns(Version5Warning, match="`\\+` of"):  # By `_PartsList.__radd__`
+        assert type([tail] + airplane.wings) is list
+    with pytest.warns(Version5Warning, match="`==`"):
+        assert [wing] != airplane.wings  # By `_PartsList.__ne__`
 
 
 @pytest.mark.parametrize(

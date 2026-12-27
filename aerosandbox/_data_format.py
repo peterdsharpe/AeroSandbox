@@ -166,6 +166,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         AeroSandboxObject,
         ImplicitAnalysis,
         _Results,
+        _PartsList,
         _VectorList,
         _VectorTuple,
     )
@@ -226,7 +227,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
             return x
 
         # Also vectors of results, written as before AeroSandbox 4.6
-        if type(x) in (list, _VectorList):
+        if type(x) in (list, _VectorList, _PartsList):
             return [encode(v, f"{path}[{i}]") for i, v in enumerate(_version5.items(x))]
 
         if type(x) in (tuple, _VectorTuple):
@@ -450,18 +451,21 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
 
         # Files of before AeroSandbox 4.6 name angles in degrees without `_deg`
         renamed = _get_renamed(cls)
+        state = {}
         for k, v in attributes.items():
             k = renamed.get(k, k)
             check(
                 _is_attribute_name(k, cls),
                 f"{k!r} is not a valid attribute of `{name}`",
             )
-            # Not `setattr()`, which would call the setters of properties
-            obj.__dict__[k] = (
+            state[k] = (
                 decode_analysis(v)
                 if _is_place_for_analysis(k, cls)
                 else decode_named(k, v)
             )
+        # As from a pickle, such as the lists of an airplane's parts. (Not `setattr()`, which would call the setters of
+        # properties.)
+        obj.__setstate__(state)
         return obj
 
     def decode(x):

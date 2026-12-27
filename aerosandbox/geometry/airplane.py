@@ -1,6 +1,7 @@
 import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, _version5
+from aerosandbox.common import _PartsList
 from aerosandbox._renamed import renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
@@ -17,6 +18,9 @@ from pathlib import Path
 if TYPE_CHECKING:
     import matplotlib.axes
     from cadquery import Workplane
+
+# The attributes of an airplane that are lists of parts, which warn as `_PartsList` does
+_PARTS = ("wings", "fuselages", "propulsors")
 
 
 class Airplane(AeroSandboxObject):
@@ -142,7 +146,16 @@ class Airplane(AeroSandboxObject):
             self._references_from_geometry = {
                 k: v for k, v in self._references_from_geometry.items() if k != name
             }
+        if name in _PARTS and type(value) is list:  # A copy, as in AeroSandbox 5.0
+            value = _PartsList(value)
         super().__setattr__(name, value)
+
+    def __setstate__(self, state: dict | tuple) -> None:
+        """Restore an airplane from a pickle, a copy, or a file, whose lists of parts are plain lists."""
+        super().__setstate__(state)
+        for name in _PARTS:
+            if type(vars(self).get(name)) is list:
+                self.__dict__[name] = _PartsList(self.__dict__[name])
 
     def _reference_from_geometry(self, key: str) -> Any:
         """Compute `s_ref`, `c_ref`, or `b_ref` from the first wing, or else from the first fuselage."""

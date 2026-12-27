@@ -153,6 +153,107 @@ def _vector(x: Any) -> Any:
     return x
 
 
+_PARTS_IN_VERSION_5 = "a tuple of read-only copies of the parts, placed in airplane axes"
+
+
+def _warns_on_change(name: str, shown: str) -> Callable:
+    """A method of `list` that changes it in place, which warns as `_PartsList` does."""
+    method = getattr(list, name)
+
+    @functools.wraps(method)
+    def warning_method(self, *args, **kwargs):
+        _version5.warn(
+            f"{shown} changes `airplane.wings` (or `.fuselages`, `.propulsors`) here, but raises an error in AeroSandbox "
+            f"5.0, where it is {_PARTS_IN_VERSION_5}. To add, remove, or replace parts, set it to a "
+            f"new list, as in `airplane.wings = [*airplane.wings, new_wing]`, which works in both versions."
+        )
+        return method(self, *args, **kwargs)
+
+    return warning_method
+
+
+class _PartsList(list):
+    """
+    The wings, fuselages, or propulsors of an airplane, such as `airplane.wings`: a list, as before.
+
+    In AeroSandbox 5.0, these are tuples of read-only copies of the parts, placed in airplane axes. So changing one in
+    place raises an error there, as do `+` with a list and `.copy()`, and `==` with a list is False. Here, these warn.
+    Setting a new list, as in `airplane.wings = [*airplane.wings, new_wing]`, works in both versions. Its slices and
+    sums with another such list are such lists, as they are tuples in 5.0. Its copies and pickles are plain lists.
+    """
+
+    __slots__ = ()
+
+    append = _warns_on_change("append", "`.append()`")
+    extend = _warns_on_change("extend", "`.extend()`")
+    insert = _warns_on_change("insert", "`.insert()`")
+    pop = _warns_on_change("pop", "`.pop()`")
+    remove = _warns_on_change("remove", "`.remove()`")
+    clear = _warns_on_change("clear", "`.clear()`")
+    sort = _warns_on_change("sort", "`.sort()`")
+    reverse = _warns_on_change("reverse", "`.reverse()`")
+    __setitem__ = _warns_on_change("__setitem__", "`[i] = ...`")
+    __delitem__ = _warns_on_change("__delitem__", "`del [i]`")
+    __iadd__ = _warns_on_change("__iadd__", "`+=`")
+    __imul__ = _warns_on_change("__imul__", "`*=`")
+
+    def __getitem__(self, index):
+        item = list.__getitem__(self, index)
+        return _PartsList(item) if type(index) is slice else item
+
+    def _warn_plus(self) -> None:
+        _version5.warn(
+            "`+` of `airplane.wings` (or `.fuselages`, `.propulsors`) and a list gives a list here, but raises an error "
+            f"in AeroSandbox 5.0, where it is {_PARTS_IN_VERSION_5}. Write "
+            "`[*airplane.wings, new_wing]`, which works in both versions."
+        )
+
+    def __add__(self, other):
+        if isinstance(other, _PartsList):  # Two tuples in AeroSandbox 5.0
+            return _PartsList(list.__add__(self, other))
+        if isinstance(other, list):
+            self._warn_plus()
+        return list.__add__(self, other)
+
+    def __radd__(self, other):
+        if not isinstance(other, list):
+            return NotImplemented
+        self._warn_plus()
+        return list.__add__(other, self)
+
+    def _warn_if_plain(self, other) -> None:
+        if isinstance(other, list) and not isinstance(other, _PartsList):
+            _version5.warn(
+                "`==` (or `!=`) of `airplane.wings` (or `.fuselages`, `.propulsors`) and a list compares the parts "
+                f"here, but is never equal in AeroSandbox 5.0, where it is {_PARTS_IN_VERSION_5}. "
+                "Write `list(airplane.wings) == [...]`, which works in both versions."
+            )
+
+    def __eq__(self, other):
+        self._warn_if_plain(other)
+        return list.__eq__(self, other)
+
+    def __ne__(self, other):
+        self._warn_if_plain(other)
+        return list.__ne__(self, other)
+
+    __hash__ = None  # As for a list
+
+    def copy(self) -> list:
+        _version5.warn(
+            "`airplane.wings.copy()` (or that of `.fuselages`, `.propulsors`) raises an error in AeroSandbox 5.0, where "
+            f"it is {_PARTS_IN_VERSION_5}. Write `list(airplane.wings)`, which works in both versions."
+        )
+        return list(self)
+
+    def __reduce_ex__(self, protocol):  # Pickles and copies are plain lists, as before AeroSandbox 4.6
+        return list, (list(self),)
+
+    def _map_values(self, f: Callable) -> "_PartsList":
+        """Return the list with `f` applied to each part, as for `OptiSol.value()`."""
+        return _PartsList(f(x) for x in self)
+
+
 # The keys of results that are vectors
 _VECTORS = ("F_g", "F_b", "F_w", "M_g", "M_b", "M_w")
 
@@ -437,7 +538,7 @@ class AeroSandboxObject(ABC):
                 b, dict
             ):  # Also results, and these loaded from a file
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
-            plain = {_VectorList: list, _VectorTuple: tuple}  # As from a file
+            plain = {_VectorList: list, _VectorTuple: tuple, _PartsList: list}  # As from a file
             if plain.get(type(a), type(a)) is plain.get(type(b), type(b)) and (
                 isinstance(a, (list, tuple))
             ):

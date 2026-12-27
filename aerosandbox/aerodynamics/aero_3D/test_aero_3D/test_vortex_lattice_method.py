@@ -477,7 +477,7 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         airplane, ground_effect=True, ground_effect_height=height, **options
     )
     pair = asb.VortexLatticeMethod(
-        asb.Airplane(wings=airplane.wings + mirrored_wings, xyz_ref=airplane.xyz_ref),
+        asb.Airplane(wings=[*airplane.wings, *mirrored_wings], xyz_ref=airplane.xyz_ref),
         **options,
     )
     alone.run()

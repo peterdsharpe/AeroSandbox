@@ -16,7 +16,7 @@ def make_whole_airplane(mirrored=False) -> asb.Airplane:
         )
         for y in (1, 2.5)
     ]
-    airplane.wings.append(asb.Wing(xsecs=strut[::side]))  # From left to right
+    airplane.wings = [*airplane.wings, asb.Wing(xsecs=strut[::side])]  # From left to right
     airplane.fuselages = [
         asb.Fuselage(
             xsecs=[
@@ -1152,7 +1152,7 @@ def test_tapered_wing_with_changing_airfoils_and_twist():
 
     airplane = make_airplane(0.3, -4)
     one = run(airplane)
-    airplane.wings[0] = airplane.wings[0].subdivide_sections(10)
+    airplane.wings = [airplane.wings[0].subdivide_sections(10)]
     many = run(airplane)
     for key in ("CL", "CD"):
         assert one[key] == pytest.approx(many[key], rel=3e-3), key
