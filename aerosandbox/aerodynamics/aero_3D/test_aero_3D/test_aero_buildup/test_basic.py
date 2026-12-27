@@ -3000,8 +3000,9 @@ def test_structure_that_is_zero_at_the_initial_guess_is_not_built(monkeypatch):
     """
     In an optimization with the geometry as variables, a straight wing of three sections (its fold weight a formula that
     is 0 at the initial guess) and a tail whose root lies off the plane of symmetry (the weight of a chain with the wing's
-    tip, 0 there) build only the plain wake, as the same airplane with numbers does (`trefftz_wake._is_zero_here`), and
-    their results at the initial guess are those with numbers.
+    tip, 0 there) build only the plain wake, with the wings in groups apart (the weight of their junction 0 there), as the
+    same airplane with numbers does (`trefftz_wake._is_zero_here`), and their results at the initial guess are those
+    with numbers.
     """
     from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import trefftz_wake
 
@@ -3009,8 +3010,8 @@ def test_structure_that_is_zero_at_the_initial_guess_is_not_built(monkeypatch):
     init = trefftz_wake._Wake.__init__
 
     def counted(self, *args, **kwargs):
-        built.append(kwargs.get("split", False))
         init(self, *args, **kwargs)
+        built.append((kwargs.get("split", False), self.groups))
 
     monkeypatch.setattr(trefftz_wake._Wake, "__init__", counted)
     airfoil = asb.Airfoil("naca0012")
@@ -3036,10 +3037,10 @@ def test_structure_that_is_zero_at_the_initial_guess_is_not_built(monkeypatch):
     opti = asb.Opti()
     span, tail_root = opti.variable(init_guess=2.5), opti.variable(init_guess=0.1)
     aero = asb.AeroBuildup(airplane(span, tail_root), op).run()
-    assert built == [False]
+    assert built == [(False, [[0], [1]])]
     built.clear()
     with_numbers = asb.AeroBuildup(airplane(2.5, 0.1), op).run()
-    assert built == [False]
+    assert built == [(False, [[0], [1]])]
     for key in ("CL", "CD", "Cm", "Cl", "Cn"):
         assert opti.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-13, abs=1e-15)
 

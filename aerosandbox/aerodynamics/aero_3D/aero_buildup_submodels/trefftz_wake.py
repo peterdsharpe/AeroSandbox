@@ -1070,7 +1070,7 @@ def _junctions(
 
     for i in range(n):
         for j in range(n):
-            if not are_known_to_be_equal(weights[i][j], 0.0):
+            if not _is_zero_here(weights[i][j]):
                 parent[find(i)] = find(j)
     groups = {}
     for i in range(n):
