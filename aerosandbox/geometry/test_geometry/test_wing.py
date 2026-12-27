@@ -170,6 +170,12 @@ def test_a_left_wing_is_the_mirror_image_of_the_right_one():
         a, b, c = (get_points(wing)[faces[:, i]] for i in range(3))
         assert np.sum(a * np.cross(b, c)) / 6 == pytest.approx(right.volume(), rel=2e-2)
 
+    # A symmetric wing given from its tip is one body, as from its root
+    symmetric = Wing(xsecs=right.xsecs, symmetric=True)
+    for wing in (symmetric, Wing(xsecs=right.xsecs[::-1], symmetric=True)):
+        (body,) = wing._get_bodies()
+        assert body.xsecs[0].xyz_le == pytest.approx([0.1, -1, 0.05])
+
     # A fin either way up, which is upright when its sections run upward
     fin = Wing(xsecs=[WingXSec([0.1 * z, 0, z], 0.2, twist_deg=2, airfoil=Airfoil("naca2412")) for z in (0, 1)])
     upside_down = Wing(xsecs=fin.xsecs[::-1])

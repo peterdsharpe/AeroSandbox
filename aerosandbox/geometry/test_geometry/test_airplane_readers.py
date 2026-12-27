@@ -1038,8 +1038,10 @@ def test_XFLR5_round_trip(tmp_path):
             elevator=wings[1],
             fin=wings[2],
         )
+    # The fin's airfoils are turned over in the file (see `test_XFLR5_round_trip_of_a_cambered_single_fin()`)
+    upside_down = {"naca2412 (upside down)": airfoil.scale(1, -1)}
     with pytest.warns(UserWarning, match="turn this chord line"):
-        result = asb.Airplane.from_XFLR5(path)
+        result = asb.Airplane.from_XFLR5(path, airfoils=upside_down)
     assert result.name == "Round trip"
     assert np.allclose(result.xyz_ref, mass_props.xyz_cg, atol=1e-6)
     for old, new in zip(wings, result.wings, strict=True):
@@ -1052,7 +1054,7 @@ def test_XFLR5_round_trip(tmp_path):
             [xsec.twist_deg for xsec in old.xsecs],
             atol=0.02,
         )
-    assert asb.MassProperties.from_XFLR5(path).allclose(mass_props, atol=1e-5)
+    assert asb.MassProperties.from_XFLR5(path, upside_down).allclose(mass_props, atol=1e-5)
 
 
 def test_airplane_from_file_in_optimization(trainer):
@@ -1081,3 +1083,29 @@ def test_airplane_from_file_in_optimization(trainer):
     assert abs(moment(trimmed)) < 1e-6
     finite_difference = (moment(trimmed + 0.1) - moment(trimmed - 0.1)) / 0.2
     assert np.isclose(sol(cas.jacobian(Cm, deflection)), finite_difference, rtol=1e-3)
+
+
+def test_XFLR5_round_trip_of_a_cambered_single_fin(tmp_path):
+    """
+    XFLR5's single fin has the upper side of its airfoils on the right, so the export writes them turned over (with a
+    warning, as XFLR5 needs their files), and the fin comes back with its camber on the same side, drawn either way.
+    """
+    airfoil = asb.Airfoil("naca2412")
+    for order in (1, -1):
+        xsecs = [
+            asb.WingXSec([1.2 + 0.15 * k, 0, 0.4 * k], 0.18 - 0.08 * k, twist_deg=2 * k, airfoil=airfoil)
+            for k in (0, 1)
+        ][::order]
+        fin = asb.Wing(name="Fin", xsecs=xsecs)
+        path = tmp_path / "fin.xml"
+        with pytest.warns(UserWarning, match=r"naca2412 \(upside down\)"):
+            asb.Airplane(wings=[fin]).export_XFLR5_xml(path, fin=fin)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            (back,) = asb.Airplane.from_XFLR5(
+                path, airfoils={"naca2412 (upside down)": airfoil.scale(1, -1)}
+            ).wings
+        for x in (0.3, 0.6):  # Points on the camber lines, as sets: the order may differ
+            given = fin._compute_points(x, np.array([airfoil.local_camber(x)] * 2).ravel())
+            read = back._compute_points(x, np.array([xsec.airfoil.local_camber(x) for xsec in back.xsecs]).ravel())
+            assert sorted(map(tuple, np.round(read, 3))) == sorted(map(tuple, np.round(given, 3)))

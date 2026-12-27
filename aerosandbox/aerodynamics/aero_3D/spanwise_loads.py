@@ -221,6 +221,7 @@ class _SpanwiseLoads:
         """
         self._strips = {}
         self._strip_centers = {}
+        self._turned_over = ()  # The indices of the wings whose faces are turned (`_is_turned_over()`)
         self._joints = []
         wings = self.airplane.wings
         for i, wing in enumerate(wings):
@@ -268,7 +269,7 @@ class _SpanwiseLoads:
         )
         n = np.length(widths)
         if wing._is_turned_over():  # Its faces have the first cross-section on their right edge
-            self._turned_over = getattr(self, "_turned_over", set()) | {wing_index}
+            self._turned_over = (*self._turned_over, wing_index)
         for side in ["right", "left"] if wing.symmetric else ["right"]:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
@@ -280,7 +281,7 @@ class _SpanwiseLoads:
         """
         Get where the control point of each strip lies between its left and its right edge, from 0 to 1.
         """
-        turned_over = getattr(self, "_turned_over", set())
+        turned_over = getattr(self, "_turned_over", ())
         return np.concatenate(
             [  # The left side is mirrored
                 centers if (side == "right") != (wing in turned_over) else 1 - centers
@@ -608,12 +609,13 @@ class _SpanwiseLoads:
 
         strip = self._describe_strips(strips, axis_x_over_c)
         middle, width, chord = strip.middle, strip.width, strip.chord
-        # The edges of the faces toward the first and the last cross-section
-        is_turned_over = wing in getattr(self, "_turned_over", set())
+        # The edges of the faces toward the root and the tip. The root is the first cross-section, but the last one of a
+        # symmetric wing given from the tip, whose loads are summed the other way, and then put in order from the root.
+        is_turned_over = wing in getattr(self, "_turned_over", ())
+        from_last = bool(wings[wing].symmetric and is_turned_over)
+        is_inner_left = (side == "right") ^ is_turned_over ^ from_last
         inner, outer = (
-            (strip.left, strip.right)
-            if (side == "right") != is_turned_over
-            else (strip.right, strip.left)
+            (strip.left, strip.right) if is_inner_left else (strip.right, strip.left)
         )
 
         ### Sum the loads of the panels in each strip
@@ -639,10 +641,12 @@ class _SpanwiseLoads:
         ### Integrate from the tip to the root
         # A cut through the control point of a strip carries all strips outboard, and the outer part of
         # its own.
-        outer_part = np.reshape(1 - self._strip_centers[wing, side], (-1, 1))
+        centers = self._strip_centers[wing, side]  # From the edge toward the first cross-section
+        outer_part = np.reshape(centers if from_last else 1 - centers, (-1, 1))
+        outboard = np.tril(np.ones((n, n)), -1) if from_last else np.triu(np.ones((n, n)), 1)
 
         def sum_outboard(x):
-            return np.triu(np.ones((n, n)), 1) @ x + np.multiply(outer_part, x)
+            return outboard @ x + np.multiply(outer_part, x)
 
         moments_about_origin = [
             m + dm for m, dm in zip(moments, _cross(middle, forces))
@@ -660,7 +664,8 @@ class _SpanwiseLoads:
             )
         ]
 
-        root = [x[:1, :] for x in inner]
+        at_root_strip = slice(n - 1, n) if from_last else slice(0, 1)
+        root = [x[at_root_strip, :] for x in inner]
         root_force = [np.sum(f, axis=0) for f in forces]
         root_moment = [np.sum(m, axis=0) for m in moments_about_origin]
 
@@ -685,7 +690,7 @@ class _SpanwiseLoads:
             for m, dm in zip(root_moment, _cross(root, root_force))
         ]
 
-        sign = 1 if (side == "right") != is_turned_over else -1  # Of the direction toward the last xsec
+        sign = 1 if is_inner_left else -1  # Of the direction from the root to the tip
 
         def get_components(force, moment, normal, span_direction):
             """Get the shear, bending moment and torque."""
@@ -697,8 +702,8 @@ class _SpanwiseLoads:
         root_shear, root_bending_moment, root_torque = get_components(
             root_force,
             root_moment,
-            [x[:1, :] for x in strip.normal],
-            [x[:1, :] for x in strip.span_direction],
+            [x[at_root_strip, :] for x in strip.normal],
+            [x[at_root_strip, :] for x in strip.span_direction],
         )
 
         loads = {
@@ -742,6 +747,16 @@ class _SpanwiseLoads:
                 )
             )
 
+        if from_last:  # From the root to the tip
+            rows = np.arange(n)[::-1]
+            loads = {
+                key: value
+                if key.startswith("root_")
+                else [v[rows] for v in value]
+                if isinstance(value, list)
+                else value[rows]
+                for key, value in loads.items()
+            }
         return loads
 
     def _describe_strips(

@@ -518,3 +518,52 @@ def test_loads_of_a_saved_analysis(tmp_path):
     assert loaded.get_spanwise_loads()["root_torque"] == pytest.approx(
         analysis.get_spanwise_loads()["root_torque"]
     )
+
+
+def _panel_airplane(order=1, side=1, symmetric=False):
+    """A tapered panel with dihedral, twist and camber, to the right (1) or the left (-1), in either order."""
+    xsecs = [
+        asb.WingXSec(
+            [0.1 * y, side * y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - 2 * y, airfoil=asb.Airfoil("naca4412")
+        )
+        for y in (0, 0.6, 1.2)
+    ][::order]
+    return asb.Airplane(
+        wings=[asb.Wing(xsecs=xsecs, symmetric=symmetric)], s_ref=0.5, c_ref=0.25, b_ref=2.4
+    )
+
+
+@pytest.mark.parametrize("Analysis", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_loads_of_a_symmetric_wing_given_from_the_tip(Analysis):
+    """They run from its root, also if its cross-sections start at the tip, and match those from the root."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3)
+    for side in ("right", "left"):
+        loads = [
+            Analysis(_panel_airplane(order, symmetric=True), op_point).get_spanwise_loads(
+                side=side, axis_x_over_c=0.25, include_stall_margin=True
+            )
+            for order in (1, -1)
+        ]
+        for key, value in loads[0].items():
+            assert np.array(loads[1][key], dtype=float) == pytest.approx(
+                np.array(value, dtype=float), rel=1e-9, abs=1e-12
+            ), key
+
+
+@pytest.mark.parametrize(
+    "Analysis", [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+def test_an_analysis_run_again_with_another_wing(Analysis):
+    """An analysis that ran with a left panel, and then with a right one, gives what a new one gives."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3)
+    analysis = Analysis(_panel_airplane(side=-1), op_point)
+    analysis.run()
+    analysis.airplane = _panel_airplane()
+    aero = analysis.run()
+    new = Analysis(_panel_airplane(), op_point)
+    expected = new.run()
+    assert aero["CL"] == pytest.approx(expected["CL"], rel=1e-9)
+    for key in ("root_bending_moment", "root_torque"):
+        assert analysis.get_spanwise_loads(axis_x_over_c=0.25)[key] == pytest.approx(
+            new.get_spanwise_loads(axis_x_over_c=0.25)[key], rel=1e-9
+        ), key

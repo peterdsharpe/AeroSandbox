@@ -2051,18 +2051,39 @@ class Airplane(AeroSandboxObject):
                     stacklevel=2,
                 )
 
+            # The upper side of a single fin is on the right in XFLR5, and on the left here
+            is_single_fin = is_fin and not is_double_fin
+            upside_down = sorted(
+                {
+                    f"{xsec.airfoil.name} (upside down)"
+                    for xsec in wing.xsecs
+                    if is_single_fin and abs(xsec.airfoil.max_camber()) > 1e-6
+                }
+            )
+            if upside_down:
+                import warnings
+
+                warnings.warn(
+                    f"XFLR5's single fin has the upper side of its airfoils on the right, so the fin '{wing.name}' "
+                    f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, which "
+                    "`airfoil.scale(1, -1).write_dat()` writes.",
+                    stacklevel=2,
+                )
+
             for i, xsec in enumerate(wing.xsecs):
                 sect = ET.SubElement(sections, "Section")
+                foil_name = xsec.airfoil.name
+                if is_single_fin and abs(xsec.airfoil.max_camber()) > 1e-6:
+                    foil_name = f"{foil_name} (upside down)"
 
                 for k, v in {
                     "y_position": y_position,
                     "Chord": xsec.chord,
                     "xOffset": x_offsets[i] - x_offsets[0],
                     "Dihedral": dihedrals[i],
-                    # The upper side of a single fin is on the right in XFLR5, and on the left here
-                    "Twist": -twists[i] if is_fin and not is_double_fin else twists[i],
-                    "Left_Side_FoilName": xsec.airfoil.name,
-                    "Right_Side_FoilName": xsec.airfoil.name,
+                    "Twist": -twists[i] if is_single_fin else twists[i],
+                    "Left_Side_FoilName": foil_name,
+                    "Right_Side_FoilName": foil_name,
                     "x_number_of_panels": 8,
                     "y_number_of_panels": 8,
                 }.items():

@@ -1949,6 +1949,8 @@ class Wing(AeroSandboxObject):
         A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
         largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
         """
+        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, the same wing
+            return self._reversed()._get_bodies()
         right, *left = self._with_deflected_shape()
         if not self.symmetric:
             return [right]

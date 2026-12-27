@@ -145,8 +145,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     - Both halves of a symmetric wing deform like its right half. So don't use this for the effect of
       ailerons, sideslip or roll.
     - Only one wing is flexible.
-    - "Up" is the upper side of the airfoils, and "nose-up" is about an axis from the root to the tip.
-      So for a wing that is not symmetric and runs from its root to the left, the signs flip.
+    - "Up" is the upper side of the airfoils, and "nose-up" is about the span, as in `WingXSec`: so a wing
+      that is not symmetric and runs from its root to the left has the loads of the mirror image of the
+      right one, with the same signs.
     - The lift has no stall. See `VortexLatticeMethod.get_spanwise_loads(include_stall_margin=True)`.
     - The lift and the pitching moment are inviscid. At Reynolds numbers below about 100,000, the
       boundary layer takes away much of a cambered airfoil's pitching moment, so the twist comes out
@@ -369,11 +370,13 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         vectors = points[1:] - points[:-1]
         lengths = np.linalg.norm(vectors, axis=1)
 
-        ### The axes of each element, about which it bends up, twists nose-up, and bends forward
+        ### The axes of each element, about which it bends up, twists nose-up, and bends forward. Up and nose-up are as in
+        # the frames, whose y-axes run from -y to +y whatever the order of the cross-sections; bending up turns the tip up.
+        sign = wing._span_sign()
         along = vectors / lengths[:, None]
-        normal = np.cross(xg[:-1] + xg[1:], along)
+        normal = np.cross(xg[:-1] + xg[1:], sign * along)
         normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
-        axes = np.stack([np.cross(along, normal), along, normal], axis=2)
+        axes = np.stack([np.cross(along, normal), sign * along, normal], axis=2)
 
         ### The curvature (times the length) of each element per unit of moment, about these axes
         flexibilities = [
