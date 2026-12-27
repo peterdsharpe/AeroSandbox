@@ -224,6 +224,7 @@ reference:
             - library.aerodynamics.transonic.approximate_CD_wave
             - library.aerodynamics.transonic.sears_haack_drag
             - library.aerodynamics.transonic.sears_haack_drag_from_volume
+            - library.aerodynamics.transonic.wave_drag_area_from_series
         - kind: page
           path: library.aerodynamics.components
           summary: {name: library.aerodynamics.components, desc: "Drag of small parts: linkages, gaps, rivets and joints."}
@@ -358,6 +359,15 @@ reference:
             - library.propulsion_small_solid_rocket.gamma
             - library.propulsion_small_solid_rocket.expansion_ratio_from_pressure
             - library.propulsion_small_solid_rocket.thrust_coefficient
+        - kind: page
+          path: library.aeroacoustics
+          summary: {name: library.aeroacoustics, desc: "Broadband self-noise of airfoils (BPM), A-weighting and 1/3-octave bands."}
+          contents:
+            - library.aeroacoustics.airfoil_self_noise
+            - library.aeroacoustics.naca0012_boundary_layer_thicknesses
+            - library.aeroacoustics.a_weighting_dB
+            - library.aeroacoustics.third_octave_band_centers
+            - library.aeroacoustics.third_octave_band_weights
 
     - title: Structures
       desc: Stresses, deflections and buckling of spars and skins, and wings that bend in flight.

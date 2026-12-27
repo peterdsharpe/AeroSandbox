@@ -1,0 +1,40 @@
+# Measured wave drag (integrated surface pressures, without the base) of Haack-Adams bodies of revolution with
+# A_base / A_max = 0.532, at fineness ratios l / d_max of 7, 10 and 13; C_D,w = wave drag / (q A_max).
+# Digitized from Fig. 8 of Harris, R. V., Jr., and Landrum, E. J., "Drag Characteristics of a Series of Low-Drag
+# Bodies of Revolution at Mach Numbers From 0.6 to 4.0", NASA TN D-3163, 1965 (https://ntrs.nasa.gov/citations/19660003947),
+# a work of the U.S. Government, in the public domain. Digitized for AeroSandbox on 2026-12-27, by finding the circles
+# in a scan at 200 dpi; the scale reads to about +-0.001 in C_D,w and +-0.01 in Mach.
+# Slender-body theory in the same figure (dashed): 0.120, 0.059 and 0.035 for l / d_max = 7, 10, 13.
+fineness_ratio,mach,CD_wave
+7,0.60,0.012
+7,0.80,0.009
+7,0.90,0.005
+7,0.95,0.010
+7,1.00,0.050
+7,1.03,0.105
+7,1.20,0.108
+7,1.61,0.097
+7,2.01,0.091
+7,2.50,0.078
+7,2.96,0.075
+7,3.95,0.066
+10,0.60,0.012
+10,0.80,0.006
+10,0.90,0.001
+10,0.95,0.000
+10,1.00,0.012
+10,1.20,0.062
+10,1.61,0.050
+10,2.01,0.045
+10,2.50,0.044
+10,2.96,0.041
+10,3.95,0.037
+13,0.60,0.006
+13,0.80,0.000
+13,1.03,0.041
+13,1.20,0.035
+13,1.61,0.030
+13,2.01,0.025
+13,2.50,0.026
+13,2.96,0.026
+13,3.95,0.024
