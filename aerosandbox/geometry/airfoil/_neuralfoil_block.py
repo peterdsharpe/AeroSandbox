@@ -287,12 +287,13 @@ class _TangentSweep(_Sweep):
     need, such as in the Hessian of a problem that constrains a stability derivative.
 
     The curvatures of its steps are terms c * (dx * dy + dy * dx), where dx and dy are pairs of slopes by X and by V (or
-    None, for zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X.
+    None, for zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X. So t, the derivative of
+    p along V, is these slopes times V: this saves t's own products with the weights.
     """
 
-    def __init__(self, tangent_input: np.ndarray, plain_variables: list | None = None):
+    def __init__(self, direction: np.ndarray, plain_variables: list | None = None):
         super().__init__()
-        self.tangent_input = tangent_input  # V, encoded as the inputs are
+        self.direction = direction  # V along the active inputs [point, active]
         # The variables of the same computation by `_Sweep`, which are the values p and their slopes, in order
         self._plain = None if plain_variables is None else iter(plain_variables)
 
@@ -309,12 +310,15 @@ class _TangentSweep(_Sweep):
         p_slopes,
         p_pull_back,
         p_curvatures,
-        t,
         t_slopes,
         t_pull_back,
         t_curvatures,
     ):
         p_var = self._add(p, p_slopes, p_pull_back, p_curvatures)
+        t = sum(
+            v[:, None] * slopes
+            for v, slopes in zip(self.direction.T, p_slopes.transpose(1, 0, 2))
+        )
         t_var = self._add(
             t, t_slopes, t_pull_back, t_curvatures
         )  # The change comes last
@@ -331,9 +335,7 @@ class _TangentSweep(_Sweep):
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _Pair:
         none = lambda g: []
         value, slopes = self._p(lambda: (value, slopes))
-        return self._pair(
-            value, slopes, none, (), self.tangent_input, np.zeros_like(slopes), none, ()
-        )
+        return self._pair(value, slopes, none, (), np.zeros_like(slopes), none, ())
 
     def linear(self, x: _Pair, W: np.ndarray, b=0.0) -> _Pair:
         i, ti = x.index, x.t_index
@@ -345,7 +347,6 @@ class _TangentSweep(_Sweep):
             p_slopes,
             lambda g: [(i, _multiply(g, W.T))],
             (),
-            _multiply(x.t, W),
             _multiply(x.t_slopes, W),
             lambda g: [(ti, _multiply(g, W.T))],
             (),
@@ -363,7 +364,6 @@ class _TangentSweep(_Sweep):
             p_slopes,
             lambda g: [(i, g * dy)],
             [(0.5 * ddy, P, P)],
-            dy * t,
             dy[:, None] * x.t_slopes + (ddy * t)[:, None] * x.slopes,
             lambda g: [(i, g * ddy * t), (ti, g * dy)],
             [(0.5 * dddy * t, P, P), (ddy, T, P)],
@@ -380,7 +380,6 @@ class _TangentSweep(_Sweep):
             p_slopes,
             lambda g: [(x.index, g * yv), (y.index, g * xv)],
             [(1.0, Px, Py)],
-            xt * yv + xv * yt,
             x.t_slopes * yv[:, None]
             + y.slopes * xt[:, None]
             + x.slopes * yt[:, None]
@@ -404,7 +403,6 @@ class _TangentSweep(_Sweep):
             p_slopes,
             lambda g: [(i, g) for i in indices],
             (),
-            sum(x.t for x in terms),
             sum(x.t_slopes for x in terms),
             lambda g: [(i, g) for i in t_indices],
             (),
@@ -450,15 +448,14 @@ def _run_tangent(
     m = _load_matrices(model_size)
     Z = np.frombuffer(Z).reshape(2 * N_COLUMNS, n)
     X, active_of_X = np.ascontiguousarray(Z[:N_COLUMNS]), active[: len(active) // 2]
-    V = np.zeros((n, N_COLUMNS))  # Only along the active inputs, as the block's changes
-    V[:, active_of_X] = Z[N_COLUMNS:].T[:, active_of_X]
-    D_matrix = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
-    tangent = _multiply(V[:, :N_INPUTS] + V[:, N_INPUTS:] * D_matrix, m.select)
+    V = Z[N_COLUMNS:].T[
+        :, list(active_of_X)
+    ]  # Only along the active inputs, as the block's changes
     # The values and slopes are those of NeuralFoil's own run at X, which the block usually has already
     _, plain = newest_runs.get(
         X.tobytes(), n, model_size, active_of_X, D, needs_sweep=True
     )
-    recorder = functools.partial(_TangentSweep, tangent, plain.variables)
+    recorder = functools.partial(_TangentSweep, V, plain.variables)
     outputs, sweep = _run(X.tobytes(), n, model_size, active_of_X, D, recorder)
     slopes = np.concatenate([outputs.t_slopes, outputs.slopes], axis=1)
     return _Variable(outputs.t, slopes, outputs.t_index), sweep
