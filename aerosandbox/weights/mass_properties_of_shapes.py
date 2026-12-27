@@ -367,6 +367,15 @@ def _mass_properties_of_loft(
             f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
             "(if it has a volume), `areal_density`, or `linear_density`."
         )
+    return _mass_properties_from_moments([mass, *first_moments, xx, yy, zz, xy, yz, xz], origin)
+
+
+def _mass_properties_from_moments(moments: Sequence, origin) -> MassProperties:
+    """
+    The mass properties of a body from the integrals of the density times 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over
+    it, with (x, y, z) relative to the point `origin`.
+    """
+    mass, *first_moments, xx, yy, zz, xy, yz, xz = moments
     x, y, z = [first_moment / mass for first_moment in first_moments]
 
     return MassProperties(
