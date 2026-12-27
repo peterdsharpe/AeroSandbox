@@ -492,6 +492,21 @@ def test_guards_and_smooth_maximum_have_no_kink():
     )
 
 
+def test_second_derivative_in_sweep_of_an_unswept_wing():
+    """IPOPT's exact Hessian at an unswept wing, a usual first guess: an absolute value of the sweep set it to zero."""
+
+    def get_CL(sweep):
+        op_point = asb.OperatingPoint(velocity=30, alpha_deg=4)
+        return asb.AeroBuildup(make_wing_airplane(sweep=sweep), op_point).run()["CL"]
+
+    x = cas.MX.sym("x")
+    CL = to_casadi(get_CL(from_casadi(x, 0.0)))
+    hessian = float(cas.Function("h", [x], [cas.hessian(CL, x)[0]])(0.0))
+    step = 1e-3
+    difference = (get_CL(step) - 2 * get_CL(0.0) + get_CL(-step)) / step**2
+    assert hessian == pytest.approx(difference, rel=1e-3)
+
+
 def test_results_have_the_shape_of_the_operating_point():
     wing = asb.Wing(
         symmetric=True,
