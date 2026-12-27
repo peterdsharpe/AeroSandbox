@@ -838,8 +838,8 @@ def test_smooth_loft_derivatives():
 
         def grads(q, p):
             q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
-            torch.as_tensor(total(np.adopt(q), np.adopt(p))).backward()
-            return q.grad.numpy(), p.grad.numpy()
+            by_q, by_p = torch.autograd.grad(torch.as_tensor(total(np.adopt(q), np.adopt(p))), (q, p))
+            return by_q.numpy(), by_p.numpy()
 
         g_q, g_p = grads(q0, points)
         expected[make] = g_q, points, weights

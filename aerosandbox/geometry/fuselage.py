@@ -665,9 +665,10 @@ class Fuselage(AeroSandboxObject):
         loft_curve = self._curve_of_loft()
         if loft_curve is not None and any(loft_curve[1]):
             curved = [c and h for c, h in zip(loft_curve[1], has_length)]
+            shapes = xsecs.shape * np.ones(len(self.xsecs))
             for i in [i for i, c in enumerate(curved) if c]:  # Its shape is that of the cross-sections around it
                 for j in range(max(i - 1, 0), min(i + 3, len(self.xsecs))):
-                    difference = np.known_value(xsecs.shape[j] - xsecs.shape[i])
+                    difference = np.known_value(shapes[j] - shapes[i])
                     if difference is None or difference != 0:
                         raise NotImplementedError(
                             f"The signed distance of the smooth fuselage '{self.name}' needs the same shape in the "
@@ -680,7 +681,7 @@ class Fuselage(AeroSandboxObject):
                 curved,
                 _curve_coefficients(*loft_curve, len(self.xsecs) - 1),
                 np.concatenate(
-                    [xsecs.xyz_c, normals, up, xsecs.width[:, None] / 2, xsecs.height[:, None] / 2], axis=1
+                    [xsecs.xyz_c, normals, up, np.stack([xsecs.width, xsecs.height], axis=1) / 2], axis=1
                 ),
                 shared=True,
                 has_up=xsecs.xyz_up is not None,

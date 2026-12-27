@@ -520,14 +520,13 @@ def _search(
             ),
             axis=-1,
         )
-        entry = samples, a, b, spacing
-        if curve is not None:
-            entry = *entry, _curved_samples(curve, curves, *curve_values, lo, hi)
+        curved_entry = None if curve is None else _curved_samples(curve, curves, *curve_values, lo, hi)
+        entry = samples, a, b, spacing, curved_entry
     with _sample_lock:
         _sample_cache[key] = entry
         while len(_sample_cache) > 16:  # Of the last few geometries only
             del _sample_cache[next(iter(_sample_cache))]
-    samples, a, b, spacing = entry[:4]
+    samples, a, b, spacing, curved_entry = entry
     curved = onp.zeros(len(has_length), bool) if curve is None else curve.curved
     straight = has_length & ~curved
     ### (As products of matrices, (point, 3) by (3, section * piece * sample): this is most of the work)
@@ -548,8 +547,8 @@ def _search(
     )  # A step is a face; see below
     ### Only patches that can be closer than the closest sample need Newton's method (see `spacing`)
     reach = onp.min(sampled, axis=(1, 2))
-    if curve is not None:  # The same for curved patches, with the lines between samples at the same parameter
-        nodes = entry[4][2]
+    if curved_entry is not None:  # The same for curved patches, with the lines between samples at the same parameter
+        nodes = curved_entry[2]
         start, end = nodes[..., :-1, :].reshape(-1, 3), nodes[..., 1:, :].reshape(-1, 3)
         along_c = end - start
         over_c = points @ along_c.T - onp.sum(start * along_c, -1)
@@ -682,9 +681,9 @@ def _search(
 
     on_surface = a + w * along
     t_moves = onp.ones(len(t), bool)  # Whether t is free where it is not at an end (see `_curved_candidates()`)
-    if curve is not None:
+    if curved_entry is not None:
         found = _curved_candidates(
-            curve, curves, points, *curve_values, entry[4], d2_curved, reach, orientation, eps, is_open
+            curve, curves, points, *curve_values, curved_entry, d2_curved, reach, orientation, eps, is_open
         )
         mine = (i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves, t_moves)
         i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves, t_moves = (
