@@ -861,23 +861,27 @@ def _tees_at_vertices(matrix: Array, rows: list, members: list, tee_moves: dict,
         mask[on_rows], of_rows[on_rows] = 1.0, side
         masks.append(mask)
         sides.append(of_rows)
-    original = matrix
+    # The changes of all moves, as columns, and the column of the matrix that each goes to: added at once
+    changes, targets = [], []
     for a, i in enumerate(members):
         for b, j in enumerate(members):
             for vertex, weight, indices, weights, seen, side in tee_moves.get((i, j), []):
                 column, columns = rows[b][1] + vertex, rows[a][1] + indices
-                at_vertices, at_end = original[:, columns], original[:, column : column + 1]
+                at_vertices, at_end = matrix[:, columns], matrix[:, column : column + 1]
                 if kernel is not None:  # The end's vortex at i's vertices in y-z, and theirs at the end, each from its own x
                     assert vertices is not None  # (Given with `kernel`)
                     on_i, end = vertices[columns], vertices[column]
                     at_vertices = kernel(np.concatenate([tall(end[0] + 0 * on_i[:, 0]), on_i[:, 1:]], axis=1))
                     at_end = kernel(np.concatenate([on_i[:, :1], wide(end[1:]) + 0 * on_i[:, 1:]], axis=1))
-                change = weight * (at_vertices @ weights - original[:, column])
-                matrix = matrix + tall(masks[a] * change) * wide(onp.eye(n_columns)[column])
-                change = (at_end - original[:, columns]) * wide(weight * seen)
+                changes.append(tall(masks[a] * (weight * (at_vertices @ weights - matrix[:, column]))))
+                targets.append([column])
                 seen_by = masks[b] if side is None else masks[b] * (sides[b] == side)
-                matrix = matrix + (tall(seen_by) * change) @ onp.eye(n_columns)[columns]
-    return matrix
+                changes.append(tall(seen_by) * ((at_end - matrix[:, columns]) * wide(weight * seen)))
+                targets.append(list(columns))
+    if not changes:
+        return matrix
+    targets = onp.concatenate([onp.asarray(t, dtype=int) for t in targets])
+    return matrix + np.concatenate(changes, axis=1) @ onp.eye(n_columns)[targets]
 
 
 def _panel_sides(pn: "_WingPanels") -> onp.ndarray:
