@@ -103,6 +103,16 @@ def sides_starting_to_cross(opti, x):
     return crossing_sides(opti, x)
 
 
+def crossing_and_not_in_one_block(opti, x):
+    """Two airfoils in one block, of which only the second one's sides cross, as in `sides_starting_to_cross`."""
+    inputs = [cas.vertcat(x[i], x[18 + i]) for i in range(18)]
+    inputs += [4.0, 1e6, 9.0, 1.0, 1.0, *[0.0] * 9]
+    if kulfan_airfoil.is_in_optimization(inputs):
+        return _neuralfoil_block.evaluate_neuralfoil_fast(inputs, "xsmall")
+    aero = kulfan_airfoil._evaluate_neuralfoil(inputs, "xsmall")
+    return {key: aero[key] for key in _neuralfoil_block.OUTPUTS}
+
+
 def shape_and_flap(opti, x):
     airfoil = asb.KulfanAirfoil(
         lower_weights=x[:8],
@@ -200,6 +210,13 @@ CASES = {
     crossing_sides: np.r_[CROSSING_KULFAN, 4.0],
     # A confidence of about 0.4: the upper side higher by 0.11 times the class function
     sides_starting_to_cross: np.r_[CROSSING_KULFAN + 0.11 * (np.arange(18) < 8), 4.0],
+    crossing_and_not_in_one_block: np.r_[
+        naca2412.upper_weights,
+        naca2412.lower_weights,
+        naca2412.leading_edge_weight,
+        naca2412.TE_thickness,
+        CROSSING_KULFAN + 0.11 * (np.arange(18) < 8),
+    ],
     shape_and_flap: np.concatenate(
         [
             naca2412.lower_weights + rng.normal(0, 0.02, 8),

@@ -542,10 +542,8 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
 
     ### And for airfoils whose sides cross, see `neuralfoil._core.crossing_factor()`: the local thicknesses at the stations,
     # plus a tolerance, and the sum of the squares of those below zero, divided by the square of the standard deviation
-    m.thickness = (
-        scale @ _core.THICKNESS_MATRIX,
-        shift @ _core.THICKNESS_MATRIX + _core.CROSSING_TOLERANCE,
-    )
+    m.thickness = scale @ _core.THICKNESS_MATRIX, shift @ _core.THICKNESS_MATRIX
+    m.crossing_tolerance = _core.CROSSING_TOLERANCE
     # The factor is the exponential of that
     m.crossing = np.full(
         (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
@@ -663,18 +661,24 @@ def _run(
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
 
-    ### The factor of the confidence where the sides of the airfoil cross
-    thickness = s.linear(x, *m.thickness)
-    t, is_negative = thickness.value, thickness.value < 0
-    squares = s.elementwise(
-        thickness,
-        np.where(is_negative, t, 0.0) ** 2,
-        np.where(is_negative, 2 * t, 0.0),
-        np.where(is_negative, 2.0, 0.0),
-    )
-    e = s.linear(squares, m.crossing)
-    f = np.exp(e.value)
-    factor_minus_one = s.elementwise(e, np.expm1(e.value), f, f, f)
+    ### The factor of the confidence where the sides of the airfoil cross. Where no point has a local thickness below zero,
+    # the factor is exactly 1, and all its derivatives up to the third are exactly 0, so this leaves it out: the results
+    # are the same to the last bit, but take less time. The tangent sweeps repeat this run at the same inputs, so they
+    # make the same choice.
+    W, b = m.thickness
+    is_crossing = np.any(_multiply(x.value, W) + b < 0)
+    if is_crossing:
+        thickness = s.linear(x, W, b + m.crossing_tolerance)
+        t, is_negative = thickness.value, thickness.value < 0
+        squares = s.elementwise(
+            thickness,
+            np.where(is_negative, t, 0.0) ** 2,
+            np.where(is_negative, 2 * t, 0.0),
+            np.where(is_negative, 2.0, 0.0),
+        )
+        e = s.linear(squares, m.crossing)
+        f = np.exp(e.value)
+        factor_minus_one = s.elementwise(e, np.expm1(e.value), f, f, f)
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
@@ -707,11 +711,13 @@ def _run(
     )
     y[:, 4:6] += change
     outputs = s.elementwise(outputs, y, dy, ddy, dddy)
-    # The confidence times the factor of the crossing, as the change of the confidence by it
-    confidence = s.linear(outputs, m.confidence)
-    return s.add(
-        outputs, s.linear(s.multiply(confidence, factor_minus_one), m.confidence.T)
-    ), s
+    if (
+        is_crossing
+    ):  # The confidence times the factor, as the change of the confidence by it
+        confidence = s.linear(outputs, m.confidence)
+        change = s.multiply(confidence, factor_minus_one)
+        outputs = s.add(outputs, s.linear(change, m.confidence.T))
+    return outputs, s
 
 
 def _tensors(X: bytes, n: int, model_size: str, active: tuple, D: bytes) -> tuple:
