@@ -231,6 +231,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ### Initialize
         self.airplane = airplane
         airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
+        airplane._warn_of_upside_down_wings()  # Upright in AeroSandbox 5.0
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.verbose = verbose

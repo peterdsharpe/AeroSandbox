@@ -233,6 +233,11 @@ class Airplane(AeroSandboxObject):
             f"the airplane after changing its wings."
         )
 
+    def _warn_of_upside_down_wings(self) -> None:
+        """Warn of each wing that is upside down here, but not in AeroSandbox 5.0, see `Wing._warn_if_upside_down()`."""
+        for wing in self.wings:
+            wing._warn_if_upside_down()
+
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy whose reference values no longer follow the geometry in AeroSandbox 5.0, such as to deform it."""
         self._warn_if_references_changed()

@@ -869,3 +869,45 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
         assert opti.debug.value(symbolic, opti.initial()) == pytest.approx(
             np.array(get_values(*[2 * end for end in ends]), dtype=float), abs=1e-9
         )
+
+
+def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
+    """
+    A wing that is not symmetric and runs toward -y (or -z) is upside down here, but upright in AeroSandbox 5.0. With
+    twist, camber or a control surface, its results differ, so the first analysis of it warns. Given in the other
+    order, it is upright in both; with flipped signs as well, it gives the results of the first one.
+    """
+    from aerosandbox._version5 import Version5Warning
+
+    def make_wing(ys, twist=3.0, airfoil=Airfoil("naca0012"), zs=(0, 0)):
+        return Wing(
+            xsecs=[
+                WingXSec(xyz_le=[0, y, z], chord=0.1, twist_deg=twist, airfoil=airfoil)
+                for y, z in zip(ys, zs)
+            ]
+        )
+
+    def CL(wing):
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10)
+        ).run()["CL"]
+
+    wing = make_wing([0, -0.3])
+    with pytest.warns(Version5Warning, match="upside down") as caught:
+        CL_here = CL(wing)
+    assert len(caught) == 1 and caught[0].filename == __file__
+    upright = make_wing([-0.3, 0])
+    flipped = make_wing([-0.3, 0], -3.0, Airfoil("naca0012").scale(1, -1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        CL(wing)  # Once per wing
+        assert CL(upright) == pytest.approx(-CL_here, rel=1e-9) and CL_here < 0
+        assert CL(flipped) == pytest.approx(CL_here, rel=1e-9)
+        CL(make_wing([0, -0.3], twist=0))  # Nothing that differs
+        wing = make_wing([0, -0.3])
+        wing.symmetric = True
+        CL(wing)
+        opti = asb.Opti()
+        CL(make_wing([0, opti.variable(init_guess=-0.3)]))  # Can't tell
+    with pytest.warns(Version5Warning, match="toward -z"):  # A fin, drawn downward
+        CL(make_wing([0, 0], twist=0, airfoil=Airfoil("naca2412"), zs=(0, -0.3)))
