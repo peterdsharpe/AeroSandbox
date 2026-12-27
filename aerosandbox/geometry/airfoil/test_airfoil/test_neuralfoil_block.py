@@ -188,6 +188,32 @@ def derivatives_in_the_model(opti, x):
     }
 
 
+def derivatives_at_a_crossing(opti, x):
+    """
+    The same, for the confidence of an airfoil whose sides cross, as in `sides_starting_to_cross`, by the angle of attack
+    and the trailing-edge thickness, which changes the crossing.
+    """
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=CROSSING_KULFAN[:8] + 0.11,
+        lower_weights=CROSSING_KULFAN[8:16],
+        leading_edge_weight=CROSSING_KULFAN[16],
+        TE_thickness=x[1],
+    )
+    confidence = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[0], Re=1e6, model_size="xsmall"
+    )["analysis_confidence"]
+    return {
+        "forward": cas.jtimes(confidence, x, np.array([0.0, 1.0])),
+        "reverse": cas.gradient(confidence, x),
+    }
+
+
+def shape_derivatives_at_a_crossing(opti, x):
+    """And by all inputs of the shape, more than `_neuralfoil_block._MAX_ACTIVE_FOR_TENSORS`."""
+    confidence = crossing_sides(opti, x)["analysis_confidence"]
+    return {"forward": cas.jtimes(confidence, x, np.eye(19)[4])}
+
+
 rng = np.random.default_rng(0)
 naca2412 = asb.KulfanAirfoil("naca2412")
 # From NeuralFoil's tests: the lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord. This
@@ -234,6 +260,8 @@ CASES = {
     ),
     airplane: np.array([50.0, 3.0, 0.5, 5.0]),
     derivatives_in_the_model: np.array([3.0, 0.5]),
+    derivatives_at_a_crossing: np.array([4.0, CROSSING_KULFAN[17]]),
+    shape_derivatives_at_a_crossing: np.r_[CROSSING_KULFAN + 0.11 * (np.arange(18) < 8), 4.0],
     blended_airfoils: np.array([3.0, 0.8, 0.5]),
 }
 
