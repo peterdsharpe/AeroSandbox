@@ -84,6 +84,7 @@ It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and
 - **Static margin over a range of angles of attack:** `trim.get_static_margin(alpha_step_deg=2)` is `-ΔCm/ΔCL` between 2 degrees below and above the trim. At Reynolds numbers below about 100,000, lift curves can jump, and the local margin (`trim.static_margin`, unchanged) can change sign between nearby speeds.
 - **A variable equal to a formula:** `opti.variable(equal_to=formula)` adds a variable with the shape and value of the formula, and the constraint that they are equal. A result that many parts of a model share then makes a smaller problem: see the guide "Speed up a solve".
 - `asb.mass_properties_of_rod(mass, start, end)`: a slender rod between two points.
+- `asb.AeroSandboxFutureWarning`, the warning of 4.6 about what changes in version 5, stays as a class that nothing raises, so that filters of it written for 4.6 still work.
 
 ### What can change a model without an error
 

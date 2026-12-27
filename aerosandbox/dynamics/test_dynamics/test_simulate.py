@@ -111,6 +111,67 @@ def test_simulate_optimized_trajectory(dynamics_class):
     assert 1.8 < np.log2(coarse / fine) < 2.2
 
 
+@pytest.mark.parametrize("method, order", [("trapezoidal", 2), ("hermite_simpson", 4)])
+def test_simulate_interval_errors(method, order):
+    """
+    Push a block with drag from rest to rest. With the controls interpolated as `method` assumes, the end of the
+    simulation approaches the optimized one at the order of the method; the error of each interval, from its own start,
+    at one order more.
+    """
+
+    def add_forces(dyn, force):
+        dyn.add_force(Fx=force - dyn.u_e**2, axes="earth")
+
+    def get_errors(n_points):
+        time = np.linspace(0, 1, n_points)
+        opti = asb.Opti()
+        force = opti.variable(init_guess=0, n_vars=n_points)
+        dyn = asb.DynamicsPointMass1DHorizontal(
+            mass_props=asb.MassProperties(mass=1),
+            x_e=opti.variable(init_guess=time),
+            u_e=opti.variable(init_guess=1, n_vars=n_points),
+        )
+        add_forces(dyn, force)
+        dyn.constrain_derivatives(opti, time, method=method)
+        opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0])
+        opti.subject_to([dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
+        opti.minimize(
+            np.sum(np.integrate_discrete_intervals(force**2, time, method=method))
+        )
+        sol = opti.solve(verbose=False)
+
+        simulated = sol(dyn).simulate(
+            time, add_forces, {"force": sol(force)}, method=method
+        )
+        errors = simulated.interval_errors
+        # One for each interval, or for each group of three points of "hermite_simpson"
+        assert len(errors["x_e"]) == (n_points - 1) // (2 if order == 4 else 1)
+        return abs(simulated.x_e[-1] - 1), np.max(np.abs(errors["x_e"]))
+
+    (coarse, coarse_interval), (fine, fine_interval) = get_errors(11), get_errors(21)
+    assert order - 0.4 < np.log2(coarse / fine) < order + 0.4
+    assert order + 0.5 < np.log2(coarse_interval / fine_interval) < order + 1.3
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["forward_euler", "trapezoidal", "forward_simpson", "backward_simpson", "cubic"],
+)
+def test_simulate_follows_the_polynomial_of_the_method(method):
+    """
+    With a force alone, the speed is the integral of the force as the method takes it, also on an uneven grid, where
+    the solver once stepped over the short interval at the end. The force is a list, as users give it.
+    """
+    time = np.array([0, 0.81839827, 1.65540519, 2])
+    force = [1.09371719, 0.88239749, 0.08526672, 1.64013896]
+    dyn = asb.DynamicsPointMass1DHorizontal(mass_props=asb.MassProperties(mass=1))
+    simulated = dyn.simulate(
+        time, lambda dyn, F: dyn.add_force(Fx=F), {"F": force}, method=method
+    )
+    integrals = np.integrate_discrete_intervals(np.array(force), time, method=method)
+    assert simulated.u_e == pytest.approx(np.cumsum([0, *integrals]), abs=1e-7)
+
+
 def test_simulate_errors():
     def add_forces(dyn):
         dyn.add_force(Fx=np.sqrt(1 - dyn.x_e))
