@@ -31,7 +31,9 @@ class PropellerSlipstream(AeroSandboxObject):
       with one condition: the thrust and the torque are exactly those of `BladeElementMomentum` (the fluxes of momentum
       and angular momentum through the annuli). As the functions of fewer terms are among those of more, the error in
       that norm can only fall with more terms, towards zero (about as 1 / n_terms, the slowest near the hub and the
-      tip), so the profiles and the loads on a wing converge (see `n_terms`). Both profiles are about zero inside the
+      tip). So the profiles converge in that norm, and, as the interpolated values are continuous, also at each point;
+      the loads on a wing, which sees the profiles point by point, converge with them, but not monotonically (see
+      `n_terms`). Both profiles are about zero inside the
       hub, which carries no load, and exactly zero on the axis: the hub's vorticity is spread over the rise of Prandtl's
       hub loss, and no vortex lies on the axis. Each function, and so the field, is smooth (C^infinity) but at the
       slipstream's edge, where it has a continuous slope.
@@ -69,10 +71,9 @@ class PropellerSlipstream(AeroSandboxObject):
       only their mean), and no effect of the wing on the slipstream (it does not bend around the wing). The slipstream does
       not curve with the airplane's rotation.
 
-    * A prescribed jet in potential flow, as here, gives too much lift on a wing whose chord is large compared with the
-      propeller's radius, and near static thrust: against NACA TR 1263, the vortex lattice's lift slope is 6% too low
-      at Tc'' = 0.50 and 0.71, but 11% too high at Tc'' = 0.91 (V / (V + dV) = 0.3). See the guide on vortex lattices
-      and lifting lines.
+    * Against NACA TR 1263, the vortex lattice's lift slope is 6% too low at Tc'' = 0.50 and 0.71 and 11% too high at
+      Tc'' = 0.91 (V / (V + dV) = 0.3): a prescribed jet in potential flow gives too much lift near static thrust. See
+      the guide on vortex lattices and lifting lines.
 
     * Far away, rounding does not grow: ahead of the disk and on its axis, the field falls as 1 / distance^2, to 1e-8
       of the velocity at the disk at 1e4 radii.
@@ -124,7 +125,11 @@ class PropellerSlipstream(AeroSandboxObject):
             lattice): there, the lift that it adds and the rolling moment of its swirl are within 1% of their values
             with 120 terms, in cruise and near static thrust. With 10 terms, they can be 5% and 15% off; the lift slope of
             the wing of NACA TR 1263 behind its two propellers converges faster. The cost of the field grows about in
-            proportion to the number of terms: about 0.2 microseconds per point and term, on one core.
+            proportion to the number of terms: about 0.2 microseconds per point and term, on one core. Under
+            `jax.jit`, every step of the field's loops is compiled (the largest, Miller's recurrence, has 462 at 48
+            terms), and compiling the value and the gradient takes about 2 s with 8 terms, 4 s with 12, 11 s with 24
+            and 46 to 62 s with 48. Where that matters, use fewer terms, at a cost in convergence: with 24, the loads
+            above are within about 3% of their converged values, with 12 up to 17%.
         """
         if len(np.shape(results["thrust_per_length"])) != 1:
             raise ValueError(
@@ -359,7 +364,7 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, l
     + 1) lambda q_n. On the disk, where lambda = 0, dPsi/dz is the load behind it and its opposite ahead, if mu times the
     load is the sum of A_k q_2k'(0) P_2k(mu). This is the method of Conway (J. Fluid Mech. 297, 1995). For the load
     (1 - rho^2 / radius^2)^(3/2), A = (-1/5, -2/7, -3/35); its field agrees with a Biot-Savart integration of the vortex
-    rings of its wake to 1e-8.
+    rings of its wake to about 1e-11.
     """
     rho2, z, s = rho2 / radius**2, z / radius, s / radius  # For a disk of radius 1
     a = 1 - rho2 - s**2
@@ -373,7 +378,8 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, l
     ##### The q_n, to full relative precision: by the recurrence upwards near the disk, where its rounding errors grow by
     # (lambda + (1 + lambda^2)^(1/2))^2 = e^(2 asinh(lambda)) per order, and else by Miller's method, downwards from zero,
     # whose error falls by as much per order. The switch is where the first grow by e^10 up to the highest order (to about
-    # 1e-12); the second then start 18 / asinh(lambda) orders higher, to fall by e^-36 (to rounding).
+    # 1e-12); the second then start 18 / asinh(lambda) orders higher, to fall by e^-36 (to rounding). The field's value
+    # and slope step by about 1e-10 of themselves across it.
     order = 2 * len(coefficients) - 2
     growth = 10 / (2 * order + 1)
     switch = onp.sinh(growth)

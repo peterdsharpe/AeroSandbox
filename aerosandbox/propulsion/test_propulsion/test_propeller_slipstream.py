@@ -271,7 +271,7 @@ def test_profiles_converge(propeller):
 def test_loads_converge():
     """
     The lift that a propeller adds to a wing behind it, near static thrust, and the rolling moment of its swirl: with the
-    default number of terms, within 1% of those with twice as many (where they converge slowest, as the study shows).
+    default number of terms, within 1% of those with 120 (where they converge slowest, as the study shows).
     """
     wing = asb.Wing(
         symmetric=True,
@@ -291,7 +291,7 @@ def test_loads_converge():
         return np.array([aero["CL"], aero["Cl"]])
 
     without = asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=24).run()["CL"]
-    default, more = loads(), loads(n_terms=96)
+    default, more = loads(), loads(n_terms=120)
     default[0], more[0] = default[0] - without, more[0] - without
     assert default == pytest.approx(more, rel=0.01)
 
