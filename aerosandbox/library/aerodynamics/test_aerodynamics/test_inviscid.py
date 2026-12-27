@@ -133,12 +133,18 @@ def test_optimal_taper_ratio():
         )
         assert 0.96 < np.max(e) < 1
 
-    # Forward sweep: the reflection of the fit, with the same value and slope at zero sweep, and bounded
-    assert optimal_taper_ratio(sweep_deg=30) == 0.45 * np.exp(-0.0375 * 30)
-    assert optimal_taper_ratio(sweep_deg=-30) == pytest.approx(
-        0.45 * (2 - np.exp(-0.0375 * 30))
+    # Aft sweep: the fit of Nita & Scholz, bit for bit
+    aft = np.linspace(0, 90, 91)
+    assert np.all(optimal_taper_ratio(sweep_deg=aft) == 0.45 * np.exp(-0.0375 * aft))
+
+    # Forward sweep: it levels off, with the same value and slope at zero sweep, and nothing overflows
+    k = 0.45 * 0.0375
+    assert optimal_taper_ratio(sweep_deg=-10) == pytest.approx(
+        0.45 + 10 * k / (1 + 10 * k / 0.1)
     )
-    assert optimal_taper_ratio(sweep_deg=-1e6) == pytest.approx(0.9)
+    with np.errstate(over="raise", invalid="raise", divide="raise"):
+        assert optimal_taper_ratio(sweep_deg=-1e6) == pytest.approx(0.55, abs=1e-5)
+        assert optimal_taper_ratio(sweep_deg=1e6) == 0
     h = 1e-6
     for taper in [0.3, 1.0]:
         e = [
@@ -147,6 +153,22 @@ def test_optimal_taper_ratio():
         ]
         assert (e[1] - e[0]) / h == pytest.approx((e[2] - e[1]) / h, rel=1e-5)
         assert abs((e[2] - e[1]) / h) > 1e-3
+
+    # The span efficiency of forward-swept wings, relative to that at zero sweep, against a converged vortex-lattice
+    # method (straight quarter-chord line, NACA 0012), within the fit's largest error from 0 to -20 degrees (1.5%). The
+    # reflection of the fit about zero sweep is 7% off at taper 0.3.
+    for aspect_ratio, taper, sweep, e_ratio in [
+        (10, 0.3, -10, 0.9890),
+        (10, 0.3, -20, 0.9712),
+        (10, 1.0, -10, 1.0134),
+        (10, 1.0, -20, 1.0202),
+        (4, 0.2, -5, 0.9966),
+    ]:
+        e, e_0 = [
+            _inviscid_span_efficiency(taper, aspect_ratio, sweep_deg=s)
+            for s in (sweep, 0)
+        ]
+        assert e / e_0 == pytest.approx(e_ratio, rel=0.015)
 
 
 def test_CL_over_Cl():

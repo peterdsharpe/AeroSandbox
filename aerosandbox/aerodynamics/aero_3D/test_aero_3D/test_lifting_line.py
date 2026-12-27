@@ -977,7 +977,9 @@ def test_wing_that_ends_on_another_wing(get_other_wing):
         ).run()["CL"]
 
     CLs = [get_CL(y) for y in (1.95, 1.999999, 2, 2.000001, 2.05)]
-    assert max(CLs) - min(CLs) < 0.005
+    # With the smooth solid cores (`_get_solid_core_factor()`), the strut at the quarter chord changes CL by 0.0074 here
+    # (0.0022 with the kinked cores of Rankine vortices): the cost of a core without kinks.
+    assert max(CLs) - min(CLs) < 0.01
     assert CLs[2] == pytest.approx(get_CL(2, spanwise_resolution=16), rel=0.02)
 
 
@@ -1047,8 +1049,79 @@ def test_strut_to_the_tip_of_a_wing():
 
     CL = get_CL(0)
     assert CL == pytest.approx(get_CL(0, spanwise_resolution=16), rel=0.03)
+    # The joint fades smoothly as the gap opens, until 10% of the strut's chord (4 cm): CL by 0.9% at 3 cm
     for distance_from_tip in (0.002, 0.01, 0.03):
-        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.005)
+        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.01)
+
+
+def test_fin_is_fully_joined_near_a_cross_section_of_the_wing():
+    """
+    A fin that stands on the wing is joined to it in full, also near one of the wing's cross-sections, where two of its
+    sections are close (with a Lehmer mean of the sections, the joint dipped to 0.836 at 3.5 cm from it). The fin is not
+    symmetric, so it sees both halves of the wing, of which only one is under it.
+    """
+
+    def get_joint(y_fin, ys):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in ys],
+        )
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=[0.3, y_fin, z], chord=0.5, airfoil=airfoil)
+                for z in (0, 0.8)
+            ]
+        )
+        analysis = asb.LiftingLine(
+            airplane=asb.Airplane(wings=[wing, fin]),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5, beta_deg=3),
+            spanwise_resolution=4,
+        )
+        analysis.run()
+        return analysis._get_joints()[1, 0]
+
+    for y_fin in (1.95, 1.965, 2.0, 2.035):
+        assert get_joint(y_fin, (0, 2, 4)) == 1
+    assert get_joint(0, (0, 4)) == 1  # A fin at the root, which both halves see alike: counted once
+
+
+def test_strut_at_an_angle_between_a_strut_and_a_winglet():
+    """
+    Whether the offset between the lifting lines of two joined wings counts, as for a strut, or not, as for a winglet,
+    fades smoothly between angles of 60 and 90 degrees between them, with its derivatives: here at about 75 degrees.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_CL(y):
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                            for xyz_le, chord in xsecs
+                        ],
+                    )
+                    for xsecs in (
+                        [([0, 0, 1], 1), ([0, 4, 1], 1)],
+                        [([0.6, 0.3, 0], 0.3), ([0.6, y, 1], 0.3)],
+                    )
+                ]
+            ),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
+            spanwise_resolution=4,
+        ).run()["CL"]
+
+    step = 1e-6
+    for y0 in (0.55, 0.57):
+        expected = (get_CL(y0 + step) - get_CL(y0 - step)) / (2 * step)
+        opti = asb.Opti()
+        y = opti.variable(init_guess=y0)
+        assert opti.debug.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
+        y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(y), y)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
 
 
 def test_swept_winglet_as_a_wing_of_its_own():

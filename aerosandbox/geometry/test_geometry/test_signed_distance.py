@@ -1,5 +1,7 @@
 """`signed_distance()` of wings, fuselages, propulsors, and airplanes: positive outside, negative inside, in meters."""
 
+import warnings
+
 import numpy as onp
 import pytest
 
@@ -573,6 +575,13 @@ def _closed(rings):
     return points, faces
 
 
+def folds_over(folds: bool, section: int):
+    """Expect the warning that a wing's skin folds over in this section, if it does; else none."""
+    if not folds:
+        return warnings.catch_warnings(action="error")
+    return pytest.warns(UserWarning, match=f"folds over in section {section} ")
+
+
 @pytest.mark.parametrize("part", ["fuselage", "wing", "kinked wing"])
 def test_sign_against_a_mesh(part):
     if part == "fuselage":
@@ -608,15 +617,17 @@ def test_sign_against_a_mesh(part):
                 for xyz, chord, twist in sections
             ]
         )
-        rings = (
-            shape.mesh_body(chordwise_resolution=200, mesh_symmetric=False)[0]
-            .reshape(-1, len(sections), 3)
-            .transpose(1, 0, 2)
-        )
+        with folds_over(part == "kinked wing", 1):
+            rings = (
+                shape.mesh_body(chordwise_resolution=200, mesh_symmetric=False)[0]
+                .reshape(-1, len(sections), 3)
+                .transpose(1, 0, 2)
+            )
     mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
     lower, upper = mesh_points.min(axis=0), mesh_points.max(axis=0)
     points = onp.random.default_rng(2).uniform(lower - 0.1, upper + 0.1, (600, 3))
-    d = shape.signed_distance(points)
+    with folds_over(part == "kinked wing", 1):
+        d = shape.signed_distance(points)
     inside = _inside_mesh(points, mesh_points, faces)
     clear = onp.abs(d) > 2e-3  # Both are approximations of the same surface
     assert onp.all((d < 0)[clear] == inside[clear])
@@ -646,12 +657,13 @@ def test_sign_beside_folds_of_a_subdivided_wing():
             [1.07473, -1.99279, 0.3233],
         ]
     )  # Behind the crease's trailing edge, and beside it
-    rings = (
-        wing.mesh_body(chordwise_resolution=40, mesh_symmetric=False)[0]
-        .reshape(-1, len(wing.xsecs), 3)
-        .transpose(1, 0, 2)
-    )
-    d = wing.signed_distance(points)
+    with folds_over(True, 384):  # Beside the crease: the first of the third section's 192 pieces
+        rings = (
+            wing.mesh_body(chordwise_resolution=40, mesh_symmetric=False)[0]
+            .reshape(-1, len(wing.xsecs), 3)
+            .transpose(1, 0, 2)
+        )
+        d = wing.signed_distance(points)
     assert not onp.any(_inside_mesh(points, *_closed(onp.asarray(rings, float))))
     assert d == pytest.approx([0.5364, 0.9509, 0.0053], abs=1e-3)
 
@@ -977,39 +989,70 @@ def test_smooth_loft_finds_the_closest_point():
             ]
         ],
     )
-    in_the_bend = onp.array([[0.93515546, 2.00560421, 0.03380843]])  # Was 4.98e-3
-    assert c_wing.signed_distance(in_the_bend) == pytest.approx(
-        c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
-    )
-    ### Behind a corner of the trailing-edge face, where the surface does not move with p (was 4.7035e-3); and inside,
-    ### closest to the inner skin of the bend, which runs backward through the planes of the cross-sections there
-    ### (was +0.060349): the values of a brute-force search of the surface, to which the pieces converge
-    behind, inside = onp.array([[1.0897, -2.0411, 0.0204]]), onp.array([[0.61757223, 1.94008026, 0.00019449]])
-    assert c_wing.signed_distance(behind) == pytest.approx([4.4860e-3], abs=2e-7)
-    assert c_wing.signed_distance(inside) == pytest.approx([-0.060349], abs=2e-6)
-    blended = asb.Wing(
+    ### Their bends fold the pieces of this C-wing and this winglet, which the signed distances warn of (see
+    ### `Wing._check_folds()`), but they are the distances to the surfaces
+    with pytest.warns(UserWarning, match="folds over"):
+        in_the_bend = onp.array([[0.93515546, 2.00560421, 0.03380843]])  # Was 4.98e-3
+        assert c_wing.signed_distance(in_the_bend) == pytest.approx(
+            c_wing.subdivide_sections(128).signed_distance(in_the_bend), abs=5e-6
+        )
+        ### Behind a corner of the trailing-edge face, where the surface does not move with p (was 4.7035e-3); and
+        ### inside, closest to the inner skin of the bend, which runs backward through the planes of the cross-sections
+        ### there (was +0.060349): the values of a brute-force search of the surface, to which the pieces converge
+        behind, inside = onp.array([[1.0897, -2.0411, 0.0204]]), onp.array([[0.61757223, 1.94008026, 0.00019449]])
+        assert c_wing.signed_distance(behind) == pytest.approx([4.4860e-3], abs=2e-7)
+        assert c_wing.signed_distance(inside) == pytest.approx([-0.060349], abs=2e-6)
+        blended = asb.Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca2410"))
+                for le, c, twist in [([0, 0, 0], 1, 2), ([0.2, 1.5, 0], 0.8, 0), ([0.35, 1.9, 0.1], 0.6, -1),
+                                     ([0.45, 2, 0.4], 0.4, -2), ([0.55, 2, 0.7], 0.3, -2)]
+            ],
+        )
+        assert blended.signed_distance([[0.95324417, 1.88510792, 0.10231083]]) == pytest.approx(
+            [8.7916e-4], abs=2e-8
+        )  # Was -1.0570e-3
+        ### A long interval that bends back inward after a short one: points on the surface (vertices of its pieces)
+        tight = asb.Wing(
+            symmetric=True,
+            loft="smooth",
+            xsecs=[
+                asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca0008"))
+                for le, c, twist in [([0, 0, 0], 1, 2), ([0.1, 2, 0], 0.8, 0), ([0.15, 2.05, 0.05], 0.6, 0), ([0.2, 1.2, 0.6], 0.4, -3)]
+            ],
+        )
+        on_tight = onp.array([[0.33503718, -2.02948538, 0.04208622], [0.8965, -2.0042, -0.0006]])  # Were -2.2e-3, -1.8e-3
+        assert onp.all(onp.abs(tight.signed_distance(on_tight)) < 3e-5)
+
+
+def test_smooth_loft_with_a_curved_root_is_cut_as_its_pieces():
+    """
+    A symmetric smooth wing that curves at its root is cut there by the plane of symmetry as its straight pieces
+    (`mesh_body()`) are, over the first of them: its root lies on y = 0, and the halves meet.
+    """
+    airfoil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(
         symmetric=True,
         loft="smooth",
         xsecs=[
-            asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca2410"))
-            for le, c, twist in [([0, 0, 0], 1, 2), ([0.2, 1.5, 0], 0.8, 0), ([0.35, 1.9, 0.1], 0.6, -1),
-                                 ([0.45, 2, 0.4], 0.4, -2), ([0.55, 2, 0.7], 0.3, -2)]
+            asb.WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil)
+            for xyz, chord, twist in [([0, 0, 0], 1.0, 3), ([0.1, 1.0, 0.35], 0.8, 1), ([0.3, 2.0, 0.6], 0.5, -1)]
         ],
     )
-    assert blended.signed_distance([[0.95324417, 1.88510792, 0.10231083]]) == pytest.approx(
-        [8.7916e-4], abs=2e-8
-    )  # Was -1.0570e-3
-    ### A long interval that bends back inward after a short one: points on the surface (vertices of its pieces)
-    tight = asb.Wing(
-        symmetric=True,
-        loft="smooth",
-        xsecs=[
-            asb.WingXSec(xyz_le=le, chord=c, twist_deg=twist, airfoil=K("naca0008"))
-            for le, c, twist in [([0, 0, 0], 1, 2), ([0.1, 2, 0], 0.8, 0), ([0.15, 2.05, 0.05], 0.6, 0), ([0.2, 1.2, 0.6], 0.4, -3)]
-        ],
-    )
-    on_tight = onp.array([[0.33503718, -2.02948538, 0.04208622], [0.8965, -2.0042, -0.0006]])  # Were -2.2e-3, -1.8e-3
-    assert onp.all(onp.abs(tight.signed_distance(on_tight)) < 3e-5)
+    pieces = wing.subdivide_sections(4)
+    root = onp.asarray(pieces.mesh_body(mesh_symmetric=False)[0], float)[:: len(pieces.xsecs)]
+    assert root[:, 1] == pytest.approx(0, abs=1e-15)
+    ### (The pieces' root is cut along the first piece, the curve's along its tangent: they differ by their sag)
+    assert wing.signed_distance(root) == pytest.approx(0, abs=5e-4)
+    assert wing.signed_distance(root * [1, -1, 1]) == pytest.approx(wing.signed_distance(root), abs=1e-15)
+    points = onp.random.default_rng(0).uniform([-0.05, -0.05, -0.15], [1.05, 0.05, 0.15], (300, 3))
+    d, d_pieces = wing.signed_distance(points), pieces.signed_distance(points)
+    assert d == pytest.approx(d_pieces, abs=2e-3)  # Their sag
+    clear = onp.abs(d_pieces) > 2e-3
+    assert onp.all((d < 0)[clear] == (d_pieces < 0)[clear])
+    assert wing.volume() == pytest.approx(pieces.volume(), rel=2e-3)
 
 
 def test_smooth_loft_sag_bounds(monkeypatch):

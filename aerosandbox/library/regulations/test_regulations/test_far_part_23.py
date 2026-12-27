@@ -354,7 +354,8 @@ def test_flight_envelope_is_smooth_where_stall_starts_to_limit_gusts(init_guess)
 def test_flight_envelope_cases_hold_their_branches_in_an_optimization():
     """
     In an optimization, each case keeps the branch of the envelope that it is on at the initial
-    guess, which is smooth, at least the true load factor, and equal to it while it stays.
+    guess, which is smooth, at least the true load factor, and equal to it while it stays. The solve
+    warns when the branch at the solution is another one.
     """
 
     def get_envelope(CL_max) -> dict:
@@ -377,7 +378,8 @@ def test_flight_envelope_cases_hold_their_branches_in_an_optimization():
         CL_max = opti.variable(init_guess=start)
         cases = get_envelope(CL_max)["n_max_cases"]
         opti.subject_to(CL_max == end)
-        sol = opti.solve(verbose=False)
+        with pytest.warns(UserWarning, match="gust load factor at V_C or the stall line"):
+            sol = opti.solve(verbose=False)
         held = {name: sol(n) for name, n in cases.items()}
         exact = get_envelope(end)
         for name, n in exact["n_max_cases"].items():
@@ -433,6 +435,17 @@ def test_limit_load_factors_match_regulation():
         )
     with pytest.raises(ValueError, match="category"):
         limit_load_factors(1000, "experimental")
+
+
+def test_limit_load_factors_warn_when_the_held_minimum_is_the_other_one():
+    """In an optimization, 3.8 is held from a light initial guess; the solve warns that the formula is lower at 7000 lb."""
+    opti = asb.Opti()
+    weight = opti.variable(init_guess=3000)
+    positive, _ = limit_load_factors(weight * u.lbm)
+    opti.subject_to(weight == 7000)
+    with pytest.warns(UserWarning, match="positive limit load factors"):
+        sol = opti.solve(verbose=False)
+    assert sol(positive) == pytest.approx(3.8)
 
 
 if __name__ == "__main__":

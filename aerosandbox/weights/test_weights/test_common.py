@@ -492,6 +492,16 @@ def _run_propeller():
     return analysis
 
 
+def _run_rotor_noise():
+    noise = asb.RotorNoise(
+        _run_propeller(),
+        observer_positions=np.array([[1.0, 0, 1], [0, 0.5, 2]]),
+        n_harmonics=3,
+    )
+    noise.results = noise.run()
+    return noise
+
+
 def _make_slipstream():
     op_point = asb.OperatingPoint(velocity=10)
     propeller = _make_propeller()
@@ -613,6 +623,7 @@ _EXAMPLES = {
     "Propeller": _make_propeller,
     "PropellerSlipstream": _make_slipstream,
     "PropellerXSec": lambda: _make_propeller().xsecs[0],
+    "RotorNoise": _run_rotor_noise,
     "Propulsor": lambda: asb.Propulsor(radius=2),
     "Frame": lambda: asb.Frame([1, 0, 0], axis="y", angle_deg=5, on=asb.On(1)),
     "On": lambda: asb.On(0.5, 0.25, "upper"),
@@ -697,12 +708,19 @@ def test_save_every_class(name, tmp_path):
     y.save(tmp_path / "y.asb", verbose=False)
     assert (tmp_path / "x.asb").read_text() == (tmp_path / "y.asb").read_text()
 
-    if isinstance(x, asb.ImplicitAnalysis):  # The optimization environment is not saved
-        for key in ("_opti", "sol"):
-            x.__dict__.pop(key, None)
-            y.__dict__.pop(key, None)
+    for analysis in [*_implicit_analyses(x), *_implicit_analyses(y)]:
+        for key in ("_opti", "sol"):  # The optimization environment is not saved
+            analysis.__dict__.pop(key, None)
     if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
         assert x == y
+
+
+def _implicit_analyses(x) -> list:
+    """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
+    if not isinstance(x, asb.AeroSandboxObject):
+        return []
+    inner = [a for v in x.__dict__.values() for a in _implicit_analyses(v)]
+    return [x, *inner] if isinstance(x, asb.ImplicitAnalysis) else inner
 
 
 def _parts_that_can_change(x, found: dict | None = None) -> dict:

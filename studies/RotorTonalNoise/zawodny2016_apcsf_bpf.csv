@@ -1,0 +1,13 @@
+# Blade passing tone of an APC 11x4.7 SF rotor (2 blades) in hover: SPL [dB re 20 uPa] at 1.905 m from the hub,
+# at elevation angles theta from the rotor's plane, positive above it (upstream: the rotor's thrust points up).
+# Measured thrusts: 0.642, 0.903 and 1.246 lbf at 3600, 4200 and 4800 rpm (Fig. 7 of the paper).
+# Digitized from the symbols of Fig. 16(a) of: Zawodny, Boyd and Burley, "Acoustic Characterization and Prediction of
+# Representative, Small-Scale Rotary-Wing Unmanned Aircraft System Components", AHS 72nd Annual Forum, 2016.
+# NASA NTRS 20160009054, https://ntrs.nasa.gov/citations/20160009054 (Work of the US Government, public use permitted).
+# Digitized by AeroSandbox, 2026-12-27; reading error about 0.2 dB, besides the measurement uncertainty of the paper.
+theta_deg,SPL_3600rpm,SPL_4200rpm,SPL_4800rpm
+45,40.9,42.9,49.1
+22.5,45.1,48.2,53.6
+0,47.0,50.8,56.4
+-22.5,46.6,51.8,57.0
+-45,41.9,49.0,54.4

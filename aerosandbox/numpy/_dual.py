@@ -333,6 +333,37 @@ FLAT = {
 }  # fmt: skip
 
 
+# Functions whose slope can be infinite or NaN where their inputs are finite, as that of `np.sqrt()` at 0, or that of
+# `np.exp()` above about 709, where it overflows. Only these pay for `_slope()` and `_times()`; the others multiply as they
+# are.
+SINGULAR = {
+    np.sqrt, np.cbrt, np.arcsin, np.arccos, np.arccosh, np.arctanh, np.log, np.log2, np.log10, np.log1p, np.reciprocal,
+    np.divide, np.power, np.float_power, np.arctan2, np.hypot, np.remainder, np.fmod,
+    np.exp, np.exp2, np.expm1, np.sinh, np.cosh, np.ldexp,
+}  # fmt: skip
+
+
+def _times(tangent, slope):
+    """
+    The tangent times the slope of a function. Where the slope is infinite or NaN, as that of `np.sqrt()` at 0, a zero
+    tangent stays zero, as CasADi's structural zeros do: so `sqrt(b**2) + a` has the derivative 1 in `a` at b = 0.
+
+    A tangent that is zero only at that point counts as no change too, as `2 * x` at x = 0: there the result is 0 where the
+    engine gives NaN, as for `sqrt(2 * x**2)` at a kink, and 0 for `cbrt(x**3)`, whose derivative is 1. Numbers carry no
+    structure that could tell the two apart.
+    """
+    if np.isfinite(slope).all():  # (A method is faster than `np.all()` on small arrays)
+        return tangent * slope
+    with np.errstate(invalid="ignore", over="ignore"):
+        return np.where(tangent == 0, 0.0, tangent * slope)
+
+
+def _slope(rule, *args):
+    """A rule's slope, without NumPy's warning where it is infinite or NaN: `_times()` takes care of those."""
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return rule(*args)
+
+
 def apply_ufunc(ufunc, inputs, kwargs):
     rules = UFUNCS.get(ufunc)
     if rules is None:
@@ -343,6 +374,8 @@ def apply_ufunc(ufunc, inputs, kwargs):
         rule = rules[0]
         if not callable(rule):
             return Dual(y, x.tangent if rule == 1.0 else x.tangent * rule)
+        if ufunc in SINGULAR:
+            return Dual(y, _times(x.tangent, _slope(rule, y, x.value)))
         return Dual(y, x.tangent * rule(y, x.value))
     a, b = inputs
     a_value = a.value if type(a) is Dual else a
@@ -360,6 +393,8 @@ def apply_ufunc(ufunc, inputs, kwargs):
                 continue
             if rule != 1.0:
                 t = t * rule
+        elif ufunc in SINGULAR:
+            t = _times(t, _slope(rule, y, a_value, b_value))
         else:
             t = t * rule(y, a_value, b_value)
         tangent = t if tangent is None else tangent + t

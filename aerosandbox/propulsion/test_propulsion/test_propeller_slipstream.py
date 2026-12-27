@@ -1,7 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
-from aerosandbox.propulsion.propeller_slipstream import _cap
+from aerosandbox.propulsion.propeller_slipstream import _field, _field_of_profiles, _orthonormal, _recurrence
 import pytest
 
 
@@ -32,18 +32,46 @@ def _ring(r, z, a, z_ring):
     return axial, radial
 
 
-def _exact_cap(rho2, z, radius=1.0):
-    """The linearized solution without the disk's depth: s = |z| (and not zero, for z / s)."""
-    return _cap(np.asarray(rho2), np.asarray(z), np.maximum(np.abs(z), 1e-300), radius)
+CAP = [-1 / 5, -2 / 7, -3 / 35]  # The field of the load (1 - x)^(3/2), x = rho^2 / R^2
 
 
-def test_load_against_biot_savart():
+def _cap(rho2, z, s, radius):
+    return _field(rho2, z, s, radius, CAP, np.maximum(1 - rho2 / radius**2, 0) ** 1.5)
+
+
+def _profile(x, n, n_terms=8):
+    """The axial profile n of `n_terms`, x (1 - x)^(3/2) J_n(x), and the coefficients of its field."""
+    J = _orthonormal(np.where(x < 1, x, 1), _recurrence(n_terms, 2))[n]
+    return x * np.maximum(1 - x, 0) ** 1.5 * J, list(_field_of_profiles(n_terms)[1][n])
+
+
+def _exact_cap(rho2, z, radius=1.0, n=None):
     """
-    The linearized vortex system of the load (1 - a^2)^(3/2): rings on cylinders of every radius a < 1 from z = 0
-    downstream, of the azimuthal vorticity -du/da of the far wake u = 2 (1 - a^2)^(3/2), integrated directly. With a =
-    sin(t), the vorticity per unit of t is 6 sin(t) cos(t)^2.
+    The linearized solution without the disk's depth: s = |z| (and not zero, for z / s). Of the load (1 - x)^(3/2), or of
+    the highest profile of 8 terms.
+    """
+    rho2, z = np.asarray(rho2), np.asarray(z)
+    s = np.maximum(np.abs(z), 1e-300)
+    if n is None:
+        return _cap(rho2, z, s, radius)
+    load, coefficients = _profile(rho2 / radius**2, n)
+    return _field(rho2, z, s, radius, coefficients, load)
+
+
+@pytest.mark.parametrize("n", [None, 7])
+def test_load_against_biot_savart(n):
+    """
+    The linearized vortex system of a load L(a): rings on cylinders of every radius a < 1 from z = 0 downstream, of the
+    azimuthal vorticity -du/da of the far wake u = 2 L(a), integrated directly. With a = sin(t), the vorticity per unit
+    of t is -2 dL/dt: for L = (1 - a^2)^(3/2), 6 sin(t) cos(t)^2; for the highest profile of 8 terms (of order 20 in mu),
+    by a complex step.
     """
     from scipy import integrate
+
+    def vorticity(t):
+        if n is None:
+            return 6 * np.sin(t) * np.cos(t) ** 2
+        return -2 * np.imag(_profile(np.sin(t + 1e-30j) ** 2, n)[0]) / 1e-30
 
     def biot_savart(r, z, component):
         def along_z(t):
@@ -53,12 +81,12 @@ def test_load_against_biot_savart():
             # Beyond z + 20, the rings' field is that of dipoles, which decays as 1 / distance^3
             near = integrate.quad(ring, 0, max(z, 0) + 20, points=[z] if z > 0 else None, epsabs=1e-10, limit=100)
             far = integrate.quad(lambda s: ring(max(z, 0) + 20 / s) * 20 / s**2, 0, 1, epsabs=1e-10)
-            return 6 * np.sin(t) * np.cos(t) ** 2 * (near[0] + far[0])
+            return vorticity(t) * (near[0] + far[0])
 
         return integrate.quad(along_z, 0, np.pi / 2, points=[np.arcsin(r)] if r < 1 else None, epsabs=1e-9)[0]
 
     for r, z in [(0.3, 0.2), (0.5, 0.0), (1.4, -0.3), (0.99, 0.01)]:
-        axial, radial = _exact_cap(r**2, z)
+        axial, radial = _exact_cap(r**2, z, n=n)
         assert axial == pytest.approx(biot_savart(r, z, 0), abs=1e-8)
         assert radial * r == pytest.approx(biot_savart(r, z, 1), abs=1e-8)
 
@@ -168,25 +196,113 @@ def _widths(propeller, results):
 
 def test_field_is_smooth(propeller):
     """
-    No kink, where one could hide: across the disk's plane (inside, outside, and at the edge), across the edges of the
-    loads and of the slipstream downstream, and on the axis, also at an angle of attack (Coleman's skew).
+    No kink, where one could hide: across the disk's plane (inside, outside, and at the edge), across the slipstream's
+    edge downstream, at the hub's radius, and on the axis, also at an angle of attack (Coleman's skew).
     """
     slipstream, results = _analyze(propeller, 10.0, alpha_deg=8)
     center, radius = np.array(propeller.xyz_c), propeller.radius
-    r = results["r"]
-    n = len(r)
-    edges = (r + _widths(propeller, results) / 2)[
-        np.round((np.arange(slipstream.n_terms) + 1) * n / slipstream.n_terms).astype(int) - 1
-    ]
-    points = [(z, y) for z in (0.0, 1e-3) for y in (0.0, 0.5 * radius, radius, 1.2 * radius, *edges)]
+    hub = propeller.xsecs[0].radius
+    points = [(z, y) for z in (0.0, 1e-3) for y in (0.0, hub, 0.5 * radius, radius, 1.2 * radius)]
     for z, y in points:
         # At an angle of attack, the slipstream's axis rises; the edges are found along y, which stays square to it
         point = center + [z, 0, 0] + [0, y, 0]
         jacobians = [jacobian_of(slipstream, point + step) for step in (-1e-12 * np.eye(3)[[0, 1]], 1e-12 * np.eye(3)[[0, 1]])]
         assert np.all(np.isfinite(jacobians[0]))
-        # A kink would differ by about the slope itself; at the edges, the loads' curvature is infinite (C^1, not C^2),
+        # A kink would differ by about the slope itself; at the edge, the profiles' curvature is infinite (C^1, not C^2),
         # which gives about sqrt(1e-12 / R) of it
         assert jacobians[0] == pytest.approx(jacobians[1], abs=1e-3 * np.max(np.abs(jacobians[0]))), (z, y)
+
+
+@pytest.mark.parametrize("n_terms", [8, 48])
+def test_legendre_functions_blend_smoothly(n_terms):
+    """
+    The q_n come from the recurrence upwards for small lambda and from Miller's method for larger, blended by a
+    C^infinity step in between; on the axis, lambda = |z| / R. At the blend's ends and middle, and at the old switch,
+    the field and its slope have no step: their differences across +-d shrink in proportion to d, to rounding.
+    """
+    order = 2 * n_terms + 4
+    upper = np.log(1e-12 / np.finfo(float).eps) / (2 * order + 1)
+    n = n_terms - 1
+
+    def field(point):
+        x, y, z = point[..., 0], point[..., 1], point[..., 2]
+        load, coefficients = _profile(x**2 + y**2, n, n_terms)
+        axial, radial = _field(x**2 + y**2, z, np.abs(z), 1.0, coefficients, load)
+        return np.stack([radial * x, radial * y, axial], axis=-1)
+
+    # The blend's lower end and middle, where the field near the disk loses a few digits to rounding, its upper end, and
+    # the old switch, where a step of 1e-14 of the slope would fail
+    for k, rounding in [(0.5, 1e-9), (0.75, 1e-10), (1, 1e-12), (10 / np.log(1e-12 / np.finfo(float).eps), 1e-12)]:
+        lam = np.sinh(k * upper)
+        for side in (1, -1):
+            for f in (field, lambda p: jacobian_of(field, p)):
+                scale = np.max(np.abs(f(np.array([0.0, 0, side * lam]))))
+                wide, narrow = (
+                    f(np.array([0.0, 0, side * lam * (1 + d)])) - f(np.array([0.0, 0, side * lam * (1 - d)]))
+                    for d in (1e-9, 1e-11)
+                )
+                assert 100 * narrow == pytest.approx(wide, abs=rounding * scale), (k, side)
+
+
+def test_profiles_converge(propeller):
+    """
+    The profiles are projections on functions of which those of fewer terms are among those of more, so their error
+    can only fall with more terms, in the norm of the projection: the kinetic energy of the far wake, of u^2 and of
+    (K / r)^2 over the disk's area. It falls to a few percent of the profiles' own.
+    """
+    slipstream, results = _analyze(propeller, 10.0)
+    density = asb.Atmosphere().density()
+    radius, hub = propeller.radius, propeller.xsecs[0].radius
+    mass_flow = 2 * np.pi * results["r"] * density * results["velocity"] * np.sind(results["phi_deg"])
+    nodes = np.concatenate([[0, (hub / radius) ** 2], (results["r"] / radius) ** 2, [1]])
+    targets = [  # The annuli's values at the disk, interpolated linearly in x, from zero at the hub and the tip
+        np.interp(x := (np.arange(20000) + 0.5) / 20000, nodes, np.concatenate([[0, 0], values, [0]]))
+        for values in (
+            propeller.n_blades * results["thrust_per_length"] / mass_flow / 2,
+            propeller.n_blades * results["torque_per_length"] / mass_flow,
+        )
+    ]
+    side = np.array([0, np.cos(0.3), np.sin(0.3)])
+    around = np.cross([-1.0, 0, 0], side)
+    errors = []
+    for n_terms in (2, 4, 8, 16, 32, 48):
+        disk = asb.PropellerSlipstream(propeller, slipstream.op_point, results, n_terms=n_terms)(
+            np.array(propeller.xyz_c) + np.outer(x**0.5 * radius, side)
+        )
+        u, K = disk[:, 0], 2 * x**0.5 * radius * (disk @ around)  # At the disk, half the swirl
+        errors.append([np.mean((u - targets[0]) ** 2), np.mean((K - targets[1]) ** 2 / x)])
+    errors = np.array(errors) ** 0.5
+    assert np.all(np.diff(errors, axis=0) <= 1e-9 * errors[0])
+    scales = [np.mean(targets[0] ** 2) ** 0.5, np.mean(targets[1] ** 2 / x) ** 0.5]
+    assert np.all(errors[-1] < 0.03 * np.array(scales))
+
+
+def test_loads_converge():
+    """
+    The lift that a propeller adds to a wing behind it, near static thrust, and the rolling moment of its swirl: with the
+    default number of terms, within 1% of those with 120 (where they converge slowest, as the study shows).
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=asb.Airfoil("naca0012")),
+            asb.WingXSec(xyz_le=[0.05, 1.0, 0], chord=0.2, airfoil=asb.Airfoil("naca0012")),
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=4, alpha_deg=4)
+    propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0])
+    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=6000, radial_resolution=4).run()
+
+    def loads(**kwargs):
+        slipstream = asb.PropellerSlipstream(propeller, op_point, results, **kwargs)
+        aero = asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=24, added_velocity=slipstream).run()
+        return np.array([aero["CL"], aero["Cl"]])
+
+    without = asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=24).run()["CL"]
+    default, more = loads(), loads(n_terms=120)
+    default[0], more[0] = default[0] - without, more[0] - without
+    assert default == pytest.approx(more, rel=0.01)
 
 
 def test_results_of_another_propeller_fail(propeller):
@@ -238,6 +354,7 @@ def test_skew_at_incidence(propeller):
         assert above != pytest.approx(slipstream(center + [z, 0, 0] - offset * up)[0], rel=1e-2)
 
 
+N_TERMS = 12  # Of the libraries' tests, which check the arithmetic: fewer than the default, as JAX compiles each step
 POINTS = np.array(
     [[0.15, 0.43, -0.05], [0.4, 0.33, 0.02], [0.1, 0.4, -0.05], [0.7, 0.52, 0.1], [-0.2, 0.45, 0.0]]
 )  # Behind, beside, on the axis, at the edge, ahead of the disk
@@ -252,7 +369,7 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
 
     def objective(points, thrust_per_length):
         loaded = asb.PropellerSlipstream(
-            propeller, slipstream.op_point, {**results, "thrust_per_length": thrust_per_length}
+            propeller, slipstream.op_point, {**results, "thrust_per_length": thrust_per_length}, n_terms=N_TERMS
         )
         return np.sum(np.multiply(loaded(points), WEIGHTS))
 
@@ -282,7 +399,7 @@ def test_values_and_derivatives_in_opti(propeller):
 
     def objective(rpm, **kwargs):
         results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=rpm, **kwargs).run()
-        return np.sum(asb.PropellerSlipstream(propeller, op_point, results)(POINTS) * WEIGHTS)
+        return np.sum(asb.PropellerSlipstream(propeller, op_point, results, n_terms=N_TERMS)(POINTS) * WEIGHTS)
 
     opti = asb.Opti()
     rpm = opti.variable(init_guess=6000)
@@ -334,7 +451,7 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
     left = run([mirrored])
     pair = run([asb.Group(parts=[propeller], symmetric=True)])
 
-    assert right["CL"] > 1.05 * without["CL"]
+    assert right["CL"] > 1.04 * without["CL"]
     assert left["CL"] == pytest.approx(right["CL"], rel=1e-10)
     for key in ("CY", "Cl", "Cn"):
         assert left[key] == pytest.approx(-right[key], rel=1e-8, abs=1e-12)

@@ -511,6 +511,34 @@ def test_a_value_for_one_solve_holds_only_for_it():
         assert sol.sensitivity_report()["parameters"][0]["value"] == value
 
 
+def test_held_choices_are_made_where_the_solver_starts():
+    """
+    `hold()` chooses at the initial guess as it is now, also for formulas made before `set_initial()`. If the initial guess
+    changes after the choice, the solve warns before it starts, and only once for each change.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    y = 2 * x
+    opti.set_initial(x, -1.0)
+    assert not hold(lambda y: y > 0, y, message="whether 2x is positive")
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    assert hold(lambda y: y > 0, 2 * x, message="whether 2x is positive")
+    opti.minimize((x - 1) ** 2)
+    opti.set_initial(x, -1.0)
+    with pytest.warns(UserWarning, match="whether 2x is positive. The model was built") as caught:
+        opti.solve(verbose=False)
+    assert caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        opti.solve(verbose=False)  # At the solution, x = 1: the same choice
+        opti.set_initial(x, 2.0)
+        opti.solve(verbose=False)
+
+
 def test_set_value_of_a_variable():
     """It would only change the initial guess."""
     opti = asb.Opti()

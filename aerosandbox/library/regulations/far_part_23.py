@@ -1,6 +1,7 @@
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -21,32 +22,21 @@ _rho_0 = Atmosphere(
 ).density()  # kg/m^3, for equivalent airspeeds
 
 
-def _decide(condition, *args):
-    """
-    Decide `condition(*args)` with the values of the arguments. In an optimization, these are the
-    values at the initial guess, so that the branch that it chooses holds while the optimizer
-    moves the arguments. Arrays that JAX traces have no values: for them, the traced arrays.
-    """
-    values = [np.get_value(x) for x in args]
-    if any(onp.any(onp.isnan(v)) for v in values):
-        values = args  # Traced by JAX, or a bare symbol of CasADi: the formula
-    return condition(*values)
-
-
 def _select(decision, if_true, if_false):
-    """Choose by a decision of `_decide()`, elementwise."""
+    """Choose by a decision of `hold()`, elementwise."""
     if not np.is_symbolic(decision) and onp.ndim(decision) == 0:
         return if_true if decision else if_false
     return np.where(decision, if_true, if_false)
 
 
-def _min_held(a, b):
+def _min_held(a, b, what: str):
     """
-    The smaller of `a` and `b` at the initial guess, held (see `_decide()`). Either one is at least
+    The smaller of `a` and `b` at the initial guess, held (see `hold()`). Either one is at least
     their minimum, so a structure that carries it carries the minimum, and exactly while it stays
-    the smaller one.
+    the smaller one. `what` names the two, for the warning if the other one is smaller at the solution.
     """
-    return _select(_decide(lambda a, b: a <= b, a, b), a, b)
+    message = f"which is lower of FAR 23's {what}"
+    return _select(hold(lambda a, b: a <= b, a, b, message=message), a, b)
 
 
 def limit_load_factors(
@@ -81,12 +71,14 @@ def limit_load_factors(
         In the normal and commuter categories, the positive one is the smaller of a formula and
         3.8. In an optimization, the one that is smaller at the initial guess is kept, so that
         the result is smooth: it is at least the regulation's, and equal while that one stays
-        the smaller.
+        the smaller. The solve warns if the other one is smaller at the solution.
     """
     ### Compute positive load factor
     if category == "normal" or category == "commuter":
         positive_load_factor = _min_held(
-            2.1 + (24000 / (design_mass_TOGW / u.lbm + 10000)), 3.8
+            2.1 + (24000 / (design_mass_TOGW / u.lbm + 10000)),
+            3.8,
+            "positive limit load factors: that of the weight or 3.8",
         )
     elif category == "utility":
         positive_load_factor = 4.4
@@ -308,10 +300,10 @@ def _stall_limited_cases(
     meets the stall line. The highest load factor is the largest of these.
 
     Each case is smooth: the branches of the minima with the stall line, and whether a line meets
-    it between its corners, are those at the initial guess, held (see `_decide()`). A held branch is
+    it between its corners, are those at the initial guess, held (see `hold()`). A held branch is
     at least the true value, so the cases are on the safe side, and exact while the branches stay.
     (A line that the optimizer moves to meet the stall line between its corners, where it did not
-    at the initial guess, is not covered.)
+    at the initial guess, is not covered.) The solve warns of branches that change.
 
     Parameters
     ----------
@@ -330,17 +322,20 @@ def _stall_limited_cases(
     """
     cases = {}
     for speed, (n, V) in corners.items():
-        cases[f"{name}_{speed}"] = _min_held(n, (V / V_stall) ** 2)
+        cases[f"{name}_{speed}"] = _min_held(
+            n, (V / V_stall) ** 2, f"{name} load factor at {speed} or the stall line"
+        )
     for (speed_1, (n_1, V_1)), (speed_2, (n_2, V_2)) in pairwise(corners.items()):
         # It meets the stall line between the corners if it is above it at the first one and below
         # it at the second one. Then this is the root of
         # n_1 + (n_2 - n_1) * x == ((V_1 + (V_2 - V_1) * x) / V_stall) ** 2.
-        meets = _decide(
+        meets = hold(
             lambda n_1, n_2, s_1, s_2: np.logical_and(n_1 > s_1, n_2 < s_2),
             n_1,
             n_2,
             (V_1 / V_stall) ** 2,
             (V_2 / V_stall) ** 2,
+            message=f"whether FAR 23's {name} load factor from {speed_1} to {speed_2} meets the stall line between them",
         )
         corner = cases[f"{name}_{speed_1}"]
         line = f"{name}_{speed_1}_to_{speed_2}"
@@ -438,10 +433,9 @@ def flight_envelope(
           convex. But a held branch can be far above the true one at the solution (in random
           moves of the mass, the wing area and CL_max by up to 60%, by 0.12 g at the 90th
           percentile, and by up to 6.9 g), which makes the structure heavier than it needs to be.
-          So after the solve, compare these cases with those of `flight_envelope()` with the
-          solution's numbers. If they differ, build the problem again with the solution as the
-          initial guess: the branches are decided when `flight_envelope()` runs, so
-          `opti.set_initial_from_sol()` alone does not change them.
+          So the solve warns if a branch is another one at the solution. Then build the problem
+          again with the solution as the initial guess: the branches are decided when
+          `flight_envelope()` runs, so `opti.set_initial_from_sol()` alone does not change them.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
@@ -567,7 +561,9 @@ def flight_envelope(
 
     ### The cases, for constraints
     n_max_cases = {
-        "maneuver": _min_held(n_maneuver_max, (V_dive_EAS / V_S) ** 2),
+        "maneuver": _min_held(
+            n_maneuver_max, (V_dive_EAS / V_S) ** 2, "maneuver load factor or the stall line at V_D"
+        ),
         **_stall_limited_cases(
             "gust",
             {

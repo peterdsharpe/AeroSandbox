@@ -1,0 +1,26 @@
+# Broadband noise of an APC 11x4.7 SF rotor (2 blades) in hover: 1/3-octave band SPL [dB re 20 uPa] at 1.905 m from the
+# hub, 45 degrees below the rotor's plane, of the "broadband-extracted" signal (the mean revolution subtracted).
+# Digitized from the symbols of Fig. 18 of: Zawodny, Boyd and Burley, "Acoustic Characterization and Prediction of
+# Representative, Small-Scale Rotary-Wing Unmanned Aircraft System Components", AHS 72nd Annual Forum, 2016.
+# NASA NTRS 20160009054, https://ntrs.nasa.gov/citations/20160009054 (Work of the US Government, public use permitted).
+# Digitized by AeroSandbox, 2026-12-27 (template matching of the symbols, three read by eye where they overlap); reading
+# error about 0.3 dB. The paper notes tonal content left at mid frequencies, from fluctuations of the rpm.
+band_Hz,SPL_3600rpm,SPL_4200rpm,SPL_4800rpm
+630,37.7,35.1,36.2
+800,40.3,38.8,39.9
+1000,40.9,39.9,42.7
+1250,39.9,38.8,39.9
+1600,40.5,40.1,41.6
+2000,39.3,39.6,41.2
+2500,39.3,40.6,42.4
+3150,36.5,39.7,45.9
+4000,37.3,41.5,43.6
+5000,39.0,43.8,45.4
+6300,39.8,44.4,48.6
+8000,39.6,44.5,46.6
+10000,38.1,44.9,47.9
+12500,36.1,44.1,47.0
+16000,40.7,44.1,47.5
+20000,35.6,41.7,47.8
+25000,31.6,39.9,42.9
+31500,32.0,39.2,41.3

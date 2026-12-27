@@ -95,17 +95,15 @@ def _get_Cp_at_crest(
     Cp : Vectorizable
         The pressure coefficients on this side, at each `nf.bl_x_points` (the last axis), as NeuralFoil gives them.
     """
-    import neuralfoil as nf
-
     sign = 1 if side == "upper" else -1
     weights = [
         *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
-    x = np.array(nf.bl_x_points)
+    x, modes = _crest_mode_shapes()
     y = np.transpose(
-        _kulfan_mode_shapes(x)
+        modes
         @ np.concatenate(
             [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
         )
@@ -122,8 +120,55 @@ def _get_Cp_at_crest(
     return np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
 
 
+_OLD_NEURALFOIL = (
+    'AeroSandbox needs NeuralFoil 0.4.7 or newer: `pip install --upgrade "neuralfoil>=0.4.7"`'
+)
+
+
+def _runs_block_steps() -> bool:
+    """
+    Return whether optimizations run NeuralFoil's block steps (`neuralfoil._casadi_block`), whose protocol NeuralFoil
+    keeps through 0.4.x. From 0.5 on, they use NeuralFoil's own functions, which are exact, but slower.
+
+    Raise an `ImportError` for NeuralFoil before 0.4.5, which has no such steps, so that analyses agree with optimizations.
+    """
+    import neuralfoil
+
+    return _judge_neuralfoil(str(neuralfoil.__version__))
+
+
+@functools.cache
+def _judge_neuralfoil(version: str) -> bool:
+    """See `_runs_block_steps()`. A version that is no number, as "unknown", is judged by the steps that are there; so is a
+    copy on `sys.path`, which has the version of the installed one."""
+    import importlib.util
+    import re
+
+    number = re.match(r"(\d+)\.(\d+)", version)
+    if number and (int(number[1]), int(number[2])) >= (0, 5):
+        return False
+    if importlib.util.find_spec("neuralfoil._casadi_block") is None:
+        raise ImportError(_OLD_NEURALFOIL)
+    return True
+
+
+@functools.cache
+def _warn_of_neuralfoil_without_block() -> None:
+    """Warn, once, that optimizations with NeuralFoil are slower with this NeuralFoil."""
+    import neuralfoil
+
+    warnings.warn(
+        f"NeuralFoil {neuralfoil.__version__} is newer than this AeroSandbox, which runs NeuralFoil's block steps of 0.4.x "
+        "only. So optimizations use NeuralFoil's own formulas: exact, but slower. A newer AeroSandbox runs them again.",
+        stacklevel=4,
+    )
+
+
 def _evaluate_neuralfoil(
-    inputs: list[Vectorizable], model_size: str, include_boundary_layer: bool = True
+    inputs: list[Vectorizable],
+    model_size: str,
+    include_boundary_layer: bool = True,
+    include_pressures: bool = True,
 ) -> dict[str, Vectorizable]:
     """
     Evaluate NeuralFoil, and get the pressure coefficients that the transonic model needs.
@@ -138,9 +183,12 @@ def _evaluate_neuralfoil(
         The size of the NeuralFoil model.
     include_boundary_layer : bool
         Whether to include "Cpmin", "Cp_crest" and "boundary_layer".
+    include_pressures : bool
+        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too.)
     """
     import neuralfoil as nf
 
+    _runs_block_steps()
     alpha, Re, n_crit, xtr_upper, xtr_lower, *camber_weights = inputs[18:]
     kulfan_parameters = dict(
         upper_weights=[inputs[i] + camber_weights[i] for i in range(8)],
@@ -162,7 +210,7 @@ def _evaluate_neuralfoil(
     aero["Top_Xtr"] = nf_aero["transition"]["upper"]
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
 
-    if include_boundary_layer:
+    if include_boundary_layer and include_pressures:
         # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points` (the last axis)
         Cp_0 = {
             side: 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
@@ -180,9 +228,19 @@ def _evaluate_neuralfoil(
             ),
             softness=0.01,
         )
+    if include_boundary_layer:
         aero["boundary_layer"] = nf_aero["boundary_layer"]
 
     return aero
+
+
+@functools.cache
+def _crest_mode_shapes() -> tuple[np.ndarray, np.ndarray]:
+    """Return `nf.bl_x_points`, and `_kulfan_mode_shapes()` there."""
+    import neuralfoil as nf
+
+    x = np.array(nf.bl_x_points)
+    return x, _kulfan_mode_shapes(x)
 
 
 @functools.cache
@@ -238,6 +296,19 @@ class KulfanAirfoil(Airfoil):
 
     See `aerosandbox.geometry.airfoil.airfoil_families.get_kulfan_coordinates()` for references
     on the Kulfan (CST) parameterization.
+
+    Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
+    no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
+    there may be too small to lead out of it. So when the weights are variables, keep the sides apart wherever the
+    optimizer may go:
+
+    >>> import aerosandbox as asb
+    >>> opti = asb.Opti()
+    >>> airfoil = asb.KulfanAirfoil(
+    ...     upper_weights=opti.variable(init_guess=[0.2] * 8),
+    ...     lower_weights=opti.variable(init_guess=[-0.1] * 8),
+    ... )
+    >>> opti.subject_to(airfoil.local_thickness() > 0)  # At 101 stations from the leading to the trailing edge
     """
 
     TE_thickness: float = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
@@ -651,17 +722,19 @@ class KulfanAirfoil(Airfoil):
             *camber_weights,
         ]
         # NeuralFoil as one block of the optimization, which loads CasADi. It also knows the derivatives of numbers.
-        use_fast = np.library_of(inputs) in ("unsolved", "dual")
+        library = np.library_of(inputs)
+        use_fast = library in ("unsolved", "dual") and _runs_block_steps()
+        if library == "unsolved" and not use_fast:
+            _warn_of_neuralfoil_without_block()
         if use_fast:
             from aerosandbox.geometry.airfoil._neuralfoil_block import (
-                agrees_with_neuralfoil,
                 evaluate_neuralfoil_fast,
             )
-
-            use_fast = agrees_with_neuralfoil(model_size)
         nf_aero = {}
         if not (use_fast and self._only_forces):
-            nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
+            nf_aero = _evaluate_neuralfoil(
+                inputs, model_size, include_boundary_layer, not use_fast
+            )
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
             if self._blend is None:
                 nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)

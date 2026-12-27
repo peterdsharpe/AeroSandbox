@@ -4,6 +4,9 @@ NeuralFoil as one block in the graph of an optimization, for speed.
 CasADi evaluates large matrix products slowly, and most of the time of an optimization with NeuralFoil goes into these. So
 `evaluate_neuralfoil_fast()` adds a single node to the graph (see `aerosandbox.optimization._block`), which computes values,
 Jacobians and Hessians with NumPy. They equal those of the graph that NeuralFoil itself builds from CasADi variables.
+
+NeuralFoil's steps (`neuralfoil._casadi_block`) compute its outputs and their derivatives, on the recorders here. This adds
+the inputs of a blend, and the pressures.
 """
 
 import functools
@@ -17,6 +20,18 @@ import numpy as np
 import aerosandbox.numpy as anp
 from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.optimization import _block
+
+try:
+    from neuralfoil._casadi_block import (
+        INPUT_NAMES,
+        decode_outputs,
+        encode_inputs,
+        network,
+    )
+except ImportError as error:  # See `kulfan_airfoil._runs_block_steps()`
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _OLD_NEURALFOIL
+
+    raise ImportError(_OLD_NEURALFOIL) from error
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32
@@ -44,10 +59,14 @@ def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
     Return x @ W along the last axis of x. If this is several times as long as W, multiply each part of it with W.
 
     This takes small blocks of rows and columns, for which OpenBLAS does not start threads (up to 2^18 multiplications). In
-    these short products, threads would mostly wait for each other. That costs processor time, which IPOPT limits.
+    these short products, threads would mostly wait for each other. That costs processor time, which IPOPT limits. A product
+    with fewer multiplications is one block.
     """
     n_in, n_out = W.shape
     rows = x.reshape(-1, n_in)
+    shape = (*x.shape[:-1], x.shape[-1] // n_in * n_out)
+    if rows.size * n_out <= 2**18:
+        return (rows @ W).reshape(shape)
     result = np.empty((len(rows), n_out))
     n_columns = 64
     n_rows = max(1, 2**18 // (n_in * n_columns))
@@ -60,7 +79,28 @@ def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
             out=result[:n].reshape(-1, n_rows, n_out)[:, :, columns],
         )
         np.matmul(rows[n:], W[:, columns], out=result[n:, columns])
-    return result.reshape(*x.shape[:-1], x.shape[-1] // n_in * n_out)
+    return result.reshape(shape)
+
+
+def _multiply_nonfinite(x: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """
+    `_multiply()` where x has inf or NaN, and a zero of W times anything is 0, as in NeuralFoil's own block: the finite
+    entries of x as usual, and an infinite or NaN entry only through the non-zeros of W, by their signs.
+    """
+
+    def reaches(entries, weights):
+        return _multiply(entries.astype(float), weights.astype(float)) > 0
+
+    up = reaches(x == np.inf, W > 0) | reaches(x == -np.inf, W < 0)
+    down = reaches(x == np.inf, W < 0) | reaches(x == -np.inf, W > 0)
+    is_nan = reaches(np.isnan(x), W != 0) | (up & down)
+    y = _multiply(np.where(np.isfinite(x), x, 0.0), W)
+    return np.where(is_nan, np.nan, np.where(up, np.inf, np.where(down, -np.inf, y)))
+
+
+def _times(a, b):
+    """a * b, where a zero times anything is 0."""
+    return np.where((a == 0) | (b == 0), 0.0, a * b)
 
 
 class _Variable(NamedTuple):
@@ -79,29 +119,43 @@ class _Sweep:
     these steps and sums up their curvatures.
     """
 
-    def __init__(self):
+    has_third_derivatives = False  # Whether `elementwise()` takes dddy
+
+    def __init__(self, zero_rule=False):
         self.steps = []
         self.nbytes = 0
+        # Whether a zero times anything is 0, as in NeuralFoil's own block. This costs time, so `_run()` and `hessian()`
+        # take it only where a result has inf or NaN.
+        self.zero_rule = zero_rule
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
 
     def _add(self, value, slopes, pull_back=None, curvatures=()) -> _Variable:
         """
-        Record a step. `pull_back` turns sensitivities to its value into those to earlier variables, as pairs (index,
-        sensitivity). Each curvature (c, dx, dy) stands for a term c * dx * dy of the second-order change of its value.
+        Record a step. `pull_back(recorder, g)` turns sensitivities g to its value into those to earlier variables, as
+        pairs (index, sensitivity). Each curvature (c, dx, dy) stands for a term c * dx * dy of the second-order change of
+        its value.
         """
         self.steps.append((pull_back, curvatures))
         self.nbytes += slopes.nbytes
         return _Variable(value, slopes, len(self.steps) - 1)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _Variable:
-        return self._add(value, slopes, lambda g: [])
+        return self._add(value, slopes, lambda s, g: [])
 
     def linear(self, x: _Variable, W: np.ndarray, b=0.0) -> _Variable:
         """Return x @ W + b, or this for each part of x, see `_multiply()`."""
         i = x.index
         return self._add(
-            _multiply(x.value, W) + b,
-            _multiply(x.slopes, W),
-            lambda g: [(i, _multiply(g, W.T))],
+            self._multiply(x.value, W) + b,
+            self._multiply(x.slopes, W),
+            lambda s, g: [(i, s._multiply(g, W.T))],
         )
 
     def elementwise(self, x: _Variable, y, dy, ddy, dddy=None) -> _Variable:
@@ -109,9 +163,9 @@ class _Sweep:
         i = x.index
         return self._add(
             y,
-            x.slopes * dy[:, None],
-            lambda g: [(i, g * dy)],
-            [(ddy, x.slopes, x.slopes)],
+            self._times(x.slopes, dy[:, None]),
+            lambda s, g: [(i, s._times(g, dy))],
+            [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
         )
 
     def exp(self, x: _Variable) -> _Variable:
@@ -126,21 +180,27 @@ class _Sweep:
         r = np.sqrt(x.value * x.value + 1)
         y = 0.5 * (x.value + r)
         r3 = r * r * r
-        return self.elementwise(x, y, y / r, 0.5 / r3, -1.5 * x.value / (r3 * r * r))
+        dddy = -1.5 * x.value / (r3 * r * r) if self.has_third_derivatives else None
+        return self.elementwise(x, y, y / r, 0.5 / r3, dddy)
 
     def log_sum_exp(self, x: _Variable, n: int) -> _Variable:
         """Return log(sum(exp(x))) of each n entries of x."""
-        top = x.value.reshape(len(x.value), -1, n).max(axis=2)
-        p = np.exp(x.value - np.repeat(top, n, axis=1))
+        parts = x.value.reshape(len(x.value), -1, n)
+        top = parts.max(axis=2)
+        p = np.exp(parts - top[:, :, None]).reshape(x.value.shape)
         total = self.linear(self.elementwise(x, p, p, p, p), np.ones((n, 1)))
         t = total.value
         return self.elementwise(total, top + np.log(t), 1 / t, -1 / t**2, 2 / t**3)
 
     def multiply(self, x: _Variable, y: _Variable) -> _Variable:
         return self._add(
-            x.value * y.value,
-            x.slopes * y.value[:, None] + y.slopes * x.value[:, None],
-            lambda g: [(x.index, g * y.value), (y.index, g * x.value)],
+            self._times(x.value, y.value),
+            self._times(x.slopes, y.value[:, None])
+            + self._times(y.slopes, x.value[:, None]),
+            lambda s, g: [
+                (x.index, s._times(g, y.value)),
+                (y.index, s._times(g, x.value)),
+            ],
             [(1.0, x.slopes, y.slopes), (1.0, y.slopes, x.slopes)],
         )
 
@@ -149,20 +209,42 @@ class _Sweep:
         return self._add(
             sum(x.value for x in terms),
             sum(x.slopes for x in terms),
-            lambda g: [(i, g) for i in indices],
+            lambda s, g: [(i, g) for i in indices],
         )
 
     def hessian(self, g: np.ndarray) -> np.ndarray:
         """Return the Hessian [point, input, input] of the sum of g times the last variable."""
+        H = self._hessian(g)
+        if not self.zero_rule and not np.isfinite(H).all():
+            self.zero_rule = True
+            H = self._hessian(g)
+        return H
+
+    def _hessian(self, g: np.ndarray) -> np.ndarray:
         sensitivities = [0.0] * (len(self.steps) - 1) + [g]
         H = 0.0
         for pull_back, curvatures in reversed(self.steps):
             g = sensitivities.pop()
-            for i, g_i in pull_back(g):
+            for i, g_i in pull_back(self, g):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                H = H + np.vecdot(((g * c)[:, None] * dx)[:, :, None], dy[:, None])
+                w = self._times(g, c)
+                if self.zero_rule:
+                    is_used = (w != 0)[:, None]  # A zero times anything is 0
+                    dx, dy = np.where(is_used, dx, 0.0), np.where(is_used, dy, 0.0)
+                H = H + _outer_products(w[:, None] * dx, dy)
         return H
+
+
+def _outer_products(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """
+    Return x @ y.T for each point, [point, input, input]. With more of these products than terms in each, a matrix product
+    takes less time than one dot product for each.
+    """
+    _, a, e = x.shape
+    if e <= a * a:
+        return x @ y.transpose(0, 2, 1)
+    return np.vecdot(x[:, :, None], y[:, None])
 
 
 class _JetVariable(NamedTuple):
@@ -213,6 +295,12 @@ class _Jet(_Sweep):
     for problems that constrain a derivative, such as a stability derivative. Each variable carries them, see `_JetVariable`.
     """
 
+    has_third_derivatives = True
+
+    def _left_multiply(self, M: np.ndarray, x: np.ndarray) -> np.ndarray:
+        """M @ x, see `_Sweep._multiply()`."""
+        return self._multiply(x.T, M.T).T if self.zero_rule else M @ x
+
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _JetVariable:
         n, a, e = slopes.shape
         c = self.c = _combinations(a)
@@ -223,110 +311,85 @@ class _Jet(_Sweep):
 
     def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
         return _JetVariable(
-            _multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]]
+            self._multiply(x.value, W) + b, *[self._multiply(d, W) for d in x[1:]]
         )
 
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
         c = self.c
-        outer = d1[c.I] * d1[c.J]  # The products of pairs of first derivatives
-        new_d2, new_d3 = d2 * dy, d3 * dy
+        outer = self._times(
+            d1[c.I], d1[c.J]
+        )  # The products of pairs of first derivatives
+        new_d2, new_d3 = self._times(d2, dy), self._times(d3, dy)
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
-        if np.ndim(ddy) or ddy != 0:
-            new_d2 += outer * ddy
-            products = (d1[:, None] * d2).reshape(-1, d2[0].size)
-            terms = (c.singles_and_pairs @ products).reshape(new_d3.shape)
-            terms *= ddy
-            new_d3 += terms
-        if np.ndim(dddy) or dddy != 0:
-            products = (outer[:, None] * d1).reshape(-1, d1[0].size)
-            terms = (c.pairs_and_singles @ products).reshape(new_d3.shape)
-            terms *= dddy
-            new_d3 += terms
-        return _JetVariable(y, d1 * dy, new_d2, new_d3)
+        if np.any(ddy):
+            new_d2 += self._times(outer, ddy)
+            products = self._times(d1[:, None], d2).reshape(-1, d2[0].size)
+            terms = self._left_multiply(c.singles_and_pairs, products)
+            new_d3 += self._times(terms.reshape(new_d3.shape), ddy)
+        if np.any(dddy):
+            products = self._times(outer[:, None], d1).reshape(-1, d1[0].size)
+            terms = self._left_multiply(c.pairs_and_singles, products)
+            new_d3 += self._times(terms.reshape(new_d3.shape), dddy)
+        return _JetVariable(y, self._times(d1, dy), new_d2, new_d3)
 
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
         v, w = x.value, y.value
-        d2 = x.d2 * w + y.d2 * v
-        d2 += x.d1[c.I] * y.d1[c.J]
-        d2 += y.d1[c.I] * x.d1[c.J]
-        d3 = x.d3 * w + y.d3 * v
+        d2 = self._times(x.d2, w) + self._times(y.d2, v)
+        d2 += self._times(x.d1[c.I], y.d1[c.J])
+        d2 += self._times(y.d1[c.I], x.d1[c.J])
+        d3 = self._times(x.d3, w) + self._times(y.d3, v)
         for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij)):
-            d3 += x.d1[single] * y.d2[pair]
-            d3 += y.d1[single] * x.d2[pair]
-        return _JetVariable(x.value * y.value, x.d1 * w + y.d1 * v, d2, d3)
+            d3 += self._times(x.d1[single], y.d2[pair])
+            d3 += self._times(y.d1[single], x.d2[pair])
+        return _JetVariable(
+            self._times(v, w), self._times(x.d1, w) + self._times(y.d1, v), d2, d3
+        )
 
     def add(self, *terms: _JetVariable) -> _JetVariable:
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
 
 
-@functools.cache
-def _load_matrices(model_size: str) -> SimpleNamespace:
-    """Return the matrices of `_run()`, for `_Sweep.linear()`."""
-    from neuralfoil import _spec
-    from neuralfoil.main import _load_model
+def _neuralfoil_inputs(x: list) -> list:
+    """Return NeuralFoil's inputs, in the order of `INPUT_NAMES`, from the 32 inputs. Its Mach number stays zero."""
+    camber = x[23:]
+    return [
+        *(x[i] + camber[i] for i in range(8)),
+        *(x[8 + i] + camber[i] for i in range(8)),
+        x[16] + camber[8],
+        *x[17:20],
+        0.0,
+        *x[20:23],
+    ]
 
-    from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_mode_shapes
+
+@functools.cache
+def _load_matrices() -> SimpleNamespace:
+    """Return the matrices of `_run()` that are not NeuralFoil's, for `_Sweep.linear()`."""
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _crest_mode_shapes
 
     m = SimpleNamespace()
-    model = _load_model(model_size)
-    n_latent, offset = _spec.N_INPUTS, model.distribution["confidence_distance_offset"]
-
-    ### From the inputs to those of NeuralFoil, before taking functions of the angle of attack and the Reynolds number.
-    # Of the angle of attack, there is one more function, the sine. NeuralFoil's own Mach number stays zero.
-    m.select = np.zeros((N_INPUTS, n_latent + 1))
-    m.select[range(18), range(18)] = 1
-    m.select[18, [18, 19, 20, 26]] = np.pi / 180
-    m.select[[19, 20, 21, 22], [21, 23, 24, 25]] = 1
-    m.select[range(23, 31), range(8)] = m.select[range(23, 31), range(8, 16)] = 1
-    m.select[31, 16] = 1
-
-    ### From there to the scaled inputs of NeuralFoil
-    scale, shift = np.eye(n_latent + 1, n_latent), np.zeros(n_latent)
-    scale[17, 17] = _spec.TE_THICKNESS_SCALE
-    scale[21, 21], shift[21] = 1 / _spec.LN_RE_SCALE, -_spec.LN_RE_CENTER
-    scale[23, 23], shift[23] = 1 / _spec.N_CRIT_SCALE, -_spec.N_CRIT_CENTER
-    shift = shift @ scale[:-1]
-
-    ### The network. Its first half takes the airfoil, and its second half the same airfoil upside down.
-    layers = [(W.T.astype(float), np.tile(b, 2)) for W, b in model.layers]
-    (W, b), *m.hidden, (W_out, b_out) = layers
-    flip = _spec.INPUT_FLIP
-    W = np.hstack([W, W[flip.indices] * flip.signs[:, None]])
-    m.first = scale @ W, shift @ W + b
-    flip, b_out = _spec.OUTPUT_FLIP, b_out[: _spec.N_OUTPUTS].astype(float)
-    W_out = np.vstack([W_out, W_out[:, flip.indices] * flip.signs]) / 2
-    b_out = (b_out + b_out[flip.indices] * flip.signs) / 2
-
-    ### Its outputs: velocities at the stations, and scalars, which this scales as in `neuralfoil._core.decode_outputs()`
-    ue = np.r_[
-        _spec.OUTPUT_SLICES["boundary_layer", "upper", "ue_over_vinf"],
-        _spec.OUTPUT_SLICES["boundary_layer", "lower", "ue_over_vinf"],
-    ]
-    m.ue = W_out[:, ue], b_out[ue]
-    scales = [0.5, 1 / _spec.CL_SCALE, _spec.LN_CD_SCALE, 1 / _spec.CM_SCALE, 1, 1]
-    decode = np.diag(scales) @ np.eye(6, N_OUTPUTS)
-    b_out = b_out[:6] - [offset / (2 * n_latent), 0, _spec.LN_CD_SHIFT, 0, 0, 0]
-    m.scalars = W_out[:, :6] @ decode, b_out @ decode
-
-    ### The confidence is lower for inputs that are far from the training data
-    W = model.distribution["confidence_input_whitener_scaled"].T
-    mean = model.distribution["confidence_mean_inputs_scaled"]
-    m.whitener = scale @ W, (shift - mean) @ W
-    m.distance = np.ones((n_latent, 1)) * decode[:1] / (-2 * n_latent)
+    # The fraction of the blend has its own slopes, see `_run()`
+    m.select = np.stack(
+        np.broadcast_arrays(*_neuralfoil_inputs(list(np.eye(N_INPUTS + 1)))), axis=1
+    )
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
-    x_c, modes = _spec.BL_X_POINTS, _kulfan_mode_shapes(_spec.BL_X_POINTS).T
-    m.shape, m.cos, m.sin = np.zeros((3, n_latent + 1, 64))
+    x_c, modes = _crest_mode_shapes()
+    modes, alpha = modes.T, INPUT_NAMES.index("alpha")
+    m.shape = np.zeros((len(INPUT_NAMES), 64))
     m.shape[:8, :32], m.shape[8:16, 32:] = modes[:8], -modes[:8]
     m.shape[16] = np.r_[modes[8], -modes[8]]
     m.shape[17] = np.r_[x_c, x_c] / 2
-    m.cos[19] = 1 / 0.0005
-    m.sin[26] = np.r_[-x_c, x_c] / 0.0005
+    m.alpha = np.zeros((len(INPUT_NAMES), 2))
+    m.alpha[alpha] = np.pi / 180
+    m.cos, m.sin = np.zeros((2, 2, 64))
+    m.cos[0], m.sin[1] = 1 / 0.0005, np.r_[-x_c, x_c] / 0.0005
 
+    m.scalars = np.eye(6, N_OUTPUTS)  # NeuralFoil's outputs are the first ones
     m.Cpmin, m.Cp_crest = -0.01 * np.eye(N_OUTPUTS)[6:, None]
     return m
 
@@ -340,63 +403,42 @@ def _run(
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
-    `recorder=_Jet`, the result has all derivatives up to the third order along these.
+    `recorder=_Jet`, the result has all derivatives up to the third order along these. Where a result has inf or NaN,
+    this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
-    m = _load_matrices(model_size)
-    X = np.frombuffer(X).reshape(N_COLUMNS, n).T
+    outputs, s = _record(X, n, model_size, active, recorder())
+    if not all(np.isfinite(part).all() for part in outputs):
+        outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True))
+    return outputs, s
+
+
+def _record(data: bytes, n: int, model_size: str, active: tuple, s):
+    m = _load_matrices()
+    X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
-    s = recorder()
 
-    ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
-    x = _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, m.select)
-    y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
-    a, Re = x[:, 18], x[:, 21]
-    sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
-    y[:, 18], dy[:, 18], ddy[:, 18], dddy[:, 18] = (
-        sin_2a,
-        2 * cos_2a,
-        -4 * sin_2a,
-        -8 * cos_2a,
+    ### NeuralFoil's own steps, after the inputs of the blend
+    select = m.select[:N_INPUTS]
+    slopes = np.repeat(m.select[None, list(active)], n, axis=0)
+    if N_INPUTS in active:
+        slopes[:, active.index(N_INPUTS)] = s._multiply(D, select)
+    inputs = s.input(
+        s._multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
     )
-    y[:, 19], dy[:, 19], ddy[:, 19], dddy[:, 19] = cos, -sin, -cos, sin
-    y[:, 20], dy[:, 20], ddy[:, 20], dddy[:, 20] = (
-        sin**2,
-        sin_2a,
-        2 * cos_2a,
-        -4 * sin_2a,
-    )
-    y[:, 21], dy[:, 21], ddy[:, 21], dddy[:, 21] = (
-        np.log(Re),
-        1 / Re,
-        -1 / Re**2,
-        2 / Re**3,
-    )
-    y[:, 26], dy[:, 26], ddy[:, 26], dddy[:, 26] = sin, cos, -sin, -cos
-    # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
-    limited = [17, 23, 24, 25]
-    y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
-    dy[:, limited] = y[:, limited] == x[:, limited]
-    directions = np.concatenate(
-        [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
-    )
-    slopes = directions[:, list(active)] @ m.select
-    unlimited = s.input(x, slopes)
-    x = s.elementwise(unlimited, y, dy, ddy, dddy)
-
-    ### The network, as in `neuralfoil._core.hidden_layers()`
-    h = branch = s.squareplus(s.linear(x, *m.first))
-    for i in range(0, len(m.hidden), 2):
-        if i > 0:
-            branch = s.squareplus(h)
-        branch = s.squareplus(s.linear(branch, *m.hidden[i]))
-        h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
+    latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=True)
+    outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
-    Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
+    Cp = s.linear(s.square(ue_over_vinf), -np.eye(64), 1.0)
+    a = s.linear(inputs, m.alpha)  # Twice
+    cos, sin = np.cos(a.value), np.sin(a.value)
+    y, dy = cos.copy(), -sin
+    y[:, 1], dy[:, 1] = sin[:, 1], cos[:, 1]
+    trigonometry = s.elementwise(a, y, dy, -y, -dy)  # cos(alpha), sin(alpha)
     height = s.add(
-        s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
-        s.linear(x, m.sin),
+        s.multiply(s.linear(inputs, m.shape), s.linear(trigonometry, m.cos)),
+        s.linear(trigonometry, m.sin),
     )
     crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
     weight = s.exp(s.add(height, crest))
@@ -404,21 +446,11 @@ def _run(
 
     ### Collect the outputs, with soft minima of the pressures
     outputs = s.add(
-        s.linear(h, *m.scalars),
-        s.linear(s.square(s.linear(x, *m.whitener)), m.distance),
+        s.linear(outputs, m.scalars),
         s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
         s.linear(s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest),
     )
-    x = outputs.value
-    y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
-    tanh = np.tanh(x[:, 0])
-    y[:, 0], dy[:, 0] = (1 + tanh) / 2, (1 - tanh**2) / 2
-    ddy[:, 0] = -tanh * (1 - tanh**2)
-    dddy[:, 0] = -(1 - tanh**2) * (1 - 3 * tanh**2)
-    y[:, 2] = dy[:, 2] = ddy[:, 2] = dddy[:, 2] = np.exp(x[:, 2])
-    y[:, 4:6] = np.clip(x[:, 4:6], 0, 1)
-    dy[:, 4:6] = y[:, 4:6] == x[:, 4:6]
-    return s.elementwise(outputs, y, dy, ddy, dddy), s
+    return outputs, s
 
 
 class _NeuralFoil(NamedTuple):
@@ -446,31 +478,6 @@ class _NeuralFoil(NamedTuple):
         c = _combinations(len(active))
         D2, D3 = D2[c.pair], D3[c.triple]  # [input, ..., point, output]
         return Y, *(np.moveaxis(D, -2, 0) for D in (D1, D2, D3))
-
-
-@functools.cache
-def agrees_with_neuralfoil(model_size: str) -> bool:
-    """
-    Return whether the block gives the results of NeuralFoil, at a point where all inputs matter, and at one beyond
-    the limits of the inputs.
-
-    The block copies parts of NeuralFoil that a later version can change. Then, optimizations use NeuralFoil's own graph.
-    """
-    from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
-
-    weights, camber_weights = np.linspace(0.1, 0.3, 8), np.linspace(-0.02, 0.05, 9)
-    inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
-    inputs = np.array([*inputs, *camber_weights])
-    beyond = inputs.copy()
-    beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
-    inputs = np.stack([inputs, beyond], axis=1)
-    try:
-        X = np.concatenate([inputs, np.zeros((N_INPUTS + 1, 2))])  # No blend
-        (Y, *_), _ = _run(X.tobytes(), 2, model_size, active=())
-        aero = _evaluate_neuralfoil(list(inputs), model_size)
-        return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
-    except Exception:  # noqa: BLE001 - whatever a later version changes
-        return False
 
 
 def is_in_graph(expression: cas.MX) -> bool:

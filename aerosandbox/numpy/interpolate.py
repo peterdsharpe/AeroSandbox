@@ -7,8 +7,6 @@ import math
 from functools import lru_cache as _lru_cache
 from typing import Literal, Sequence
 
-import scipy as _scipy  # Loads its submodules when they are used, since that is slow
-
 from aerosandbox.numpy._dispatch import (
     get_value,
     is_symbolic,
@@ -30,6 +28,7 @@ _DEGREES = {"linear": 1, "bspline": 3}
 @_lru_cache(maxsize=16)
 def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int):
     """Return SciPy's spline through a table in Fortran's order."""
+    import scipy as _scipy  # Slow to load, so only when used
     grid = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
         [len(axis) for axis in grid], order="F"
@@ -52,6 +51,7 @@ def _evaluate(xi, *table):
 
 def _evaluate_formula(xi, *table):
     """Do the same with NumPy's functions only, and so for arrays of any library: one axis at a time, with polynomials."""
+    import scipy as _scipy  # Slow to load, so only when used
     spline = _get_spline(*table)
     knots, result = spline.t, spline.c
     degree = table[-1]
@@ -89,7 +89,8 @@ def interpolate_cubic(
     """Interpolate with a cubic spline through some points.
 
     This gives the values of ``scipy.interpolate.CubicSpline(xp, fp, bc_type=bc_type)(x)``, but the
-    points may also be arrays of PyTorch or JAX.
+    points may also be arrays of PyTorch or JAX. In an `Opti`, and where JAX or PyTorch trace it, each point takes its piece
+    of the spline where it is, at each evaluation, so the result is exact there too, and C2 across the knots.
 
     Parameters
     ----------
@@ -132,13 +133,23 @@ def interpolate_cubic(
     d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
 
     ### Evaluate the polynomials
-    i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
-    i = _onp.clip(i, 0, len(h) - 1)
-    t = (x - xp[i])[:, None]
-    h = h[i][:, None]
-    curvature = (3 * slopes[i] - 2 * d[i] - d[i + 1]) / h
-    third = (d[i] + d[i + 1] - 2 * slopes[i]) / h**2
-    return fp[i] + t * (d[i] + t * (curvature + t * third))
+    curvature = (3 * slopes - 2 * d[:-1] - d[1:]) / h[:, None]
+    third = (d[:-1] + d[1:] - 2 * slopes) / h[:, None] ** 2
+
+    def piece(i):
+        t = (x - xp[i])[:, None]
+        return fp[i] + t * (d[i] + t * (curvature[i] + t * third[i]))
+
+    if not is_symbolic([xp, x]):
+        i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
+        return piece(_onp.clip(i, 0, len(h) - 1))
+    # Without values (an `Opti`, or tracing), each point takes its piece where it is, at each evaluation, and not a held one:
+    # the spline is C2 across its knots by construction, so this switch has no jump in value, slope or curvature. The pieces
+    # not taken are cubics of finite numbers, so they give no NaN or overflow. The first and last ones extrapolate.
+    result = piece(0)
+    for i in range(1, len(h)):
+        result = _onp.where((x >= xp[i])[:, None], piece(i), result)
+    return result
 
 
 def is_data_structured(
@@ -229,6 +240,7 @@ def interpn(
     --------
     scipy.interpolate.interpn : https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.interpn.html
     """
+    import scipy as _scipy  # Slow to load, so only when used
     if library_of([points, values]):
         raise TypeError(
             "The underlying dataset (points, values) must consist of NumPy arrays."

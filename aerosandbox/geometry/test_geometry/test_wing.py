@@ -184,7 +184,7 @@ def test_a_left_wing_is_the_mirror_image_of_the_right_one():
         left_mass = wing.mass_properties(density=1, areal_density=1)
         assert left_mass.mass == pytest.approx(mass.mass)
         assert left_mass.xyz_cg == pytest.approx(np.array(mass.xyz_cg) * mirror)
-        faces, get_points = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
+        faces, get_points, _ = wing._closed_skin(0.02)  # Of `Airplane.closed_surface()`
         a, b, c = (get_points(wing)[faces[:, i]] for i in range(3))
         assert np.sum(a * np.cross(b, c)) / 6 == pytest.approx(right.volume(), rel=2e-2)
 
@@ -323,7 +323,7 @@ def test_twist_of_a_left_wing_in_any_library(library):
 
 def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
     """In an optimization, the sign of the span comes from the initial guess and holds: the frames keep turning with the
-    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart."""
+    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart. The solve warns."""
 
     def fin(cant_deg):
         return Wing(
@@ -336,7 +336,9 @@ def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
     opti = asb.Opti()
     cant = opti.variable(init_guess=10.0)
     opti.subject_to(cant == -10.0)
-    moved = opti.solve(verbose=False)(fin(cant)._compute_frames())  # x, y and z axes, one row per cross-section
+    frames = fin(cant)._compute_frames()  # x, y and z axes, one row per cross-section
+    with pytest.warns(UserWarning, match="which way the wing"):
+        moved = opti.solve(verbose=False)(frames)
     held = fin(-10.0)
     held._span_sign_given = 1.0  # As for the fin of the initial guess
     for axis, expected in zip(moved, held._compute_frames()):
@@ -1075,6 +1077,155 @@ def test_wing_given_from_tip_to_tip(name, has_center_section):
             )
 
 
+def glider_wing(root_twist: float = 2.0, symmetric: bool = True) -> Wing:
+    """A glider's wing with 5 degrees of dihedral, root twist and washout, as one half or from tip to tip."""
+    airfoil = Airfoil("sd7037")
+    half = [([0, 0, 0], 0.25, root_twist), ([0.016, 0.9, 0.079], 0.22, 1), ([0.079, 1.5, 0.131], 0.12, -1)]
+    if not symmetric:
+        half = [([x, -y, z], c, t) for (x, y, z), c, t in half[:0:-1]] + half
+    return Wing(
+        symmetric=symmetric,
+        xsecs=[WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil) for xyz, chord, twist in half],
+    )
+
+
+def test_halves_of_a_symmetric_wing_meet_at_the_root():
+    """
+    The skin of a symmetric wing is cut at its root by the plane of symmetry, along the first section's span, so that
+    the halves meet there, also with dihedral and root twist; the twist keeps its meaning. Without root twist, it is
+    the wing drawn from tip to tip.
+    """
+
+    def mesh_volume(wing):  # Exact for the quads of the mesh (bilinear patches): the mean of both triangulations
+        points, faces = wing.mesh_body(chordwise_resolution=200)
+        a, b, c, d = (points[faces[:, i]] for i in range(4))
+        return sum(np.sum(p * np.cross(q, r)) for p, q, r in ((a, b, d), (b, c, d), (a, b, c), (a, c, d))) / 12
+
+    wing = glider_wing()
+    points, _ = wing.mesh_body(mesh_symmetric=False)
+    root = points[:: len(wing.xsecs)]  # The first cross-section's points
+    assert root[:, 1] == pytest.approx(0, abs=1e-15)
+    assert wing._compute_frames()[1][0] == pytest.approx([0, np.cosd(5.0), np.sind(5.0)], abs=1e-3)
+    ### A V-tail of a cambered airfoil: the cut changes its volume by 1%, which `volume()` has, too
+    v_tail = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec([0, 0, 0], 0.5, twist_deg=-2, airfoil=Airfoil("naca4412")),
+            WingXSec([0.1, 0.82, 0.82 * np.tand(35.0)], 0.3, twist_deg=-2, airfoil=Airfoil("naca4412")),
+        ],
+    )
+    assert v_tail.volume() == pytest.approx(mesh_volume(v_tail), rel=1e-4)
+
+    flat, tip_to_tip = glider_wing(root_twist=0), glider_wing(root_twist=0, symmetric=False)
+    assert mesh_volume(flat) == pytest.approx(mesh_volume(tip_to_tip), rel=1e-13)
+    ### `volume()` is that of the skin exactly, with its kinks and twist, as the integrals of `mass_properties()`
+    assert flat.volume() == pytest.approx(tip_to_tip.volume(), rel=1e-13)
+    assert wing.volume() == pytest.approx(wing.mass_properties(density=1).mass, rel=1e-13)
+    near_root = np.random.default_rng(0).uniform([-0.01, -0.01, -0.03], [0.26, 0.01, 0.03], (200, 3))
+    assert flat.signed_distance(near_root) == pytest.approx(tip_to_tip.signed_distance(near_root), abs=1e-12)
+
+
+def test_root_cut_leaves_the_analyses_as_they_are(monkeypatch):
+    """The cut at the root of a symmetric wing is in its skin only: the analyses don't see it."""
+    airplane = asb.Airplane(wings=[glider_wing()], s_ref=0.6, c_ref=0.2, b_ref=3)
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=4, beta_deg=2)
+    results = []
+    for cut in (True, False):
+        if not cut:
+            monkeypatch.setattr(Wing, "_root_cut", lambda self: None)
+        results.append(
+            [
+                asb.VortexLatticeMethod(airplane, op_point).run(),
+                asb.AeroBuildup(airplane, op_point).run(),
+            ]
+        )
+    for with_cut, without in zip(*results):
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert with_cut[key] == without[key]
+
+
+def test_folds_beside_a_sharp_kink():
+    """
+    A winglet whose transition section is shorter than the airfoil's half thickness folds the skin over: volumes and
+    closed surfaces would be wrong, so they raise; meshes and signed distances warn. The sample airplanes don't fold.
+    """
+
+    def winglet(transition):  # Cant 80 degrees, in two kinks of 40 around the transition
+        xsecs = [([0, 0, 0], 1.0, 0), ([0.26, 3, 0.16], 0.8, -1)]
+        for length, angle in ((transition, 43), (0.6, 83)):
+            (x, y, z), chord, twist = xsecs[-1]
+            xsecs.append(([x + 0.4 * length, y + length * np.cosd(angle), z + length * np.sind(angle)], chord - 0.2, -2))
+        return Wing(
+            name="winglet",
+            symmetric=True,
+            xsecs=[WingXSec(xyz, chord, twist_deg=twist, airfoil=Airfoil("naca2412")) for xyz, chord, twist in xsecs],
+        )
+
+    folded = winglet(0.02)
+    with pytest.raises(ValueError, match=r"wing 'winglet' folds over in section 1 \(between cross-sections 1 and 2\)"):
+        folded.volume()
+    with pytest.raises(ValueError, match="Make the section longer than about"):
+        with pytest.warns(UserWarning, match="folds over"):  # Of its mesh, for the size of the triangles
+            asb.Airplane(wings=[folded]).closed_surface(triangles=2000)
+    with pytest.warns(UserWarning, match="folds over in section 1 "):
+        folded.mesh_body()
+    with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
+        folded.signed_distance([[0.5, 1, 0]])
+
+    ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
+    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry.wing import _fold_margins
+
+    pointed = winglet(0.1)
+    pointed.xsecs[-1].chord = 0.0
+    xyz_le, xg, _, zg = pointed._skin_frames()
+    directions, has_span = pointed._get_span_directions()
+    margins = _fold_margins(
+        has_span, xyz_le, xg, zg, directions, stack_attribute(pointed.xsecs, "chord"), pointed._outline_coordinates()
+    )
+    assert np.all(np.isfinite(margins)) and np.all(margins > 0)
+
+    ### The cheap test that spares most wings the margins passes no section that folds
+    from aerosandbox.geometry.wing import _cannot_fold
+
+    for wing, folds in ((winglet(0.02), [False, True, False]), (winglet(0.1), [False, False, False])):
+        xyz_le, xg, _, zg = wing._skin_frames()
+        directions, has_span = wing._get_span_directions()
+        args = (has_span, xyz_le, xg, zg, directions, stack_attribute(wing.xsecs, "chord"), wing._outline_coordinates())
+        assert list(_fold_margins(*args) <= 0) == folds
+        assert not np.any(_cannot_fold(*args) & np.array(folds))
+    assert np.all(_cannot_fold(*args))  # The unfolded winglet: no margins needed
+
+    ### Decided at the initial guess of an optimization
+    opti = asb.Opti()
+    with pytest.raises(ValueError, match="section 1 "):
+        winglet(opti.variable(init_guess=0.02, lower_bound=0.01)).volume()
+    winglet(opti.variable(init_guess=0.2, lower_bound=0.01)).volume()
+
+    from pathlib import Path
+
+    samples = Path(__file__).parent / "sample_airplanes"
+    with warnings.catch_warnings(action="ignore"):  # Of the readers
+        airplanes = [asb.Airplane.from_AVL(samples / "trainer.avl"), asb.Airplane.from_XFLR5(samples / "glider.xml")]
+    with warnings.catch_warnings(action="error"):
+        for wing in [winglet(0.1)] + [wing for airplane in airplanes for wing in airplane.wings]:
+            wing.volume()
+            wing.mesh_body()
+
+
+def test_kept_points_stay_bounded():
+    """The points and factors of airfoils kept for `volume()` and `mesh_body()` stay few, however many airfoils pass."""
+    from aerosandbox.geometry import wing as module
+
+    for i in range(module._CACHE_SIZE + 40):
+        airfoil = asb.KulfanAirfoil(lower_weights=-0.1 * np.ones(8), upper_weights=(0.2 + 1e-4 * i) * np.ones(8))
+        xsecs = [WingXSec([0, 0, 0], 1, airfoil=airfoil), WingXSec([0.2, 2, 0.2], 0.5, airfoil=airfoil)]
+        wing = Wing(symmetric=True, xsecs=xsecs)
+        wing.mesh_body(chordwise_resolution=4) if i % 2 else wing.volume()
+    assert len(module._CACHE) <= module._CACHE_SIZE
+    assert len(module._MOMENTS) <= module._CACHE_SIZE
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
@@ -1088,16 +1239,23 @@ def test_sweep_of_wings_that_are_not_symmetric():
 
 
 @pytest.mark.parametrize("init_guess", [[0, 1, 2], [-1, 0, 1], [0, 0, 0]])
-def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
-    """The y coordinates are a single vector, whose elements can have different signs."""
+def test_halves_of_a_wing_come_from_the_initial_guess(init_guess):
+    """
+    Whether a wing runs from one side of the airplane to the other is decided at the initial guess, and holds while the
+    optimizer moves the geometry, so that the results do not jump (Peter Sharpe's rule, 2026-12-27). The y coordinates
+    are a single vector, whose elements can have different signs.
+    """
 
-    def analyze(y):
-        wing = asb.Wing(
+    def make_wing(y):
+        return asb.Wing(
             xsecs=[
                 WingXSec(xyz_le=[x, y[i], 0], chord=chord, twist_deg=2)
                 for i, (x, chord) in enumerate([(1, 0.5), (0, 1.5), (1, 0.5)])
             ]
         )
+
+    def analyze(y):
+        wing = make_wing(y)
         aero = asb.AeroBuildup(
             asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10),
             asb.OperatingPoint(velocity=40, alpha_deg=8),
@@ -1107,12 +1265,21 @@ def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
 
     opti = asb.Opti()
     y = opti.variable(init_guess=init_guess)
+    crosses = init_guess[0] * init_guess[-1] < 0
+    assert make_wing(y)._has_two_halves() is crosses
     results = analyze(y)
     solution = np.array([-4.0, 0, 4])
     opti.subject_to(y == solution)
     opti.minimize(np.sum(y))
-    sol = opti.solve(verbose=False)
-    assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
+    if crosses:
+        sol = opti.solve(verbose=False)
+    else:  # The solution crosses y = 0, so the `Opti` warns that the choice at the solution is another one
+        with pytest.warns(UserWarning, match="runs from one side of the airplane to the other"):
+            sol = opti.solve(verbose=False)
+    if crosses:
+        assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
+    else:  # One half, from the first cross-section to the last
+        assert sol(results)[0] == pytest.approx(1)
 
 
 def test_subdivided_wing_does_not_merge_tensors():
@@ -1556,6 +1723,86 @@ def test_smooth_loft_of_a_blended_winglet():
     pieces = creased.subdivide_sections(4).xsecs
     assert all(x.xyz_le[2] == 0 for x in pieces[:5])  # The panel is straight
     assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet
+
+
+def _curved_cross_sections(part, n: int, outline):
+    """
+    The cross-sections of a smooth part's curved surface at n even steps of each section, as `signed_distance()`
+    defines them (`_signed_distance._curve_frames()`), (point, cross-section, xyz); `outline(share, slots, i)` gives
+    the points (point, 2) of section i's cross-sections for their shares (or None, where they have one curve).
+    """
+    import numpy as onp
+
+    import aerosandbox.geometry._signed_distance as sd
+
+    kept = {}
+    original = sd.signed_distance_to_loft
+
+    def capture(points, loft, split_ends=False):
+        kept["curve"] = loft.curve
+        return original(points, loft, split_ends)
+
+    setattr(sd, "signed_distance_to_loft", capture)
+    try:
+        part.signed_distance(onp.zeros((1, 3)))
+    finally:
+        setattr(sd, "signed_distance_to_loft", original)
+    curve, rows = kept["curve"], []
+    for i in range(len(curve.curved)):
+        t = onp.linspace(0, 1, n + 1)[: n + (i == len(curve.curved) - 1)]
+        coefficients = onp.broadcast_to(curve.coefficients[i], t.shape + curve.coefficients[i].shape)
+        values = [onp.broadcast_to(curve.values[j], t.shape + curve.values[j].shape) for j in curve.slots[i]]
+        origin, u, v, share = sd._curve_frames(curve, coefficients, values, t)
+        ab = outline(share, curve.slots[i], i)  # (point, 2), or (t, point, 2)
+        rows.append(origin[0][:, None] + ab[..., :1] * u[0][:, None] + ab[..., 1:] * v[0][:, None])
+    return onp.concatenate(rows).transpose(1, 0, 2)
+
+
+def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
+    """
+    A smooth winglet's `volume()` is `mass_properties(density=1).mass`, and both are the volume of its curved surface,
+    as `signed_distance()` defines it (an independent integral: its cross-sections at 64 and 128 steps of each section,
+    joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
+    so are the center of gravity and the inertia. (Before, 7e-4 more and 6e-4 less.)
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry.wing import _loft_volumes
+    from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+    a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0008")
+    places = [([0, 0, 0], 1, 4), ([0.2, 1, 0.3], 0.7, 0), ([0.4, 2, 0.9], 0.4, -3), ([0.5, 2.3, 1.6], 0.2, -3)]
+    names = ["Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz"]
+    for symmetric, airfoils in ((False, [a, a, b, b]), (True, [a] * 4), (True, [a, b, a, b])):
+        wing = Wing(
+            symmetric=symmetric,
+            loft="smooth",
+            xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=f) for (p, c, t), f in zip(places, airfoils)],
+        )
+        coordinates = [onp.asarray(c) for c in wing._outline_coordinates()]
+
+        def outline(share, slots, i):
+            if share is None:
+                return coordinates[i]
+            return sum(f[0][:, None, None] * coordinates[min(j, 3)] for f, j in zip(share, slots))
+
+        mass = wing.mass_properties(density=1)
+        assert wing.volume() == pytest.approx(mass.mass, rel=1e-14)
+        found = []
+        for n in (64, 128):
+            points = _curved_cross_sections(wing, n, outline)
+            props = _mass_properties_of_loft(list(points.transpose(1, 0, 2)), list(points[0]), 1.0, 0, 0, "")
+            assert props.mass == pytest.approx(onp.sum(_loft_volumes(points)), rel=1e-12)
+            if symmetric:
+                mirrored = props.copy()
+                mirrored.y_cg, mirrored.Ixy, mirrored.Iyz = -mirrored.y_cg, -mirrored.Ixy, -mirrored.Iyz
+                props = props + mirrored
+            found.append(onp.array([getattr(props, k) for k in ["mass", "x_cg", "z_cg"] + names]))
+        exact = (4 * found[1] - found[0]) / 3
+        assert wing.volume() == pytest.approx(exact[0], rel=1e-10)
+        assert [mass.x_cg, mass.z_cg] == pytest.approx(exact[1:3], rel=1e-9)
+        assert [getattr(mass, k) for k in names] == pytest.approx(exact[3:], abs=1e-9 * onp.max(exact[3:]))
+        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 3e-4  # Not that of the pieces
 
 
 @pytest.mark.parametrize("library", ["torch", "jax", "opti"])

@@ -562,9 +562,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
 
     def _check_joints(self) -> None:
-        """Warn if the wings are drawn in a way that a lattice does not handle well."""
+        """
+        Warn if the wings are drawn in a way that a lattice does not handle well.
+
+        Where an end of a wing is joined to another wing, as `_start_lattice()` sees it (more than half), this measures
+        two distances from the end, in the y-z plane: the gap to the nearest section of the other wing, as
+        `_get_closeness()` does, and, from the nearest point of that section, the distance along the other wing's span
+        to its nearest cross-section. A gap of more than 0.1% of the chord at the end is a gap. A cross-section further
+        along the span than the gap at which the end is half joined, 7% of its chord, is missing.
+        """
         wings = self.airplane.wings
-        overlapping_wings, wings_with_gap = set(), set()
+        overlapping_wings, wings_with_gap = set(), {}
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             for end, further, joined in joints:
                 for j, other in enumerate(wings):
@@ -577,24 +585,36 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     if min(_get_closeness(x, sections) for x in (end, further)) > 0.5:
                         overlapping_wings.add(pair)
                     elif joined[j] > 0.5 and joined[i] < 0.5:
-                        distance = min(  # To the nearest cross-section
-                            np.hypot(section[k] - end[1], section[k + 1] - end[2])
-                            for section in sections
-                            for k in (1, 5)
+                        # The nearest point of each section, as in `_get_closeness()`
+                        y_a, z_a, y_b, z_b = [
+                            np.array([s[k] for s in sections]) for k in (1, 2, 5, 6)
+                        ]
+                        dy, dz = y_b - y_a, z_b - z_a
+                        t = (end[1] - y_a) * dy + (end[2] - z_a) * dz
+                        t = np.clip(t / (dy**2 + dz**2), 0, 1)
+                        gaps = np.hypot(end[1] - y_a - t * dy, end[2] - z_a - t * dz)
+                        k = np.argmin(gaps)  # The nearest section
+                        y, z = y_a[k] + t[k] * dy[k], z_a[k] + t[k] * dz[k]
+                        along = np.min(  # To the nearest cross-section
+                            np.hypot(np.append(y_a, y_b) - y, np.append(z_a, z_b) - z)
                         )
-                        if distance > 0.05 * end[3]:
+                        # Half joined at a gap of 0.1 / sqrt(2) of the chord
+                        if along > 0.1 * 0.5**0.5 * end[3]:
                             warnings.warn(
-                                f"The wing '{wing.name}' stands on the wing '{other.name}' where this has no "
-                                f"cross-section, so the forces on '{wing.name}' may be up to 50% too small. "
-                                f"Give '{other.name}' a cross-section there.",
+                                f"The wing '{wing.name}' stands on the wing '{other.name}' {along:.3g} m from the "
+                                f"nearest cross-section of '{other.name}', so the forces on '{wing.name}' may be up "
+                                f"to 50% too small. Give '{other.name}' a cross-section there.",
                                 stacklevel=4,
                             )
-                        elif distance > 0.001 * end[3]:
-                            wings_with_gap.add(pair)
-        for i, j in sorted(wings_with_gap):
+                        if gaps[k] > 0.001 * end[3]:
+                            wings_with_gap.setdefault(
+                                pair, (wing.name, other.name, gaps[k], gaps[k] / end[3])
+                            )
+        for name, other_name, gap, ratio in wings_with_gap.values():
             warnings.warn(
-                f"There is a small gap between the wings '{wings[i].name}' and '{wings[j].name}', so the forces on "
-                "them may be too small. If they touch, put their cross-sections at the same place.",
+                f"There is a gap of {gap:.3g} m ({ratio:.1%} of its chord) between the end of the wing '{name}' and "
+                f"the wing '{other_name}', so the forces on them are smaller than if they touched. If they touch, "
+                f"move the end of '{name}' onto '{other_name}'.",
                 stacklevel=4,
             )
         for i, j in sorted(overlapping_wings):
@@ -843,7 +863,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         centers = self._get_control_points(
             self._left_wake_vertices, self._right_wake_vertices
         )[::n, :]
-        solid_core_radius = self._get_solid_core_radii(self.vortex_bound_leg)[::n, :]
+        solid_core_radius = tuple(
+            radii[::n, :] for radii in self._get_solid_core_radii(self.vortex_bound_leg)
+        )
 
         def compute(left_wake_vertices, right_wake_vertices):
             return _compute_wake_drag_influences(
@@ -890,7 +912,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         The bound vortices of two wings may cross, such as at the root of a fin. So a point next to a bound vortex of
         another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
         collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
-        most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
+        most those for the trailing vortices (the core ends smoothly at the least of these radii). So nothing changes for
+        the bound vortices of the same wing.
         """
         distances = np.linalg.norm(
             np.cross(
@@ -907,8 +930,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         distances = 0.95 * distances * np.tile(ratios, n_strips)
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
-        cores["bound_solid_core_radius"] = np.minimum(
-            tall(distances), cores["solid_core_radius"]
+        cores["bound_solid_core_radius"] = (
+            tall(distances),
+            *self._get_solid_core_radii(self.vortex_bound_leg),
         )
         return self._compute_influences(points, mach, cores)
 
@@ -916,7 +940,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self,
         points: np.ndarray,
         mach: float,
-        vortex_cores: dict[str, float | np.ndarray] | None = None,
+        vortex_cores: dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None = None,
     ) -> list[np.ndarray]:
         """
         Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
@@ -927,7 +951,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             A Mx3 array of points, in geometry axes [m].
         mach : float
             The Mach number of the freestream [-].
-        vortex_cores : dict[str, float | np.ndarray] | None
+        vortex_cores : dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None
             The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
 
@@ -953,6 +977,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         cores = vortex_cores or dict(vortex_core_radius=self.vortex_core_radius)
 
         def compute_rows(z, rows):
+            def get_rows(radius):
+                if isinstance(radius, tuple):  # Several radii of one core
+                    return tuple(get_rows(r) for r in radius)
+                return radius[rows, :] if len(np.shape(radius)) == 2 else radius
+
             u, v, w = calculate_induced_velocity_horseshoe(
                 x_field=tall(points[rows, 0]) / B,
                 y_field=tall(points[rows, 1]),
@@ -965,10 +994,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 z_right=wide(self.right_vortex_vertices[:, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{
-                    name: radius[rows, :] if len(np.shape(radius)) == 2 else radius
-                    for name, radius in cores.items()
-                },
+                **{name: get_rows(radius) for name, radius in cores.items()},
             )
             return u / B, v, w
 

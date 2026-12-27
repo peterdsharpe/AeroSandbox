@@ -1,5 +1,6 @@
 """What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
 
+import warnings
 from typing import Any
 
 import aerosandbox as asb
@@ -147,6 +148,26 @@ def test_forward_mode_keeps_single_precision():
     assert [p.tangent.dtype for p in products] == [onp.float32] * 5
 
 
+def test_forward_mode_zero_changes_stay_zero_where_slopes_are_infinite():
+    """At 0, `sqrt()` and the others have infinite slopes, but a zero change of their input gives none, as in CasADi."""
+    from aerosandbox.numpy import _dual
+
+    cases = {
+        "sqrt(x^2)": lambda x: np.sqrt(x**2),
+        "arctan2(0, 0) + x": lambda x: np.arctan2(0 * x, 0 * x) + x,
+        "0^0.5 + x": lambda x: (0 * x) ** 0.5 + x,
+        "1 / (1 + exp(800 + 0 x)) + x": lambda x: 1 / (1 + np.exp(800 + 0 * x)) + x,  # The slope of exp overflows
+    }
+    x = _dual.make(0.0, onp.eye(1)[0])
+    symbol = cas.MX.sym("x")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # No NumPy warnings from the infinite slopes
+        warnings.filterwarnings("ignore", "overflow encountered in exp")  # That of the value, as in NumPy itself
+        for name, f in cases.items():
+            expected = cas.Function("f", [symbol], [cas.jacobian(f(symbol), symbol)])(0)
+            assert _dual.tangent_of(f(x), 1).ravel() == pytest.approx(onp.ravel(expected)), name
+
+
 def test_gradient_of_a_function():
     """A limit on a slope, and slopes by numbers, with another variable in the function, and of a slope."""
     assert np.gradient_of(lambda x: x**4, 2.0) == pytest.approx(32)
@@ -166,3 +187,14 @@ def test_gradient_of_a_function():
     assert sol(second) == pytest.approx(2 * 2 * 3 * 2)
     with pytest.raises(ValueError, match="take the sum"):
         np.gradient_of(lambda x: x**2, x)
+
+
+def test_gradient_with_symbols_of_casadi():
+    """Slopes of functions with the user's symbols of CasADi in them, and in `x`: those symbols alone stay free."""
+    x, m = cas.MX.sym("x"), cas.MX.sym("m", 2, 3)
+    slope = cas.MX(np.gradient_of(lambda a: a**2 * x, 3.0 + x))
+    f = cas.Function("f", [x], [slope, cas.jacobian(slope, x)])
+    assert [float(y) for y in f(2.0)] == pytest.approx([2 * 5 * 2, 2 * 2 + 2 * 5])
+    values = onp.arange(6.0).reshape(2, 3)
+    slopes = np.gradient_of(lambda a: np.sum(a**2 * m), values + 0 * m)
+    assert cas.Function("f", [m], [cas.MX(slopes)])(values).full() == pytest.approx(2 * values**2)

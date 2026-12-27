@@ -1,5 +1,4 @@
 import aerosandbox.numpy as np
-import scipy
 import re
 import os
 from typing import TYPE_CHECKING, Literal
@@ -268,6 +267,8 @@ def get_kulfan_coordinates(
         # Shape function (Bernstein polynomials)
         N = np.length(w) - 1  # Order of Bernstein polynomials
 
+        import scipy.special  # Slow to load, so only when used
+
         K = scipy.special.comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
 
         dims = (np.length(w), np.length(x))
@@ -525,6 +526,8 @@ def get_kulfan_parameters(
             # Shape function (Bernstein polynomials)
             N = np.length(w) - 1  # Order of Bernstein polynomials
 
+            import scipy.special  # Slow to load, so only when used
+
             K = scipy.special.comb(
                 N, np.arange(N + 1)
             )  # Bernstein polynomial coefficients
@@ -634,6 +637,8 @@ def get_kulfan_parameters(
 
         # Shape function (Bernstein polynomials)
         N = n_weights_per_side - 1  # Order of Bernstein polynomials
+
+        import scipy.special  # Slow to load, so only when used
 
         K = scipy.special.comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
 

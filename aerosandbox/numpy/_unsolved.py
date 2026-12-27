@@ -1213,13 +1213,14 @@ def _get_function(fn):
     return getattr(module, fn.__name__, fn)
 
 
-def evaluate(outputs, values: dict):
+def evaluate(outputs, values: dict, keep: bool = False):
     """
     Compute `outputs` again, with other values for some nodes, among them all inputs that this depends on.
 
-    The values can be arrays of any library. Those of PyTorch and JAX in the record stand for themselves.
+    The values can be arrays of any library. Those of PyTorch and JAX in the record stand for themselves. With `keep`,
+    `values` gets the values of the steps, too, for the next call.
     """
-    done = dict(values)
+    done = values if keep else dict(values)
 
     def get(x):
         return tree(lambda i: done[i] if type(i) is Node else i, node_of(x))
@@ -1293,6 +1294,27 @@ def adopt(x) -> Unsolved | np.ndarray:
 
 def known_value(x):
     return load_engine().known_value(as_array(x))
+
+
+def _hold_nowhere(decide, args, decision, message: str, same) -> None:
+    """
+    Note a choice of `_dispatch.hold()`, to check after each solve of the `Opti` that `args` belong to. The optimization
+    layer puts its own function here, as for `load_engine`.
+    """
+
+
+hold: Callable[..., None] = _hold_nowhere
+
+
+def _no_start_values(args) -> list | None:
+    """
+    Return the values of the arrays `args` at the initial guess of the `Opti` that they belong to, as it is now, for
+    `_dispatch.hold()`, or None for those of `get_value()`. The optimization layer puts its own function here, as for `hold`.
+    """
+    return None
+
+
+start_values: Callable[..., list | None] = _no_start_values
 
 
 stop_derivatives = Operation(

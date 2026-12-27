@@ -39,10 +39,12 @@ dependencies = [
     "casadi>=3.8.1",  # 3.7 crashes Python on Apple processors in large problems: casadi/casadi#4374
     "dill>=0.3.6",
     "matplotlib>=3.8.4",
-    # No upper limit, so that neither project has to wait for the other one's
-    # release. Instead, each tests the other one's latest release, and
-    # NeuralFoil deprecates names before it removes them.
-    "neuralfoil>=0.4.3",
+    # 0.4.5 has the steps of NeuralFoil's block (`neuralfoil._casadi_block`),
+    # which 5.0's block runs; 0.4.7 has a confidence that leads an optimizer
+    # out of airfoils whose sides cross. No upper limit: NeuralFoil keeps the
+    # steps' protocol through 0.4.x, and from 0.5 on, 5.0 finds this at run
+    # time and uses NeuralFoil's own functions instead.
+    "neuralfoil>=0.4.7",
     "numpy>=2.0.0",
     "pandas>=2.2.2",
     "scipy>=1.15.0",

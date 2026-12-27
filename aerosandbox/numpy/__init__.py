@@ -46,7 +46,9 @@ def __getattr__(name: str):
     if (
         name == "__all__"
     ):  # Only for `from aerosandbox.numpy import *`, which brings these names, too
-        names = {*__dir__(), *integrate._scipy.integrate.__all__}
+        import scipy.integrate
+
+        names = {*__dir__(), *scipy.integrate.__all__}
         return [k for k in names if not k.startswith("_")]
     if not name.startswith("_") and hasattr(integrate, name):
         return getattr(integrate, name)  # Such as `np.odeint`, from `scipy.integrate`

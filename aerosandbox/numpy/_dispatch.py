@@ -242,6 +242,29 @@ def varies_in_batch(x) -> bool:
     return cases is not None and _differ(cases)
 
 
+def hold(decide, *args, message: str, same=None):
+    """
+    Return `decide(*values)`, with the values of the arrays `args` (`get_value()`): a discrete choice that depends on them, such
+    as which way a wing runs, made once and held while an optimizer moves them, so that what it chooses has no jump (Peter
+    Sharpe's rule, 2026-12-27). For unknowns of an `Opti`, these are the values at its initial guess as it is now (where the
+    solver would start), and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the
+    choice where the solver starts is another one, and after a solve if the choice at the solution is another one. The same
+    choice of the same arrays, made again (a model built again), replaces the one before. `message` says what
+    is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
+    traces have no values: `decide()` then gets the arrays, and gives a formula.
+    """
+    is_unsolved = library_of(args) == "unsolved"
+    values = _module("unsolved").start_values(args) if is_unsolved else None
+    if values is None:
+        values = [get_value(x) for x in args]
+    if any(_numpy.any(_numpy.isnan(v)) for v in values):
+        return decide(*args)  # Traced by JAX, or a bare symbol of CasADi: the formula
+    decision = decide(*values)
+    if is_unsolved:
+        _module("unsolved").hold(decide, args, decision, message, same)
+    return decision
+
+
 def _get_cases(x):
     """Return the values of all cases of a batch along the first axis, or None if they are unknown, as in `jax.jit()`."""
     if isinstance(x, (list, tuple, dict)):  # As unknown as in any tracing

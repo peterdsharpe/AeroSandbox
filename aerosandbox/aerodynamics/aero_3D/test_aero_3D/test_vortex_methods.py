@@ -31,10 +31,10 @@ def analyze(AnalysisClass, airplane, spanwise_resolution=2, **kwargs):
     )
 
 
-def make_airplane(side=1) -> asb.Airplane:
+def make_airplane(side=1, fuselage=False) -> asb.Airplane:
     """
     Make an airplane whose two sides differ: one aileron is down and the other one up, and the only fin, with a rudder,
-    is to the right of the centerline. With `side=-1`, this is its mirror image.
+    is to the right of the centerline. With `side=-1`, this is its mirror image. With `fuselage`, it has one.
     """
     aileron = asb.ControlSurface(symmetric=False, deflection_deg=side * 6)
     rudder = asb.ControlSurface(deflection_deg=side * 10)
@@ -67,6 +67,23 @@ def make_airplane(side=1) -> asb.Airplane:
                 symmetric=False,
             ),
         ],
+        fuselages=(
+            [
+                asb.Fuselage(
+                    xsecs=[
+                        asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius)
+                        for x, z, radius in [
+                            (-1, 0, 0),
+                            (0, 0, 0.3),
+                            (3, 0.1, 0.25),
+                            (5, 0.4, 0.05),
+                        ]
+                    ]
+                )
+            ]
+            if fuselage
+            else []
+        ),
         xyz_ref=[0.5, 0, 0.1],
         s_ref=6.4,
         c_ref=0.8,
@@ -554,6 +571,34 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
     assert np.all(with_zeros.vortex_strengths == analysis.vortex_strengths)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_added_velocity_reaches_the_fuselages(AnalysisClass):
+    """
+    In the lifting lines, the fuselages, whose loads come from `AeroBuildup`, meet the field too: a uniform one gives the
+    loads of the same change of the freestream, fuselage included.
+    """
+    airplane = make_airplane(fuselage=True)
+    state = {"velocity": 30, "alpha_deg": 4, "beta_deg": 3}
+    change = np.array([0.7, -0.4, 1.1])
+    wind = analyze(
+        AnalysisClass, airplane, **state
+    ).op_point.compute_freestream_velocity_geometry_axes()
+    u, v, w = wind + change
+    speed = np.sqrt(u**2 + v**2 + w**2)
+    changed = {
+        "velocity": speed,
+        "alpha_deg": np.arctan2d(w, u),
+        "beta_deg": np.arcsind(-v / speed),
+    }
+    expected = get_loads(analyze(AnalysisClass, airplane, **changed).run())
+    aero = analyze(
+        AnalysisClass, airplane, **state, added_velocity=uniform(change)
+    ).run()
+    assert get_loads(aero) == pytest.approx(
+        expected, rel=1e-10, abs=1e-10 * np.max(np.abs(expected))
+    )
+
+
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)
 def test_added_velocity_linear_in_y_rolls_the_wing(AnalysisClass):
     """
@@ -754,3 +799,58 @@ def test_derivatives_by_the_added_velocity_in_jax():
     ]
     assert np.asarray(gradient) == pytest.approx(differences, rel=1e-6)
     assert np.asarray(batch) == pytest.approx([roll(x) for x in xs], rel=1e-10)
+
+
+def _make_wing_and_tail(span: float, tail_height: float) -> asb.Airplane:
+    """A wing and a tail, whose tips are in line along the wake when the span is 3 m and the tail is at its height."""
+    airfoil = asb.Airfoil("naca0012")
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                    for y in (0, half_span)
+                ],
+            )
+            for x, z, chord, half_span in ((0, 0, 1, span / 2), (4, tail_height, 0.5, 1.5))
+        ]
+    )
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_vortex_passing_a_control_point_of_another_wing(AnalysisClass, monkeypatch):
+    """
+    As the span of the wing grows past that of a tail at the same height, its tip vortex runs across the strips of the
+    tail. The slope of the pitching moment must not jump there: with the solid core of a Rankine vortex, it went from
+    0.88 to 0.48 (VLM) at a span of 3 m; now it is 0.47 on both sides. Where no vortex passes so close, all is as with
+    that core.
+    """
+    from aerosandbox.aerodynamics.aero_3D import horseshoe_loads
+    from aerosandbox.aerodynamics.aero_3D.singularities import (
+        uniform_strength_horseshoe_singularities as singularities,
+    )
+
+    def get_Cm(span, tail_height=0.0):
+        return analyze(
+            AnalysisClass, _make_wing_and_tail(span, tail_height), 6, alpha_deg=5
+        ).run()["Cm"]
+
+    step = 1e-6
+    middle = get_Cm(3)
+    left, right = (middle - get_Cm(3 - step)) / step, (get_Cm(3 + step) - middle) / step
+    assert left == pytest.approx(right, rel=1e-3)
+
+    smooth = get_Cm(3, tail_height=0.3)
+
+    def get_rankine_factor(distance_squared, radius):
+        radii = radius if isinstance(radius, tuple) else (radius,)
+        least = radii[0]
+        for r in radii[1:]:
+            least = np.minimum(least, r)
+        return np.minimum(distance_squared / least**2, 1)
+
+    for module in (singularities, horseshoe_loads):
+        monkeypatch.setattr(module, "_get_solid_core_factor", get_rankine_factor)
+    # To the last bits: at the edges of its own strip, a Rankine core gives 1 - 1e-16 for rounding
+    assert get_Cm(3, tail_height=0.3) == pytest.approx(smooth, rel=1e-14)

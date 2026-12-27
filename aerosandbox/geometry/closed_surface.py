@@ -50,14 +50,10 @@ class ClosedSurface:
         self.part_names = [part.name for part in parts]
         self._size = size
         skins = [part._closed_skin(size) for part in parts]
-        self._skins = [faces for faces, _ in skins]
-        self._point_functions = [get_points for _, get_points in skins]
+        self._skins = [faces for faces, _, _ in skins]
+        self._point_functions = [get_points for _, get_points, _ in skins]
+        self._skin_ends = [ends for _, _, ends in skins]
         self._join(airplane)
-        self._bases = [  # Fuselages that end in a flat base, where the numbers are known
-            fuselage.name or "(no name)"
-            for fuselage in airplane.fuselages
-            if any(np.known_value(fuselage.xsecs[i].xsec_area()) for i in (0, -1))
-        ]
 
     def _join(self, airplane: "Airplane") -> None:
         """Join the skins of the parts, and find the formula of each point."""
@@ -82,9 +78,9 @@ class ClosedSurface:
         )
 
         ### Join them
-        solids, faces_of_parts, ids, flat = [], [], {}, []
+        solids, faces_of_parts, ends_of_parts, ids, flat = [], [], [], {}, []
         first_id = manifold3d.Manifold.reserve_ids(len(parts))
-        for i, faces in enumerate(self._skins):
+        for i, (faces, ends) in enumerate(zip(self._skins, self._skin_ends)):
             # Points in the same place become one, and triangles without area go
             own = x[starts[i] : starts[i + 1]]
             pairs = cKDTree(own).query_pairs(tolerance, output_type="ndarray")
@@ -92,12 +88,14 @@ class ClosedSurface:
             same = np.arange(len(own))
             same[pairs[:, 1]] = pairs[:, 0]
             faces = starts[i] + same[same][faces]
-            faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
+            has_area = np.all(faces != np.roll(faces, 1, axis=1), axis=1)
+            faces, ends = faces[has_area], ends[has_area]
             volume = np.sum(x[faces[:, 0]] * _get_normals(x, faces)) / 6
             if np.abs(volume) < 1e-9 * np.max(np.ptp(own, axis=0)) ** 3:  # Flat
                 flat.append(self.part_names[i])
-                faces = faces[:0]
+                faces, ends = faces[:0], ends[:0]
             faces_of_parts.append(faces if volume > 0 else faces[:, ::-1])
+            ends_of_parts.append(ends)
             used, local = np.unique(faces_of_parts[-1], return_inverse=True)
             if len(faces):
                 ids[first_id + i] = i
@@ -132,9 +130,9 @@ class ClosedSurface:
         run_lengths = np.diff(np.asarray(mesh.run_index, dtype=int)) // 3
         self.parts = np.repeat([ids[i] for i in mesh.run_original_id], run_lengths)
         offsets = np.cumsum([0] + [len(faces) for faces in faces_of_parts])
-        sources = np.concatenate(faces_of_parts)[
-            np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]
-        ]
+        skin_rows = np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]
+        sources = np.concatenate(faces_of_parts)[skin_rows]
+        self._ends = np.concatenate(ends_of_parts)[skin_rows]  # Of `Fuselage._closed_skin()`
 
         ### The formula of each point, from the triangle of a skin that each triangle of the result is a piece of
         vertices = np.ravel(self.faces)
@@ -255,7 +253,13 @@ class ClosedSurface:
 
         No cuts are made: each A_n is an integral over the triangles, by the divergence theorem, and exact for them. X0
         and X0 + L are smooth bounds of the points' X (log-sum-exp, a bit beyond them; any interval that holds the
-        surface gives the same drag), so the coefficients are smooth functions of the points.
+        surface gives the same drag as n_terms grows; at 64 terms, within about 2% for a blunt nose), so the
+        coefficients are smooth functions of the points.
+
+        The flat ends of fuselages are open: their triangles are left out of the integrals. This gives exactly the
+        series of the body continued by a cylinder of each end's section along x, to infinity (forward from the first
+        cross-section, aft from the last), at every roll angle; so A_1 = 4 (S_base - S_nose) / (pi L), from their
+        areas S. See `wave_drag_area()`.
 
         Parameters
         ----------
@@ -291,8 +295,9 @@ class ClosedSurface:
         # G'' = U_{n-1}: G = (T_{n+1} / (n + 1) - T_{n-1} / (n - 1)) / (2 n). The divided differences of the Chebyshev
         # polynomials T_k follow from theirs, T_{k+1} = 2 tau T_k - T_{k-1}, with Leibniz's rule: exact, also where
         # corners have the same tau.
-        tau_a, tau_b, tau_c = (tau[self.faces[:, i]] for i in range(3))
-        normals = _get_normals(self.points, self.faces)[:, :1]  # x-components
+        faces = self.faces[self._ends == 0]  # Open at the flat ends of fuselages
+        tau_a, tau_b, tau_c = (tau[faces[:, i]] for i in range(3))
+        normals = _get_normals(self.points, faces)[:, :1]  # x-components
         a, b, c = [1, tau_c], [0, 1], [0, 0]  # T_k[tau_c], T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]
         means = [np.sum(normals * onp.ones(len(theta)), axis=0)]  # Of U_0 = 1
         for k in range(1, n_terms + 1):
@@ -329,17 +334,30 @@ class ClosedSurface:
         airplane. Whether the airplane is symmetric is judged when the surface is made, and holds for other points of
         the same surface, too.
 
-        It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
-        Against wind-tunnel data for bodies of fineness ratio 7 to 13 (Harris and Landrum, NASA TN D-3163, 1965), it is
-        within 10% at Mach 1.2, 20% to 30% too high at Mach 2, and up to 2.5 times too high at Mach 4 for fineness 7
-        (`studies/WaveDragAreaRule/tn_d3163.py`): linear theory needs beta * diameter / length to be small, and a nose
-        blunter than the Mach cone makes it worse.
+        It leaves out the drag due to lift, friction, and the base drag. The flat ends of fuselages, a first or last
+        cross-section with an area, are open, as in Harris's program: "the body continues with constant area in the
+        appropriate direction to infinity" (NASA TM X-947, 1964; also Craidon, NASA TM 85670, 1983). Their triangles
+        that the union keeps are left out (see `area_series()`). This gives the base's term of slender-body theory, 4
+        (S_base - S_nose)^2 / (pi L^2) (Eminton and Lord), and no drag of the base itself, as in measured wave drags,
+        which take the base pressure as the free stream's. A nacelle that air flows through is a fuselage with an area
+        at both ends, both open (its duct and spillage are left out). Wing tips stay closed.
 
-        - A flat base, such as a fuselage that ends in a cross-section with an area, counts as a sudden closure: an
-          infinite drag at Mach 1, growing as n_terms^4, and several times the drag of the body above it (a
-          Haack-Adams body of fineness ratio 10 with a base of 53% of its largest area: D / (q A_max) = 1.12 at Mach
-          1.2 and 0.22 at Mach 2, against 0.056 and 0.054 with the base left out). So close fuselages to a point, or
-          leave the base out, as the study above does. It warns of such fuselages.
+        Against wind-tunnel data for bodies of fineness ratio 7 to 13 with a base (Harris and Landrum, NASA TN D-3163,
+        1965), it is within 10% at Mach 1.2, 20% to 30% too high at Mach 2, and up to 2.5 times too high at Mach 4 for
+        fineness 7 (`studies/WaveDragAreaRule/tn_d3163.py`): linear theory needs beta * diameter / length to be small,
+        and a nose blunter than the Mach cone makes it worse.
+
+        - Where the area's slope dS/dx = J at an open end is not zero, as at a base that cuts off a tail cone, the drag
+          grows as ln(n_terms) at Mach 1: by J^2 ln(2) / pi with each doubling, where the base is the aft end of the
+          airplane, and half that where other parts reach behind it (10% per doubling for a Sears-Haack forebody cut
+          at 75% of its length). Above Mach 1, it stays finite (1.6% more from 64 to 128 terms at Mach 2 for the same
+          body).
+        - A flat nose is open, too: a cylinder ahead of it, as a sting, gives too little drag; linear theory fails at
+          such a nose anyway. Close noses to a point.
+        - Only the end sections open: a step, two cross-sections at the same x, stays a sudden closure. End the
+          fuselage at the outer section.
+        - The cylinders are not joined with the parts behind them: where the wake of a nacelle runs over a tail, both
+          count, as in Harris's program.
         - Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the blunt
           trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
           grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages'
@@ -373,9 +391,6 @@ class ClosedSurface:
         """
         from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
 
-        if self._bases:
-            message = "These fuselages end in a flat base, which counts as a sudden closure, with far too much wave drag: "
-            warnings.warn(message + ", ".join(self._bases), stacklevel=2)
         if self._symmetric:  # Then D(theta) = D(180 deg - theta)
             angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
         else:

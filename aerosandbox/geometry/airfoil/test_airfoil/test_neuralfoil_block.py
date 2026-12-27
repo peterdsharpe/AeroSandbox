@@ -1,5 +1,7 @@
 """Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
 
+import importlib
+import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,8 +12,8 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as anp
-from aerosandbox.geometry.airfoil import _neuralfoil_block
-from aerosandbox.optimization import _block
+from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
+from aerosandbox.optimization import _block, _casadi_engine
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
 
@@ -179,10 +181,20 @@ def differentiate(model, x_value):
     return [np.array(y) for y in function(x_value)], function
 
 
+def use_graph_of_neuralfoil(monkeypatch):
+    """Make NeuralFoil build its own CasADi graph in optimizations: later versions put a block of their own there."""
+    try:
+        _casadi_block = importlib.import_module("neuralfoil._casadi_block")
+    except ImportError:  # Versions without a block build the graph
+        return
+    monkeypatch.setattr(_casadi_block, "is_in_optimization", lambda inputs: False)
+
+
 def compare(monkeypatch, model, x_value):
     """Compare the block with the graph of NeuralFoil, and return the values, Jacobian and Hessian."""
     results, function = differentiate(model, x_value)
     monkeypatch.setattr(_neuralfoil_block, "is_in_optimization", lambda inputs: False)
+    use_graph_of_neuralfoil(monkeypatch)
     expected_results, graph = differentiate(model, x_value)
     monkeypatch.undo()
     assert function.n_instructions() < graph.n_instructions()
@@ -218,6 +230,99 @@ def test_nan(monkeypatch):
     values, _, _ = compare(monkeypatch, operating_points, x_value)
     is_good = np.isfinite(values.reshape(len(FORCES), 4))
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
+
+
+# Kulfan weights where NeuralFoil's CD overflows to inf at alpha = 90 degrees
+LOWER = [-6.572, -299.858, -246.97, -220.948, -212.552, -217.176, -225.295, -220.247]
+UPPER = [6.2011, 299.097, 246.753, 220.869, 212.58, 217.205, 225.442, 220.186]
+
+
+def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
+    """The gradient and Hessian of the objective at the initial guess, in the variables of the solver (scaled)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    f, z, p = (engine._nlp[key] for key in "fxp")
+    function = cas.Function("d", [z, p], [cas.gradient(f, z), cas.hessian(f, z)[0]])
+    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial().values)
+    return [np.array(d) for d in function(z_value, [])]
+
+
+def test_overflow():
+    """
+    Where CD overflows, a zero times anything is 0, as in NeuralFoil's own block: the other outputs, and all derivatives
+    of the confidence, stay finite.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([*UPPER, *LOWER, 0.0, 90.0]))
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=x[:8], lower_weights=x[8:16], leading_edge_weight=x[16]
+    )
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[17], Re=227540.9, model_size="xlarge"
+    )
+    opti.minimize(aero["analysis_confidence"])
+    gradient, hessian = derivatives_at_guess(opti)
+    np.testing.assert_array_equal(gradient, 0.0)
+    assert np.isfinite(hessian).all()
+    sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    assert np.isfinite([sol(aero[key]) for key in ("CL", "CD", "CM")]).all()
+
+    # The block's own outputs are NeuralFoil's
+    inputs = [*UPPER, *LOWER, 0.0, 0.0, 90.0, 227540.9, 9.0, 1.0, 1.0, *[0.0] * 9]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Y = _neuralfoil_block._to_numbers([*inputs, 0.0, *[0.0] * 32], "xlarge")
+        expected = neuralfoil.get_aero_from_kulfan_parameters(
+            dict(
+                upper_weights=np.array(UPPER),
+                lower_weights=np.array(LOWER),
+                leading_edge_weight=0.0,
+                TE_thickness=0.0,
+            ),
+            alpha=90.0,
+            Re=227540.9,
+            n_crit=9.0,
+            model_size="xlarge",
+        )
+    outputs = dict(zip(_neuralfoil_block.OUTPUTS, Y[0]))
+    assert outputs["CD"] == expected["CD"] == np.inf
+    for key in ("analysis_confidence", "CL", "CM"):
+        assert outputs[key] == pytest.approx(float(expected[key]), abs=1e-9)
+
+
+def test_overflow_of_a_derivative():
+    """There, the derivatives of a slope of the block, as a limit on a stability derivative needs, stay finite too."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([0.0, 0.0, 90.0]))  # Few, so the block gives the tensors
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=UPPER, lower_weights=LOWER, leading_edge_weight=x[0], TE_thickness=x[1]
+    )
+
+    def get_CL(alpha):
+        return airfoil.get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=227540.9, model_size="xlarge", include_360_deg_effects=False
+        )["CL"]
+
+    opti.minimize(anp.gradient_of(get_CL, x[2]))
+    for d in derivatives_at_guess(opti):
+        assert np.isfinite(d).all()
+
+
+def test_overflow_with_numbers():
+    """There, the flow is all separated: the blend gives NeuralFoil's infinite CD a weight of exactly 0."""
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=UPPER, lower_weights=LOWER, leading_edge_weight=0.0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        aero = airfoil.get_aero_from_neuralfoil(
+            alpha_deg=90.0, Re=227540.9, model_size="xlarge"
+        )
+    assert 1 < aero["CD"] < 3
+    assert np.isfinite(aero["CM"])
 
 
 def test_many_points(monkeypatch):
@@ -297,34 +402,61 @@ def test_optimization(monkeypatch):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
 
 
-@pytest.mark.parametrize("change", ["other results", "missing part"])
-def test_later_version_of_neuralfoil(monkeypatch, change):
-    """If the block does not fit NeuralFoil, optimizations use the graph, and agree with the analysis."""
-    if change == "other results":
-        decode = neuralfoil._core.decode_outputs
+@pytest.fixture
+def judge_again():
+    """Judge the version of NeuralFoil again, before and after the test."""
+    kulfan_airfoil._judge_neuralfoil.cache_clear()
+    yield
+    kulfan_airfoil._judge_neuralfoil.cache_clear()
 
-        def decode_with_more_lift(*args, **kwargs):
-            results = decode(*args, **kwargs)
-            return {**results, "CL": 1.05 * results["CL"]}
 
-        monkeypatch.setattr(neuralfoil._core, "decode_outputs", decode_with_more_lift)
-    else:
+def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again):
+    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5 (AeroSandbox needs 0.4.7): an older one
+    fails clearly."""
+    monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
+    monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.7"):
+        importlib.import_module(_neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.7"):  # Analyses, too
+        asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.7"):  # A copy without its version: by its steps
+        kulfan_airfoil._judge_neuralfoil("unknown")
 
-        def fail(model_size):
-            raise ImportError("cannot import name '_load_model'")
 
-        monkeypatch.setattr(_neuralfoil_block, "_load_matrices", fail)
-    _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
-    try:
+@pytest.mark.parametrize(
+    "version, runs_steps",
+    [("0.4.5", True), ("0.4.12", True), ("unknown", True), ("0.5.0", False), ("0.5.0rc1", False), ("1.0", False)],
+)
+def test_version_of_neuralfoil(version, runs_steps, judge_again):
+    """NeuralFoil keeps the protocol of its block steps through 0.4.x."""
+    assert kulfan_airfoil._judge_neuralfoil(version) is runs_steps
+
+
+def test_neuralfoil_0_5_uses_its_own_formulas(monkeypatch, judge_again):
+    """From NeuralFoil 0.5 on, whose block steps may change, NeuralFoil's own formulas give the same results."""
+    opti, alpha, _, aero = make_problem()
+    alpha_opt = opti.solve(verbose=False)(alpha)
+
+    def get_CL(alpha):
+        return asb.KulfanAirfoil("e387").get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=1e6, model_size="xsmall"
+        )["CL"]
+
+    CL_a = anp.gradient_of(get_CL, 3.0)  # Numbers with derivatives
+
+    def refuse(*args):
+        raise AssertionError("the block")
+
+    monkeypatch.setattr(neuralfoil, "__version__", "0.5.0")
+    monkeypatch.setattr(_neuralfoil_block, "_run", refuse)
+    kulfan_airfoil._warn_of_neuralfoil_without_block.cache_clear()
+    with pytest.warns(UserWarning, match="newer than this AeroSandbox"):
         opti, alpha, _, aero = make_problem()
-        assert not _neuralfoil_block.is_in_graph(opti.f)
-        sol = opti.solve(verbose=False)
-        analysis = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
-            alpha_deg=sol(alpha), Re=sol(aero["Re"]), model_size="xsmall"
-        )
-        assert sol(aero["CL"]) == pytest.approx(analysis["CL"], rel=1e-9)
-    finally:
-        _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
+    assert not _neuralfoil_block.is_in_graph(opti.f)
+    assert opti.solve(verbose=False)(alpha) == pytest.approx(alpha_opt, rel=1e-7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # None for numbers
+        assert anp.gradient_of(get_CL, 3.0) == pytest.approx(CL_a, rel=1e-12)
 
 
 def test_threads():

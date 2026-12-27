@@ -67,7 +67,7 @@ These names are not in `asb`. Import them with `from <module> import <name>`. Ev
 | `library.propulsion_turbofan` | `turbofan_performance` (thrust and fuel flow in flight), `thrust_turbofan`, `thrust_specific_fuel_consumption_turbofan`, `mass_turbofan` |
 | `library.power_turboshaft` | `turboshaft_performance`, `power_turboshaft`, `thermal_efficiency_turboshaft` |
 | `library.power_gas` | `piston_engine_performance`, `mass_gas_engine` |
-| `library.power_solar` | `solar_flux`, `solar_elevation_angle`, `solar_azimuth_angle`, `length_day`, `mass_MPPT` |
+| `library.power_solar` | `solar_flux`, `solar_elevation_angle_deg`, `solar_azimuth_angle_deg`, `length_day`, `mass_MPPT` |
 | `library.power_human` | `power_human` |
 | `library.mass_structural` | `material_densities`, `material_areal_densities` (tables); `mass_wing_spar`, `mass_surface_balsa_monokote_cf`, `mass_surface_solid`, `mass_hpa_wing` |
 | `library.weights` | `raymer_cargo_transport_weights`, `raymer_general_aviation_weights`, `torenbeek_weights`: modules with `mass_wing`, `mass_fuselage`, and more statistical component weights |
