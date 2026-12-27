@@ -14,7 +14,7 @@ from aerosandbox.geometry.common import (
     square_root,
     stack_attribute,
 )
-from aerosandbox.numpy._dispatch import varies_in_batch
+from aerosandbox.numpy._dispatch import hold, varies_in_batch
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -2355,7 +2355,8 @@ class Wing(AeroSandboxObject):
         wings, one on either side, differ by a half-turn.
 
         In an optimization, the sign comes from the initial guess, and holds while the optimizer moves the geometry: the
-        frames then keep turning with it, without a jump, through vertical too (Peter Sharpe's rule, 2026-12-27). Arrays
+        frames then keep turning with it, without a jump, through vertical too (Peter Sharpe's rule, 2026-12-27); the solve
+        warns if the sign at the solution is the other one. Arrays
         that JAX traces have no values: for them, the sign follows the traced values, by a formula.
 
         A float, unless JAX traces the geometry.
@@ -2367,11 +2368,14 @@ class Wing(AeroSandboxObject):
         extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
         y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
         value = np.known_value(y_or_z)
-        if value is None:
-            value = np.get_value(y_or_z)  # Of an optimization: at the initial guess
-        if not np.isnan(value):
+        if value is not None:
             return -1.0 if value < 0 else 1.0
-        return np.where(y_or_z < 0, -1.0, 1.0)  # Traced by JAX, or a bare symbol of CasADi
+        sign = hold(
+            lambda y_or_z: np.where(y_or_z < 0, -1.0, 1.0),
+            y_or_z,
+            message=f"which way the wing '{self.name}' runs along its span, from its first cross-section to its last",
+        )
+        return float(sign) if np.library_of(sign) is None else sign
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,

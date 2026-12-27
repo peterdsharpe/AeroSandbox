@@ -612,7 +612,8 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     """
     From a statically unstable initial guess, the slow pair splits between the short period and
     the phugoid on the way to stability, so the pairs that the initial guess names are gone: NaN,
-    and not a wrong number. Two complex pairs that almost coincide are factored right.
+    and not a wrong number, and the solve warns of it. Two complex pairs that almost coincide are
+    factored right.
     """
     aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
     aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
@@ -626,7 +627,9 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     Cma: Any = opti.variable(init_guess=0.3)
     held = asb.get_modes(**inputs, aero=aero | dict(Cma=Cma))
     opti.subject_to(Cma == -0.683)
-    sol = opti.solve(verbose=False)
+    with pytest.warns(UserWarning, match="short period and the phugoid") as warnings:
+        sol = opti.solve(verbose=False)
+    assert "Dutch roll" not in str(warnings[0].message)
     exact = asb.get_modes(**inputs, aero=aero | dict(Cma=-0.683))
     for name in ("phugoid", "short_period"):
         for key in ("damping_ratio", "natural_frequency", "eigenvalue_real"):

@@ -323,7 +323,7 @@ def test_twist_of_a_left_wing_in_any_library(library):
 
 def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
     """In an optimization, the sign of the span comes from the initial guess and holds: the frames keep turning with the
-    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart."""
+    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart. The solve warns."""
 
     def fin(cant_deg):
         return Wing(
@@ -336,7 +336,9 @@ def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
     opti = asb.Opti()
     cant = opti.variable(init_guess=10.0)
     opti.subject_to(cant == -10.0)
-    moved = opti.solve(verbose=False)(fin(cant)._compute_frames())  # x, y and z axes, one row per cross-section
+    frames = fin(cant)._compute_frames()  # x, y and z axes, one row per cross-section
+    with pytest.warns(UserWarning, match="which way the wing"):
+        moved = opti.solve(verbose=False)(frames)
     held = fin(-10.0)
     held._span_sign_given = 1.0  # As for the fin of the initial guess
     for axis, expected in zip(moved, held._compute_frames()):
