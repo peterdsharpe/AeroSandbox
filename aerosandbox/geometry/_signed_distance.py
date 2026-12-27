@@ -35,11 +35,6 @@ _SAMPLES = 24
 # Where a step, or the bracket, is this small relative to the bracket of the samples, Newton's method has converged:
 # some hundred times the precision of float64, which rounding errors of the distance's derivatives reach
 _CONVERGED = 1e-13
-# Curved patches: the most that the curve in t turns between two samples of t, and the most cells of t (see
-# `_curved_samples()`). In a cell, which turns by at most twice that, less than 90 degrees, the distance from a point
-# has one minimum in t for a curve of constant curvature in a plane, and so for one that is close to that
-_TURN = onp.radians(22.5)
-_MAX_CELLS = 64
 # Its steps, at most: each one bisects the bracket or is at most half the step before it (see `_search()`). So after
 # `_HALVINGS` bisections, the bracket is smaller than `_CONVERGED`; and after each, at most that many steps follow
 # before one is smaller than it
@@ -1136,7 +1131,7 @@ def _check_end_planes(loft, sections):
         curve = loft.curve
         data = first if curve.shared else loft.curves.xsec_data()
         numbers = [onp.asarray(get_value(x), float) for x in (curve.coefficients, curve.values, data)]
-        points = onp.concatenate([points, _curved_samples(curve, loft.curves, *numbers, lo, hi)[5].reshape(-1, 3)])
+        points = onp.concatenate([points, _curved_samples(curve, loft.curves, *numbers, lo, hi)[-1].reshape(-1, 3)])
     tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
     is_open = bool(onp.asarray(get_value(loft.is_open)))
     for i, j, which in (
@@ -1508,15 +1503,11 @@ def _gather_curve(curve, coefficients, values, data, sections, pieces):
 
 def _curved_samples(curve, curves, coefficients, values, data, lo, hi):
     """
-    Samples of the curved patches: for each curved section and piece, `_SAMPLES` parameters, and t at the ends of
-    the cells of t and halfway between them. The cells are those of the `PIECES` pieces, halved until the direction of
-    the curve in t turns by at most `_TURN` from each sample of t to the next (at most `_MAX_CELLS` of them): so the
-    curve in t turns by at most twice that in a cell, as measured at its samples.
-
-    Returns the sections, the parameters (section, piece, sample), the points at the ends of the cells (section,
-    piece, sample, end, 3); for each patch, the largest distance between neighbouring samples at the same t, and the
-    largest sag of the curve in t in a cell, measured at its middle (which is its largest for a parabola, and so to
-    leading order); all the points; and the number of cells.
+    Samples of the curved patches: for each curved section and piece, `_SAMPLES` parameters, and t at the sections of
+    its `PIECES` pieces and halfway between them. Returns the sections, the parameters (section, piece, sample), the
+    points at the sections of the pieces (section, piece, sample, t, 3); for each patch, the largest distance between
+    neighbouring samples at the same t, and the largest sag of the curve in t between two sections of the pieces,
+    measured at halfway (which is its largest for a parabola, and so to leading order); and all the points.
     """
     from aerosandbox.geometry._loft import PIECES
 
@@ -1524,24 +1515,16 @@ def _curved_samples(curve, curves, coefficients, values, data, lo, hi):
     n_pieces = lo.shape[1]
     fractions = onp.linspace(0, 1, _SAMPLES)
     samples = lo[sections][:, :, None] + fractions * (hi - lo)[sections][:, :, None]
-    cells = PIECES
-    while True:
-        ts = onp.linspace(0, 1, 2 * cells + 1)
-        shape = (len(sections), n_pieces, _SAMPLES, len(ts))
-        i_sec, i_piece, k, m = (x.ravel() for x in onp.indices(shape))
-        gathered = _gather_curve(curve, coefficients, values, data, sections[i_sec], i_piece)
-        points, _, along = _curved_patch(curve, curves, *gathered, samples[i_sec, i_piece, k], ts[m])[:3]
-        along = along.reshape(*shape, 3)
-        along = along / nonzero(onp.linalg.norm(along, axis=-1, keepdims=True))
-        cosines = onp.sum(along[..., 1:, :] * along[..., :-1, :], axis=-1)
-        if cells >= _MAX_CELLS or not onp.any(cosines < onp.cos(_TURN)):
-            break
-        cells *= 2
+    ts = onp.linspace(0, 1, 2 * PIECES + 1)
+    shape = (len(sections), n_pieces, _SAMPLES, len(ts))
+    i_sec, i_piece, k, m = (x.ravel() for x in onp.indices(shape))
+    gathered = _gather_curve(curve, coefficients, values, data, sections[i_sec], i_piece)
+    points = _curved_patch(curve, curves, *gathered, samples[i_sec, i_piece, k], ts[m])[0]
     points = points.reshape(*shape, 3)
     nodes, halfway = points[..., ::2, :], points[..., 1::2, :]
     sag = onp.linalg.norm(halfway - (nodes[..., :-1, :] + nodes[..., 1:, :]) / 2, axis=-1)
     apart = onp.linalg.norm(onp.diff(points, axis=2), axis=-1)
-    return sections, samples, nodes, onp.max(apart, axis=(2, 3)), onp.max(sag, axis=(2, 3)), points, cells
+    return sections, samples, nodes, onp.max(apart, axis=(2, 3)), onp.max(sag, axis=(2, 3)), points
 
 
 def _curved_candidates(curve, curves, points, coefficients, values, data, entry, d2, reach, orientation, eps,
@@ -1550,24 +1533,25 @@ def _curved_candidates(curve, curves, points, coefficients, values, data, entry,
     The closest points of the curved patches that can be closer than `reach` (a distance to points of the surface),
     by Newton's method in (p, t).
 
-    The search is that of `_search()`, on the distance in each cell of t (see `_curved_samples()`) with t at its
-    closest there, D_m(p) = min over t in cell m of |P(p, t) - q|:
+    The search is that of `_search()`, on the distance in each section of the pieces (the cells of t between the
+    sections of the `PIECES` pieces) with t at its closest there, D_m(p) = min over t in cell m of |P(p, t) - q|:
     1. At each sample of p, in each cell that can be close enough, t of the closest point in the cell, by the
        safeguarded Newton's method of `_search()`. (A cell whose line between samples is farther than `reach` plus
        the sag and the spacing can be skipped: no point of the curve at its p, nor between it and the neighbouring
        samples, can be closer.)
     2. Newton's method in (p, t), from each sample and cell where D is no larger than at the neighbouring samples
        (unless its closest point is at the cell's end toward the next one, which covers it), in the bracket of the
-       neighbouring samples in p: in p, by the slope and curvature of D along t at its closest; in t, after each
-       step in p, by its own Newton's method from where it was, in [0, 1].
-    Each valley of the distance in t keeps its own cells, so one valley cannot hide the minimum of another, also in
-    the next cell. The guarantee is that of `_search()`: the closest point is found if, at each sample of p, each cell
-    holds at most one minimum in t, which the cells' turning of less than 90 degrees gives to leading order (exactly,
-    for a curve of constant curvature in a plane), and each D_m has one minimum between two samples of p. At most
-    `_STEPS` steps in p, each followed by at most `_STEPS` in t (in practice, a few of each). Returns the arrays of
-    the candidates that `_search()` needs.
+       neighbouring samples and cells: in p, by the slope and curvature of D along t at its closest;
+       in t, after each step in p, by its own Newton's method.
+    Each valley of the distance in t (a C-wing has two) keeps its own cells, so one valley cannot hide the minimum
+    of another, also in the cell next to it. The guarantee is that of `_search()`: the closest point is found if, at each sample, each cell holds
+    at most one closest point in t, and each D_m has one minimum between two samples. At most `_STEPS` steps in p,
+    each followed by at most `_STEPS` in t (in practice, a few of each). Returns the arrays of the candidates that
+    `_search()` needs.
     """
-    sections, samples, nodes, spacing, sag, _, cells = entry
+    from aerosandbox.geometry._loft import PIECES
+
+    sections, samples, nodes, spacing, sag, _ = entry
     n_points, n_sections, n_pieces = len(points), len(sections), samples.shape[1]
 
     def patches(i_point, j, i_piece):
@@ -1623,21 +1607,24 @@ def _curved_candidates(curve, curves, points, coefficients, values, data, entry,
     s = onp.clip(onp.sum((q - a) * (b - a), -1) / nonzero(onp.sum((b - a) ** 2, -1)), 0, 1)
     param = samples[j, i_piece, k]
     rows = onp.arange(len(param))
-    t = solve_t(at, q, rows, param, (m + s) / cells, m / cells, (m + 1) / cells)
+    t = solve_t(at, q, rows, param, (m + s) / PIECES, m / PIECES, (m + 1) / PIECES)
     in_cells = onp.full(d2.shape, onp.inf)  # The distance to the closest point in each section of the pieces
     t_cells = onp.zeros(d2.shape)
     in_cells[i_point, j, i_piece, k, m] = onp.linalg.norm(at(rows, param, t)[0] - q, axis=-1)
     t_cells[i_point, j, i_piece, k, m] = t
 
-    ### 2. Newton's method in (p, t), from each sample and cell that can hold the closest point: the closest point
-    ### of a cell is at most `spacing` farther at the neighbouring samples
+    ### 2. Newton's method in (p, t), from where that is no larger than at the neighbouring samples, in cells whose
+    ### closest point is not at their end toward the next cell (there, the next cell's is, if it is a valley)
     reach = onp.minimum(reach, in_cells.min(axis=(1, 2, 3, 4), initial=onp.inf))
     local = onp.isfinite(in_cells) & (in_cells - spacing[None, :, :, None, None] <= reach[:, None, None, None, None])
+    local[..., 1:, :] &= in_cells[..., 1:, :] <= in_cells[..., :-1, :]
+    local[..., :-1, :] &= in_cells[..., :-1, :] <= in_cells[..., 1:, :]
+    local[..., :-1] &= t_cells[..., :-1] < (onp.arange(1, PIECES) / PIECES)
     i_point, j, i_piece, k, m = onp.nonzero(local)
     i_section = sections[j]
     q, at = patches(i_point, j, i_piece)
     t = t_cells[i_point, j, i_piece, k, m]
-    lo_t, hi_t = onp.maximum(m - 1, 0) / cells, onp.minimum(m + 2, cells) / cells
+    lo_t, hi_t = onp.maximum(m - 1, 0) / PIECES, onp.minimum(m + 2, PIECES) / PIECES
     param = samples[j, i_piece, k]
     lo_c = samples[j, i_piece, onp.maximum(k - 1, 0)]
     hi_c = samples[j, i_piece, onp.minimum(k + 1, _SAMPLES - 1)]
@@ -1674,12 +1661,6 @@ def _curved_candidates(curve, curves, points, coefficients, values, data, entry,
         t[active] = solve_t(at, q, active, new, t[active], lo_t[active], hi_t[active])
         scale = _CONVERGED * (hi_c[active] - lo_c[active])
         active = active[(onp.abs(new - x) > scale) & (width > scale)]
-
-    ### Those whose t ends on the bracket, not at an end of the patch, are not a closest point: another start is
-    kept = ~(((t == lo_t) & (lo_t > 0)) | ((t == hi_t) & (hi_t < 1)))
-    everything, i_point, i_section, i_piece, param, t, q = (
-        x[kept] for x in (everything, i_point, i_section, i_piece, param, t, q)
-    )
 
     ### At the closest point: whether p and t move (see `_search()`), and the normal
     P, Pp, Pt, Ppp, Ppt, Ptt = at(everything, param, t)
