@@ -30,19 +30,21 @@ class PropellerSlipstream(AeroSandboxObject):
       interpolated linearly in x, from zero at the hub to zero at the tip (where Prandtl's hub and tip losses vanish),
       with one condition: the thrust and the torque are exactly those of `BladeElementMomentum` (the fluxes of momentum
       and angular momentum through the annuli). As the functions of fewer terms are among those of more, the error in
-      that norm can only fall with more terms, and it goes to zero, so the profiles and the loads on a wing converge (see
-      `n_terms`). Both profiles are zero on the axis, so the hub sheds no root vortex. Each function, and so the field,
-      is smooth (C^infinity) but at the slipstream's edge, where it has a continuous slope.
+      that norm can only fall with more terms, towards zero (about as 1 / n_terms, the slowest near the hub and the
+      tip), so the profiles and the loads on a wing converge (see `n_terms`). Both profiles are about zero inside the
+      hub, which carries no load, and exactly zero on the axis: the hub's vorticity is spread over the rise of Prandtl's
+      hub loss, and no vortex lies on the axis. Each function, and so the field, is smooth (C^infinity) but at the
+      slipstream's edge, where it has a continuous slope.
 
     * The axial and radial velocities grow from upstream to far downstream as in the linearized solution of an actuator
       disk with this load (by the method of Conway, "Analytical solutions for the actuator disk with variable radial
-      distribution of load", J. Fluid Mech. 297, 1995, https://doi.org/10.1017/S0022112095003120). For each load, the
-      velocities agree with a direct Biot-Savart integration of the vortex rings of its wake to 1e-11; ahead of the disk
-      and beside the slipstream, the flow has no vorticity. At the disk, the added axial velocity is half that far
-      downstream. An actuator disk sheds its vorticity at once, which gives the radial velocity a kink across the disk:
-      here, the disk has the axial depth h of the blades (the mean of chord times sine of twist), as the distance |z|
-      from it is h log(2 cosh(z / h)) throughout, which is |z| to exp(-2 |z| / h). So the velocities are smooth, and
-      exact to that order beyond a few depths.
+      distribution of load", J. Fluid Mech. 297, 1995, https://doi.org/10.1017/S0022112095003120), to the order of the
+      profiles. For each function, the velocities agree with a direct Biot-Savart integration of the vortex rings of
+      its wake to about 1e-11; ahead of the disk and beside the slipstream, the flow has no vorticity. At the disk, the
+      added axial velocity is half that far downstream. An actuator disk sheds its vorticity at once, which gives the
+      radial velocity a kink across the disk: here, the disk has the axial depth h of the blades (the mean of chord
+      times sine of twist), as the distance |z| from it is h log(2 cosh(z / h)) throughout, which is |z| to exp(-2 |z| /
+      h). So the velocities are smooth, and exact to that order beyond a few depths.
 
     * The slipstream contracts by the momentum theory of a uniform disk, with the mean axial velocity at the disk (Veldhuis,
       "Propeller wing aerodynamic interference", PhD thesis, TU Delft, 2005,
@@ -68,9 +70,9 @@ class PropellerSlipstream(AeroSandboxObject):
       not curve with the airplane's rotation.
 
     * A prescribed jet in potential flow, as here, gives too much lift on a wing whose chord is large compared with the
-      propeller's radius, and near static thrust: against NACA TR 1263, the vortex lattice's lift slope is within 5% up
-      to Tc'' = 0.71, but 39% too high at Tc'' = 0.91 (V / (V + dV) = 0.3). See the guide on vortex lattices and lifting
-      lines.
+      propeller's radius, and near static thrust: against NACA TR 1263, the vortex lattice's lift slope is 6% too low
+      at Tc'' = 0.50 and 0.71, but 11% too high at Tc'' = 0.91 (V / (V + dV) = 0.3). See the guide on vortex lattices
+      and lifting lines.
 
     * Far away, rounding does not grow: ahead of the disk and on its axis, the field falls as 1 / distance^2, to 1e-8
       of the velocity at the disk at 1e4 radii.
