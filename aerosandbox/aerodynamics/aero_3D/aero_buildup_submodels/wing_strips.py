@@ -201,7 +201,7 @@ class WingStrips:
             # the wings are close: two wings at a gap of 0.1 chord would lose all their lift.
             from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 
-            F0 = CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg)
+            F0 = CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg) * self.wake.F_ratio_equal
             n = self.n_strips
             K = self.wake.wash[:n].T + self.wake.wash[n:].T / wide(F0)
             S = tall(0.5 * self.chord * 2 * np.pi * F0)

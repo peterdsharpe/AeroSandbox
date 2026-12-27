@@ -73,6 +73,7 @@ class _WingPanels:
     is_bridge: Array
     width: Array
     normal: Array
+    bridge_share_alone: Scalar | None  # Before a junction at its root took the bridge away
 
     def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int):
         qc, chords, positions = p["quarter_chords"], p["chords"], p["positions"]
@@ -251,14 +252,21 @@ def _smooth_step(t: Array) -> Array:
     return t * t * (3 - 2 * t)
 
 
-def _touching(end: Array, chord: Scalar, other: "_WingPanels") -> Scalar:
+def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool = False) -> Scalar:
     """
     Whether a wing's end (a quarter-chord point, of a cross-section with this chord) lies on another wing's quarter-chord
     line: 1 within 1% of its chord of that line in the y-z plane and within the mean of both chords along x, 0 beyond
-    twice that distance in y-z and 1.1 times that along x, and C1 between. From squared distances only, so that its derivatives are finite (and zero) where it is
-    0 or 1. The other wing's bridge is no part of its line.
+    twice that distance in y-z and 1.1 times that along x, and C1 between. From squared distances only, so that its
+    derivatives are finite (and zero) where it is 0 or 1. The other wing's bridge is no part of its line. With
+    `at_its_ends`, only the other wing's ends count (its first and last cross-sections, and their mirror images).
     """
-    left, right = other.left, other.right
+    left, right, other_chord, not_bridge = other.left, other.right, other.chord, 1 - other.is_bridge
+    if at_its_ends:
+        k = (other.n - 1) // 2
+        rows = [0, -1] if other.bridge_row is None else [0, k, k - 1, 2 * k - 1]  # Roots and tips
+        firsts = [True, False] if other.bridge_row is None else [True, False, False, True]
+        left = np.stack([(left if first else right)[r] for r, first in zip(rows, firsts)])
+        right, other_chord, not_bridge = left, np.stack([other.chord[r] for r in rows]), 1.0
     d = right - left
     t = np.clip(
         ((end[1] - left[:, 1]) * d[:, 1] + (end[2] - left[:, 2]) * d[:, 2]) / (d[:, 1] ** 2 + d[:, 2] ** 2 + 1e-30), 0, 1
@@ -267,8 +275,8 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels") -> Scalar:
     dx2 = (end[0] - left[:, 0] - t * d[:, 0]) ** 2
     weight = (
         _smooth_step((4 - yz2 / (0.01 * chord) ** 2) / 3)
-        * _smooth_step((1.21 - dx2 / (0.5 * (other.chord + chord)) ** 2) / 0.21)
-        * (1 - other.is_bridge)
+        * _smooth_step((1.21 - dx2 / (0.5 * (other_chord + chord)) ** 2) / 0.21)
+        * not_bridge
     )
     return np.max(weight)
 
@@ -291,9 +299,10 @@ def _junctions(panels: list["_WingPanels"]) -> tuple[list[list[int]], list[list[
     for pn in panels:
         if pn.bridge_row is not None:
             k = (pn.n - 1) // 2
-            # Its root on both sides; not its tips: a tip that meets another wing away from that wing's ends (a fin
-            # across a wing's tip) would put a point vortex on that wing's line in the Trefftz plane, where the sheets of
-            # wings apart are finite
+            # Its root on both sides, where it meets another wing's end (a wing drawn in pieces); not its tips. A root or
+            # tip that met another wing away from that wing's ends (canted fins on a wing, a fin across a wing's tip)
+            # would put a point vortex on that wing's line in the Trefftz plane, where the sheets of wings apart are
+            # finite, and the wing's load would spill into it.
             ends.append([(pn.left[0], pn.chord[0], True), (pn.right[k], pn.chord[k], True)])
         else:
             ends.append([(pn.left[0], pn.chord[0], False), (pn.right[-1], pn.chord[-1], False)])
@@ -326,7 +335,7 @@ def _junctions(panels: list["_WingPanels"]) -> tuple[list[list[int]], list[list[
             [
                 0.0
                 if j == i or (is_root and are_known_to_be_equal(gaps[i], 0.0))
-                else _touching(e, c, panels[j]) * (gaps[i] if is_root else 1.0)
+                else _touching(e, c, panels[j], at_its_ends=is_root) * (gaps[i] if is_root else 1.0)
                 for e, c, is_root in ends[i]
             ]
             for j in range(n)
@@ -409,6 +418,7 @@ class AirplaneWake:
             pn.normal = normal * tall(1 - is_bridge) + tall(is_bridge) * np.array([0.0, 0.0, 1.0])
         self.groups, junction, root_touch = _junctions(panels)
         for pn, touches in zip(panels, root_touch):
+            pn.bridge_share_alone = getattr(pn, "bridge_share", None)  # Only symmetric wings have a bridge
             if pn.bridge_row is not None and not are_known_to_be_equal(touches, 0.0):
                 # A root that joins another wing sheds its circulation into it: no bridge across the gap
                 pn.bridge_share = pn.bridge_share * (1 - touches)
@@ -457,6 +467,7 @@ class AirplaneWake:
         R: list[list[tuple[Array, Array] | None]] = [  # Blocks (panels of wing i) x (2 strips of wing j)
             [None] * n_wings for _ in range(n_wings)
         ]
+        F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
         for members in self.groups:
             left, right, chord = joined("left", members), joined("right", members), joined("chord", members)
             normal, width = joined("normal", members), joined("width", members)
@@ -482,6 +493,8 @@ class AirplaneWake:
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             D = assemble([[panels[i].D if i == j else onp.zeros((panels[i].D.shape[0], panels[j].n)) for j in members] for i in members])
             N = bound + trailing @ D
+            # Each wing alone, for the 3D factors below (each with the bridge that it has alone)
+            N_alone = N * (rows_of[:, None] == columns_of[None, :]) if len(members) > 1 else None
             # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart
             pairs = [[junction[i][j] for j in members] for i in members]
             if all(np.is_number(w) for row in pairs for w in row):
@@ -510,30 +523,42 @@ class AirplaneWake:
                     )
                     selected = tall(np.eye(n_p)[b])
                     N = N * (1 - selected) + selected * wide(row)
+                    if N_alone is not None:
+                        row = np.concatenate(
+                            [np.zeros(offset_p), pn.bridge_row * pn.bridge_share_alone + np.eye(k_i)[-1], np.zeros(n_p - offset_p - k_i)]
+                        )
+                        N_alone = N_alone * (1 - selected) + selected * wide(row)
                 offset_p, offset_s = offset_p + k_i, offset_s + m
             E = np.concatenate(E_rows, axis=0)
-            if symmetric:
-                # Loads s + a on the right and s - a on the left; the bridge carries share * s at the root
-                if len(members) == 1:
-                    k = k_of[0]
-                    N_RR, N_RL, N_RB = N[:, :k], N[:, k : 2 * k], N[:, 2 * k :]
-                    share = panels[members[0]].bridge_share
-                    e_s, e_a = (E[:k] + E[k : 2 * k]) / 2, (E[:k] - E[k : 2 * k]) / 2
-                    sym = np.linalg.solve(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), e_s)
-                    anti = np.linalg.solve(N_RR - N_RL, e_a)
-                    G = np.concatenate([sym + anti, sym - anti, share * sym[:1]], axis=0)
+            def solve(N: Array, alone: bool = False) -> Array:
+                """The loads of the panels of this group per g of its strips."""
+                if symmetric:
+                    # Loads s + a on the right and s - a on the left; the bridge carries share * s at the root
+                    if len(members) == 1:
+                        k = k_of[0]
+                        N_RR, N_RL, N_RB = N[:, :k], N[:, k : 2 * k], N[:, 2 * k :]
+                        share = panels[members[0]].bridge_share
+                        e_s, e_a = (E[:k] + E[k : 2 * k]) / 2, (E[:k] - E[k : 2 * k]) / 2
+                        sym = np.linalg.solve(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), e_s)
+                        anti = np.linalg.solve(N_RR - N_RL, e_a)
+                        G = np.concatenate([sym + anti, sym - anti, share * sym[:1]], axis=0)
+                    else:
+                        roots = onp.cumsum([0] + k_of[:-1])  # Of each wing, among the rows
+                        share = np.stack([(panels[i].bridge_share_alone if alone else panels[i].bridge_share) + 0.0 for i in members])
+                        # The circulation of each bridge, from the loads s of the roots
+                        of_roots = tall(share) * _placement(roots, len(on_right)).T
+                        N_RR, N_RL, N_RB = N @ S_R.T, N @ S_L.T, N @ S_B.T
+                        E_R, E_L = S_R @ E, S_L @ E
+                        sym = np.linalg.solve(N_RR + N_RL + N_RB @ of_roots, (E_R + E_L) / 2)
+                        anti = np.linalg.solve(N_RR - N_RL, (E_R - E_L) / 2)
+                        G = S_R.T @ (sym + anti) + S_L.T @ (sym - anti) + S_B.T @ (of_roots @ sym)
                 else:
-                    roots = onp.cumsum([0] + k_of[:-1])  # Of each wing, among the rows
-                    share = np.stack([panels[i].bridge_share + 0.0 for i in members])
-                    # The circulation of each bridge, from the loads s of the roots
-                    of_roots = tall(share) * _placement(roots, len(on_right)).T
-                    N_RR, N_RL, N_RB = N @ S_R.T, N @ S_L.T, N @ S_B.T
-                    E_R, E_L = S_R @ E, S_L @ E
-                    sym = np.linalg.solve(N_RR + N_RL + N_RB @ of_roots, (E_R + E_L) / 2)
-                    anti = np.linalg.solve(N_RR - N_RL, (E_R - E_L) / 2)
-                    G = S_R.T @ (sym + anti) + S_L.T @ (sym - anti) + S_B.T @ (of_roots @ sym)
-            else:
-                G = np.linalg.solve(N, E)  # Panels x strips of this group
+                    G = np.linalg.solve(N, E)  # Panels x strips of this group
+                return G
+
+            G = solve(N)
+            if len(members) > 1:  # The same wings, each alone: for the 3D factor of their strips below
+                G_alone = solve(N_alone, alone=True)
             # The loads for a uniform freestream angle, upward and sideways (as in sideslip): strip-theory loads of
             # chord x the normal's z and y. Their totals (lift and side force) are AeroBuildup's own, the rest of the
             # shape is the lifting line's response.
@@ -549,6 +574,34 @@ class AirplaneWake:
             n_y, n_z = n_y / n_norm, n_z / n_norm
             c = np.concatenate([strips_list[i]["chord"] for i in members])
             span = np.concatenate([strips_list[i]["span"] for i in members])
+            if len(members) > 1:
+                # AeroBuildup's 3D factor F of each strip is that of its own wing alone. Where wings touch (a wing drawn
+                # in pieces, a fin on a tail), each gets the lifting line's ratio of its load in the group to its load
+                # alone, for a uniform freestream angle along its own mean normal: for the loads equal on both sides,
+                # its lift that way, and for the opposite ones (of a symmetric wing), its rolling moment. 1 for wings
+                # apart, whose loads in the group are those alone.
+                # The direction of each strip and panel on the left side of a symmetric wing is the mirror image of the
+                # mean normal of its right side; the loads equal on both sides are mirror images.
+                strip_side = onp.concatenate([strips_list[j]["side"] if wings[j].symmetric else onp.ones(len(strips_list[j]["side"])) for j in members])
+                strip_opposite = onp.concatenate([strips_list[j]["side"] * wings[j].symmetric for j in members])
+                panel_side = onp.concatenate(
+                    [onp.concatenate([onp.ones(panels[j].n // 2), -onp.ones(panels[j].n // 2), onp.ones(1)]) if wings[j].symmetric else onp.ones(panels[j].n) for j in members]
+                )
+                distance = (joined("middles", members)[:, 1] ** 2 + 1e-30) ** 0.5  # From the plane of symmetry
+                for a, i in enumerate(members):
+                    on_wing = onp.concatenate([onp.full(len(strips_list[j]["side"]), j == i) for j in members]) * (strip_side > 0)
+                    mean_y, mean_z = np.sum(on_wing * span * n_y), np.sum(on_wing * span * n_z)
+                    size = (mean_y**2 + mean_z**2 + 1e-30) ** 0.5
+                    mean_y, mean_z = mean_y / size, mean_z / size
+                    v = c * (n_y * strip_side * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
+                    P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
+                    ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
+                    ratio_opposite = ratio
+                    if panels[i].bridge_row is not None:  # Measured by the moment about the plane of symmetry
+                        P_a = P_a * panel_side * distance
+                        v = v * strip_opposite
+                        ratio_opposite = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
+                    F_ratios[i] = (ratio, ratio_opposite)
             # The modes and totals are those of each wing and the wings that it touches: so a group of touching wings
             # has those of the group (its m equal modes add up to the group's, whatever the regularization below), and
             # a group whose wings are apart (weight 0) gives the same as each wing alone.
@@ -584,6 +637,10 @@ class AirplaneWake:
                     offset_s += m
                 offset_p += k
         n_s = [len(s["side"]) for s in strips_list]
+        # Of each strip: the factors of its 3D factor for the loads equal and opposite on both sides (see above)
+        self.F_ratio_equal, self.F_ratio_opposite = [
+            np.concatenate([ratios[which] * np.ones(m) for ratios, m in zip(F_ratios, n_s)]) for which in (0, 1)
+        ]
 
         def block(i: int, j: int, part: int) -> Array:
             pair = R[i][j]

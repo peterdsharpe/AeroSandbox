@@ -1132,6 +1132,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # aspect ratio of 1, and about twice as much at 0.5.
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
         # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
+        # Where wings touch, the lifting line's ratio of each one's load in the group to its load alone (`AirplaneWake`)
         AR_3D_factor, AR_3D_factor_opposite = [
             aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
@@ -1139,7 +1140,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 sweep_deg=of_strips(strips.sweep_deg),
                 Cl_is_compressible=True,
             )
-            for aspect_ratio in (strips.AR_equal, strips.AR_opposite)
+            * of_strips(ratio)
+            for aspect_ratio, ratio in (
+                (strips.AR_equal, strips.wake.F_ratio_equal),
+                (strips.AR_opposite, strips.wake.F_ratio_opposite),
+            )
         ]
         CL_max_factor = AR_3D_factor**0.2
         downwash_per_alpha_lift = 1 - AR_3D_factor / CL_max_factor
