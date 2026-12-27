@@ -156,11 +156,13 @@ def test_forward_mode_zero_changes_stay_zero_where_slopes_are_infinite():
         "sqrt(x^2)": lambda x: np.sqrt(x**2),
         "arctan2(0, 0) + x": lambda x: np.arctan2(0 * x, 0 * x) + x,
         "0^0.5 + x": lambda x: (0 * x) ** 0.5 + x,
+        "1 / (1 + exp(800 + 0 x)) + x": lambda x: 1 / (1 + np.exp(800 + 0 * x)) + x,  # The slope of exp overflows
     }
     x = _dual.make(0.0, onp.eye(1)[0])
     symbol = cas.MX.sym("x")
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # No NumPy warnings from the infinite slopes
+        warnings.filterwarnings("ignore", "overflow encountered in exp")  # That of the value, as in NumPy itself
         for name, f in cases.items():
             expected = cas.Function("f", [symbol], [cas.jacobian(f(symbol), symbol)])(0)
             assert _dual.tangent_of(f(x), 1).ravel() == pytest.approx(onp.ravel(expected)), name
