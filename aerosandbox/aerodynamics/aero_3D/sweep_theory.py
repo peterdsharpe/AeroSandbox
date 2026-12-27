@@ -90,7 +90,8 @@ def _compute_forward_directions(
     positions : np.ndarray
         The results of `_get_positions_along_wings()`.
     wing_indices : np.ndarray
-        For each strip, which wing it belongs to. A wing does not feel the sweep of another one.
+        For each strip, which wing it belongs to, or which lifting line (as in `_find_nearby_parts_of_lifting_lines()`).
+        A wing does not feel the sweep of another one.
 
     Returns
     -------
@@ -131,6 +132,7 @@ def _find_nearby_parts_of_lifting_lines(
     chord_vectors: np.ndarray,
     positions: np.ndarray,
     wing_indices: np.ndarray,
+    lifting_lines: np.ndarray,
     joints: list[tuple],
     wake_direction: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -161,6 +163,9 @@ def _find_nearby_parts_of_lifting_lines(
         The ends of the N bound vortices, in geometry axes [m]. Nx3.
     chord_vectors, positions, wing_indices : np.ndarray
         As in `_compute_forward_directions()`.
+    lifting_lines : np.ndarray
+        For each strip, the lifting line that it belongs to, along which `positions` run. This is its wing, or the
+        other half of it; see `_SpanwiseLoads._get_positions_along_lifting_lines()`.
     joints : list[tuple]
         The ends of the wings that may be joined to another wing. Each is a tuple of the index of the wing, the
         (y, z) coordinates of its end [m], the direction (y, z) from there into the wing, its chord there [m], and how
@@ -179,7 +184,7 @@ def _find_nearby_parts_of_lifting_lines(
     squared_chords = np.sum(chord_vectors**2, axis=1)
     squared_widths = 1.325**2 * np.add(_tall(squared_chords), _wide(squared_chords)) / 2
 
-    weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
+    weights = (_tall(lifting_lines) == _wide(lifting_lines)) * np.exp(
         -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
     )
     offsets = 0 * weights

@@ -29,7 +29,6 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
-    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -466,9 +465,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             back_right_vertices - front_right_vertices,
         )
         chords = np.linalg.norm(chord_vectors, axis=1)
-        positions_along_wings = _get_positions_along_wings(
-            strips=self._strips,
-            strip_centers=self._strip_centers,
+        positions_along_wings, lifting_lines = self._get_positions_along_lifting_lines(
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
@@ -478,7 +475,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             chord_vectors=chord_vectors,
             vortex_bound_leg=vortex_bound_leg,
             positions=positions_along_wings,
-            wing_indices=wing_indices,
+            wing_indices=lifting_lines,
         )
 
         ### Save things to the instance for later access
@@ -578,6 +575,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 chord_vectors=chord_vectors,
                 positions=positions_along_wings,
                 wing_indices=wing_indices,
+                lifting_lines=lifting_lines,
             )
         )
 

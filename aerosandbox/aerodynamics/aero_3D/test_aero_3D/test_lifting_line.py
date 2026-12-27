@@ -340,6 +340,70 @@ def test_wing_built_from_two_wings(scale):
         assert two[key] == pytest.approx(two_without_core[key], rel=1e-6)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_wings_drawn_as_two_panels(AnalysisClass):
+    """
+    A wing and a V-tail, each drawn as a right and a left panel that meet at y = 0, give what the symmetric ones give.
+    They once differed by up to 1.5%, as two wings joined at the root.
+    """
+
+    def get_wings(symmetric):
+        def get_wing(xsecs, airfoil, surface):
+            return [
+                asb.Wing(
+                    symmetric=symmetric,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[x, side * y, z],
+                            chord=chord,
+                            twist_deg=twist,
+                            airfoil=asb.Airfoil(airfoil),
+                            control_surfaces=[  # An aileron, or a ruddervator
+                                asb.ControlSurface(
+                                    symmetric=False, deflection_deg=side * 4
+                                )
+                            ]
+                            * (i == surface),
+                        )
+                        for i, (x, y, z, chord, twist) in enumerate(xsecs)
+                    ],
+                )
+                for side in ([1] if symmetric else [1, -1])
+            ]
+
+        return get_wing(
+            [(0, 0, 0, 0.3, 3), (0.1, 0.6, 0.06, 0.25, 1), (0.3, 1.2, 0.15, 0.12, -2)],
+            "naca4412",
+            surface=1,
+        ) + get_wing([(1.2, 0, 0.05, 0.18, 0), (1.4, 0.35, 0.3, 0.1, 0)], "naca0010", 0)
+
+    symmetric, panels = [
+        AnalysisClass(
+            airplane=asb.Airplane(
+                wings=get_wings(s),
+                xyz_ref=[0.1, 0, 0],
+                s_ref=0.6,
+                c_ref=0.25,
+                b_ref=2.4,
+            ),
+            op_point=asb.OperatingPoint(
+                velocity=20, alpha_deg=3, beta_deg=3, p=0.2, q=0.1, r=0.15
+            ),
+        )
+        for s in (True, False)
+    ]
+    aero, aero_of_panels = symmetric.run(), panels.run()
+    for key in ("CL", "CD", "Cm", "CY", "Cl", "Cn"):
+        assert aero_of_panels[key] == pytest.approx(aero[key], rel=1e-9, abs=1e-12)
+    for wing, side, panel in [(0, "left", 1), (1, "right", 2)]:
+        loads = symmetric.get_spanwise_loads(wing, side, include_stall_margin=True)
+        of_panel = panels.get_spanwise_loads(panel, include_stall_margin=True)
+        for key in ("CL", "bending_moment", "stall_margin"):
+            assert np.array(of_panel[key]) == pytest.approx(
+                np.array(loads[key]), rel=1e-9, abs=1e-12
+            )
+
+
 def test_wake_core_does_not_affect_a_single_wing():
     """Checks a wing with narrow strips, where a wide vortex core would do the most harm."""
     airplane = asb.Airplane(
