@@ -949,6 +949,15 @@ def test_static_margin_in_optimization(capfd):
     assert sol(alpha) == pytest.approx(5.014980, rel=1e-5)
     assert sol(aero["x_np"]) == pytest.approx(0.45, rel=1e-6)
 
+    # The results of the components work too, in constraints and in `sol()`
+    opti.subject_to(aero["wing_aero_components"][0].L >= 0)
+    sol = opti.solve(verbose=False)
+    aero = sol(aero)
+    assert aero["x_np"] == pytest.approx(0.45, rel=1e-6)
+    assert sum(wing.L for wing in aero["wing_aero_components"]) == pytest.approx(
+        aero["L"], rel=1e-9
+    )
+
 
 def make_vee(
     aspect_ratio, dihedral, airfoil="naca0010", taper=1, sweep=0, n_sections=1

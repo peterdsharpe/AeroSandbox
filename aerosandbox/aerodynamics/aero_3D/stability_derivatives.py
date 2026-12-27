@@ -115,8 +115,9 @@ class _StabilityDerivatives:
                         coefficients, radians
                     )
                     if symbolic_results is not None:
-                        # The same values, from the same graph as the derivatives, which share its nodes
-                        results = symbolic_results
+                        # The same values, from the same graph as the derivatives, which share its nodes. The rest,
+                        # such as the components' results, which still hold the changes, come from `run()`.
+                        results.update(symbolic_results)
             except Exception as error:
                 method = _get_own_airfoil_method(error)
                 if method is None:
@@ -285,8 +286,8 @@ def _differentiate(
     reverse mode with several directions loses derivatives (casadi#4542). This gives numbers if nothing else is
     symbolic, or else CasADi expressions.
 
-    For CasADi expressions, also return `results` (of the run at `changes`), if given, at `changes = 0`: these have the
-    values of `run()`, from the same graph as the derivatives. Else, None.
+    For CasADi expressions, also return those of `results` (of the run at `changes`), if given, that are expressions or
+    lists of them, at `changes = 0`: these have the values of `run()`, from the same graph as the derivatives. Else, None.
     """
     columns = [
         cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
@@ -316,19 +317,20 @@ def _differentiate(
             [jacobian, *[x for _, _, x in places]], [changes], [zeros]
         )
         if results is not None:
-            results = results.copy()
             lists = {
                 key: list(_version5.items(results[key]))
                 for key, i, _ in places
                 if i is not None
             }
+            substituted_results = {}
             for (key, i, _), x in zip(places, substituted):
                 if i is None:
-                    results[key] = x
+                    substituted_results[key] = x
                 else:
                     lists[key][i] = x
             for key, value in lists.items():
-                results[key] = type(results[key])(value)
+                substituted_results[key] = type(results[key])(value)
+            results = substituted_results
     sizes = _onp.cumsum([0] + [column.numel() for column in columns])
     return {
         name: {
