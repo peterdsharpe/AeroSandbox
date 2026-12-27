@@ -194,8 +194,8 @@ def test_zeros_of_a_constant_leave_out_what_they_multiply():
 
 def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     """
-    The zeros of `np.array([a, 0, 0])` are zeros of CasADi's structure, as a single zero is, through the steps that CasADi
-    computes exactly there: what they multiply is not in the graph. So in symmetric flight, a fuselage has no side force.
+    The zeros of `np.array([a, 0, 0])` are followed through the steps that CasADi computes exactly there, and sums leave
+    out what they multiply, as with a single zero. So in symmetric flight, the side force of a fuselage is left out of sums.
     """
     x = cas.MX.sym("x", 2)
     a, b = from_casadi(x, onp.ones(2))
@@ -203,7 +203,8 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     w[1] = b
     w[0] = 0
     y = np.cross(v, w) * b + np.sum(v * w) + v / b + onp.eye(3) @ v
-    assert cas.jacobian(to_casadi(y), x).nnz() == 4  # [a / b + a, 0, a b^2]
+    assert to_casadi(np.sum(v * w)).is_zero() and to_casadi(np.sum(np.cross(v, w)[:2] ** 2)).is_zero()
+    assert cas.jacobian(to_casadi(np.sum(y * w)), x).nnz() == 0  # [a / b + a, 0, a b^2] * [0, b, 0]
     e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
     assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
 
@@ -214,7 +215,7 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     aero = asb.AeroBuildup(
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
     ).fuselage_aerodynamics(fuselage)
-    assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+    assert to_casadi(np.sum(aero.F_g * [0, 1, 0])).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
 
 
 SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])
@@ -229,12 +230,14 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
     x = cas.MX.sym("x", 2)
     a, b = from_casadi(x, onp.array([2.0, -3.0]))
     arrays = [np.array([a, 0, b, 0, 0, 1, 0]), np.array([b, 0, 0, a, 0, 0, 1])]
+    zeros, special = arrays[0][[1, 3, 4]], SPECIAL[[0, 4, 6]]  # Known to be zero; 0, inf, NaN
     if name == "where":
-        cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b)]
+        cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special)]
     elif getattr(onp, name).nin == 1:
-        cases = [arrays[:1]]
+        cases = [arrays[:1], [zeros]]
     else:
         cases = [(arrays[0], SPECIAL), (SPECIAL, arrays[0]), (arrays[0], a), (b, arrays[0]), arrays]
+        cases += [(zeros, special), (special, zeros), (zeros, arrays[1][[1, 3, 4]])]
     for args in cases:
         y = cas.Function("y", [x], [to_casadi(getattr(np, name)(*args), flat=True)])([2, -3])
         with onp.errstate(all="ignore"):
