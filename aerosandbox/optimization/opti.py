@@ -145,7 +145,7 @@ def _restores_parameters(
             return method(self, *args, **kwargs)
         finally:
             for p, value in zip(self._parameters, before):
-                if not np.array_equal(p.value, value, equal_nan=True):
+                if not _onp.array_equal(p.value, value, equal_nan=True):
                     self._changes_of_start += 1
                 p.value[...] = value
             if self._newest_values is solution:
@@ -1904,7 +1904,8 @@ class Opti:
         return [
             message
             for ((message, _), (decide, _, choice, same, _)), v in zip(held, values)
-            if not (same or _are_equal)(choice, decide(*v), *v)
+            if not any(_onp.any(_onp.isnan(x)) for x in v)  # Traced by JAX: no values, as in `hold()`
+            and not (same or _are_equal)(choice, decide(*v), *v)
         ]
 
     def _check_held_at_start(self, start: Values) -> None:
