@@ -633,6 +633,43 @@ def test_spanwise_gust_on_an_elliptic_wing():
     )
 
 
+def test_added_velocity_in_still_air():
+    """
+    In still air, as in a hover, a uniform field of speed u gives the loads of flight at u. Where the air at a panel
+    stands still, the direction of its drag from the wake has no kink: at u = 0, the lift has the slope zero, not NaN.
+    """
+    torch = pytest.importorskip("torch")
+    airplane = make_single_wing()
+    fluid = asb.UniformFluid(  # The Mach number is that of `op_point`: zero
+        density=1.2, dynamic_viscosity=1.8e-5, speed_of_sound=np.inf, pressure=1e5
+    )
+
+    def run(speed, alpha_deg=0.0):
+        return analyze(
+            asb.VortexLatticeMethod,
+            airplane,
+            atmosphere=fluid,
+            velocity=0,
+            alpha_deg=alpha_deg,
+            added_velocity=lambda points: np.stack(
+                [np.add(0 * points[:, 0], speed), 0 * points[:, 0], 0 * points[:, 0]],
+                axis=1,
+            ),
+        ).run()
+
+    # The field stays in geometry axes, whatever the angle of attack of `op_point`
+    flight = analyze(asb.VortexLatticeMethod, airplane, atmosphere=fluid, velocity=12)
+    expected = get_loads(flight.run())
+    assert get_loads(run(12.0, alpha_deg=3)) == pytest.approx(
+        expected, rel=1e-12, abs=1e-12 * np.max(np.abs(expected))
+    )
+
+    speed = torch.tensor(0.0, requires_grad=True)
+    lift = run(speed)["L"]
+    (slope,) = torch.autograd.grad(lift, speed)
+    assert float(lift) == 0 and float(slope) == 0
+
+
 def make_gust(amplitude, y, width):
     """An upwash around y = `y`, whose numbers may be variables or tensors."""
 
