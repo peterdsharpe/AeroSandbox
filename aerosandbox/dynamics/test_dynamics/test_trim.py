@@ -18,9 +18,9 @@ def make_airplane():
             chord=chord,
             twist_deg=twist,
             airfoil=asb.Airfoil(airfoil),
-            control_surfaces=[asb.ControlSurface(**control_surface)]
-            if control_surface
-            else [],
+            control_surfaces=(
+                [asb.ControlSurface(**control_surface)] if control_surface else []
+            ),
         )
 
     return asb.Airplane(
@@ -544,7 +544,9 @@ def test_exact_jacobian(analysis):
     The Jacobian of the errors by the unknowns is exact: from numbers that carry their derivatives, and from CasADi, at
     two operating points, also at zero deflections, where analyses may take shortcuts.
     """
-    airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=np.array([14.0, 18]))
+    airplane, op_point = make_airplane(), asb.OperatingPoint(
+        velocity=np.array([14.0, 18])
+    )
     unknowns = ["alpha_deg", "Elevator", "Aileron", "Rudder", "beta_deg"]
     trim = asb.Trim(
         airplane=airplane,
@@ -559,9 +561,12 @@ def test_exact_jacobian(analysis):
         trim._set_state(airplane, op_point, dict(zip(unknowns, x.T)))
         return onp.stack(trim._get_errors(), axis=1)
 
+    functions = {}  # CasADi's Jacobian, made at the first x, is a function of x
     for x in (onp.zeros((2, 5)), onp.array([[4.0, -3, 2, 1, 1], [2, 1, -2, 3, -1]])):
         dual = trim._get_jacobian(airplane, op_point, unknowns, x)
-        symbolic = trim._get_jacobian(airplane, op_point, unknowns, x, "casadi")
+        symbolic = trim._get_jacobian(
+            airplane, op_point, unknowns, x, "casadi", functions
+        )
         assert dual == pytest.approx(symbolic, rel=1e-10, abs=1e-12)
         step = 1e-6
         for i in range(5):
@@ -569,3 +574,82 @@ def test_exact_jacobian(analysis):
             change[i] = step
             difference = (get_errors(x + change) - get_errors(x - change)) / (2 * step)
             assert dual[:, :, i] == pytest.approx(difference, rel=1e-6, abs=1e-8)
+
+
+def test_an_analysis_of_aerosandbox_without_exact_derivatives_raises(monkeypatch):
+    """If both exact Jacobians fail for an analysis of AeroSandbox, that is a bug: `Trim` raises it, without differences."""
+
+    def fail(*args, **kwargs):
+        raise ValueError("A bug")
+
+    monkeypatch.setattr(asb.Trim, "_get_jacobian", fail)
+    with pytest.raises(ValueError, match="A bug"):
+        asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=20),
+            mass_props=mass_props,
+            controls=["Elevator"],
+            analysis=asb.AeroBuildup,
+        )
+
+
+def test_numbers_with_derivatives_without_fallbacks(monkeypatch):
+    """
+    The stability derivatives of the four analyses and the Jacobian of `Trim` come from numbers with derivatives (see
+    `aerosandbox.numpy._dual`), on the test airplanes, for a scalar operating point, a batch of one and one of three:
+    not from CasADi or differences, which they fall back to for users' own code that needs plain numbers.
+    """
+    from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+        _StabilityDerivatives,
+    )
+    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries import (
+        conventional,
+        vanilla,
+    )
+
+    def fail(*args, **kwargs):
+        pytest.fail("A fallback")  # Not an `Exception`, which the fallbacks catch
+
+    for cls in (
+        _StabilityDerivatives,
+        asb.VortexLatticeMethod,
+        asb.NonlinearLiftingLine,
+    ):
+        monkeypatch.setattr(cls, "_get_derivatives", fail)
+    monkeypatch.setattr(_StabilityDerivatives, "_get_differences", fail)
+    get_jacobian = asb.Trim._get_jacobian
+    monkeypatch.setattr(
+        asb.Trim,
+        "_get_jacobian",
+        lambda self, *args: get_jacobian(self, *args) if len(args) == 4 else fail(),
+    )
+
+    analyses = {
+        asb.AeroBuildup: {},
+        asb.VortexLatticeMethod: dict(spanwise_resolution=2, chordwise_resolution=2),
+        asb.LiftingLine: dict(spanwise_resolution=2),
+        asb.NonlinearLiftingLine: dict(spanwise_resolution=2),
+    }
+    for velocity in (20.0, onp.array([20.0]), onp.array([15.0, 20, 25])):
+        for cls, options in analyses.items():
+            if onp.size(velocity) > 1 and cls in (
+                asb.LiftingLine,
+                asb.NonlinearLiftingLine,
+            ):
+                continue  # They take one operating point
+            for airplane in (conventional.airplane, vanilla.airplane):
+                op_point = asb.OperatingPoint(
+                    velocity=velocity, alpha_deg=3, beta_deg=2
+                )
+                aero = cls(
+                    airplane, op_point, **options
+                ).run_with_stability_derivatives()
+                assert onp.all(onp.isfinite(aero["Cma"]))
+            if cls is not asb.NonlinearLiftingLine:  # A black box in `Trim`
+                asb.Trim(
+                    airplane=make_airplane(),
+                    op_point=asb.OperatingPoint(velocity=velocity),
+                    mass_props=mass_props,
+                    controls=["Elevator"],
+                    analysis=functools.partial(cls, **options),
+                )
