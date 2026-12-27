@@ -2616,9 +2616,8 @@ def uniform(velocity):
     return lambda points: np.ones_like(points) * velocity
 
 
-@pytest.mark.filterwarnings(
-    "ignore:divide by zero:RuntimeWarning"
-)  # The coefficients in still air
+# The coefficients in still air divide by zero
+@pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
 def test_added_velocity_like_a_change_of_the_freestream():
     """
     A uniform `added_velocity` gives the loads of the same change of the freestream, on wings and a fuselage, with their
@@ -2676,7 +2675,7 @@ def test_added_velocity_like_a_change_of_the_freestream():
 def test_added_velocity_of_a_rotation():
     """
     The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, and so
-    the same loads, bit for bit, except for those that follow the wind without the rotation: the Reynolds and Mach
+    the same loads, except for those that follow the wind without the rotation: the Reynolds and Mach
     numbers, which an airfoil of thin-airfoil theory and an incompressible fluid leave out here, and the induced drag,
     whose dynamic pressure and direction follow the field but not the rates.
     """
