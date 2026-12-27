@@ -153,7 +153,8 @@ class Wing(AeroSandboxObject):
               with its weight in the curve, times its chord. The analyses, meshes, drawings and exports see the
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
               drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
-              curve, but at least 4. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
+              curve, but at least 4: below 4 (1, 2 or 3), it gets the 4 pieces themselves, the coarsest that
+              follow the curve, so its panels are as many as with 4. For fewer, use `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
               `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
               interval. `mass_properties()` is that of the pieces, and `signed_distance()` raises an error, as it is
               not implemented yet.
