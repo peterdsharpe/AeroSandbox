@@ -82,7 +82,7 @@ requires-dist = [
     { name = "manifold3d", marker = "extra == 'full'", specifier = ">=3.1.0" },
     { name = "matplotlib", specifier = ">=3.8.4" },
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
-    { name = "neuralfoil", specifier = ">=0.4.5,<0.5" },
+    { name = "neuralfoil", specifier = ">=0.4.5" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "plotly", marker = "extra == 'full'", specifier = ">=5.20.0" },
