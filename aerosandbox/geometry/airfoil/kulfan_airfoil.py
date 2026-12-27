@@ -123,7 +123,7 @@ def _get_Cp_at_crest(
 
 
 _OLD_NEURALFOIL = (
-    'AeroSandbox needs NeuralFoil 0.4.5 or newer: `pip install --upgrade "neuralfoil>=0.4.5"`'
+    'AeroSandbox needs NeuralFoil 0.4.7 or newer: `pip install --upgrade "neuralfoil>=0.4.7"`'
 )
 
 

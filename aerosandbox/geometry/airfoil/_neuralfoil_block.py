@@ -82,6 +82,27 @@ def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
     return result.reshape(shape)
 
 
+def _multiply_nonfinite(x: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """
+    `_multiply()` where x has inf or NaN, and a zero of W times anything is 0, as in NeuralFoil's own block: the finite
+    entries of x as usual, and an infinite or NaN entry only through the non-zeros of W, by their signs.
+    """
+
+    def reaches(entries, weights):
+        return _multiply(entries.astype(float), weights.astype(float)) > 0
+
+    up = reaches(x == np.inf, W > 0) | reaches(x == -np.inf, W < 0)
+    down = reaches(x == np.inf, W < 0) | reaches(x == -np.inf, W > 0)
+    is_nan = reaches(np.isnan(x), W != 0) | (up & down)
+    y = _multiply(np.where(np.isfinite(x), x, 0.0), W)
+    return np.where(is_nan, np.nan, np.where(up, np.inf, np.where(down, -np.inf, y)))
+
+
+def _times(a, b):
+    """a * b, where a zero times anything is 0."""
+    return np.where((a == 0) | (b == 0), 0.0, a * b)
+
+
 class _Variable(NamedTuple):
     """Values [point, entry] in a `_Sweep`, with their slopes [point, input, entry]."""
 
@@ -100,29 +121,41 @@ class _Sweep:
 
     has_third_derivatives = False  # Whether `elementwise()` takes dddy
 
-    def __init__(self):
+    def __init__(self, zero_rule=False):
         self.steps = []
         self.nbytes = 0
+        # Whether a zero times anything is 0, as in NeuralFoil's own block. This costs time, so `_run()` and `hessian()`
+        # take it only where a result has inf or NaN.
+        self.zero_rule = zero_rule
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
 
     def _add(self, value, slopes, pull_back=None, curvatures=()) -> _Variable:
         """
-        Record a step. `pull_back` turns sensitivities to its value into those to earlier variables, as pairs (index,
-        sensitivity). Each curvature (c, dx, dy) stands for a term c * dx * dy of the second-order change of its value.
+        Record a step. `pull_back(recorder, g)` turns sensitivities g to its value into those to earlier variables, as
+        pairs (index, sensitivity). Each curvature (c, dx, dy) stands for a term c * dx * dy of the second-order change of
+        its value.
         """
         self.steps.append((pull_back, curvatures))
         self.nbytes += slopes.nbytes
         return _Variable(value, slopes, len(self.steps) - 1)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _Variable:
-        return self._add(value, slopes, lambda g: [])
+        return self._add(value, slopes, lambda s, g: [])
 
     def linear(self, x: _Variable, W: np.ndarray, b=0.0) -> _Variable:
         """Return x @ W + b, or this for each part of x, see `_multiply()`."""
         i = x.index
         return self._add(
-            _multiply(x.value, W) + b,
-            _multiply(x.slopes, W),
-            lambda g: [(i, _multiply(g, W.T))],
+            self._multiply(x.value, W) + b,
+            self._multiply(x.slopes, W),
+            lambda s, g: [(i, s._multiply(g, W.T))],
         )
 
     def elementwise(self, x: _Variable, y, dy, ddy, dddy=None) -> _Variable:
@@ -130,8 +163,8 @@ class _Sweep:
         i = x.index
         return self._add(
             y,
-            x.slopes * dy[:, None],
-            lambda g: [(i, g * dy)],
+            self._times(x.slopes, dy[:, None]),
+            lambda s, g: [(i, s._times(g, dy))],
             [(ddy, x.slopes, x.slopes)] if np.any(ddy) else [],  # (Also for NaN)
         )
 
@@ -161,9 +194,13 @@ class _Sweep:
 
     def multiply(self, x: _Variable, y: _Variable) -> _Variable:
         return self._add(
-            x.value * y.value,
-            x.slopes * y.value[:, None] + y.slopes * x.value[:, None],
-            lambda g: [(x.index, g * y.value), (y.index, g * x.value)],
+            self._times(x.value, y.value),
+            self._times(x.slopes, y.value[:, None])
+            + self._times(y.slopes, x.value[:, None]),
+            lambda s, g: [
+                (x.index, s._times(g, y.value)),
+                (y.index, s._times(g, x.value)),
+            ],
             [(1.0, x.slopes, y.slopes), (1.0, y.slopes, x.slopes)],
         )
 
@@ -172,19 +209,30 @@ class _Sweep:
         return self._add(
             sum(x.value for x in terms),
             sum(x.slopes for x in terms),
-            lambda g: [(i, g) for i in indices],
+            lambda s, g: [(i, g) for i in indices],
         )
 
     def hessian(self, g: np.ndarray) -> np.ndarray:
         """Return the Hessian [point, input, input] of the sum of g times the last variable."""
+        H = self._hessian(g)
+        if not self.zero_rule and not np.isfinite(H).all():
+            self.zero_rule = True
+            H = self._hessian(g)
+        return H
+
+    def _hessian(self, g: np.ndarray) -> np.ndarray:
         sensitivities = [0.0] * (len(self.steps) - 1) + [g]
         H = 0.0
         for pull_back, curvatures in reversed(self.steps):
             g = sensitivities.pop()
-            for i, g_i in pull_back(g):
+            for i, g_i in pull_back(self, g):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                H = H + _outer_products((g * c)[:, None] * dx, dy)
+                w = self._times(g, c)
+                if self.zero_rule:
+                    is_used = (w != 0)[:, None]  # A zero times anything is 0
+                    dx, dy = np.where(is_used, dx, 0.0), np.where(is_used, dy, 0.0)
+                H = H + _outer_products(w[:, None] * dx, dy)
         return H
 
 
@@ -249,6 +297,10 @@ class _Jet(_Sweep):
 
     has_third_derivatives = True
 
+    def _left_multiply(self, M: np.ndarray, x: np.ndarray) -> np.ndarray:
+        """M @ x, see `_Sweep._multiply()`."""
+        return self._multiply(x.T, M.T).T if self.zero_rule else M @ x
+
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _JetVariable:
         n, a, e = slopes.shape
         c = self.c = _combinations(a)
@@ -259,40 +311,42 @@ class _Jet(_Sweep):
 
     def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
         return _JetVariable(
-            _multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]]
+            self._multiply(x.value, W) + b, *[self._multiply(d, W) for d in x[1:]]
         )
 
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
         c = self.c
-        outer = d1[c.I] * d1[c.J]  # The products of pairs of first derivatives
-        new_d2, new_d3 = d2 * dy, d3 * dy
+        outer = self._times(
+            d1[c.I], d1[c.J]
+        )  # The products of pairs of first derivatives
+        new_d2, new_d3 = self._times(d2, dy), self._times(d3, dy)
         # The terms of the third derivatives, from all products of two or three derivatives at once: sums of them, with the
         # counts in `c.singles_and_pairs` and `c.pairs_and_singles`
         if np.any(ddy):
-            new_d2 += outer * ddy
-            products = (d1[:, None] * d2).reshape(-1, d2[0].size)
-            terms = (c.singles_and_pairs @ products).reshape(new_d3.shape)
-            terms *= ddy
-            new_d3 += terms
+            new_d2 += self._times(outer, ddy)
+            products = self._times(d1[:, None], d2).reshape(-1, d2[0].size)
+            terms = self._left_multiply(c.singles_and_pairs, products)
+            new_d3 += self._times(terms.reshape(new_d3.shape), ddy)
         if np.any(dddy):
-            products = (outer[:, None] * d1).reshape(-1, d1[0].size)
-            terms = (c.pairs_and_singles @ products).reshape(new_d3.shape)
-            terms *= dddy
-            new_d3 += terms
-        return _JetVariable(y, d1 * dy, new_d2, new_d3)
+            products = self._times(outer[:, None], d1).reshape(-1, d1[0].size)
+            terms = self._left_multiply(c.pairs_and_singles, products)
+            new_d3 += self._times(terms.reshape(new_d3.shape), dddy)
+        return _JetVariable(y, self._times(d1, dy), new_d2, new_d3)
 
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
         v, w = x.value, y.value
-        d2 = x.d2 * w + y.d2 * v
-        d2 += x.d1[c.I] * y.d1[c.J]
-        d2 += y.d1[c.I] * x.d1[c.J]
-        d3 = x.d3 * w + y.d3 * v
+        d2 = self._times(x.d2, w) + self._times(y.d2, v)
+        d2 += self._times(x.d1[c.I], y.d1[c.J])
+        d2 += self._times(y.d1[c.I], x.d1[c.J])
+        d3 = self._times(x.d3, w) + self._times(y.d3, v)
         for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij)):
-            d3 += x.d1[single] * y.d2[pair]
-            d3 += y.d1[single] * x.d2[pair]
-        return _JetVariable(x.value * y.value, x.d1 * w + y.d1 * v, d2, d3)
+            d3 += self._times(x.d1[single], y.d2[pair])
+            d3 += self._times(y.d1[single], x.d2[pair])
+        return _JetVariable(
+            self._times(v, w), self._times(x.d1, w) + self._times(y.d1, v), d2, d3
+        )
 
     def add(self, *terms: _JetVariable) -> _JetVariable:
         return _JetVariable(*[sum(parts) for parts in zip(*terms)])
@@ -313,8 +367,12 @@ class _Taylor:
     """
 
     has_third_derivatives = False
-    # The steps that `_Sweep` makes of the others
+    # The steps that `_Sweep` makes of the others, and its products, with its rule for zeros
     exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
+    _times, _multiply = _Sweep._times, _Sweep._multiply
+
+    def __init__(self, zero_rule=False):
+        self.zero_rule = zero_rule
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
         return _TaylorVariable(value, slopes[:, 0], np.zeros_like(value))
@@ -322,15 +380,16 @@ class _Taylor:
     def linear(self, x: _TaylorVariable, W: np.ndarray, b=0.0) -> _TaylorVariable:
         # In one product, which takes less time than three small ones
         n = len(x.value)
-        y = _multiply(np.concatenate(x), W)
+        y = self._multiply(np.concatenate(x), W)
         return _TaylorVariable(y[:n] + b, y[n : 2 * n], y[2 * n :])
 
     def elementwise(self, x: _TaylorVariable, y, dy, ddy, dddy=None) -> _TaylorVariable:
-        return _TaylorVariable(y, x.d1 * dy, x.d2 * dy + x.d1 * x.d1 * ddy)
+        t = self._times
+        return _TaylorVariable(y, t(x.d1, dy), t(x.d2, dy) + t(x.d1 * x.d1, ddy))
 
     def multiply(self, x: _TaylorVariable, y: _TaylorVariable) -> _TaylorVariable:
-        v, w = x.value, y.value
-        return _TaylorVariable(v * w, x.d1 * w + y.d1 * v, x.d2 * w + 2 * x.d1 * y.d1 + y.d2 * v)
+        v, w, t = x.value, y.value, self._times
+        return _TaylorVariable(t(v, w), t(x.d1, w) + t(y.d1, v), t(x.d2, w) + 2 * t(x.d1, y.d1) + t(y.d2, v))
 
     def add(self, *terms: _TaylorVariable) -> _TaylorVariable:
         return _TaylorVariable(*[sum(parts) for parts in zip(*terms)])
@@ -389,20 +448,27 @@ def _run(
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
     `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, the first and second
-    along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time.
+    along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
+    this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
+    outputs, s = _record(X, n, model_size, active, recorder(), pressures)
+    if not all(np.isfinite(part).all() for part in outputs):
+        outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True), pressures)
+    return outputs, s
+
+
+def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: bool = True):
     m = _load_matrices()
-    X = np.frombuffer(X).reshape(N_COLUMNS, n).T
+    X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
-    s = recorder()
 
     ### NeuralFoil's own steps, after the inputs of the blend
     select = m.select[:N_INPUTS]
     slopes = np.repeat(m.select[None, list(active)], n, axis=0)
     if N_INPUTS in active:
-        slopes[:, active.index(N_INPUTS)] = _multiply(D, select)
+        slopes[:, active.index(N_INPUTS)] = s._multiply(D, select)
     inputs = s.input(
-        _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
+        s._multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
     )
     latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=pressures)
     outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
