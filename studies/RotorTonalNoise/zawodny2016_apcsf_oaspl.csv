@@ -1,0 +1,13 @@
+# Overall levels of an APC 11x4.7 SF rotor with its motor (2 blades) in hover at 1.905 m from the hub: OASPL and
+# A-weighted OASPL [dB re 20 uPa], at elevation angles theta from the rotor's plane, positive above it (as for the BPF).
+# These include the motor's noise, tones and broadband, over the band the paper analysed.
+# Digitized from the symbols of Fig. 12(a) of: Zawodny, Boyd and Burley, "Acoustic Characterization and Prediction of
+# Representative, Small-Scale Rotary-Wing Unmanned Aircraft System Components", AHS 72nd Annual Forum, 2016.
+# NASA NTRS 20160009054, https://ntrs.nasa.gov/citations/20160009054 (Work of the US Government, public use permitted).
+# Digitized by AeroSandbox, 2026-12-27, by eye on a 400 dpi rendering; reading error about 0.3 dB.
+theta_deg,OASPL_3600rpm,OASPL_4200rpm,OASPL_4800rpm,dBA_3600rpm,dBA_4200rpm,dBA_4800rpm
+45,51.8,56.6,58.0,50.5,55.4,56.2
+22.5,52.6,55.5,57.9,51.1,53.7,55.3
+0,52.0,55.3,59.1,49.7,52.7,55.3
+-22.5,53.4,58.3,60.6,51.9,56.4,56.9
+-45,54.3,58.8,60.7,54.0,57.7,58.8

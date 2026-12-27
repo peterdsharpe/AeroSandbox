@@ -1,0 +1,276 @@
+---
+title: "Noise of propellers and rotors"
+description: "Calculate the noise of a propeller or a drone's rotor in Python: its tones and broadband noise at microphones, in 1/3-octave bands, overall and A-weighted, from the shape of the blades, with exact derivatives for optimization."
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A propeller hums. Each time a blade passes, the air near it gets a push, so the propeller makes a tone at the *blade passing frequency* (BPF), the number of blades times the revolutions per second, and at its multiples. `asb.RotorNoise` calculates these tones from the loads and pitching moments of [`asb.BladeElementMomentum`](propellers-and-motors.qmd) and the thickness of the blades, at the microphones that you place. The turbulent boundary layers of the blades add a hiss over a wide range of frequencies, the *broadband* noise, which it calculates too:
+
+| Result | What it is | Shape |
+|:------|:------|:------|
+| `"tone_frequency"` | frequency of each harmonic of the BPF [Hz] | (harmonics,) |
+| `"tone_SPL"` | sound pressure level of each tone [dB] | (microphones, harmonics) |
+| `"tonal_OASPL"` | overall level of these tones [dB] | (microphones,) |
+| `"tone_mean_square"` | mean square pressure of each tone, its rms pressure squared [Pa²] | (microphones, harmonics) |
+| `"tone_mean_square_loading"`, `"tone_mean_square_thickness"` | the same, of the loads alone and of the thickness alone [Pa²] | (microphones, harmonics) |
+| `"band_frequency"` | centre frequencies of the 1/3-octave bands [Hz] | (bands,) |
+| `"broadband_SPL"`, `"broadband_mean_square"` | broadband noise in each band [dB, Pa²] | (microphones, bands) |
+| `"band_SPL"`, `"band_mean_square"` | broadband noise and tones in each band [dB, Pa²] | (microphones, bands) |
+| `"OASPL"`, `"dBA"` | overall level of both (the broadband noise within the bands, the tones at any frequency), and A-weighted [dB, dBA] | (microphones,) |
+
+: The results of `RotorNoise.run()`. With several operating points, each has a last axis for them. {#tbl-rotor-noise-results}
+
+The levels are in decibels relative to 20 µPa, the threshold of hearing. The method is Hanson's (1980), in the frequency domain: the loads and the thickness of each piece of a blade make a tone whose strength comes from a Bessel function. For forces at one radius, it gives the formulas of Gutin (hover) and of Garrick and Watkins (forward flight), and `RotorNoise` matches them to 10 digits.
+
+## The tones of a drone's rotor
+
+Zawodny, Boyd and Burley (NASA, 2016) measured the noise of an APC 11x4.7 SF rotor, a common drone propeller with two blades, in an anechoic chamber. Their microphones were on an arc at 1.905 m from the hub, from 45 degrees below the rotor's plane to 45 degrees above it. The blade's chord and twist are those of the UIUC Propeller Database; its airfoils are not known, so we take a NACA 4412:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+
+# r/R, c/R, twist [deg] of the APC 11x4.7 SF, from the UIUC Propeller Database
+blade = np.array([
+    [0.15, 0.112, 19.64], [0.20, 0.137, 21.81], [0.25, 0.160, 22.45],
+    [0.30, 0.181, 21.88], [0.35, 0.198, 20.73], [0.40, 0.211, 19.14],
+    [0.45, 0.221, 17.30], [0.50, 0.227, 15.58], [0.55, 0.230, 14.06],
+    [0.60, 0.228, 12.71], [0.65, 0.222, 11.53], [0.70, 0.213, 10.47],
+    [0.75, 0.199, 9.53], [0.80, 0.181, 8.63], [0.85, 0.158, 7.71],
+    [0.90, 0.132, 6.61], [0.95, 0.084, 5.28], [1.00, 0.035, 3.93],
+])  # fmt: skip
+radius = 11 * u.inch / 2
+
+
+def make_rotor(extra_pitch_deg=0.0) -> asb.Propeller:
+    return asb.Propeller(
+        n_blades=2,
+        xyz_normal=[0, 0, 1],  # Thrust upwards: a rotor in hover
+        xsecs=[
+            asb.PropellerXSec(
+                radius=r * radius,
+                chord=c * radius,
+                twist_deg=twist + extra_pitch_deg,
+                airfoil=asb.Airfoil("naca4412"),
+            )
+            for r, c, twist in blade
+        ],
+    )
+
+
+angles = np.radians([45, 22.5, 0, -22.5, -45])  # From the rotor's plane, upwards
+microphones = 1.905 * np.stack(
+    [np.cos(angles), 0 * angles, np.sin(angles)], axis=1
+)  # [m], in the same axes as the rotor
+
+analysis = asb.BladeElementMomentum(
+    make_rotor(), asb.OperatingPoint(velocity=0), rpm=4800
+)
+noise = asb.RotorNoise(analysis, observer_positions=microphones).run()
+
+print(f"Thrust: {analysis.run()['thrust']:.2f} N")
+print("Frequency [Hz]:", noise["tone_frequency"][:3])
+print("Level in the rotor's plane [dB]:", noise["tone_SPL"][2, :3].round(1))
+print(f"Overall level of the tones there: {noise['tonal_OASPL'][2]:.1f} dB")
+```
+
+The positions of the microphones are in the same axes as the rotor's `xyz_c` and `xyz_normal`, usually the geometry axes of the airplane. They move with the rotor, as in a wind tunnel, so the tones have no Doppler shift.
+
+The tones fall fast with the harmonic: at this tip speed, `{python} f"{4800 / 60 * 2 * np.pi * radius / 343:.0%}"` of the speed of sound, the second one is already much quieter than the first. They are loudest a little below the rotor's plane, where the noise of the thrust and that of the torque add up (@fig-rotor-directivity):
+
+```{python}
+#| label: fig-rotor-directivity
+#| fig-cap: "Level of the blade passing tone of the APC 11x4.7 SF rotor at 1.905 m, calculated (lines) and measured by Zawodny et al., 2016 (dots, digitized from their Fig. 16)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+import pandas as pd
+
+data = pd.read_csv(  # Digitized from Fig. 16 of Zawodny et al., in AeroSandbox's repository
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
+    "studies/RotorTonalNoise/zawodny2016_apcsf_bpf.csv",
+    comment="#",
+)
+measured = {rpm: data[f"SPL_{rpm}rpm"] for rpm in (3600, 4200, 4800)}  # [dB]
+arc = np.radians(np.linspace(80, -80, 81))
+on_arc = 1.905 * np.stack([np.cos(arc), 0 * arc, np.sin(arc)], axis=1)
+
+fig, ax = plt.subplots(figsize=(7, 4.5))
+for (rpm, levels), color in zip(measured.items(), ["C2", "C1", "C0"]):
+    calculated = asb.RotorNoise(
+        asb.BladeElementMomentum(make_rotor(), asb.OperatingPoint(velocity=0), rpm),
+        observer_positions=on_arc,
+        n_harmonics=1,
+        broadband=False,  # Only the tones
+    ).run()["tone_SPL"][:, 0]
+    ax.plot(calculated, np.degrees(arc), color=color, label=f"{rpm} rpm")
+    ax.plot(levels, data["theta_deg"], "o", color="black")
+ax.plot([], [], "o", color="black", label="measured")
+ax.set_xlim(25, 62)
+ax.set_ylim(-90, 90)
+ax.set_yticks([-90, -45, 0, 45, 90])
+ax.set_xlabel("Level of the blade passing tone [dB]")
+ax.set_ylabel("Angle above the rotor's plane [°]")
+ax.set_title("Loudest just below the rotor, silent on its axis")
+ax.legend(loc="upper right")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in [*ax.lines[:4], ax.lines[-1]]:  # Only 4800 rpm stays
+    _line.remove()
+ax.get_legend().remove()
+ax.set_ylabel("Angle")
+_common.card(ax, (44, 62, "4800 rpm", "C0"), (56, -72, "measured"))
+```
+
+```{python}
+#| include: false
+_angles = np.radians(data["theta_deg"].to_numpy())
+_microphones = 1.905 * np.stack([np.cos(_angles), 0 * _angles, np.sin(_angles)], axis=1)
+_measured_thrust = {3600: 0.642 * u.lbf, 4200: 0.903 * u.lbf, 4800: 1.246 * u.lbf}  # Their Fig. 7
+_errors, _thrust_errors, _Re, _CL = [], [], [], []
+for _rpm, _levels in measured.items():
+    _analysis = asb.BladeElementMomentum(make_rotor(), asb.OperatingPoint(velocity=0), _rpm)
+    _aero = _analysis.run()
+    _noise = asb.RotorNoise(_analysis, _microphones, n_harmonics=1, analysis_results=_aero).run()
+    _errors.append(_noise["tone_SPL"][:, 0] - _levels.to_numpy())
+    _thrust_errors.append(1 - _aero["thrust"] / _measured_thrust[_rpm])
+    _outer = (_aero["r"] > 0.5 * radius) & (_aero["r"] < 0.9 * radius)
+    _Re += [_aero["Re"]]
+    _CL += [_aero["CL"][_outer]]
+_errors, _Re, _CL = (np.concatenate(_x) for _x in (_errors, _Re, _CL))
+```
+
+The calculated tone is `{python} f"{-np.mean(_errors):.1f}"` dB lower than measured on average; at the microphones, the errors are from `{python} f"{np.min(_errors):+.1f}"` to `{python} f"{np.max(_errors):+.1f}"` dB. Part of this comes from the thrust: `BladeElementMomentum` gives `{python} f"{100 * min(_thrust_errors):.0f}"` to `{python} f"{100 * max(_thrust_errors):.0f}"`% less than measured. Its Reynolds numbers are `{python} f"{np.min(_Re) / 1000:.0f},000"` to `{python} f"{np.max(_Re) / 1000:.0f},000"`, and its lift coefficients `{python} f"{np.min(_CL):.1f}"` to `{python} f"{np.max(_CL):.1f}"` from 50 to 90% of the radius, with NeuralFoil's NACA 4412 in place of APC's unknown sections; we have not found the cause. The largest errors are upstream, at 45 degrees above the plane, where the noise of the thrust and that of the torque partly cancel. The paper's Fig. 2 labels the highest microphone +45°, above the rotor's plane; that the rotor blew downwards, so that this microphone was upstream, is our reading, which the paper does not state, but the loudest tone, below the plane, agrees with it.
+
+On the axis itself, the steady loads make no tones: there, the SPL is −inf, so constrain `tone_mean_square` instead of a level.
+
+## Broadband noise
+
+For the broadband noise, each piece of each blade is an airfoil of the model of Brooks, Pope and Marcolini (BPM, NASA RP-1218), with its boundary layers from [NeuralFoil](airfoil-polars.qmd): the noise of the turbulence that passes the trailing edge, of separated flow, of the tip vortex, and of a blunt trailing edge. `RotorNoise` follows each piece around a revolution, with the Doppler shift of its motion, and adds the tones into the bands. Zawodny et al. also measured the broadband part alone, 45 degrees below the rotor (@fig-rotor-broadband):
+
+```{python}
+#| label: fig-rotor-broadband
+#| fig-cap: "Noise of the APC 11x4.7 SF rotor at 4800 rpm, 1.905 m from it and 45 degrees below its plane, in 1/3-octave bands: broadband, calculated (line) and measured by Zawodny et al., 2016 (dots, digitized from their Fig. 18), and the tones of the steady loads at their frequencies (gray)."
+#| code-fold: true
+#| code-summary: "Show the code"
+from aerosandbox.library.aeroacoustics import third_octave_band_centers
+
+measured_broadband = pd.read_csv(  # Also digitized
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
+    "studies/RotorTonalNoise/zawodny2016_apcsf_broadband.csv",
+    comment="#",
+)
+analysis = asb.BladeElementMomentum(
+    make_rotor(), asb.OperatingPoint(velocity=0), rpm=4800
+)
+noise = asb.RotorNoise(
+    analysis,
+    observer_positions=microphones[4:5],  # 45 degrees below
+    band_frequencies=third_octave_band_centers(100, 31500),
+).run()
+bands = noise["band_frequency"]
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.vlines(
+    noise["tone_frequency"], 0, noise["tone_SPL"][0], color="0.6", lw=3, label="tones"
+)
+ax.semilogx(bands, noise["broadband_SPL"][0], color="C0", label="calculated")
+ax.semilogx(
+    measured_broadband["band_Hz"], measured_broadband["SPL_4800rpm"], "o",
+    color="black", label="measured",
+)  # fmt: skip
+ax.set_ylim(10, 60)
+ax.set_xlabel("Frequency, centre of the 1/3-octave band [Hz]")
+ax.set_ylabel("Level in the band [dB]")
+ax.set_title("Tones at low frequencies, broadband noise at high ones")
+ax.legend(loc="lower center")
+plt.show()
+```
+
+```{python}
+#| include: false
+_e = noise["broadband_SPL"][0][bands >= 630] - measured_broadband["SPL_4800rpm"].to_numpy()
+_peak = (measured_broadband["band_Hz"] >= 3000) & (measured_broadband["band_Hz"] <= 13000)
+_overall = pd.read_csv(
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
+    "studies/RotorTonalNoise/zawodny2016_apcsf_oaspl.csv",
+    comment="#",
+)
+_errors_overall = {"OASPL": [], "dBA": []}
+for _rpm in (3600, 4200, 4800):
+    _n = asb.RotorNoise(
+        asb.BladeElementMomentum(make_rotor(), asb.OperatingPoint(velocity=0), _rpm),
+        _microphones,
+    ).run()
+    for _key in _errors_overall:
+        _errors_overall[_key].append(_n[_key] - _overall[f"{_key}_{_rpm}rpm"].to_numpy())
+_errors_overall = {_k: -np.mean(_v) for _k, _v in _errors_overall.items()}
+```
+
+Around its peak, from 3.15 to 12.5 kHz, the calculated broadband noise is within `{python} f"{np.max(np.abs(_e[_peak])):.1f}"` dB of the measured one at 4800 rpm. Below and above, it is up to `{python} f"{-np.min(_e):.0f}"` dB too low. At low frequencies, Zawodny et al.'s own predictions with BPM are too, where they found tones left in the measured broadband part; turbulence that the rotor ingests in the closed chamber and the motor's broadband noise may add there. At high frequencies, the trailing edges are candidates: NeuralFoil has the pressure side of these blades laminar up to the trailing edge, while `RotorNoise` takes the boundary layers there as turbulent, as BPM's tripped models, and BPM's own form of laminar vortex shedding adds almost nothing at these angles. At the five microphones and three speeds, the overall level `noise["OASPL"]` is `{python} f"{_errors_overall['OASPL']:.1f}"` dB lower than measured on average, and `noise["dBA"]` `{python} f"{_errors_overall['dBA']:.1f}"` dB, partly because the measurements include the motor.
+
+On such small rotors, BPM's model of stall shapes the result: at these Reynolds numbers, its stall angle is only 5 to 9 degrees, and more than half of the blade is near or past it, where separation noise replaces that of attached flow. `RotorNoise` gives BPM the angle from zero lift, from each airfoil's camber line, and warns when a section is near BPM's stall. BPM was fitted to NACA 0012 sections whose boundary layers were tripped with grit; on BPM's own measurements, NeuralFoil's boundary layers are about half as thick, which lowers the predictions.
+
+When only the tones matter, `broadband=False` skips the broadband noise, which takes most of the time. The broadband noise is summed over `azimuth_resolution=24` positions of a blade. That is accurate to about 0.1 dB in most places, but where a microphone's elevation is near the twist of the outer blade, it lies close to the extensions of the blades' chord lines, and single bands can be up to 2 dB off, and the overall level 0.2 dB: 256 positions bring both below 0.02 dB.
+
+## A quieter rotor
+
+`RotorNoise` takes optimization variables, with exact derivatives. Pass it the results of `BladeElementMomentum`, so that the analysis runs only once. Which pitch and rotation speed give 5 N of thrust with the least noise, at the microphone 22.5 degrees below the plane?
+
+```{python}
+microphone = microphones[3:4]
+
+
+def quietest(pitch_is_free: bool):
+    opti = asb.Opti()
+    rpm = opti.variable(init_guess=4800, lower_bound=1000)
+    extra_pitch_deg = (
+        opti.variable(init_guess=0, lower_bound=-10, upper_bound=20)
+        if pitch_is_free
+        else 0.0
+    )
+    analysis = asb.BladeElementMomentum(
+        make_rotor(extra_pitch_deg), asb.OperatingPoint(velocity=0), rpm
+    )
+    aero = analysis.run()
+    noise = asb.RotorNoise(
+        analysis,
+        analysis_results=aero,
+        observer_positions=microphone,
+        broadband=False,  # Only the tones
+    ).run()
+    opti.subject_to(aero["thrust"] == 5)
+    opti.minimize(noise["tonal_OASPL"][0] / 10)
+    sol = opti.solve(verbose=False)
+    print(
+        f"Extra pitch {sol(extra_pitch_deg):4.1f}°, {sol(rpm):4.0f} rpm: "
+        f"{sol(noise['tonal_OASPL'][0]):.1f} dB, {sol(aero['power']):.1f} W"
+    )
+
+
+quietest(pitch_is_free=False)  # Only the rotation speed for 5 N
+quietest(pitch_is_free=True)
+```
+
+More pitch lets the rotor turn slower, which makes it quieter, here for a little more power. To trade noise against power or mass, put a limit on one and minimize the other.
+
+## What is not included
+
+- **Laminar trailing edges**: the broadband noise takes the boundary layers as turbulent at the trailing edge, without laminar vortex shedding.
+- **Unsteady loads.** Tones and broadband noise from turbulence that the rotor ingests, from a rotor in edgewise flight, or from the wake of a wing or a boom in front of it. These make the higher harmonics louder than calculated here.
+- **The motor**: its broadband noise, and its tones, which are not harmonics of the blade passing frequency.
+- **Microphones that stand still** while the airplane flies past (Doppler shift), the reflection from the ground, and microphones close to the rotor (the near field, within a few radii and a fraction of a wavelength).
+- **Several rotors:** add their mean square pressures, `tone_mean_square` and `band_mean_square`. Rotors that turn at exactly the same speed can interfere, which this ignores.
+
+The docstring of `asb.RotorNoise` gives the formulas and the limits.

@@ -467,6 +467,27 @@ def _directivity_low(mach, theta_deg, phi_deg):
     ) ** 4
 
 
+def _directivities_from_direction(mach, direction):
+    """
+    RP-1218 eqs. B1 and B2 in terms of the direction (n_x, n_y, n_z) to the observer in the section's axes: with
+    cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = (1 - n_x)
+    sin(Phi_e)^2, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. Only sin(Phi_e)^2 has no limit on the chord line (n_y = n_z =
+    0), so within 1 degree of it (the width of the blends of regimes), it is blended with its mean over Phi_e, 1/2, by
+    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone.
+    """
+    n_x, n_y, n_z = direction
+    transverse = n_y**2 + n_z**2
+    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
+    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
+    high = (
+        (1 - n_x)
+        * (beside * sin_phi_squared + (1 - beside) / 2)
+        / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
+    )
+    low = n_z**2 / (1 + mach * n_x) ** 4
+    return high, low
+
+
 def airfoil_self_noise(
     frequency: ArrayLike,
     velocity: ArrayLike,
@@ -481,6 +502,7 @@ def airfoil_self_noise(
     distance: ArrayLike,
     theta_deg: ArrayLike = 90.0,
     phi_deg: ArrayLike = 90.0,
+    direction: tuple[ArrayLike, ArrayLike, ArrayLike] | None = None,
     tripped: bool = True,
     tip_alpha_deg: ArrayLike | None = None,
     trailing_edge_thickness: ArrayLike | None = None,
@@ -523,6 +545,18 @@ def airfoil_self_noise(
     numeric inputs above alpha*_0 - 0.5 degree give a warning. In an optimization, constrain the angle below
     alpha*_0 - 0.5 degree to stay in BPM's attached regime.
 
+    Smooth forms, and what they change: where BPM's published model jumps between regimes (the swap of the sides' roles
+    at zero angle, the stall at alpha*_0, the ends of the separation-noise ellipse), this blends the two regimes' mean-
+    square pressures over a width of 1 degree of the angle of attack. The width is a choice: the result is exactly BPM's
+    outside that degree (0.5 degree to either side of the swap and of the stall; for the ellipse, the degree lies just
+    inside each end), and inside the blend it differs from the published jump (by up to
+    18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's pieces join continuously, the
+    joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
+    Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
+    width.
+    Given as a `direction`, the high-frequency directivity is also smoothed within 1 degree of the chord line, where
+    BPM's form has no limit, and is BPM's exactly outside: see `direction`.
+
     Parameters
     ----------
     frequency : ArrayLike
@@ -552,6 +586,17 @@ def airfoil_self_noise(
     theta_deg : ArrayLike
         The angle between the chord line downstream of the trailing edge and the observer [deg]: 90 is beside the
         airfoil, 180 upstream. RP-1218's Theta_e (appendix B).
+    direction : tuple[ArrayLike, ArrayLike, ArrayLike] | None
+        Instead of `theta_deg` and `phi_deg`, the unit vector (n_x, n_y, n_z) from the trailing edge to the observer in
+        RP-1218's axes of the section: along the chord downstream, along the span, and normal to the chord, towards
+        the suction side at positive angles. BPM's directivities are then (1 - n_x) sin(Phi_e)^2 and n_z^2 (times their
+        convective factors), with sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2): C-infinity in the direction, unlike the
+        angles, except on the chord line itself (n_y = n_z = 0), ahead of the leading edge and behind the trailing edge,
+        where sin(Phi_e)^2 has no limit: it goes from 0 to 1 by the direction from which the line is approached. Within 1
+        degree of the chord line (the width of the blends of regimes), sin(Phi_e)^2 is blended with its mean over
+        Phi_e, 1/2, by the same C-infinity step, in the squared distance from the line: a choice, for Peter's rule that
+        results be C^1. Its effect: BPM's form exactly outside that cone; on the line itself, the mean over Phi_e;
+        behind the trailing edge, the factor 1 - n_x makes the change negligible anyway.
     phi_deg : ArrayLike
         The angle between the span and the observer's projection on the plane normal to the chord [deg]: 90 is in the
         plane of the section. RP-1218's Phi_e.
@@ -567,10 +612,13 @@ def airfoil_self_noise(
         never confirmed by measurements, and isn't given.
     trailing_edge_thickness : ArrayLike | None
         If given, the thickness h of a blunt trailing edge [m], and the result also has its vortex-shedding noise
-        (RP-1218 eqs. 70 to 82). Must be positive: leave it out for a sharp trailing edge.
+        (RP-1218 eqs. 70 to 82). Zero gives no bluntness noise, which goes to zero smoothly (at least as h^3) as h does.
     trailing_edge_angle_deg : ArrayLike | None
         With `trailing_edge_thickness`, the angle between the upper and lower surfaces just upstream of the trailing
-        edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form is between 0 and 14 degrees.
+        edge [deg], RP-1218's Psi: 0 for a flat plate, 14 for BPM's NACA 0012. BPM's form was measured between 0 and 14
+        degrees, and is extrapolated beyond. `Airfoil.TE_angle_deg()`, the angle between the last panels of the
+        coordinates, is defined differently, and reads about 2 degrees more on NACA sections: 16.0 on the NACA 0012,
+        15.8 on the NACA 4412.
     speed_of_sound : ArrayLike
         The speed of sound [m/s]. The default is RP-1218's.
     kinematic_viscosity : ArrayLike
@@ -642,8 +690,13 @@ def airfoil_self_noise(
             "blended into, or is, that of BPM's model of stalled flow.",
             stacklevel=2,
         )
-    directivity_high = _directivity_high(mach, theta_deg, phi_deg)
-    directivity_low = _directivity_low(mach, theta_deg, phi_deg)
+    if direction is None:
+        directivity_high = _directivity_high(mach, theta_deg, phi_deg)
+        directivity_low = _directivity_low(mach, theta_deg, phi_deg)
+    else:
+        directivity_high, directivity_low = _directivities_from_direction(
+            mach, tuple(map(np.adopt, direction))
+        )
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
@@ -787,16 +840,19 @@ def airfoil_self_noise(
 
     ### Blunt trailing edge, vortex shedding: eqs. 70 to 82
     if trailing_edge_thickness is not None:
+        # A sharp trailing edge (h = 0) has none: the mean square goes to zero at least as h^3, so 0 there matches its
+        # value and its slope. (The other branch takes h = 1 there, which keeps its derivatives finite.)
+        blunt = trailing_edge_thickness > 0
+        h = np.where(blunt, trailing_edge_thickness, 1)
         x = np.log10(
-            2
-            * trailing_edge_thickness
-            / (displacement_thickness_pressure + displacement_thickness_suction)
+            2 * h / (displacement_thickness_pressure + displacement_thickness_suction)
         )
-        eta = np.log10(
-            frequency * trailing_edge_thickness / velocity
-        ) - _log10_St3_peak(x, trailing_edge_angle_deg)
-        mean_squares["bluntness"] = (
-            trailing_edge_thickness
+        eta = np.log10(frequency * h / velocity) - _log10_St3_peak(
+            x, trailing_edge_angle_deg
+        )
+        mean_squares["bluntness"] = np.where(
+            blunt,
+            h
             * mach**0.5
             * scale
             * directivity_high
@@ -804,7 +860,8 @@ def airfoil_self_noise(
             ** (
                 (_G4(x, trailing_edge_angle_deg) + _G5(eta, x, trailing_edge_angle_deg))
                 / 10
-            )
+            ),
+            0,
         )
 
     mean_squares["total"] = sum(mean_squares.values())
