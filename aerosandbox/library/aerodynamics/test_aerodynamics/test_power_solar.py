@@ -173,6 +173,13 @@ def test_solar_flux_on_tilted_panels():
     assert facing_down[0.8] == pytest.approx(4 * facing_down[0.2])
     assert solar_flux(**kwargs, albedo=0.8) == pytest.approx(solar_flux(**kwargs))
 
+    # The part of the sky that the panel sees, (1 + cos(tilt)) / 2, has a continuous slope, also where the panel is
+    # horizontal or faces down
+    h = 1e-6
+    for tilt in [0, 180]:
+        flux = solar_flux(**kwargs, panel_tilt_angle_deg=tilt + np.array([-h, 0, h]))
+        assert flux[1] - flux[0] == pytest.approx(flux[2] - flux[1], rel=1e-4, abs=1e-9)
+
     with pytest.raises(ValueError, match="air_quality"):
         solar_flux(**kwargs, air_quality="foggy")
 
