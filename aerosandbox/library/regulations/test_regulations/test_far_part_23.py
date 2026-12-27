@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
+from typing import cast
 from aerosandbox.library.regulations.far_part_23 import (
     design_gust_velocity,
     flight_envelope,
@@ -239,6 +240,12 @@ def test_flight_envelope_extremes_match_brute_force():
         n_max, n_min = brute_force_extremes(envelope)
         assert envelope["n_max"] == pytest.approx(n_max, abs=0.02), i
         assert envelope["n_min"] == pytest.approx(n_min, abs=0.02), i
+        # The cases are exact, up to the sampling of the brute force
+        cases = [
+            cast(dict, envelope[k]).values() for k in ("n_max_cases", "n_min_cases")
+        ]
+        assert max(cases[0]) == pytest.approx(n_max, abs=3e-3)
+        assert min(cases[1]) == pytest.approx(n_min, abs=3e-3)
 
         ### The airspeeds go with the load factors
         assert envelope["n_max"] <= (envelope["V_n_max"] / envelope["V_S"]) ** 2 + 0.02
@@ -342,6 +349,47 @@ def test_flight_envelope_is_smooth_where_stall_starts_to_limit_gusts(init_guess)
     opti.minimize(envelope["n_max"] - 0.6 * CL_max)
     sol = opti.solve(verbose=False)
     assert sol(CL_max) == pytest.approx(1.245, abs=1e-4)
+
+
+def test_flight_envelope_cases_hold_their_branches_in_an_optimization():
+    """
+    In an optimization, each case keeps the branch of the envelope that it is on at the initial
+    guess, which is smooth, at least the true load factor, and equal to it while it stays.
+    """
+
+    def get_envelope(CL_max) -> dict:
+        return flight_envelope(
+            mass=600,
+            wing_area=12,
+            mean_geometric_chord=1.05,
+            CL_max=CL_max,
+            CL_min=-1,
+            CLa=5.5,
+            V_cruise_EAS=55,
+            V_dive_EAS=90,
+        )
+
+    for start, end in (
+        (1.12, 1.3),
+        (1.3, 1.12),
+    ):  # Stall limits the gust at V_C at 1.12
+        opti = asb.Opti()
+        CL_max = opti.variable(init_guess=start)
+        cases = get_envelope(CL_max)["n_max_cases"]
+        opti.subject_to(CL_max == end)
+        sol = opti.solve(verbose=False)
+        held = {name: sol(n) for name, n in cases.items()}
+        exact = get_envelope(end)
+        for name, n in exact["n_max_cases"].items():
+            assert held[name] >= n - 1e-9, name
+        V_S = exact["V_S"]
+        if start == 1.12:  # On the stall line, which is above the gust's line at 1.3
+            assert held["gust_V_C"] == pytest.approx((55 / V_S) ** 2)
+            assert held["gust_V_C"] > exact["gust_load_factors"]["V_C"][0] + 0.2
+        else:
+            assert held["gust_V_C"] == pytest.approx(
+                exact["gust_load_factors"]["V_C"][0]
+            )
 
 
 def test_flight_envelope_bad_input_raises():
