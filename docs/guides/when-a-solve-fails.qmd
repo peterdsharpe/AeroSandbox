@@ -159,7 +159,7 @@ The sine is larger than 1, so there is no such angle. The physical reason: at 18
 - **Variables without effect** on the objective or any other variable.
 - **More equations than variables.**
 
-Everything that it reports is a real mistake. But a model that passes can still be infeasible, unbounded, or badly scaled.
+Everything that it reports as a problem is a real mistake. But a model that passes can still be infeasible, unbounded, or badly scaled. For the scaling, it lists the variables and constraints furthest from unit scale: see [Scaling](scaling.qmd).
 
 ## Good to know
 

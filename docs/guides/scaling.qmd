@@ -90,9 +90,37 @@ _common.card(ax, (2e5, 0.25, "scale too small", "C3"), (1e10, 2.2, "large enough
 
 The scale can be wrong by a factor of ten or a hundred, and nothing changes. (Don't build this airplane: two thirds of its mass is battery, and the model has no structure that grows with it.)
 
-## A slow solve
+IPOPT, the solver, scales the problem by itself too (its option `nlp_scaling_method`), but this does not help here: it only reduces derivatives that are larger than 100 at the initial guess, and never enlarges small ones. With its scaling turned off, all three calls above give the same results.
 
-In problems with many variables, bad scaling costs time first. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
+## Find what is badly scaled
+
+`opti.check()` lists the variables and constraints that are furthest from unit scale, the worst first, with the line where you wrote them. For each one, it gives the largest derivative at the initial guess, as the solver sees it: of the objective or a constraint by a step of 1 of the variable (in units of its scale), and of a constraint or the objective by any variable. Near 1 is best. For the battery with a guess of zero:
+
+```{python}
+opti = asb.Opti()
+energy = opti.variable(init_guess=0)  # J
+opti.subject_to(energy <= 5e9)  # The battery that fits
+opti.maximize(endurance(energy))
+print(opti.check())
+```
+
+A step of 1 J changes the endurance by a billionth of an hour, so the energy and the objective come first. With `scale=1e9`, a step of the variable is a GJ. That moves the derivative of the limit to $10^9$, which IPOPT reduces to 100. To bring it near 1 too, give the constraint a `scale` as well: the size of a change that matters, in its own units. The solver then sees `energy / 5e9 <= 1`, and the solution stays the same:
+
+```{python}
+opti = asb.Opti()
+energy = opti.variable(init_guess=0, scale=1e9)  # J
+opti.subject_to(energy <= 5e9, scale=5e9)
+opti.maximize(endurance(energy))
+print(opti.check())
+sol = opti.solve(verbose=False)
+print(f"{sol(energy):.2e} J, {sol(endurance(energy)):.2f} hours")
+```
+
+A scale for a constraint matters most where its derivatives are small, since IPOPT does not enlarge them. To maximize `x` with `opti.subject_to(1e-9 * x**2 <= 1e-9)`, the solver stopped at x = 3.3 instead of 1, and reported success; with `scale=1e-9`, it finds 1. `scale=` takes a number, or an array for a constraint with several elements; with a list of constraints, it applies to each.
+
+## A slow solve, or one that stops early
+
+In problems with many variables, bad scaling costs time, and it can stop a solve early. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
 
 ```{python}
 def solve_rocket(guesses, scales=(None, None, None, None)):
@@ -112,7 +140,9 @@ def solve_rocket(guesses, scales=(None, None, None, None)):
         mass >= 0, thrust >= 0,
     ])
     opti.minimize(-mass[-1])
-    return opti.solve(verbose=False).stats()["iter_count"]
+    sol = opti.solve(verbose=False)
+    stats = sol.stats()
+    return stats["iter_count"], stats["return_status"], sol(mass[-1])
 ```
 
 We compare guesses of zero, the same with rough scales, and realistic guesses:
@@ -124,20 +154,23 @@ with_scales = solve_rocket(guesses=(0, 0, 500e3, 0), scales=rough_scales)
 climb = np.linspace(0, 100e3, 100)  # m
 with_guesses = solve_rocket(guesses=(climb, 1e3, 500e3, 5e6))
 
-print("Guesses of zero:               ", from_zero, "iterations")
-print("Guesses of zero, with scales:  ", with_scales, "iterations")
-print("Realistic guesses, no scales:  ", with_guesses, "iterations")
+for name, (iterations, status, final_mass) in [
+    ("Guesses of zero:", from_zero),
+    ("Guesses of zero, with scales:", with_scales),
+    ("Realistic guesses, no scales:", with_guesses),
+]:
+    print(f"{name:30} {iterations:3} iterations, {final_mass:,.0f} kg left, {status}")
+
+propellant = 500e3 - from_zero[2], 500e3 - with_scales[2]  # kg
 ```
 
-All three find the same flight, but the first one needs `{python} f"{from_zero / with_scales:.0f}"` times as many iterations as the second. Both start at the same point, so only the scales make the difference. Realistic guesses are best: they give a good start and good scales at once.
-
-Bad scaling can also stop a solve too early. When we wrote the same equations in a slightly different way, the solve without scales needed only half as many iterations, but ended with 8% more propellant than necessary. The only sign was its status, `Solved_To_Acceptable_Level` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
+With scales, the solve finds the best flight in `{python} with_scales[0]` iterations, and with realistic guesses in `{python} with_guesses[0]`: these give a good start and good scales at once. From the same guesses of zero, but without scales, the solve stops early, at a worse flight that burns `{python} f"{propellant[0] / propellant[1] - 1:.0%}"` more propellant. Only its status shows this: `{python} from_zero[1]` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
 
 ## What to scale, and how
 
 - **Variables** get their scale from the initial guess: AeroSandbox takes the mean size of `init_guess`, or 1 if the guess is zero. Set `scale=` if the guess is zero or far from the expected values. The scaled values should be between about 0.01 and 100.
 - **The objective** should be around 1 at the optimum, too. IPOPT, the solver, reduces objectives and constraints with large slopes at the initial guess by itself (its option `nlp_scaling_method`), but it does not enlarge small ones. If your objective is a billionth of something, multiply it by a constant, or change its unit.
-- **Constraints** are best written as ratios, with what you need divided by what you have: `opti.subject_to(weight / lift <= 1)` instead of `lift >= weight`. Then the same error counts the same in a small and in a large airplane. With `log_transform=True` (next section), this also helps if the solver tries a wing that is far too small: the ratio gets huge, while a difference hardly changes. For the airplane in [Aircraft sizing](../examples/aircraft-sizing.qmd), this form solved 33 of 33 cases from rough guesses, and the difference only 22.
+- **Constraints** are best written as ratios, with what you need divided by what you have: `opti.subject_to(weight / lift <= 1)` instead of `lift >= weight`, or given a `scale`, as in `opti.subject_to(lift >= weight, scale=1e4)` for an airplane of about 10 kN. Then the same error counts the same in a small and in a large airplane. With `log_transform=True` (next section), this also helps if the solver tries a wing that is far too small: the ratio gets huge, while a difference hardly changes. For the airplane in [Aircraft sizing](../examples/aircraft-sizing.qmd), this form solved 33 of 33 cases from rough guesses, and the difference only 22.
 
 ## Quantities over many orders of magnitude {#sec-faq-scaling-failure}
 
