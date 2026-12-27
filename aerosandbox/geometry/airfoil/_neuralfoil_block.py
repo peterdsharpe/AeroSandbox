@@ -353,25 +353,31 @@ class _Jet(_Sweep):
 
 
 class _TaylorVariable(NamedTuple):
-    """Values [point, entry] in a `_Taylor`, with their first and second derivatives along one input, each [point, entry]."""
+    """
+    Values [point, entry] in a `_Taylor`, with their first, second and (of order 3) third derivatives along one input, each
+    [point, entry]; the third is 0 below order 3.
+    """
 
     value: np.ndarray
     d1: np.ndarray
     d2: np.ndarray
+    d3: np.ndarray | float
 
 
 class _Taylor:
     """
-    The computation of `_Sweep`, with the first and second derivatives along one input only, carried forward: for the lift
-    and its slope and curvature along the angle of attack, at many points, at little more than the cost of the values.
+    The computation of `_Sweep`, with the derivatives along one input only, up to the second order (or the third, with
+    `order=3`), carried forward: for the lift and its slope and curvature along the angle of attack, at many points, at
+    little more than the cost of the values.
     """
 
-    has_third_derivatives = False
     # The steps that `_Sweep` makes of the others
     exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
 
-    def __init__(self, zero_rule=False):
+    def __init__(self, zero_rule=False, order=2):
         self.zero_rule = zero_rule  # As in `_Sweep`
+        self.order = order
+        self.has_third_derivatives = order >= 3
 
     def _times(self, a, b):
         return _times(a, b) if self.zero_rule else a * b
@@ -382,21 +388,28 @@ class _Taylor:
         return _multiply(x, W)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _TaylorVariable:
-        return _TaylorVariable(value, slopes[:, 0], np.zeros_like(value))
+        zero = np.zeros_like(value)
+        return _TaylorVariable(value, slopes[:, 0], zero, zero if self.order >= 3 else 0.0)
 
     def linear(self, x: _TaylorVariable, W: np.ndarray, b=0.0) -> _TaylorVariable:
-        # In one product, which takes less time than three small ones
-        n = len(x.value)
-        y = self._multiply(np.concatenate(x), W)
-        return _TaylorVariable(y[:n] + b, y[n : 2 * n], y[2 * n :])
+        # In one product, which takes less time than several small ones
+        n, k = len(x.value), self.order + 1
+        y = self._multiply(np.concatenate(x[:k]), W)
+        return _TaylorVariable(y[:n] + b, y[n : 2 * n], y[2 * n : 3 * n], y[3 * n :] if k > 3 else 0.0)
 
     def elementwise(self, x: _TaylorVariable, y, dy, ddy, dddy=None) -> _TaylorVariable:
         t = self._times
-        return _TaylorVariable(y, t(x.d1, dy), t(x.d2, dy) + t(x.d1 * x.d1, ddy))
+        d3 = 0.0
+        if self.order >= 3:
+            d3 = t(x.d3, dy) + 3 * t(x.d1 * x.d2, ddy) + (t(x.d1**3, dddy) if dddy is not None else 0.0)
+        return _TaylorVariable(y, t(x.d1, dy), t(x.d2, dy) + t(x.d1 * x.d1, ddy), d3)
 
     def multiply(self, x: _TaylorVariable, y: _TaylorVariable) -> _TaylorVariable:
         v, w, t = x.value, y.value, self._times
-        return _TaylorVariable(t(v, w), t(x.d1, w) + t(y.d1, v), t(x.d2, w) + 2 * t(x.d1, y.d1) + t(y.d2, v))
+        d3 = 0.0
+        if self.order >= 3:
+            d3 = t(x.d3, w) + 3 * t(x.d2, y.d1) + 3 * t(x.d1, y.d2) + t(y.d3, v)
+        return _TaylorVariable(t(v, w), t(x.d1, w) + t(y.d1, v), t(x.d2, w) + 2 * t(x.d1, y.d1) + t(y.d2, v), d3)
 
     def add(self, *terms: _TaylorVariable) -> _TaylorVariable:
         return _TaylorVariable(*[sum(parts) for parts in zip(*terms)])

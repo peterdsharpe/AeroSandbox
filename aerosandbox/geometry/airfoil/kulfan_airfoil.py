@@ -325,31 +325,32 @@ def _deflect(control_surfaces: list) -> tuple:
 
 class _Taylor2:
     """
-    Numbers with their first and second derivatives along one input, for the few steps of `_get_lift_with_derivatives()`
-    after NeuralFoil: each operation carries them by its own formula, on whole arrays.
+    Numbers with their first, second and third derivatives along one input, for the few steps of
+    `_get_lift_with_derivatives()` after NeuralFoil: each operation carries them by its own formula, on whole arrays.
     """
 
-    __slots__ = ("d1", "d2", "value")
+    __slots__ = ("d1", "d2", "d3", "value")
     __array_ufunc__ = None  # So that NumPy arrays defer to these operators
 
-    def __init__(self, value, d1, d2):
-        self.value, self.d1, self.d2 = value, d1, d2
+    def __init__(self, value, d1, d2, d3=0.0):
+        self.value, self.d1, self.d2, self.d3 = value, d1, d2, d3
 
     @staticmethod
     def _of(x):
-        return x if isinstance(x, _Taylor2) else _Taylor2(x, 0.0, 0.0)
+        return x if isinstance(x, _Taylor2) else _Taylor2(x, 0.0, 0.0, 0.0)
 
-    def _apply(self, y, dy, ddy):  # f(self), for f with these derivatives there
-        return _Taylor2(y, dy * self.d1, dy * self.d2 + ddy * self.d1 * self.d1)
+    def _apply(self, y, dy, ddy, dddy):  # f(self), for f with these derivatives there
+        d1, d2 = self.d1, self.d2
+        return _Taylor2(y, dy * d1, dy * d2 + ddy * d1 * d1, dy * self.d3 + 3 * ddy * d1 * d2 + dddy * d1 * d1 * d1)
 
     def __add__(self, other):
-        other = self._of(other)
-        return _Taylor2(self.value + other.value, self.d1 + other.d1, self.d2 + other.d2)
+        o = self._of(other)
+        return _Taylor2(self.value + o.value, self.d1 + o.d1, self.d2 + o.d2, self.d3 + o.d3)
 
     __radd__ = __add__
 
     def __neg__(self):
-        return _Taylor2(-self.value, -self.d1, -self.d2)
+        return _Taylor2(-self.value, -self.d1, -self.d2, -self.d3)
 
     def __sub__(self, other):
         return self + -self._of(other)
@@ -359,9 +360,14 @@ class _Taylor2:
 
     def __mul__(self, other):
         if not isinstance(other, _Taylor2):
-            return _Taylor2(self.value * other, self.d1 * other, self.d2 * other)
-        v, w = self.value, other.value
-        return _Taylor2(v * w, self.d1 * w + other.d1 * v, self.d2 * w + 2 * self.d1 * other.d1 + other.d2 * v)
+            return _Taylor2(self.value * other, self.d1 * other, self.d2 * other, self.d3 * other)
+        v, w, o = self.value, other.value, other
+        return _Taylor2(
+            v * w,
+            self.d1 * w + o.d1 * v,
+            self.d2 * w + 2 * self.d1 * o.d1 + o.d2 * v,
+            self.d3 * w + 3 * self.d2 * o.d1 + 3 * self.d1 * o.d2 + o.d3 * v,
+        )
 
     __rmul__ = __mul__
 
@@ -373,17 +379,20 @@ class _Taylor2:
 
     def __pow__(self, p):
         v = self.value
-        return self._apply(v**p, p * v ** (p - 1), p * (p - 1) * v ** (p - 2))
+        return self._apply(v**p, p * v ** (p - 1), p * (p - 1) * v ** (p - 2), p * (p - 1) * (p - 2) * v ** (p - 3))
 
     def sin(self):
-        return self._apply(onp.sin(self.value), onp.cos(self.value), -onp.sin(self.value))
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(s, c, -s, -c)
 
     def cos(self):
-        return self._apply(onp.cos(self.value), -onp.sin(self.value), -onp.cos(self.value))
+        s, c = onp.sin(self.value), onp.cos(self.value)
+        return self._apply(c, -s, -c, s)
 
     def tanh(self):
         t = onp.tanh(self.value)
-        return self._apply(t, 1 - t * t, -2 * t * (1 - t * t))
+        u = 1 - t * t
+        return self._apply(t, u, -2 * t * u, u * (6 * t * t - 2))
 
     @staticmethod
     def softmax(a, b, softness):
@@ -393,9 +402,11 @@ class _Taylor2:
         p, q = onp.exp(onp.maximum(a.value - top, -500)), onp.exp(onp.maximum(b.value - top, -500))
         total = p + q
         p, q = p / total, q / total  # The weights of a and b
+        e1, e2 = a.d1 - b.d1, a.d2 - b.d2
         d1 = p * a.d1 + q * b.d1
-        d2 = p * a.d2 + q * b.d2 + p * q * (a.d1 - b.d1) ** 2
-        return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness)
+        d2 = p * a.d2 + q * b.d2 + p * q * e1 * e1
+        d3 = p * a.d3 + q * b.d3 + 3 * p * q * e1 * e2 + p * q * (q - p) * e1 * e1 * e1
+        return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness, d3 * softness)
 
 
 class KulfanAirfoil(Airfoil):
@@ -704,10 +715,11 @@ class KulfanAirfoil(Airfoil):
         xtr_upper=1.0,
         xtr_lower=1.0,
         control_surfaces: list | None = None,
+        order: int = 2,
     ) -> tuple:
         """
-        The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its first and second
-        derivatives by the angle of attack [1/degree, 1/degree^2], for numbers, from one run.
+        The lift coefficient of `get_aero_from_neuralfoil()` (with its 360-degree effects), and its derivatives by the angle
+        of attack up to the order 2 or 3 [1/degree, 1/degree^2, 1/degree^3], for numbers, from one run.
 
         NeuralFoil's block steps carry the derivatives along the angle (`_neuralfoil_block._Taylor`), and the steps after
         them that depend on the angle carry them by their own formulas, in `_Taylor2`: the blend into the lift after
@@ -740,14 +752,20 @@ class KulfanAirfoil(Airfoil):
         for i, x in enumerate(columns):
             X[i] = x
         outputs, _ = block._run(
-            X.tobytes(), n, model_size, (18,), recorder=block._Taylor, pressures=include_pressures
+            X.tobytes(),
+            n,
+            model_size,
+            (18,),
+            recorder=functools.partial(block._Taylor, order=order),
+            pressures=include_pressures,
         )
         T = _Taylor2
-        value, d1, d2 = cast(block._TaylorVariable, outputs)
-        CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i]) for i in (1, 6, 7))
+        value, d1, d2, d3 = cast(block._TaylorVariable, outputs)
+        d3 = onp.broadcast_to(d3, value.shape)
+        CL, Cpmin_0, Cp_crest_0 = (T(value[:, i], d1[:, i], d2[:, i], d3[:, i]) for i in (1, 6, 7))
 
         ### After stall, as in `get_aero_from_neuralfoil()`
-        a = T(alpha, onp.ones(n), onp.zeros(n))
+        a = T(alpha, onp.ones(n), onp.zeros(n), onp.zeros(n))
         sin, cos = (a * (onp.pi / 180)).sin(), (a * (onp.pi / 180)).cos()
         Cd90 = 2.08 + 8.36e-2 * cos + 4.06e-1 * cos * cos
         CT = (9.00e-2 + -1.78e-1 * cos + -2.98e-1 * cos * cos * cos) * sin * sin
@@ -756,14 +774,14 @@ class KulfanAirfoil(Airfoil):
         weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
         CL = CL_if_separated * weight + CL * (1 - weight)
         if not include_pressures:  # Then the buffet factor does not depend on the angle
-            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n))
+            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
         else:
             Cp_if_separated = -1 - 0.5 * sin * sin
             Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
             Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
 
         ### Compressibility
-        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n))
+        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
         Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
         Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
 
@@ -783,7 +801,7 @@ class KulfanAirfoil(Airfoil):
         buffet_factor = weight * high + (1 - weight)
         cla_supersonic_ratio_factor = np.blend((mach - 1) / 0.1, 4 / (2 * onp.pi), 1)
         CL = CL * buffet_factor * (cla_supersonic_ratio_factor / beta * chord)
-        return CL.value, CL.d1, CL.d2
+        return (CL.value, CL.d1, CL.d2, CL.d3)[: order + 1]
 
     @renamed_arguments
     @_takes_batches
