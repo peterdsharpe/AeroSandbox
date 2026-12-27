@@ -1424,8 +1424,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # not its circulation, and so does sweep in sideslip.
         airspeed = of_points(length(velocity_g))
         loads = np.concatenate([table(circulation), table(angle_like(circulation))], axis=1)
-        D_panels = 0.5 * (loads @ wake.R.T) * (loads @ wake.TR.T)
-        D_induced = of_points(density) * np.reshape(D_panels @ wake.owners, -1, order="F")
+        if wake.of_groups is None:
+            D_panels = 0.5 * (loads @ wake.R.T) * (loads @ wake.TR.T)
+            D_strips = D_panels @ wake.owners
+        else:  # Per group of touching wings, without the zeros of R and owners
+            n_r = np.shape(wake.owners)[1]
+            parts = [
+                (0.5 * (loads[:, np.concatenate([strips, strips + n_r])] @ R.T) * (loads @ TR.T)) @ owners
+                for strips, R, TR, owners in wake.of_groups
+            ]
+            order = np.concatenate([strips for strips, *_ in wake.of_groups])
+            D_strips = np.concatenate(parts, axis=1)[:, np.argsort(order)]
+        D_induced = of_points(density) * np.reshape(D_strips, -1, order="F")
 
         ##### The induced drag is the force that the velocity w induced by the wake makes on the vortices of the strip: on
         # the bound vortex, rho Gamma cross(w, s) per length, and on the trailing legs over the chord, whose length

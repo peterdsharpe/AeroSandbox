@@ -32,7 +32,7 @@ from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Wing
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
-N_PER_SIDE = 8  # Panels per side of a wing
+N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
 N_CHORD = 3  # Points along the chord, for the velocities on other wings
 
 
@@ -59,6 +59,13 @@ def _hat_weights(x: Array, nodes: Array) -> Array:
     return wide(np.eye(m)[0]) + t @ steps
 
 
+def _stack(values: list, like: Array) -> Array:
+    """A vector of these values, of the library of `like` (numbers stay a NumPy array)."""
+    if all(np.is_number(v) for v in values):
+        return onp.array([float(v) for v in values])
+    return np.concatenate([np.reshape(v + 0 * like, (1,)) for v in values])
+
+
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
     """The n x len(indices) matrix that puts a vector at the given indices of a vector of length n."""
     P = onp.zeros((n, len(indices)))
@@ -74,11 +81,12 @@ class _WingPanels:
     width: Array
     normal: Array
     bridge_share_alone: Scalar  # Before a junction at its root took the bridge away
+    own_equation: Array | float  # Of each panel: the weight of its own equation against its neighbours' interpolation
 
-    def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int):
+    def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int, split: bool):
         qc, chords, positions = p["quarter_chords"], p["chords"], p["positions"]
         # Whether a wing with `symmetric=False` runs from one side to the other: True, False, or unknown (it depends on
-        # variables). If it may, the wake has the finer panels of two halves, and the strips of each half load its own.
+        # variables). If it may, the wake has the finer panels of two halves.
         two_halves = p["has_two_halves"]
         # Where the root's quarter chord is in y: y_le + c x_y / 4, with c its chord (`_junctions`)
         self.root_leading_edge_y = wing.xsecs[0].xyz_le[1]
@@ -86,54 +94,113 @@ class _WingPanels:
         self.root_chord = chords[0]
         may_have_two_halves = two_halves is not False
         n_strips = len(strips["side"])
-        # Cosine spacing over the span, with the collocation points at the middles in the angle (Multhopp, Lan): with
-        # these, a discrete wake gives the downwash of an elliptic load exactly.
+        # Cosine spacing over the span, with the collocation points at the middles in the angle u (Multhopp, Lan): with
+        # these, a discrete wake gives the downwash of an elliptic load exactly. u runs from 0 to 1 over the wing, and
+        # the fraction of its length is spacing(u).
         if wing.symmetric:
             spacing = lambda u: np.sin(np.pi / 2 * u)  # Root to tip
             n = n_per_side
         else:
             spacing = lambda u: (1 - np.cos(np.pi * u)) / 2
             n = 2 * n_per_side if may_have_two_halves else n_per_side
-        u = np.linspace(0, 1, n + 1)
-        fractions, middle_fractions = spacing(u), spacing((u[1:] + u[:-1]) / 2)
-        k = n
-        edge_positions = positions[0] + (positions[-1] - positions[0]) * fractions
-        middle_positions = positions[0] + (positions[-1] - positions[0]) * middle_fractions
-        at_edges_and_middles = interpolation_matrix(np.concatenate([edge_positions, middle_positions]), positions)
-        edges, at_middles = at_edges_and_middles[: n + 1] @ qc, at_edges_and_middles[n + 1 :]
-        middles, chord = at_middles @ qc, at_middles @ chords
-
-        # Which panels take g from which strips: each side (or half) apart
-        if wing.symmetric:
-            groups = [(np.arange(k), np.flatnonzero(strips["side"] == s)) for s in (1, -1)]
+        sections = [int(i) for i in p["sections"]]  # Those with a span
+        n_xsecs = len(positions)
+        self.n_splits = n_xsecs - 2 if split else 0  # The cross-sections between the ends that are vertices
+        sides = [1, -1] if wing.symmetric else [1]
+        if not self.n_splits:  # Today's panels: cosine spacing over the whole wing, independent of its sections
+            u = np.linspace(0, 1, n + 1)
+            middle_u = (u[1:] + u[:-1]) / 2
+            fractions, middle_fractions = spacing(u), spacing(middle_u)
+            k = n
+            edge_positions = positions[0] + (positions[-1] - positions[0]) * fractions
+            middle_positions = positions[0] + (positions[-1] - positions[0]) * middle_fractions
+            at_edges_and_middles = interpolation_matrix(np.concatenate([edge_positions, middle_positions]), positions)
+            edges, at_middles = at_edges_and_middles[: k + 1] @ qc, at_edges_and_middles[k + 1 :]
+            middles, chord = at_middles @ qc, at_middles @ chords
         else:
-            groups = [(np.arange(k), np.arange(n_strips))]
-            if may_have_two_halves:  # Strips are ordered by section, and the middle is a cross-section
-                h = n_strips // 2
-                halves = [(np.arange(k // 2), np.arange(h)), (np.arange(k // 2, k), np.arange(h, n_strips))]
-        # The loads at the panels interpolate g / chord of the strips linearly. The strips take the drag of the panels
-        # with the same weights, so the induced drag and its moments (as in roll, or in yaw) are where the panels are,
-        # however many strips there are. (With the nearest two only, a panel near the tip gave its drag to the last strip:
-        # yawing moments of the induced drag were 2% lower with one section than with six.) A strip can then take a
-        # negative part of an outer panel's drag; the sum of each panel's parts is its drag.
-        if wing.symmetric:  # Both sides have the same positions
-            rows, columns = groups[0]
-            hat = _hat_weights(middle_positions, strips["position"][columns])
-            of_sides = [hat @ _placement(c, n_strips).T for _, c in groups]
-        else:
+            # Panels of a wing that folds: n_per_side in each section, cosine spaced at both of its ends (with the
+            # collocation points at the middles of the angle), so that every cross-section is a vertex and no panel cuts
+            # across a fold. A section without a span (a step in the chord) is one panel of zero width, along the step.
+            # Each panel takes the loads of its own section's strips (two per section and side): the strip-theory load
+            # of a section is linear in its strips' position, and it may jump at a fold.
+            # The root of a symmetric wing, and the middle cross-section of one that may have two halves, are no
+            # ends: a section that starts there is spaced as today's panels of a symmetric wing (dense at its outer end
+            # only), and one that ends there likewise from its other end. So a wing without folds between its ends has
+            # today's panels, also drawn from tip to tip.
+            m = n_per_side
+            middle = (n_xsecs - 1) // 2 if (not wing.symmetric and may_have_two_halves and n_xsecs % 2 == 1) else None
+            angles, angles_middle = onp.linspace(0, 1, m + 1), (onp.arange(m) + 0.5) / m
+            both_ends = lambda v: (1 - onp.cos(onp.pi * v)) / 2
+            from_start = lambda v: onp.sin(onp.pi / 2 * v)
+            from_end = lambda v: 1 - onp.cos(onp.pi / 2 * v)
+            vertex_rows, middle_rows, middle_pos, section_of_panel = [qc[0]], [], [], []
+            chord_rows = []
+            for i in range(n_xsecs - 1):
+                a, b = qc[i], qc[i + 1]
+                if (wing.symmetric and i == 0) or i == middle:
+                    spacing_of = from_start
+                elif middle is not None and i + 1 == middle:
+                    spacing_of = from_end
+                else:
+                    spacing_of = both_ends
+                t, t_middle = spacing_of(angles), spacing_of(angles_middle)
+                if i in sections:
+                    vertex_rows += [a + f * (b - a) for f in t[1:]]
+                    middle_rows += [a + f * (b - a) for f in t_middle]
+                    chord_rows += [chords[i] + f * (chords[i + 1] - chords[i]) for f in t_middle]
+                    middle_pos += [positions[i] + f * (positions[i + 1] - positions[i]) for f in t_middle]
+                    section_of_panel += [sections.index(i)] * m
+                else:
+                    vertex_rows.append(b)
+                    middle_rows.append((a + b) / 2)
+                    chord_rows.append((chords[i] + chords[i + 1]) / 2)
+                    middle_pos.append(positions[i])
+                    section_of_panel.append(None)
+            edges, middles = np.stack(vertex_rows), np.stack(middle_rows)
+            chord = _stack(chord_rows, like=chords[0])
+            middle_positions = _stack(middle_pos, like=positions[0])
+            k = len(middle_rows)
+            # The width of a panel in the middle of its section, for telling the narrow ones (`AirplaneWake`)
+            self.local_width = np.abs(positions[-1] - positions[0]) / k * onp.ones(k)
 
-            def weights_of(groups: list) -> Array:
-                return sum(
-                    _placement(rows, k) @ _hat_weights(middle_positions[rows], strips["position"][columns]) @ _placement(columns, n_strips).T
-                    for rows, columns in groups
-                )
+            def weights_of(side: int) -> Array:
+                W = []
+                for r in range(k):
+                    number = section_of_panel[r]
+                    if number is None:
+                        W.append(onp.zeros((1, n_strips)))
+                        continue
+                    columns = [(number * 2 + outer) * len(sides) + sides.index(side) for outer in (0, 1)]
+                    W.append(_hat_weights(middle_positions[r : r + 1], strips["position"][columns]) @ _placement(onp.array(columns), n_strips).T)
+                return np.concatenate(W, axis=0)
 
-            if two_halves is True:
-                weights = weights_of(halves)
-            elif two_halves is False:
-                weights = weights_of(groups)
+        if not self.n_splits:  # Today's weights: each side (or half) apart, over all its strips
+            if wing.symmetric:
+                columns = onp.flatnonzero(strips["side"] == 1)
+                hat = _hat_weights(middle_positions, strips["position"][columns])
+                of_sides = [hat @ _placement(onp.flatnonzero(strips["side"] == s), n_strips).T for s in (1, -1)]
             else:
-                weights = np.where(two_halves, weights_of(halves), weights_of(groups))
+                whole = [(onp.arange(k), onp.arange(n_strips))]
+                if may_have_two_halves:  # Strips are ordered by section, and the middle is a cross-section
+                    h = n_strips // 2
+                    halves = [(onp.arange(k // 2), onp.arange(h)), (onp.arange(k // 2, k), onp.arange(h, n_strips))]
+
+                def today_of(groups: list) -> Array:
+                    return sum(
+                        _placement(rows, k) @ _hat_weights(middle_positions[rows], strips["position"][columns]) @ _placement(columns, n_strips).T
+                        for rows, columns in groups
+                    )
+
+                if two_halves is True:
+                    weights = today_of(halves)
+                elif two_halves is False:
+                    weights = today_of(whole)
+                else:
+                    weights = np.where(two_halves, today_of(halves), today_of(whole))
+        elif wing.symmetric:
+            of_sides = [weights_of(side) for side in sides]
+        else:
+            weights = weights_of(1)
 
         if wing.symmetric:
             # Right side from root to tip, then the left side from root to tip (its outer vertex is the left one)
@@ -191,6 +258,27 @@ class _WingPanels:
         self.sheet_b = B_m @ middles + B_v @ self.vertices
         self.owners = weights  # The strips take the drag of the panels with the weights of their loads
         self.n = len(self.chain)
+        # For a narrow part of a split panel: its load interpolated linearly between the middles of its neighbours on the
+        # same side (at an end, that of its one neighbour). Then the trailing sheets of its vertices, which spread
+        # between the middles, are those without it. Rows of the identity minus these weights.
+        if self.n_splits:
+            n_side = k
+            before, after = onp.zeros((self.n, self.n)), onp.zeros((self.n, self.n))
+            t = []
+            for r in range(n_side):
+                a, b = max(r - 1, 0), min(r + 1, n_side - 1)
+                if r == 0:
+                    a = b
+                if r == n_side - 1:
+                    b = a
+                for offset in ([0, n_side] if wing.symmetric else [0]):
+                    before[offset + r, offset + a], after[offset + r, offset + b] = 1, 1
+                t.append(0.0 if a == b else (middle_positions[r] - middle_positions[a]) / (middle_positions[b] - middle_positions[a]))
+            t = _stack(t, like=middle_positions[0]) if not all(np.is_number(x) for x in t) else onp.array([float(x) for x in t])
+            if wing.symmetric:
+                t = np.concatenate([t, t, np.zeros(1)])
+                before[2 * k, 2 * k] = after[2 * k, 2 * k] = 0.5  # The bridge: its own row stays
+            self.from_neighbours = np.eye(self.n) - tall(1 - t) * before - tall(t) * after
 
 
 def _differences(points: Array, vertices: Array) -> list[Array]:
@@ -202,23 +290,44 @@ def _differences(points: Array, vertices: Array) -> list[Array]:
 def _yz_width(left: Array, right: Array) -> Array:
     return ((right[:, 1] - left[:, 1]) ** 2 + (right[:, 2] - left[:, 2]) ** 2 + 1e-30) ** 0.5
 
-def _mean_ln_distance(q: Array, a: Array, b: Array, floor2: Scalar) -> Array:
+def _pairs(keep: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
     """
-    Mean over each sheet a -> b (columns) of ln of the distance from the points q (rows), in the y-z plane:
+    The rows and columns of the elements of a matrix that `keep` (booleans) selects, and for each element of the matrix,
+    its place among them (or the number of them, for the others): `np.concatenate([values, zeros(1)])[place]` puts
+    values computed for these pairs only into the matrix, with zeros elsewhere.
+    """
+    rows, columns = onp.nonzero(keep)
+    place = onp.full(keep.shape, len(rows))
+    place[rows, columns] = onp.arange(len(rows))
+    return rows, columns, place
+
+
+def _put_pairs(values: Array, place: onp.ndarray) -> Array:
+    """The matrix of `_pairs()`' `place` with these values of its pairs, and zeros elsewhere."""
+    if np.size(values) == 0:
+        return onp.zeros(place.shape)
+    return np.reshape(np.concatenate([values, onp.zeros(1)])[place.ravel()], place.shape)
+
+
+def _mean_ln_distance(q: Array, a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> Array:
+    """
+    Mean over each sheet a -> b of ln of the distance from the points q, in the y-z plane, for the pairs of points
+    `rows` and sheets `columns`:
     (F(s) - F(s - L)) / L with F(u) = (u ln(u^2 + h^2) - 2 u + 2 h atan(u / h)) / 2, s and h the coordinates of q along
     and normal to the sheet, L its length. h^2 is floored at floor2, which keeps it smooth where q lies on the sheet.
     """
     ey, ez = b[:, 1] - a[:, 1], b[:, 2] - a[:, 2]
     length = (ey**2 + ez**2 + floor2) ** 0.5
-    ey, ez = wide(ey / length), wide(ez / length)
-    ry, rz = _differences(q[:, 1:], a[:, 1:])
+    ey, ez = (ey / length)[columns], (ez / length)[columns]
+    ry, rz = q[rows, 1] - a[columns, 1], q[rows, 2] - a[columns, 2]
+    length = length[columns]
     s = ry * ey + rz * ez
     h = (((rz * ey - ry * ez) ** 2) + floor2) ** 0.5
 
     def F(u: Array) -> Array:
         return (u * np.log(u**2 + h**2) - 2 * u + 2 * h * np.arctan(u / h)) / 2
 
-    return (F(s) - F(s - wide(length))) / wide(length)
+    return (F(s) - F(s - length)) / length
 
 
 def _trailing_velocity(
@@ -245,6 +354,24 @@ def _bound_velocity(
     nb = (b[0] ** 2 + b[1] ** 2 + b[2] ** 2) ** 0.5
     term = (na + nb) / (na * nb * (na * nb + adb) + core**2 * (na + nb) ** 2 + 1e-300)
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
+
+
+def _bound_wash(points: Array, ends: Array, core: Scalar, normals: Array) -> Array:
+    """
+    4 pi times `_bound_velocity()` for pairs of a point and a bound leg, at the point and along its normal. The columns of
+    `points` (3 x 2 pairs) and `ends` are the points and the legs' left ends for all pairs, then the points again and the
+    right ends; those of `normals` (3 x pairs), the normals.
+    """
+    n = np.shape(normals)[1]
+    r = points - ends
+    a, b = [r[c, :n] for c in range(3)], [r[c, n:] for c in range(3)]
+    axb = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    numerator = axb[0] * normals[0] + axb[1] * normals[1] + axb[2] * normals[2]
+    adb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    na = (a[0] ** 2 + a[1] ** 2 + a[2] ** 2) ** 0.5
+    nb = (b[0] ** 2 + b[1] ** 2 + b[2] ** 2) ** 0.5
+    s, p = na + nb, na * nb
+    return numerator * s / (p * (p + adb) + core**2 * s**2 + 1e-300)
 
 
 def _regularized(M: Array, N: Array) -> Array:
@@ -392,9 +519,99 @@ def _junctions(panels: list["_WingPanels"]) -> tuple[list[list[int]], list[list[
     return list(groups.values()), weights, root_touch
 
 
+# Folds between two sections in the y-z plane up to the first angle keep today's panels (which give such wings as before);
+# from the second, the panels are split at the cross-sections; between, both are blended.
+FOLD_DEG = (10, 20)
+
+
+def _fold_weight(wing: Wing, p: dict) -> Scalar:
+    """
+    How much a wing folds at its cross-sections, from 0 to 1: at each cross-section between two sections with a span,
+    3 t^2 - 2 t^3 of t = (cos(FOLD_DEG[0]) - cos(angle)) / (cos(FOLD_DEG[0]) - cos(FOLD_DEG[1])), clipped to [0, 1], with the
+    angle between both sections' quarter-chord lines in the y-z plane (C1, and exactly 0 below the first angle); over the
+    cross-sections, 1 - prod(1 - w).
+    A symmetric wing counts the cross-sections of both sides, as the same wing drawn from tip to tip does.
+    """
+    qc = p["quarter_chords"]
+    sections = [int(i) for i in p["sections"]]
+    directions = []
+    for i in sections:
+        dy, dz = qc[i + 1][1] - qc[i][1], qc[i + 1][2] - qc[i][2]
+        size = (dy**2 + dz**2 + 1e-300) ** 0.5
+        directions.append((dy / size, dz / size))
+    def unfolded(cosine: Scalar) -> Scalar:
+        c0, c1 = onp.cos(onp.radians(FOLD_DEG))
+        return 1 - _smooth_step((c0 - cosine) / (c0 - c1))
+
+    # The root of a symmetric wing is left out: both panel layouts have a vertex there. So is the middle cross-section of
+    # a wing that may have two halves, as far as it lies in the middle of the wing's length, where today's panels have a
+    # vertex too: its fold counts by smooth_step(d / h), with d its distance from the middle and h half the width of
+    # today's panels there (pi / 4 / n_per_side of the length). A wing drawn from tip to tip as the mirror image of a
+    # symmetric one then has the latter's weight, and a winglet on one half of a wing counts.
+    n_xsecs = len(qc)
+    middle = (n_xsecs - 1) // 2 if (not wing.symmetric and p["has_two_halves"] is not False and n_xsecs % 2 == 1) else None
+    positions = p["positions"]
+    result = 1.0
+    for (i, (ay, az)), (j, (by, bz)) in zip(list(zip(sections, directions))[:-1], list(zip(sections, directions))[1:]):
+        weight = 1 - unfolded(ay * by + az * bz)
+        if middle is not None and i < middle <= j:
+            off_middle = np.abs(2 * positions[middle] - positions[0] - positions[-1]) / (positions[-1] - positions[0])
+            weight = weight * _smooth_step(off_middle * 4 * N_PER_SIDE / onp.pi)
+        result = result * (1 - weight) ** (2 if wing.symmetric else 1)  # Both sides of a symmetric wing
+    return 1 - result
+
+
 class AirplaneWake:
     """
-    Constant matrices of the wake model, over the strips of all wings (in `WingStrips`' order) and the panels.
+    The wake of all wings (see `_Wake`). A wing with sections in a straight line has today's panels, independent of how
+    it is split into sections; a wing that folds (a winglet, a C-wing, a box wing) has a panel vertex at every
+    cross-section, so that no panel cuts across a fold, and the loads of each section from its own strips. Between, the
+    results of both are blended by `_fold_weight` of each wing: the induced drag of its strips, the velocities that its
+    loads induce, and its 3D factors. The split panels are computed only if some wing may fold.
+    """
+
+    def __init__(
+        self,
+        wings: list[Wing],
+        wing_properties: list[dict],
+        strips_list: list[dict],
+        slices: list[slice],
+        n_per_side: int = N_PER_SIDE,
+    ):
+        plain = _Wake(wings, wing_properties, strips_list, n_per_side, split=False)
+        self.R, self.TR, self.owners, self.wash = plain.R, plain.TR, plain.owners, plain.wash
+        self.F_ratio_equal, self.F_ratio_opposite = plain.F_ratio_equal, plain.F_ratio_opposite
+        # With several groups of touching wings, the blocks of R, TR (rows) and owners of each group, which are 0 elsewhere:
+        # (its strips, R, TR, owners), for products with fewer zeros
+        self.of_groups = None
+        folds = [_fold_weight(w, p) if len(p["quarter_chords"]) > 2 else 0.0 for w, p in zip(wings, wing_properties)]
+        if all(are_known_to_be_equal(f, 0.0) for f in folds):  # No wing folds: the split panels would have no weight
+            if plain.blocks is not None:
+                n_r = np.shape(plain.owners)[1]
+                self.of_groups = [
+                    (strips, plain.R[onp.ix_(rows, onp.concatenate([strips, strips + n_r]))], plain.TR[rows], plain.owners[onp.ix_(rows, strips)])
+                    for rows, strips in plain.blocks
+                ]
+            return
+        split = _Wake(wings, wing_properties, strips_list, n_per_side, split=True)
+        n_s = [len(s["side"]) for s in strips_list]
+        of_strips = np.concatenate([f * np.ones(m) for f, m in zip(folds, n_s)])
+        of_plain = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])
+        of_split = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, split.panels)])
+        # The induced drag of each strip: (1 - w) of the plain panels' and w of the split ones'
+        self.R = np.concatenate([plain.R, split.R], axis=0)
+        self.TR = np.concatenate([plain.TR, split.TR], axis=0)
+        self.owners = np.concatenate([tall(1 - of_plain) * plain.owners, tall(of_split) * split.owners], axis=0)
+        inducing = tall(np.concatenate([of_strips, of_strips]))
+        self.wash = (1 - inducing) * plain.wash + inducing * split.wash
+        self.F_ratio_equal = (1 - of_strips) * plain.F_ratio_equal + of_strips * split.F_ratio_equal
+        self.F_ratio_opposite = (1 - of_strips) * plain.F_ratio_opposite + of_strips * split.F_ratio_opposite
+
+
+class _Wake:
+    """
+    Constant matrices of the wake model, over the strips of all wings (in `WingStrips`' order) and the panels (with
+    `split`, a vertex at every cross-section).
 
     - `R` (panels x 2 strips): the load of the wake is `R @ [circulation, circulation / F]`.
     - `T` (panels x panels): the induced drag of each panel is `density / 2 * Gamma_w * (T @ Gamma_w)`; `TR = T @ R`.
@@ -412,10 +629,10 @@ class AirplaneWake:
         wings: list[Wing],
         wing_properties: list[dict],
         strips_list: list[dict],
-        slices: list[slice],
-        n_per_side: int = N_PER_SIDE,
+        n_per_side: int,
+        split: bool,
     ):
-        panels = [_WingPanels(w, p, s, n_per_side) for w, p, s in zip(wings, wing_properties, strips_list)]
+        panels = [_WingPanels(w, p, s, n_per_side, split) for w, p, s in zip(wings, wing_properties, strips_list)]
         n_wings = len(panels)
         x_hat = np.array([1.0, 0.0, 0.0])
 
@@ -423,10 +640,23 @@ class AirplaneWake:
         for pn in panels:
             is_bridge = np.arange(pn.n) == (pn.n - 1 if pn.bridge_row is not None else -1)
             pn.is_bridge = is_bridge * 1.0
-            pn.width = _yz_width(pn.left, pn.right) * (1 - is_bridge)  # The bridge carries no lift of its own
+            width = _yz_width(pn.left, pn.right)
+            # A panel of a wing that folds can be much narrower than the others (in a short section, or along a step in
+            # the chord): its trailing vortices then lie closer to each other than their core reaches, and the wash at
+            # its middle is that of its own two vortices. Its own equation then would not hold its load, and its drag
+            # in the Trefftz plane would be wrong: it takes the load interpolated from its neighbours instead, and its
+            # width (for its lift and drag) goes to 0. The weight goes smoothly from 1 above 1/100 of the wing's mean
+            # panel width to 0 below 1/10,000, so all panels of regular sections keep their own equations exactly.
+            pn.own_equation = 1.0
+            if pn.n_splits:
+                local = np.concatenate([pn.local_width, pn.local_width, np.ones(1)]) if pn.bridge_row is not None else pn.local_width
+                pn.own_equation = _smooth_step((np.log10(width / local + 1e-300) + 4) / 2) * (1 - is_bridge) + is_bridge
+                width = width * pn.own_equation
+            pn.width = width * (1 - is_bridge)  # The bridge carries no lift of its own
             normal = np.cross(np.ones((pn.n, 1)) * x_hat, pn.right - pn.left)
             normal = normal / tall(np.sum(normal**2, axis=1) + 1e-30) ** 0.5
             pn.normal = normal * tall(1 - is_bridge) + tall(is_bridge) * np.array([0.0, 0.0, 1.0])
+        self.panels = panels  # For `AirplaneWake`: the panels of each wing
         self.groups, junction, root_touch = _junctions(panels)
         for pn, touches in zip(panels, root_touch):
             pn.bridge_share_alone = getattr(pn, "bridge_share", 0.0)  # Only symmetric wings have a bridge
@@ -470,8 +700,14 @@ class AirplaneWake:
         direction = direction / tall(np.sum(direction**2, axis=1) ** 0.5)
         q1 = center - tall(0.5 * st["span"]) * direction
         q2 = center + tall(0.5 * st["span"]) * direction
-        # Mean ln distance from the sheets, of the panels' vertices (section 2) and the strips' ends (section 3)
-        ln = _mean_ln_distance(np.concatenate([ap.vertices, q2, q1]), ap.sheet_a, ap.sheet_b, floor2)
+        # Mean ln distance from the sheets, of the panels' vertices (section 2) and the strips' ends (section 3), only for
+        # the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
+        is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
+        is_zero = onp.array([[are_known_to_be_equal(w, 0.0) for w in row] for row in junction])
+        wing_of_vertex = onp.concatenate([onp.full(pn.D.shape[0], i) for i, pn in enumerate(panels)])
+        wing_of_end = onp.concatenate([wing_of_vertex, wing_of_strip, wing_of_strip])
+        rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_vertex[None, :]])
+        ln = _put_pairs(_mean_ln_distance(np.concatenate([ap.vertices, q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns), place)
         n_v = np.shape(ap.vertices)[0]
 
         ### 1. Load shape: Weissinger (normal wash at the 3/4-chord points) on each group of touching wings
@@ -479,6 +715,7 @@ class AirplaneWake:
             [None] * n_wings for _ in range(n_wings)
         ]
         F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
+        R_of_groups = []  # Of each group: R's rows of its panels and columns of its strips (both parts), without the zeros
         for members in self.groups:
             left, right, chord = joined("left", members), joined("right", members), joined("chord", members)
             normal, width = joined("normal", members), joined("width", members)
@@ -504,6 +741,14 @@ class AirplaneWake:
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             D = assemble([[panels[i].D if i == j else onp.zeros((panels[i].D.shape[0], panels[j].n)) for j in members] for i in members])
             N = bound + trailing @ D
+            if any(panels[i].n_splits for i in members):  # Narrow parts take the load interpolated from their neighbours
+                own = all_own = np.concatenate([panels[i].own_equation * np.ones(panels[i].n) for i in members])
+                from_neighbours = assemble(
+                    [[(panels[i].from_neighbours if panels[i].n_splits else np.eye(panels[i].n)) if i == j else onp.zeros((panels[i].n, panels[j].n)) for j in members] for i in members]
+                )
+                if symmetric:
+                    own, from_neighbours = S_R @ own, S_R @ from_neighbours
+                N = tall(own) * N + tall(1 - own) * from_neighbours / mean_width
             # Each panel's influence on itself, for `_regularized` (not of the bridges, whose rows are replaced below)
             if not symmetric:
                 self_influence = N * np.eye(n_p) * tall(1 - joined("is_bridge", members))
@@ -544,6 +789,8 @@ class AirplaneWake:
                         N_alone = N_alone * (1 - selected) + selected * wide(row)
                 offset_p, offset_s = offset_p + k_i, offset_s + m
             E = np.concatenate(E_rows, axis=0)
+            if any(panels[i].n_splits for i in members):
+                E = E * tall(all_own)
             def solve(N: Array, alone: bool = False) -> Array:
                 """The loads of the panels of this group per g of its strips."""
                 if symmetric:
@@ -641,6 +888,7 @@ class AirplaneWake:
                 PU = PU + np.eye(2 * m) * tall(1e-9 * np.concatenate([trace, trace]))
                 A = np.linalg.solve(PU.T, U.T).T
             R_a, R_b = A @ Q, G - A @ (P @ G)
+            R_of_groups.append(np.concatenate([R_a, R_b], axis=1))
             offset_p = 0
             for i in members:
                 k = panels[i].n
@@ -676,13 +924,32 @@ class AirplaneWake:
         # Between groups, whose vortices can pass close to the other's collocation points (a canard's tips in the plane
         # of the wing): the wash averaged over each panel's width, which is finite there and needs no core.
         between = -(ap.D.T @ ln[:n_v] @ ap.D) / (2 * np.pi) * tall(1 - ap.is_bridge)
-        dy, dz = _differences(ap.middles[:, 1:], ap.vertices[:, 1:])
+        # Within: only for the pairs of wings that are not known to be apart
+        rows, columns, place = _pairs(~is_zero[wing_of_panel[:, None], wing_of_vertex[None, :]])
+        dy = ap.middles[rows, 1] - ap.vertices[columns, 1]
+        dz = ap.middles[rows, 2] - ap.vertices[columns, 2]
         r2 = dy**2 + dz**2 + (1e-6 * mean_width) ** 2
         # x_hat cross (dy, dz), of unit vortices along +x at the vertices, normal to the receiving panel
-        wash = (tall(ap.normal[:, 2]) * dy - tall(ap.normal[:, 1]) * dz) / (2 * np.pi * r2)
+        wash = _put_pairs((ap.normal[rows, 2] * dy - ap.normal[rows, 1] * dz) / (2 * np.pi * r2), place)
         within = -tall(ap.width) * (wash @ ap.D)
-        self.T = same * within + (1 - same) * between
-        self.TR = self.T @ self.R  # The wash at the panels per load
+        if onp.all(is_one | is_zero):  # Each kernel is 0 where the other counts
+            self.T = within + between
+        else:
+            self.T = same * within + (1 - same) * between
+        # The wash at the panels per load, T @ R: for each group, the columns of T of its panels times its block of R (the rest
+        # of R is 0), then in R's order of columns
+        self.blocks = None  # Of each group: its panels and its strips
+        if len(self.groups) > 1:
+            panel_start = onp.cumsum([0] + [pn.n for pn in panels])
+            strip_start = onp.cumsum([0] + n_s)
+            panels_of = [onp.concatenate([onp.arange(panel_start[i], panel_start[i + 1]) for i in g]) for g in self.groups]
+            strips_of = [onp.concatenate([onp.arange(strip_start[i], strip_start[i + 1]) for i in g]) for g in self.groups]
+            order = onp.concatenate([onp.concatenate([c, c + n_r]) for c in strips_of])
+            products = [self.T[:, rows] @ block for rows, block in zip(panels_of, R_of_groups)]
+            self.TR = np.concatenate(products, axis=1)[:, onp.argsort(order)]
+            self.blocks = list(zip(panels_of, strips_of))
+        else:
+            self.TR = self.T @ self.R
 
         ### 3. Velocities on the strips of other groups. Bound legs: spread along the chord as on a flat plate, and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).
@@ -693,22 +960,43 @@ class AirplaneWake:
         xi = (1 - onp.cos(theta)) / 2  # Along the chord, from the leading edge
         bound_share = (1 + onp.cos(theta)) / onp.sum(1 + onp.cos(theta))  # Of the bound vorticity
         wash_weight = (1 - onp.cos(theta)) / onp.sum(1 - onp.cos(theta))  # Of the normal wash
-        leading_edge = st["aerodynamic_center"] - tall(0.25 * st["chord"]) * st["xg"]
-        q = np.repeat(leading_edge, n_c, axis=0) + np.repeat(tall(st["chord"]) * st["xg"], n_c, axis=0) * tall(onp.tile(xi, n_r))
+        chord_vector = tall(st["chord"]) * st["xg"]
+        leading_edge = st["aerodynamic_center"] - 0.25 * chord_vector
+        q = np.repeat(leading_edge, n_c, axis=0) + np.repeat(chord_vector, n_c, axis=0) * tall(onp.tile(xi, n_r))
         shift = tall(np.repeat(ap.chord, n_c) * onp.tile(xi - 0.25, ap.n)) * x_hat
-        bound = _bound_velocity(
-            q, np.repeat(ap.left, n_c, axis=0) + shift, np.repeat(ap.right, n_c, axis=0) + shift, 0.02 * mean_chord, np.repeat(st["zg"], n_c, axis=0)
-        )
-        receive = onp.kron(onp.eye(n_r), wash_weight[None, :])  # strips x points
-        induce = onp.kron(onp.eye(ap.n), bound_share[:, None])  # bound vortices x panels
+        ends = np.concatenate([np.repeat(ap.left, n_c, axis=0) + shift, np.repeat(ap.right, n_c, axis=0) + shift])
+        # The bound vortices' wash on the strips, only for the pairs of a strip and a panel of wings that are not known to
+        # be joined (whose mask below is not known to be 0), each with its n_c x n_c pairs of points and bound vortices
+        strips_of, panels_of = onp.nonzero(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]])
+        on_chord, on_panel = onp.divmod(onp.arange(n_c * n_c), n_c)  # Of each pair: the point, and the bound vortex
+        rows, columns = (n_c * strips_of[:, None] + on_chord).ravel(), (n_c * panels_of[:, None] + on_panel).ravel()
+        if len(strips_of):
+            per_pair = _bound_wash(
+                q.T[:, onp.concatenate([rows, rows])],
+                ends.T[:, onp.concatenate([columns, columns + ap.n * n_c])],
+                0.02 * mean_chord,
+                st["zg"].T[:, rows // n_c],
+            )
+            # Thin-airfoil weights of the points and shares of the bound vortices, summed per pair of strip and panel, and
+            # put in place (or 0, the last element, for the others)
+            weights = wash_weight[on_chord] * bound_share[on_panel] / (4 * onp.pi)
+            place = onp.full(n_r * ap.n, len(strips_of))
+            place[strips_of * ap.n + panels_of] = onp.arange(len(strips_of))
+            of_pairs = np.concatenate([np.reshape(per_pair, (-1, n_c * n_c)) @ weights, onp.zeros(1)])
+            bound_wash = np.reshape(of_pairs[place], (n_r, ap.n))
+        else:
+            bound_wash = onp.zeros((n_r, ap.n))
         length = st["span"]
-        # The normal of the strip's trace in the y-z plane, x_hat cross (q2 - q1), along the strip's z axis
-        cosine = (st["zg"][:, 2] * (q2[:, 1] - q1[:, 1]) - st["zg"][:, 1] * (q2[:, 2] - q1[:, 2])) / length
-        x_r = center[:, 0] + 0.5 * st["chord"] * st["xg"][:, 0]
-        dx, dy, dz = _differences(np.concatenate([tall(x_r), center[:, 1:]], axis=1), ap.vertices)
-        fraction = (1 + dx / (dx**2 + (dy**2 + dz**2) + tall(length**2) / 12) ** 0.5) / 2
-        trailing = ((ln[n_v : n_v + n_r] - ln[n_v + n_r :]) * fraction) @ ap.D
-        wash = receive @ bound @ induce + trailing * tall(cosine / (2 * np.pi * length))
+        # The normal of the strip's trace in the y-z plane, x_hat cross its direction, along the strip's z axis
+        cosine = st["zg"][:, 2] * direction[:, 1] - st["zg"][:, 1] * direction[:, 2]
+        # From the 3/4-chord points to the vertices, with length / sqrt(12) as a fourth coordinate
+        three_quarters = center + chord_vector * onp.array([0.5, 0.0, 0.0])
+        r = np.concatenate([three_quarters, tall(length / 12**0.5)], axis=1).T[:, :, None] - np.concatenate(
+            [ap.vertices.T, np.zeros((1, np.shape(ap.vertices)[0]))]
+        )[:, None, :]
+        fraction = 1 + r[0] * np.sum(r * r, axis=0) ** -0.5  # Twice the fraction
+        trailing = ((ln[n_v : n_v + n_r] - ln[n_v + n_r :]) * fraction) @ (ap.D / (4 * onp.pi))
+        wash = bound_wash + trailing * tall(cosine / length)
         wash = wash * (1 - same_strip)
         self.wash = self.R.T @ wash.T  # 2 strips x strips
 
