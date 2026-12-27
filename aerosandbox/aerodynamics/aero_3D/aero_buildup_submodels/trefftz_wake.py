@@ -329,13 +329,12 @@ def _junctions(panels: list["_WingPanels"]) -> tuple[list[list[int]], list[list[
 
     # A symmetric wing's root is an end only where there is a gap between both sides (beyond 1 % of its chord, fully
     # beyond 2 %): otherwise its circulation goes on into the other side. The root's quarter chord is at y = y_le + c x_y / 4
-    # (x the direction of its chord), so this is 0 where y_le = 0 and |x_y| <= 0.04, as plain numbers tell, also if the
-    # chord is a variable.
+    # (x the direction of its chord), so where plain numbers give y_le = 0 and x_y = 0, it is at y = 0 for any chord, and
+    # the gap is known to be 0 (the value of the formula below, with its derivatives), also if the chord is a variable.
     def has_gap(pn: _WingPanels) -> Scalar:
         if pn.bridge_row is None:
             return 0.0
-        y_le, x_y = pn.root_leading_edge_y, pn.root_chord_direction_y
-        if np.is_number(y_le) and np.is_number(x_y) and y_le == 0 and abs(x_y) <= 0.04:
+        if are_known_to_be_equal(pn.root_leading_edge_y, 0.0) and are_known_to_be_equal(pn.root_chord_direction_y, 0.0):
             return 0.0
         return _smooth_step((pn.left[0][1] ** 2 / (0.01 * pn.chord[0]) ** 2 - 1) / 3)
 

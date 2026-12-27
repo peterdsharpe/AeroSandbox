@@ -876,6 +876,40 @@ def test_wing_in_pieces_with_variables():
         assert jacobian[:, i] == pytest.approx(finite_difference / 2e-4, abs=1e-5)
 
 
+def test_root_of_a_turned_wing_with_variables():
+    """
+    A symmetric wing that a frame turned about z has the quarter chord of its root at y = c sin(angle) / 4, where the
+    root starts to be an end that a fin there joins. Numbers and variables must give the same results at the same angle.
+    """
+
+    def run(angle):
+        airfoil = asb.Airfoil("naca0012")
+        wing = asb.Wing(
+            symmetric=True,
+            frame=asb.Frame([0, 0, 0], axis="z", angle_deg=angle),
+            xsecs=[
+                asb.WingXSec(xyz_le=point, chord=chord, airfoil=airfoil)
+                for point, chord in [([0, 0, 0], 1), ([0.6, 3, 0], 0.5)]
+            ],
+        )
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=point, chord=chord, airfoil=airfoil)
+                for point, chord in [([0, 0, 0], 1), ([0.6, 0, 1], 0.5)]
+            ]
+        )
+        aero = asb.AeroBuildup(
+            asb.Airplane(parts=[wing, fin], s_ref=4, c_ref=0.8, b_ref=6),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=5),
+        ).run()
+        return [aero[key] for key in ("CL", "CY", "Cl", "Cn")]
+
+    angle = 2.29  # sin(angle) / 4 = 0.9993% of the root chord, and 1.05% of the chord at the middle of its first panel
+    x = cas.MX.sym("x")
+    function = cas.Function("run", [x], [cas.vertcat(*run(x))])
+    assert function(angle).full()[:, 0] == pytest.approx(np.array(run(angle)), rel=1e-9)
+
+
 def make_wing_and_tail(x_tail, z_tail, scale=1):
     """Make a wing with an aspect ratio of 8 and a chord of 1 m, and a tail (or a canard, if x_tail is negative)."""
 
