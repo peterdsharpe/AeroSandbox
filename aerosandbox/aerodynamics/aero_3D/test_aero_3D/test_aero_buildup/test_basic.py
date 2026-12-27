@@ -2944,3 +2944,31 @@ def test_fins_on_two_tails_in_any_order():
     ]
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
         assert results[1][key] == pytest.approx(results[0][key], rel=1e-12, abs=1e-14)
+
+
+def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
+    """
+    Twin fins on a tail behind a wing, whose y moves one fin's trailing sheet across a panel vertex of the wing in the
+    Trefftz plane (the wing's eight panels per side end at 1.5 sin(k pi / 16)). The induced drag between groups of wings
+    is C1 there (`trefftz_wake._mean_ln_between_sheets`): second differences of CD at h and h / 2 have a ratio of 4.
+    Before, it took the mean ln distance from the wing's vertices to the fins' sheets, whose slope jumps across the
+    sheet: the drag kinked at each vertex (a ratio of 2), and its slope changed sign there, a false local minimum for an
+    optimizer.
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CD(y_fin):
+        wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[-2.5, y, 0.2], chord=0.6, airfoil=asb.Airfoil("naca2412")) for y in (0, 1.5)])
+        tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+        fins = [
+            asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, side * y_fin, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, side * y_fin, 0.6], chord=0.35, airfoil=airfoil)])
+            for side in (1, -1)
+        ]
+        airplane = asb.Airplane(wings=[wing, tail, *fins], xyz_ref=[-2.2, 0, 0], s_ref=1.8, c_ref=0.6, b_ref=3.0)
+        return asb.AeroBuildup(airplane, op).run()["CD"]
+
+    y_vertex = 1.5 * np.sin(3 * np.pi / 16)
+    at_vertex = CD(y_vertex)
+    second = [CD(y_vertex + h) - 2 * at_vertex + CD(y_vertex - h) for h in (1e-4, 5e-5)]
+    assert second[0] / second[1] == pytest.approx(4, abs=0.2)

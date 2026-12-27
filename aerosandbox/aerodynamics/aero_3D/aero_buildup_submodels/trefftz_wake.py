@@ -542,6 +542,23 @@ def _pairs(
     return rows, columns, place
 
 
+def _symmetric_pairs(keep: onp.ndarray, mirror: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    As `_pairs`, for a kernel of pairs of the same items (rows and columns) that is symmetric, k(i, j) = k(j, i), and the
+    same for the mirror images (`mirror`, the index of each item's, or -1) of both: one pair of each such set of equal ones
+    (the first of them), whose value all of them take.
+    """
+    n = keep.shape[0]
+    r, c = onp.nonzero(keep)
+    both = (mirror[r] >= 0) & (mirror[c] >= 0)
+    mr, mc = onp.where(both, mirror[r], r), onp.where(both, mirror[c], c)
+    first = onp.min([r * n + c, c * n + r, mr * n + mc, mc * n + mr], axis=0)
+    computed, index = onp.unique(first, return_inverse=True)
+    place = onp.full(keep.shape, len(computed))
+    place[r, c] = index
+    return computed // n, computed % n, place
+
+
 def _mirrors(panels: list["_WingPanels"], strips_list: list[dict]) -> SimpleNamespace:
     """
     The mirror image in the plane of symmetry of each vertex, panel and strip of the symmetric wings, as an index among
@@ -600,6 +617,47 @@ def _mean_ln_distance(q: Array, a: Array, b: Array, floor2: Scalar, rows: onp.nd
         return (u * np.log(u**2 + h**2) - 2 * u + 2 * h * np.arctan(u / h)) / 2
 
     return (F(s) - F(s - length)) / length
+
+
+def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> Array:
+    """
+    Mean over both sheets a -> b of ln of the distance between their points, in the y-z plane, for the pairs of sheets
+    `rows` and `columns`: the mutual potential of two uniform sheets, C1 also where one crosses the other (the mean from a
+    point, `_mean_ln_distance`, kinks where the point crosses the sheet).
+
+    In the frame of the column's sheet (from a, along it, length L2), with z = u + i h the point p of the row's sheet
+    (a1 + s e, length L1, e = er + i ei in that frame) less a: the mean from p is Re[z log z - (z - L2) log(z - L2)] / L2
+    - 1 (principal logs), and along the row's sheet Re[z log z] has the antiderivative Re[(z^2 / 2)(log z - 1 / 2) / e].
+    Where the row's sheet crosses the column's line (h from >= 0 to < 0 or back) at u_c, the principal log jumps on the
+    line where it lies behind a (u_c < 0) or behind the column's end (u_c < L2): that adds
+    -pi |ei| (u_c^2 [u_c < 0] - (u_c - L2)^2 [u_c < L2]), which is C1 in u_c. On the line (h = 0, both signs), arg is
+    pi, as the crossing test takes it to lie on the side h > 0. |z|^2 is floored at floor2 (sheets that share an end).
+    """
+    ey, ez = b[:, 1] - a[:, 1], b[:, 2] - a[:, 2]
+    length = (ey**2 + ez**2 + floor2) ** 0.5
+    ey, ez = ey / length, ez / length
+    L1, L2 = length[rows], length[columns]
+    ey2, ez2 = ey[columns], ez[columns]
+    ry, rz = a[rows, 1] - a[columns, 1], a[rows, 2] - a[columns, 2]
+    u0, h0 = ry * ey2 + rz * ez2, rz * ey2 - ry * ez2
+    er, ei = ey[rows] * ey2 + ez[rows] * ez2, ez[rows] * ey2 - ey[rows] * ez2
+    u1, h1 = u0 + L1 * er, h0 + L1 * ei
+
+    # The antiderivative at the four corners at once: the row's sheet's end and start, against the column's start and end
+    n = len(rows)
+    u, h = np.concatenate([u1, u0, u1 - L2, u0 - L2]), np.concatenate([h1, h0, h1, h0])
+    er4, ei4 = np.concatenate([er, er, er, er]), np.concatenate([ei, ei, ei, ei])
+    on_line = h == 0
+    arg = np.arctan2(h, np.where(np.logical_and(on_line, u == 0), 1.0, u))
+    arg = arg + np.where(np.logical_and(np.logical_and(on_line, u < 0), arg < 0), 2 * onp.pi, 0.0)
+    w, uh = u**2 - h**2, 2 * u * h
+    corners = ((w * er4 + uh * ei4) * (0.5 * np.log(u**2 + h**2 + floor2) - 0.5) - (uh * er4 - w * ei4) * arg) / 2
+    total = onp.array([1.0, -1.0, -1.0, 1.0]) @ np.reshape(corners, (4, n))
+    crosses = np.logical_xor(h0 >= 0, h1 >= 0)
+    u_c = u0 + (u1 - u0) * h0 / np.where(crosses, h0 - h1, 1.0)
+    behind = np.where(u_c < 0, u_c**2, 0.0) - np.where(u_c < L2, (u_c - L2) ** 2, 0.0)
+    total = total - np.where(crosses, onp.pi * np.abs(ei) * behind, 0.0)
+    return total / (L1 * L2) - 1
 
 
 def _trailing_velocity(
@@ -1623,32 +1681,42 @@ class _Wake:
         direction = direction / tall(np.sum(direction**2, axis=1) ** 0.5)
         q1 = center - tall(0.5 * st["span"]) * direction
         q2 = center + tall(0.5 * st["span"]) * direction
-        # Mean ln distance from the sheets, of the panels' vertices (section 2) and the strips' ends (section 3), only for
-        # the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
+        # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets (section
+        # 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
         is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
         is_zero = onp.array([[are_known_to_be_equal(w, 0.0) for w in row] for row in junction])
         wing_of_vertex = onp.concatenate([onp.full(pn.D.shape[0], i) for i, pn in enumerate(panels)])
-        wing_of_end = onp.concatenate([wing_of_vertex, wing_of_strip, wing_of_strip])
+        wing_of_end = onp.concatenate([wing_of_strip, wing_of_strip])
         # The sheets in pieces (`_WingPanels.pieces`): their kernels, then put together per vertex
         wing_of_piece = onp.concatenate(
             [onp.full(pn.D.shape[0] if pn.pieces is None else np.shape(pn.pieces)[0], i) for i, pn in enumerate(panels)]
         )
-        # Pairs of symmetric wings on the left side take the values of their mirror images on the right side (`_mirrors`)
-        mirror = _mirrors(panels, strips_list)
-        n_v, of_strip = len(wing_of_vertex), lambda offset: onp.where(mirror.strip >= 0, offset + mirror.strip, -1)
-        end_mirror = onp.concatenate([mirror.vertex, of_strip(n_v), of_strip(n_v + n_r)])
-        rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
-        ln_of_pairs = _mean_ln_distance(np.concatenate([ap.vertices, q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns)
-        # The elements of the matrix ln (ends x vertices) are read from `ln_source` at `ln_index`: the pairs' values and a zero
-        ln_source, ln_index = np.concatenate([ln_of_pairs, onp.zeros(1)]), place
+        to_vertices = None  # Pieces x vertices
         if any(pn.pieces is not None for pn in panels):
-            ln = _put_pairs(ln_of_pairs, place) @ assemble(
+            to_vertices = assemble(
                 [
                     [(onp.eye(pn.D.shape[0]) if pn.pieces is None else pn.pieces) if i == j else onp.zeros((len(onp.flatnonzero(wing_of_piece == i)), panels[j].D.shape[0])) for j in range(n_wings)]
                     for i, pn in enumerate(panels)
                 ]
             )
+        # Pairs of symmetric wings on the left side take the values of their mirror images on the right side (`_mirrors`)
+        mirror = _mirrors(panels, strips_list)
+        of_strip = lambda offset: onp.where(mirror.strip >= 0, offset + mirror.strip, -1)
+        end_mirror = onp.concatenate([of_strip(0), of_strip(n_r)])
+        rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
+        ln_of_pairs = _mean_ln_distance(np.concatenate([q2, q1]), ap.sheet_a, ap.sheet_b, floor2, rows, columns)
+        # The elements of the matrix ln (ends x vertices) are read from `ln_source` at `ln_index`: the pairs' values and a zero
+        ln_source, ln_index = np.concatenate([ln_of_pairs, onp.zeros(1)]), place
+        if to_vertices is not None:
+            ln = _put_pairs(ln_of_pairs, place) @ to_vertices
             ln_source, ln_index = np.concatenate([np.reshape(ln, -1), onp.zeros(1)]), onp.arange(np.size(ln)).reshape(np.shape(ln))
+        # The same of the sheets against the sheets (vertices x vertices): symmetric, and the same for mirror images
+        rows, columns, place = _symmetric_pairs(~is_one[wing_of_piece[:, None], wing_of_piece[None, :]], mirror.sheet)
+        mean_of_pairs = _mean_ln_between_sheets(ap.sheet_a, ap.sheet_b, floor2, rows, columns)
+        mean_source, mean_index = np.concatenate([mean_of_pairs, onp.zeros(1)]), place
+        if to_vertices is not None:
+            mean = to_vertices.T @ _put_pairs(mean_of_pairs, place) @ to_vertices
+            mean_source, mean_index = np.concatenate([np.reshape(mean, -1), onp.zeros(1)]), onp.arange(np.size(mean)).reshape(np.shape(mean))
         n_v = np.shape(ap.vertices)[0]
         # Each panel's right and left vertex (the +1 and -1 of its column of D): products with D are differences of these
         right_of, left_of = onp.argmax(ap.D, axis=0), onp.argmin(ap.D, axis=0)
@@ -2086,16 +2154,34 @@ class _Wake:
         ### 2. Trefftz plane. Within a group: point vortices at the panel edges (+Gamma along +x at the right vertex,
         # -Gamma at the left one), normal wash at the collocation points (Multhopp); D = -density / 2 sum(Gamma width w).
         # Between groups, whose vortices can pass close to the other's collocation points (a canard's tips in the plane
-        # of the wing): the wash averaged over each panel's width, which is finite there and needs no core.
-        # -(D^T ln D) / (2 pi), from the elements of ln at the vertices of both panels
-        # (0 in the rows of the bridges, which carry no lift: they read the zero at the end of `ln_source`)
-        is_bridge = onp.asarray(ap.is_bridge) == 1
-
+        # of the wing): sheets against sheets, the load of both linear between the panels' middles (the Galerkin form of
+        # the wash averaged over each panel's width), which is finite there, needs no core, and is C1 where a sheet of one
+        # crosses one of the other. -(D^T mean D) / (2 pi), from the elements of mean at the vertices of both panels.
         def ln_at(ends: onp.ndarray, vertices: onp.ndarray) -> Array:
-            index = onp.where(tall(is_bridge), np.length(ln_source) - 1, ln_index[onp.ix_(ends, vertices)])
-            return np.reshape(ln_source[index.ravel()], (len(ends), len(vertices)))
+            return np.reshape(mean_source[mean_index[onp.ix_(ends, vertices)].ravel()], (len(ends), len(vertices)))
 
         between = ((ln_at(right_of, left_of) - ln_at(left_of, left_of)) - (ln_at(right_of, right_of) - ln_at(left_of, right_of))) / (2 * np.pi)
+        # On the receiving side too, a root's sheet runs from its first panel's middle to the root, and the bridge's
+        # circulation (a sum of the roots' loads, as section 1 solves it) takes the root's load on across the root. The
+        # bridges carry no drag of their own (`owners`), so each bridge's row goes to the panels of its circulation, by
+        # their shares of it: sum_i G_i (between G)_i over all panels, the bridges included. (With points at the
+        # vertices, both roots were one point, and the bridges' rows were 0.)
+        panel_start = onp.cumsum([0] + [pn.n for pn in panels])
+        group_of = {i: members for members in self.groups for i in members}
+        folds = []  # (bridge, panel, share)
+        for i, pn in enumerate(panels):
+            if pn.bridge_row is not None:
+                k = (pn.n - 1) // 2
+                folds += [(panel_start[i] + 2 * k, panel_start[i] + p, 0.5 * pn.bridge_share) for p in (0, k)]
+            for b, (w, j) in enumerate(pn.junction_bridges):
+                folds.append((panel_start[i] + pn.n_real + b, panel_start[i], 0.5 * w))
+                if j in group_of[i]:
+                    folds.append((panel_start[i] + pn.n_real + b, panel_start[j] + panels[j].n_real - 1, 0.5 * w))
+        if folds:
+            bridge, panel, share = zip(*folds)
+            fold = _stack(list(share), 0.0)
+            between = between + _placement(onp.array(panel), ap.n) @ (tall(fold) * between[onp.array(bridge)])
+            between = between * tall(1 - ap.is_bridge)
         # Within: only for the pairs of wings that are not known to be apart
         rows, columns, place = _pairs(~is_zero[wing_of_panel[:, None], wing_of_vertex[None, :]])
         dy = ap.middles[rows, 1] - ap.vertices[columns, 1]
@@ -2176,7 +2262,7 @@ class _Wake:
         strips_of, vertices_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_vertex[None, :]], (mirror.strip, mirror.vertex_all))
         r = [three_quarters[strips_of, c] - ap.vertices[vertices_of, c] for c in range(3)] + [(length / 12**0.5)[strips_of]]
         fraction = 1 + r[0] * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + r[3] ** 2) ** -0.5  # Twice the fraction
-        ln_ends = [ln_source[ln_index[offset + strips_of, vertices_of]] for offset in (n_v, n_v + n_r)]
+        ln_ends = [ln_source[ln_index[offset + strips_of, vertices_of]] for offset in (0, n_r)]
         trailing = np.concatenate([(ln_ends[0] - ln_ends[1]) * fraction, onp.zeros(1)])
         # Times D / (4 pi): the differences of each panel's right and left vertex
         trailing = np.reshape(trailing[place[:, right_of].ravel()] - trailing[place[:, left_of].ravel()], (n_r, ap.n)) / (4 * onp.pi)
