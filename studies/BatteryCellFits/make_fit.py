@@ -19,8 +19,10 @@ Data, downloaded into that folder at the first run (about 20 MB), not in this re
     M50 cells, discharged at 0.5, 2.5, 5 and 7.5 A (C/10 to 1.5C) at about 27 C, each after a full charge and a rest
     of two hours. Voltage, current, skin and chamber temperatures.
 
-    The open-circuit voltage's fits (`open_circuit_voltage_LG_M50()`) are checked against the measured potentials of
-    the electrodes that come with PyBaMM (BSD-3-Clause license, copyright (c) 2018, the PyBaMM team).
+    The open-circuit voltage's fits (`open_circuit_voltage_LG_M50()`, Chen et al. 2020's eqs. (8) and (9)) are checked
+    against Chen et al.'s measured potentials of the electrodes, downloaded when this script runs from the files that
+    PyBaMM's repository hosts (https://github.com/pybamm-team/PyBaMM, BSD-3-Clause license, copyright (c) 2018, the
+    PyBaMM team).
 
 The fit: the cell's capacity, R_0, the RC pair (R_1, C_1), the activation energy, the heat capacity, and the heat
 conductance of Chen's chamber, all at once, to Chen's discharges at C/2 to 1.5C. These are the cells whose electrodes

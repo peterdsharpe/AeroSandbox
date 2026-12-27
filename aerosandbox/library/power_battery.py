@@ -236,15 +236,14 @@ def open_circuit_voltage_LG_M50(state_of_charge: Vectorizable) -> Vectorizable:
 
     It is the difference of the potentials of the electrodes, as fitted by Chen et al., "Development of Experimental
     Techniques for Parameterization of Multi-scale Lithium-ion Battery Models", J. Electrochem. Soc. 167, 080534
-    (2020), in the form of PyBaMM's `Chen2020.py` (https://github.com/pybamm-team/PyBaMM, BSD-3-Clause license,
-    copyright (c) 2018, the PyBaMM team). The stoichiometries of the electrodes go linearly with the state of charge,
+    (2020), eqs. (8) and (9). The stoichiometries of the electrodes go linearly with the state of charge,
     between their limits in Chen et al.'s Table VII: from 0.0279 (empty) to 0.9014 (full) in the negative electrode,
     and from 0.9084 to 0.2661 in the positive one.
 
     Both fits are smooth for all states of charge, but meant for those from 0 to 1. Above 1, the voltage rises
     gently (4.47 V at 1.2); below 0, it falls steeply (-0.55 V at -0.05, -17 V at -0.1), which an optimizer may
     reach between its steps if `state_of_charge >= 0` is a constraint. They give 2.50 V at a state of charge of 0, and 4.19 V at 1. Against
-    the measured potentials of the electrodes (in PyBaMM, between these stoichiometries), the fit of the graphite has
+    Chen et al.'s measured potentials of the electrodes (between these stoichiometries), the fit of the graphite has
     an RMS error of 10 mV, and is up to 0.10 V off near empty; that of the NMC, 3 mV and up to 9.5 mV
     (`studies/BatteryCellFits/make_fit.py`).
 
@@ -268,7 +267,7 @@ def open_circuit_voltage_LG_M50(state_of_charge: Vectorizable) -> Vectorizable:
 
 
 def _negative_electrode_potential_LG_M50(x: Vectorizable) -> Vectorizable:
-    """The potential of the graphite electrode [V], from its stoichiometry x; Chen et al. (2020), via PyBaMM."""
+    """The potential of the graphite electrode [V], from its stoichiometry x; Chen et al. (2020), eq. (9)."""
     return (
         1.9793 * np.exp(-39.3631 * x)
         + 0.2482
@@ -279,7 +278,7 @@ def _negative_electrode_potential_LG_M50(x: Vectorizable) -> Vectorizable:
 
 
 def _positive_electrode_potential_LG_M50(y: Vectorizable) -> Vectorizable:
-    """The potential of the NMC 811 electrode [V], from its stoichiometry y; Chen et al. (2020), via PyBaMM."""
+    """The potential of the NMC 811 electrode [V], from its stoichiometry y; Chen et al. (2020), eq. (8)."""
     return (
         -0.8090 * y
         + 4.4875
