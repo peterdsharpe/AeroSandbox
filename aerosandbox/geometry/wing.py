@@ -1989,10 +1989,10 @@ class Wing(AeroSandboxObject):
         `_skin_frames()` cuts it. The cross-section at the fraction t of a section is P = O + x U + z V, with (x, z)
         its outline; by Reynolds' transport theorem, the integral of f over the volume grows along t by the integral
         of f(P) (dP/dt . N) over the cross-section, N = U x V, which needs its moments up to the third order
-        (`_polygon_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
-        (default `_CURVE_NODES`; the first piece of a cut root on its own), converged to rounding.
+        (`_loft.polygon_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
+        (default `_loft.CURVE_NODES`; the first piece of a cut root on its own), converged to rounding.
         """
-        from aerosandbox.geometry._loft import PIECES, weights
+        from aerosandbox.geometry._loft import CURVE_NODES, PIECES, cross, dot, polygon_moments, section_integrals, unit, weights
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -2017,14 +2017,8 @@ class Wing(AeroSandboxObject):
 
         coordinates = self._outline_coordinates()
         numbers = np.is_number(coordinates)
-        nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes or _CURVE_NODES)
+        nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes or CURVE_NODES)
         nodes, node_weights = (nodes + 1) / 2, node_weights / 2
-
-        def cross(a, b):
-            return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-
-        def dot(a, b):
-            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
         def integrals(i: int, start: float, stop: float) -> list:
             t = start + (stop - start) * nodes
@@ -2037,10 +2031,7 @@ class Wing(AeroSandboxObject):
             cx, cz = ([mix(d, c[0]) for d in range(2)] for c in columns[1:])
             ### The span direction: the tangent of the leading edges, normal to x; its derivative, of a unit vector
             s = [[a[k] - dot(a, x_axis) * x_axis[k] for k in range(3)] for a in o[1:]]
-            r = square_root(dot(s[0], s[0]))
-            span = [sign * a / r for a in s[0]]
-            along = dot(span, s[1])
-            span1 = [(sign * b - a * along) / r for a, b in zip(span, s[1])]
+            span, span1 = ([sign * a for a in x] for x in unit(*s))
             n, n1 = cross(x_axis, span), cross(x_axis, span1)
             u = [cx[0] * x - cz[0] * m for x, m in zip(x_axis, n)]
             u1 = [cx[1] * x - cz[1] * m - cz[0] * m1 for x, m, m1 in zip(x_axis, n, n1)]
@@ -2059,7 +2050,7 @@ class Wing(AeroSandboxObject):
                 groups.setdefault(id(coordinates[j]), []).append(j)
             if len(groups) == 1:
                 outline = coordinates[slots[0]]
-                m = [0 * t + f for f in _blended_moments([outline])[0]] if numbers else _polygon_moments(outline)
+                m = [0 * t + f for f in _blended_moments([outline])[0]] if numbers else polygon_moments(outline)
             else:
                 size = mix(0, chords)
                 shares = [sum(w[0][j] * chords[j] for j in group) / size for group in groups.values()]
@@ -2068,24 +2059,11 @@ class Wing(AeroSandboxObject):
                     m = _evaluate_moments(_blended_moments(outlines)[1], shares)
                 else:  # Formulas of the points: at each node
                     at_nodes = [
-                        _polygon_moments(sum(f[g] * c for f, c in zip(shares, outlines))) for g in range(len(nodes))
+                        polygon_moments(sum(f[g] * c for f, c in zip(shares, outlines))) for g in range(len(nodes))
                     ]
-                    m = [np.stack([a[k] for a in at_nodes]) for k in range(len(_POWERS))]
-            m00, m10, m01, m20, m11, m02, m30, m21, m12, m03 = m
+                    m = [np.stack([a[k] for a in at_nodes]) for k in range(len(at_nodes[0]))]
 
-            normal = cross(u, v)
-            a, b, c = dot(p1, normal), dot(u1, normal), dot(v1, normal)
-            g0 = a * m00 + b * m10 + c * m01
-            gx, gz = a * m10 + b * m20 + c * m11, a * m01 + b * m11 + c * m02
-            gxx, gxz, gzz = a * m20 + b * m30 + c * m21, a * m11 + b * m21 + c * m12, a * m02 + b * m12 + c * m03
-            first_moments = [p[k] * g0 + u[k] * gx + v[k] * gz for k in range(3)]
-            second_moments = [
-                p[k] * p[l] * g0 + (p[k] * u[l] + u[k] * p[l]) * gx + (p[k] * v[l] + v[k] * p[l]) * gz
-                + u[k] * u[l] * gxx + (u[k] * v[l] + v[k] * u[l]) * gxz + v[k] * v[l] * gzz
-                for k, l in ((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2))
-            ]
-            quadrature = (stop - start) * node_weights
-            return [np.sum(quadrature * value) for value in (g0, *first_moments, *second_moments)]
+            return section_integrals((p, p1), (u, u1), (v, v1), m, (stop - start) * node_weights)
 
         moments = {}
         for i in onp.flatnonzero(curved):
@@ -2925,38 +2903,17 @@ def _next(points):
     return np.concatenate([points[1:], points[:1]], axis=0)
 
 
-_CURVE_NODES = 12
-"""Gauss-Legendre points per section of a smooth loft's curve in `Wing._moments_of_curve()`: converged to rounding."""
-
-# The moments of an outline that the volume and mass of a smooth loft need, the integrals of x^p z^q over its area
-_POWERS = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3)]
-# Gauss-Legendre quadrature on [0, 1] with 3 points, exact for polynomials up to degree 5
-_EDGE_NODES = onp.array([0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5])
-_EDGE_WEIGHTS = onp.array([5.0, 8.0, 5.0]) / 18
-
-
-def _polygon_moments(points) -> list:
-    """
-    The integrals of x^p z^q (`_POWERS`) over the area inside an outline (point, 2) of straight edges,
-    counterclockwise positive: by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along the edges, exactly.
-    """
-    x, z = points[:, 0], points[:, 1]
-    dx, dz = _next(x) - x, _next(z) - z
-    return [
-        sum(w * np.sum((x + s * dx) ** (p + 1) * (z + s * dz) ** q * dz) for s, w in zip(_EDGE_NODES, _EDGE_WEIGHTS))
-        / (p + 1)
-        for p, q in _POWERS
-    ]
-
 
 def _blended_moments(outlines: list) -> tuple[list, list]:
     """
     For the outlines of K airfoils (numbers, (point, 2) each, whose points correspond), blended as the sum of f_k
-    times outline k, with shares f that sum to 1: the moments of `_polygon_moments()` of the blend, each a
+    times outline k, with shares f that sum to 1: the moments of `_loft.polygon_moments()` of the blend, each a
     homogeneous polynomial of degree p + q + 2 in f, as (its value for K = 1, [(monomials, factors)] of each moment),
     a monomial being a sorted tuple of the indices k. Kept for the arrays of `_cached()`.
     """
     import itertools
+
+    from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS, POWERS
 
     key = ("blend",) + tuple(id(o) for o in outlines)
     kept = _MOMENTS.get(key)
@@ -2966,12 +2923,12 @@ def _blended_moments(outlines: list) -> tuple[list, list]:
     c = onp.stack([onp.asarray(o, float) for o in outlines])  # (K, point, 2)
     x, z = c[..., 0], c[..., 1]
     dx, dz = onp.roll(x, -1, axis=1) - x, onp.roll(z, -1, axis=1) - z
-    s = _EDGE_NODES[:, None, None]
+    s = EDGE_NODES[:, None, None]
     xs, zs = ((a[None] + s * d[None]).transpose(1, 0, 2).reshape(k, -1) for a, d in ((x, dx), (z, dz)))
     ds = onp.broadcast_to(dz[None], s.shape[:1] + dz.shape).transpose(1, 0, 2).reshape(k, -1)
-    edge_weights = onp.repeat(_EDGE_WEIGHTS, x.shape[1])
+    edge_weights = onp.repeat(EDGE_WEIGHTS, x.shape[1])
     polynomials = []
-    for p, q in _POWERS:
+    for p, q in POWERS:
         products = (edge_weights / (p + 1))[:, None]  # (edge point, the products of the indices so far)
         for factor in [xs] * (p + 1) + [zs] * q + [ds]:
             products = (products[:, :, None] * factor.T[:, None, :]).reshape(len(edge_weights), -1)
