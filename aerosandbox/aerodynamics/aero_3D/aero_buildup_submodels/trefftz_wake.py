@@ -28,20 +28,22 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     interpolation_matrix,
 )
+from aerosandbox.geometry import Wing
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing
 N_CHORD = 3  # Points along the chord, for the velocities on other wings
 
 
-def tall(array):
+def tall(array: Array) -> Array:
     return array[:, None]
 
 
-def wide(array):
+def wide(array: Array) -> Array:
     return array[None, :]
 
 
-def _hat_weights(x, nodes):
+def _hat_weights(x: Array, nodes: Array) -> tuple[Array, Array]:
     """
     Matrix W with which W @ values interpolates linearly through (nodes, values), and beyond the first and last node,
     extends the first and last interval linearly. The nodes are in ascending order, at least two, and apart. Also the
@@ -57,7 +59,7 @@ def _hat_weights(x, nodes):
     return wide(np.eye(m)[0]) + t @ steps, nearest
 
 
-def _placement(indices, n):
+def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
     """The n x len(indices) matrix that puts a vector at the given indices of a vector of length n."""
     P = onp.zeros((n, len(indices)))
     P[indices, onp.arange(len(indices))] = 1.0
@@ -67,7 +69,12 @@ def _placement(indices, n):
 class _WingPanels:
     """The panels of one wing's wake, from the left tip to the right tip (or from the first to the last cross-section)."""
 
-    def __init__(self, wing, p: dict, strips: dict, n_per_side: int):
+    # Set by `AirplaneWake`: which panel is the bridge, and each panel's width and normal in the Trefftz plane
+    is_bridge: Array
+    width: Array
+    normal: Array
+
+    def __init__(self, wing: Wing, p: dict, strips: dict, n_per_side: int):
         qc, chords, positions = p["quarter_chords"], p["chords"], p["positions"]
         two_halves = p["has_two_halves"] is True
         n_strips = len(strips["side"])
@@ -170,16 +177,16 @@ class _WingPanels:
         self.n = len(self.chain)
 
 
-def _differences(points, vertices):
+def _differences(points: Array, vertices: Array) -> list[Array]:
     """The components of points (rows) - vertices (columns), as one matrix each, from one broadcast."""
     d = points[:, :, None] - vertices.T[None, :, :]
     return [d[:, i, :] for i in range(np.shape(points)[1])]
 
 
-def _yz_width(left, right):
+def _yz_width(left: Array, right: Array) -> Array:
     return ((right[:, 1] - left[:, 1]) ** 2 + (right[:, 2] - left[:, 2]) ** 2 + 1e-30) ** 0.5
 
-def _mean_ln_distance(q, a, b, floor2):
+def _mean_ln_distance(q: Array, a: Array, b: Array, floor2: Scalar) -> Array:
     """
     Mean over each sheet a -> b (columns) of ln of the distance from the points q (rows), in the y-z plane:
     (F(s) - F(s - L)) / L with F(u) = (u ln(u^2 + h^2) - 2 u + 2 h atan(u / h)) / 2, s and h the coordinates of q along
@@ -192,13 +199,15 @@ def _mean_ln_distance(q, a, b, floor2):
     s = ry * ey + rz * ez
     h = (((rz * ey - ry * ez) ** 2) + floor2) ** 0.5
 
-    def F(u):
+    def F(u: Array) -> Array:
         return (u * np.log(u**2 + h**2) - 2 * u + 2 * h * np.arctan(u / h)) / 2
 
     return (F(s) - F(s - wide(length))) / wide(length)
 
 
-def _trailing_velocity(points, vertices, normals, core=1e-8):
+def _trailing_velocity(
+    points: Array, vertices: Array, normals: Array, core: Scalar = 1e-8
+) -> Array:
     """Velocity at the points (rows), along their normals, of semi-infinite vortices from the vertices (columns) to +x, of
     unit circulation along +x; the trailing legs of `calculate_induced_velocity_horseshoe`."""
     r = _differences(points, vertices)
@@ -208,7 +217,9 @@ def _trailing_velocity(points, vertices, normals, core=1e-8):
     return (r[1] * tall(normals[:, 2]) - r[2] * tall(normals[:, 1])) * term  # (x_hat cross r) . normal
 
 
-def _bound_velocity(points, left, right, core, normals):
+def _bound_velocity(
+    points: Array, left: Array, right: Array, core: Scalar, normals: Array
+) -> Array:
     """Velocity at the points (rows), along their normals, of the bound legs (columns, unit circulation from left to
     right) of horseshoes."""
     a, b = _differences(points, left), _differences(points, right)
@@ -220,7 +231,7 @@ def _bound_velocity(points, left, right, core, normals):
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
-def _junction_groups(panels):
+def _junction_groups(panels: list[_WingPanels]) -> list[list[int]]:
     """
     Groups of wings that touch each other (a fin on a tail, two halves of a wing drawn as two wings), as lists of wing
     indices. A wing touches another if one of its ends (the quarter-chord point of its first or last cross-section, if
@@ -231,7 +242,7 @@ def _junction_groups(panels):
     n = len(panels)
     parent = list(range(n))
 
-    def find(i):
+    def find(i: int) -> int:
         while parent[i] != i:
             i = parent[i]
         return i
@@ -280,7 +291,14 @@ class AirplaneWake:
     operation costs about the same whatever the size of its matrices, so fewer and larger ones are cheaper.
     """
 
-    def __init__(self, wings, wing_properties, strips_list, slices, n_per_side: int = N_PER_SIDE):
+    def __init__(
+        self,
+        wings: list[Wing],
+        wing_properties: list[dict],
+        strips_list: list[dict],
+        slices: list[slice],
+        n_per_side: int = N_PER_SIDE,
+    ):
         panels = [_WingPanels(w, p, s, n_per_side) for w, p, s in zip(wings, wing_properties, strips_list)]
         n_wings = len(panels)
         self.groups = _junction_groups(panels)
@@ -329,7 +347,9 @@ class AirplaneWake:
         n_v = np.shape(ap.vertices)[0]
 
         ### 1. Load shape: Weissinger (normal wash at the 3/4-chord points) on each group of touching wings
-        R = [[None] * n_wings for _ in range(n_wings)]  # Blocks (panels of wing i) x (2 strips of wing j)
+        R: list[list[tuple[Array, Array] | None]] = [  # Blocks (panels of wing i) x (2 strips of wing j)
+            [None] * n_wings for _ in range(n_wings)
+        ]
         for members in self.groups:
             left, right, chord = joined("left", members), joined("right", members), joined("chord", members)
             normal, width = joined("normal", members), joined("width", members)
@@ -412,10 +432,15 @@ class AirplaneWake:
                     offset_s += m
                 offset_p += k
         n_s = [len(s["side"]) for s in strips_list]
+
+        def block(i: int, j: int, part: int) -> Array:
+            pair = R[i][j]
+            return pair[part] if pair is not None else np.zeros((panels[i].n, n_s[j]))
+
         self.R = np.concatenate(
             [
-                assemble([[R[i][j][0] if R[i][j] else np.zeros((panels[i].n, n_s[j])) for j in range(n_wings)] for i in range(n_wings)]),
-                assemble([[R[i][j][1] if R[i][j] else np.zeros((panels[i].n, n_s[j])) for j in range(n_wings)] for i in range(n_wings)]),
+                assemble([[block(i, j, part) for j in range(n_wings)] for i in range(n_wings)])
+                for part in (0, 1)
             ],
             axis=1,
         )

@@ -15,7 +15,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -119,7 +119,7 @@ def _stack_vector(vector) -> np.ndarray:
     return np.stack(np.broadcast_arrays(*[np.reshape(x, -1) for x in vector]), axis=1)
 
 
-def _area_in_yz(wing: Wing):
+def _area_in_yz(wing: Wing) -> Scalar:
     """
     The area of a wing with its spans measured in the y-z plane (both halves of a symmetric one), from its cross-sections;
     for a wing that a frame turned, across its untwisted chord.
@@ -133,24 +133,32 @@ def _area_in_yz(wing: Wing):
     return np.sum(spans * (chords[1:] + chords[:-1]) / 2) * (2 if wing.symmetric else 1)
 
 
-def _smoothstep(t):
+def _smoothstep(t: ArrayLike) -> Array:
     """0 below 0, 1 above 1, and a cubic in between, with zero slope at both ends (C1)."""
     t = np.clip(t, 0, 1)
     return t**2 * (3 - 2 * t)
 
 
-def _ramp(x, width):
+def _ramp(x: ArrayLike, width: Scalar) -> Array:
     """max(x, 0), rounded within +-width by a quadratic, so that it is C1. ramp(x) - ramp(-x) = x."""
     t = np.clip(x, -width, width)
     return (t + width) ** 2 / (4 * width) + np.maximum(x - width, 0)
 
 
-def _soft_clip(x, low, high, width=0.05):
+def _soft_clip(
+    x: ArrayLike, low: Scalar, high: Scalar, width: Scalar = 0.05
+) -> Array:
     """Clip x to [low, high], with quadratic corners of the given half-width, so that it is C1."""
     return high - _ramp(high - (low + _ramp(x - low, width)), width)
 
 
-def _datcom_fin_charts(span_over_body_depth, taper, area_ratio_tail, tail_height, tail_station):
+def _datcom_fin_charts(
+    span_over_body_depth: ArrayLike,
+    taper: ArrayLike,
+    area_ratio_tail: ArrayLike,
+    tail_height: ArrayLike,
+    tail_station: ArrayLike,
+) -> tuple[Array, Array, Array, Array]:
     """
     Smooth fits of the charts of the USAF DATCOM (1978), Fig. 5.3.1.1-22a to d, for a fin on a body, with the span and
     the area of the fin measured to the axis of the body.
@@ -172,7 +180,7 @@ def _datcom_fin_charts(span_over_body_depth, taper, area_ratio_tail, tail_height
     """
     u = 1 / nonzero(span_over_body_depth)
 
-    def rational(a, b, c, d, e):
+    def rational(a: float, b: float, c: float, d: float, e: float) -> Array:
         return 1 + (a * u + b * u**2) / (1 + c * u + d * u**2 + e * u**4)
 
     tapered = rational(-0.25931, 2.12009, -3.54379, 5.16095, 1.78623)
@@ -602,7 +610,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             fuselage_aero_components=fuselage_aero_components,
         )
 
-    def _fins_on_fuselages(self, wing: Wing, fuselage_xsecs: list) -> tuple:
+    def _fins_on_fuselages(
+        self, wing: Wing, fuselage_xsecs: list
+    ) -> tuple[Scalar, list[tuple]]:
         """
         Model a wing on one side, such as a fin, on the fuselages by the method of the USAF DATCOM (1978), Sec. 5.3.1.1
         (Eq. 5.3.1.1-a and b): its panel is extended to the axis of the fuselage, and the fuselage and a horizontal tail
@@ -670,7 +680,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The root is the end that is closer to the axis
             first_is_root = distances[0] <= distances[1]
 
-            def pick(first, last, root=True):
+            def pick(first: ArrayLike, last: ArrayLike, root: bool = True) -> Array:
                 return np.where(first_is_root == root, first, last)
 
             root = pick(mid[0], mid[1])
@@ -876,7 +886,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     def _crossflow_of_fuselages(
         self, wings: list[Wing], strips: WingStrips, fuselage_xsecs: list
-    ) -> np.ndarray:
+    ) -> Array:
         """
         The flow that each fuselage adds at the strips of symmetric wings in sideslip: that of a circle of radius R (with
         R^2 = width height / 4) in the plane normal to its axis, in the crossflow v_y. With zeta = (y + i z) relative to
@@ -903,10 +913,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         dy, dz = dy / nonzero(d_length), dz / nonzero(d_length)
         s = strips.span / 2
 
-        def mul(a, b):
+        def mul(a: tuple[Array, Array], b: tuple[Array, Array]) -> tuple[Array, Array]:
             return a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]
 
-        def inverse(a, tiny):
+        def inverse(a: tuple[Array, Array], tiny: Scalar) -> tuple[Array, Array]:
             size = a[0] ** 2 + a[1] ** 2 + tiny
             return a[0] / size, -a[1] / size
 
@@ -933,7 +943,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             low = np.clip(-p_dot_d - root, -s, s)
             high = np.clip(exit_, -s, s)
 
-            def point(t):
+            def point(t: ArrayLike) -> tuple[Array, Array]:
                 return py + t * ey, pz + t * ez
 
             junction = inverse(mul(point(exit_), point(exit_)), tiny)
@@ -969,6 +979,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point = self.op_point
         if strips is None:
             strips = self._get_wing_strips(wings)
+        assert strips is not None  # There are wings
         density = op_point.atmosphere.density()
         mach = op_point.mach()
         Re_per_length = op_point.reynolds(1)
@@ -1254,7 +1265,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # (e.g., the downwash on the tail), which follow from the lift without these velocities.
         wake = strips.wake
 
-        def angle_like(circulation):
+        def angle_like(circulation: Array) -> Array:
             """Circulation / F: the part of the load that the 3D factor of each strip took off, split into the loads
             that are equal and opposite on both sides."""
             mirrored = on_other_side(circulation)

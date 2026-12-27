@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
+from aerosandbox.numpy.typing import Array
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -42,6 +43,13 @@ class WingStrips:
 
     Nothing here depends on the operating point. In an optimization with a fixed geometry, all of this is a constant.
     """
+
+    # Set by `AeroBuildup._get_wing_strips()`, from the fuselages: the gain of each strip's lift, the offset of the part
+    # that a fin carries over from inside of a fuselage, the sidewash at fins, and the crossflow around fuselages
+    lift_gain: Array
+    carried_lift_offset: Array
+    fin_sidewash: Array
+    body_crossflow: Array
 
     def __init__(self, wings: list[Wing], end_plate_factors: list):
         """
@@ -211,7 +219,11 @@ class WingStrips:
 
     @staticmethod
     def _get_strips_of_wing(wing: Wing, properties: dict) -> dict:
-        """Compute the properties of the strips of a wing, as arrays with a value or a row for each strip."""
+        """
+        Compute the properties of the strips of a wing, as arrays with a value or a row for each strip. `properties` are
+        those of this same wing, from `_get_wing_properties()`: its frames are `wing._compute_frames()`, which depend on
+        the placed wing's `_x_axis`.
+        """
         ### First, those of the sections
         sections = properties["sections"]
         chords = properties["chords"]

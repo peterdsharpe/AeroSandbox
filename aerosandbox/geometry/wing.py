@@ -1850,7 +1850,12 @@ class Wing(AeroSandboxObject):
 
         return np.concatenate(faces), get_points
 
-    def _compute_points(self, x_nondim, z_nondim=0, frames=None) -> np.ndarray:
+    def _compute_points(
+        self,
+        x_nondim,
+        z_nondim=0,
+        frames: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    ) -> np.ndarray:
         """
         Compute points in the planes of the cross-sections.
 
@@ -2027,7 +2032,9 @@ class Wing(AeroSandboxObject):
         return tuple(axis[index] for axis in self._compute_frames())
 
     def _compute_frames_of_sections(
-        self, indices: np.ndarray, frames=None
+        self,
+        indices: np.ndarray,
+        frames: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute the local reference frames of some sections, which must have a span.
