@@ -1172,6 +1172,19 @@ def test_folds_beside_a_sharp_kink():
     with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
         folded.signed_distance([[0.5, 1, 0]])
 
+    ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
+    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry.wing import _fold_margins
+
+    pointed = winglet(0.1)
+    pointed.xsecs[-1].chord = 0.0
+    xyz_le, xg, _, zg = pointed._skin_frames()
+    directions, has_span = pointed._get_span_directions()
+    margins = _fold_margins(
+        has_span, xyz_le, xg, zg, directions, stack_attribute(pointed.xsecs, "chord"), pointed._outline_coordinates()
+    )
+    assert np.all(np.isfinite(margins)) and np.all(margins > 0)
+
     ### Decided at the initial guess of an optimization
     opti = asb.Opti()
     with pytest.raises(ValueError, match="section 1 "):

@@ -987,9 +987,14 @@ class Wing(AeroSandboxObject):
         float | np.ndarray
             The computed volume.
         """
-        points, frames = self._skin_outlines()
-        self._check_folds("its volume would be wrong", points=points, frames=frames)
-        sectional_volumes = _loft_volumes(points)
+        directions = self._get_span_directions()
+        coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
+        self._check_folds("its volume would be wrong", True, frames, coordinates, directions)
+        if np.is_number(coordinates):  # From moments of the airfoils, which are numbers: as many terms as sections
+            sectional_volumes = _loft_volumes_by_moments(coordinates, frames, stack_attribute(self.xsecs, "chord"))
+        else:  # Formulas of the points, as of a Kulfan airfoil whose weights are unknowns
+            x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
+            sectional_volumes = _loft_volumes(self._skin_points(x, z, frames))
 
         curve = self._curve_of_loft()
         if curve is not None:  # The sections that curve: from the curve
@@ -1431,11 +1436,12 @@ class Wing(AeroSandboxObject):
             ]
         )
 
-        frames = self._skin_frames()
+        directions = self._get_span_directions()
+        frames = self._skin_frames(span_directions=directions)
         points = self._skin_points(
             airfoil_nondim_coordinates[:, :, 0].T, airfoil_nondim_coordinates[:, :, 1].T, frames
         )
-        self._check_folds("its mesh and drawings show a skin that crosses itself", False, points, frames)
+        self._check_folds("its mesh and drawings show a skin that crosses itself", False, frames, None, directions)
         num_i = len(self.xsecs) - 1
         num_j = len(points) - 1
         points = np.reshape(points, (-1, 3))
@@ -2163,16 +2169,17 @@ class Wing(AeroSandboxObject):
             (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
         )
 
-    def _root_cut(self) -> tuple[np.ndarray, int, Any, np.ndarray] | None:
+    def _root_cut(self, span_directions: tuple | None = None) -> tuple[np.ndarray, int, Any, np.ndarray] | None:
         """
         Where the skin of a symmetric wing is cut at its root (see `_skin_frames()`): which cross-sections are cut (an
         array of bools), the root's index, whether they are (a bool, or an array where JAX traces the geometry), and
         the direction of the section next to them, along which they move (as the frames' y-axes); or None if not.
+        `span_directions`: what `_get_span_directions()` gives, if the caller has it.
         """
         n = len(self.xsecs)
         if n < 2 or not (self.symmetric or self._seam is not None):
             return None
-        directions, has_span = self._get_span_directions()
+        directions, has_span = self._get_span_directions() if span_directions is None else span_directions
         sections = np.flatnonzero(has_span)
         index = np.arange(n)
         if self._seam is not None:  # A body from tip to tip, whose right half starts at the seam
@@ -2202,7 +2209,9 @@ class Wing(AeroSandboxObject):
             return None
         return at_root, int(root), cut, self._span_sign() * directions[section]
 
-    def _skin_frames(self, frames: tuple | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def _skin_frames(
+        self, frames: tuple | None = None, span_directions: tuple | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
         The leading edges and the axes xg, yg, zg of the cross-sections for the skin, the closed body that `mesh_body()`,
         `volume()`, `signed_distance()` and `closed_surface()` describe: those of `_compute_frames()` (or `frames`), but
@@ -2212,11 +2221,12 @@ class Wing(AeroSandboxObject):
         analyses and AVL twist it; the axes xg and zg are those of the frame, so moved, and yg is the plane's normal.
         (So are the cross-sections between the root and the first section with a span, and the middle of a body of
         `_get_bodies()`.) Where this depends on unknowns of an `Opti`, it is decided at their initial guess; where JAX
-        traces the geometry, by a formula.
+        traces the geometry, by a formula. `span_directions`: what `_get_span_directions()` gives, if the caller has it.
         """
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
-        xg, yg, zg = self._compute_frames() if frames is None else frames
-        root_cut = self._root_cut()
+        directions = self._get_span_directions() if span_directions is None else span_directions
+        xg, yg, zg = self._compute_frames(span_directions=directions) if frames is None else frames
+        root_cut = self._root_cut(directions)
         if root_cut is None:
             return xyz_le, xg, yg, zg
         at_root, root, cut, span = root_cut
@@ -2228,50 +2238,72 @@ class Wing(AeroSandboxObject):
         def onto_plane(vectors):
             return (vectors - vectors[:, 1:2] * (span / nonzero(span[1]))[None, :]) * np.array([1.0, 0.0, 1.0])
 
-        at_root = at_root[:, None] & cut
+        normal = 0 * yg + np.array([[0.0, 1.0, 0.0]])
+        if np.library_of(cut) is not None:  # Traced by JAX: a formula
+            at_root = at_root[:, None] & cut
+            return (
+                np.where(at_root, onto_plane(xyz_le), xyz_le),
+                np.where(at_root, onto_plane(x_root), xg),
+                np.where(at_root, normal, yg),
+                np.where(at_root, onto_plane(z_root), zg),
+            )
+        start, stop = np.flatnonzero(at_root)[[0, -1]] + [0, 1]  # These rows are cut
+
+        def rows(vectors, cut):
+            return np.concatenate([vectors[:start], cut, vectors[stop:]], axis=0)
+
         return (
-            np.where(at_root, onto_plane(xyz_le), xyz_le),
-            np.where(at_root, onto_plane(x_root), xg),
-            np.where(at_root, np.array([[0.0, 1.0, 0.0]]), yg),
-            np.where(at_root, onto_plane(z_root), zg),
+            rows(xyz_le, onto_plane(xyz_le[start:stop])),
+            rows(xg, onto_plane(x_root[start:stop])),
+            rows(yg, normal[start:stop]),
+            rows(zg, onto_plane(z_root[start:stop])),
         )
 
-    def _check_folds(self, what: str, error: bool = True, points=None, frames=None) -> None:
+    def _check_folds(self, what: str, error: bool = True, frames=None, coordinates=None, span_directions=None) -> None:
         """
         Raise a `ValueError` (or with `error=False`, warn) where the skin folds over, saying that `what` follows:
         beside a kink in dihedral, the planes of the cross-sections bisect the kink, and where a section is shorter
         than the airfoil reaches into the kink (about its half thickness), its surface runs backward on the inside.
-        For a smooth loft, on its straight pieces. `points` (point, xsec, xyz) and `frames`: the skin's, as from
-        `_skin_outlines()`, if the caller has them. Decided on the values of the geometry: for unknowns of an `Opti`,
-        at their initial guess (it warns after a solve if the answer changed); where JAX traces it, not at all.
+        For a smooth loft, on its straight pieces. `frames` (the skin's, from `_skin_frames()`) and `coordinates`
+        (of the airfoils, corresponding, as from `_outline_coordinates()`), if the caller has them. Decided on the
+        values of the geometry, in NumPy: for unknowns of an `Opti`, at their initial guess (it warns after a solve if
+        the answer changed); where JAX traces it, not at all.
         """
         if self.loft == "smooth" or self._curve is not None:
             from aerosandbox.geometry._loft import PIECES
 
             if self._curve is None:
                 return self.subdivide_sections(PIECES)._check_folds_of_pieces(what, error, self.name, PIECES)
-            return self._check_folds_of_pieces(what, error, self.name, PIECES, points, frames)
-        return self._check_folds_of_pieces(what, error, self.name, 1, points, frames)
+            return self._check_folds_of_pieces(what, error, self.name, PIECES, frames, coordinates, span_directions)
+        return self._check_folds_of_pieces(what, error, self.name, 1, frames, coordinates, span_directions)
 
-    def _check_folds_of_pieces(self, what: str, error: bool, name: str, per_section: int, points=None, frames=None):
+    def _check_folds_of_pieces(
+        self, what: str, error: bool, name: str, per_section: int, frames=None, coordinates=None, span_directions=None
+    ) -> None:
         """Do what `_check_folds()` does, on this straight loft, whose sections are `per_section` of those named."""
-        if points is None or frames is None:
-            points, frames = self._skin_outlines()
-        directions, has_span = self._get_span_directions()
-        arrays = (points, frames[0], frames[1], frames[3], directions, stack_attribute(self.xsecs, "chord"))
-        if any(onp.any(onp.isnan(np.get_value(a))) for a in arrays):  # Traced by JAX: no values
+        directions, has_span = self._get_span_directions() if span_directions is None else span_directions
+        frames = self._skin_frames(span_directions=(directions, has_span)) if frames is None else frames
+        coordinates = self._outline_coordinates() if coordinates is None else coordinates
+        arrays = (frames[0], frames[1], frames[3], directions, stack_attribute(self.xsecs, "chord"))
+        if not isinstance(coordinates, list) or not np.is_number(coordinates):  # As of Kulfan airfoils of unknowns
+            arrays = (*arrays, np.stack(list(coordinates)))
+            coordinates = list(onp.asarray(np.get_value(arrays[-1]), dtype=float))
+        values = [onp.asarray(np.get_value(a), dtype=float) for a in arrays[:5]] + [coordinates]
+        if any(onp.isnan(onp.sum(v)) for v in values[:5] + coordinates[:1]):  # Traced by JAX: no values
             return
 
         def decide(*values):  # The section that folds most, or -1
-            margins = _fold_margins(has_span, *values)
+            margins = _fold_margins(has_span, *values[:5], values[5] if len(values) > 5 else coordinates)
             return int(onp.nanargmin(margins)) if onp.nanmin(margins) <= 0 else -1
 
-        folded = hold(decide, *arrays, message=f"whether the skin of the wing '{name}' folds over")
+        if all(np.library_of(a) is None for a in arrays):  # Numbers: nothing to hold
+            folded = decide(*values)
+        else:
+            folded = hold(decide, *arrays, message=f"whether the skin of the wing '{name}' folds over")
         if folded < 0:
             return
-        values = [np.get_value(a) for a in arrays]
         margin = _fold_margins(has_span, *values)[folded]
-        length = onp.sum((values[1][folded + 1] - values[1][folded]) * values[4][folded])
+        length = onp.sum((values[0][folded + 1] - values[0][folded]) * values[3][folded])
         i = folded // per_section
         message = (
             f"The skin of the wing '{name}' folds over in section {i} (between cross-sections {i} and {i + 1}"
@@ -2290,26 +2322,38 @@ class Wing(AeroSandboxObject):
 
         warnings.warn(message, stacklevel=3)
 
-    def _skin_outlines(self, cut: bool = True) -> tuple[np.ndarray, tuple]:
+    def _outline_coordinates(self) -> list:
         """
-        The points of the airfoils on the skin (see `_skin_frames()`), (point, xsec, xyz), which correspond from one
-        cross-section to the next, as the straight loft joins them: those of the airfoils, or if these differ, the
-        airfoils resampled. And the skin's frames, as `_skin_frames()` gives them. (Without `cut`, the root's frame
-        as the analyses see it.)
+        The points (x/c, z/c) of the airfoils that the skin joins, an array (point, 2) for each cross-section, which
+        correspond from one cross-section to the next, as the straight loft joins them: those of the airfoils, or if
+        these differ, the airfoils resampled. Kept while they are numbers (see `_cached()`).
         """
-        def points_of(airfoil: Airfoil) -> np.ndarray:
-            if airfoil.coordinates is None:
-                raise ValueError(f"The airfoil '{airfoil.name}' of the wing '{self.name}' has no coordinates.")
-            return airfoil.coordinates
+
+        def points_of(airfoil: Airfoil, resample: bool) -> np.ndarray:
+            def compute():
+                coordinates = (_resample_airfoil(airfoil) if resample else airfoil).coordinates
+                if coordinates is None:
+                    raise ValueError(f"The airfoil '{airfoil.name}' of the wing '{self.name}' has no coordinates.")
+                return coordinates
+
+            key = _airfoil_key(airfoil)
+            return _cached(None if key is None else ("points", key, resample), compute)
 
         airfoils = [xsec.airfoil for xsec in self.xsecs]
         if all(airfoil is airfoils[0] for airfoil in airfoils):  # (Its points once)
-            coordinates = [points_of(airfoils[0])] * len(airfoils)
-        else:
-            coordinates = [points_of(airfoil) for airfoil in airfoils]
-            if not (np.is_number(coordinates) and all(np.array_equal(c, coordinates[0]) for c in coordinates)):
-                # The points of different airfoils must correspond to each other
-                coordinates = [points_of(_resample_airfoil(airfoil)) for airfoil in airfoils]
+            return [points_of(airfoils[0], False)] * len(airfoils)
+        coordinates = [points_of(airfoil, False) for airfoil in airfoils]
+        if np.is_number(coordinates) and all(np.array_equal(c, coordinates[0]) for c in coordinates):
+            return coordinates
+        return [points_of(airfoil, True) for airfoil in airfoils]  # The points of different airfoils must correspond
+
+    def _skin_outlines(self, cut: bool = True) -> tuple[np.ndarray, tuple]:
+        """
+        The points of the airfoils on the skin (see `_skin_frames()`, and `_outline_coordinates()` for which), (point,
+        xsec, xyz), and the skin's frames, as `_skin_frames()` gives them. (Without `cut`, the root's frame as the
+        analyses see it.)
+        """
+        coordinates = self._outline_coordinates()
         frames = self._skin_frames() if cut else (stack_attribute(self.xsecs, "xyz_le"), *self._compute_frames())
         x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
         return self._skin_points(x, z, frames), frames
@@ -2448,12 +2492,15 @@ class Wing(AeroSandboxObject):
         vectors = np.where(has_length, vectors / nonzero(norms), np.array([[0, 1, 0]]))
         return vectors, has_span
 
-    def _compute_frames(self, tangents: Sequence[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _compute_frames(
+        self, tangents: Sequence[np.ndarray] | None = None, span_directions: tuple | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute the local reference frames of all cross-sections.
 
         With `tangents`, the span directions (section, 3) at the end and at the start of each section (of a smooth
-        loft's curve, from `_get_span_directions()`), instead of their straight directions.
+        loft's curve, from `_get_span_directions()`), instead of their straight directions. `span_directions`: what
+        `_get_span_directions()` gives, if the caller has it.
 
         Returns
         -------
@@ -2462,7 +2509,7 @@ class Wing(AeroSandboxObject):
             cross-section. All are unit vectors, but where the dihedral changes, zg_local is longer, so that the sections
             on both sides have the thickness of their airfoils.
         """
-        directions, has_span = self._get_span_directions()
+        directions, has_span = self._get_span_directions() if span_directions is None else span_directions
 
         ### Each cross-section halves the angle between the last section before it and the first one after it with a span
         sections = np.flatnonzero(has_span)
@@ -2594,27 +2641,146 @@ def _loft_volumes(points) -> np.ndarray:
     return np.abs(sides - outlines[:-1] + outlines[1:]) / 3
 
 
+_CACHE: dict = {}  # Of `_cached()`: the most recently used last
+_CACHE_SIZE = 256
+_MOMENTS: dict = {}  # Of `_section_moments()`, and the doubled areas of the airfoils (a section with itself)
+
+
+def _cached(key, compute: Callable):
+    """`compute()`, kept under `key` (None: not kept) for the next calls, as a read-only array."""
+    if key is None:
+        return compute()
+    value = _CACHE.pop(key, None)
+    if value is None:
+        value = onp.array(compute(), dtype=float)  # A copy: the airfoil's own points stay as they are
+        value.setflags(write=False)
+    _CACHE[key] = value
+    if len(_CACHE) > _CACHE_SIZE:
+        _CACHE.pop(next(iter(_CACHE)), None)
+    return value
+
+
+def _airfoil_key(airfoil) -> tuple | None:
+    """What an airfoil's points depend on, if they are numbers (an `Airfoil`'s points, a `KulfanAirfoil`'s
+    parameters); None otherwise."""
+    if type(airfoil) is Airfoil:
+        values = (airfoil.coordinates,)
+    elif type(airfoil) is KulfanAirfoil:
+        values = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness,
+                  airfoil.N1, airfoil.N2)
+    else:
+        return None
+    if not all(x is not None and np.is_number(x) for x in values):
+        return None
+    return (type(airfoil).__name__,) + tuple((onp.shape(x), onp.asarray(x, float).tobytes()) for x in values)
+
+
+# The 20 triples k < l < m of the 6 vectors of a section (the origin and the axes of both ends), and the permutations
+_TRIPLES = [(k, l, m) for k in range(6) for l in range(k + 1, 6) for m in range(l + 1, 6)]
+_PERMUTATIONS = [((0, 1, 2), 1), ((1, 2, 0), 1), ((2, 0, 1), 1), ((0, 2, 1), -1), ((2, 1, 0), -1), ((1, 0, 2), -1)]
+# The pairs of the axes (1, 2: chord and normal vectors of the start; 4, 5: of the end) whose cross products the volume
+# needs, and the triples of axes alone
+_PAIRS = [(1, 2), (1, 4), (1, 5), (2, 4), (2, 5), (4, 5)]
+_AXES_ONLY = [(1, 2, 4), (1, 2, 5), (1, 4, 5), (2, 4, 5)]
+
+
+def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """
+    For a section between corresponding airfoil points a and b (point, 2), numbers: factors of the frames' vectors in
+    its volume (times 3) by `_loft_volumes()`. Each point of the section is a sum of its 6 vectors (the origin, chord
+    and normal vectors of both ends) times 1, x and z, so each determinant of the patches is a sum of the vectors'
+    determinants, with factors of the points alone. The volume does not change when the section moves: so the terms
+    with an origin are the change of the origin, dotted with a sum of cross products of the axes (factors of
+    `_PAIRS`, including the end's flat outline); then those of the axes alone (`_AXES_ONLY`).
+    """
+
+    def compute():
+        one, zero = onp.ones(len(a)), onp.zeros(len(a))
+        start = onp.stack([one, a[:, 0], a[:, 1], zero, zero, zero])  # (vector, point)
+        end = onp.stack([zero, zero, zero, one, b[:, 0], b[:, 1]])
+        e, f = onp.roll(start, -1, axis=1) - start, end - start
+        g = onp.roll(end, -1, axis=1) - end - e
+
+        def product(p, q, r):
+            return onp.einsum("kj,lj,mj->klm", p, q, r)
+
+        terms = product(start, e, f) + (product(start, e, g) + product(start, g, f)) / 2 - product(e, f, g) / 4
+        factors = {
+            triple: sum(sign * terms[tuple(triple[i] for i in permutation)] for permutation, sign in _PERMUTATIONS)
+            for triple in _TRIPLES
+        }
+        pairs: dict[tuple[int, int], Any] = dict.fromkeys(_PAIRS, 0.0)
+        for triple, factor in factors.items():  # det(.., O_b, ..) as det(O_b, X, Y)
+            if 3 in triple and 0 not in triple:
+                x, y = (i for i in triple if i != 3)
+                pairs[x, y] += factor * (-1 if triple.index(3) == 1 else 1)
+        pairs[4, 5] += onp.sum(b[:, 0] * onp.roll(b[:, 1], -1) - b[:, 1] * onp.roll(b[:, 0], -1)) / 2  # The flat end
+        return [pairs[p] for p in _PAIRS] + [factors[t] for t in _AXES_ONLY]
+
+    key = (id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, so that the ids stay theirs
+    kept = _MOMENTS.get(key)
+    if kept is not None and kept[0] is a and kept[1] is b:
+        return kept[2]
+    value = onp.array(compute(), dtype=float)
+    if not a.flags.writeable and not b.flags.writeable:  # Arrays of `_cached()`
+        _MOMENTS[key] = (a, b, value)
+        if len(_MOMENTS) > _CACHE_SIZE:
+            _MOMENTS.pop(next(iter(_MOMENTS)), None)
+    return value
+
+
+def _loft_volumes_by_moments(coordinates: list, frames: tuple, chords) -> np.ndarray:
+    """
+    `_loft_volumes()`, of the loft of these airfoil points (numbers, one array (point, 2) for each cross-section) in
+    these frames, from factors of the points (`_section_moments()`): the same numbers, with as many terms as sections.
+    """
+    xyz_le, xg, _, zg = frames
+    u, v = chords[:, None] * xg, chords[:, None] * zg
+    f = onp.stack([_section_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:])]).T[:, :, None]
+    (f12, f14, f15, f24, f25, f45), (f124, f125, f145, f245) = f[: len(_PAIRS)], f[len(_PAIRS) :]
+    ua, va, ub, vb, do = u[:-1], v[:-1], u[1:], v[1:], xyz_le[1:] - xyz_le[:-1]
+    ### dO . (sum of f_XY X x Y) plus the axes alone, gathered into four cross products
+    crosses = _cross(
+        np.stack([ua, ub, ua, va], axis=1), np.stack([va, vb, f14 * ub + f15 * vb, f24 * ub + f25 * vb], axis=1)
+    )
+    dots = np.stack([f12 * do + f124 * ub + f125 * vb, f45 * do + f145 * ua + f245 * va, do, do], axis=1)
+    return np.abs(np.sum(np.sum(dots * crosses, axis=2), axis=1)) / 3
+
+
 def _next(points):
     """The next point of each outline, (point, ...): the last one's is the first one."""
     return np.concatenate([points[1:], points[:1]], axis=0)
 
 
-def _fold_margins(has_span, points, xyz_le, xg, zg, directions, chords) -> onp.ndarray:
+_FOLD_T = onp.linspace(0, 1, 5)[:, None, None]  # Where along a section `_fold_margins()` looks
+
+
+def _fold_margins(has_span, xyz_le, xg, zg, directions, chords, coordinates) -> onp.ndarray:
     """
     How much of each section of a straight loft is left on the inside of its kinks, from NumPy arrays (see
-    `Wing._check_folds()`; `points` (point, xsec, xyz) of the outlines, and the frames' axes): the smallest, over the
-    points and along the section, of the length of the line from a point to the same one of the next cross-section
-    across the plane there (spanned by the chord and normal vectors, blended), as a fraction of the section's length:
-    1 for parallel planes, 0 or less where it folds. NaN for steps.
+    `Wing._check_folds()`; the frames, and `coordinates`, a list of the airfoils' points (point, 2) that correspond):
+    the smallest, over the points and along the section, of the length of the line from a point to the same one of
+    the next cross-section across the plane there (spanned by the chord and normal vectors, blended), as a fraction of
+    the section's length: 1 for parallel planes, 0 or less where it folds. NaN for steps. (At a cross-section of zero
+    chord, the plane has no normal: there, the other values of t count.) That length is linear in the points'
+    coordinates: the smallest one is that of a product of them with factors of the frames.
     """
-    t = onp.linspace(0, 1, 5)[:, None, None]
+    t = _FOLD_T
     u, v = chords[:, None] * xg, chords[:, None] * zg
     normals = onp.cross((1 - t) * u[:-1] + t * u[1:], (1 - t) * v[:-1] + t * v[1:])  # (t, section, xyz)
     normals *= onp.sign(onp.sum(normals[2] * directions, axis=-1))[:, None]  # Along the section
-    across = onp.einsum("psi,tsi->pts", points[:, 1:] - points[:, :-1], normals)
     lengths = onp.linalg.norm(normals, axis=-1) * onp.sum((xyz_le[1:] - xyz_le[:-1]) * directions, axis=-1)
+    ### Of the line from a point (x, z) of cross-section a to (x', z') of b: dO + x' U_b + z' V_b - x U_a - z V_a
+    along = onp.einsum("tsi,ksi->stk", normals, onp.stack([u[1:], v[1:], -u[:-1], -v[:-1]]))  # (section, t, 4)
+    start = onp.einsum("tsi,si->st", normals, xyz_le[1:] - xyz_le[:-1])
+    if all(c is coordinates[0] for c in coordinates):  # One airfoil: x' = x, z' = z
+        across = onp.min((along[..., :2] + along[..., 2:]) @ coordinates[0].T, axis=-1)
+    else:
+        points = onp.concatenate([onp.stack(coordinates[1:]), onp.stack(coordinates[:-1])], axis=-1)  # (s, point, 4)
+        across = onp.min(along @ points.transpose(0, 2, 1), axis=-1)
     with onp.errstate(all="ignore"):
-        return onp.where(has_span, onp.min(across / lengths, axis=(0, 1)), onp.nan)
+        ratios = onp.where(lengths.T > 0, (start + across) / lengths.T, onp.inf)
+    return onp.where(has_span, onp.min(ratios, axis=1), onp.nan)
 
 
 def _twist_axes(
