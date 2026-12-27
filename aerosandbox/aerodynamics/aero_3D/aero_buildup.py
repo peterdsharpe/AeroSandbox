@@ -2067,10 +2067,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # For all pairs of operating points and sections. The flow at each section, as a fraction of the airspeed,
         # includes that of the rotation, so that slender-body theory (the force per length is rho V d(S w)/dx, with w
         # the local crossflow) and the crossflow drag below give the damping of the body.
+        # Without rates (known zeros), it is the freestream's alone: so in symmetric flow the side force stays the
+        # constant zero in CasADi graphs, which a sum with the cross product's zeros would not be.
         sect_directions = sect_directions[None, :, :]
-        local_flow = velocity_direction + np.cross(
-            sect_midpoints[None, :, :] - xyz_ref, rotation_g
-        )
+        local_flow = velocity_direction
+        if not all(are_known_to_be_equal(rate, 0.0) for rate in (op_point.p, op_point.q, op_point.r)):
+            local_flow = local_flow + np.cross(sect_midpoints[None, :, :] - xyz_ref, rotation_g)
         along_axis = dot(sect_directions, local_flow)[..., None]
         force_directions = along_axis * local_flow - sect_directions
         moment_directions = np.cross(local_flow, sect_directions)
