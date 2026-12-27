@@ -8,9 +8,10 @@ import numpy as onp
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox.common import ExplicitAnalysis, are_known_to_be_equal
 from aerosandbox.library.aeroacoustics import (
+    _airfoil_self_noise,
     _blended_sin_phi_squared,
+    _directivities_from_direction,
     a_weighting_dB,
-    airfoil_self_noise,
     third_octave_band_centers,
     third_octave_band_weights,
 )
@@ -789,7 +790,10 @@ class RotorNoise(ExplicitAnalysis):
             ),
         }
 
-        noise = airfoil_self_noise(
+        noise = _airfoil_self_noise(
+            _directivities_from_direction(
+                at_stations("velocity") / speed_of_sound, direction, sin_phi_squared
+            ),
             np.reshape(bands, (1, -1, 1, 1, 1)) * doppler,
             velocity=at_stations("velocity"),
             chord=chord,
@@ -800,8 +804,6 @@ class RotorNoise(ExplicitAnalysis):
             boundary_layer_thickness_pressure=boundary_layer_pressure,
             boundary_layer_thickness_suction=boundary_layer_suction,
             distance=R,
-            direction=direction,
-            _sin_phi_squared=sin_phi_squared,
             tripped=True,
             tip_alpha_deg=alpha_deg * tip,
             speed_of_sound=speed_of_sound,

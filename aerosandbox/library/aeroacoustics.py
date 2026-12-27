@@ -515,7 +515,6 @@ def airfoil_self_noise(
     trailing_edge_angle_deg: ArrayLike | None = None,
     speed_of_sound: ArrayLike = 340.46,
     kinematic_viscosity: ArrayLike = 1.4529e-5,
-    _sin_phi_squared: ArrayLike | None = None,
 ) -> dict[str, Any]:
     """
     Compute the broadband self-noise of an airfoil section in a uniform flow, in 1/3-octave bands at an observer.
@@ -663,6 +662,62 @@ def airfoil_self_noise(
     >>> np.round(spl["total"][[0, 5, 10]], 1)
     array([62.7, 59. , 50. ])
     """
+    mach = np.adopt(velocity) / np.adopt(speed_of_sound)
+    if direction is None:
+        theta_deg, phi_deg = np.adopt(theta_deg), np.adopt(phi_deg)
+        directivities = (
+            _directivity_high(mach, theta_deg, phi_deg),
+            _directivity_low(mach, theta_deg, phi_deg),
+        )
+    else:
+        directivities = _directivities_from_direction(
+            mach, tuple(map(np.adopt, direction))
+        )
+    return _airfoil_self_noise(
+        directivities,
+        frequency,
+        velocity,
+        chord,
+        span,
+        alpha_deg,
+        displacement_thickness_pressure=displacement_thickness_pressure,
+        displacement_thickness_suction=displacement_thickness_suction,
+        boundary_layer_thickness_pressure=boundary_layer_thickness_pressure,
+        boundary_layer_thickness_suction=boundary_layer_thickness_suction,
+        distance=distance,
+        tripped=tripped,
+        tip_alpha_deg=tip_alpha_deg,
+        trailing_edge_thickness=trailing_edge_thickness,
+        trailing_edge_angle_deg=trailing_edge_angle_deg,
+        speed_of_sound=speed_of_sound,
+        kinematic_viscosity=kinematic_viscosity,
+    )
+
+
+def _airfoil_self_noise(
+    directivities,
+    frequency,
+    velocity,
+    chord,
+    span,
+    alpha_deg,
+    *,
+    displacement_thickness_pressure,
+    displacement_thickness_suction,
+    boundary_layer_thickness_pressure,
+    boundary_layer_thickness_suction,
+    distance,
+    tripped,
+    tip_alpha_deg,
+    trailing_edge_thickness,
+    trailing_edge_angle_deg,
+    speed_of_sound,
+    kinematic_viscosity,
+) -> dict[str, Any]:
+    """
+    `airfoil_self_noise()`, given the directivities (high, low) of RP-1218's eqs. B1 and B2 with their convective
+    factors.
+    """
     frequency, velocity, chord, span, alpha_deg = map(
         np.adopt, (frequency, velocity, chord, span, alpha_deg)
     )
@@ -672,8 +727,8 @@ def airfoil_self_noise(
     boundary_layer_thickness_pressure, boundary_layer_thickness_suction = map(
         np.adopt, (boundary_layer_thickness_pressure, boundary_layer_thickness_suction)
     )
-    distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity = map(
-        np.adopt, (distance, theta_deg, phi_deg, speed_of_sound, kinematic_viscosity)
+    distance, speed_of_sound, kinematic_viscosity = map(
+        np.adopt, (distance, speed_of_sound, kinematic_viscosity)
     )
     if tip_alpha_deg is not None:
         tip_alpha_deg = np.adopt(tip_alpha_deg)
@@ -695,20 +750,9 @@ def airfoil_self_noise(
         warnings.warn(
             "The angle of attack is within 0.5 degree of BPM's stall angle alpha*_0, or past it: the noise is "
             "blended into, or is, that of BPM's model of stalled flow.",
-            stacklevel=2,
+            stacklevel=3,
         )
-    if direction is None:
-        if _sin_phi_squared is not None:
-            raise ValueError("`_sin_phi_squared` needs `direction`.")
-        directivity_high = _directivity_high(mach, theta_deg, phi_deg)
-        directivity_low = _directivity_low(mach, theta_deg, phi_deg)
-    else:
-        # `_sin_phi_squared`, private, replaces the blended sin(Phi_e)^2 (`RotorNoise` gives it filtered in azimuth)
-        directivity_high, directivity_low = _directivities_from_direction(
-            mach,
-            tuple(map(np.adopt, direction)),
-            None if _sin_phi_squared is None else np.adopt(_sin_phi_squared),
-        )
+    directivity_high, directivity_low = directivities
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
