@@ -2065,8 +2065,9 @@ class Airplane(AeroSandboxObject):
 
                 warnings.warn(
                     f"XFLR5's single fin has the upper side of its airfoils on the right, so the fin '{wing.name}' "
-                    f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, which "
-                    "`airfoil.scale(1, -1).write_dat()` writes.",
+                    f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, next "
+                    "to the .xml file. For each, write one with `turned = airfoil.scale(1, -1)`, "
+                    f'`turned.name = "{upside_down[0]}"`, and `turned.write_dat("{upside_down[0]}.dat")`.',
                     stacklevel=2,
                 )
 

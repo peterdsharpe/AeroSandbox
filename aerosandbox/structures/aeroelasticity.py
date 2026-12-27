@@ -129,7 +129,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     the wing, and the speeds at which the wing diverges and flutters.
 
     The air loads come from `VortexLatticeMethod`, on the wing in its deformed shape. The wing is a
-    beam along its elastic axis (that of its spar) which is clamped at the wing's first cross-section.
+    beam along its elastic axis (that of its spar) which is clamped at the wing's first cross-section (at
+    its root, for a symmetric wing given from the tip).
     It bends and twists under the air loads and its own weight. The wing may be swept: bending then
     also changes the angle of attack.
 
@@ -333,7 +334,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         the N strips, and its N elements in between.
         """
         wings = []
+        is_reversed = False
         for i, wing in enumerate(self.airplane.wings):
+            if i == self.wing and wing.symmetric and wing._is_turned_over():
+                # Given from the tip: the same wing from its root, where it is clamped
+                wing, is_reversed = wing._reversed(), True
             # A smooth wing (as placed, its straight pieces) is divided along its curve, by its own cross-sections
             n_sections = len((wing if wing._curve is None else wing._curve).xsecs) - 1
             ratio = -(-self.spanwise_resolution // n_sections)  # Rounded up
@@ -360,6 +365,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                     f"{n_xsecs} cross-sections, but it has {np.length(x)}."
                 )
             x = (np.array(x) if np.length(x) == n_xsecs else x) * np.ones(n_xsecs)
+            if is_reversed:  # Given for the cross-sections from the tip
+                x = x[np.arange(n_xsecs)[::-1]]
             s = (np.arange(n) + 0.5) / beam_ratio
             section = np.floor(s).astype(int)
             fraction = s - section
@@ -697,7 +704,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         -------
         dict[str, Any]
             All results of `VortexLatticeMethod.run()` for the deformed airplane, such as 'CL' and
-            'CD', and these, with one value for each cross-section of the wing, from its root to its tip:
+            'CD', and these, with one value for each cross-section of the wing, from its root to its tip
+            (so for a symmetric wing given from the tip, in the opposite order):
 
             - 'x', 'y', 'z' : the points on the elastic axis, before the wing deforms, in geometry
               axes [m]

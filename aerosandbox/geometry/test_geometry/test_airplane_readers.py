@@ -1100,11 +1100,13 @@ def test_XFLR5_round_trip_of_a_cambered_single_fin(tmp_path):
         path = tmp_path / "fin.xml"
         with pytest.warns(UserWarning, match=r"naca2412 \(upside down\)"):
             asb.Airplane(wings=[fin]).export_XFLR5_xml(path, fin=fin)
+        # As the warning says
+        turned = airfoil.scale(1, -1)
+        turned.name = "naca2412 (upside down)"
+        turned.write_dat(tmp_path / "naca2412 (upside down).dat")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            (back,) = asb.Airplane.from_XFLR5(
-                path, airfoils={"naca2412 (upside down)": airfoil.scale(1, -1)}
-            ).wings
+            (back,) = asb.Airplane.from_XFLR5(path).wings
         for x in (0.3, 0.6):  # Points on the camber lines, as sets: the order may differ
             given = fin._compute_points(x, np.array([airfoil.local_camber(x)] * 2).ravel())
             read = back._compute_points(x, np.array([xsec.airfoil.local_camber(x) for xsec in back.xsecs]).ravel())
