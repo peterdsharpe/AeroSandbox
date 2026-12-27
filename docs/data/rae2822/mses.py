@@ -1,5 +1,8 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import json
+import pandas as pd
+from pathlib import Path
 
 airfoil = asb.Airfoil("rae2822")
 Re = 6.5e6
@@ -25,3 +28,9 @@ mses = ms.run(
     Re=Re,
     mach=machs,
 )
+
+# One line of JSON per converged run, as `mses.csv` has them, with the angle of attack as `alpha`
+runs = pd.DataFrame(mses).rename(columns={"alpha_deg": "alpha"})
+with open(Path(__file__).with_name("mses.csv"), "w") as f:
+    for run in runs.to_dict("records"):
+        f.write(json.dumps(run) + "\n")
