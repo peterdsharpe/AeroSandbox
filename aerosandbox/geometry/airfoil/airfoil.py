@@ -24,12 +24,15 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any
+from typing import Any, Callable, ParamSpec, TypeVar
 import functools
 import inspect
 import json
 from pathlib import Path
 import os
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
@@ -48,7 +51,7 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
     return vectors
 
 
-def _takes_batches(method):
+def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """
     Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
     the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
@@ -59,7 +62,7 @@ def _takes_batches(method):
     signature = inspect.signature(method)
 
     @functools.wraps(method)
-    def wrapped(*args, **kwargs):
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         inputs = signature.bind(*args, **kwargs)
         inputs.apply_defaults()
         values = {name: inputs.arguments[name] for name in names}

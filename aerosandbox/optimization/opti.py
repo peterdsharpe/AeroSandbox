@@ -1785,16 +1785,41 @@ class Opti:
 
         return sol
 
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool = ...,
+        verbose: bool = ...,
+        solve_kwargs: dict | None = ...,
+        return_callable: Literal[False] = ...,
+        garbage_collect_between_runs: bool = ...,
+    ) -> np.ndarray: ...
+
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool = ...,
+        verbose: bool = ...,
+        solve_kwargs: dict | None = ...,
+        *,
+        return_callable: Literal[True],
+        garbage_collect_between_runs: bool = ...,
+    ) -> Callable[[Any], np.ndarray]: ...
+
     @_restores_parameters
     def solve_sweep(
         self,
-        parameter_mapping: dict[Unsolved, np.ndarray],
+        parameter_mapping: dict[Unsolved, ArrayLike],
         update_initial_guesses_between_solves: bool = False,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
-    ) -> np.ndarray | Callable[[Unsolved], np.ndarray]:
+    ) -> np.ndarray | Callable[[Any], np.ndarray]:
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
 
@@ -1804,7 +1829,7 @@ class Opti:
 
         Parameters
         ----------
-        parameter_mapping : dict[Unsolved, np.ndarray]
+        parameter_mapping : dict[Unsolved, ArrayLike]
             A dictionary where each key is a parameter (created via `Opti.parameter()`) and
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
@@ -1829,7 +1854,7 @@ class Opti:
 
         Returns
         -------
-        np.ndarray | Callable[[Unsolved], np.ndarray]
+        np.ndarray | Callable[[Any], np.ndarray]
             If `return_callable` is False (default): a NumPy object-array of `OptiSol`
             objects, with the same shape as the broadcasted parameter value arrays. Runs
             where the solver failed contain None instead of an `OptiSol`.
@@ -2625,6 +2650,19 @@ class Opti:
 
         return _Report(_wrap("\n".join(lines)), problems=problems)
 
+    @overload
+    def find_variable_declaration(
+        self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_variable_declaration(
+        self,
+        index: int,
+        use_full_filename: bool = ...,
+        return_string: Literal[False] = ...,
+    ) -> None: ...
+
     def find_variable_declaration(
         self,
         index: int,
@@ -2661,6 +2699,19 @@ class Opti:
         return self._show_declaration(
             "variable", arrays, index, use_full_filename, return_string
         )
+
+    @overload
+    def find_constraint_declaration(
+        self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_constraint_declaration(
+        self,
+        index: int,
+        use_full_filename: bool = ...,
+        return_string: Literal[False] = ...,
+    ) -> None: ...
 
     def find_constraint_declaration(
         self, index: int, use_full_filename: bool = False, return_string: bool = False

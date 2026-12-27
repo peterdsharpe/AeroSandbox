@@ -2,7 +2,7 @@ import copy
 import functools
 import re
 import warnings
-from typing import Any, Callable
+from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 import aerosandbox.numpy as np
 from aerosandbox.common import (
@@ -84,14 +84,20 @@ def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
             )
 
 
-def _prepares_airplane(method: Callable) -> Callable:
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _prepares_airplane(
+    method: Callable[Concatenate[Any, _P], _R],
+) -> Callable[Concatenate[Any, _P], _R]:
     """
     Let a method of an analysis compute the reference values of its airplane only once, as they follow the geometry. Before,
     check the names of the airplane's options for this analysis.
     """
 
     @functools.wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         airplane = self.airplane
         bodies = [*airplane.wings, *airplane.fuselages]
         xsecs = [xsec for body in bodies for xsec in body.xsecs]
