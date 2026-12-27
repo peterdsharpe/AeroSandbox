@@ -403,7 +403,8 @@ def _run(
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
-    `recorder=_Jet`, the result has all derivatives up to the third order along these.
+    `recorder=_Jet`, the result has all derivatives up to the third order along these. Where a result has inf or NaN,
+    this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
     outputs, s = _record(X, n, model_size, active, recorder())
     if not all(np.isfinite(part).all() for part in outputs):
@@ -411,9 +412,9 @@ def _run(
     return outputs, s
 
 
-def _record(X: bytes, n: int, model_size: str, active: tuple, s: _Sweep):
+def _record(data: bytes, n: int, model_size: str, active: tuple, s):
     m = _load_matrices()
-    X = np.frombuffer(X).reshape(N_COLUMNS, n).T
+    X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
 
     ### NeuralFoil's own steps, after the inputs of the blend
