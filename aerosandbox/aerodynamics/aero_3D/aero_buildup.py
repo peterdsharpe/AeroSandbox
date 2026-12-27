@@ -133,6 +133,53 @@ def _area_in_yz(wing: Wing) -> Scalar:
     return np.sum(spans * (chords[1:] + chords[:-1]) / 2) * (2 if wing.symmetric else 1)
 
 
+def _is_wing_on_both_sides(wing: Wing) -> Scalar:
+    """
+    How much a wing counts as one that spans both sides of the airplane, as a main wing or a horizontal tail, and not as a
+    fin: 1 for a symmetric wing, 0 for a wing on one side. A wing given from tip to tip (`Wing._has_two_halves()`) gets
+    (dy / l)^2, with (dy, dz) the line from tip to tip in the y-z plane and l its length: exactly 1 for a drawing whose
+    halves mirror each other, and 0 for a fin that crosses the plane of symmetry, as `WingStrips` weighs its end plate.
+    The rest counts as a fin (`_fins_on_fuselages`).
+    """
+    if wing.symmetric:
+        return 1.0
+    has_two_halves = wing._has_two_halves()
+    if has_two_halves is False:
+        return 0.0
+    (_, y_a, z_a), (_, y_b, z_b) = (np.array(wing.xsecs[i].xyz_le) for i in (0, -1))
+    weight = (y_b - y_a) ** 2 / nonzero((y_b - y_a) ** 2 + (z_b - z_a) ** 2)
+    return weight if has_two_halves is True else np.where(has_two_halves, weight, 0)
+
+
+def _may_be_on_both_sides(wing: Wing) -> bool:
+    """Whether `_is_wing_on_both_sides` can be more than 0, from the structure of the wing only."""
+    return wing.symmetric or wing._has_two_halves() is not False
+
+
+def _wings_on_both_sides(wings: list[Wing]) -> tuple[Array, Scalar | Array]:
+    """
+    For wings that may be on both sides (`_may_be_on_both_sides`): the quarter chords of their roots, along each one's
+    untwisted chord at the leading edge's height (one row of x, y, z each; the middle of a wing given from tip to tip),
+    and how much each counts as one (`_is_wing_on_both_sides`), which is the number 1 if all are symmetric.
+    """
+    les, offsets = [], []
+    for wing in wings:
+        if wing.symmetric:
+            le, chord = wing.xsecs[0].xyz_le, wing.xsecs[0].chord
+        else:
+            values = np.stack(
+                [np.concatenate([np.array(xsec.xyz_le), np.reshape(xsec.chord, 1)]) for xsec in wing.xsecs]
+            )
+            root = wing._get_roots_and_tips(values)[0][0]
+            le, chord = root[:3], root[3]
+        les.append(le)
+        offsets.append(_chord_axis(wing) * (0.25 * chord))
+    roots = np.stack(les) + np.stack(offsets)
+    if all(wing.symmetric for wing in wings):
+        return roots, 1.0
+    return roots, np.stack([_is_wing_on_both_sides(wing) * np.ones(()) for wing in wings])
+
+
 def _smoothstep(t: ArrayLike) -> Array:
     """0 below 0, 1 above 1, and a cubic in between, with zero slope at both ends (C1)."""
     t = np.clip(t, 0, 1)
@@ -252,7 +299,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
-    - The influence of fuselages on symmetric wings, of wings on fuselages, and of the tailplane as an end plate for the
+    - The influence of fuselages on wings on both sides of the airplane, of wings on fuselages, and of the tailplane as an end plate for the
       fin. For airplanes with a fuselage, `Cnb` is therefore too low, by 38% to 73% for the four airplanes that we
       checked.
     - A good estimate for wings that leave a gap at the fuselage. Their static margins can be off by 10% of the chord or
@@ -646,13 +693,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         end_le = [np.array(xsecs_fin[i].xyz_le) for i in (0, -1)]
         end_chords = [xsecs_fin[i].chord for i in (0, -1)]
         exposed_area = nonzero(_area_in_yz(wing))
-        # Horizontal tails: the quarter chord of the root of each symmetric wing, and its area
-        tails = [w for w in self.airplane.wings if w.symmetric]
-        tail_present = np.ones(max(len(tails), 1)) * (len(tails) > 0)
-        tail_centers = np.stack(
-            [np.array(w.xsecs[0].xyz_le) + _chord_axis(w) * (0.25 * w.xsecs[0].chord) for w in tails]
-            or [np.zeros(3)]
-        )
+        # Horizontal tails: the quarter chord of the root of each wing on both sides, and its area
+        tails = [w for w in self.airplane.wings if w is not wing and _may_be_on_both_sides(w)]
+        tail_centers, tail_present = _wings_on_both_sides(tails) if tails else (np.zeros((1, 3)), 0.0)
+        tail_present = tail_present * np.ones(max(len(tails), 1))
         tail_areas = np.stack([_area_in_yz(w) for w in tails] or [np.zeros(())])
 
         end_plate_factor = 1.0
@@ -727,7 +771,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             area = exposed_area + root_distance * (c_root + c_axis) / 2
             aspect_ratio = tip_distance**2 / area
 
-            # Horizontal tails on the fin: symmetric wings whose root's quarter chord is on the fin's chord (all at once)
+            # Horizontal tails on the fin: wings on both sides whose root's quarter chord is on the fin's chord (all at once)
             height_on_fin = ((tail_centers[:, 1] - y) * dy + (tail_centers[:, 2] - z) * dz) / nonzero(tip_distance)
             fraction = (height_on_fin - root_distance) / exposed_span
             x_le = x_le_root + fraction * (x_le_tip - x_le_root)
@@ -741,8 +785,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * _smoothstep((1.25 - tail_height) / 0.25)
                 * tail_present
             )
+            span_over_body_depth = tip_distance / nonzero(2 * radius)
             gain_body, K_H, gain_tail, k = _datcom_fin_charts(
-                tip_distance / nonzero(2 * radius),
+                span_over_body_depth,
                 c_tip / nonzero(c_axis),
                 tail_areas / area,
                 tail_height,
@@ -751,6 +796,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             tail_effect = np.sum(on_fin * K_H * (gain_tail - 1))
             aspect_ratio_effective = gain_body * aspect_ratio * (1 + tail_effect)
             exposed_aspect_ratio = exposed_span**2 / exposed_area
+            # On a body much larger than the fin (b_v / 2 r_1 -> 1/2), the panel measured to the axis, and with it the fin's
+            # side force, grows without bound, while the body becomes a wall: the fin is then a panel of twice its span in a
+            # reflection plane (aspect ratio 2 A, no lift carried over, k = 1). DATCOM's method holds where its charts
+            # vary, b_v / 2 r_1 >= 2 (Fig. 22d's k is constant below), and fades into the wall below that.
+            datcom = _smoothstep((span_over_body_depth - 0.5) / 1.5)
+            aspect_ratio_effective = datcom * aspect_ratio_effective + (1 - datcom) * 2 * exposed_aspect_ratio
+            k = datcom * k + (1 - datcom)
             end_plate_factor = end_plate_factor + weight * (
                 aspect_ratio_effective / exposed_aspect_ratio - 1
             )
@@ -758,7 +810,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             h_carried = root_distance * (c_axis + 2 * c_root) / nonzero(3 * (c_axis + c_root))
             carried_over.append(
                 (weight, y, z, dy / nonzero(tip_distance), dz / nonzero(tip_distance), h_carried,
-                 area / exposed_area - 1, k)
+                 datcom * (area / exposed_area - 1), k)
             )
 
         return end_plate_factor, carried_over
@@ -805,10 +857,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         if len(wings) == 0:
             return None
         fuselage_xsecs = [fuselage._stack_xsecs() for fuselage in self.airplane.fuselages]
+        # A wing given from tip to tip counts as a wing on both sides, by `_is_wing_on_both_sides`, and the rest as a fin.
         fins = [None if wing.symmetric else self._fins_on_fuselages(wing, fuselage_xsecs) for wing in wings]
         strips = WingStrips(
             wings, end_plate_factors=[None if fin is None else fin[0] for fin in fins]
         )
+        # `WingStrips` weighs the end plate of a wing from tip to tip by itself; here, the lift carried over and the sidewash.
+        fins = [
+            fin if fin is None or wing._has_two_halves() is False
+            else (fin[0], [(weight * (1 - _is_wing_on_both_sides(wing)), *rest) for weight, *rest in fin[1]])
+            for fin, wing in zip(fins, wings)
+        ]
         # The gain of the lift of each strip of a fin, with the lift of its part inside of the fuselage carried over. That
         # part acts at its own centroid (`_fins_on_fuselages`): the moment of the force of each strip gets a correction.
         gains, offsets = [], []
@@ -853,22 +912,21 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     def _wings_on_fuselage(self, xsecs: FuselageXSec) -> tuple | None:
         """
-        For the symmetric wings that touch a fuselage, arrays with a value for each: (attachment, z_w / (d / 2),
+        For the wings on both sides (symmetric, or given from tip to tip) that touch a fuselage, arrays with a value for each: (attachment, z_w / (d / 2),
         z_w / d_max, root), with z_w the height of the quarter chord of its root below the axis of the fuselage, d the
         height of the fuselage there, d_max its largest height, and root that point on the plane of symmetry (one row of
         x, y, z for each wing). The attachment is 1 for a root within the fuselage, and fades out up to 1.5 half heights
         from the axis, and over a half height ahead of the nose or behind the tail (USAF DATCOM, 1978, Sec. 5.2.1.1 and
-        5.4.1). `xsecs` are those of the fuselage, from `Fuselage._stack_xsecs()`. None if there are no symmetric wings.
+        5.4.1). `xsecs` are those of the fuselage, from `Fuselage._stack_xsecs()`. None if there are no such wings.
+        A wing given from tip to tip counts in proportion to `_is_wing_on_both_sides`, through its attachment.
         All wings are computed together, which keeps CasADi graphs small.
         """
-        wings = [wing for wing in self.airplane.wings if wing.symmetric]
+        wings = [wing for wing in self.airplane.wings if _may_be_on_both_sides(wing)]
         if not wings:
             return None
         xyz_c, heights = xsecs.xyz_c, xsecs.height
         height_max = np.max(heights)
-        root = np.stack([wing.xsecs[0].xyz_le for wing in wings]) + np.stack(
-            [_chord_axis(wing) * (0.25 * wing.xsecs[0].chord) for wing in wings]
-        )
+        root, on_both_sides = _wings_on_both_sides(wings)
         root_x, root_z = root[:, 0], root[:, 2]
         fractions = fraction_between(root_x[:, None], xyz_c[None, :-1, 0], xyz_c[None, 1:, 0])
         values = np.stack([xyz_c[:, 2], heights], axis=1)
@@ -881,6 +939,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         attachment = (1 - np.minimum(gap_squared / nonzero(height_max / 2) ** 2, 1)) ** 2 * _smoothstep(
             (1.5 - square_root(ratio**2 + 1e-6)) / 0.5
         )
+        if not isinstance(on_both_sides, float):
+            attachment = on_both_sides * attachment
         point = np.stack([root_x, 0 * root_x, root_z], axis=1)
         return attachment, ratio, (z_axis - root_z) / nonzero(height_max), point
 
@@ -888,7 +948,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self, wings: list[Wing], strips: WingStrips, fuselage_xsecs: list
     ) -> Array:
         """
-        The flow that each fuselage adds at the strips of symmetric wings in sideslip: that of a circle of radius R (with
+        The flow that each fuselage adds at the strips of wings on both sides in sideslip (in proportion to
+        `_is_wing_on_both_sides`): that of a circle of radius R (with
         R^2 = width height / 4) in the plane normal to its axis, in the crossflow v_y. With zeta = (y + i z) relative to
         the axis, it is u - i w = -v_y R^2 / zeta^2. On a wing above or below the axis, this is an upwash on one side and
         a downwash on the other: the effect of the wing's height on the rolling moment (DATCOM, Eq. 5.2.2.1-c).
@@ -904,8 +965,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Returns, for each strip, the (real, imaginary) parts of the mean of R^2 / zeta^2 summed over the fuselages: the
         velocity is then (0, -v_y real, v_y imaginary).
         """
-        symmetric = np.concatenate(
-            [np.full(sl.stop - sl.start, wing.symmetric) for wing, sl in zip(wings, strips.slices)]
+        weights = [_is_wing_on_both_sides(wing) for wing in wings]
+        on_both_sides = np.concatenate(
+            [w * np.ones(sl.stop - sl.start) for w, sl in zip(weights, strips.slices)]
+            if any(not isinstance(w, float) for w in weights)
+            else [np.full(sl.stop - sl.start, w) for w, sl in zip(weights, strips.slices)]
         )
         x, y, z = (strips.aerodynamic_center[:, i] for i in range(3))
         dy, dz = strips.quarter_chord_direction[:, 1], strips.quarter_chord_direction[:, 2]
@@ -929,7 +993,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             R2_max = np.max(values[:, 2])
             gap_squared = np.maximum(xf[0] - x, 0) ** 2 + np.maximum(x - xf[-1], 0) ** 2
             attachment = (1 - np.minimum(gap_squared / nonzero(R2_max), 1)) ** 2
-            R2 = np.where(symmetric, attachment * R2, 0)
+            R2 = on_both_sides * attachment * R2
             tiny = (1e-6 * R2_max) ** 2
 
             # The strip runs from p - s d to p + s d, with d pointing away from the axis
@@ -1234,6 +1298,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * velocity_in_plane
                 * of_strips(strips.lift_gain)
             )
+            airfoil_aero["velocity_in_plane"] = velocity_in_plane
             airfoil_aero["CM"] = (
                 airfoil_aero["CM"] * velocity_in_plane**2
                 - np.pi
@@ -1252,7 +1317,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * airfoil_aero["CL_of_circulation"]
             )
 
-        ##### The crossflow around the fuselages, on the strips of symmetric wings (`_crossflow_of_fuselages`)
+        ##### The crossflow around the fuselages, on the strips of wings on both sides (`_crossflow_of_fuselages`)
         velocity_from_wings_g = 0.0
         if self.airplane.fuselages:
             crossflow = of_strips(strips.body_crossflow)
@@ -1293,7 +1358,27 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Go to dimensional quantities using the area.
         qS = 0.5 * of_points(density) * speed**2 * of_strips(strips.area)
-        D = qS * airfoil_aero["CD"]
+        # The profile drag, by the independence principle (Jones, NACA TN 1402 and Report 863): the flow in the plane of
+        # the airfoil, at the dynamic pressure nu^2 q (nu = |v - (v . y) y| / |v|, `velocity_in_plane`), does not depend
+        # on the flow along the span. NeuralFoil gives no split of its CD, so the part up to that of a flat plate with
+        # turbulent boundary layers on both sides, CD_t = 2 * 0.074 Re^-0.2 (Prandtl; Schlichting, Boundary-Layer
+        # Theory), counts as the drag of attached flow, CD_a, and the excess as the pressure drag of separated flow, CD_p
+        # (CD_p = (x + r) / 2 and CD_t - CD_a = (r - x) / 2, with x = CD - CD_t and r = sqrt(x^2 + w^2), a C1 corner
+        # of a quarter of CD_t). The attached flow has CD_a at nu^2 q, and the flow along the span, whose long run makes
+        # its boundary layers turbulent, the friction CD_t at (1 - nu^2) q; both act along the flow. So in attached flow
+        # the drag of a yawed section changes little with the yaw, as measured (Hoerner, Fluid-Dynamic Drag, 1965,
+        # p. 3-12). The pressure drag acts in the plane of the airfoil, at nu^2 q: the crossflow principle (Hoerner,
+        # p. 3-11). Where the flow is normal to the span (nu = 1), this is CD along the freestream, as before. Everything
+        # that depends on the angle in the airfoil's plane fades out with nu^2 as the flow turns spanwise, which keeps
+        # the drag C1 there.
+        # With the pressure part a = q S nu CD_p per unit of the in-plane velocity v - (v . y) y, whose length is nu
+        # (taken as that of the local flow), the force is q S (CD_t - nu^2 (CD_t - CD_a)) v + a (v - (v . y) y).
+        CD_turbulent = 0.148 * Re**-0.2
+        excess = airfoil_aero["CD"] - CD_turbulent
+        root = np.sqrt(excess**2 + (0.25 * CD_turbulent) ** 2)
+        nu = airfoil_aero["velocity_in_plane"]
+        D_pressure_per_nu = qS * nu * 0.5 * (root + excess)
+        D_friction = qS * (CD_turbulent - nu**2 * 0.5 * (root - excess))
         M = qS * airfoil_aero["CM"] * of_strips(strips.chord)
         circulation = get_circulation(airfoil_aero)
 
@@ -1360,14 +1445,22 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         span_dot_drag = dot(drag_direction_g, span_axis)
         wake_direction = drag_direction_g - span_dot_drag[:, None] * span_axis
         D_per_wake = D_induced / length(wake_direction)
+        # The term along the span axis (= +-y) also takes away the part of the profile drag's pressure part that is along
+        # the span, - a (v . y) y (see above), with its scalars combined first.
         F_induced_side = (D_per_wake - D_induced)[:, None] * drag_direction_g - (
             D_per_wake * dot(induced_force_axis, drag_direction_g)
+            + D_pressure_per_nu * dot(vel_dir_g, span_axis)
         )[:, None] * span_axis
 
         ##### Compute the force and moment vectors in geometry axes. The drag is aligned with the freestream. The pitching
         # moment of the airfoil is about the spanwise axis of its strip, at any angle of attack and sideslip. The couple
         # of the trailing vortices is cross(s, cross(V, x)) = V (s . x) - x (s . V).
-        F_g = F_lift + D[:, None] * vel_dir_g + F_legs + F_induced_side
+        F_g = (
+            F_lift
+            + (D_friction + D_pressure_per_nu)[:, None] * vel_dir_g
+            + F_legs
+            + F_induced_side
+        )
         M_g = (
             np.cross(xyz, F_g)
             + np.cross(

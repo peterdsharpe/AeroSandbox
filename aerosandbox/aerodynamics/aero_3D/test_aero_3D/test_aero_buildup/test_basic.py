@@ -1570,7 +1570,8 @@ def test_fuselage_as_end_plate_of_a_fin():
     assert 1.3 < get_side_force_of_fin(make_fin_on_fuselage(radius=20)) / alone < 2
 
     # If a fuselage bends and tapers, its cross-section at the middle of the fin's root counts. At x = 9.5, it has its
-    # center at z = 0.5, and a radius of 0.4, which is 20% again.
+    # center at z = 0.5, and a radius of 0.4. A fin from its surface (z = 0.9) to z = 2.5 has the same b_v / 2 r_1 = 2.5
+    # and A_v / A_exposed = 1.25 as the fin on the cylinder.
     tapered = make_fin_on_fuselage()
     tapered.parts[-1].xsecs = [  # The fuselage
         asb.FuselageXSec(xyz_c=xyz_c, radius=radius)
@@ -1580,6 +1581,8 @@ def test_fuselage_as_end_plate_of_a_fin():
             ((12, 0, 4 / 3), 0),
         ]
     ]
+    for xsec, z in zip(tapered.parts[0].xsecs, (0.9, 2.5)):  # The fin
+        xsec.xyz_le = np.array([9, 0, z])
     assert factor(tapered) == pytest.approx(factor(make_fin_on_fuselage()), rel=1e-3)
 
     # The size of the fuselage in the direction of the fin counts: its height here, and its width for a fin on its side
