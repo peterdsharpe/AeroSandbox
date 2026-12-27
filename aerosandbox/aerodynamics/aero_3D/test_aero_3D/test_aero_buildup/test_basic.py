@@ -1598,6 +1598,38 @@ def test_fuselage_as_end_plate_of_a_fin():
     assert 1.3 < on_fuselage / alone < factor(make_fin_on_fuselage())
 
 
+def test_fin_on_a_rolled_flat_fuselage():
+    """
+    A frame that rolls a flat fuselage turns its height with it (each cross-section's `xyz_up`): a fin on its side, and
+    its fuselage, rolled together, get the end-plate factor of the fin on top.
+    """
+
+    def flat_with_fin(angle_deg=None):
+        airplane = make_fin_on_fuselage(radius=0.2)  # The fin's root on top of the fuselage, 0.2 m above its axis
+        for xsec in airplane.parts[-1].xsecs:  # The fuselage, twice as wide
+            xsec.width, xsec.height = 1, 0.4
+        if angle_deg is not None:
+            airplane.parts = [
+                asb.Group(
+                    frame=asb.Frame(axis="x", angle_deg=angle_deg),
+                    parts=list(airplane.parts),
+                )
+            ]
+        return airplane
+
+    def factor(airplane):
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint())
+        fuselages = aero.airplane.fuselages
+        return aero._fins_on_fuselages(
+            aero.airplane.wings[0], [fuselage._stack_xsecs() for fuselage in fuselages]
+        )[0]
+
+    on_top = factor(flat_with_fin())
+    assert on_top == pytest.approx(factor(make_fin_on_fuselage(radius=0.2)), rel=1e-12)
+    for angle_deg in (0, 90, -90, 30):
+        assert factor(flat_with_fin(angle_deg)) == pytest.approx(on_top, rel=1e-9)
+
+
 def test_fin_that_crosses_the_plane_of_symmetry():
     """
     Such a fin has parts on both sides of the airplane, but it is not a wing from tip to tip: the fuselage still acts as

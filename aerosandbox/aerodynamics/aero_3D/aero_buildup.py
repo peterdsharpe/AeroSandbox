@@ -650,7 +650,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         for xsecs in fuselage_xsecs:
             # Interpolate the center (y, z) and the size of the fuselage at the mid-chord of both ends of the fin
             x, y, z = xsecs.xyz_c.T
-            values = np.stack([y, z, xsecs.width, xsecs.height], axis=1)
+            columns = [y, z, xsecs.width, xsecs.height]
+            if xsecs.xyz_up is not None:
+                # A frame rolled the fuselage: its height is along the up direction of each cross-section, and its width
+                # across it. In the plane of the crossflow, as (y, z):
+                up = xsecs.xyz_up[:, 1:] / nonzero(
+                    square_root(np.sum(xsecs.xyz_up[:, 1:] ** 2, axis=1))
+                )[:, None]
+                columns += [up[:, 0], up[:, 1]]
+            values = np.stack(columns, axis=1)
             mid = [le + chord_axis * (0.5 * c) for le, c in zip(end_le, end_chords)]
             at_end = [
                 values[0] + fraction_between(m[0], x[:-1], x[1:]) @ (values[1:] - values[:-1])
@@ -667,7 +675,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
             root = pick(mid[0], mid[1])
             tip = pick(mid[0], mid[1], root=False)
-            y, z, width, height = pick(at_end[0], at_end[1])
+            y, z, width, height, *up_at_root = pick(at_end[0], at_end[1])
             c_root, c_tip = pick(*end_chords), pick(*end_chords, root=False)
             x_le_root = pick(end_le[0][0], end_le[1][0])
             x_le_tip = pick(end_le[0][0], end_le[1][0], root=False)
@@ -675,11 +683,22 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The radius is the extent of the fuselage in the direction of the tip
             dy, dz = tip[1] - y, tip[2] - z
             tip_distance = square_root(dy**2 + dz**2)
+            # Along the width and the height of the fuselage: at the root, and at each cross-section
+            if xsecs.xyz_up is None:
+                along_width, along_height = dy, dz
+                along_widths, along_heights = dy, dz
+            else:
+                up_length = nonzero(square_root(up_at_root[0] ** 2 + up_at_root[1] ** 2))
+                up_y, up_z = up_at_root[0] / up_length, up_at_root[1] / up_length
+                along_width, along_height = dy * up_z - dz * up_y, dy * up_y + dz * up_z
+                along_widths = dy * up[:, 1] - dz * up[:, 0]
+                along_heights = dy * up[:, 0] + dz * up[:, 1]
             radius = square_root(
-                (width / 2 * dy) ** 2 + (height / 2 * dz) ** 2
+                (width / 2 * along_width) ** 2 + (height / 2 * along_height) ** 2
             ) / nonzero(tip_distance)
             radius_max = np.max(
-                (xsecs.width**2 * dy**2 + xsecs.height**2 * dz**2) ** 0.5
+                (xsecs.width**2 * along_widths**2 + xsecs.height**2 * along_heights**2)
+                ** 0.5
             ) / (2 * nonzero(tip_distance))
 
             # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
