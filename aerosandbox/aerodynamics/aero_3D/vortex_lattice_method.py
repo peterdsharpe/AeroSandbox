@@ -910,7 +910,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         distances = 0.95 * distances * np.tile(ratios, n_strips)
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
-        cores["bound_solid_core_radius"] = (tall(distances), *cores["solid_core_radius"])
+        cores["bound_solid_core_radius"] = (
+            tall(distances),
+            *self._get_solid_core_radii(self.vortex_bound_leg),
+        )
         return self._compute_influences(points, mach, cores)
 
     def _compute_influences(

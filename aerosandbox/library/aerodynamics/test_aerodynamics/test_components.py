@@ -89,10 +89,13 @@ def test_CDA_control_surface_gaps():
             **kwargs, side_gap_width=side_gap_width, hinge_gap_width=0.015
         )
     )
+
+    def get_drag_area(span):
+        return CDA_control_surface_gaps(0.5, span, 0.12)
+
     span, step = 0.3, 1e-6  # Where 1% of the span is 0.6% of the chord
-    middle = CDA_control_surface_gaps(**{**kwargs, "control_surface_span": span})
     slopes = [
-        (CDA_control_surface_gaps(**{**kwargs, "control_surface_span": span + sign * step}) - middle) / (sign * step)
+        (get_drag_area(span + sign * step) - get_drag_area(span)) / (sign * step)
         for sign in (-1, 1)
     ]
     assert slopes[0] == pytest.approx(slopes[1], rel=1e-4)
