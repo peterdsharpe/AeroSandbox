@@ -83,6 +83,16 @@ TABLE_D3 = [  # Fig. 91: 15.24 cm chord, tripped, alpha* = 5.4 deg, 71.3 m/s, sp
 NU = 1.4529e-5  # RP-1218's kinematic viscosity [m^2/s]
 
 
+def thicknesses(delta_star_pressure, delta_star_suction, delta_pressure, delta_suction):
+    """The keywords of `airfoil_self_noise()` for the boundary layers [m]."""
+    return {
+        "displacement_thickness_pressure": delta_star_pressure,
+        "displacement_thickness_suction": delta_star_suction,
+        "boundary_layer_thickness_pressure": delta_pressure,
+        "boundary_layer_thickness_suction": delta_suction,
+    }
+
+
 def bpm_case(f, chord, velocity, alpha, span, tripped, **kwargs):
     bl = aa.naca0012_boundary_layer_thicknesses(
         velocity * chord / NU, alpha, chord=chord, tripped=tripped
@@ -167,7 +177,13 @@ def test_scaling():
 
     def overall(velocity=50.0, span=0.5, distance=2.0):
         spl = aa.airfoil_self_noise(
-            f, velocity, 1.0, span, 0.0, 2e-3, 2e-3, 1e-2, 1e-2, distance=distance
+            f,
+            velocity,
+            1.0,
+            span,
+            0.0,
+            **thicknesses(2e-3, 2e-3, 1e-2, 1e-2),
+            distance=distance,
         )
         return 10 * onp.log10(onp.sum(10 ** (spl["total"] / 10)))
 
@@ -207,10 +223,7 @@ def test_exact_derivatives(library, angle, request):
             x[1],
             0.3,
             x[2],
-            x[3],
-            x[4],
-            x[5],
-            x[6],
+            **thicknesses(x[3], x[4], x[5], x[6]),
             distance=1.5,
             theta_deg=x[7],
             phi_deg=80.0,
@@ -347,10 +360,7 @@ def total_level_of_alpha(alpha, mach=0.2):
             0.2,
             0.5,
             alpha,
-            1e-3,
-            3e-3,
-            5e-3,
-            8e-3,
+            **thicknesses(1e-3, 3e-3, 5e-3, 8e-3),
             distance=2.0,
             tip_alpha_deg=alpha,
         )["total"]
@@ -403,7 +413,7 @@ def test_negative_angles():
     """BPM's symmetry: at -alpha, the result at alpha with the sides exchanged, beyond the blend over +-0.5 deg; the tip's
     noise is even in its angle. And the mean-square pressures give the levels and add up to the total."""
     f = aa.third_octave_band_centers(100, 20000)
-    thicknesses = [1.2e-3, 2.5e-3, 6e-3, 9e-3]
+    sides = [1.2e-3, 2.5e-3, 6e-3, 9e-3]
     for alpha in (0.5, 4.0, 9.0):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # Near stall
@@ -413,7 +423,7 @@ def test_negative_angles():
                 0.12,
                 0.3,
                 alpha,
-                *thicknesses,
+                **thicknesses(*sides),
                 tip_alpha_deg=alpha,
                 distance=1.22,
                 tripped=False,
@@ -424,7 +434,7 @@ def test_negative_angles():
                 0.12,
                 0.3,
                 -alpha,
-                *[thicknesses[i] for i in (1, 0, 3, 2)],
+                **thicknesses(*[sides[i] for i in (1, 0, 3, 2)]),
                 tip_alpha_deg=-alpha,
                 distance=1.22,
                 tripped=False,
