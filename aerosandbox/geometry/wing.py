@@ -218,6 +218,8 @@ class Wing(AeroSandboxObject):
     # The direction of the untwisted chord, in geometry axes, for a wing that a frame turned; None: the x-axis. A
     # placed wing is a rigid copy of the one given: its spans are normal to this, and its twists are about them.
     _x_axis = None
+    # The sign of `_span_sign()` that the wing given had in its own axes, for a placed wing; None: from its sections.
+    _span_sign_given = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -234,6 +236,7 @@ class Wing(AeroSandboxObject):
                     np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
                 )
                 _put(new, "_x_axis", pose.turn(x_axis))
+                _put(new, "_span_sign_given", self._span_sign())
         _put(new, "symmetric", mirror)
         if self.loft == "smooth":  # The analyses see its straight pieces
             from aerosandbox.geometry._loft import PIECES
@@ -873,7 +876,9 @@ class Wing(AeroSandboxObject):
         # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
         directions, has_span = self._get_span_directions()
         xg, _ = _twist_axes(
-            directions, (twists[:-1] + twists[1:]) / 2 * has_span, self._x_axis
+            self._span_sign(directions[int(np.argmax(has_span))]) * directions,
+            (twists[:-1] + twists[1:]) / 2 * has_span,
+            self._x_axis,
         )
         sectional_ACs = (
             MAC_le + (chord_fraction * self._get_sectional_MACs())[:, None] * xg
@@ -1346,13 +1351,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * (num_i + 1)
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         if mesh_surface:
             for i in range(num_i):
@@ -1500,13 +1508,16 @@ class Wing(AeroSandboxObject):
         def index_of(iloc, jloc):
             return iloc + jloc * num_i
 
+        # Where the sections run from +y to -y (or down), the faces are those of the mirror image, mirrored back
+        reverse = slice(None, None, -1 if self._is_turned_over() else 1)
+
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry)
+                faces.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]])
-                faces.append([entry[1], entry[2], entry[3]])
+                faces.append([entry[0], entry[1], entry[3]][reverse])
+                faces.append([entry[1], entry[2], entry[3]][reverse])
 
         sections = [i for i in range(num_i - 1) if self._section_has_span(i)]
 
@@ -1773,6 +1784,7 @@ class Wing(AeroSandboxObject):
         )
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
+            new_wing._span_sign_given = self._span_sign_given
         return new_wing.copy()  # So that it shares nothing with this one
 
     def _curve_of_loft(self) -> tuple | None:
@@ -2029,7 +2041,8 @@ class Wing(AeroSandboxObject):
 
             return (1 - inside) * on_row(row) + inside * on_row(n_rows - 1 - row)
 
-        return np.concatenate(faces), get_points
+        faces = np.concatenate(faces)
+        return faces[:, ::-1] if self._is_turned_over() else faces, get_points
 
     def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
         """
@@ -2194,7 +2207,7 @@ class Wing(AeroSandboxObject):
         after = sections[np.minimum(after, len(sections) - 1)]
         yg = (directions[before] + directions[after]) / 2
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
-        yg = yg / cosines
+        yg = (self._span_sign(yg[0]) if len(yg) else 1.0) * yg / cosines
 
         xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
         return xg, yg, zg / cosines
@@ -2231,9 +2244,36 @@ class Wing(AeroSandboxObject):
         quarter_chords = 0.75 * front + 0.25 * back
         yg = quarter_chords[indices + 1] - quarter_chords[indices]
         yg = self._project_on_span_plane(yg)
-        yg = yg / np.linalg.norm(yg, axis=1, keepdims=True)
+        sign = self._span_sign()
+        yg, zg = sign * yg / np.linalg.norm(yg, axis=1, keepdims=True), sign * zg
 
         return np.cross(yg, zg), yg, zg
+
+    def _span_sign(self, first: np.ndarray | None = None):
+        """
+        The sign of the wing's y-axis along the order of its cross-sections: 1 if its first section with a span runs
+        toward +y in its own axes (or, at y = 0, toward +z, as a fin), else -1. The frames of its cross-sections and
+        sections have their y-axes along the span from -y to +y (or upward), their z-axes up, and their twists positive
+        nose-up, whatever the order. So a left wing from root to tip is the left half of a symmetric one.
+
+        A float if the geometry decides it, else an array, so that the formula holds for any value. `first`: the
+        direction of that section, from `_get_span_directions()`, if known.
+        """
+        if self._span_sign_given is not None:
+            return self._span_sign_given
+        if first is None:
+            directions, has_span = self._get_span_directions()
+            first = directions[int(np.argmax(has_span))]
+        y_or_z = np.where(first[1] == 0, first[2], first[1])
+        known = np.known_value(y_or_z)
+        if known is not None:
+            return 1.0 if known > 0 else -1.0
+        return np.where(y_or_z > 0, 1.0, -1.0)
+
+    def _is_turned_over(self) -> bool:
+        """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
+        such as the order of the corners of faces: from the values of the geometry, as `np.get_value()` gives them."""
+        return bool(np.get_value(self._span_sign()) < 0)
 
     def _project_on_span_plane(self, vectors: np.ndarray) -> np.ndarray:
         """The parts of vectors (..., 3) across the untwisted chord: their y and z, unless a frame turned the wing."""

@@ -267,6 +267,8 @@ class _SpanwiseLoads:
             ]
         )
         n = np.length(widths)
+        if wing._is_turned_over():  # Its faces have the first cross-section on their right edge
+            self._turned_over = getattr(self, "_turned_over", set()) | {wing_index}
         for side in ["right", "left"] if wing.symmetric else ["right"]:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
@@ -278,10 +280,11 @@ class _SpanwiseLoads:
         """
         Get where the control point of each strip lies between its left and its right edge, from 0 to 1.
         """
+        turned_over = getattr(self, "_turned_over", set())
         return np.concatenate(
-            [
-                centers if side == "right" else 1 - centers  # The left side is mirrored
-                for (_, side), centers in self._strip_centers.items()
+            [  # The left side is mirrored
+                centers if (side == "right") != (wing in turned_over) else 1 - centers
+                for (wing, side), centers in self._strip_centers.items()
             ]
         )
 
