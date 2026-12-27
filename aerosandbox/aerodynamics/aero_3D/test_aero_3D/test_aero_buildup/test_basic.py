@@ -2924,3 +2924,23 @@ def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     aero = asb.AeroBuildup(_tail_and_fin(y_fin, twist_deg=-1.0, taper=0.6, v=lambda x: opti.variable(init_guess=x)), op).run()
     for key in ("CL", "CY", "Cl", "Cm", "Cn"):
         assert opti.debug.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-10, abs=1e-12)
+
+
+def test_fins_on_two_tails_in_any_order():
+    """
+    A fin off the plane of symmetry on a tail, and another on a canard: each tail has a panel vertex at its fin's root
+    (`trefftz_wake._tee_layouts`), whatever the order of the wings. Before, only the first T found had one, so the results
+    depended on that order (the lift 0.204 against 0.251).
+    """
+    airfoil = asb.Airfoil("naca0010")
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, 0.3, 0.6], chord=0.35, airfoil=airfoil)])
+    canard = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[-2, y, 0.1], chord=0.3, airfoil=airfoil) for y in (0, 0.8)])
+    canard_fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[-2, 0.4, 0.1], chord=0.3, airfoil=airfoil), asb.WingXSec(xyz_le=[-1.9, 0.4, 0.4], chord=0.2, airfoil=airfoil)])
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    results = [
+        asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0), op).run()
+        for wings in ([canard, canard_fin, tail, fin], [fin, tail, canard_fin, canard])
+    ]
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert results[1][key] == pytest.approx(results[0][key], rel=1e-12, abs=1e-14)

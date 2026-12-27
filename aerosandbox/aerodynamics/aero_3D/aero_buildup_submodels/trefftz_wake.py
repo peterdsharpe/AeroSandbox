@@ -1186,12 +1186,14 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
     weight (|d| <= 5/6), and not at all from a panel away, where an optimizer may take the end: so no layout ever has a
     panel narrower than a sixth of its width.
 
-    Returns [(layout A, layout B, w)] of the first T found, or []; a layout is ({wing: [(vertex, u), ...]}, (wing,)) for
-    moved vertices and moved vortices. One T per airplane (twin fins on a symmetric tail are one). Only for today's (plain)
-    panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
+    Returns, for each wing with a T, (layout A, layout B, w); a layout is ({wing: [(vertex, u), ...]}, (wing,)) for moved
+    vertices and moved vortices. On each wing, of its T's, the one nearest to its first vertex in u (both drawings
+    of twin fins on a symmetric tail are one T; the others keep today's layout): so the result is the same in any order of
+    the wings. Only for today's (plain) panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
     plane of symmetry keeps today's layout.
     """
     panels = plain.panels
+    tees = []
     for i, pn in enumerate(panels):
         if pn.angle_of is None:
             continue
@@ -1204,6 +1206,7 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
         vertices_0 = onp.asarray(np.get_value(vertices), dtype=float)
         a_0, d_0 = vertices_0[:-1, 1:], vertices_0[1:, 1:] - vertices_0[:-1, 1:]
         a, d = vertices[:-1, 1:], vertices[1:, 1:] - vertices[:-1, 1:]
+        candidates = []
         for j, other in enumerate(panels):
             for m, weight in enumerate(plain.tee_ends[j][i]):
                 if are_known_to_be_equal(weight, 0.0):
@@ -1247,8 +1250,10 @@ def _tee_layouts(plain: "_Wake") -> list[tuple[tuple[dict, tuple], tuple[dict, t
                     layouts = (move(n - 1), ({}, (i,)), _flat_step(6 * x - 4))
                 else:
                     layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
-                return [layouts]
-    return []
+                candidates.append((u_0, layouts))
+        if candidates:
+            tees.append(min(candidates, key=lambda c: c[0])[1])
+    return tees
 
 
 def _tee_combinations(layouts: list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]) -> list[tuple[dict, tuple, Scalar]]:
