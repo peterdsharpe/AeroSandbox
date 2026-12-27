@@ -18,7 +18,9 @@ import inspect
 import math
 import operator
 import string
+import types
 import weakref
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
 
 import numpy as np
 
@@ -26,7 +28,7 @@ from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._dispatch import _libraries, library_of
 
 
-def load_engine():
+def _no_engine() -> types.ModuleType:
     """
     Return the engine of `Opti`, the module that turns records into graphs of its library, CasADi. The numerics do not
     import the optimization layer above them: `aerosandbox.optimization._engine` puts its own function here when it is
@@ -39,6 +41,9 @@ def load_engine():
     raise RuntimeError(
         "This needs the engine of `Opti`, but the optimization layer, `aerosandbox.optimization`, is not loaded."
     )
+
+
+load_engine: Callable[[], types.ModuleType] = _no_engine
 
 
 class NoValueYet(TypeError, RuntimeError):
@@ -59,7 +64,13 @@ class Node:
     )  # fmt: skip
 
     def __init__(
-        self, value, fn=None, args=(), kwargs=None, name=None, translation=None
+        self,
+        value,
+        fn=None,
+        args: tuple = (),
+        kwargs: dict | None = None,
+        name: str | None = None,
+        translation=None,
     ):
         self.value, self.fn, self.args, self.kwargs = value, fn, args, kwargs or {}
         self.name = name
@@ -111,7 +122,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     def __array_function__(self, func, types, args, kwargs):
         return record(func, *args, **kwargs)
 
-    def _no_value(self, *_, **__):
+    def _no_value(self, *_, **__) -> NoReturn:
         raise NoValueYet(
             f"This needs a number, but {self!r} is known only after `opti.solve()`.\n"
             "In formulas, use `np.where()` instead of `if`, `np.maximum()` instead of `max()`, and `np.sin()` instead of "
@@ -139,7 +150,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         self.node.matrix = load_engine().export(self)
         return self.node.matrix
 
-    def __getitem__(self, i):
+    def __getitem__(self, i) -> "Unsolved":
         if is_unsolved(i):
             if any(
                 np.asarray(j).dtype == bool
@@ -169,44 +180,75 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             )
         self.node = record(put, self, i, as_array(new)).node
 
-    def fill(self, value):
+    def fill(self, value) -> None:
         self[...] = value
 
-    def sort(self, axis=-1):
+    def sort(self, axis=-1) -> None:
         self[...] = np.sort(self, axis)
 
-    def compress(self, condition, axis=None):
-        return np.compress(condition, self, axis)
-
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.node.value)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator["Unsolved"]:
         return (self[i] for i in range(len(self)))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         kind = self.node.name or (self.node.fn.__name__ if self.node.fn else "input")
         guess = np.array2string(np.asarray(self.node.value), precision=4, threshold=6)
         return f"<unsolved {kind}, shape {self.shape}, initially {guess}>"
 
-    def reshape(self, *shape, **kwargs):
-        return np.reshape(self, shape[0] if len(shape) == 1 else shape, **kwargs)
-
-    def astype(self, dtype, **_):
+    def astype(self, dtype, **_) -> "Unsolved":
         if np.dtype(dtype).kind not in "f":
             raise TypeError(
                 f"Unsolved arrays contain floats, and cannot become {dtype}."
             )
         return self * 1.0  # A copy, and numbers instead of True and False
 
-    shape = property(lambda self: np.shape(self.node.value))
-    ndim = property(lambda self: np.ndim(self.node.value))
-    size = property(lambda self: np.size(self.node.value))
-    dtype = property(lambda self: np.asarray(self.node.value).dtype)
-    T = property(lambda self: np.transpose(self))
-    mT = property(lambda self: np.matrix_transpose(self))
-    real = property(lambda self: self)
-    flat = property(lambda self: iter(np.ravel(self)))
+    if TYPE_CHECKING:  # What the lambdas here and the loops below give
+        shape: tuple[int, ...]
+        ndim: int
+        size: int
+        dtype: np.dtype
+        T: "Unsolved"
+        mT: "Unsolved"
+        real: "Unsolved"
+        flat: Iterator["Unsolved"]
+
+        def _method(self, *args: Any, **kwargs: Any) -> "Unsolved": ...
+        def _operator(self, other: Any) -> "Unsolved": ...
+        def _unary(self) -> "Unsolved": ...
+
+        sum = mean = max = min = prod = cumsum = cumprod = transpose = _method
+        ravel = squeeze = swapaxes = diagonal = trace = repeat = take = _method
+        clip = dot = all = any = round = std = var = conj = conjugate = _method
+        searchsorted = flatten = compress = reshape = _method
+        argmax = argmin = argsort = argpartition = nonzero = _no_value  # They raise
+        __round__ = copy = __copy__ = __deepcopy__ = _method
+        __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
+        __mul__ = __rmul__ = __imul__ = __matmul__ = __rmatmul__ = _operator
+        __imatmul__ = __truediv__ = __rtruediv__ = __itruediv__ = _operator
+        __floordiv__ = __rfloordiv__ = __ifloordiv__ = _operator
+        __mod__ = __rmod__ = __imod__ = __pow__ = __rpow__ = __ipow__ = _operator
+        __and__ = __rand__ = __iand__ = __or__ = __ror__ = __ior__ = _operator
+        __xor__ = __rxor__ = __ixor__ = _operator
+        __lt__ = __le__ = __gt__ = __ge__ = _operator
+        __neg__ = __pos__ = __abs__ = __invert__ = _unary
+    else:
+        shape = property(lambda self: np.shape(self.node.value))
+        ndim = property(lambda self: np.ndim(self.node.value))
+        size = property(lambda self: np.size(self.node.value))
+        dtype = property(lambda self: np.asarray(self.node.value).dtype)
+        T = property(lambda self: np.transpose(self))
+        mT = property(lambda self: np.matrix_transpose(self))
+        real = property(lambda self: self)
+        flat = property(lambda self: iter(np.ravel(self)))
+        flatten = lambda self, order="C": np.ravel(self, order).copy()
+
+        def compress(self, condition, axis=None):
+            return np.compress(condition, self, axis)
+
+        def reshape(self, *shape, **kwargs):
+            return np.reshape(self, shape[0] if len(shape) == 1 else shape, **kwargs)
 
 
 for _name in (
@@ -216,7 +258,6 @@ for _name in (
     setattr(
         Unsolved, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k)
     )
-Unsolved.flatten = lambda self, order="C": np.ravel(self, order).copy()
 
 
 def _operator(operate):
@@ -666,7 +707,7 @@ def _contract(a, a_letters, b, b_letters, needed):
     return _sum_letters(a * b, "".join(letters), needed)
 
 
-def _tensordot(a, b, axes=2):
+def _tensordot(a, b, axes: Any = 2):
     n, m = np.ndim(a), np.ndim(b)
     if np.ndim(axes) == 0:
         axes = range(n - axes, n), range(axes)
@@ -921,7 +962,7 @@ def _pad(a, pad_width, mode="constant", constant_values=0):
     if mode not in ("constant", "edge", "reflect", "symmetric", "wrap"):
         raise NotImplementedError(f"np.pad() with {mode=}")
     numbers = np.arange(np.size(a)).reshape(np.shape(a))
-    kwargs = {"constant_values": -1} if mode == "constant" else {}
+    kwargs: dict[str, Any] = {"constant_values": -1} if mode == "constant" else {}
     numbers = np.pad(numbers, pad_width, mode, **kwargs)
     return np.where(numbers < 0, constant_values, np.ravel(a)[numbers])
 
@@ -959,7 +1000,7 @@ def _trunc(x):
     return np.sign(x) * np.floor(np.abs(x))
 
 
-COMPOSITES = {
+COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.linspace: _linspace,
     np.logspace: lambda a, b, num=50: 10 ** _linspace(a, b, num),
     np.geomspace: lambda a, b, num=50: a * np.exp(_linspace(0, np.log(b / a), num)),

@@ -1,5 +1,7 @@
 """What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
 
+from typing import Any
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
@@ -93,6 +95,22 @@ def test_jacobian_by_forward_mode():
         )
         difference = (f(x + change) - f(x - change)) / (2 * step)
         assert jacobian[(...,) + i] == pytest.approx(difference, rel=1e-6, abs=1e-6)
+
+
+def test_forward_mode_keeps_single_precision():
+    """A product of single-precision arrays keeps the precision of its derivatives, too."""
+    from aerosandbox.numpy._dual import Dual
+
+    a = onp.ones((2, 2), dtype=onp.float32)
+    x = Dual(a, a[None])
+    products: list[Any] = [
+        x @ a,
+        a @ x,
+        x @ x,
+        x[0] @ a,
+        a @ x[0],
+    ]  # (NumPy's types say `a @ x` is an array)
+    assert [p.tangent.dtype for p in products] == [onp.float32] * 5
 
 
 def test_gradient_of_a_function():

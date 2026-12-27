@@ -47,7 +47,8 @@ def integrate_discrete_intervals(
         "simpson_backward",
         # Aliases for cubic
         "cubic_spline",
-    ] = "trapezoidal",
+    ]
+    | str = "trapezoidal",  # Also in any case, and with spaces for underscores
     method_endpoints: Literal["lower_order", "ignore", "periodic"] = "lower_order",
 ):
     """Integrate a discretely sampled function over each interval between points.
@@ -137,7 +138,7 @@ def integrate_discrete_intervals(
 
     dx = x[1:] - x[:-1]
 
-    method = str(method).lower().replace(" ", "_")  # ty: ignore[invalid-assignment]  # Any case, spaces
+    method = str(method).lower().replace(" ", "_")  # Any case, spaces
 
     if (
         method in ["cubic", "cubic_spline"]

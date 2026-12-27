@@ -15,6 +15,7 @@ its results again. A step that has derivatives of its own, such as NeuralFoil in
 
 import math
 import operator
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -162,14 +163,44 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
     def __round__(self, ndigits=0):
         return np.round(self, ndigits)
 
-    shape = property(lambda self: np.shape(self.value))
-    ndim = property(lambda self: np.ndim(self.value))
-    size = property(lambda self: np.size(self.value))
-    dtype = property(lambda self: np.asarray(self.value).dtype)
-    T = property(lambda self: np.transpose(self))
-    mT = property(lambda self: np.matrix_transpose(self))
-    real = property(lambda self: self)
-    flat = property(lambda self: np.ravel(self))
+    if TYPE_CHECKING:  # What the lambdas here and the loops below give
+        shape: tuple[int, ...]
+        ndim: int
+        size: int
+        dtype: np.dtype
+        T: "Dual"
+        mT: "Dual"
+        real: "Dual"
+        flat: "Dual"
+
+        def _method(self, *args: Any, **kwargs: Any) -> "Dual": ...
+        def _operator(self, other: Any) -> "Dual": ...
+        def _unary(self) -> "Dual": ...
+        def _plain(self, *args: Any, **kwargs: Any) -> np.ndarray | np.generic: ...
+        def nonzero(self) -> tuple[np.ndarray, ...]: ...
+
+        sum = mean = max = min = prod = cumsum = cumprod = transpose = _method
+        ravel = squeeze = swapaxes = diagonal = trace = repeat = take = _method
+        clip = dot = std = var = conj = conjugate = flatten = _method
+        # Without derivatives: they are constant between jumps
+        all = any = round = searchsorted = argmax = argmin = argsort = _plain
+        argpartition = _plain
+        __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
+        __mul__ = __rmul__ = __imul__ = __truediv__ = __rtruediv__ = _operator
+        __itruediv__ = __pow__ = __rpow__ = __ipow__ = _operator
+        __neg__ = __pos__ = _unary
+    else:
+        shape = property(lambda self: np.shape(self.value))
+        ndim = property(lambda self: np.ndim(self.value))
+        size = property(lambda self: np.size(self.value))
+        dtype = property(lambda self: np.asarray(self.value).dtype)
+        T = property(lambda self: np.transpose(self))
+        mT = property(lambda self: np.matrix_transpose(self))
+        real = property(lambda self: self)
+        flat = property(lambda self: np.ravel(self))
+        flatten = lambda self, order="C": np.ravel(self, order).copy()
+        __neg__ = lambda self: Dual(-self.value, -self.tangent)
+        __pos__ = lambda self: self
 
 
 for _name in (
@@ -177,12 +208,11 @@ for _name in (
     "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(Dual, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k))
-Dual.flatten = lambda self, order="C": np.ravel(self, order).copy()
 
 _libraries[Dual] = "dual"
 
 
-def values(x):
+def values(x: Any) -> Any:
     """Return the values of the arrays in `x`, also in lists, tuples and dictionaries."""
     if type(x) is Dual:
         return x.value
@@ -228,7 +258,7 @@ def _tangent(x, k: int):
 LN2, LN10 = math.log(2), math.log(10)
 
 # For each ufunc, the partial derivative of its result y by each input, from y and the inputs. A float is a constant one.
-UFUNCS = {
+UFUNCS: dict[np.ufunc, tuple[float | Callable[..., Any], ...]] = {
     np.add: (1.0, 1.0),
     np.subtract: (1.0, -1.0),
     np.multiply: (lambda y, a, b: b, lambda y, a, b: a),
@@ -311,7 +341,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
         (x,) = inputs
         y = ufunc(x.value, **kwargs)
         rule = rules[0]
-        if type(rule) is float:
+        if not callable(rule):
             return Dual(y, x.tangent if rule == 1.0 else x.tangent * rule)
         return Dual(y, x.tangent * rule(y, x.value))
     a, b = inputs
@@ -325,7 +355,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
         t = x.tangent
         if t.ndim <= ndim:
             t = _lift(t, ndim)
-        if type(rule) is float:
+        if not callable(rule):
             if rule == 0.0:
                 continue
             if rule != 1.0:
@@ -367,8 +397,6 @@ for _name, _ufunc in dict(
     setattr(Dual, f"__{_name}__", _operator(_ufunc))
     setattr(Dual, f"__r{_name}__", _operator(_ufunc, reflected=True))
     setattr(Dual, f"__i{_name}__", _operator(_ufunc))
-Dual.__neg__ = lambda self: Dual(-self.value, -self.tangent)
-Dual.__pos__ = lambda self: self
 
 
 def matmul(a, b):
@@ -379,7 +407,7 @@ def matmul(a, b):
     a2 = a_value[None, :] if a_is_vector else a_value
     b2 = b_value[:, None] if b_is_vector else b_value
     ndim = max(np.ndim(a2), np.ndim(b2))
-    tangent = 0.0
+    tangent: Any = 0.0
     if type(a) is Dual:
         ta = a.tangent[:, None, :] if a_is_vector else a.tangent
         tangent = tangent + np.matmul(_lift(ta, ndim), b2)
@@ -476,7 +504,7 @@ def _prod(a, axis=None, dtype=None, out=None, keepdims=False):
 
 def _cumsum(a, axis=None, dtype=None, out=None):
     if axis is None:
-        a = np.ravel(a)
+        a = _ravel(a)
         axis = 0
     return Dual(
         np.cumsum(a.value, axis), np.cumsum(a.tangent, _axes(axis, np.ndim(a.value)))
@@ -487,7 +515,7 @@ def _cumprod(a, axis=None, dtype=None, out=None):
     if axis is None:
         a = np.ravel(a)
         axis = 0
-    x = np.moveaxis(a, axis, -1)
+    x = _moveaxis(a, axis, -1)
     n = x.shape[-1]
     # Element j is the product of elements 0 to j: its derivative by element i <= j is that of the others
     y = np.cumprod(x.value, axis=-1)
@@ -500,7 +528,7 @@ def _cumprod(a, axis=None, dtype=None, out=None):
         tangent[..., i:] += (
             x.tangent[..., i : i + 1] * np.cumprod(others, axis=-1)[None, ..., i:]
         )
-    return np.moveaxis(Dual(y, tangent), -1, axis)
+    return _moveaxis(Dual(y, tangent), -1, axis)
 
 
 def _where(condition, x=None, y=None):
@@ -512,7 +540,7 @@ def _where(condition, x=None, y=None):
         return value
     ndim = np.ndim(value)
     tx = _lift(x.tangent, ndim) if type(x) is Dual else 0.0
-    ty = _lift(y.tangent, ndim) if type(y) is Dual else 0.0
+    ty = _lift(y.tangent, ndim) if isinstance(y, Dual) else 0.0
     return _result(value, np.where(condition, tx, ty))
 
 
@@ -553,7 +581,7 @@ def _transpose(a, axes=None):
     )
 
 
-def _moveaxis(a, source, destination):
+def _moveaxis(a, source, destination) -> "Dual":
     ndim = np.ndim(a.value)
     source, destination = (
         _axes(np.atleast_1d(i).tolist(), ndim) for i in (source, destination)
@@ -616,7 +644,7 @@ def _solve(a, b):
         change = change - np.matmul(a.tangent, x)
     if np.ndim(change) == 0:
         return y
-    n = len(change)
+    n = np.shape(change)[0]
     ndim = max(np.ndim(values(a)), np.ndim(x))
     change = _lift(change, ndim)
     tangent = np.linalg.solve(values(a), change)
@@ -676,7 +704,7 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
 
 def _sort(a, axis=-1, kind=None, order=None, *, stable=None):
     if axis is None:
-        a, axis = np.ravel(a), 0
+        a, axis = _ravel(a), 0
     order = np.argsort(a.value, axis=axis, kind="stable")
     return Dual(
         np.take_along_axis(a.value, order, axis),

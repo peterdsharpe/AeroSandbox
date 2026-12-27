@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 import aerosandbox as asb
@@ -129,7 +131,8 @@ def test_explain_infeasibility_of_bounds_that_are_variables():
     ):
         opti = asb.Opti()
         tip = opti.variable(init_guess=5)
-        root = opti.variable(init_guess=5, log_transform=True, **{bound: tip})
+        bounds: dict[str, Any] = {bound: tip}
+        root = opti.variable(init_guess=5, log_transform=True, **bounds)
         opti.subject_to([tip == tip_chord, root == root_chord])
         (change,) = opti.explain_infeasibility()["changes"]
         assert change["relative"] == pytest.approx(6 / tip_chord, rel=1e-4)
