@@ -292,6 +292,7 @@ reference:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec
         - BladeElementMomentum
+        - PropellerSlipstream
         - kind: page
           path: library.propulsion_electric
           summary: {name: library.propulsion_electric, desc: "Motors, speed controllers, batteries and wires."}
@@ -368,6 +369,14 @@ reference:
             - library.aeroacoustics.a_weighting_dB
             - library.aeroacoustics.third_octave_band_centers
             - library.aeroacoustics.third_octave_band_weights
+        - kind: page
+          path: library.power_battery
+          summary: {name: library.power_battery, desc: "Battery cells as equivalent circuits, with their heat, and the LG M50 cell."}
+          contents:
+            - library.power_battery.BatteryCell
+            - library.power_battery.LG_M50
+            - library.power_battery.open_circuit_voltage_LG_M50
+            - library.power_battery.GAS_CONSTANT
 
     - title: Structures
       desc: Stresses, deflections and buckling of spars and skins, and wings that bend in flight.
