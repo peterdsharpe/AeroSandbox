@@ -226,6 +226,8 @@ class BladeElementMomentum(ImplicitAnalysis):
             - "alpha_deg" : angle of attack [degrees]
             - "Re", "mach" : Reynolds and Mach numbers, without induced velocities [-]
             - "CL", "CD" : lift and drag coefficients of the section [-]
+            - "CM" : pitching moment coefficient of the section, about its quarter chord, positive nose-up [-].
+              NaN for an airfoil whose `get_aero_from_neuralfoil()` gives none.
             - "velocity" : speed of the local flow, with induced velocities [m/s]
             - "axial_induced_velocity" : at the blades, positive backwards [m/s]
             - "swirl_velocity" : at the blades, positive in the direction of rotation [m/s]
@@ -343,7 +345,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     return np.reshape(x[rows, :], -1)
                 return np.broadcast_to(x, alpha.shape)[..., rows, :].reshape(-1)
 
-            CL, CD = 0, 0
+            CL, CD, CM = 0, 0, 0
             for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
                 aero = airfoil.get_aero_from_neuralfoil(
@@ -360,7 +362,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                 shape = (*alpha.shape[:-2], len(rows), n_points)
                 CL += scatter @ np.reshape(aero["CL"], shape)
                 CD += scatter @ np.reshape(aero["CD"], shape)
-            return CL, CD
+                moment = aero["CM"] if "CM" in aero else np.nan * aero["CL"]
+                CM += scatter @ np.reshape(moment, shape)
+            return CL, CD, CM
 
         ##### Set up the governing equations
         def get_flow(phi):
@@ -386,7 +390,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             sin, cos = np.sind(phi), np.cosd(phi)
             abs_sin = np.fabs(sin)
 
-            CL, CD = get_section_coefficients(alpha=as_matrix(twist) - phi)
+            CL, CD, CM = get_section_coefficients(alpha=as_matrix(twist) - phi)
             cn = CL * cos - CD * sin
             ct = CL * sin + CD * cos
 
@@ -407,6 +411,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "ct": ct,
                 "CL": CL,
                 "CD": CD,
+                "CM": CM,
             }
 
         ##### Solve for the inflow angles
@@ -546,6 +551,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "mach": finalize_stations(mach),
                 "CL": finalize_stations(flow["CL"]),
                 "CD": finalize_stations(flow["CD"]),
+                "CM": finalize_stations(flow["CM"]),
                 "velocity": finalize_stations(W),
                 "axial_induced_velocity": finalize_stations(axial_induced_velocity),
                 "swirl_velocity": finalize_stations(Vy - W * flow["cos"]),

@@ -10,6 +10,17 @@ from aerosandbox.propulsion import rotor_noise
 from aerosandbox.propulsion.rotor_noise import _bessel
 
 NACA4412 = asb.Airfoil("naca4412")
+
+
+class WithoutMoment(asb.Airfoil):
+    """A NACA 4412 without pitching moment: its load is a force at the quarter chord, as Gutin's."""
+
+    def get_aero_from_neuralfoil(self, **kwargs):
+        aero = super().get_aero_from_neuralfoil(**kwargs)
+        return {**aero, "CM": 0 * aero["CM"]}
+
+
+NACA4412_WITHOUT_MOMENT = WithoutMoment("naca4412")
 SPEED_OF_SOUND = asb.Atmosphere().speed_of_sound()
 
 
@@ -118,7 +129,7 @@ def test_gutin_in_hover():
     """One station: the loading noise is Gutin's, also near the axis."""
     rpm = 6000
     analysis = asb.BladeElementMomentum(
-        propeller=make_rotor(),
+        propeller=make_rotor(airfoil=NACA4412_WITHOUT_MOMENT),
         op_point=asb.OperatingPoint(velocity=0),
         rpm=rpm,
         radial_resolution=1,
@@ -143,7 +154,7 @@ def test_gutin_in_hover():
 def test_garrick_watkins_in_forward_flight(velocity):
     rpm = 6000
     analysis = asb.BladeElementMomentum(
-        propeller=make_rotor(),
+        propeller=make_rotor(airfoil=NACA4412_WITHOUT_MOMENT),
         op_point=asb.OperatingPoint(velocity=velocity),
         rpm=rpm,
         radial_resolution=1,
@@ -163,6 +174,114 @@ def test_garrick_watkins_in_forward_flight(velocity):
     )
     assert noise["tone_mean_square_loading"] ** 0.5 == pytest.approx(
         expected, rel=1e-10, abs=1e-10 * np.max(expected)
+    )
+
+
+def test_against_rotating_point_sources():
+    """
+    The phases of loading, moment and thickness, against an exact sum over time of rotating point forces and volumes
+    (the free-space Green's function, in hover), independent of Hanson's algebra. One station, with a wide chord so that
+    the three are of similar size and interfere. The force is at the quarter chord, and the pitching moment is two
+    opposite forces at 0.05 chords before and after it.
+    """
+    B, rpm, chord, r, dr = 2, 9000, 0.05, 0.11, 0.02
+    rotor = asb.Propeller(
+        n_blades=B,
+        xyz_normal=[1, 0, 0],
+        xsecs=[
+            asb.PropellerXSec(
+                radius=radius, chord=chord, twist_deg=twist, airfoil=NACA4412
+            )
+            for radius, twist in ((0.1, 24), (0.12, 20))
+        ],
+    )
+    analysis = asb.BladeElementMomentum(
+        rotor, asb.OperatingPoint(velocity=0), rpm, radial_resolution=1
+    )
+    aero = analysis.run()
+    angle = np.radians([45, 90, 135])
+    distance = 600.0
+    observers = distance * np.stack([np.cos(angle), np.sin(angle), 0 * angle], axis=1)
+    noise = asb.RotorNoise(
+        analysis, observers, n_harmonics=2, analysis_results=aero
+    ).run()
+
+    atmosphere = asb.Atmosphere()
+    c0, rho, omega = atmosphere.speed_of_sound(), atmosphere.density(), rpm * np.pi / 30
+    thrust, torque = aero["thrust_per_length"][0], aero["torque_per_length"][0]
+    moment = 0.5 * rho * aero["velocity"][0] ** 2 * chord**2 * aero["CM"][0]
+    t = 2 * np.pi / omega * np.arange(256) / 256
+    u, weights = onp.polynomial.legendre.leggauss(64)
+    u = np.pi / 2 * (u + 1)
+    gauss_x_over_c = (1 - np.cos(u)) / 2
+    volumes = (
+        np.pi / 2 * weights * np.sin(u) / 2
+        * NACA4412.local_thickness(gauss_x_over_c) * chord**2 * dr
+    )  # fmt: skip
+    axial = np.array([1.0, 0, 0])
+    couple = (
+        moment / (0.1 * chord) * axial
+    )  # On the blade at 0.2 c, the opposite at 0.3 c
+
+    exact = {key: onp.zeros((3, 2), complex) for key in ("loading", "thickness")}
+    for i, observer in enumerate(observers):
+        for m in (1, 2):
+            frequency = m * B * omega
+            k = frequency / c0
+
+            def green(x_over_c, azimuth):
+                """G at points along the chord (last axis), and its gradient by their position."""
+                azimuth = azimuth[:, None] - (np.atleast_1d(x_over_c) - 0.5) * chord / r
+                source = np.stack(
+                    [0 * azimuth, r * np.cos(azimuth), r * np.sin(azimuth)], axis=-1
+                )
+                d = observer - source
+                R = np.linalg.norm(d, axis=-1, keepdims=True)
+                G = np.exp(1j * k * R) / (4 * np.pi * R)
+                tangential = np.stack(
+                    [0 * azimuth, -np.sin(azimuth), np.cos(azimuth)], axis=-1
+                )
+                return G[..., 0], -(1j * k - 1 / R) * d / R * G, tangential
+
+            for blade in range(B):
+                azimuth = (
+                    omega * t + 2 * np.pi * blade / B
+                )  # Of the mid-chord; the leading edge is ahead
+                _, gradient, tangential = green(0.25, azimuth)
+                force = -thrust * axial + torque / r * tangential  # On the air
+                pressure = np.sum(force * gradient, axis=-1)
+                for x_over_c, sign in ((0.2, -1), (0.3, 1)):
+                    pressure = pressure + sign * np.sum(
+                        couple * green(x_over_c, azimuth)[1], axis=-1
+                    )
+                G, _, _ = green(gauss_x_over_c, azimuth)
+                thickness = -rho * frequency**2 * np.sum(G * volumes, axis=-1)
+                exact["loading"][i, m - 1] += np.mean(
+                    np.exp(1j * frequency * t) * pressure[:, 0] * dr
+                )
+                exact["thickness"][i, m - 1] += np.mean(
+                    np.exp(1j * frequency * t) * thickness
+                )
+    for key, calculated in (
+        ("tone_mean_square_loading", 2 * np.abs(exact["loading"]) ** 2),
+        ("tone_mean_square_thickness", 2 * np.abs(exact["thickness"]) ** 2),
+        ("tone_mean_square", 2 * np.abs(exact["loading"] + exact["thickness"]) ** 2),
+    ):
+        assert 10 * np.log10(noise[key] / calculated) == pytest.approx(0, abs=0.02)
+    # Loading and thickness interfere, and the moment matters
+    level = 10 * np.log10(noise["tone_mean_square"])
+    alone = 10 * np.log10(
+        noise["tone_mean_square_loading"] + noise["tone_mean_square_thickness"]
+    )
+    assert np.max(np.abs(level - alone)) > 0.5
+    without_moment = asb.RotorNoise(
+        analysis,
+        observers,
+        n_harmonics=2,
+        analysis_results={**aero, "CM": 0 * aero["CM"]},
+    ).run()
+    assert (
+        np.max(np.abs(level - 10 * np.log10(without_moment["tone_mean_square"]))) > 0.1
     )
 
 
@@ -453,6 +572,6 @@ def test_against_zawodny_2016():
         analysis=analysis, observer_positions=observers, n_harmonics=1
     ).run()
     error = noise["tone_SPL"][:, 0, :].T - measured
-    assert np.mean(error) == pytest.approx(-1.9, abs=0.1)
-    assert np.min(error) == pytest.approx(-4.4, abs=0.1)
-    assert np.max(error) == pytest.approx(-0.4, abs=0.1)
+    assert np.mean(error) == pytest.approx(-1.2, abs=0.1)
+    assert np.min(error) == pytest.approx(-3.5, abs=0.1)
+    assert np.max(error) == pytest.approx(0.2, abs=0.1)

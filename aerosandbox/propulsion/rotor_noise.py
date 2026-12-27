@@ -81,19 +81,23 @@ class RotorNoise(ExplicitAnalysis):
       NASA RP-1258, Vol. 1, 1991. https://ntrs.nasa.gov/citations/19920001380
 
     The loads come from `BladeElementMomentum`: its thrust and torque per length of the blade at each station, as
-    forces at mid-chord (a compact chord). For a single station in hover, the loading noise is Gutin's (1936, NACA TM
-    1195), and in forward flight, that of Garrick and Watkins (NACA Report 1198, 1954). The thickness noise integrates
-    the local thickness of each station's airfoil along the chord, with the phase of each point. In terms of the
-    blades' thrust T' and torque Q' per length, chord c and thickness t(x) along the chord, at radius r', the m-th
-    harmonic is:
+    forces at the quarter chord, and the section's pitching moment about it, as a couple. Together, these give the
+    noise of the load along the chord to first order in its spread, wherever its center of pressure is. For a single
+    station without moment in hover, the loading noise is Gutin's (1936, NACA TM 1195), and in forward flight, that of
+    Garrick and Watkins (NACA Report 1198, 1954). The thickness noise integrates the local thickness of each station's
+    airfoil along the chord, with the phase of each point. In terms of the blades' thrust T', torque Q' and pitching
+    moment M' per length, chord c and thickness t(x) along the chord, at radius r', the m-th harmonic is:
 
-        p_m = sqrt(2) * | i mB^2 / (4 pi r Dp) * integral of [(Omega / c0) T' cos(theta) / Dp - Q' / r'^2] J_mB dr'
+        p_m = sqrt(2) * | i mB^2 / (4 pi r Dp) * integral of e^(-i k_x / 4) [(Omega / c0) T' cos(theta) / Dp - Q' / r'^2
+                              - i k_x M' / (c W) ((Omega / c0) Omega r' cos(theta) / Dp - Vx / r')] J_mB dr'
                           - rho mB^3 Omega^2 / (4 pi r Dp^3) * integral of [integral of t(x) e^(i k_x x / c) dx] J_mB dr' |
 
     with B blades turning at Omega [rad/s], the Bessel function J_mB of argument mB Omega r' sin(theta) / (c0 Dp), and
-    k_x = mB Omega c / (W Dp), where W^2 = Vx^2 + Omega^2 r'^2 and x is measured from mid-chord. Here r and theta are
-    the distance and the angle from the propeller's axis (forwards) at which the sound was emitted, and Dp = 1 - Mx
-    cos(theta), with the flight Mach number Mx. The integrals are sums over the stations of `BladeElementMomentum`.
+    k_x = mB Omega c / (W Dp), where W^2 = Vx^2 + Omega^2 r'^2 and x is measured from mid-chord, towards the trailing
+    edge. Here r and theta are the distance and the angle from the propeller's axis (forwards) at which the sound was
+    emitted, and Dp = 1 - Mx cos(theta), with the flight Mach number Mx = Vx / c0. The couple is made of forces normal
+    to the helix that the blade follows, so it has a thrust of Omega r' / W and a torque of -Vx r' / W per unit force.
+    The integrals are sums over the stations of `BladeElementMomentum`.
 
     Assumptions and limits:
 
@@ -116,9 +120,10 @@ class RotorNoise(ExplicitAnalysis):
 
     * Compared with the measurements of Zawodny, Boyd and Burley (NASA, 2016) of an APC 11x4.7 SF rotor in hover (2
       blades, at 3600, 4200 and 4800 rpm, at 1.9 m, from 45 degrees below to 45 degrees above its plane), with its
-      geometry from the UIUC Propeller Database as NACA 4412 blades, the blade passing tone is 1.9 dB too low on average,
-      and 0.4 to 4.4 dB too low at each point. The thrust of `BladeElementMomentum` is 17 to 19% lower than measured; with
-      the loads scaled to the measured thrust, the tone is 0.8 dB too low on average, from 3.6 dB too low to 0.8 dB too
+      geometry from the UIUC Propeller Database as NACA 4412 blades, the blade passing tone is 1.2 dB too low on average,
+      from 3.5 dB too low to 0.2 dB too high at each point. The thrust of `BladeElementMomentum` is 17 to 19% lower than
+      measured, at Reynolds numbers of 13,000 to 100,000, with a NACA 4412 in place of the unknown airfoils; with the
+      loads scaled to the measured thrust, the tone is 0.2 dB too low on average, from 2.7 dB too low to 1.2 dB too
       high. The largest errors are at 45 degrees above the plane, upstream, where the noise of the thrust and that of the
       torque partly cancel. See `studies/RotorTonalNoise`.
 
@@ -181,7 +186,8 @@ class RotorNoise(ExplicitAnalysis):
         ----------
         analysis : BladeElementMomentum
             The analysis of the propeller, which gives its geometry, operating point and loads. With arrays of operating
-            points or rpm, each result gets a last axis with one element per point.
+            points or rpm, each result gets a last axis with one element per point. Its airfoils must give a pitching
+            moment ("CM"), as NeuralFoil does; otherwise, the results are NaN.
         observer_positions : ArrayLike
             Positions of the observers (microphones), an array of shape (n, 3) [m]. In the same axes as the propeller's
             `xyz_c` and `xyz_normal`, usually geometry axes. They move with the propeller.
@@ -237,8 +243,12 @@ class RotorNoise(ExplicitAnalysis):
         interpolate, difference = analysis._station_matrices()
         n_stations = len(interpolate)
         has_scalar_inputs = np.ndim(results["thrust"]) == 0
-        thrust_per_length = np.reshape(results["thrust_per_length"], (n_stations, -1))
-        torque_per_length = np.reshape(results["torque_per_length"], (n_stations, -1))
+
+        def results_at_stations(key):  # One row per station, one column per point
+            return np.reshape(results[key], (n_stations, -1))
+
+        thrust_per_length = results_at_stations("thrust_per_length")
+        torque_per_length = results_at_stations("torque_per_length")
         n_points = np.shape(thrust_per_length)[1]
 
         def as_stations(x):  # Axes: observer, harmonic, station, point
@@ -295,18 +305,48 @@ class RotorNoise(ExplicitAnalysis):
         scale = order * omega * r / (speed_of_sound * doppler * distance)
         bessel_real, bessel_imaginary = _bessel(order, scale * y1, scale * y2)
 
-        # Loading: thrust and torque at mid-chord
-        loading = (
-            harmonic
-            * n_blades**2
-            / (4 * np.pi * distance * doppler)
-            * (
-                omega / speed_of_sound * thrust_per_length * cos_theta / doppler
-                - torque_per_length / r**2
-            )
+        # The chordwise wavenumber, along the helix that the blade follows, with the speed W of the blade in the air
+        helical_speed = (Vx**2 + (omega * r) ** 2) ** 0.5
+        k_x = order * omega * chord / (helical_speed * doppler)
+
+        # Loading: thrust and torque at the quarter chord, and the pitching moment M' about it, as a couple of forces
+        # normal to the helix there. A force F at x/c gives F e^(i k_x (x/c - 1/2)); the couple, -i k_x M' / c
+        # e^(-i k_x / 4), as the limit of two opposite forces close together. Together, they are the chordwise load
+        # to first order in k_x times its spread, for any center of pressure, also where the lift is zero.
+        prefactor = harmonic * n_blades**2 / (4 * np.pi * distance * doppler)
+        force = prefactor * (
+            omega / speed_of_sound * thrust_per_length * cos_theta / doppler
+            - torque_per_length / r**2
         )
-        loading_real = np.sum(loading * bessel_real * dr, axis=2)
-        loading_imaginary = np.sum(loading * bessel_imaginary * dr, axis=2)
+        # A unit force normal to the helix has a thrust of Omega r / W and a torque of -Vx r / W
+        moment_over_chord = as_stations(
+            0.5 * results_at_stations("velocity") ** 2 * results_at_stations("CM")
+        ) * (density * chord)
+        couple = (
+            prefactor
+            * moment_over_chord
+            / helical_speed
+            * (omega**2 * r / speed_of_sound * cos_theta / doppler - Vx / r)
+        )
+        cos_shift, sin_shift = np.cos(k_x / 4), np.sin(k_x / 4)  # Of the quarter chord
+        loading_at_station_real = force * cos_shift - k_x * couple * sin_shift
+        loading_at_station_imaginary = -force * sin_shift - k_x * couple * cos_shift
+        loading_real = np.sum(
+            (
+                loading_at_station_real * bessel_real
+                - loading_at_station_imaginary * bessel_imaginary
+            )
+            * dr,
+            axis=2,
+        )
+        loading_imaginary = np.sum(
+            (
+                loading_at_station_real * bessel_imaginary
+                + loading_at_station_imaginary * bessel_real
+            )
+            * dr,
+            axis=2,
+        )
 
         # Thickness: the airfoil's thickness along the chord, at Gauss points in u, with x/c = (1 - cos(u)) / 2
         u, weights = onp.polynomial.legendre.leggauss(_CHORDWISE_RESOLUTION)
@@ -321,7 +361,6 @@ class RotorNoise(ExplicitAnalysis):
             ]
         )
         thickness = np.reshape(thickness * weights, (1, 1, n_stations, 1, -1))
-        k_x = order * omega * chord / ((Vx**2 + (omega * r) ** 2) ** 0.5 * doppler)
         # From mid-chord, towards the trailing edge
         phase = k_x[..., None] * (-onp.cos(u) / 2)
         factor = (

@@ -79,7 +79,7 @@ observers = np.stack(
 
 def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
     """Print and return the errors of the blade passing tone [dB], one row per rpm. With `at_measured_thrust`, the loads
-    of `BladeElementMomentum` are scaled to the measured thrust (torque by the same factor), to see the error of the
+    of `BladeElementMomentum` are scaled to the measured thrust (torque and pitching moment by the same factor), to see the error of the
     acoustics alone."""
     errors = []
     for rpm in (3600, 4200, 4800):
@@ -90,7 +90,13 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
         thrust = aero["thrust"]
         if at_measured_thrust:
             factor = measured_thrust[rpm] / thrust
-            for key in ("thrust", "torque", "thrust_per_length", "torque_per_length"):
+            for key in (
+                "thrust",
+                "torque",
+                "thrust_per_length",
+                "torque_per_length",
+                "CM",
+            ):
                 aero[key] = aero[key] * factor
         noise = asb.RotorNoise(
             analysis=analysis,
