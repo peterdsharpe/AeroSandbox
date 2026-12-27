@@ -21,6 +21,7 @@ operating point costs a few products of small matrices. The lifting-line solve o
    in closed form, times the fraction (1 + cos theta) / 2 of a semi-infinite vortex seen at the strip's 3/4 chord.
 """
 import functools
+import math
 from types import SimpleNamespace
 
 import numpy as onp
@@ -721,7 +722,8 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     ry, rz = a[rows, 1] - a[columns, 1], a[rows, 2] - a[columns, 2]
     u0, h0 = ry * ey2 + rz * ez2, rz * ey2 - ry * ez2
     er, ei = ey[rows] * ey2 + ez[rows] * ez2, ez[rows] * ey2 - ey[rows] * ez2
-    u1, h1 = u0 + L1 * er, h0 + L1 * ei
+    dr, di = L1 * er, L1 * ei  # The row's sheet, from its start to its end
+    u1, h1 = u0 + dr, h0 + di
 
     # The antiderivative at the four corners at once: the row's sheet's end and start, against the column's start and end
     n = len(rows)
@@ -737,7 +739,45 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     u_c = u0 + (u1 - u0) * h0 / np.where(crosses, h0 - h1, 1.0)
     behind = np.where(u_c < 0, u_c**2, 0.0) - np.where(u_c < L2, (u_c - L2) ** 2, 0.0)
     total = total - np.where(crosses, onp.pi * np.abs(ei) * behind, 0.0)
-    return total / (L1 * L2) - 1
+    exact = total / (L1 * L2) - 1
+
+    # Sheets far apart against their lengths: the corners above are of size |Z|^2 ln|Z| and cancel down to L1 L2, so
+    # they lose |Z|^2 / (L1 L2) of the precision (1e5 for a strip's end against a distant tip: percents in float32).
+    # There, the same mean comes from the series of ln(Z + w) about Z, the vector between the sheets' middles, in
+    # w = s L1 e - t L2 (in the frame above; s and t from -1/2 to 1/2) term by term: ln|Z| - sum over m >= 1 of
+    # Re E[w^2m] / (2m Z^2m), where E[w^2m] / Z^2m = sum over j of C(2m, 2j) x1^j x2^(m - j) / ((2j + 1) (2m - 2j + 1)),
+    # with x1 = (L1 e / 2Z)^2 and x2 = (L2 / 2Z)^2 (the odd moments are 0). Its terms after m = 7 are below 1e-17 for
+    # rho = (L1 + L2) / (2 |Z|) <= 0.1. It is taken in full up to rho = 0.05 and blended into the closed form by
+    # rho = 0.1, by a C-infinity step in 1 / rho^2 (`_flat_step`). The powers are products: the series is a polynomial in
+    # the sheets' vectors, smooth also where one has no length.
+    Zr, Zi = 0.5 * (u0 + u1 - L2), 0.5 * (h0 + h1)
+    Z2, span2 = Zr**2 + Zi**2, (L1 + L2) ** 2
+    q = Z2 / span2  # 1 / (2 rho)^2
+    far = _flat_step((q - 0.25 / _FAR[1] ** 2) / (0.25 / _FAR[0] ** 2 - 0.25 / _FAR[1] ** 2))
+    near = q <= 0.25 / _FAR[1] ** 2  # Where far is 0 with all its derivatives: finite stand-ins for the series' inputs
+    Zr, Zi, Z2 = np.where(near, L1 + L2, Zr), np.where(near, 0.0, Zi), np.where(near, span2, Z2)
+    # 1 / (4 Z^2) = conj(Z)^2 / (4 |Z|^4); x1 and then x2, of all pairs
+    wr, wi = (Zr**2 - Zi**2) / (4 * Z2**2), -Zr * Zi / (2 * Z2**2)
+    sr, si = np.concatenate([dr**2 - di**2, L2**2]), np.concatenate([2 * dr * di, 0 * L2])
+    wr, wi = np.concatenate([wr, wr]), np.concatenate([wi, wi])
+    xr, xi = sr * wr - si * wi, sr * wi + si * wr
+    powers_r, powers_i = [onp.ones(2 * n), xr], [onp.zeros(2 * n), xi]
+    for _ in range(len(_SERIES_WEIGHTS) - 2):
+        pr, pi = powers_r[-1], powers_i[-1]
+        powers_r, powers_i = powers_r + [pr * xr - pi * xi], powers_i + [pr * xi + pi * xr]
+    Pr, Pi = [np.reshape(np.concatenate(p), (len(p), 2 * n)) for p in (powers_r, powers_i)]
+    # Re[x1^j x2^k] for all (j, k) at once, with their weights
+    terms = Pr[:, :n][_SERIES_J] * Pr[:, n:][_SERIES_K] - Pi[:, :n][_SERIES_J] * Pi[:, n:][_SERIES_K]
+    series = 0.5 * np.log(Z2) + _SERIES_WEIGHTS[_SERIES_J, _SERIES_K] @ terms
+    return far * series + (1 - far) * exact
+
+
+_FAR = (0.05, 0.1)  # rho = (L1 + L2) / (2 |Z|) up to which `_mean_ln_between_sheets` takes its series in full, and in part
+# The weights of Re[x1^j x2^k] in that series (m = j + k from 1 to 7), and the pairs (j, k) of its terms
+_SERIES_WEIGHTS = onp.array(
+    [[-math.comb(2 * (j + k), 2 * j) / (2 * (j + k) * (2 * j + 1) * (2 * k + 1)) if 0 < j + k <= 7 else 0.0 for k in range(8)] for j in range(8)]
+)
+_SERIES_J, _SERIES_K = onp.nonzero(_SERIES_WEIGHTS)
 
 
 def _trailing_velocity(
@@ -1914,24 +1954,28 @@ class _Wake:
         of_strip = lambda offset: onp.where(mirror.strip >= 0, offset + mirror.strip, -1)
         end_mirror = onp.concatenate([of_strip(0), of_strip(n_r)])
         rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
+        # The same of the sheets against the sheets (vertices x vertices): symmetric, and the same for mirror images
+        rows_2, columns_2, place_2 = _symmetric_pairs(~is_one[wing_of_piece[:, None], wing_of_piece[None, :]], mirror.sheet)
         # Of the strips' ends, each spread over a sheet as wide as the core of the bound vortices of other groups
-        # (section 3), centered on it, against the sheets
+        # (section 3), centered on it, against the sheets; and of the sheets against the sheets, in the same call
         n_e = 2 * n_r
         ramp = 0.5 * core * direction
-        ln_of_pairs = _mean_ln_between_sheets(
-            np.concatenate([q2 - ramp, q1 - ramp, ap.sheet_a]), np.concatenate([q2 + ramp, q1 + ramp, ap.sheet_b]), floor2, rows, columns + n_e
+        of_pairs = _mean_ln_between_sheets(
+            np.concatenate([q2 - ramp, q1 - ramp, ap.sheet_a]),
+            np.concatenate([q2 + ramp, q1 + ramp, ap.sheet_b]),
+            floor2,
+            onp.concatenate([rows, n_e + rows_2]),
+            n_e + onp.concatenate([columns, columns_2]),
         )
+        ln_of_pairs, mean_of_pairs = of_pairs[: len(rows)], of_pairs[len(rows) :]
         # The elements of the matrix ln (ends x vertices) are read from `ln_source` at `ln_index`: the pairs' values and a zero
         ln_source, ln_index = np.concatenate([ln_of_pairs, onp.zeros(1)]), place
         if to_vertices is not None:
             ln = _put_pairs(ln_of_pairs, place) @ to_vertices
             ln_source, ln_index = np.concatenate([np.reshape(ln, -1), onp.zeros(1)]), onp.arange(np.size(ln)).reshape(np.shape(ln))
-        # The same of the sheets against the sheets (vertices x vertices): symmetric, and the same for mirror images
-        rows, columns, place = _symmetric_pairs(~is_one[wing_of_piece[:, None], wing_of_piece[None, :]], mirror.sheet)
-        mean_of_pairs = _mean_ln_between_sheets(ap.sheet_a, ap.sheet_b, floor2, rows, columns)
-        mean_source, mean_index = np.concatenate([mean_of_pairs, onp.zeros(1)]), place
+        mean_source, mean_index = np.concatenate([mean_of_pairs, onp.zeros(1)]), place_2
         if to_vertices is not None:
-            mean = to_vertices.T @ _put_pairs(mean_of_pairs, place) @ to_vertices
+            mean = to_vertices.T @ _put_pairs(mean_of_pairs, place_2) @ to_vertices
             mean_source, mean_index = np.concatenate([np.reshape(mean, -1), onp.zeros(1)]), onp.arange(np.size(mean)).reshape(np.shape(mean))
         n_v = np.shape(ap.vertices)[0]
         # Each panel's right and left vertex (the +1 and -1 of its column of D): products with D are differences of these
