@@ -1,7 +1,8 @@
 import aerosandbox.numpy as np
+from aerosandbox.common import are_known_to_be_equal
 
 
-def softmax_scalefree(x: np.ndarray) -> float:
+def softmax_scalefree(x: np.ndarray, counts: list | None = None) -> float:
     """
     Compute a smooth maximum of the elements of `x`, with an automatically-chosen smoothing scale.
 
@@ -19,6 +20,10 @@ def softmax_scalefree(x: np.ndarray) -> float:
     x : np.ndarray
         A vector of values to take the smooth maximum of.
 
+    counts : list, optional
+        How much each element counts, 1 by default: an element that counts 1/2 twice is the same as that element once
+        (the two halves of a wing drawn as two, `WingStrips.counts`).
+
     Returns
     -------
     float
@@ -26,9 +31,13 @@ def softmax_scalefree(x: np.ndarray) -> float:
     """
     if len(x) == 1:
         return x[0]
+    weighted = counts is not None and not all(are_known_to_be_equal(c, 1.0) for c in counts)
     softness = 0.01 * np.maximum(np.max(x), 1e-6)
     x = x / softness
     largest = np.max(x)
     # Far below the largest one, the exponent is limited, so that nothing underflows
     exponents = np.maximum(x - largest, -500)
+    if weighted:
+        terms = np.exp(exponents)
+        return softness * (largest + np.log(sum(c * terms[k] for k, c in enumerate(counts))))
     return softness * (largest + np.log(np.sum(np.exp(exponents))))

@@ -1,4 +1,5 @@
 from itertools import pairwise
+from types import SimpleNamespace
 
 import numpy as onp
 import aerosandbox.numpy as np
@@ -199,9 +200,12 @@ class WingStrips:
         )
 
         ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
+        self.counts = [1.0] * len(wings)
         after_wake = self._pair_halves(wings, wing_properties, strips, end_plate_factors)
         self.wake = AirplaneWake(
-            wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0]
+            wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0],
+            pairs=after_wake and after_wake[2],
+            chains=after_wake and after_wake[3],
         )
         if after_wake:
             after_wake[1]()
@@ -335,7 +339,28 @@ class WingStrips:
             "quarter_chord_direction": direction * mirror,
         }
 
-    def _pair_halves(self, wings: list[Wing], wing_properties: list[dict], strips: list[dict], end_plate_factors: list):
+    @staticmethod
+    def pair_totals(wings: list[Wing]) -> tuple[list, list]:
+        """
+        Of each wing, how far it is a half of a wing drawn as two (`_pair_halves`: the sum of its pair weights), from the
+        geometry alone, 0 for every wing if no two may pair; and each pair once, as (i, the end of i at the junction, w). For `AeroBuildup`, which treats a wing on one side on a
+        fuselage as a fin, and a half as a wing on both sides.
+        """
+        n = len(wings)
+        if sum(not w.symmetric and w._has_two_halves() is False for w in wings) < 2:
+            return [0.0] * n, []
+        wings = [_split_middle_section(wing) for wing in wings]
+        properties = [WingStrips._get_wing_properties(wing, 1.0) for wing in wings]
+        strips = [WingStrips._get_strips_of_wing(wing, p) for wing, p in zip(wings, properties)]
+        probe = WingStrips.__new__(WingStrips)
+        probe.slices = [slice(0, len(s["side"])) for s in strips]  # Only the sizes count
+        probe.other_side = None
+        probe.AR_equal = probe.AR_opposite = probe.aerodynamic_center = probe.xg = 0.0
+        probe.oswalds_efficiencies = probe.spans_effective = [0.0] * n
+        result = probe._pair_halves(wings, properties, strips, [1.0] * n, totals_only=True)
+        return ([0.0] * n, []) if result is None else result
+
+    def _pair_halves(self, wings: list[Wing], wing_properties: list[dict], strips: list[dict], end_plate_factors: list, totals_only: bool = False):
         """
         Two wings on one side each that meet at the plane of symmetry (a wing drawn as a right and a left panel) are the
         halves of one wing, as one drawn from tip to tip: by the C1 weight w of that, the strips of each are paired with
@@ -352,16 +377,20 @@ class WingStrips:
         """
         n = len(wings)
         one_sided = [not w.symmetric and p["has_two_halves"] is False for w, p in zip(wings, wing_properties)]
-        if sum(one_sided) < 2:
+        # Symmetric wings whose root may lie away from the plane of symmetry (a winglet drawn as its own wing): such a
+        # root on another symmetric wing's tip makes both one wing (a chain), by the same weight as the wake's junction
+        rooted_off = [w.symmetric and not _root_on_plane(w, p) for w, p in zip(wings, wing_properties)]
+        chains_possible = any(rooted_off) and sum(w.symmetric for w in wings) >= 2
+        if sum(one_sided) < 2 and not chains_possible:
             return None
         # Whether an end of each lies on an end of the other (`trefftz_wake._touching`; the ends of the quarter-chord line
         # do not depend on the spacing of the panels)
         panels = {}
         for i in range(n):
-            if one_sided[i]:
+            if one_sided[i] or (chains_possible and wings[i].symmetric):
                 panels[i] = _WingPanels(wings[i], wing_properties[i], strips[i], N_PER_SIDE, False)
-                panels[i].is_bridge = onp.zeros(panels[i].n)
-        ends_of = {i: [(pn.left[0], pn.chord[0]), (pn.right[-1], pn.chord[-1])] for i, pn in panels.items()}
+                panels[i].is_bridge = onp.zeros(panels[i].n) if not wings[i].symmetric else (onp.arange(panels[i].n) == panels[i].n - 1) * 1.0
+        ends_of = {i: [(pn.left[0], pn.chord[0]), (pn.right[-1], pn.chord[-1])] for i, pn in panels.items() if one_sided[i]}
 
         def touching(i: int, end_i: int, j: int, end_j: int):
             values = [_touching(*ends_of[i][end_i], panels[j], at_its_ends=True), _touching(*ends_of[j][end_j], panels[i], at_its_ends=True)]
@@ -381,7 +410,16 @@ class WingStrips:
         total = [0.0] * n
         pair_weight: dict = {}
         ends = [[0.0, 0.0] for _ in range(n)]  # Of each wing: the weights of its first and of its last end being the root
-        mixed = {key: [0.0] * n for key in ("AR_equal", "AR_opposite", "neutral_point_deviation", "oswalds_efficiency")}
+        bridges: list = [[] for _ in range(n)]  # Of each wing: (w, the other half, its root, its chord)
+        junctions: list = []
+        mixed = {key: [0.0] * n for key in ("AR_equal", "AR_opposite", "neutral_point_deviation", "oswalds_efficiency", "span_effective", "sweep_deg", "MAC")}
+        chains: list = []  # (i, j, w): j's root on i's tip, both symmetric
+        chained = [0.0] * n  # Of each symmetric wing: the weight of its root being such a junction
+        # Of each pair and chain, and each way that they meet: (i, j) with i < j, w, the wing whose strips count with -1 in
+        # the wing of both (or None) and the fold weight of the wing of both (`trefftz_wake._fold_weight`, or None)
+        entries: list = []
+        links: list = []  # Of chains: (i, j, w, reverse, the fold weight of the junction)
+        count_loss = [0.0] * n  # Of each wing: how much less it counts as a wing of its own (`counts`)
         for i in range(n):
             for j in range(n):
                 if i == j or not (one_sided[i] and one_sided[j]):
@@ -391,62 +429,167 @@ class WingStrips:
                 pi, pj = wing_properties[i]["positions"], wing_properties[j]["positions"]
                 xi, xj = strips[i]["position"], strips[j]["position"]
                 # Orientation 1: i starts at the junction, j ends there; 2: the other way
-                for w, x, nodes, flip, xsecs in (
-                    (apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1), xi - pi[0], (pj[-1] - xj)[::-1], True, list(wings[j].xsecs) + list(wings[i].xsecs[1:])),
-                    (apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0), pi[-1] - xi, xj - pj[0], False, list(wings[i].xsecs) + list(wings[j].xsecs[1:])),
+                for w, x, nodes, flip in (
+                    (apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1), xi - pi[0], (pj[-1] - xj)[::-1], True),
+                    (apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0), pi[-1] - xi, xj - pj[0], False),
                 ):
-                    if are_known_to_be_equal(w, 0.0):
+                    # Only halves with as many strips pair (a structural condition): the k-th strip from the junction of
+                    # one with the k-th of the other, whatever their spans. So the pairing is constant, a mirror image's strip
+                    # for each strip; interpolation at the mirrored distance would have a kink in the geometry wherever a
+                    # strip passed one of the other half's (Peter, 2026-12-27: no kinks, C1 at least).
+                    if are_known_to_be_equal(w, 0.0) or len(x) != len(nodes):
                         continue
-                    M = interpolation_matrix(x, nodes)
-                    M = M[:, ::-1] if flip else M
+                    M = onp.eye(len(x))[::-1]
                     blocks[i][j] = w * M if blocks[i][j] is None else blocks[i][j] + w * M
                     key = (min(i, j), max(i, j))
                     if i < j:
                         pair_weight[key] = pair_weight.get(key, 0.0) + w
                     total[i] = total[i] + w
+                    if i < j:
+                        junctions.append((i, 0 if flip else -1, w))  # Each pair once: i's end at the junction
+                        entries.append(((i, j), w, frozenset(), []))
+                        count_loss[i], count_loss[j] = count_loss[i] + w / 2, count_loss[j] + w / 2
                     ends[i][0 if flip else 1] = ends[i][0 if flip else 1] + w
-                    both = self._get_wing_properties(Wing(xsecs=xsecs, symmetric=False), end_plate_factors[i])
+                    if flip:  # i starts at the junction: its wake has the bridge from j's root (`_WingPanels`)
+                        bridges[i].append((w, j, wing_properties[j]["quarter_chords"][-1], wing_properties[j]["chords"][-1]))
+                    # The wing of both halves, from each one's own arrays, each from the junction (its root) to its tip
+                    both = _pair_properties([_half(wing_properties[i], from_last=not flip), _half(wing_properties[j], from_last=flip)])
                     for key in mixed:
-                        # Where w is 0, the joined wing of this orientation may be degenerate (folded back on itself, with 0 / 0 in
-                        # its sweep): its properties do not count there, also not as NaN
-                        mixed[key][i] = mixed[key][i] + np.where(w > 0, w * (both[key] - wing_properties[i][key]), 0.0)
+                        mixed[key][i] = mixed[key][i] + w * (both[key] - wing_properties[i][key])
+        # Chains: a symmetric wing j whose root lies on the tip of a symmetric wing i, by the wake's junction weight there:
+        # the root is an end only with a gap at the plane of symmetry (`trefftz_wake._junctions`), and it lies on i's tip
+        for j in range(n):
+            if not (chains_possible and rooted_off[j]):
+                continue
+            pj = wing_properties[j]
+            y, c = pj["quarter_chords"][0][1], pj["chords"][0]
+            gap = _smooth_step((y**2 / (0.01 * c) ** 2 - 1) / 3)
+            for i in range(n):
+                if i == j or not wings[i].symmetric:
+                    continue
+                # j's root on i's tip; or, if i's root is on the plane of symmetry, j's tip on i's tip (a symmetric wing that
+                # 5.0's rule gives from its tip, such as a winglet past vertical)
+                # The fold weight of the junction (`trefftz_wake._junction_fold`, on both sides)
+                from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
+
+                qc_i, qc_j = wing_properties[i]["quarter_chords"], pj["quarter_chords"]
+                folds = [_junction_fold(qc_i[-2], qc_i[-1], q) for q in (qc_j[1], qc_j[-2])]
+                end_j = pj["quarter_chords"][-1]
+                for w, reverse in (
+                    (gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False),
+                    (0.0 if rooted_off[i] else _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True),
+                ):
+                    if are_known_to_be_equal(w, 0.0):
+                        continue
+                    key = (min(i, j), max(i, j))
+                    pair_weight[key] = pair_weight.get(key, 0.0) + w
+                    chains.append((i, j, w, reverse))
+                    # The spacing of j's panels is that of a section after a fold, as far as the junction folds: a straight
+                    # continuation keeps the panels of each piece (the wing of all would have its own across the junction,
+                    # which pieces cannot have)
+                    chained[j] = chained[j] + w * folds[reverse]
+                    links.append((i, j, w, reverse, folds[reverse]))
+        self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         if all(are_known_to_be_equal(t, 0.0) for t in total):
             return None
+        if totals_only:
+            return total, junctions
         for i in range(n):
-            identity = np.eye(sizes[i]) if self.other_side is None else self.other_side[self.slices[i], self.slices[i]]
-            blocks[i][i] = identity * (1 - total[i]) if one_sided[i] else identity
+            # Each wing's own block (the mirror images of a symmetric wing's strips)
+            identity = (np.eye(self.n_strips)[self.mirror] if self.other_side is None else self.other_side)[self.slices[i], self.slices[i]]
+            blocks[i][i] = identity * (1 - total[i]) if one_sided[i] else identity  # (Chains of symmetric wings keep their mirror images)
         self.other_side = _join_blocks(blocks, self.slices)
         of_strips = lambda values: np.concatenate([v * np.ones(m) for v, m in zip(values, sizes)])
         self.AR_equal = self.AR_equal + of_strips(mixed["AR_equal"])
         self.AR_opposite = self.AR_opposite + of_strips(mixed["AR_opposite"])
+        self.sweep_deg = self.sweep_deg + of_strips(mixed["sweep_deg"])
+        # The Reynolds number of the zero-lift angles: at the mean aerodynamic chord of the wing of both
+        wing_of_rep = onp.searchsorted(onp.cumsum(sizes), onp.asarray(self.zero_lift_strips), side="right")
+        self.zero_lift_chord = self.zero_lift_chord + np.concatenate([np.reshape(mixed["MAC"][int(m)] + 0.0 * self.zero_lift_chord[0], (1,)) for m in wing_of_rep]) if len(wing_of_rep) else self.zero_lift_chord
         self.aerodynamic_center = self.aerodynamic_center + tall(of_strips(mixed["neutral_point_deviation"])) * self.xg
+        for i in range(n):  # The wake takes the strips' points from these
+            if not are_known_to_be_equal(total[i], 0.0):
+                strips[i]["aerodynamic_center"] = strips[i]["aerodynamic_center"] + mixed["neutral_point_deviation"][i] * strips[i]["xg"]
         self.oswalds_efficiencies = [e + d for e, d in zip(self.oswalds_efficiencies, mixed["oswalds_efficiency"])]
+        for i in range(n):  # The wake's 3D factors at Mach 0 (`AirplaneWake`, of wings that fold) take the pair's too
+            if not are_known_to_be_equal(total[i], 0.0):
+                wing_properties[i] = {**wing_properties[i], **{key: wing_properties[i][key] + mixed[key][i] for key in ("AR_equal", "AR_opposite", "sweep_deg")}}
+        self.spans_effective = [e + d for e, d in zip(self.spans_effective, mixed["span_effective"])]
+        # Of each wing: how much it counts as a wing of its own, where the components' spans are compared (the
+        # fuselages' induced drag, `AeroBuildup.run`): each half of a pair counts as half of the wing of both
+        self.counts = [1 - t for t in count_loss]
         # The panels of each half are spaced as a symmetric wing's side (dense at the tip only)
         halves = [
-            (ends[i][0], ends[i][1]) if one_sided[i] and not all(are_known_to_be_equal(e, 0.0) for e in ends[i]) else None
+            (ends[i][0], ends[i][1], bridges[i]) if one_sided[i] and not all(are_known_to_be_equal(e, 0.0) for e in ends[i]) else None
             for i in range(n)
         ]
-        return halves, lambda: self._pair_wake(n, sizes, total, pair_weight)
+        return halves, lambda: self._pair_wake(n, sizes), pair_weight, (chains, chained, entries)
 
-    def _pair_wake(self, n: int, sizes: list, total: list, pair_weight: dict) -> None:
-        """The wake's part of `_pair_halves`: the 3D factors' ratios and the spread over both halves."""
-        of_strips = lambda values: np.concatenate([v * np.ones(m) for v, m in zip(values, sizes)])
-        self.wake.F_ratio_equal = self.wake.F_ratio_equal + of_strips(total) * (1 - self.wake.F_ratio_equal)
-        self.wake.F_ratio_opposite = self.wake.F_ratio_opposite + of_strips(total) * (1 - self.wake.F_ratio_opposite)
-        # The spread over both halves (`trefftz_wake._Wake.pair_spread`), in place of each one's own, by the pair's weight
-        for (i, j), parts in self.wake.pair_spread.items():
-            w = pair_weight.get((i, j), 0.0)
-            if are_known_to_be_equal(w, 0.0):
-                continue
-            m_i = sizes[i]
+    @staticmethod
+    def _add_chains(links: list, wing_properties: list, total: list, count_loss: list, mixed: dict, entries: list) -> None:
+        """
+        The wings of chains (`_pair_halves`: symmetric wings, each with its root, or for `reverse` its tip, on the tip of the
+        one before) act as one wing: every run of consecutive links (a segment) is a wing of its own, by the weight W of
+        its links all joining and those at its ends not, W = prod(w inside) prod(1 - w at its ends). So the weights of
+        the segments that hold a wing and of that wing alone add up to 1, and a wing whose links are 0 is alone. A wing
+        given from its tip ends its segments.
+        """
+        n = len(wing_properties)
+        into = [[x for x, link in enumerate(links) if link[1] == m] for m in range(n)]
+        out_of = [[x for x, link in enumerate(links) if link[0] == m] for m in range(n)]
+        segments = []
+
+        def extend(path: list):
+            segments.append(list(path))
+            last = links[path[-1]]
+            if not last[3]:  # (After a reversed wing, the chain ends)
+                for x in out_of[last[1]]:
+                    if x not in path:
+                        extend(path + [x])
+
+        for x in range(len(links)):
+            extend([x])
+        for path in segments:
+            members = [links[path[0]][0]] + [links[x][1] for x in path]
+            weight = 1.0
+            for x in path:
+                weight = weight * links[x][2]
+            on_path = set(path)
+            for m in members:  # The links that touch the segment from outside
+                for x in into[m] + out_of[m]:
+                    if x not in on_path:
+                        weight = weight * (1 - links[x][2])
+            joint = {key: wing_properties[members[0]][key] for key in ("quarter_chords", "chords", "sectional_areas", "sectional_MACs")}
+            for x in path:
+                p, reverse = wing_properties[links[x][1]], links[x][3]
+                order = (lambda a: a[::-1]) if reverse else (lambda a: a)
+                joint = {key: np.concatenate([joint[key], order(p[key])[1:]], axis=0) for key in ("quarter_chords", "chords")} | {
+                    key: np.concatenate([joint[key], order(p[key])]) for key in ("sectional_areas", "sectional_MACs")
+                }
+            both = _pair_properties([joint, joint])
+            k = len(members)
+            for m in members:
+                total[m] = total[m] + weight
+                count_loss[m] = count_loss[m] + weight * (1 - 1 / k)
+                for key in mixed:
+                    # Where W is 0, the wing of all in this way may be degenerate (folded back on itself): its properties
+                    # do not count there, also not as NaN
+                    mixed[key][m] = mixed[key][m] + np.where(weight > 0, weight * (both[key] - wing_properties[m][key]), 0.0)
+            flipped = frozenset(links[x][1] for x in path if links[x][3])
+            entries.append((tuple(members), weight, flipped, [links[x][4] for x in path]))
+
+    def _pair_wake(self, n: int, sizes: list) -> None:
+        """The wake's part of `_pair_halves`: the spread over the wing of all members of each pair or chain
+        (`trefftz_wake._Wake.pair_spread`), in place of each one's own, by its weight."""
+        for members, w, parts in self.wake.pair_spread:
+            offsets = onp.cumsum([0] + [sizes[m] for m in members])
             for name, part in zip(("spread_equal", "spread_ruled"), parts):
                 matrix = getattr(self.wake, name)
-                own = [[matrix[self.slices[a], self.slices[b]] for b in (i, j)] for a in (i, j)]
-                change = [[part[:m_i, :m_i] - own[0][0], part[:m_i, m_i:] - own[0][1]], [part[m_i:, :m_i] - own[1][0], part[m_i:, m_i:] - own[1][1]]]
                 blocks = [[None] * n for _ in range(n)]
-                for x, a in enumerate((i, j)):
-                    for y, b in enumerate((i, j)):
-                        blocks[a][b] = w * change[x][y]
+                for x, a in enumerate(members):
+                    for y, b in enumerate(members):
+                        own = matrix[self.slices[a], self.slices[b]]
+                        blocks[a][b] = w * (part[offsets[x] : offsets[x + 1], offsets[y] : offsets[y + 1]] - own)
                 setattr(self.wake, name, matrix + _join_blocks(blocks, self.slices))
 
     @staticmethod
@@ -620,6 +763,7 @@ class WingStrips:
                 [i for i in range(len(chords) - 1) if wing._section_has_span(i)]
             ),
             "sectional_areas": sectional_areas,
+            "sectional_MACs": wing._get_sectional_MACs(),
             "sectional_spans": sectional_spans,
             "sectional_directions": sectional_directions,
         }
@@ -662,6 +806,68 @@ class WingStrips:
                 for a, b in ((two_halves, 0), (0, one_sided))
             ]
         return two_halves, None
+
+
+def _root_on_plane(wing: Wing, p: dict) -> bool:
+    """Whether a symmetric wing's root is known to lie on the plane of symmetry (as `trefftz_wake._junctions` has it)."""
+    y_le, x_y = wing.xsecs[0].xyz_le[1], p["frames"][0][0, 1]
+    return np.is_number(y_le) and np.is_number(x_y) and y_le == 0 and abs(x_y) <= 0.04
+
+
+def _half(p: dict, from_last: bool) -> dict:
+    """The arrays of a wing on one side (`WingStrips._get_wing_properties`) as a half of a wing, from its root to its tip."""
+    order = (lambda a: a[::-1]) if from_last else (lambda a: a)
+    return {key: order(p[key]) for key in ("quarter_chords", "chords", "sectional_areas", "sectional_MACs")}
+
+
+def _pair_properties(halves: list[dict]) -> dict:
+    """
+    The properties of a wing whose halves are given apart (`_half`, each from its root to its tip), as
+    `WingStrips._get_wing_properties` computes them for a symmetric wing, with the sums over one half replaced by those
+    over both: so two halves that mirror each other give those of the symmetric wing (to rounding), with each half's own
+    frames, also at the root.
+    """
+    widths = [_get_widths(h["quarter_chords"][:, 1]) for h in halves]
+    dz = [h["quarter_chords"][1:, 2] - h["quarter_chords"][:-1, 2] for h in halves]
+    unfolded = [square_root(w**2 + d**2) for w, d in zip(widths, dz)]
+    half_spans = [np.sum(u) for u in unfolded]
+    half_span = sum(half_spans) / 2  # Of a mean half
+    cos_squared_dihedral = sum(np.sum(w**2 / nonzero(u)) for w, u in zip(widths, unfolded)) / sum(half_spans)
+    gaps = [np.min(np.abs(h["quarter_chords"][:, 1])) for h in halves]  # Each half's gap at the root
+    areas = [np.sum(h["sectional_areas"]) for h in halves]
+    MAC = sum(np.sum(h["sectional_MACs"] * h["sectional_areas"]) for h in halves) / sum(areas)
+    relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
+        cos_squared_dihedral=cos_squared_dihedral,
+        gap=sum(gaps) / half_span,
+    )
+    carryover = 0.5 * cos_squared_dihedral
+    span = sum(s + g * carryover for s, g in zip(half_spans, gaps))
+    area = sum(a + g * MAC * carryover for a, g in zip(areas, gaps))
+    aspect_ratio = span**2 / area
+    taper = sum(h["chords"][-1] / h["chords"][0] for h in halves) / len(halves)
+    sweeps = []
+    for h in halves:
+        root, tip = h["quarter_chords"][0], h["quarter_chords"][-1]
+        sweeps.append(np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root)))
+    kink_sweep = sum(sweeps) / len(sweeps)
+    sweep = sum(np.fabs(x) for x in sweeps) / len(sweeps)
+    a = aspect_ratio / (aspect_ratio + 2)
+    s = np.radians(kink_sweep)
+    t = np.exp(-taper)
+    return {
+        "MAC": MAC,
+        "sweep_deg": sweep,
+        "AR_equal": aspect_ratio * relative_AR_equal,
+        "AR_opposite": aspect_ratio * relative_AR_opposite,
+        "span_effective": span * (relative_AR_equal * (cos_squared_dihedral + 1e-6)) ** 0.5,
+        "oswalds_efficiency": _inviscid_span_efficiency(taper_ratio=taper, aspect_ratio=aspect_ratio, sweep_deg=kink_sweep),
+        # As `_get_wing_properties`
+        "neutral_point_deviation": -(
+            (((3.557726 ** (a**2.8443985)) * ((((s * a) + (t * 1.9149417)) + -1.4449639) * s)) + (a + -0.89228547))
+            * -0.16073418
+        )
+        * MAC,
+    }
 
 
 def _chord_axis(wing: Wing) -> np.ndarray:

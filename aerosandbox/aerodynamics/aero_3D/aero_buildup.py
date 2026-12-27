@@ -2,7 +2,7 @@ import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches
+from aerosandbox.common import _runs_on_batches, are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -643,7 +643,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                             comp.span_effective**2 * comp.oswalds_efficiency
                             for comp in aero_components
                         ]
-                    )
+                    ),
+                    counts=[getattr(comp, "_count", 1.0) for comp in aero_components],
                 )
             )
             lift = [
@@ -911,6 +912,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         fuselage_xsecs = [fuselage._stack_xsecs() for fuselage in self.airplane.fuselages]
         # A wing given from tip to tip counts as a wing on both sides, by `_is_wing_on_both_sides`, and the rest as a fin.
         fins = [None if wing.symmetric else self._fins_on_fuselages(wing, fuselage_xsecs) for wing in wings]
+        # A half of a wing drawn as two (`WingStrips.pair_totals`, t) counts as a wing on both sides by t, and as a fin by 1 - t
+        halves, junctions = WingStrips.pair_totals(wings) if fuselage_xsecs else ([0.0] * len(wings), [])
+        self._junctions_of_halves = [(wings[i], end, w) for i, end, w in junctions]
+        fins = [
+            fin if fin is None or are_known_to_be_equal(t, 0.0)
+            else (1 + (1 - t) * (fin[0] - 1), [(weight * (1 - t), *rest) for weight, *rest in fin[1]], fin[2])
+            for fin, t in zip(fins, halves)
+        ]
+        self._halves = {id(wing): t for wing, t in zip(wings, halves) if not are_known_to_be_equal(t, 0.0)}
         strips = WingStrips(
             wings,
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],
@@ -976,11 +986,31 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         All wings are computed together, which keeps CasADi graphs small.
         """
         wings = [wing for wing in self.airplane.wings if _may_be_on_both_sides(wing)]
+        # A wing drawn as two halves (`WingStrips.pair_totals`) counts once, by its weight w, at its junction, in the order
+        # of its first half
+        pairs: dict = {}  # Of the first half of each pair: its end at the junction, and w (one entry per pair)
+        for wing, end, w in getattr(self, "_junctions_of_halves", []):
+            pairs.setdefault(id(wing), []).append((int(end), w))
+        if pairs:
+            wings = [wing for wing in self.airplane.wings if _may_be_on_both_sides(wing) or id(wing) in pairs]
         if not wings:
             return None
         xyz_c, heights = xsecs.xyz_c, xsecs.height
         height_max = np.max(heights)
-        root, on_both_sides = _wings_on_both_sides(wings)
+        if pairs:
+            roots, weights = [], []
+            for wing in wings:
+                if id(wing) in pairs:
+                    for end, w in pairs[id(wing)]:
+                        roots.append(np.array(wing.xsecs[end].xyz_le) + _chord_axis(wing) * (0.25 * wing.xsecs[end].chord))
+                        weights.append(w * np.ones(()))
+                else:
+                    r, on = _wings_on_both_sides([wing])
+                    roots.append(r[0])
+                    weights.append(on * np.ones(()) if isinstance(on, float) else on[0])
+            root, on_both_sides = np.stack(roots), np.stack(weights)
+        else:
+            root, on_both_sides = _wings_on_both_sides(wings)
         root_x, root_z = root[:, 0], root[:, 2]
         fractions = fraction_between(root_x[:, None], xyz_c[None, :-1, 0], xyz_c[None, 1:, 0])
         values = np.stack([xyz_c[:, 2], heights], axis=1)
@@ -1019,7 +1049,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Returns, for each strip, the (real, imaginary) parts of the mean of R^2 / zeta^2 summed over the fuselages: the
         velocity is then (0, -v_y real, v_y imaginary).
         """
-        weights = [_is_wing_on_both_sides(wing) for wing in wings]
+        weights = [getattr(self, "_halves", {}).get(id(wing), _is_wing_on_both_sides(wing)) for wing in wings]
         on_both_sides = np.concatenate(
             [w * np.ones(sl.stop - sl.start) for w, sl in zip(weights, strips.slices)]
             if any(not isinstance(w, float) for w in weights)
@@ -1651,6 +1681,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     analysis_confidence=finish(np.min(confidence[:, columns], axis=1)),
                 )
             )
+        for component, count in zip(components, strips.counts):
+            component._count = count  # Where the components' spans are compared (`run`)
         return components
 
     def fuselage_aerodynamics(

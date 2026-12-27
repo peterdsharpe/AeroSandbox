@@ -2423,8 +2423,9 @@ def test_wing_given_from_tip_to_tip(right_half, deflections, has_root, has_tail)
     [
         [([0, 0, 0], 1.0, 0, "naca0012"), ([0.2, 1.5, 0.1], 0.5, 0, "naca0012")],
         [([0, 0, 0], 1.0, 0, "naca4412"), ([0.1, 0.8, 0.04], 0.8, -2, "naca2412"), ([0.3, 1.5, 0.12], 0.4, -5, "naca2412")],
+        [([0, 0, 0], 1.0, 3, "naca4412"), ([0.1, 0.8, 0.04], 0.8, 1, "naca2412"), ([0.3, 1.5, 0.12], 0.4, -2, "naca2412")],
     ],
-    ids=["symmetric airfoil", "camber and washout"],
+    ids=["symmetric airfoil", "camber and washout", "twisted root with dihedral"],
 )
 def test_wing_given_as_two_halves(right_half):
     """
@@ -2669,3 +2670,61 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
     if not is_implicit:
         assert lift(0, 0.5) == pytest.approx(0, abs=1e-9)
         assert lift(20, 0) > 100
+
+
+def _wing_of(points, symmetric=False):
+    return asb.Wing(
+        symmetric=symmetric,
+        xsecs=[asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=asb.Airfoil(name)) for xyz, chord, twist, name in points],
+    )
+
+
+_WINGLET = [0.2 + 0.15, 1.5 + 0.3 * np.cos(np.radians(48.8)), 0.1 + 0.3 * np.sin(np.radians(48.8))]
+_HALF = [([0, 0, 0], 1.0, 0, "naca2412"), ([0.2, 1.5, 0.1], 0.5, -2, "naca2412")]
+_UNTWISTED = [([0, 0, 0], 1.0, 2, "naca2412"), ([0.2, 1.5, 0.1], 0.5, 0, "naca2412")]
+_TAIL = [
+    _wing_of([([2.0, 0, 0], 0.35, 0, "naca0010"), ([2.1, 0.6, 0], 0.25, 0, "naca0010")], symmetric=True),
+    _wing_of([([2.0, 0, 0], 0.4, 0, "naca0010"), ([2.2, 0, 0.5], 0.25, 0, "naca0010")]),
+]
+
+
+def _mirrored(points):
+    return [([x, -y, z], *rest) for (x, y, z), *rest in reversed(points)]
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [
+        (lambda: [_wing_of(_HALF, True), *_TAIL], lambda: [_wing_of(_HALF), _wing_of(_mirrored(_HALF)), *_TAIL]),
+        (
+            lambda: [_wing_of(_HALF, True), _wing_of([([0.3, 0, 0], 0.6, 0, "naca0010"), ([0.6, 0, 0.5], 0.3, 0, "naca0010")])],
+            lambda: [_wing_of(_HALF), _wing_of(_mirrored(_HALF)), _wing_of([([0.3, 0, 0], 0.6, 0, "naca0010"), ([0.6, 0, 0.5], 0.3, 0, "naca0010")])],
+        ),
+        (
+            lambda: [_wing_of([*_HALF, (_WINGLET, 0.25, -2, "naca2412")], True)],
+            lambda: [_wing_of([*_HALF, (_WINGLET, 0.25, -2, "naca2412")]), _wing_of(_mirrored([*_HALF, (_WINGLET, 0.25, -2, "naca2412")]))],
+        ),
+        (  # (Untwisted where they meet: there, each wing's frame is its own, and the wing drawn as one has a frame between)
+            lambda: [_wing_of([*_UNTWISTED, (_WINGLET, 0.25, 0, "naca2412")], True)],
+            lambda: [_wing_of(_UNTWISTED, True), _wing_of([_UNTWISTED[-1], (_WINGLET, 0.25, 0, "naca2412")], True)],
+        ),
+    ],
+    ids=["two halves with a tail and a fin", "a fin on the root of two halves", "two halves that fold", "a winglet as its own wing"],
+)
+def test_wings_that_meet_at_their_ends_act_as_one_wing(one, other):
+    """
+    Wings that meet at their ends act as one wing, whatever the drawing (Peter, 2026-12-27): equal drawings give equal
+    results, to the size of the wake's regularization (the 1e-9 that keeps the modes of a group of touching wings
+    invertible, `trefftz_wake._Wake`). Before, these differed by up to 1.2 (Cma of two halves with a tail and a fin).
+    A winglet folds by more than 20 degrees here, where the wing drawn as one has the panels of each section.
+    """
+    results = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=wings(), xyz_ref=[0.3, 0, 0], s_ref=2.0, c_ref=0.8, b_ref=3),
+            asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=5, p=0.3, q=0.2, r=0.25),
+        ).run_with_stability_derivatives()
+        for wings in (one, other)
+    ]
+    coefficients = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    for key in coefficients + tuple(k + v for k in coefficients for v in "abpqr"):
+        assert results[1][key] == pytest.approx(results[0][key], rel=1e-8, abs=1e-8)
