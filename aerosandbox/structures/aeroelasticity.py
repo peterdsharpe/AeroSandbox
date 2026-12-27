@@ -12,6 +12,7 @@ from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLattice
 from aerosandbox.common import (
     AeroSandboxObject,
     ImplicitAnalysis,
+    _Default,
     find_in,
     get_numbers,
     _Results,
@@ -202,6 +203,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     xtr_upper = 1.0
     xtr_lower = 1.0
 
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
@@ -316,7 +320,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.point_masses = point_masses
         self.load_factor = load_factor
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
-        self.xyz_ref = airplane.xyz_ref if xyz_ref is None else xyz_ref
+        self.xyz_ref = xyz_ref
         self.spanwise_resolution = spanwise_resolution
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
@@ -325,13 +329,12 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
 
-        self._beam = self._make_beam()
-        self._undeformed_vlm = None
+        self._make_beam()  # Checks the inputs; each method makes the beam again, from the inputs as they are then
 
     def _make_beam(self) -> _Beam:
         """
         Divide the wings into strips, and describe the undeformed beam: its stations at the edges of
-        the N strips, and its N elements in between.
+        the N strips, and its N elements in between. Made from the inputs as they are, by each method that needs it.
         """
         wings = []
         is_reversed = False
@@ -467,7 +470,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             masses=masses,
         )
 
-    def _compute_shape(self, rotations: np.ndarray) -> _Shape:
+    def _compute_shape(self, beam: _Beam, rotations: np.ndarray) -> _Shape:
         """
         Compute the shape of the deformed beam.
 
@@ -477,7 +480,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             How much each element bends up, twists nose-up, and (optionally) bends forward: the
             curvature times the length [radians]. The bending of all elements comes first, etc.
         """
-        beam = self._beam
         n = beam.n
         points, turns, middle_turns = [beam.points[0]], [np.eye(3)], []
         for i in range(n):
@@ -509,11 +511,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             twist_deg=np.array(twist),
         )
 
-    def _make_vlm(self, shape: _Shape | None = None) -> VortexLatticeMethod:
+    def _make_vlm(self, beam: _Beam, shape: _Shape | None = None) -> VortexLatticeMethod:
         """Make the aerodynamics analysis, for a deformed wing (by default, the undeformed one)."""
-        wings = list(self._beam.wings)
+        wings = list(beam.wings)
         if shape is not None:
-            displacements = [b - a for a, b in zip(self._beam.points, shape.points)]
+            displacements = [b - a for a, b in zip(beam.points, shape.points)]
             wings[self.wing] = wings[self.wing].deform(
                 [np.array([d[i] for d in displacements]) for i in range(3)],
                 twist_deg=shape.twist_deg,
@@ -535,14 +537,13 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         )
 
     def _compute_internal_loads(
-        self, shape: _Shape, vlm: VortexLatticeMethod
+        self, beam: _Beam, shape: _Shape, vlm: VortexLatticeMethod
     ) -> tuple[list[np.ndarray], list[np.ndarray]]:
         """
         Sum the loads outboard of each station of the deformed beam.
 
         Returns the forces [N] and the moments about the stations [Nm], as [x, y, z] in geometry axes.
         """
-        beam = self._beam
         n = beam.n
 
         ### The air loads on each element, with the moments about the origin
@@ -581,10 +582,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         ]
 
     def _compute_rotations(
-        self, shape: _Shape, moments: list[np.ndarray]
+        self, beam: _Beam, shape: _Shape, moments: list[np.ndarray]
     ) -> np.ndarray:
         """Compute the `rotations` of the elements under the given moments at the stations [Nm]."""
-        beam = self._beam
         return np.concatenate(
             [
                 flexibility
@@ -601,19 +601,23 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             ]
         )
 
-    def _compute_strengths(self, mach: float) -> tuple[VortexLatticeMethod, np.ndarray]:
+    def _make_undeformed_vlm(self, beam: _Beam) -> VortexLatticeMethod:
+        """Make the aerodynamics analysis of the undeformed airplane, with its lattice."""
+        vlm = self._make_vlm(beam)
+        vlm._make_lattice()
+        return vlm
+
+    def _compute_strengths(
+        self, beam: _Beam, vlm: VortexLatticeMethod, mach: float
+    ) -> np.ndarray:
         """
         Compute the strengths of the vortices if the flow through each strip changes.
 
-        Returns the vortex lattice of the undeformed airplane, and an array with a row for each panel,
+        `vlm` is that of `_make_undeformed_vlm()`. Returns an array with a row for each panel,
         and a column for each strip of the flexible wing (that of the right half; the left half changes
         in the same way): the vortex strength per unit of angle of attack of this strip [radians], and
         of airspeed [m].
         """
-        if self._undeformed_vlm is None:
-            self._undeformed_vlm = self._make_vlm()
-            self._undeformed_vlm._make_lattice()
-        vlm = self._undeformed_vlm
         AIC = sum(
             influence * normal
             for influence, normal in zip(
@@ -621,21 +625,27 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 _components(vlm.normal_directions),
             )
         )
-        n = self._beam.n
+        n = beam.n
         normal_velocities = np.zeros((len(AIC), n))
         for (wing, _), (start, stop) in vlm._strips.items():
             if wing == self.wing:
                 normal_velocities[
                     start * self.chordwise_resolution : stop * self.chordwise_resolution
                 ] = np.repeat(np.eye(n), self.chordwise_resolution, axis=0)
-        return vlm, np.linalg.solve(AIC, -normal_velocities)
+        return np.linalg.solve(AIC, -normal_velocities)
 
-    def _compute_feedback(self, mach: float) -> tuple[np.ndarray, np.ndarray]:
+    def _compute_feedback(
+        self, beam: _Beam, vlm: VortexLatticeMethod, mach: float
+    ) -> tuple[np.ndarray, np.ndarray]:
         """
         Linearize the static aeroelastic feedback about the undeformed wing, at small angles of attack.
 
         Parameters
         ----------
+        beam : _Beam
+            That of `_make_beam()`.
+        vlm : VortexLatticeMethod
+            That of `_make_undeformed_vlm()`.
         mach : float
             The Mach number [-].
 
@@ -645,7 +655,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             - The twist angle of each station [radians] per unit of each of the `rotations`.
             - The `rotations` per radian of twist of each station, and per Pa of dynamic pressure.
         """
-        beam = self._beam
         n = beam.n
         points = np.array(beam.points)
         axes = np.array(
@@ -664,7 +673,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         )
 
         ### Lift due to twist
-        vlm, strengths = self._compute_strengths(mach)
+        strengths = self._compute_strengths(beam, vlm, mach)
         strengths = strengths @ (np.eye(n + 1)[:-1] + np.eye(n + 1)[1:]) / 2
 
         ### Rotations due to this lift: rho * V * strength * cross(V, bound leg)
@@ -685,13 +694,13 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
         return twists, np.array(rotations)
 
-    def _compute_residuals(self, rotations: np.ndarray) -> np.ndarray:
+    def _compute_residuals(self, beam: _Beam, rotations: np.ndarray) -> np.ndarray:
         """Compute by how much the rotations of the beam's elements differ from those that the loads cause."""
-        shape = self._compute_shape(rotations)
-        vlm = self._make_vlm(shape)
+        shape = self._compute_shape(beam, rotations)
+        vlm = self._make_vlm(beam, shape)
         vlm.run()
-        _, moments = self._compute_internal_loads(shape, vlm)
-        return rotations - self._compute_rotations(shape, moments)
+        _, moments = self._compute_internal_loads(beam, shape, vlm)
+        return rotations - self._compute_rotations(beam, shape, moments)
 
     def run(self) -> dict[str, Any]:
         """
@@ -725,14 +734,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             `get_failure_indices()` of the spar.
         """
 
+        beam = self._make_beam()
+
         def compute(rotations):
-            shape = self._compute_shape(rotations)
-            vlm = self._make_vlm(shape)
+            shape = self._compute_shape(beam, rotations)
+            vlm = self._make_vlm(beam, shape)
             aero = vlm.run()
-            forces, moments = self._compute_internal_loads(shape, vlm)
+            forces, moments = self._compute_internal_loads(beam, shape, vlm)
             return shape, vlm, aero, forces, moments
 
-        beam = self._beam
         n_unknowns = beam.n * len(beam.flexibilities)
 
         if self.opti_provided:
@@ -741,19 +751,24 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
             shape, vlm, aero, forces, moments = compute(rotations)
             self.opti.subject_to(
-                (self._compute_rotations(shape, moments) - rotations) * beam.n == 0
+                (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
         elif find_in(self, np.library_of) in ("torch", "jax", "dual"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian
             numbers = get_numbers(self)
             numbers.run()
-            jacobian = jacobian_of(numbers._compute_residuals, numbers._rotations)
+            numbers_beam = numbers._make_beam()
+            jacobian = jacobian_of(
+                lambda r: numbers._compute_residuals(numbers_beam, r), numbers._rotations
+            )
             rotations = np.differentiate_root(
-                self._compute_residuals, numbers._rotations, jacobian
+                lambda r: self._compute_residuals(beam, r), numbers._rotations, jacobian
             )
             shape, vlm, aero, forces, moments = compute(rotations)
         else:
-            twists, rotations_by_twist = self._compute_feedback(self.op_point.mach())
+            twists, rotations_by_twist = self._compute_feedback(
+                beam, self._make_undeformed_vlm(beam), self.op_point.mach()
+            )
             gain = self.op_point.dynamic_pressure() * rotations_by_twist @ twists
             eigenvalues = np.linalg.eigvals(gain)
             if np.any((np.abs(eigenvalues.imag) < 1e-9) & (eigenvalues.real >= 1)):
@@ -769,7 +784,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             residuals, step = None, None
             for _ in range(50):
                 shape, vlm, aero, forces, moments = compute(rotations)
-                new_residuals = rotations - self._compute_rotations(shape, moments)
+                new_residuals = rotations - self._compute_rotations(beam, shape, moments)
                 if residuals is not None:
                     change = inverse_jacobian @ (new_residuals - residuals)
                     inverse_jacobian = inverse_jacobian + np.outer(
@@ -844,9 +859,12 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         speed_of_sound = self.op_point.atmosphere.speed_of_sound()
         density = self.op_point.atmosphere.density()
 
+        beam = self._make_beam()
+        vlm = self._make_undeformed_vlm(beam)
+
         def get_excess(mach):
             """Get the largest gain of the feedback, minus 1."""
-            twists, rotations_by_twist = self._compute_feedback(mach)
+            twists, rotations_by_twist = self._compute_feedback(beam, vlm, mach)
             eigenvalues = np.linalg.eigvals(rotations_by_twist @ twists)
             is_real = np.abs(eigenvalues.imag) < 1e-9 * np.max(np.abs(eigenvalues))
             dynamic_pressure = 0.5 * density * (mach * speed_of_sound) ** 2
@@ -890,7 +908,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 "To find the flutter speed, give `mass_x_over_c`: where along the chord the center of "
                 "the wing's mass is. Flutter depends on it more than on anything else."
             )
-        get_eigenvalues, frequencies = self._make_flutter_model()
+        beam = self._make_beam()
+        get_eigenvalues, frequencies = self._make_flutter_model(beam)
 
         def flutters(velocity):
             eigenvalues = get_eigenvalues(velocity)
@@ -900,7 +919,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
         ### Raise the speed in small steps, and then bisect
         limit = 0.95 * self.op_point.atmosphere.speed_of_sound()
-        semichord = np.mean(self._beam.chords) / 2
+        semichord = np.mean(beam.chords) / 2
         start = min(0.3 * frequencies[0] * semichord, 0.1 * limit)
         if flutters(start):
             raise RuntimeError(
@@ -918,7 +937,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             lower, upper = (lower, middle) if flutters(middle) else (middle, upper)
         return upper
 
-    def _make_flutter_model(self) -> tuple[Callable[..., np.ndarray], np.ndarray]:
+    def _make_flutter_model(
+        self, beam: _Beam | None = None
+    ) -> tuple[Callable[..., np.ndarray], np.ndarray]:
         """
         Make a function that gives the eigenvalues of the wing's motion at an airspeed.
 
@@ -938,7 +959,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         """
         from scipy import linalg
 
-        beam = self._beam
+        if beam is None:
+            beam = self._make_beam()
         n = beam.n
         axes = np.array(beam.axes)[
             :, :, :2
@@ -1034,6 +1056,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             B = [0.540, 0.381, 0.0455, 0.300]
             return zip(*[(A_i, B_i) for A_i, B_i in zip(A, B) if A_i > 0])
 
+        undeformed_vlms: list[VortexLatticeMethod] = []  # Made when first needed
+
         def get_lift_and_moment(mach, is_2D):
             """
             Get the lift [N] and moment about the elastic axis [Nm] of each strip (rows) per radian of
@@ -1042,7 +1066,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             if is_2D:
                 lift = np.diag((2 * np.pi * cos_sweeps * 2 * b * widths)[:, 0])
                 return lift, b * (0.5 + a) * lift
-            vlm, strengths = self._compute_strengths(mach)
+            if not undeformed_vlms:
+                undeformed_vlms.append(self._make_undeformed_vlm(beam))
+            vlm = undeformed_vlms[0]
+            strengths = self._compute_strengths(beam, vlm, mach)
             panels = np.arange(n * self.chordwise_resolution)
             strip = panels // self.chordwise_resolution
             forces = 2 * np.cross(np.array([1.0, 0, 0]), vlm.vortex_bound_leg[panels])

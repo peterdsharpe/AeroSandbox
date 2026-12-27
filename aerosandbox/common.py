@@ -721,6 +721,31 @@ def _register_libraries_loaded_since() -> None:
             _not_loaded.remove(library)
 
 
+class _Default:
+    """
+    An input that, if not given (None), follows another value where it is read, such as an analysis's `xyz_ref`, which
+    follows `airplane.xyz_ref`: `xyz_ref = _Default(lambda self: self.airplane.xyz_ref)` in the class.
+
+    The object stores the input as given, None too, under its own name, so that only inputs are among its numbers (see
+    `_to_tree()`), and an edit of the value that it follows shows. In a dataclass, the field's default is None.
+    """
+
+    def __init__(self, default: Callable[[Any], Any]) -> None:
+        self.default = default
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if obj is None:  # On the class, as a dataclass reads the default
+            return None
+        value = obj.__dict__.get(self.name)
+        return self.default(obj) if value is None else value
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        obj.__dict__[self.name] = value
+
+
 class AeroSandboxFutureWarning(FutureWarning):
     """
     A warning about a change in a later version of AeroSandbox, so that it can be filtered alone.

@@ -120,10 +120,15 @@ def _is_attribute_name(name: str, cls: type) -> bool:
     """Return whether the objects of a class can have an attribute with this name in a file."""
     if name.startswith(("$", "__")) or (name.startswith("_") and name.endswith("_")):
         return False
+    from aerosandbox.common import _Default
+
     for c in cls.__mro__:
-        if name in vars(c):  # Only data, such as a default value, can be replaced
+        # Only data, such as a default value, or an input with a default, can be replaced
+        if name in vars(c):
             value = vars(c)[name]
-            return not (callable(value) or hasattr(type(value), "__get__"))
+            return type(value) is _Default or not (
+                callable(value) or hasattr(type(value), "__get__")
+            )
     return True
 
 
