@@ -571,7 +571,10 @@ class Volume(AeroSandboxObject):
     def signed_distance(self, points):
         """
         The distance from points (..., 3) [m] to its surface [m]: negative inside, positive outside. Its derivatives by
-        the points and by the volume's own numbers (size, frame) are exact.
+        the points and by the volume's own numbers (size, frame) are exact. It has kinks where two points of the surface
+        are equally near, which belong to the distance: along the edges and corners of a box or a mesh, the rims of a
+        cylinder, and inside, midway between faces. For several volumes, constrain the distance to each one (see
+        `Airplane.signed_distance()`), not their minimum, which has a kink where two are equally near.
         """
         return self._get_shape().signed_distance(self._to_own_axes(points))
 
