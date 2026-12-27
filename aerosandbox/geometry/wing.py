@@ -985,7 +985,11 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         float | np.ndarray
-            The computed volume.
+            The computed volume: of a straight loft, that of its skin (`mesh_body()`, `closed_surface()`), exactly,
+            as `mass_properties(density=1).mass`. Of a smooth loft, where it curves, an integral along the curve of
+            the blended size of its cross-sections (by Gauss quadrature): within about 0.1% of the volume of the
+            curved surface (+7e-4 to +9e-4 on a winglet of 4 cross-sections), and not that of the 4 straight pieces
+            per section that `mesh_body()` draws and `mass_properties()` integrates (0.13% to 0.15% less there).
         """
         directions = self._get_span_directions()
         coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
@@ -1033,7 +1037,9 @@ class Wing(AeroSandboxObject):
         The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
         skin, and a line along the span (e.g., a spar). The shape is that of the airfoils with their
         chord and twist, with straight lines between the cross-sections, and without deflections of
-        the control surfaces. If the wing is symmetric, both sides are included.
+        the control surfaces. If the wing is symmetric, both sides are included. For a smooth loft, the shape is
+        that of its straight pieces (4 per section, as `mesh_body()` draws them), exactly; its `volume()` is that of
+        the curve instead, about 0.1% more (see there).
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
@@ -2647,7 +2653,14 @@ def _loft_volumes(points) -> np.ndarray:
 
 _CACHE: dict = {}  # Of `_cached()`: the most recently used last
 _CACHE_SIZE = 256
-_MOMENTS: dict = {}  # Of `_section_moments()`, and the doubled areas of the airfoils (a section with itself)
+_MOMENTS: dict = {}  # Of `_section_moments()` and `_box()`, by the ids of kept arrays (see `_keep()`)
+
+
+def _keep(key, value) -> None:
+    """Keep `value` in `_MOMENTS`, the oldest entry out where there are more than `_CACHE_SIZE`."""
+    _MOMENTS[key] = value
+    if len(_MOMENTS) > _CACHE_SIZE:
+        _MOMENTS.pop(next(iter(_MOMENTS)), None)
 
 
 def _cached(key, compute: Callable):
@@ -2727,9 +2740,7 @@ def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
         return kept[2]
     value = onp.array(compute(), dtype=float)
     if not a.flags.writeable and not b.flags.writeable:  # Arrays of `_cached()`
-        _MOMENTS[key] = (a, b, value)
-        if len(_MOMENTS) > _CACHE_SIZE:
-            _MOMENTS.pop(next(iter(_MOMENTS)), None)
+        _keep(key, (a, b, value))
     return value
 
 
@@ -2796,7 +2807,7 @@ def _box(points: onp.ndarray) -> tuple:
         return kept[1]
     box = (*onp.min(points, axis=0), *onp.max(points, axis=0))
     if not points.flags.writeable:
-        _MOMENTS[key] = (points, box)
+        _keep(key, (points, box))
     return box
 
 

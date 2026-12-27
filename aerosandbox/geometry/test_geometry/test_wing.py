@@ -1213,6 +1213,19 @@ def test_folds_beside_a_sharp_kink():
             wing.mesh_body()
 
 
+def test_kept_points_stay_bounded():
+    """The points and factors of airfoils kept for `volume()` and `mesh_body()` stay few, however many airfoils pass."""
+    from aerosandbox.geometry import wing as module
+
+    for i in range(module._CACHE_SIZE + 40):
+        airfoil = asb.KulfanAirfoil(lower_weights=-0.1 * np.ones(8), upper_weights=(0.2 + 1e-4 * i) * np.ones(8))
+        xsecs = [WingXSec([0, 0, 0], 1, airfoil=airfoil), WingXSec([0.2, 2, 0.2], 0.5, airfoil=airfoil)]
+        wing = Wing(symmetric=True, xsecs=xsecs)
+        wing.mesh_body(chordwise_resolution=4) if i % 2 else wing.volume()
+    assert len(module._CACHE) <= module._CACHE_SIZE
+    assert len(module._MOMENTS) <= module._CACHE_SIZE
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
