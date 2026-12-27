@@ -146,7 +146,7 @@ class Airplane(AeroSandboxObject):
             self._references_from_geometry = {
                 k: v for k, v in self._references_from_geometry.items() if k != name
             }
-        if name in _PARTS and type(value) is list:  # A copy, as in AeroSandbox 5.0
+        if name in _PARTS and type(value) in (list, _PartsList):  # A copy, as in 5.0
             value = _PartsList(value)
         super().__setattr__(name, value)
 

@@ -119,6 +119,7 @@ def test_lists_of_parts_warn_where_version_5_raises(tmp_path):
     airplane = Airplane(wings=given, fuselages=[fuselage])
     given.append(tail)  # The airplane keeps its own list, as in AeroSandbox 5.0
     assert len(airplane.wings) == 1
+    assert Airplane(wings=airplane.wings).wings is not airplane.wings  # Also of another
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", Version5Warning)
