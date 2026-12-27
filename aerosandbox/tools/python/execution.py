@@ -1,4 +1,5 @@
 from pathlib import Path
+import importlib
 import sys
 import os
 from aerosandbox.tools.python.io import convert_ipynb_to_py
@@ -18,6 +19,7 @@ def run_python_file(path: Path) -> None:
     None
     """
     sys.path.append(str(path.parent))
+    importlib.invalidate_caches()  # The file can be newer than Python's cached listing of its folder.
     __import__(path.with_suffix("").name)
 
 
