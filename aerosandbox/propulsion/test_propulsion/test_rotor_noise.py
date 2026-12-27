@@ -154,7 +154,7 @@ def test_smooth_on_the_axis(n_blades):
     aero = analysis.run()
 
     def mean_squares(position):
-        noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=np.reshape(position, (1, 3)), n_harmonics=2)
+        noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=np.reshape(position, (1, 3)), n_harmonics=2)
         return noise.run()["tone_mean_square"][0]
 
     torch = pytest.importorskip("torch")
@@ -221,7 +221,7 @@ def test_number_of_harmonics():
     aero = analysis.run()
     observers, _ = ring(5.0)
     levels = [
-        asb.RotorNoise(analysis=analysis, results=aero, observer_positions=observers, **options).run()["tonal_OASPL"]
+        asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=observers, **options).run()["tonal_OASPL"]
         for options in ({}, {"n_harmonics": 40})
     ]
     assert np.max(np.abs(levels[0] - levels[1])) < 0.01
@@ -278,7 +278,7 @@ def test_in_an_optimization():
 
     analysis = make(chord, rpm, opti)
     aero = analysis.run()
-    noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=observers, n_harmonics=4).run()
+    noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=observers, n_harmonics=4).run()
     opti.subject_to(aero["thrust"] == 3)
     opti.minimize(noise["tonal_OASPL"][0] / 10)
     sol = opti.solve(verbose=False, max_runtime=60)

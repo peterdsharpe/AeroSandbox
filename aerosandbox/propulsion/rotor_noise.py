@@ -131,13 +131,13 @@ class RotorNoise(ExplicitAnalysis):
     ...     pitch=4.7 * u.inch,
     ...     xyz_normal=[0, 0, 1],  # Thrust upwards
     ... )
-    >>> aero = asb.BladeElementMomentum(
+    >>> analysis = asb.BladeElementMomentum(
     ...     propeller=rotor,
     ...     op_point=asb.OperatingPoint(velocity=0),
     ...     rpm=4800,
     ... )
     >>> noise = asb.RotorNoise(
-    ...     analysis=aero,
+    ...     analysis=analysis,
     ...     observer_positions=[[1, 0, -2], [2, 0, 0]],
     ... ).run()
     >>> noise["tone_frequency"]  # 160, 320, 480 Hz...
@@ -152,7 +152,7 @@ class RotorNoise(ExplicitAnalysis):
     ...     propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm, opti=opti
     ... )
     >>> aero = analysis.run()
-    >>> noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=[[2, 0, -1]]).run()
+    >>> noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=[[2, 0, -1]]).run()
     >>> opti.subject_to(aero["thrust"] >= 3)
     >>> opti.minimize(noise["tonal_OASPL"][0])
     >>> sol = opti.solve()
@@ -167,7 +167,7 @@ class RotorNoise(ExplicitAnalysis):
         observer_positions: ArrayLike,
         *,
         n_harmonics: int = 10,
-        results: dict[str, Any] | None = None,
+        analysis_results: dict[str, Any] | None = None,
     ):
         """
         Set up a tonal noise analysis.
@@ -185,16 +185,17 @@ class RotorNoise(ExplicitAnalysis):
         n_harmonics : int
             Number of harmonics of the blade passing frequency to compute, from the first. With subsonic tips, the steady
             loads give tones that fall fast with the harmonic: with 10, the overall level of the tones is within 0.01 dB
-            of that with 40 for tip Mach numbers up to 0.8 (in `test_rotor_noise.py`), except near the propeller's axis,
-            where all tones vanish.
-        results : dict[str, Any] | None
+            of that with 40 for tip Mach numbers up to 0.7 (in `test_rotor_noise.py`). With 2 blades, it is within 0.13 dB
+            at 0.8, and 0.5 dB at 0.85, in hover and at a flight Mach number of 0.09. With more blades, the error is
+            smaller.
+        analysis_results : dict[str, Any] | None
             The results of `analysis.run()`, if you have them already. Otherwise, `run()` runs the analysis. In an
             optimization, pass them, since each run adds the unknowns of the analysis to the problem again.
         """
         self.analysis = analysis
         self.observer_positions = observer_positions
         self.n_harmonics = n_harmonics
-        self.results = results
+        self.analysis_results = analysis_results
 
     def __repr__(self):
         return (
@@ -224,7 +225,7 @@ class RotorNoise(ExplicitAnalysis):
         """
         analysis = self.analysis
         propeller = analysis.propeller
-        results = analysis.run() if self.results is None else self.results
+        results = analysis.run() if self.analysis_results is None else self.analysis_results
         n_blades = propeller.n_blades
 
         ##### Stations along the blade, with one column per operating point

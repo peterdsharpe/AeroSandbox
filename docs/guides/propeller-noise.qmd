@@ -160,7 +160,7 @@ def quietest(pitch_is_free: bool):
     )
     aero = analysis.run()
     noise = asb.RotorNoise(
-        analysis, results=aero, observer_positions=microphone
+        analysis, analysis_results=aero, observer_positions=microphone
     ).run()
     opti.subject_to(aero["thrust"] == 5)
     opti.minimize(noise["tonal_OASPL"][0] / 10)

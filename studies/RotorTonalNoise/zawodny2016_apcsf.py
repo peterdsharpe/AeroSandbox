@@ -79,7 +79,7 @@ def compare(rotor: asb.Propeller, at_measured_thrust: bool) -> np.ndarray:
             factor = measured_thrust[rpm] / thrust
             for key in ("thrust", "torque", "thrust_per_length", "torque_per_length"):
                 aero[key] = aero[key] * factor
-        noise = asb.RotorNoise(analysis=analysis, results=aero, observer_positions=observers, n_harmonics=2).run()
+        noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=observers, n_harmonics=2).run()
         error = noise["tone_SPL"][:, 0] - data[f"SPL_{rpm}rpm"].to_numpy()
         errors.append(error)
         thickness = 10 * np.log10(noise["tone_mean_square_thickness"][:, 0] / 20e-6**2)
