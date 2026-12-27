@@ -197,3 +197,60 @@ def test_skew_at_incidence(propeller):
         )
         assert above == pytest.approx(below, rel=1e-4)
         assert above != pytest.approx(slipstream(center + [z, 0, 0] - offset * up)[0], rel=1e-2)
+
+
+POINTS = np.array(
+    [[0.15, 0.43, -0.05], [0.4, 0.33, 0.02], [0.1, 0.4, -0.05], [0.7, 0.52, 0.1], [-0.2, 0.45, 0.0]]
+)  # Behind, beside, on the axis, at the edge, ahead of the disk
+WEIGHTS = np.array([[1.0, -2, 3], [0.5, 1, -1], [2, 1, 1], [1, 1, -2], [3, 0.2, 1]])
+
+
+@pytest.mark.parametrize("library", ["torch", "jax"])
+def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
+    """By the points and by the propeller's loads, as NumPy's dual numbers give them."""
+    slipstream, results = _analyze(propeller, 10.0, alpha_deg=5)
+    thrust = results["thrust_per_length"]
+
+    def objective(points, thrust_per_length):
+        loaded = asb.PropellerSlipstream(
+            propeller, slipstream.op_point, {**results, "thrust_per_length": thrust_per_length}
+        )
+        return np.sum(np.multiply(loaded(points), WEIGHTS))
+
+    value = objective(POINTS, thrust)
+    by_points = jacobian_of(lambda p: objective(p, thrust), POINTS)
+    by_thrust = jacobian_of(lambda t: objective(POINTS, t), thrust)
+
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        points, loads = (torch.tensor(x, requires_grad=True) for x in (POINTS, thrust))
+        computed = torch.as_tensor(objective(np.adopt(points), np.adopt(loads)))
+        computed.backward()
+        gradients = [points.grad.numpy(), loads.grad.numpy()]
+        computed = computed.item()
+    else:
+        jax = pytest.importorskip("jax")
+        with jax.enable_x64(True):
+            computed, gradients = jax.jit(jax.value_and_grad(objective, argnums=(0, 1)))(POINTS, thrust)
+    assert computed == pytest.approx(value, rel=1e-12)
+    assert np.asarray(gradients[0]) == pytest.approx(by_points, rel=1e-10, abs=1e-12)
+    assert np.asarray(gradients[1]) == pytest.approx(by_thrust, rel=1e-10, abs=1e-12)
+
+
+def test_values_and_derivatives_in_opti(propeller):
+    """Through `BladeElementMomentum` in an `Opti`, by the rpm, against central differences."""
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
+
+    def objective(rpm, **kwargs):
+        results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=rpm, **kwargs).run()
+        return np.sum(asb.PropellerSlipstream(propeller, op_point, results)(POINTS) * WEIGHTS)
+
+    opti = asb.Opti()
+    rpm = opti.variable(init_guess=6000)
+    opti.subject_to(rpm == 6000)
+    computed = objective(rpm, opti=opti)
+    opti.minimize(computed)
+    sol = opti.solve(verbose=False, max_runtime=60)
+    assert sol(computed) == pytest.approx(objective(6000), rel=1e-6)
+    derivative = (objective(6001) - objective(5999)) / 2
+    assert -sol(opti.lam_g)[0] == pytest.approx(derivative, rel=1e-4)
