@@ -319,6 +319,39 @@ def test_bounds_that_are_variables(sign):
     assert sol(dual) == pytest.approx(sign * 6)  # Positive at the upper limit
 
 
+def test_constraint_scale():
+    """
+    `scale=` divides a constraint for the solver. Of 1e-9 * x**2 <= 1e-9, it sees violations as tiny: without a scale, it
+    stopped at x == 3.3. Arrays of scales broadcast to each constraint of a list, and the optimum and dual variables stay.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    dual = opti.subject_to(1e-9 * x**2 <= 1e-9, scale=1e-9)
+    opti.minimize(-x)
+    sol = opti.solve(verbose=False)
+    assert sol([x, dual]) == pytest.approx(
+        [1, 5e8]
+    )  # d(-x) / d(limit) == -1 / (2e-9 * x)
+    # The derivative that `opti.check()` shows: 2 * x * 0.5 (the scale of x), without dividing by 1e-9 it was 5e-10
+    assert opti.check()["scales"]["constraints"][1]["size"] == pytest.approx(0.5)
+
+    def solve(scale):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=np.ones((2, 3)))
+        duals = opti.subject_to([x >= [[0, 1, 2], [3, 4, 5]], x[0] == 4], scale=scale)
+        opti.minimize(np.sum(x**2))
+        sol = opti.solve(verbose=False, tolerance=1e-10)
+        return [sol(x), *sol(duals)], sol.stats()["iter_count"]
+
+    (unscaled, n_unscaled), (scaled, n_scaled) = solve(None), solve([10, 1, 0.1])
+    for a, b in zip(unscaled, scaled):
+        assert a == pytest.approx(b, abs=1e-6)
+    assert unscaled[2] == pytest.approx([-8, -8, -8])
+    assert n_unscaled != n_scaled
+    with pytest.raises(ValueError, match="positive"):
+        opti.subject_to(x >= 0, scale=0)
+
+
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda x: (c for c in x)])
 def test_constraints_in_any_container(container):
     """Those from a generator used to be dropped without a message."""

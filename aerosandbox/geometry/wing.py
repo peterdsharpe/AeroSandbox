@@ -708,7 +708,8 @@ class Wing(AeroSandboxObject):
 
         To be totally symmetric, every xsec must have symmetric (or undeflected) control
         surfaces. If the wing itself is not mirrored (e.g., a vertical stabilizer), it must
-        also lie on the centerline, be untwisted, and have symmetric airfoils.
+        also lie on the centerline, be untwisted, and have symmetric airfoils. An unknown of an optimization counts as
+        asymmetric where it could make the wing so.
 
         Returns
         -------
@@ -718,16 +719,16 @@ class Wing(AeroSandboxObject):
         # Returns a boolean of whether the wing is totally symmetric (i.e.), every xsec has symmetric control surfaces.
         for xsec in self.xsecs:  # To be symmetric, all
             for surf in xsec.control_surfaces:
-                if not (surf.symmetric or surf.deflection_deg == 0):
+                if not (surf.symmetric or np.known_value(surf.deflection_deg) == 0):
                     return False
 
         if not self.symmetric:  # If the wing itself isn't mirrored (e.g., vertical stabilizer), check that it's symmetric
-            if self._x_axis is not None and not self._x_axis[1] == 0:
+            if self._x_axis is not None and not np.known_value(self._x_axis[1]) == 0:
                 return False  # A frame turned its chords out of the XZ plane
             for xsec in self.xsecs:
-                if not xsec.xyz_le[1] == 0:  # Surface has to be right on the centerline
+                if not np.known_value(xsec.xyz_le[1]) == 0:  # On the centerline
                     return False
-                if not xsec.twist_deg == 0:  # Surface has to be untwisted
+                if not np.known_value(xsec.twist_deg) == 0:  # Untwisted
                     return False
                 if not np.allclose(
                     xsec.airfoil.local_camber(), 0
@@ -776,7 +777,12 @@ class Wing(AeroSandboxObject):
 
     def mean_twist_angle_deg(self) -> float:
         """
-        Return the mean twist angle (in degrees) of the wing, weighted by area.
+        Return the mean twist angle (in degrees) of the wing, weighted by area: the integral of chord times twist along
+        the span, over that of the chord.
+
+        Between two cross-sections of a straight loft, the surface is ruled, so chord times twist varies linearly
+        there (for small twists), and a longer chord counts more: the mean does not change when the wing is
+        subdivided.
 
         Returns
         -------
@@ -784,8 +790,13 @@ class Wing(AeroSandboxObject):
             Mean twist angle (in degrees).
         """
         twists = stack_attribute(self.xsecs, "twist_deg")
-        areas = self.area(_sectional=True)
-        return np.sum((twists[1:] + twists[:-1]) / 2 * areas) / np.sum(areas)
+        chords = stack_attribute(self.xsecs, "chord")
+        spans = self.span(type="yz", _sectional=True)
+        moments = spans * (chords[1:] * twists[1:] + chords[:-1] * twists[:-1]) / 2
+        moments = self._integrate_on_curve(
+            moments, lambda w: blend(w, chords) * blend(w, twists)
+        )
+        return np.sum(moments) / np.sum(self.area(_sectional=True))
 
     def mean_sweep_angle_deg(self, x_nondim=0.25) -> float:
         """
@@ -2284,9 +2295,14 @@ class Wing(AeroSandboxObject):
         -1. The frames of its cross-sections and sections have their y-axes along the span from -y to +y (or upward),
         their z-axes up, and their twists positive nose-up, whatever the order. So a left wing, from root to tip or from
         tip to root, is the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. Where
-        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames turn over.
+        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames of two such
+        wings, one on either side, differ by a half-turn.
 
-        A float if the geometry decides it, else an array, so that the formula holds for any value.
+        In an optimization, the sign comes from the initial guess, and holds while the optimizer moves the geometry: the
+        frames then keep turning with it, without a jump, through vertical too (Peter Sharpe's rule, 2026-12-27). Arrays
+        that JAX traces have no values: for them, the sign follows the traced values, by a formula.
+
+        A float, unless JAX traces the geometry.
         """
         if self._span_sign_given is not None:
             return self._span_sign_given
@@ -2294,10 +2310,12 @@ class Wing(AeroSandboxObject):
             return 1.0
         extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
         y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
-        known = np.known_value(y_or_z)
-        if known is not None:
-            return -1.0 if known < 0 else 1.0
-        return np.where(y_or_z < 0, -1.0, 1.0)  # With an unknown value (NaN), as `_is_turned_over()`
+        value = np.known_value(y_or_z)
+        if value is None:
+            value = np.get_value(y_or_z)  # Of an optimization: at the initial guess
+        if not np.isnan(value):
+            return -1.0 if value < 0 else 1.0
+        return np.where(y_or_z < 0, -1.0, 1.0)  # Traced by JAX, or a bare symbol of CasADi
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,

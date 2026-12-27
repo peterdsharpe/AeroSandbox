@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_solid_core_factor,
@@ -119,6 +121,24 @@ def _compute_freestream_velocities(
     ]
 
 
+def _add_velocity_field(
+    velocities: list[np.ndarray],
+    added_velocity: Callable[[np.ndarray], np.ndarray] | None,
+    points: np.ndarray,
+) -> list[np.ndarray]:
+    """
+    Add the `added_velocity` of an analysis, a function of points, to velocities at N points, given as components, each
+    N x 1 or N x K. Without a field, return them as they are. The points are an Nx3 array, in geometry axes [m].
+    """
+    if added_velocity is None:
+        return velocities
+    added = added_velocity(points)
+    return [
+        np.add(velocity, np.reshape(added[..., i], (-1, 1)))
+        for i, velocity in enumerate(velocities)
+    ]
+
+
 def _compute_filament_loads(
     op_point: OperatingPoint,
     xyz_ref: np.ndarray,
@@ -127,6 +147,7 @@ def _compute_filament_loads(
     vortex_strengths: np.ndarray,
     centers: np.ndarray | None = None,
     induced_velocities: list[np.ndarray] | None = None,
+    added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the loads on straight vortex filaments, by the Kutta-Joukowski theorem.
@@ -148,6 +169,8 @@ def _compute_filament_loads(
     induced_velocities : list[np.ndarray] | None
         The velocities at `centers`, in geometry axes [m/s], in addition to those of the freestream
         and the rotation. Defaults to zero.
+    added_velocity : Callable[[np.ndarray], np.ndarray] | None
+        The velocity field that the analysis adds to the freestream, as its argument of this name.
 
     Returns
     -------
@@ -157,7 +180,9 @@ def _compute_filament_loads(
     if centers is None:
         centers = (start + end) / 2
     arms = np.add(centers, -np.reshape(np.array(xyz_ref), (1, -1)))
-    velocities = _compute_freestream_velocities(op_point, arms)
+    velocities = _add_velocity_field(
+        _compute_freestream_velocities(op_point, arms), added_velocity, centers
+    )
     if induced_velocities is not None:
         velocities = [a + b for a, b in zip(velocities, induced_velocities)]
     strengths = np.multiply(
@@ -178,6 +203,7 @@ def _compute_chordwise_leg_loads(
     left_trailing_edge_vertices: np.ndarray,
     right_trailing_edge_vertices: np.ndarray,
     vortex_strengths: np.ndarray,
+    added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the loads on the parts of the trailing vortices that lie on the wing.
@@ -189,7 +215,7 @@ def _compute_chordwise_leg_loads(
     cancel.
 
     As in AVL (Drela & Youngren, https://web.mit.edu/drela/Public/web/avl/), the velocity here is
-    that of the freestream and of the rotation, without the induced velocity.
+    that of the freestream and of the rotation, plus `added_velocity`, without the induced velocity.
 
     Parameters
     ----------
@@ -203,6 +229,8 @@ def _compute_chordwise_leg_loads(
         The points on the trailing edge behind these vertices, in geometry axes [m]. Nx3.
     vortex_strengths : np.ndarray
         The strength of each horseshoe vortex [m^2/s]. NxK.
+    added_velocity : Callable[[np.ndarray], np.ndarray] | None
+        The velocity field that the analysis adds to the freestream, as its argument of this name.
 
     Returns
     -------
@@ -217,6 +245,7 @@ def _compute_chordwise_leg_loads(
         start=left_trailing_edge_vertices,
         end=left_vortex_vertices,
         vortex_strengths=vortex_strengths,
+        added_velocity=added_velocity,
     )
     right_forces, right_moments = _compute_filament_loads(
         op_point,
@@ -224,6 +253,7 @@ def _compute_chordwise_leg_loads(
         start=right_vortex_vertices,
         end=right_trailing_edge_vertices,
         vortex_strengths=vortex_strengths,
+        added_velocity=added_velocity,
     )
     return (
         [left + right for left, right in zip(left_forces, right_forces)],

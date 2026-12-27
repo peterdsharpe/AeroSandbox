@@ -717,6 +717,15 @@ def _register_libraries_loaded_since() -> None:
             _not_loaded.remove(library)
 
 
+class AeroSandboxFutureWarning(FutureWarning):
+    """
+    A warning about a change in a later version of AeroSandbox, so that it can be filtered alone.
+
+    AeroSandbox 4.6 gives it where 5.0 behaves differently. Version 5 gives none, and keeps the class so that filters
+    written for 4.6, such as `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)`, still work.
+    """
+
+
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 

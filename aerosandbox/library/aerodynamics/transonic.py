@@ -1,5 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
+from aerosandbox.numpy.typing import Array
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
@@ -60,6 +61,40 @@ def sears_haack_drag_from_volume(volume: float, length: float) -> float:
     """
     CDA = 128 * volume**2 / (np.pi * length**4)
     return CDA
+
+
+def wave_drag_area_from_series(coefficients: Array) -> Array:
+    """
+    Compute the zero-lift wave drag area (D/q) of a slender body from the sine series of its area distribution.
+
+    With the body on X0 <= X <= X0 + L, and X = X0 + (L / 2) * (1 - cos(phi)), the slope of its area distribution is
+    dS/dX = sum over n of A_n * sin(n * phi). Then, in linearized supersonic (and transonic) flow, the wave drag of the
+    body is D/q = (pi / 4) * sum over n of n * A_n^2 (Eminton, ARC R&M 3341, 1963, eq. 10). A Sears-Haack body has
+    only A_2 = 3 * S_max / L. Truncating the series gives a lower bound, which grows with the number of terms.
+
+    `ClosedSurface.wave_drag_area()` uses it for each equivalent body of the supersonic area rule.
+
+    Parameters
+    ----------
+    coefficients : Array
+        The coefficients A_1, A_2, ..., A_N along the last axis [m]. A_1 is zero for a closed body.
+
+    Returns
+    -------
+    Array
+        The drag area D/q [m^2], with the shape of `coefficients` without its last axis.
+
+    Examples
+    --------
+    >>> import aerosandbox.numpy as np
+    >>> from aerosandbox.library.aerodynamics.transonic import sears_haack_drag, wave_drag_area_from_series
+    >>> radius, length = 0.5, 10.0
+    >>> A = np.array([0, 3 * np.pi * radius**2 / length, 0])
+    >>> bool(np.isclose(wave_drag_area_from_series(A), sears_haack_drag(radius, length)))
+    True
+    """
+    n = np.arange(1, coefficients.shape[-1] + 1)
+    return np.pi / 4 * np.sum(n * coefficients**2, axis=-1)
 
 
 @renamed_arguments

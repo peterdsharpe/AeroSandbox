@@ -226,6 +226,8 @@ optimized = sol(dyn)  # The same object, with numbers
 simulated = optimized.simulate(time, add_forces, controls={"force": sol(force)})
 miss = abs(simulated.x_e[-1] - 1)  # m
 print(f"The block misses its target by {1000 * miss:.1f} mm")
+worst = np.abs(simulated.interval_errors["x_e"]).max()  # m
+print(f"The worst of the {len(time) - 1} intervals misses by {1000 * worst:.2f} mm")
 ```
 
 ```{python}
@@ -242,11 +244,12 @@ dyn.constrain_derivatives(opti, time, method="hermite_simpson")
 opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0, dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
 opti.minimize(np.trapezoid(force**2, time))
 mixed = opti.solve(verbose=False)
-flown = mixed(dyn).simulate(time, add_forces, controls={"force": mixed(force)})
-miss_mixed = abs(flown.x_e[-1] - 1)  # m
+effort_mixed = np.trapezoid(mixed(force) ** 2, time)  # N² s
 ```
 
-If the miss is too large for your purpose, use more points or, for a smooth solution, the more accurate method. If the final time is a variable, pass `sol(time)`. Between the points, `simulate()` interpolates the control linearly, so a small miss always remains. It does not steer either: an unstable vehicle drifts away from the optimized path, even if that path is good.
+If the miss is too large for your purpose, use more points or, for a smooth solution, the more accurate method. If the final time is a variable, pass `sol(time)`. Pass the method of the optimization to `simulate()` as well, such as `method="hermite_simpson"`: between the points, it then shapes the control as that method assumes, a straight line by default, a parabola through each group of three points for this one. Then only the error of the method remains.
+
+The miss at the end adds up the errors of all intervals. `simulated.interval_errors` holds each interval's error on its own, by state: each interval is flown again from the optimized state at its start, and compared with the optimized state at its end. Where these errors are largest, the motion needs more points. They shrink at one order more than the method, as the cube of the step by default. `simulate()` does not steer either: an unstable vehicle drifts away from the optimized path, even if that path is good.
 
 ## A recipe for your own problem {#sec-optimal-control-recipe}
 
@@ -262,7 +265,7 @@ If the miss is too large for your purpose, use more points or, for a smooth solu
 
 - **Conditions are not guesses.** `position[0] == 0` must hold in the result. An `init_guess` only says where the solver starts. Even a straight line from start to end helps a lot.
 - **Keep variables near 1.** The final time is part of every equation of motion. If it is thousands of seconds, give it a matching initial guess, and maybe a `scale` or `log_transform=True`. See [Scaling](scaling.qmd).
-- **Do not mix integration methods.** With `"hermite_simpson"` for the motion and the trapezoidal rule for the effort, the optimizer exploits the difference between them, and the block above misses its target by `{python} f"{100 * miss_mixed:.0f}"` cm.
+- **Do not mix integration methods.** With `"hermite_simpson"` for the motion and the trapezoidal rule for the effort, the optimizer exploits the difference between them. For the block above, the force zigzags from point to point, and the effort that the optimizer reports, `{python} f"{effort_mixed:.1f}"` N² s, is less than the least that is possible, `{python} f"{exact:.1f}"` N² s. `simulate()` with `method="hermite_simpson"` does not see this: the motion is right, only its effort is wrong.
 
 ## Related pages
 
