@@ -212,6 +212,34 @@ The coefficients keep the dynamic pressure of `op_point`, so the faster air show
 
 The derivatives through the function are exact, also by the variables of an `Opti` in it, such as the strength of a gust. With tensors of PyTorch or JAX in it, write it with the functions of `aerosandbox.numpy`, such as `np.multiply()` and `np.add()`: NumPy's arrays and tensors don't mix in `*` and `+`.
 
+### The slipstream of a propeller
+
+`asb.PropellerSlipstream` is such a field, made from the results of [`BladeElementMomentum`](propellers-and-motors.qmd): the faster air behind the disk, its swirl, how it narrows downstream, and how it bends with the freestream at an angle of attack. Here, a 9-inch propeller on the glider's nose:
+
+```{python}
+propeller = asb.Propeller.from_diameter_and_pitch(
+    diameter=0.23, pitch=0.15, xyz_c=[-0.12, 0, 0]  # m
+)
+bem = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=5000).run()
+slipstream = asb.PropellerSlipstream(propeller, op_point, bem)
+
+aero = asb.VortexLatticeMethod(glider, op_point, added_velocity=slipstream).run()
+print(f"Thrust: {bem['thrust']:.2f} N, CL: {aero['CL']:.3f}, Cl: {aero['Cl']:.4f}")
+```
+
+The swirl raises the angle of attack on one side of the propeller and lowers it on the other, which gives the rolling moment. Which side depends on `Propeller(rotation="right")` (clockwise, seen from behind) or `"left"`. The mirror image of a symmetric part turns the other way, so for the propellers of an airplane, make one slipstream for each of `airplane.propulsors` and add them up: `added_velocity=lambda points: sum(s(points) for s in slipstreams)`.
+
+The model is linearized momentum theory: each annulus of the disk carries the thrust and the torque that `BladeElementMomentum` gives it, and the slipstream grows from the disk as Conway's solution for the actuator disk. It has no mixing at its edge and no single blades, and the wing does not bend it. A jet of this kind in potential flow gives too much lift when the propeller is small compared with the chord, and near static thrust. Against the wind tunnel data of NACA TR 1263 (a wing of aspect ratio 4.6 behind two propellers that cover most of its span), the lift slope comes out as follows:
+
+| Thrust coefficient $T_c''$ | 0 (propellers removed) | 0.50 | 0.71 | 0.91 |
+|:--|--:|--:|--:|--:|
+| Measured $\partial C_L''/\partial \alpha$, per degree | 0.0656 | 0.0471 | 0.0340 | 0.0149 |
+| `VortexLatticeMethod` | +3% | −1% | +5% | +39% |
+| `LiftingLine` | +15% | +10% | +17% | +65% |
+| `NonlinearLiftingLine` | +13% | +8% | +16% | +65% |
+
+The coefficients are based on the dynamic pressure in the slipstream, $q'' = q + T / (\pi D^2/4)$, and $T_c'' = T / (q'' \pi D^2/4)$ is 1 in hover. The measured slope still contains the propellers' own normal force, which the model leaves out, so its excess is, if anything, larger than shown. The lifting lines are too high already without the propellers, as lifting-line theory is for a wing this short. The script is in `studies/PropellerSlipstream`.
+
 ## A wing that stalls: lifting lines {#sec-aircraft-aero-liftingline}
 
 []{#sec-aircraft-aero-ll}

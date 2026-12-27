@@ -2,7 +2,7 @@ from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.numpy.typing import Scalar
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 import aerosandbox.numpy as np
 
 # Blade shape of a typical small propeller: medians over the 79 propellers with a measured geometry in
@@ -72,6 +72,8 @@ class Propeller(Propulsor):
         n_blades: int = 2,
         color: (str | tuple[float]) | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        *,
+        rotation: Literal["right", "left"] = "right",
     ):
         """
         Define a new propeller.
@@ -94,6 +96,10 @@ class Propeller(Propulsor):
             Color to use when drawing the airplane. See `asb.Propulsor`.
         analysis_specific_options : dict[type, dict[str, Any]] | None
             See `asb.Propulsor`.
+        rotation : Literal["right", "left"]
+            The sense of rotation, by the right-hand rule about `xyz_normal` (the thrust): "right" turns clockwise, as
+            seen from behind. The mirror image of a symmetric part (see `asb.Group`) turns the other way. Only the
+            slipstream (`asb.PropellerSlipstream`) depends on it.
         """
         if xsecs is None or len(xsecs) < 2:
             raise ValueError(
@@ -110,8 +116,23 @@ class Propeller(Propulsor):
             color=color,
             analysis_specific_options=analysis_specific_options,
         )
+        if rotation not in ("right", "left"):
+            raise ValueError('`rotation` must be "right" or "left".')
         self.xsecs = xsecs
         self.n_blades = n_blades
+        self.rotation = rotation
+
+    # Objects from old files don't have it
+    rotation = "right"
+
+    def _placed(self, pose, mirror: bool, parent) -> list[Propulsor]:
+        """As for `Propulsor`; the mirror image turns the other way."""
+        from aerosandbox.geometry.parts import _put
+
+        copies = super()._placed(pose, mirror, parent)
+        for image in copies[1:]:
+            _put(image, "rotation", "left" if self.rotation == "right" else "right")
+        return copies
 
     def __repr__(self) -> str:
         return (
