@@ -110,15 +110,10 @@ def _start_values(args) -> list | None:
     opti = get_opti(args)
     if opti is None:
         return None
-    if opti._start_values[0] != opti._changes_of_start:  # The same choice is often asked for again, such as a wing's sign
-        opti._start_values = opti._changes_of_start, {}
-    key, known = _unsolved._key(args), opti._start_values[1]
-    if key not in known:
-        try:
-            known[key] = opti.initial()._get_numbers(list(args))
-        except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
-            known[key] = None  # Such as of bare symbols of CasADi: those of `get_value()`
-    return known[key]
+    try:
+        return opti.initial()._get_numbers(list(args))
+    except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
+        return None  # Such as of bare symbols of CasADi: those of `get_value()`
 
 
 _unsolved.hold = _hold
@@ -634,8 +629,6 @@ class Opti:
         # choice, how to compare two, `_changes_of_start` when it was checked last], by what is chosen and from what
         self._held: dict[tuple, list] = {}
         self._changes_of_start = 0  # How often the initial guess or a parameter changed
-        # The values of `_start_values()` since the last change, by what they are of
-        self._start_values: tuple[int, dict] = (0, {})
 
     ### Primary Methods
 
