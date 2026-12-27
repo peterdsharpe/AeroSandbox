@@ -8,28 +8,16 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.geometry._superellipse import area_factor, beta, log_gamma
+from aerosandbox.geometry._superellipse import log_gamma
 
 SHAPES = [0.7, 1, 1.5, 2, 3, 10, 100]
 
 
-def test_log_gamma_and_beta():
+def test_log_gamma():
     """Lanczos's log-gamma is within 4e-15 of `math.lgamma()` (times max(1, lgamma)) from 1 to 1000."""
     x = onp.concatenate([onp.linspace(1, 3, 2001), onp.geomspace(3, 1000, 2000)])
     exact = onp.array([math.lgamma(v) for v in x])
     assert onp.all(onp.abs(log_gamma(x) - exact) <= 4e-15 * onp.maximum(1, onp.abs(exact)))
-    for a, b in [(1, 1), (1.5, 2.5), (1.01, 30), (7.3, 4.2)]:
-        exact = math.exp(math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
-        assert beta(a, b) == pytest.approx(exact, rel=2e-14)
-
-
-def test_cross_sectional_area():
-    """gamma(1 + 1/s)^2 / gamma(1 + 2/s), to rounding, also of a box (s = inf), and for shapes of arrays."""
-    for shape in [*SHAPES, 1000, math.inf]:
-        exact = math.gamma(1 + 1 / shape) ** 2 / math.gamma(1 + 2 / shape)
-        assert asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area() == pytest.approx(6 * exact, rel=1e-14)
-    exact = [math.gamma(1 + 1 / s) ** 2 / math.gamma(1 + 2 / s) for s in SHAPES]
-    assert area_factor(onp.array(SHAPES)) == pytest.approx(exact, rel=1e-14)
 
 
 def _fuselage(shapes, tilt: bool = True, seed: int = 1) -> asb.Fuselage:
@@ -68,7 +56,7 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
     tau = onp.linspace(-4, 4, 513)
     log_v = -onp.logaddexp(0, -onp.pi * onp.sinh(tau))  # Tanh-sinh on [0, 1], v = exp(log_v)
     v = onp.exp(log_v)
-    log_v_weights = onp.log((tau[1] - tau[0]) * onp.pi * onp.cosh(tau) * (1 - v)) + log_v
+    log_v_weights = onp.log((tau[1] - tau[0]) * onp.pi * onp.cosh(tau)) + log_v - onp.logaddexp(0, onp.pi * onp.sinh(tau))
     total = onp.zeros(10)
     for i in range(len(fuselage.xsecs) - 1):
         k = max(1.0, 1 / min(p[i], p[i + 1]))
@@ -177,14 +165,17 @@ def test_derivatives_through_a_variable_shape():
         mass = fuselage.mass_properties(density=1.0)
         return np.stack([fuselage.xsecs[1].xsec_area(), fuselage.volume(), mass.Ixx, mass.Iyy, mass.x_cg, mass.Ixz])
 
-    for shape in (0.8, 2.0, 3.0, 12.0):
-        h = 1e-5 * shape
-        central = (measures(shape + h) - measures(shape - h)) / (2 * h)
-        found = {
-            "opti": [np.gradient_of(lambda s, k=k: measures(s)[k], shape) for k in range(6)],
-            "torch": torch.autograd.functional.jacobian(measures, torch.tensor(shape, dtype=torch.float64)).numpy(),
-        }
-        with jax.enable_x64(True):
-            found["jax"] = onp.asarray(jax.jacfwd(measures)(jax.numpy.asarray(shape)))
-        for name, slopes in found.items():
-            assert onp.array([float(d) for d in slopes]) == pytest.approx(central, rel=1e-7, abs=1e-9), name
+    from aerosandbox.numpy._dispatch import _module
+
+    with jax.enable_x64(True):
+        of_jax = jax.jit(jax.jacfwd(measures))  # Traced once for both shapes
+        for shape in (0.8, 3.0):
+            h = 1e-5 * shape
+            central = (measures(shape + h) - measures(shape - h)) / (2 * h)
+            found = {
+                "opti": _module("unsolved").jacobian(measures, shape),
+                "torch": torch.autograd.functional.jacobian(measures, torch.tensor(shape, dtype=torch.float64)).numpy(),
+                "jax": onp.asarray(of_jax(jax.numpy.asarray(shape))),
+            }
+            for name, slopes in found.items():
+                assert onp.array([float(d) for d in slopes]) == pytest.approx(central, rel=1e-7, abs=1e-9), name

@@ -17,7 +17,7 @@ unknowns of an `Opti`, smooth in the shape for every s > 0.
 
 import functools
 import math
-from typing import Any
+from typing import Any, Callable
 
 import numpy as onp
 
@@ -54,13 +54,15 @@ def log_gamma(x: Any) -> Any:
     return (0.5 * math.log(2 * math.pi)) + (z + 0.5) * np.log(t) - t + np.log(series)
 
 
-def beta(a: Any, b: Any) -> Any:
-    """The Beta function B(a, b) = gamma(a) gamma(b) / gamma(a + b), for a, b >= 1; see `log_gamma()`."""
-    return np.exp(log_gamma(a) + log_gamma(b) - log_gamma(a + b))
-
-
 def gamma_ratio(m: Any, n: Any) -> Any:
-    """gamma(1 + m) gamma(1 + n) / gamma(1 + m + n) = (1 + m + n) B(1 + m, 1 + n), for m, n >= 0; 1 at m = 0 or n = 0."""
+    """
+    gamma(1 + m) gamma(1 + n) / gamma(1 + m + n) = (1 + m + n) B(1 + m, 1 + n), for m, n >= 0; 1 at m = 0 or n = 0. Of
+    numbers and NumPy arrays, by SciPy's log-gamma, at once (and to the last bit or two); of others, by `log_gamma()`.
+    """
+    if np.is_number(m) and np.is_number(n):
+        from scipy.special import gammaln
+
+        return onp.exp(gammaln(1 + m) + gammaln(1 + n) - gammaln(1 + m + n))
     return np.exp(log_gamma(1 + m) + log_gamma(1 + n) - log_gamma(1 + m + n))
 
 
@@ -69,7 +71,7 @@ def gamma_ratio(m: Any, n: Any) -> Any:
 _KEPT: dict = {}
 
 
-def _kept(key: tuple, compute):
+def _kept(key: tuple, compute: Callable[[], Any]) -> Any:
     """`compute()`, kept under `key` (of numbers), for at most 4096 keys."""
     value = _KEPT.get(key)
     if value is None:
@@ -84,15 +86,18 @@ def _inverse(shape: float) -> float:
     return 1 / shape if shape != math.inf else 1e-300
 
 
-def _of_numbers(function, *shapes: Any) -> Any:
-    """`function(*u)` (u = 1 / shape) for shapes that are numbers (or NumPy arrays), each value kept; None for others."""
+def _of_numbers(function: Callable[..., Any], *shapes: Any) -> Any:
+    """
+    `function(*u)` (u = 1 / shape) for shapes that are numbers, kept, or NumPy arrays, at once (not kept: a loop over
+    their elements is slower, and would fill the store); None for others.
+    """
     if not all(type(s) in (float, int) for s in shapes):
         if not all(np.is_number(s) for s in shapes):
             return None
-        shapes = onp.broadcast_arrays(*(onp.asarray(s, dtype=float) for s in shapes))
-        if shapes[0].ndim:
-            flat = [_of_numbers(function, *values) for values in zip(*(s.ravel().tolist() for s in shapes))]
-            return onp.reshape(flat, shapes[0].shape)
+        arrays = onp.broadcast_arrays(*(onp.asarray(s, dtype=float) for s in shapes))
+        if arrays[0].ndim:
+            return onp.asarray(function(*(onp.where(onp.isinf(a), 1e-300, 1 / a) for a in arrays)), dtype=float)
+        shapes = tuple(float(a) for a in arrays)
     values: Any = shapes if all(type(s) is float for s in shapes) else tuple(map(float, shapes))
     key = (function, *values)
     value = _KEPT.get(key)
@@ -100,6 +105,7 @@ def _of_numbers(function, *shapes: Any) -> Any:
 
 
 def _mixed_area(u0: Any, u1: Any) -> Any:
+    """`mixed_area_factor()` of u0 = 1/s0 and u1 = 1/s1 (`area_factor()` where they are equal)."""
     return gamma_ratio(u0, u1)
 
 
@@ -132,6 +138,7 @@ def mixed_area_factor(shape_0: Any, shape_1: Any) -> Any:
 
 
 def _second_moment(u: Any, _: Any) -> Any:
+    """The integral of x^2 over the superellipse |x|^s + |z|^s <= 1 of u = 1/s (see `outline_moments()`)."""
     return 4 / 3 * gamma_ratio(3 * u, u)
 
 

@@ -329,12 +329,12 @@ def test_volume_with_changing_aspect_ratio():
 
 def test_cross_sectional_area_of_superellipses():
     """
-    Compares with the exact formula, which has gamma functions, from a diamond (`shape=1`) to a box.
+    Compares with the exact formula, which has gamma functions, from hollow sides (`shape=0.7`) to a box.
     (Before, the error was up to 0.6%, and with the fit of 4.x, 0.02%.)
     """
     from scipy.special import gamma
 
-    shape = np.concatenate([np.linspace(1, 10, 100), [30, 1000]])
+    shape = np.concatenate([[0.7], np.linspace(1, 10, 100), [30, 100, 1000]])
     area = asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area()
     exact = 6 * gamma(1 + 1 / shape) ** 2 / gamma(1 + 2 / shape)
     assert area == pytest.approx(exact, rel=1e-14)
