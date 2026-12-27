@@ -366,14 +366,27 @@ def polygon(x):
 ##### Aerodynamics of airplanes
 
 
+def make_gust(x):
+    """A field of the air's velocity: an upwash of x[0] around y = x[1], of a width x[2], and a headwind of x[3]."""
+    amplitude, y, width, headwind = x
+
+    def gust(points):
+        w = np.multiply(
+            amplitude, np.exp(-(np.multiply(np.add(points[:, 1], -y), 1 / width) ** 2))
+        )
+        return np.stack([np.add(0 * w, headwind), 0 * w, w], axis=1)
+
+    return gust
+
+
 def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
     name = analysis.__name__
     sideslip = asb.OperatingPoint(
         velocity=40, alpha_deg=3, beta_deg=2, p=0.05, q=0.02, r=0.03
     )
 
-    def run(airplane, op_point=sideslip):
-        aero = analysis(airplane, op_point, **options).run()
+    def run(airplane, op_point=sideslip, **more_options):
+        aero = analysis(airplane, op_point, **options, **more_options).run()
         return [aero[key] for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
 
     case([*OPERATING_POINT, 1, 0.05], f"{name}, operating point")(
@@ -388,6 +401,10 @@ def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
     case([5], f"{name}, flap")(
         lambda x: run(make_airplane(AIRPLANE, flap_deflection=x[0]))
     )
+    if "added_velocity" in inspect.signature(analysis).parameters:
+        case([3, 1, 0.8, 0.5], f"{name}, added velocity")(
+            lambda x: run(make_airplane(AIRPLANE), added_velocity=make_gust(x))
+        )
 
     ### At zeros, and at equal values
     symmetric = asb.OperatingPoint(velocity=40, alpha_deg=3)

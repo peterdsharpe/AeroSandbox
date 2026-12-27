@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from aerosandbox.common import (
+    AeroSandboxFutureWarning,
     AeroSandboxObject,
     ExplicitAnalysis,
     ImplicitAnalysis,

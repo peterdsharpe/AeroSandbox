@@ -4,6 +4,7 @@ import casadi as cas
 import numpy as onp
 import pytest
 import warnings
+from typing import Any
 
 
 def _control_surface_airplane(control_surfaces):
@@ -257,7 +258,7 @@ def test_vectorized_operating_point_equals_loop(derivatives):
 def test_vectorized_operating_point_in_opti():
     """Find the angles of attack for three lift coefficients, with one analysis."""
     airplane = _airplane_with_tail()
-    options = dict(spanwise_resolution=2, chordwise_resolution=2)
+    options: dict[str, Any] = dict(spanwise_resolution=2, chordwise_resolution=2)
 
     opti = asb.Opti()
     alpha = opti.variable(init_guess=onp.zeros(3))
@@ -426,7 +427,7 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         )
         for wing in airplane.wings
     ]
-    options = dict(
+    options: dict[str, Any] = dict(
         op_point=asb.OperatingPoint(velocity=10),
         spanwise_resolution=3,
         chordwise_resolution=3,
@@ -666,7 +667,7 @@ def test_height_above_ground_as_a_variable():
     Find the height at which the ground halves the drag due to lift, relative to free flight. AVL 3.40
     gives a factor of 0.501 for this wing 0.5 m above the ground, on a fine lattice (8 x 40 panels).
     """
-    options = dict(
+    options: dict[str, Any] = dict(
         airplane=asb.Airplane(wings=_airplane_above_ground().wings[:1]),
         op_point=asb.OperatingPoint(velocity=10, alpha_deg=5),
         spanwise_resolution=3,
@@ -684,7 +685,7 @@ def test_height_above_ground_as_a_variable():
 
 
 def test_ground_and_free_surface_errors():
-    options = dict(
+    options: dict[str, Any] = dict(
         airplane=_airplane_above_ground(), op_point=asb.OperatingPoint(velocity=10)
     )
     with pytest.raises(ValueError, match="`ground_effect_height`"):
@@ -828,7 +829,9 @@ def test_profile_drag_matches_lifting_line(alpha):
     """With ailerons and sweep. The induced drag and the lift must not change."""
     airplane = _airplane_with_tail()
     op_point = asb.OperatingPoint(velocity=40, alpha_deg=alpha)
-    options = dict(airplane=airplane, op_point=op_point, spanwise_resolution=6)
+    options: dict[str, Any] = dict(
+        airplane=airplane, op_point=op_point, spanwise_resolution=6
+    )
     inviscid = asb.VortexLatticeMethod(**options).run()
     aero = asb.VortexLatticeMethod(include_profile_drag=True, **options).run()
     lifting_line = asb.LiftingLine(**options).run()

@@ -11,6 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _add_velocity_field,
     _components,
     _compute_freestream_velocities,
     _cross,
@@ -238,6 +239,15 @@ def _compute_strip_centers(
     return 0.5 + (slopes[:-1] - slopes[1:]) / (8 * widths)
 
 
+def _get_numbers_of_field(
+    field: Callable[[np.ndarray], np.ndarray] | None,
+) -> Callable[[np.ndarray], np.ndarray] | None:
+    """Return a velocity field (`added_velocity`) that gives the numbers of the arrays that `field` gives."""
+    if field is None:
+        return None
+    return lambda points: get_numbers(field(points))
+
+
 class _SpanwiseLoads:
     """
     Adds `get_spanwise_loads()` to an analysis that divides wings into strips.
@@ -270,6 +280,14 @@ class _SpanwiseLoads:
     xtr_upper = 1.0
     xtr_lower = 1.0
     _panels_per_strip = 1
+    # The air's velocity in addition to the freestream, a function of points; also for analyses saved before AeroSandbox 5.0
+    added_velocity: Callable[[np.ndarray], np.ndarray] | None = None
+
+    def _get_numbers(self):
+        """`get_numbers()` of the analysis, whose `added_velocity` gives numbers, too: a solver works with these."""
+        numbers = get_numbers(self)
+        numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+        return numbers
 
     def _start_lattice(self) -> None:
         """
@@ -899,8 +917,10 @@ class _SpanwiseLoads:
         normal = [span_direction[0], -span_direction[2], span_direction[1]]
 
         arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
-        velocities = _compute_freestream_velocities(
-            self.op_point, np.concatenate(arms, axis=1)
+        velocities = _add_velocity_field(
+            _compute_freestream_velocities(self.op_point, np.concatenate(arms, axis=1)),
+            self.added_velocity,
+            np.concatenate(middle, axis=1),
         )
         speed = _norm(velocities)
         drag_direction = [v / speed for v in velocities]
