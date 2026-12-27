@@ -293,7 +293,10 @@ def _differentiate(
         cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
         for value in values
     ]
-    jacobian = cas.jtimes(cas.vertcat(*columns), changes, cas.DM.eye(len(radians)))
+    # One forward sweep for each direction, not one along all: then a problem that uses the derivatives along some
+    # directions only (such as Cnb alone) differentiates only their sweeps, in its Jacobian and Hessian.
+    stacked = cas.vertcat(*columns)
+    jacobian = cas.horzcat(*[cas.jtimes(stacked, changes, e) for e in _onp.eye(len(radians))])
     zeros = cas.DM.zeros(len(radians))
     if all(cas.is_equal(symbol, changes) for symbol in cas.symvar(jacobian)):
         jacobian = _onp.array(cas.Function("jacobian", [changes], [jacobian])(zeros))
