@@ -218,15 +218,22 @@ class WingStrips:
         if len(wings) > 1:
             # The wings' lifts change each other's angles of attack. With the lift slope of each strip, a * c / 2 per unit
             # airspeed (thin-airfoil theory and the 3D factor at Mach 0), this is a linear system, solved once here:
-            # circulation = P @ circulation_without_interference. One explicit step instead (Jacobi) overshoots where
-            # the wings are close: two wings at a gap of 0.1 chord would lose all their lift.
+            # circulation = P @ circulation_without_interference. The strips answer the incidence as `aero_buildup` has
+            # them answer it: its part equal on both sides spread by the lifting line (`AirplaneWake.spread_equal`), the
+            # opposite part each strip by itself. (With each strip's own answer to all of it, a wash concentrated near
+            # another wing's root vortex, as between two panels with a root gap, fed back at full strength: two panels
+            # 10% of the chord apart had 5% more lift slope than the converged VLM, and 21% more at 2%.)
             from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 
             F0 = CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg) * self.wake.F_ratio_equal
             n = self.n_strips
             K = self.wake.wash[:n].T + self.wake.wash[n:].T / wide(F0)
             S = tall(0.5 * self.chord * 2 * np.pi * F0)
-            self.coupling = np.linalg.solve(np.eye(n) - S * K, np.eye(n))
+            # (The equal part of an incidence on both sides: (I + mirror) / 2 of it)
+            mirror = np.eye(n)[self.mirror] if self.other_side is None else self.other_side
+            equal = (np.eye(n) + mirror) / 2
+            response = self.wake.spread_equal @ equal + (np.eye(n) - equal)
+            self.coupling = np.linalg.solve(np.eye(n) - S * (response @ K), np.eye(n))
 
         # Whether every analysis of an airfoil needs all operating points, in their order. An airfoil's own method may
         # have a value for each point, such as where the boundary layer is tripped.

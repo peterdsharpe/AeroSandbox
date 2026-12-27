@@ -2628,6 +2628,31 @@ def test_wing_given_as_two_halves(right_half):
         assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
+@pytest.mark.parametrize("gap, vlm", [(0.1, 2.949), (1.0, 1.355)], ids=["10% of the chord", "one chord"])
+def test_two_panels_with_a_root_gap(gap, vlm):
+    """
+    The wing of `test_wing_given_as_two_halves` ("camber and washout") drawn as two panels whose roots lie a gap apart,
+    against asb.VortexLatticeMethod converged in its spanwise panels (12, 24 and 48 per section, cosine, 6 chordwise:
+    within 0.001). Each panel's root vortex washes the other's strips up, concentrated near its root; the strips' coupled
+    loads take it as the lifting line does, spread along each panel. Taken by each strip at full strength, a gap of 10%
+    of the chord gave 5.4% more lift slope than the VLM (and of 2%, 2.1 times as much before the wash of other wings was
+    taken over each strip's own half of its section).
+    """
+    right_half = [([0, gap / 2, 0], 1.0, 0, "naca4412"), ([0.1, 0.8, 0.04], 0.8, -2, "naca2412"), ([0.3, 1.5, 0.12], 0.4, -5, "naca2412")]
+    left_half = [([x, -y, z], *rest) for (x, y, z), *rest in reversed(right_half)]
+    wings = [
+        asb.Wing(xsecs=[asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=asb.Airfoil(name)) for xyz, chord, twist, name in half])
+        for half in (right_half, left_half)
+    ]
+    CL = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.3, 0, 0], s_ref=2.0, c_ref=0.8, b_ref=3.0), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
+        ).run()["CL"]
+        for alpha in (3.5, 4.5)
+    ]
+    assert (CL[1] - CL[0]) * 180 / np.pi == pytest.approx(vlm, rel=0.05)
+
+
 @pytest.mark.parametrize(
     "symmetric, side",
     [(False, -1), (True, 1), (True, -1)],
