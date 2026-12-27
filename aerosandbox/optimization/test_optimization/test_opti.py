@@ -908,8 +908,13 @@ def test_ctrl_c_stops_a_sweep(where):
         )
         is_solving.append(True)
     opti.minimize(f)
-    # IPOPT would stop at an "acceptable" point after 28 iterations, or at the sweep's limit of 200, with smf-solver before the timer.
-    options = {"behavior_on_failure": "return_last", "tolerance": 1e-300, "max_iter": 10_000, "options": {"ipopt.acceptable_iter": 0}}
+    # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
+    options = {
+        "behavior_on_failure": "return_last",
+        "tolerance": 1e-300,
+        "max_iter": 10_000,
+        "options": {"ipopt.acceptable_iter": 0},
+    }
     timer = threading.Timer(0.5, _thread.interrupt_main)
     if where == "callback":
         options["callback"] = lambda i: _thread.interrupt_main()

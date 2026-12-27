@@ -1118,9 +1118,10 @@ def _get_smf_options() -> dict:
     return {f"ipopt.{name}": value for name, value in options.items()}
 
 
-# Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves of 1,727 recorded problems from
-# up to 5 starts), and where IPOPT can't use smf ("Invalid_Option": an IPOPT with HSL built in has no option `hsllib`). Not where
-# IPOPT finds the problem infeasible or reaches a limit that the user set: MUMPS solved 4 of 326, and smf 5 where MUMPS failed so.
+# Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves, in 1,727 recorded
+# problems from up to 5 starts each), and where IPOPT can't use smf ("Invalid_Option": an IPOPT with HSL built in has no option
+# `hsllib`). Not where IPOPT finds the problem infeasible or reaches a limit that the user set, which would take twice as long:
+# MUMPS solved 4 of 326 such solves, and smf 6 of 316 where MUMPS failed so.
 _FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected", "Invalid_Option"}
 
 
@@ -1229,7 +1230,13 @@ class CasadiEngine(Engine):
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
-        arguments = {"x0": _to_vector(self.problem.variables, start), "lam_g0": _to_vector(self._duals, start), "p": p, "lbg": lower, "ubg": upper}
+        arguments = {
+            "x0": _to_vector(self.problem.variables, start),
+            "lam_g0": _to_vector(self._duals, start),
+            "p": p,
+            "lbg": lower,
+            "ubg": upper,
+        }
         linear_solver, solver = self.linear_solver, self._solver
         try:
             result = solver(**arguments)
