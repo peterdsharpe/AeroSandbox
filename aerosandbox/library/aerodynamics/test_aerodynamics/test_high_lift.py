@@ -202,6 +202,24 @@ def test_Cl_max_takes_the_largest_of_several_peaks(get_airfoil):
     assert Cl_max_airfoil(get_airfoil("naca23012"), Re=52710) == pytest.approx(0.96470, abs=1e-5)
 
 
+def test_Cl_max_where_the_lift_falls_off_a_cliff_or_peaks_at_an_end(get_airfoil):
+    """
+    At a Reynolds number of 5e4 and Mach 0.65, the lift of the NACA 4412 peaks near 9 degrees and falls to 0.80 by 9.45:
+    Cl_max is that peak, not the lift at 25 degrees (1.1796), also at Mach 0.6536. At 1e4, the lift rises up to 25
+    degrees, so every candidate starts at an end (this crashed).
+    """
+    airfoil = get_airfoil("naca4412")
+    alphas = onp.linspace(0, 25, 5001)
+    mach = onp.array([0.6516, 0.6536])
+    fine = [
+        airfoil.get_aero_from_neuralfoil(alpha_deg=alphas, Re=5e4, mach=m)["CL"].max()
+        for m in mach
+    ]
+    assert Cl_max_airfoil(airfoil, Re=5e4, mach=mach) == pytest.approx(fine, abs=1e-5)
+    at_25 = airfoil.get_aero_from_neuralfoil(alpha_deg=25, Re=1e4, mach=mach)["CL"]
+    assert Cl_max_airfoil(airfoil, Re=1e4, mach=mach) == pytest.approx(at_25, abs=1e-12)
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
         get_airfoil("naca2412"),

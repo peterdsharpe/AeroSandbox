@@ -616,40 +616,63 @@ def _find_maximum_of_lift(
         )
         return (slopes, None) if with_values else slopes
 
-    ### Newton steps, from both angles of each pass. They only give values: the derivatives come from the implicit
-    # function theorem. Each keeps the angles where the lift rises (`low`) and falls (`high`), and a step beyond these goes
-    # to the middle between them instead. Where the curvature is not below zero, the last one that was, or the spline's.
+    ### Newton steps that only climb, from both angles of each pass. They only give values: the derivatives come from the
+    # implicit function theorem. Each candidate keeps the best angle so far, from its sample on, and a bracket around it
+    # that holds a maximum: the angles where the lift rises (`low`) and falls (`high`), and where it was lower than the
+    # best. A trial angle where the lift is lower than the best is not taken, and the next one is halfway from the best
+    # angle to it, as is a step outside the bracket. So no candidate ends below its sample, also where the lift falls off a
+    # cliff next to it. Where the curvature is not below zero, the last one that was, or the spline's.
+    best = [np.stop_derivatives(p) for p in peaks]
+    best_CL = [at(p, values) for p in peaks]
+    best_slope = [a - p for a, p in zip(alphas, peaks)]  # Only its sign counts, until the first pass gives it
     low = [np.fmax(p - 1, lowest) for p in peaks]
     high = [np.fmin(p + 1, highest) for p in peaks]
-    steps = [0 * a + _FIRST_STEP for a in alphas]
+    # The second angle of the first pass is the sample, for its slope
+    steps = [np.where(p != a, p - a, _FIRST_STEP) for a, p in zip(alphas, peaks)]
+    tolerance = 4 * onp.finfo(float).eps
     for _ in range(_N_NEWTON_STEPS):
         seconds = [np.clip(a + h, lowest, highest) for a, h in zip(alphas, steps)]
         slopes, CL = get_slopes(alphas + seconds, with_values=True)
         slopes = [np.stop_derivatives(s) for s in slopes]
+        if CL is None:
+            CL = get_CLs(alphas)
+        CL = [np.stop_derivatives(c) for c in CL[:m]]
         new_alphas = []
         for j in range(m):
-            slope, second_slope = slopes[j], slopes[m + j]
-            moved = seconds[j] != alphas[j]
-            secant = (second_slope - slope) / np.where(moved, seconds[j] - alphas[j], 1)
+            slope, second_slope, trial = slopes[j], slopes[m + j], alphas[j]
+            is_taken = CL[j] >= best_CL[j]
+            moved = seconds[j] != trial
+            secant = (second_slope - slope) / np.where(moved, seconds[j] - trial, 1)
             curvatures_now[j] = np.where(moved & (secant < 0), secant, curvatures_now[j])
-            low[j] = np.where(slope > 0, alphas[j], low[j])
-            high[j] = np.where(slope > 0, high[j], alphas[j])
-            step = alphas[j] - slope / curvatures_now[j]
-            new_alphas.append(np.stop_derivatives(
-                np.where((step >= low[j]) & (step <= high[j]), step, (low[j] + high[j]) / 2)
-            ))
+            best_slope[j] = np.where(seconds[j] == best[j], second_slope, best_slope[j])
+            rises = np.where(is_taken, slope > 0, trial < best[j])
+            low[j] = np.where(rises, trial, low[j])
+            high[j] = np.where(rises, high[j], trial)
+            best[j] = np.where(is_taken, trial, best[j])
+            best_CL[j] = np.where(is_taken, CL[j], best_CL[j])
+            best_slope[j] = np.where(is_taken, slope, best_slope[j])
+            step = best[j] - best_slope[j] / curvatures_now[j]
+            toward = np.where(best_slope[j] > 0, high[j], low[j])
+            new_alphas.append(
+                np.where((step > low[j]) & (step < high[j]) & is_taken, step, (best[j] + toward) / 2)
+            )
         steps = [new - old for new, old in zip(new_alphas, alphas)]
-        # Within a few units of rounding of the angles: the next passes change nothing that counts
-        if is_numbers and all(np.all(np.abs(h) <= 4 * onp.finfo(float).eps * 25) for h in steps):
-            break
-        if is_numbers:  # The lift at the angles of this pass, which the last pass keeps
-            values_at = CL[:m]
-            last_alphas = alphas
         alphas = new_alphas
+        # Where the lift that another Newton step would add is within rounding of the lift, the next passes change
+        # nothing that counts, nor where the trial is at the best angle
+        if is_numbers and all(
+            np.all(
+                (best_slope[j] ** 2 / (2 * np.abs(curvatures_now[j])) <= tolerance * np.fmax(np.abs(best_CL[j]), 1))
+                | (np.abs(alphas[j] - best[j]) <= tolerance * highest)
+            )
+            for j in range(m)
+        ):
+            break
+    alphas = best
     if is_numbers:
-        best = onp.argmax(onp.stack(values_at), axis=0)
-        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), best[None], axis=0)[0]
-        return pick(last_alphas), pick(values_at)
+        choice = onp.argmax(onp.stack(best_CL), axis=0)
+        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), choice[None], axis=0)[0]  # noqa: E731
+        return pick(best), pick(best_CL)
     inside = join([(a > lowest) & (a < highest) for a in alphas])
     alphas = split(
         np.differentiate_root(
