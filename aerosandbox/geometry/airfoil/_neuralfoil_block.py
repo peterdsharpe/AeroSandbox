@@ -565,13 +565,11 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     m.distance = np.ones((n_latent, 1)) * decode[:1] / (-2 * n_latent)
 
     ### And for airfoils whose sides cross, see `neuralfoil._core.crossing_factor()`: the local thicknesses at the stations,
-    # plus a tolerance, and the sum of the squares of those below zero, divided by the square of the standard deviation
+    # plus a tolerance, and the sum of the terms of those below zero
     m.thickness = scale @ _core.THICKNESS_MATRIX, shift @ _core.THICKNESS_MATRIX
     m.crossing_tolerance = _core.CROSSING_TOLERANCE
-    # The factor is the exponential of that
-    m.crossing = np.full(
-        (_spec.N_BL_POINTS, 1), -1 / _core.CROSSING_STANDARD_DEVIATION**2
-    )
+    m.crossing_onset, m.crossing_scale = _core.CROSSING_ONSET, _core.CROSSING_SCALE
+    m.crossing = np.ones((_spec.N_BL_POINTS, 1))
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
@@ -695,17 +693,27 @@ def _run(
     W, b = m.thickness
     is_crossing = np.any(_multiply(x.value, W) + b < 0)
     if is_crossing:
+        # The crossings u beyond the tolerance count as u^2 exp(-a / u), whose derivatives by the thickness are those by
+        # u, with the sign of their order. Below a / 600, these terms are under exp(-600), and 0 here.
         thickness = s.linear(x, W, b + m.crossing_tolerance)
-        t, is_negative = thickness.value, thickness.value < 0
-        squares = s.elementwise(
+        a, u = m.crossing_onset, -thickness.value
+        counts = u > a / 600
+        u = np.where(counts, u, 1.0)  # A safe value where unused
+        exp, v = np.where(counts, np.exp(-a / u), 0.0), a / u
+        terms = s.elementwise(
             thickness,
-            np.where(is_negative, t, 0.0) ** 2,
-            np.where(is_negative, 2 * t, 0.0),
-            np.where(is_negative, 2.0, 0.0),
+            exp * u**2,
+            -exp * (2 * u + a),
+            exp * (2 + 2 * v + v**2),
+            -exp * v**3 / u,
         )
-        e = s.linear(squares, m.crossing)
-        f = np.exp(e.value)
-        factor_minus_one = s.elementwise(e, np.expm1(e.value), f, f, f)
+        # The factor is 1 / (1 + E / scale^2), for their sum E
+        e = s.linear(terms, m.crossing)
+        s2 = m.crossing_scale**2
+        f = 1 / (1 + e.value / s2)
+        factor_minus_one = s.elementwise(
+            e, f - 1, -(f**2) / s2, 2 * f**3 / s2**2, -6 * f**4 / s2**3
+        )
 
     ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
     # That takes the trailing-edge thickness as it is given.
