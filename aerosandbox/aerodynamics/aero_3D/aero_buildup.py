@@ -1066,6 +1066,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         if not wings:
             return None
         xyz_c, heights = xsecs.xyz_c, xsecs.height
+        # (A maximum over this fuselage's own cross-sections, DATCOM's d_max: a tie within one part stays exact, by Peter's
+        # ruling on exact distances at ties, 2026-12-27)
         height_max = np.max(heights)
         if pairs:
             roots, weights = [], []
@@ -1146,6 +1148,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             values = np.stack([yf, zf, xsecs.width * xsecs.height / 4], axis=1)
             fractions = fraction_between(x[:, None], xf[None, :-1], xf[None, 1:])
             yc, zc, R2 = (values[0][None, :] + fractions @ (values[1:] - values[:-1])).T
+            # (A maximum over this fuselage's own cross-sections: a tie within one part stays exact, by Peter's ruling on
+            # exact distances at ties, 2026-12-27)
             R2_max = np.max(values[:, 2])
             gap_squared = np.maximum(xf[0] - x, 0) ** 2 + np.maximum(x - xf[-1], 0) ** 2
             attachment = (1 - np.minimum(gap_squared / nonzero(R2_max), 1)) ** 2
