@@ -404,9 +404,9 @@ class _Taylor:
         t = self._times
         d2 = d3 = 0.0
         if self.order >= 2:
-            d2 = t(x.d2, dy) + t(x.d1 * x.d1, ddy)
+            d2 = t(x.d2, dy) + t(t(x.d1, x.d1), ddy)
         if self.order >= 3:
-            d3 = t(x.d3, dy) + 3 * t(x.d1 * x.d2, ddy) + (t(x.d1**3, dddy) if dddy is not None else 0.0)
+            d3 = t(x.d3, dy) + 3 * t(t(x.d1, x.d2), ddy) + (t(t(t(x.d1, x.d1), x.d1), dddy) if dddy is not None else 0.0)
         return _TaylorVariable(y, t(x.d1, dy), d2, d3)
 
     def multiply(self, x: _TaylorVariable, y: _TaylorVariable) -> _TaylorVariable:
@@ -474,8 +474,8 @@ def _run(
 ) -> tuple[_Variable, _Sweep]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
-    `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, the first and second
-    along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
+    `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
+    (1 to 3) along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
     outputs, s = _record(X, n, model_size, active, recorder(), pressures)

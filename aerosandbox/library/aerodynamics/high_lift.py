@@ -568,9 +568,9 @@ def _roots_in_unit_interval(q: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:
         for _ in range(3):  # Newton steps on the polynomial, which cost nothing next to a run of NeuralFoil
             value = sum(q[:, i, None] * t**i for i in range(d + 1))
             t = onp.clip(t - value / sum(i * q[:, i, None] * t ** (i - 1) for i in range(1, d + 1)), 0, 1)
-        value = sum(q[:, i, None] * t**i for i in range(d + 1))
-    scale = onp.abs(q).sum(axis=1, keepdims=True)
-    return t, (t > 0) & (t < 1) & (onp.abs(value) <= 1e3 * onp.finfo(float).eps * scale)
+    # No tolerance is needed for which are roots: they only give starts, from which each candidate climbs, so a spurious
+    # one costs a step at most
+    return t, (t > 0) & (t < 1)
 
 
 def _find_maximum_from_derivatives(
@@ -582,9 +582,10 @@ def _find_maximum_from_derivatives(
 
     The samples at whole degrees, with their slopes and curvatures, give the candidates (`_find_candidates()`, unless
     `codes` gives them). Each starts at its sample, or in an interval where the slope changes sign, at the first maximum of
-    the quintic through the values, slopes and curvatures at its ends, and also at its last one if it has two; and two more
-    climb from its ends, within it, starting halfway to that maximum, as two maxima can share the interval where the
-    quintic shows one. Halley steps on the slope then only climb: a trial where the lift is
+    the cubic through the values and slopes at its ends, and also at its last one if it has two; and two more climb from its
+    ends, starting halfway to that maximum, as two maxima can share the interval where the cubic shows one: the one from
+    the left end searches from the sample before the interval to its right end, and the one from the right end from its
+    left end to the sample after it. Halley steps on the slope then only climb: a trial where the lift is
     lower than at the best angle so far is not taken, and the next one is halfway from the best angle toward it, as is a
     step outside the angles where the lift rises (`low`) and falls (`high`), or where the curvature is not below zero. A
     candidate is done where the Newton step from its best angle has the maximum to the rounding of the lift (its error,
@@ -639,8 +640,8 @@ def _find_maximum_from_derivatives(
         better_end = onp.where(y1 > y0, 1.0, 0.0)
         first = onp.where(is_maximum.any(axis=1), onp.where(is_maximum, roots, onp.inf).min(axis=1), better_end)
         last = onp.where(is_maximum.any(axis=1), onp.where(is_maximum, roots, -onp.inf).max(axis=1), better_end)
-        # Two maxima can share an interval also where the quintic shows one: features finer than the samples, which their
-        # ends do not show (goe417a at Mach 0.6 near Re 609,500 has humps at 6.52 and 6.85 degrees, and the quintic from 6
+        # Two maxima can share an interval also where a polynomial through its ends shows one: features finer than the
+        # samples, which their ends do not show (goe417a at Mach 0.6 near Re 609,500 has humps at 6.52 and 6.85 degrees, and the quintic from 6
         # and 7 has one maximum and one change of the curvature's sign). So each interval also climbs from both its ends.
         from_ends = is_interval
         has_two = is_interval & (last > first)
@@ -652,7 +653,8 @@ def _find_maximum_from_derivatives(
         state = {
             "element": element[index],
             # The angles to search: the neighbouring intervals too, as a maximum that an `Opti` holds moves with the design;
-            # those from the ends search their interval only
+            # the one from the left end from the sample before the interval to its right end, the one from the right end from
+            # its left end to the sample after it
             "low": onp.where(kind == 3, k[index], onp.fmax(k[index] - 1, lowest)).astype(float),
             "high": onp.where(
                 kind == 2, j[index], onp.fmin(onp.where(is_interval[index], k[index] + 2, k[index] + 1), highest)
@@ -940,6 +942,10 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
     and second derivatives, and the first ones are those of the lift at that angle (the envelope theorem). Where the maximum
     is at 0 or 25 degrees, the angle stays there.
 
+    In an `Opti`, each evaluation starts from the angles of the last one (see `_find_maximum_from_derivatives()`). Where
+    the held candidates no longer hold the maxima at the current design, the result then depends on the path that led
+    there; `np.hold()` warns of that at the solution.
+
     `inputs` are the 18 Kulfan parameters, the rotation and scale of a normalized airfoil, the Reynolds numbers and the
     Mach numbers; `get_CL` gives the lift at angles, of these inputs.
     """
@@ -959,7 +965,11 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
         angle, _, memory["state"] = _find_maximum_from_derivatives(get_lift, n, codes, memory.get("state"))
         return angle
 
-    memory = {}  # The candidates' last angles, from which each evaluation of an `Opti` starts
+    # The candidates' last angles, from which each evaluation of an `Opti` starts. Where the held candidates no longer hold
+    # the maxima at the current design (the samples there would give other ones), the result then depends on the path that
+    # led there, as a candidate climbs to the nearest maximum in its window (sd7037 at Mach 0.3, from Re 3e5 to 5e4: 0.971
+    # warm, 1.101 from the samples); `np.hold()` warns of that at the solution.
+    memory = {}
 
     # The candidates for maxima: a choice from the values and slopes of the arrays themselves, so that in an `Opti` it is
     # held at the initial guess (and the `Opti` warns if it changed by the solution), not made anew in each evaluation

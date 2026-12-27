@@ -238,8 +238,8 @@ class _AirfoilStack(Airfoil):
 
     def _get_lift_with_derivatives(self, alpha_deg, Re, mach, **kwargs) -> tuple | None:
         """
-        For numbers: the lift coefficient of `get_aero_from_neuralfoil()`, and its first and second derivatives by the angle
-        of attack, from one run (see `KulfanAirfoil._get_lift_with_derivatives()`). None if some airfoils have their own
+        For numbers: the lift coefficient of `get_aero_from_neuralfoil()`, and its derivatives by the angle of attack up to
+        `order` (1 to 3, in `kwargs`; 2 by default), from one run (see `KulfanAirfoil._get_lift_with_derivatives()`). None if some airfoils have their own
         method.
         """
         if self._own_aerodynamics:

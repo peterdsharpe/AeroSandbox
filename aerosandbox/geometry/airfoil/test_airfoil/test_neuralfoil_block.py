@@ -311,6 +311,16 @@ def test_overflow_of_a_derivative():
         assert np.isfinite(d).all()
 
 
+def test_zero_rule_of_taylor():
+    """With the rule for zeros, as `_Jet`, a slope of 0 times an infinite curvature is 0 in the jets along one input too."""
+    jet = _neuralfoil_block._Taylor(zero_rule=True, order=3)
+    with np.errstate(invalid="ignore", over="ignore"):
+        for d2 in (np.inf, -np.inf):
+            x = _neuralfoil_block._TaylorVariable(np.array([[1.0]]), np.array([[0.0]]), np.array([[d2]]), np.array([[0.0]]))
+            y = jet.elementwise(x, np.array([[2.0]]), np.array([[0.0]]), np.array([[3.0]]), np.array([[4.0]]))
+            assert all(np.all(np.asarray(d) == 0) for d in (y.d1, y.d2, y.d3))
+
+
 def test_overflow_with_numbers():
     """There, the flow is all separated: the blend gives NeuralFoil's infinite CD a weight of exactly 0."""
     airfoil = asb.KulfanAirfoil(
