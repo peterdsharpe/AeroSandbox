@@ -658,10 +658,12 @@ class Fuselage(AeroSandboxObject):
         """
         xsecs = self._stack_xsecs()
         _, yg, zg = self._compute_frames()
+        widths: Any = xsecs.width  # Arrays, with a value for each cross-section
+        heights: Any = xsecs.height
         return straight_loft_moments(
             xsecs.xyz_c - xsecs.xyz_c[0],
-            yg * (xsecs.width / 2)[:, None],
-            zg * (xsecs.height / 2)[:, None],
+            yg * widths[:, None] / 2,
+            zg * heights[:, None] / 2,
             xsecs.shape * np.ones(len(self.xsecs)),
             include,
         )

@@ -1,13 +1,14 @@
 """The exact areas, volumes and moments of fuselages' superellipses (`aerosandbox.geometry._superellipse`)."""
 
 import math
+from typing import Any
 
 import numpy as onp
 import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.geometry._superellipse import beta, log_gamma
+from aerosandbox.geometry._superellipse import area_factor, beta, log_gamma
 
 SHAPES = [0.7, 1, 1.5, 2, 3, 10, 100]
 
@@ -27,9 +28,8 @@ def test_cross_sectional_area():
     for shape in [*SHAPES, 1000, math.inf]:
         exact = math.gamma(1 + 1 / shape) ** 2 / math.gamma(1 + 2 / shape)
         assert asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area() == pytest.approx(6 * exact, rel=1e-14)
-    shapes = onp.array(SHAPES)
     exact = [math.gamma(1 + 1 / s) ** 2 / math.gamma(1 + 2 / s) for s in SHAPES]
-    assert asb.FuselageXSec(width=1, height=1, shape=shapes).xsec_area() == pytest.approx(exact, rel=1e-14)
+    assert area_factor(onp.array(SHAPES)) == pytest.approx(exact, rel=1e-14)
 
 
 def _fuselage(shapes, tilt: bool = True, seed: int = 1) -> asb.Fuselage:
@@ -59,7 +59,9 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
     xsecs = fuselage._stack_xsecs()
     _, yg, zg = fuselage._compute_frames()
     C = xsecs.xyz_c - xsecs.xyz_c[0]
-    U, V = yg * (xsecs.width / 2)[:, None], zg * (xsecs.height / 2)[:, None]
+    widths: Any = xsecs.width
+    heights: Any = xsecs.height
+    U, V = yg * widths[:, None] / 2, zg * heights[:, None] / 2
     p = 2 / (xsecs.shape * onp.ones(len(fuselage.xsecs)))
     gauss, gauss_weights = onp.polynomial.legendre.leggauss(4)
     gauss, gauss_weights = (gauss + 1) / 2, gauss_weights / 2

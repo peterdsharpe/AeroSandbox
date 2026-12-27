@@ -342,12 +342,12 @@ def _mass_properties_of_loft(
     if volume_moments is None:
         volume = volume_weights * np.dot(r, normal, manual=True)
         volume_scale = np.sum(np.abs(volume))
-        volume_moments = [
+        volume_integrals = [
             np.sum(volume * moment) / (3 + degree)
             for moment, degree in zip(moments(r), [0, 1, 1, 1, 2, 2, 2, 2, 2, 2])
         ]
     else:
-        volume_moments, volume_scale = volume_moments
+        volume_integrals, volume_scale = volume_moments
     skin_moments = [np.sum(area * moment) for moment in moments(r)]
 
     line_moments = [0.0] * 10
@@ -359,11 +359,11 @@ def _mass_properties_of_loft(
                 line_moments[i] += weight * length * moment
 
     # The volume is positive, no matter in which direction the outlines and cross-sections run.
-    sign = np.where(volume_moments[0] < 0, -1, 1)
+    sign = np.where(volume_integrals[0] < 0, -1, 1)
 
     mass, *first_moments, xx, yy, zz, xy, yz, xz = [
         density * sign * v + areal_density * a + linear_density * l
-        for v, a, l in zip(volume_moments, skin_moments, line_moments)
+        for v, a, l in zip(volume_integrals, skin_moments, line_moments)
     ]
     # What the mass would be if no parts of the volume integral canceled, as they do for a flat plate
     mass_scale = (

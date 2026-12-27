@@ -93,10 +93,10 @@ def _of_numbers(function, *shapes: Any) -> Any:
         if shapes[0].ndim:
             flat = [_of_numbers(function, *values) for values in zip(*(s.ravel().tolist() for s in shapes))]
             return onp.reshape(flat, shapes[0].shape)
-        shapes = [float(s) for s in shapes]
-    key = (function, *shapes)
+    values = tuple(float(s) for s in shapes)
+    key = (function, *values)
     value = _KEPT.get(key)
-    return _kept(key, lambda: float(function(*map(_inverse, shapes)))) if value is None else value
+    return _kept(key, lambda: float(function(*map(_inverse, values)))) if value is None else value
 
 
 def _mixed_area(u0: Any, u1: Any) -> Any:
