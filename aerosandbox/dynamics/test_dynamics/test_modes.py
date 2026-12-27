@@ -655,6 +655,32 @@ def test_modes_are_nan_where_their_pairing_is_gone():
         assert (p, q) == pytest.approx((2, 5), rel=1e-4) or np.isnan(p)
 
 
+def test_modes_are_named_where_the_solver_starts():
+    """
+    As in a design whose trims get their initial guesses after the airplane is built: `get_modes()` names the modes at the
+    initial guess as it is then, not at the one that the formulas were made with, where the airplane was unstable and its
+    pairing is gone at the start (NaN there, so the solve stopped at once).
+    """
+    aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
+    aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
+    aero |= dict(CYr=0, Clr=0.107, Cnr=-0.125)
+    opti = asb.Opti()
+    stability = opti.variable(init_guess=-0.3)
+    Cma = -stability  # A formula, made at the initial guess of then: Cma = 0.3, unstable
+    opti.set_initial(stability, 0.683)
+    modes = asb.get_modes(
+        airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+        op_point=asb.OperatingPoint(velocity=53.6),
+        mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+        aero=aero | dict(Cma=Cma),
+    )
+    opti.minimize((stability - 0.5) ** 2)
+    opti.subject_to(modes["short_period"]["damping_ratio"] >= 0.3)
+    assert np.isfinite(opti.initial()(modes["short_period"]["damping_ratio"]))
+    sol = opti.solve(verbose=False)
+    assert sol(stability) == pytest.approx(0.5, abs=1e-6)
+
+
 def test_modes_without_inertia_raise_an_error():
     """These used to be NaN, with only NumPy's warnings about a division by zero."""
     inputs = make_random_airplanes(1)

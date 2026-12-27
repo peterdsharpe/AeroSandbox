@@ -1305,6 +1305,17 @@ def _hold_nowhere(decide, args, decision, message: str, same) -> None:
 hold: Callable[..., None] = _hold_nowhere
 
 
+def _no_start_values(args) -> list | None:
+    """
+    Return the values of the arrays `args` at the initial guess of the `Opti` that they belong to, as it is now, for
+    `_dispatch.hold()`, or None for those of `get_value()`. The optimization layer puts its own function here, as for `hold`.
+    """
+    return None
+
+
+start_values: Callable[..., list | None] = _no_start_values
+
+
 stop_derivatives = Operation(
     "stop_derivatives",
     lambda x: x,
