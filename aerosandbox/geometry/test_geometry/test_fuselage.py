@@ -531,3 +531,80 @@ def test_volume_and_wetted_area_match_mesh(seed):
     mesh = trimesh.Trimesh(points, faces)
     assert fuselage.volume() == pytest.approx(mesh.volume, rel=0.01)
     assert fuselage.area_wetted() == pytest.approx(mesh.area, rel=0.03)
+
+
+def test_smooth_loft_of_an_ellipsoid():
+    """
+    Through 7 sections of an ellipsoid of revolution, a smooth loft has a volume 12 times closer to the ellipsoid's
+    than a straight one, and a wetted area 7 times closer. They are the curve's: its pieces converge on them. The analyses see the
+    pieces, also of a mirror image on a turned frame.
+    """
+    from scipy.integrate import quad
+
+    a, b = 2.0, 0.4
+    x = np.array([-1.9, -1.4, -0.7, 0, 0.7, 1.4, 1.9])
+
+    def ellipsoid(loft):
+        return asb.Fuselage(
+            loft=loft,
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[xi, 0.0, 0.0], radius=b * (1 - (xi / a) ** 2) ** 0.5)
+                for xi in x
+            ],
+        )
+
+    smooth, straight = ellipsoid("smooth"), ellipsoid("straight")
+    volume = np.pi * b**2 * (x[-1] - x[0] - (x[-1] ** 3 - x[0] ** 3) / (3 * a**2))
+    radius = lambda x: b * (1 - (x / a) ** 2) ** 0.5
+    area = quad(
+        lambda x: 2 * np.pi * radius(x) * (1 + (b**2 * x / a**2 / radius(x)) ** 2) ** 0.5,
+        x[0],
+        x[-1],
+    )[0]
+    for method, exact, ratio in (("volume", volume, 12), ("area_wetted", area, 6)):
+        error = getattr(smooth, method)() - exact
+        assert abs(error) < abs(getattr(straight, method)() - exact) / ratio, method
+        errors = [
+            abs(getattr(smooth.subdivide_sections(k), method)() - exact - error)
+            for k in (8, 16)
+        ]
+        assert errors[0] / errors[1] == pytest.approx(4, rel=0.1), method
+    # The curve has a fixed normal and shape, so its volume is exact: the limit of the pieces' (by Richardson)
+    fine, finer = (smooth.subdivide_sections(k).volume() for k in (64, 128))
+    assert smooth.volume() == pytest.approx((4 * finer - fine) / 3, rel=1e-10)
+
+    moved = ellipsoid("smooth")
+    moved.symmetric = True
+    moved.frame = asb.Frame(xyz=[0, 2, 0], axis="z", angle_deg=10)
+    right, left = asb.Airplane(parts=[moved]).fuselages
+    assert len(right.xsecs) == 25 and right.volume() == pytest.approx(smooth.volume())
+    assert left.xsecs[3].xyz_c == pytest.approx(right.xsecs[3].xyz_c * [1, -1, 1])
+    with pytest.raises(NotImplementedError, match="subdivide_sections"):
+        smooth.signed_distance([0, 0, 0])
+
+
+def test_smooth_loft_behind_a_flat_nose():
+    """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, the same in every library."""
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+
+    def body(cap, length=2.0):
+        return asb.Fuselage(
+            loft="smooth",
+            xsecs=[
+                asb.FuselageXSec(xyz_c=np.array([x, 0.0, 0.0]) * length, radius=r)
+                for x, r in ((0, 0), (cap, 0.3), (0.3, 0.36), (0.6, 0.33), (1, 0.15))
+            ],
+        )
+
+    for cap in (0.0, 1e-3):
+        widths = [x.width for x in body(cap).subdivide_sections(8).xsecs]
+        assert max(widths) < 0.73 and min(widths) >= 0, cap
+        assert body(cap).volume() == pytest.approx(0.61, rel=0.01), cap
+    # The same where the length of the nose is not known in advance
+    volume = body(0.0).volume()
+    assert jax.jit(lambda length: body(0.0, length).volume())(2.0) == pytest.approx(volume, rel=1e-12)
+    opti = asb.Opti()
+    length = opti.variable(init_guess=2.0)
+    opti.subject_to(length == 2.0)
+    assert opti.solve(verbose=False)(body(0.0, length).volume()) == pytest.approx(volume, rel=1e-12)
