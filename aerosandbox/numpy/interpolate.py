@@ -89,7 +89,8 @@ def interpolate_cubic(
     """Interpolate with a cubic spline through some points.
 
     This gives the values of ``scipy.interpolate.CubicSpline(xp, fp, bc_type=bc_type)(x)``, but the
-    points may also be arrays of PyTorch or JAX.
+    points may also be arrays of PyTorch or JAX. In an `Opti`, and where JAX or PyTorch trace it, each point takes its piece
+    of the spline where it is, at each evaluation, so the result is exact there too, and C2 across the knots.
 
     Parameters
     ----------

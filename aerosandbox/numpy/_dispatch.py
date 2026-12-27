@@ -247,8 +247,9 @@ def hold(decide, *args, message: str, same=None):
     Return `decide(*values)`, with the values of the arrays `args` (`get_value()`): a discrete choice that depends on them, such
     as which way a wing runs, made once and held while an optimizer moves them, so that what it chooses has no jump (Peter
     Sharpe's rule, 2026-12-27). For unknowns of an `Opti`, these are the values at its initial guess as it is now (where the
-    solver would start), and the `Opti` warns before a solve if the initial guess changed since, so that the choice where
-    the solver starts is another one, and after a solve if the choice at the solution is another one; `message` says what
+    solver would start), and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the
+    choice where the solver starts is another one, and after a solve if the choice at the solution is another one. The same
+    choice of the same arrays, made again (a model built again), replaces the one before. `message` says what
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
     traces have no values: `decide()` then gets the arrays, and gives a formula.
     """

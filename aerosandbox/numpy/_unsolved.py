@@ -1213,13 +1213,14 @@ def _get_function(fn):
     return getattr(module, fn.__name__, fn)
 
 
-def evaluate(outputs, values: dict):
+def evaluate(outputs, values: dict, keep: bool = False):
     """
     Compute `outputs` again, with other values for some nodes, among them all inputs that this depends on.
 
-    The values can be arrays of any library. Those of PyTorch and JAX in the record stand for themselves.
+    The values can be arrays of any library. Those of PyTorch and JAX in the record stand for themselves. With `keep`,
+    `values` gets the values of the steps, too, for the next call.
     """
-    done = dict(values)
+    done = values if keep else dict(values)
 
     def get(x):
         return tree(lambda i: done[i] if type(i) is Node else i, node_of(x))

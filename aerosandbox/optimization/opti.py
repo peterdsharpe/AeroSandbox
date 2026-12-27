@@ -110,8 +110,11 @@ def _start_values(args) -> list | None:
     opti = get_opti(args)
     if opti is None:
         return None
+    # The values of all steps at the start, kept until it changes: the choices of a model share most of their steps
+    if opti._start_steps[0] != opti._changes_of_start:
+        opti._start_steps = opti._changes_of_start, dict(opti.initial().values)
     try:
-        return opti.initial()._get_numbers(list(args))
+        return _unsolved.evaluate(list(args), opti._start_steps[1], keep=True)
     except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
         return None  # Such as of bare symbols of CasADi: those of `get_value()`
 
@@ -630,6 +633,7 @@ class Opti:
         self._held: dict[tuple, list] = {}
         self._changes_of_start = 0  # How often the initial guess or a parameter changed
         self._start_changed_by: Literal["guess", "multistart"] = "guess"  # For the advice of `_check_held_at_start()`
+        self._start_steps: tuple[int, dict] = (-1, {})  # For `_start_values()`: (`_changes_of_start`, values by step)
 
     ### Primary Methods
 
@@ -1823,6 +1827,7 @@ class Opti:
             ):  # As the values of parameters, those of tensors can change until now
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
+        self._start_steps = (-1, {})  # Mostly for building: not kept in memory
         self._check_held_at_start(start, "parameters" if parameter_mapping else self._start_changed_by)
 
         on_iteration = None
