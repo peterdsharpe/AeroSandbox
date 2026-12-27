@@ -30,10 +30,16 @@ class _Libraries(dict):
                 self[cls] = "jax"
             elif "casadi" in packages:  # `Opti` turns these into its own arrays
                 self[cls] = "unsolved"
+        if self[cls] is None and not issubclass(cls, (list, tuple, dict)):  # Subclasses too, such as namedtuples
+            _plain.add(cls)
         return self[cls]
 
 
 _libraries = _Libraries()
+# The types that hold no array of another library and are no container, such as NumPy's arrays and plain numbers: those
+# that `_libraries` found to be of no library. (A library's own type is registered when it is defined, before any of its
+# arrays exists, so it never gets here.)
+_plain: set[type] = set()
 
 
 def library_of(x) -> str | None:
@@ -45,6 +51,8 @@ def library_of(x) -> str | None:
 
     For anything else, such as NumPy's arrays and plain numbers, this returns None.
     """
+    if type(x) in _plain:
+        return None
     if type(x) is dict:
         x = x.values()
     elif not isinstance(x, (list, tuple)):
@@ -81,6 +89,23 @@ def with_list_first(name: str, args: tuple, kwargs: dict) -> tuple:
 def _dispatch(function, path: str):
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
+        # NumPy's own arrays and numbers, also in a list (the first argument of `concatenate`), go to NumPy at once: the
+        # same as `library_of()` gives for them, in the time of a few set lookups, since most calls are on small arrays.
+        for x in args:
+            if type(x) not in _plain:
+                if type(x) is list or type(x) is tuple:
+                    for item in x:
+                        if type(item) not in _plain:
+                            break
+                    else:
+                        continue
+                break
+        else:
+            for x in kwargs.values():
+                if type(x) not in _plain:
+                    break
+            else:
+                return function(*args, **kwargs)
         library = library_of(args) or (library_of(kwargs) if kwargs else None)
         if library is None:
             return function(*args, **kwargs)

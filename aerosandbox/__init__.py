@@ -53,6 +53,7 @@ from aerosandbox.propulsion import (
     Propeller,
     PropellerXSec,
     BladeElementMomentum,
+    PropellerSlipstream,
 )
 from aerosandbox.dynamics import (
     DynamicsPointMass1DHorizontal,

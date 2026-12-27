@@ -144,7 +144,7 @@ for name, mode in modes.items():
     print(f"{name}: period {period}, {change} in {time:.2f} s")
 ```
 
-For the damping ratio, read `mode["damping_ratio"]`. Use `cruise.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, the modes are wrong.
+For the damping ratio, read `mode["damping_ratio"]`, and for the natural frequency of the phugoid, the short period, and the Dutch roll, `mode["natural_frequency"]` (rad/s). In an optimization, constrain these two, and the `"eigenvalue_real"` of the roll subsidence and the spiral: they are smooth, also where a mode starts or stops to oscillate. The eigenvalues of the others have a kink there, of infinite slope. Use `cruise.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, the modes are wrong.
 
 ```{python}
 #| label: fig-modes

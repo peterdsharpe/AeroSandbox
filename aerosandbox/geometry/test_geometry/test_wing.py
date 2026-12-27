@@ -384,6 +384,8 @@ def test_is_entirely_symmetric():
         (fin(y=0.1), False),
         (fin(twist=1), False),
         (fin(airfoil="naca2412"), False),
+        (fin(twist=asb.Opti().variable(init_guess=0.0)), False),  # Unknowns may make it so
+        (fin(y=asb.Opti().variable(init_guess=0.0)), False),
     ]:
         assert wing.is_entirely_symmetric() == is_symmetric
         assert asb.Airplane(wings=[fin(), wing]).is_entirely_symmetric() == is_symmetric

@@ -708,7 +708,8 @@ class Wing(AeroSandboxObject):
 
         To be totally symmetric, every xsec must have symmetric (or undeflected) control
         surfaces. If the wing itself is not mirrored (e.g., a vertical stabilizer), it must
-        also lie on the centerline, be untwisted, and have symmetric airfoils.
+        also lie on the centerline, be untwisted, and have symmetric airfoils. An unknown of an optimization counts as
+        asymmetric where it could make the wing so.
 
         Returns
         -------
@@ -718,16 +719,16 @@ class Wing(AeroSandboxObject):
         # Returns a boolean of whether the wing is totally symmetric (i.e.), every xsec has symmetric control surfaces.
         for xsec in self.xsecs:  # To be symmetric, all
             for surf in xsec.control_surfaces:
-                if not (surf.symmetric or surf.deflection_deg == 0):
+                if not (surf.symmetric or np.known_value(surf.deflection_deg) == 0):
                     return False
 
         if not self.symmetric:  # If the wing itself isn't mirrored (e.g., vertical stabilizer), check that it's symmetric
-            if self._x_axis is not None and not self._x_axis[1] == 0:
+            if self._x_axis is not None and not np.known_value(self._x_axis[1]) == 0:
                 return False  # A frame turned its chords out of the XZ plane
             for xsec in self.xsecs:
-                if not xsec.xyz_le[1] == 0:  # Surface has to be right on the centerline
+                if not np.known_value(xsec.xyz_le[1]) == 0:  # On the centerline
                     return False
-                if not xsec.twist_deg == 0:  # Surface has to be untwisted
+                if not np.known_value(xsec.twist_deg) == 0:  # Untwisted
                     return False
                 if not np.allclose(
                     xsec.airfoil.local_camber(), 0

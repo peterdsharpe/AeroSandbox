@@ -42,8 +42,10 @@ def _inviscid_span_efficiency(
     This is `e_theo` of Nita and Scholz (Eq. 36 and 37; see `oswalds_efficiency()`): the span efficiency from
     lifting-line theory. It leaves out their factor `k_e_D0`, which accounts for the growth of the viscous drag with
     lift. Use it when the profile drag is computed at the actual lift coefficient, as with NeuralFoil or XFoil.
+
+    For forward sweep, see `optimal_taper_ratio()`: against the vortex-lattice method, this is within -7% for taper
+    ratios of 0.4 and more and sweeps down to -20 degrees, and down to -17% at -30 degrees with a taper ratio of 0.2.
     """
-    sweep_deg = np.clip(sweep_deg, 0, 90)  # TODO input proper analytic continuation
 
     def f(
         taper,
@@ -56,7 +58,7 @@ def _inviscid_span_efficiency(
             + 0.0119
         )
 
-    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep_deg)
+    delta_lambda = -0.357 + optimal_taper_ratio(sweep_deg=sweep_deg)
     # Eq. 37 in Nita & Scholz.
     # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
     # A bit of thinking about this reveals that this omission must be erroneous.
@@ -154,7 +156,8 @@ def oswalds_efficiency(
 
     Implementation of Section 5 from the above paper.
 
-    Only valid for backwards-swept wings; i.e. 0 <= sweep_deg < 90.
+    The fit is for backwards-swept wings (0 <= sweep_deg < 90); forward sweep is an extrapolation, as in
+    `optimal_taper_ratio()`.
 
     Parameters
     ----------
@@ -225,7 +228,11 @@ def optimal_taper_ratio(
     Based on "Estimating the Oswald Factor from Basic Aircraft Geometrical Parameters"
     by M. Nita, D. Scholz; Hamburg Univ. of Applied Sciences, 2012.
 
-    Only valid for backwards-swept wings; i.e. 0 <= sweep_deg < 90.
+    The fit, 0.45 * exp(-0.0375 * sweep_deg), is for backwards-swept wings (0 <= sweep_deg < 90). For forward sweep, it
+    would grow without bound, and the span efficiency with it would fall far below that of the vortex-lattice method
+    (to a quarter at -30 degrees). There, this is its reflection about zero sweep, 0.45 * (2 - exp(0.0375 * sweep_deg)),
+    which has the same value and slope at zero sweep, so that the span efficiency has a continuous slope; it rises to
+    at most 0.9. This is an extrapolation from the backwards-swept fit.
 
     Parameters
     ----------
@@ -237,8 +244,17 @@ def optimal_taper_ratio(
     float
         Optimal taper ratio
     """
-    sweep_deg = np.clip(sweep_deg, 0, 90)  # TODO input proper analytic continuation
-    return 0.45 * np.exp(-0.0375 * sweep_deg)
+    is_forward = sweep_deg < 0
+    # Each branch gets only the sweeps that it takes, so that the other one cannot overflow
+    forward, aft = (
+        np.where(is_forward, sweep_deg, 0),
+        np.where(is_forward, 0, sweep_deg),
+    )
+    return 0.45 * np.where(
+        is_forward,
+        2 - np.exp(0.0375 * forward),
+        np.exp(-0.0375 * aft),
+    )  # Same value and slope at zero
 
 
 @renamed_arguments

@@ -71,7 +71,7 @@ The almost empty airplane has the higher load factor, and the full one has the h
 
 These are *limit loads*: the highest that you expect in service. The structure must hold 1.5 times as much, the *ultimate load*.
 
-`limit_load_factors()` in the same module gives the maneuvers alone, for the categories `"normal"`, `"utility"`, `"acrobatic"`, and `"commuter"`. For airliners, use the function of that name in `far_part_25`. It has no gusts, because their rules demand a dynamic analysis for them. All these load factors are smooth, so an optimizer can change the wing area and the load factor follows. Don't constrain `V_n_max` and `V_n_min`, the speeds at which the highest and lowest load factors occur: they jump.
+`limit_load_factors()` in the same module gives the maneuvers alone, for the categories `"normal"`, `"utility"`, `"acrobatic"`, and `"commuter"`. For airliners, use the function of that name in `far_part_25`. It has no gusts, because their rules demand a dynamic analysis for them. In an optimization in which the wing area or the mass can change, let the structure carry each entry of `envelope["n_max_cases"]` and `envelope["n_min_cases"]`: the load factors of the maneuvers and the gusts at each corner of the envelope, where it can be highest or lowest. Each is smooth and exact; which branch of the envelope it is on, such as whether stall limits it, is that at the initial guess. `n_max` and `n_min` are for reports and plots: they are smooth too, but only within 0.02 of the envelope. Don't constrain `V_n_max` and `V_n_min`, the speeds at which the highest and lowest load factors occur: they jump.
 
 ## Which material? {#sec-structures-sections}
 
@@ -139,15 +139,15 @@ The box and the I-beam have their material in the *caps*, far above and below th
 
 There is also `SkinSection`, for the skin of an airfoil or a part of it, such as a D-box (the closed nose of the wing in front of the spar). To combine it with a spar, add the stiffnesses. Each part then carries bending in proportion to its `EI`, and torsion in proportion to its `GJ`.
 
-All sections have `get_failure_indices()`. It takes the loads and returns a number for each way to fail, for strength and for buckling. Each number must be at most 1:
+All sections have `get_failure_indices()`. It takes the loads and returns the indices of each way to fail, for strength and for buckling: one for each case, that is, for each sign of each load (a moment that changes sign must be carried both ways) and each point of the section where the stress can be largest. The cases are along the last axis. Each index must be at most 1. Here are the worst cases:
 
 ```{python}
 indices = sections["box"].get_failure_indices(bending_moment=5000, shear=2000)
 for name, index in indices.items():
-    print(f"{name:20}{index:.2f}")
+    print(f"{name:20}{index.max():.2f}")
 ```
 
-All are below 1, so this box holds. To include a safety factor, multiply the loads by it.
+All are below 1, so this box holds. To include a safety factor, multiply the loads by it. In an optimization, constrain all cases, as below: each is smooth, while the worst case has a kink where a load changes sign.
 
 ## Size the spar
 
@@ -208,7 +208,7 @@ for name, color, x, z in [
     ("cap_buckling", "C3", 3.35, 0.8),
     ("web_buckling", "C1", 0.1, 1.05),
 ]:
-    ax[1].plot(y, indices[name], color=color)
+    ax[1].plot(y, np.max(indices[name], axis=-1), color=color)  # The worst case
     ax[1].text(x, z, name, color=color, weight="bold")
 ax[1].set_ylim(0, 1.2)
 ax[1].set_ylabel("Failure index [-]")

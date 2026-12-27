@@ -13,6 +13,14 @@ from aerosandbox.structures import (
 )
 from aerosandbox.structures.buckling import plate_buckling_critical_load
 
+
+def get_worst_cases(section, **loads):
+    """The failure index of the worst case, for each way to fail."""
+    return {
+        k: np.max(v, axis=-1) for k, v in section.get_failure_indices(**loads).items()
+    }
+
+
 aluminum = Material(
     elastic_modulus=71e9,
     shear_modulus=27e9,
@@ -36,7 +44,7 @@ def test_tube():
     )
     assert stresses["axial"] == pytest.approx(500 * 0.055 / I)
     assert stresses["shear"] == pytest.approx(700 * 0.055 / (2 * I))
-    indices = section.get_failure_indices(bending_moment=300, torque=700)
+    indices = get_worst_cases(section, bending_moment=300, torque=700)
     assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
     assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
 
@@ -234,33 +242,33 @@ def test_buckling_of_sections():
 
     # Bending up buckles a cap
     moment = 4 * unit_stress / b**2 * box.EI / 70e9 / (h / 2)
-    indices = box.get_failure_indices(bending_moment=moment)
+    indices = get_worst_cases(box, bending_moment=moment)
     assert indices["cap_buckling"] == pytest.approx(1)
 
     # Bending aft compresses a whole web
     moment = 4 * unit_stress / (h - 2 * t) ** 2 * box.EI_chordwise / 70e9 / (b / 2)
-    indices = box.get_failure_indices(chordwise_bending_moment=moment)
+    indices = get_worst_cases(box, chordwise_bending_moment=moment)
     assert indices["web_buckling"] == pytest.approx(1)
 
     # A torque shears the caps, which are wider than the webs
     shear_stress = 5.35 * unit_stress / b**2
     torque = shear_stress * 2 * t * (b - t) * (h - t)
-    indices = box.get_failure_indices(torque=torque)
+    indices = get_worst_cases(box, torque=torque)
     assert indices["cap_buckling"] == pytest.approx(1, rel=0.01)
 
     # A vertical force shears the web of an I-beam
     beam = IBeamSection(b, h, t, t, isotropic)
     force = 5.35 * unit_stress / (h - 2 * t) ** 2
     force /= beam.get_stresses(shear=1)["web_shear"]
-    indices = beam.get_failure_indices(shear=force)
+    indices = get_worst_cases(beam, shear=force)
     assert indices["web_buckling"] == pytest.approx(1, rel=0.01)
 
     # Compression counts linearly, but shear and bending with their squares (NASA TN D-8257, Eqs. 23 and 28)
     twist = dict(torque=0.5 * torque)
-    alone = box.get_failure_indices(**twist)["web_buckling"]
-    indices = box.get_failure_indices(chordwise_bending_moment=0.5 * moment, **twist)
+    alone = get_worst_cases(box, **twist)["web_buckling"]
+    indices = get_worst_cases(box, chordwise_bending_moment=0.5 * moment, **twist)
     assert indices["web_buckling"] == pytest.approx(0.5 + alone)
-    assert box.get_failure_indices(torque=torque)["web_buckling"] == pytest.approx(
+    assert get_worst_cases(box, torque=torque)["web_buckling"] == pytest.approx(
         4 * alone
     )
 
@@ -277,12 +285,12 @@ def test_buckling_of_tubes():
         tube = TubeSection(2 * r, t, isotropic)
         stress = gamma_term * 70e9 / r_over_t
         moment = stress / tube.get_stresses(bending_moment=1)["axial"]
-        indices = tube.get_failure_indices(bending_moment=moment)
+        indices = get_worst_cases(tube, bending_moment=moment)
         assert indices["buckling"] == pytest.approx(1, rel=5e-3)
 
         stress = 0.67 * 70e9 / (3 * np.sqrt(2) * 0.91**0.75) * r_over_t**-1.5
         torque = stress / tube.get_stresses(torque=1)["shear"]
-        indices = tube.get_failure_indices(torque=torque)
+        indices = get_worst_cases(tube, torque=torque)
         assert indices["buckling"] == pytest.approx(1, rel=1e-3)
 
 
@@ -324,6 +332,47 @@ def test_size_spar_in_optimization():
         opti.subject_to([index <= 1 for index in indices.values()])
         opti.minimize(np.trapezoid(section.mass_per_length, y))
         sol = opti.solve(verbose=False)
-        root_indices = {k: np.array(sol(v))[0] for k, v in indices.items()}
+        root_indices = {k: np.max(sol(v)[0]) for k, v in indices.items()}
         assert max(root_indices.values()) == pytest.approx(1, abs=1e-4)
         assert sol(t)[-1] == pytest.approx(0.3e-3, rel=1e-2)
+
+
+def test_failure_indices_are_smooth_where_a_load_changes_sign():
+    """
+    Each case of a failure index is smooth where a load changes sign, and the worst case is the
+    largest stress over the strength. A load and its opposite give the same cases.
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    skin = SkinSection(asb.Airfoil("naca2412"), 0.5, 1e-3, aluminum, 0.1, 0.4, 2e-3)
+    sections = [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        IBeamSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        skin,
+    ]
+    loads = dict(bending_moment=300, shear=200, torque=50, chordwise_bending_moment=100)
+    for section in sections:
+        indices = section.get_failure_indices(**loads)
+        stresses = section.get_stresses(**loads)
+        for stress in stresses.values():
+            assert np.ndim(stress) == 0
+        for key in loads:
+            opposite = section.get_failure_indices(**(loads | {key: -loads[key]}))
+            for name, cases in indices.items():
+                assert np.shape(cases) == (len(cases),)
+                assert sorted(opposite[name]) == pytest.approx(sorted(cases))
+
+            def get_cases(x, key=key):
+                return np.concatenate(
+                    list(section.get_failure_indices(**(loads | {key: x})).values())
+                )
+
+            left, right = jacobian_of(get_cases, -1e-6), jacobian_of(get_cases, 1e-6)
+            slope = np.max(get_cases(loads[key])) / loads[key]  # Of the cases' size
+            assert left == pytest.approx(right, abs=1e-6 * slope)
+
+    material = skin.material
+    assert np.max(skin.get_failure_indices(**loads)["shear_strength"]) == (
+        stresses["shear"] / material.shear_strength
+    )

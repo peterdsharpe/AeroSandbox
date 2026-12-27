@@ -45,14 +45,30 @@ def test_elliptic_fuselage():
     ],
 )
 def test_perimeter_of_superellipses(width, height, shape, perimeter):
-    """The formula in the code is a fit, within 1% of the exact perimeter. It also works on variables."""
+    """The formula in the code is a fit, within 0.1% of the exact perimeter. It also works on variables."""
     xsec = asb.FuselageXSec(width=width, height=height, shape=shape)
-    assert xsec.xsec_perimeter() == pytest.approx(perimeter, rel=0.01)
+    assert xsec.xsec_perimeter() == pytest.approx(perimeter, rel=1e-3)
 
     x = cas.MX.sym("x", 3)
     xsec = asb.FuselageXSec(width=x[0], height=x[1], shape=x[2])
     function = cas.Function("f", [x], [xsec.xsec_perimeter()])
-    assert float(function([width, height, shape])) == pytest.approx(perimeter, rel=0.01)
+    assert float(function([width, height, shape])) == pytest.approx(perimeter, rel=1e-3)
+
+
+def test_perimeter_is_smooth_where_width_and_height_are_equal():
+    """Its slope is continuous there: half of the perimeter over the width, by symmetry."""
+    h = 1e-7
+    for shape in (1.5, 2, 3, 10):
+        perimeter = [
+            asb.FuselageXSec(width=width, height=0.3, shape=shape).xsec_perimeter()
+            for width in (0.3 - h, 0.3, 0.3 + h)
+        ]
+        left, right = (
+            (perimeter[1] - perimeter[0]) / h,
+            (perimeter[2] - perimeter[1]) / h,
+        )
+        assert left == pytest.approx(right, rel=1e-5)
+        assert left == pytest.approx(perimeter[1] / 2 / 0.3, rel=1e-5)
 
 
 def test_points_on_the_surface():

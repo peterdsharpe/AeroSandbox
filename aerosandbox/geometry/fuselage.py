@@ -1438,74 +1438,49 @@ class FuselageXSec(AeroSandboxObject):
 
         ("Circumference" in the case of a circular cross-section.)
 
-        The computation method is a closed-form approximation for the perimeter of a
-        superellipse. The exact equation for the perimeter of a superellipse is quite long and
-        is not repeated here for brevity; a Google search will bring it up. More importantly,
-        this exact equation can only be represented as an infinite sum - not particularly
-        useful for fast computation.
+        The perimeter of a superellipse has no closed form. This is a fit of the exact one (within 0.09%, and 0.013% for
+        ellipses), of the form that Ramanujan found for ellipses: with h = ((width - height) / (width + height))^2,
 
-        We replace this exact equation with the following closed-form approximation obtained
-        from symbolic regression:
+            perimeter = (width + height) * (2 - c(s) * (1 - h) * (1 + h p(s)) / (1 + h q(s))),
 
-        Imagine a superellipse centered on the origin of a 2D plane. Now, imagine that the
-        superellipse is stretched such that the first quadrant (e.g., x>0, y>0) goes from
-        (1, 0) to (0, h). Assume it has shape parameter s (where, as a reminder, s=1 is a
-        diamond, s=2 is a circle, s=Inf is a square).
-
-        Then, the perimeter of that single quadrant is:
-
-            h + (((((s-0.88487077) * h + 0.2588574 / h) ^ exp(s / -0.90069205)) + h)
-            + 0.09919785) ^ (-1.4812293 / s)
-
-        See `AeroSandbox/studies/SuperellipseProperties` for details about how this was
-        obtained.
-
-        We can extrapolate from here to the general case of a superellipse, as shown in the
-        code below.
-
-        This approximation has the following properties:
-
-        * For the s=1 case (diamond), the error is +0.2%.
-
-        * For the s=2 case (circle), the error is -0.1%.
-
-        * In the s -> infinity limit (square), the error is +0.1%.
-
-        * These are for equal width and height. For other ratios, the error stays below 1%.
+        where s is the shape parameter, and c, p and q are rational functions of 1 / s. It is exact for a square (s =
+        Inf) and for a line (h = 1), and within 0.02% where the width and the height are equal. As a function of h, which
+        is smooth in the width and the height, it is smooth also where they are equal, as a fit to the larger of the two
+        divided by the smaller would not be. `AeroSandbox/studies/SuperellipseProperties/perimeter_smooth_fit.py` makes
+        the fit.
 
         Returns
         -------
         Scalar
             The perimeter of the FuselageXSec.
         """
-        width, height = self.width, self.height
-        perimeter = (
-            2 * self._nondim_quadrant_perimeter() * np.minimum(width, height)
-        )  # Not for a flat one. (For a point, this is right, and so is its derivative.)
-        is_vertical_line = np.logical_and(np.equal(width, 0), np.not_equal(height, 0))
-        is_horizontal_line = np.logical_and(np.equal(height, 0), np.not_equal(width, 0))
-        return np.where(
-            is_vertical_line,
-            2 * height,
-            np.where(is_horizontal_line, 2 * width, perimeter),
-        )
+        size, width, height = self._size_and_proportions()
+        return size * (width + height) * self._perimeter_shape_factor()
 
-    def _nondim_quadrant_perimeter(self):
-        """Return half of the perimeter, divided by the width or the height, whichever is smaller."""
-        s = self.shape
+    def _perimeter_shape_factor(self):
+        """Return the ratio of the perimeter to `width + height`; see `xsec_perimeter()`."""
         _, width, height = self._size_and_proportions()
-        h = 1 / np.minimum(width, height)
-        return h + (
-            ((((s - 0.88487077) * h + 0.2588574 / h) ** np.exp(s / -0.90069205)) + h)
-            + 0.09919785
-        ) ** (-1.4812293 / s)
+        h = ((width - height) / (width + height)) ** 2
+        u = 1 / self.shape
+        # How much a section with equal width and height lacks of a square's
+        corners = (
+            u
+            * (1.11199 + u * (3.61966 - 2.3236 * u))
+            / (1 + u * (3.79503 - 0.68424 * u))
+        )
+        p = -0.63933 + u * (1.66563 + u * (-3.56338 + 2.94016 * u))
+        q = -0.88516 + u * (1.52374 + u * (-2.30958 + 2.30421 * u))
+        return 2 - corners * (1 - h) * (1 + h * p) / (1 + h * q)
 
     def _area_over_perimeter(self):
         """Return the ratio of the area to the perimeter, also for a point, where both are zero."""
+        size, width, height = self._size_and_proportions()
         return (
-            np.maximum(self.width, self.height)
+            size
+            * width
+            * height
             * self._area_shape_factor()
-            / (2 * self._nondim_quadrant_perimeter())
+            / ((width + height) * self._perimeter_shape_factor())
         )
 
     def compute_frame(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

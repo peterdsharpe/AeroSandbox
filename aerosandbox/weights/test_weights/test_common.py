@@ -492,6 +492,13 @@ def _run_propeller():
     return analysis
 
 
+def _make_slipstream():
+    op_point = asb.OperatingPoint(velocity=10)
+    propeller = _make_propeller()
+    results = asb.BladeElementMomentum(propeller, op_point, rpm=6000, radial_resolution=5).run()
+    return asb.PropellerSlipstream(propeller, op_point, dict(results), n_terms=2)
+
+
 def _run(analysis_class, op_point=None, **kwargs):
     """
     Return an analysis that has its own results as an attribute.
@@ -604,6 +611,7 @@ _EXAMPLES = {
     ),
     "Polygon": lambda: _get_class("Polygon")([[0, 0], [1, 0], [0, 1]]),
     "Propeller": _make_propeller,
+    "PropellerSlipstream": _make_slipstream,
     "PropellerXSec": lambda: _make_propeller().xsecs[0],
     "Propulsor": lambda: asb.Propulsor(radius=2),
     "Frame": lambda: asb.Frame([1, 0, 0], axis="y", angle_deg=5, on=asb.On(1)),
@@ -655,6 +663,7 @@ _NOT_DATA = {
     "XFoil": "runs another program",
     "FittedModel": "contains a function",
     "Mission": "contains functions",
+    "BatteryCell": "contains functions (its open-circuit voltage)",
 }
 
 
