@@ -467,22 +467,28 @@ def _directivity_low(mach, theta_deg, phi_deg):
     ) ** 4
 
 
-def _directivities_from_direction(mach, direction):
+def _blended_sin_phi_squared(n_y, n_z):
+    """sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), blended with its mean, 1/2, within 1 degree of the chord line."""
+    transverse = n_y**2 + n_z**2
+    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
+    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
+    return beside * sin_phi_squared + (1 - beside) / 2
+
+
+def _directivities_from_direction(mach, direction, sin_phi_squared=None):
     """
     RP-1218 eqs. B1 and B2 in terms of the direction (n_x, n_y, n_z) to the observer in the section's axes: with
     cos(Theta_e) = n_x and sin(Phi_e)^2 = n_z^2 / (n_y^2 + n_z^2), 2 sin(Theta_e / 2)^2 sin(Phi_e)^2 = (1 - n_x)
     sin(Phi_e)^2, and (sin(Theta_e) sin(Phi_e))^2 = n_z^2. Only sin(Phi_e)^2 has no limit on the chord line (n_y = n_z =
     0), so within 1 degree of it (the width of the blends of regimes), it is blended with its mean over Phi_e, 1/2, by
-    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone.
+    the C-infinity step in the squared distance from the line: BPM's form exactly outside that cone. A given
+    `sin_phi_squared` replaces that blend.
     """
     n_x, n_y, n_z = direction
-    transverse = n_y**2 + n_z**2
-    beside = _smoothstep(transverse / np.radians(_REGIME_BLEND_DEG) ** 2)
-    sin_phi_squared = n_z**2 / np.where(transverse > 0, transverse, 1)
+    if sin_phi_squared is None:
+        sin_phi_squared = _blended_sin_phi_squared(n_y, n_z)
     high = (
-        (1 - n_x)
-        * (beside * sin_phi_squared + (1 - beside) / 2)
-        / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
+        (1 - n_x) * sin_phi_squared / ((1 + mach * n_x) * (1 + 0.2 * mach * n_x) ** 2)
     )
     low = n_z**2 / (1 + mach * n_x) ** 4
     return high, low
@@ -509,6 +515,7 @@ def airfoil_self_noise(
     trailing_edge_angle_deg: ArrayLike | None = None,
     speed_of_sound: ArrayLike = 340.46,
     kinematic_viscosity: ArrayLike = 1.4529e-5,
+    _sin_phi_squared: ArrayLike | None = None,
 ) -> dict[str, Any]:
     """
     Compute the broadband self-noise of an airfoil section in a uniform flow, in 1/3-octave bands at an observer.
@@ -694,8 +701,11 @@ def airfoil_self_noise(
         directivity_high = _directivity_high(mach, theta_deg, phi_deg)
         directivity_low = _directivity_low(mach, theta_deg, phi_deg)
     else:
+        # `_sin_phi_squared`, private, replaces the blended sin(Phi_e)^2 (`RotorNoise` gives it filtered in azimuth)
         directivity_high, directivity_low = _directivities_from_direction(
-            mach, tuple(map(np.adopt, direction))
+            mach,
+            tuple(map(np.adopt, direction)),
+            None if _sin_phi_squared is None else np.adopt(_sin_phi_squared),
         )
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2

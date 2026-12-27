@@ -222,7 +222,7 @@ Around its peak, from 3.15 to 12.5 kHz, the calculated broadband noise is within
 
 On such small rotors, BPM's model of stall shapes the result: at these Reynolds numbers, its stall angle is only 5 to 9 degrees, and more than half of the blade is near or past it, where separation noise replaces that of attached flow. `RotorNoise` gives BPM the angle from zero lift, from each airfoil's camber line, and warns when a section is near BPM's stall. BPM was fitted to NACA 0012 sections whose boundary layers were tripped with grit; on BPM's own measurements, NeuralFoil's boundary layers are about half as thick, which lowers the predictions.
 
-When only the tones matter, `broadband=False` skips the broadband noise, which takes most of the time. The broadband noise is summed over `azimuth_resolution=24` positions of a blade. That is accurate to about 0.1 dB in most places, but where a microphone's elevation is near the twist of the outer blade, it lies close to the extensions of the blades' chord lines, and single bands can be up to 2 dB off, and the overall level 0.2 dB: 256 positions bring both below 0.02 dB.
+When only the tones matter, `broadband=False` skips the broadband noise, which takes most of the time. The broadband noise is summed over `azimuth_resolution=16` positions of a blade, with the directivity's sharp factor, where a microphone lies close to the extension of a blade's chord line, integrated exactly between them: on two small rotors, in hover and in forward flight, every band is within 0.01 dB of the sum over 4,096 positions, and the overall level within 0.001 dB.
 
 ## A quieter rotor
 
