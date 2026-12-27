@@ -904,7 +904,7 @@ def test_root_of_a_turned_wing_with_variables():
         ).run()
         return [aero[key] for key in ("CL", "CY", "Cl", "Cn")]
 
-    angle = 2.29  # sin(angle) / 4 = 0.9993% of the root chord, and 1.05% of the chord at the middle of its first panel
+    angle = 2.29  # sin(angle) / 4 = 0.9993% of the root chord, just inside the 1% where the root is no end
     x = cas.MX.sym("x")
     function = cas.Function("run", [x], [cas.vertcat(*run(x))])
     assert function(angle).full()[:, 0] == pytest.approx(np.array(run(angle)), rel=1e-9)
