@@ -51,7 +51,7 @@ class WingStrips:
     fin_sidewash: Array
     body_crossflow: Array
 
-    def __init__(self, wings: list[Wing], end_plate_factors: list):
+    def __init__(self, wings: list[Wing], end_plate_factors: list, ends_outside: list | None = None):
         """
         Compute the geometry of the strips.
 
@@ -62,6 +62,8 @@ class WingStrips:
         end_plate_factors : list
             For each wing, the factor by which fuselages raise its effective aspect ratio [-]. Only used for wings that
             are not symmetric.
+        ends_outside : list, optional
+            For each wing, how far its first and last cross-sections lie outside of the fuselages (`AirplaneWake`), or None.
         """
         wings = [_split_middle_section(wing) for wing in wings]
         wing_properties = [
@@ -192,7 +194,7 @@ class WingStrips:
         )
 
         ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
-        self.wake = AirplaneWake(wings, wing_properties, strips, self.slices)
+        self.wake = AirplaneWake(wings, wing_properties, strips, self.slices, ends_outside=ends_outside)
         self.coupling = None
         if len(wings) > 1:
             # The wings' lifts change each other's angles of attack. With the lift slope of each strip, a * c / 2 per unit

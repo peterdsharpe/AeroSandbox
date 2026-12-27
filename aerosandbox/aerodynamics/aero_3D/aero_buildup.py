@@ -682,10 +682,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         Returns
         -------
-        (end_plate_factor, carried_over): the factor on the aspect ratio of the exposed fin, and for each fuselage, a tuple
+        (end_plate_factor, carried_over, ends_outside): the factor on the aspect ratio of the exposed fin; for each fuselage, a tuple
         (weight, y and z of its axis at the fin, y and z of the unit vector toward the tip, the height of the centroid of
         the part inside, the area of that part over the exposed area, k), from which `_get_wing_strips` makes the gain of
-        each strip, 1 + sum(weight (k (1 + carried) - 1)), and the correction of its moment.
+        each strip, 1 + sum(weight (k (1 + carried) - 1)), and the correction of its moment; and how far the first and
+        the last cross-sections of the fin lie outside of the fuselages (1 outside, 0 deep inside, `AirplaneWake`; also for a
+        wing given from tip to tip, whose ends are its tips).
         """
         xsecs_fin = wing.xsecs
         # The ends of the fin, from the leading edge along the untwisted chord (as the cross-sections are drawn)
@@ -701,6 +703,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         end_plate_factor = 1.0
         carried_over = []
+        ends_outside = [1.0, 1.0]  # Of the first and last cross-sections
         for xsecs in fuselage_xsecs:
             # Interpolate the center (y, z) and the size of the fuselage at the mid-chord of both ends of the fin
             x, y, z = xsecs.xyz_c.T
@@ -750,6 +753,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             radius = square_root(
                 (width / 2 * along_width) ** 2 + (height / 2 * along_height) ** 2
             ) / nonzero(tip_distance)
+
+            def radius_at(values: Array) -> Array:
+                """The extent of the fuselage toward the tip, at the cross-section of one end of the fin."""
+                _, _, w, h, *up_here = values
+                if xsecs.xyz_up is None:
+                    a_w, a_h = dy, dz
+                else:
+                    n = nonzero(square_root(up_here[0] ** 2 + up_here[1] ** 2))
+                    a_w, a_h = dy * up_here[1] / n - dz * up_here[0] / n, dy * up_here[0] / n + dz * up_here[1] / n
+                return square_root((w / 2 * a_w) ** 2 + (h / 2 * a_h) ** 2) / nonzero(tip_distance)
             radius_max = np.max(
                 (xsecs.width**2 * along_widths**2 + xsecs.height**2 * along_heights**2)
                 ** 0.5
@@ -763,6 +776,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 + np.maximum(root[0] - x[-1], 0) ** 2
             )
             weight = (1 - np.minimum(gap_squared / nonzero(radius_max) ** 2, 1)) ** 2
+            # How deep each end of the fin lies inside of the fuselage: smoothstep(1 - d / r) of its distance d from the
+            # axis and the fuselage's extent r there, 0 on the surface and beyond, and fading ahead of the nose and behind
+            # the tail as the attachment does (`AirplaneWake`: a junction with another wing there is the fuselage's)
+            for e, (m, a) in enumerate(zip(mid, at_end)):
+                off_ends = np.maximum(x[0] - m[0], 0) ** 2 + np.maximum(m[0] - x[-1], 0) ** 2
+                along = (1 - np.minimum(off_ends / nonzero(radius_max) ** 2, 1)) ** 2
+                depth = 1 - square_root(distances[e]) / nonzero(radius_at(a))
+                ends_outside[e] = ends_outside[e] * (1 - along * _smoothstep(depth))
 
             # The panel extended to the axis, with the chord extrapolated linearly
             exposed_span = nonzero(tip_distance - root_distance)
@@ -813,7 +834,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                  datcom * (area / exposed_area - 1), k)
             )
 
-        return end_plate_factor, carried_over
+        return end_plate_factor, carried_over, ends_outside
 
     def wing_aerodynamics(
         self,
@@ -860,12 +881,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # A wing given from tip to tip counts as a wing on both sides, by `_is_wing_on_both_sides`, and the rest as a fin.
         fins = [None if wing.symmetric else self._fins_on_fuselages(wing, fuselage_xsecs) for wing in wings]
         strips = WingStrips(
-            wings, end_plate_factors=[None if fin is None else fin[0] for fin in fins]
+            wings,
+            end_plate_factors=[None if fin is None else fin[0] for fin in fins],
+            ends_outside=[None if fin is None else fin[2] for fin in fins],
         )
         # `WingStrips` weighs the end plate of a wing from tip to tip by itself; here, the lift carried over and the sidewash.
         fins = [
             fin if fin is None or wing._has_two_halves() is False
-            else (fin[0], [(weight * (1 - _is_wing_on_both_sides(wing)), *rest) for weight, *rest in fin[1]])
+            else (fin[0], [(weight * (1 - _is_wing_on_both_sides(wing)), *rest) for weight, *rest in fin[1]], fin[2])
             for fin, wing in zip(fins, wings)
         ]
         # The gain of the lift of each strip of a fin, with the lift of its part inside of the fuselage carried over. That
@@ -1375,6 +1398,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             velocity_from_wings_g = (
                 velocity_from_wings_g + np.reshape(wash, -1, order="F")[:, None] * zg
             )
+            if wake.cross is not None:
+                # The load that joined wings induce on each other (the tail's reaction to a fin's side force), from the
+                # flow at the strips that the airfoils see below (`AirplaneWake`: thin-airfoil strip loads of its y and z
+                # components), as the normal velocity that gives it with each strip's own 3D factor: 2D circulation /
+                # (pi c), the inverse of Gamma = pi c V alpha. (The coupled circulation above estimates the velocities on
+                # other wings; it is no estimate of a strip's own load: behind a wing in a roll, it had the tail's
+                # antisymmetric load reversed.)
+                flow = vel_vector_g + velocity_from_wings_g + velocity_of_rate_at_three_quarter_chord
+                induced = influence(wake.cross[0], flow[:, 1]) + influence(wake.cross[1], flow[:, 2])
+                velocity_from_wings_g = velocity_from_wings_g + (
+                    angle_like(induced) / (np.pi * of_strips(strips.chord))
+                )[:, None] * zg
         airfoil_aero = analyze_airfoils(velocity_from_wings_g, analyze)
 
         ##### Go to dimensional quantities using the area.
