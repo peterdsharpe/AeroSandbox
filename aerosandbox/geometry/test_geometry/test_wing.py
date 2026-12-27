@@ -1185,6 +1185,17 @@ def test_folds_beside_a_sharp_kink():
     )
     assert np.all(np.isfinite(margins)) and np.all(margins > 0)
 
+    ### The cheap test that spares most wings the margins passes no section that folds
+    from aerosandbox.geometry.wing import _cannot_fold
+
+    for wing, folds in ((winglet(0.02), [False, True, False]), (winglet(0.1), [False, False, False])):
+        xyz_le, xg, _, zg = wing._skin_frames()
+        directions, has_span = wing._get_span_directions()
+        args = (has_span, xyz_le, xg, zg, directions, stack_attribute(wing.xsecs, "chord"), wing._outline_coordinates())
+        assert list(_fold_margins(*args) <= 0) == folds
+        assert not np.any(_cannot_fold(*args) & np.array(folds))
+    assert np.all(_cannot_fold(*args))  # The unfolded winglet: no margins needed
+
     ### Decided at the initial guess of an optimization
     opti = asb.Opti()
     with pytest.raises(ValueError, match="section 1 "):
