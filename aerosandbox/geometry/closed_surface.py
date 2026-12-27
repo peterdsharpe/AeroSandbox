@@ -2,11 +2,13 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as onp
 from scipy.spatial import cKDTree
 
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.geometry.common import square_root
+from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -51,6 +53,11 @@ class ClosedSurface:
         self._skins = [faces for faces, _ in skins]
         self._point_functions = [get_points for _, get_points in skins]
         self._join(airplane)
+        self._bases = [  # Fuselages that end in a flat base, where the numbers are known
+            fuselage.name or "(no name)"
+            for fuselage in airplane.fuselages
+            if any(np.known_value(fuselage.xsecs[i].xsec_area()) for i in (0, -1))
+        ]
 
     def _join(self, airplane: "Airplane") -> None:
         """Join the skins of the parts, and find the formula of each point."""
@@ -62,6 +69,17 @@ class ClosedSurface:
         starts = np.cumsum([0] + [len(p) for p in x])
         x = np.concatenate(x)
         tolerance = 1e-10 * np.max(np.ptp(x, axis=0))  # For rounding errors
+        mirrored = cKDTree(x).query(x * [1, -1, 1])[0]  # Fuselages, too
+        known = [  # Fuselages that unknowns can't move sideways
+            np.known_value(xsec.xyz_c[1]) is not None
+            for fuselage in airplane.fuselages
+            for xsec in fuselage.xsecs
+        ]
+        self._symmetric = (
+            airplane.is_entirely_symmetric()
+            and all(known)
+            and bool(np.max(mirrored) < 10 * tolerance)
+        )
 
         ### Join them
         solids, faces_of_parts, ids, flat = [], [], {}, []
@@ -223,6 +241,147 @@ class ClosedSurface:
         """Return the volume inside the surface [m^3]. Exact for the triangles."""
         corners = self.points[self.faces[:, 0]]
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6
+
+    def area_series(
+        self, mach: float, roll_angles_deg: ArrayLike, n_terms: int
+    ) -> tuple[Array, Array, Array]:
+        """
+        Return the sine series of the area distribution of each equivalent body of the supersonic area rule.
+
+        At the roll angle theta, the Mach planes are X = x - beta * (y * cos(theta) + z * sin(theta)) = constant, with
+        beta = sqrt(mach^2 - 1). The equivalent body's area S(X) is the area of the cut of the surface by such a plane,
+        projected on the y-z plane (Lomax, NACA RM A55A18, 1955). With X = X0 + (L / 2) * (1 - cos(phi)), the series is
+        dS/dX = sum over n of A_n * sin(n * phi), as in `wave_drag_area_from_series()`.
+
+        No cuts are made: each A_n is an integral over the triangles, by the divergence theorem, and exact for them. X0
+        and X0 + L are smooth bounds of the points' X (log-sum-exp, a bit beyond them; any interval that holds the
+        surface gives the same drag), so the coefficients are smooth functions of the points.
+
+        Parameters
+        ----------
+        mach : float
+            The Mach number, 1 or more: a number, as in `wave_drag_area()`.
+        roll_angles_deg : ArrayLike
+            The roll angles theta of the Mach planes [deg]. At 0, the planes are inclined along y; at 90, along z.
+        n_terms : int
+            The number of terms of each series.
+
+        Returns
+        -------
+        tuple[Array, Array, Array]
+            The coefficients A_1 to A_N, an array of (roll angles, n_terms) [m]; and X0 and L for each roll angle [m].
+        """
+        if mach < 1:
+            raise ValueError("The area rule is for Mach numbers of 1 and more.")
+        theta = onp.radians(onp.atleast_1d(onp.asarray(roll_angles_deg, dtype=float)))
+        beta = onp.sqrt(mach**2 - 1)
+        directions = onp.stack(
+            [onp.ones_like(theta), -beta * onp.cos(theta), -beta * onp.sin(theta)],
+            axis=1,
+        )  # Of X, for each roll angle
+        # The ends: smooth bounds of X, as sharp as the series resolves near them, about L / n_terms^2
+        along = np.sum(self.points[:, None, :] * directions, axis=2)
+        spread = np.mean((along - np.mean(along, axis=0)) ** 2, axis=0) ** 0.5
+        softness = spread / n_terms**2
+        start = -np.softmax(-along, softness=softness, axis=0)
+        length = np.softmax(along, softness=softness, axis=0) - start
+        tau = 1 - 2 * (along - start) / length  # From 1 to -1
+
+        # The mean of U_{n-1}(tau) over each triangle is 2 G[tau_a, tau_b, tau_c], a divided difference of G, where
+        # G'' = U_{n-1}: G = (T_{n+1} / (n + 1) - T_{n-1} / (n - 1)) / (2 n). The divided differences of the Chebyshev
+        # polynomials T_k follow from theirs, T_{k+1} = 2 tau T_k - T_{k-1}, with Leibniz's rule: exact, also where
+        # corners have the same tau.
+        tau_a, tau_b, tau_c = (tau[self.faces[:, i]] for i in range(3))
+        normals = _get_normals(self.points, self.faces)[:, :1]  # x-components
+        a, b, c = [1, tau_c], [0, 1], [0, 0]  # T_k[tau_c], T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]
+        means = [np.sum(normals * onp.ones(len(theta)), axis=0)]  # Of U_0 = 1
+        for k in range(1, n_terms + 1):
+            c_before = c[0]  # Of T_{k-1}
+            a, b, c = (
+                [a[1], 2 * tau_c * a[1] - a[0]],
+                [b[1], 2 * (tau_b * b[1] + a[1]) - b[0]],
+                [c[1], 2 * (tau_a * c[1] + b[1]) - c[0]],
+            )  # Now of T_k and T_{k+1}
+            if k >= 2:
+                mean = (c[1] / (k + 1) - c_before / (k - 1)) / k  # Of U_{k-1}
+                means.append(np.sum(normals * mean, axis=0))
+        coefficients = -2 / (np.pi * length[:, None]) * np.stack(means, axis=1)
+        return coefficients, start, length
+
+    def wave_drag_area(
+        self, mach: float, *, n_roll_angles: int = 16, n_terms: int = 64
+    ) -> Array:
+        """
+        Return the zero-lift wave drag area D/q of the airplane, by the supersonic area rule [m^2].
+
+        For each roll angle, the equivalent body has the areas of the cuts by Mach planes (see `area_series()`), and the
+        drag of slender-body theory, `wave_drag_area_from_series()`. The drag is their mean over the roll angles (Lomax,
+        NACA RM A55A18, 1955; Harris, NASA TM X-947, 1964), by the midpoint rule, from -90 to 90 degrees. For an
+        airplane that is not symmetric (by `Airplane.is_entirely_symmetric()`, and its fuselages), the mean is over the
+        whole circle, with twice as many angles. Overlapping parts count once, since the surface is their union.
+
+        It is a smooth function of the points, with exact derivatives, so it can be the objective of an optimization:
+        then make a new surface from the solution and solve again, as for `area()`. It costs about n_roll_angles *
+        n_terms passes over the triangles: about 1 s for 20,000 triangles at the defaults, with NumPy. Under automatic
+        differentiation, memory is about 3 * n_terms * triangles * roll angles numbers (0.5 GB with PyTorch at 20,000
+        triangles and the defaults), so in an `Opti` problem, use a few thousand triangles. With fewer triangles, the
+        surface has less volume, and so less drag: 11% less with 2,000 than with 50,000 triangles for a delta-wing
+        airplane. Whether the airplane is symmetric is judged when the surface is made, and holds for other points of
+        the same surface, too.
+
+        It leaves out the drag due to lift, friction, and the air that flows through nacelles (they count as solid).
+        Against wind-tunnel data for bodies of fineness ratio 7 to 13 (Harris and Landrum, NASA TN D-3163, 1965), it is
+        within 10% at Mach 1.2, 20% to 30% too high at Mach 2, and up to 2.5 times too high at Mach 4 for fineness 7
+        (`studies/WaveDragAreaRule/tn_d3163.py`): linear theory needs beta * diameter / length to be small, and a nose
+        blunter than the Mach cone makes it worse.
+
+        - A flat base, such as a fuselage that ends in a cross-section with an area, counts as a sudden closure: an
+          infinite drag at Mach 1, growing as n_terms^4, and several times the drag of the body above it (a
+          Haack-Adams body of fineness ratio 10 with a base of 53% of its largest area: D / (q A_max) = 1.12 at Mach
+          1.2 and 0.22 at Mach 2, against 0.056 and 0.054 with the base left out). So close fuselages to a point, or
+          leave the base out, as the study above does. It warns of such fuselages.
+        - Blunt edges where the flow normal to them is supersonic, such as the round leading edge and the blunt
+          trailing edge of a straight wing of a NACA airfoil, have an infinite drag in this theory: there, the drag
+          grows with `n_terms` without converging. So does it at Mach 1, by the kinks of the fuselages'
+          cross-sections.
+        - Edges near the Mach cone converge slowly in `n_terms`, such as a fin's leading edge at the Mach angle.
+
+        Parameters
+        ----------
+        mach : float
+            The Mach number, 1 or more: a number, not an unknown of an optimization, as the drag has an infinite
+            slope by the Mach number at 1 (it depends on beta = sqrt(mach^2 - 1)). At Mach 1, this is the transonic
+            area rule, with all roll angles alike.
+        n_roll_angles : int
+            The number of roll angles from -90 to 90 degrees. A resolution, whose default comes from a convergence test
+            (`studies/WaveDragAreaRule/convergence.py`): 16 angles are within 0.7% of 64 for a delta-wing airplane, and
+            a body needs 1. A straight wing with supersonic edges needs many more: the drag has a peak, about chord /
+            (beta * span) wide, where the Mach planes contain an edge, and converges as 1 / n_roll_angles.
+        n_terms : int
+            The number of terms of each series. A resolution, whose default comes from the same convergence test: 64
+            terms give 0.6% less drag than 128 for a Sears-Haack body at Mach 1.5 and 2, and 1% to 5% less for a
+            delta-wing airplane from Mach 1.2 to 2; 64 and not 128, because the cases where 64 falls short converge so
+            slowly that 128 does too (the delta at Mach 1.6, whose fin's leading edge is near the Mach cone: 10% less
+            than 1024 terms with 64, 6% with 128). Fewer terms give less drag. The drag with half as many terms
+            estimates the error only when such differences shrink with n_terms; where each doubling adds about the
+            same, the series does not converge: check with `n_terms=256`.
+
+        Returns
+        -------
+        Array
+            The drag area D/q [m^2]. To get the drag force, multiply by the dynamic pressure.
+        """
+        from aerosandbox.library.aerodynamics.transonic import wave_drag_area_from_series
+
+        if self._bases:
+            message = "These fuselages end in a flat base, which counts as a sudden closure, with far too much wave drag: "
+            warnings.warn(message + ", ".join(self._bases), stacklevel=2)
+        if self._symmetric:  # Then D(theta) = D(180 deg - theta)
+            angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
+        else:
+            angles = -90 + (onp.arange(2 * n_roll_angles) + 0.5) * 180 / n_roll_angles
+        coefficients = self.area_series(mach, angles, n_terms)[0]
+        return np.mean(wave_drag_area_from_series(coefficients))
 
     def export(self, filename: Path | str) -> None:
         """

@@ -224,6 +224,7 @@ reference:
             - library.aerodynamics.transonic.approximate_CD_wave
             - library.aerodynamics.transonic.sears_haack_drag
             - library.aerodynamics.transonic.sears_haack_drag_from_volume
+            - library.aerodynamics.transonic.wave_drag_area_from_series
         - kind: page
           path: library.aerodynamics.components
           summary: {name: library.aerodynamics.components, desc: "Drag of small parts: linkages, gaps, rivets and joints."}
