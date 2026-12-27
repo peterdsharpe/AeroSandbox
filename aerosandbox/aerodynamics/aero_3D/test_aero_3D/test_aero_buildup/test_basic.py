@@ -3033,6 +3033,32 @@ def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
     assert second[0] / second[1] == pytest.approx(4, abs=0.2)
 
 
+def test_drag_slope_of_twin_fins_between_the_vertices_of_their_tail():
+    """
+    Twin fins on a tail behind a wing, between the tail's vertices 4 and 6 (at sin(k pi / 16)): the tail has a vertex at
+    each fin's root by two layouts blended (`trefftz_wake._tee_layouts`), whose other vertices now stretch with it
+    (`_stretched`). The drag rises with the fins' y there, converged (the tail's 64 panels per side: dCD/dy +1.1e-4,
+    +1.6e-4 and +2.6e-4 at 0.75, 0.8 and 0.85). Before, a moved vertex alone made the two layouts differ by O(1 / N): the
+    slope was -1.7e-4, -1.4e-4 and -1.3e-5 there, with a bump of +2.3e-3 between (a false local minimum of the drag in
+    every interval, at any number of panels).
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CD(y_fin):
+        wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[-2.5, y, 0.2], chord=0.6, airfoil=asb.Airfoil("naca2412")) for y in (0, 1.5)])
+        tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+        fins = [
+            asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, side * y_fin, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, side * y_fin, 0.6], chord=0.35, airfoil=airfoil)])
+            for side in (1, -1)
+        ]
+        airplane = asb.Airplane(wings=[wing, tail, *fins], xyz_ref=[-2.2, 0, 0], s_ref=1.8, c_ref=0.6, b_ref=3.0)
+        return asb.AeroBuildup(airplane, op).run()["CD"]
+
+    for y_fin in (0.75, 0.8, 0.85):
+        assert (CD(y_fin + 1e-5) - CD(y_fin - 1e-5)) / 2e-5 > 0
+
+
 def _dihedral_tail_and_fins(dihedral_deg, ys):
     """A tail with dihedral and fins on it at each of `ys`, each fin's root on the tail."""
     airfoil = asb.Airfoil("naca0010")

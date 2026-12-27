@@ -119,6 +119,25 @@ def _stack(values: list, like: Array) -> Array:
     return np.concatenate([np.reshape(v + 0 * like, (1,)) for v in values])
 
 
+def _stretched(u: onp.ndarray, moves: dict, fixed: list) -> Array:
+    """
+    The angles u (uniform, n + 1 of them) with the vertices `moves` (index -> angle) moved there, and the others between
+    each two of these and of the vertices `fixed` (the ends) stretched linearly in their index between them: so the
+    panels on both sides of a moved vertex change their widths by a factor 1 + O(1 / n), never one panel by up to half
+    its width. (With one moved vertex alone, the panels next to it were up to 1.5 and 0.5 times their width, on the
+    side that the vertex came from, and the induced drag and lift had an error of the first order in the panels'
+    width, of opposite sign in the two layouts of a T: the blend of the layouts then gave a bump in the slope at
+    every vertex the T crossed, of the same size at any n.)
+    """
+    like = next(iter(moves.values()))
+    anchors = sorted(set(fixed) | set(moves))
+    value = lambda a: moves[a] if a in moves else u[a]
+    out = []
+    for a, b in zip(anchors[:-1], anchors[1:]):
+        out += [value(a) + (j - a) / (b - a) * (value(b) - value(a)) for j in range(a, b)]
+    return _stack(out + [value(anchors[-1])], like=like)
+
+
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
     """The n x len(indices) matrix that puts a vector at the given indices of a vector of length n."""
     P = onp.zeros((n, len(indices)))
@@ -191,8 +210,8 @@ class _WingPanels:
             u = u_0 = onp.linspace(0, 1, n + 1)
             middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
             if tee:  # Vertices at a T, at these angles u (`_tee_layouts`; formulas of the geometry, which may be variables)
-                angles = dict(tee)
-                u = _stack([angles.get(index, u[index]) for index in range(n + 1)], like=next(iter(angles.values())))
+                halves_middle = [n // 2] if (not wing.symmetric and may_have_two_halves) else []
+                u = _stretched(u, dict(tee), [0, n] + halves_middle)
             middle_u = (u[1:] + u[:-1]) / 2
             fractions, middle_fractions = spacing(u), spacing(middle_u)
             k = n
@@ -280,7 +299,7 @@ class _WingPanels:
                     spacing_of = both_ends
                 plain_spacing = True
                 if i in moved:
-                    at = _stack([moved[i].get(v, angles[v]) for v in range(m + 1)], like=next(iter(moved[i].values())))
+                    at = _stretched(angles, moved[i], [0, m])
                     t, t_middle = spacing_of(at), spacing_of((at[1:] + at[:-1]) / 2)
                 else:
                     t, t_middle = spacing_of(angles), spacing_of(angles_middle)
@@ -1281,10 +1300,14 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     other wing's trailing vortices there meet a vertex and none passes close by a collocation point (a near-singular load,
     which jumped with the number of panels). The panels of a wing come from N panels per side, uniform in an angle u; the
     end is at u_f, between the vertices k and k + 1 (x = N u_f - k in [0, 1)). Two layouts, each with one vertex moved to
-    u_f, blended by w = S(3 x - 1) with S the C-infinity `_flat_step`: vertex k moved for x <= 2/3, vertex k + 1 moved for
-    x >= 1/3. At x = 0 and 1 a moved vertex is where it was, and the layout that has weight on both sides of that point is
-    the same there (vertex k moved, from both intervals): so the results are C-infinity in where the end is, and no panel
-    is narrower than a third of its width. Next to an end of the wing (its tip, or one side's root of a symmetric wing),
+    u_f and the vertices between it and the ends stretched linearly (`_stretched`), blended by w = S(x) with S the
+    C-infinity `_flat_step`, or by w = S(3 x - 1) where vertex k or k + 1 is next to an end (vertex k moved for x <= 2/3,
+    vertex k + 1 for x >= 1/3). At x = 0 and 1 a moved vertex is where it was, and the layout that has weight on both
+    sides of that point is the same there (vertex k moved, from both intervals): so the results are C-infinity in where
+    the end is. (The two layouts' results differ by the discretization: by O(1 / N^2) with the stretch, which the blend's
+    slope, O(N), turns into a swing of the slope of O(1 / N) across each interval; with one vertex moved alone they
+    differed by O(1 / N), and the swing, a false local minimum of the drag at every interval, did not shrink with N.)
+    Next to an end of the wing (its tip, or one side's root of a symmetric wing),
     which stays, today's layout takes the place of a move, for x <= 1/6 next to the first end (w = S(6 x - 1)) and
     x >= 5/6 next to the last (w = S(6 x - 4)), with the end's trailing vortex at that end in the wing's own equations and
     the wing's at the end in the other's (`_tees_at_vertices`): a moved vertex would leave a narrow panel there, and a
@@ -1302,10 +1325,11 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     The structure (which end, on which wing, on which of its panels, in which interval k) is decided from the values: in
     an optimization, from the initial guess, and it holds (as `Wing._span_sign`). The place u_f, x and w follow the
     geometry by formulas, so that a model with variables gives the same results as with their values. A moved vertex
-    moves by T (1 - S(6 |d| - 5)) of the way to u_f, with T the T's weight (how far the end is on the wing, `_junctions`)
-    and d = N u_f - (its own index): all the way wherever its layout has weight (|d| <= 5/6) and the end is on the wing,
-    and not at all from a panel away, where an optimizer may take the end, or where the end leaves the wing (as its
-    vortices move by T, `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width, and the
+    moves by T (1 - S(6 |d| / D - 5)) of the way to u_f, with T the T's weight (how far the end is on the wing,
+    `_junctions`), d = N u_f - (its own index) and D the number of panels between it and the nearer end: all the way
+    wherever its layout has weight (|d| <= 1, or 5/6 next to an end) and the end is on the wing, and not at all from D
+    panels away, where an optimizer may take the end, or where the end leaves the wing (as its vortices move by T,
+    `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width, and the
     results are C-infinity where an end leaves the wing (T is C-infinity, and 0 with all its derivatives there). A T is
     left out only where its weight is known to be 0.
 
@@ -1315,7 +1339,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     and their ends (both drawings of twin fins on a symmetric tail are one T; the others keep today's layout, with their
     vortices moved onto the wing's vertices): a choice by where the T's are (the nearest to the wing's first vertex)
     would switch where two of them pass each other, or mirror each other as twin fins drawn as two wings do, and the
-    results would kink there. Only for today's (plain) panels. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
+    results would kink there. The split panels of a wing that folds (a vertex at every cross-section) get the same, in
+    the section of the T, with the section's own spacing. Without values (a bare symbol of CasADi, or JAX's tracing), an end off the
     plane of symmetry keeps today's layout.
     """
     panels = plain.panels
@@ -1376,7 +1401,9 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                 x = n * u_f - k
 
                 def move(v: int, u_f=u_f, weight=weight, section=section) -> tuple[dict, tuple]:
-                    u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) - 5)) * (u_f - v / n)  # (Of a side, from the root)
+                    # (Of a side, from the root.) The guard: all the way within 5/6 of the panels between the vertex and
+                    # the nearer end, back from there to that end, where the panels next to the end would vanish
+                    u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) / min(v, n - v) - 5)) * (u_f - v / n)
                     if split:
                         return {i: [((section, v), u)]}, ()
                     return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ()
@@ -1386,7 +1413,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                 elif k == n - 1:
                     layouts = (move(n - 1), ({}, (i,)), _flat_step(6 * x - 4))
                 else:
-                    layouts = (move(k), move(k + 1), _flat_step(3 * x - 1))
+                    # Over the whole interval, where neither vertex is next to an end (its guard holds it for a panel)
+                    layouts = (move(k), move(k + 1), _flat_step(x) if 2 <= k <= n - 3 else _flat_step(3 * x - 1))
                 candidates.append((float(np.get_value(weight)) > 0, layouts))
         if candidates:  # The first with weight (in an optimization: at its initial guess), if any, else the first
             tees.append(max(candidates, key=lambda c: c[0])[1])
