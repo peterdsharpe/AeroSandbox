@@ -12,7 +12,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as anp
-from aerosandbox.geometry.airfoil import _neuralfoil_block
+from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
 from aerosandbox.optimization import _block
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
@@ -309,7 +309,15 @@ def test_optimization(monkeypatch):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
 
 
-def test_needs_neuralfoil_with_its_steps(monkeypatch):
+@pytest.fixture
+def judge_again():
+    """Judge the version of NeuralFoil again, before and after the test."""
+    kulfan_airfoil._judge_neuralfoil.cache_clear()
+    yield
+    kulfan_airfoil._judge_neuralfoil.cache_clear()
+
+
+def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again):
     """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5: an older one fails clearly."""
     monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
     monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
@@ -317,6 +325,44 @@ def test_needs_neuralfoil_with_its_steps(monkeypatch):
         importlib.import_module(_neuralfoil_block.__name__)
     with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):  # Analyses, too
         asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.5"):  # A copy without its version: by its steps
+        kulfan_airfoil._judge_neuralfoil("unknown")
+
+
+@pytest.mark.parametrize(
+    "version, runs_steps",
+    [("0.4.5", True), ("0.4.12", True), ("unknown", True), ("0.5.0", False), ("0.5.0rc1", False), ("1.0", False)],
+)
+def test_version_of_neuralfoil(version, runs_steps, judge_again):
+    """NeuralFoil keeps the protocol of its block steps through 0.4.x."""
+    assert kulfan_airfoil._judge_neuralfoil(version) is runs_steps
+
+
+def test_neuralfoil_0_5_uses_its_own_formulas(monkeypatch, judge_again):
+    """From NeuralFoil 0.5 on, whose block steps may change, NeuralFoil's own formulas give the same results."""
+    opti, alpha, _, aero = make_problem()
+    alpha_opt = opti.solve(verbose=False)(alpha)
+
+    def get_CL(alpha):
+        return asb.KulfanAirfoil("e387").get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=1e6, model_size="xsmall"
+        )["CL"]
+
+    CL_a = anp.gradient_of(get_CL, 3.0)  # Numbers with derivatives
+
+    def refuse(*args):
+        raise AssertionError("the block")
+
+    monkeypatch.setattr(neuralfoil, "__version__", "0.5.0")
+    monkeypatch.setattr(_neuralfoil_block, "_run", refuse)
+    kulfan_airfoil._warn_of_neuralfoil_without_block.cache_clear()
+    with pytest.warns(UserWarning, match="newer than this AeroSandbox"):
+        opti, alpha, _, aero = make_problem()
+    assert not _neuralfoil_block.is_in_graph(opti.f)
+    assert opti.solve(verbose=False)(alpha) == pytest.approx(alpha_opt, rel=1e-7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # None for numbers
+        assert anp.gradient_of(get_CL, 3.0) == pytest.approx(CL_a, rel=1e-12)
 
 
 def test_threads():
