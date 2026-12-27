@@ -401,14 +401,16 @@ def test_wings_drawn_as_two_panels(AnalysisClass):
         for s in (True, False)
     ]
     aero, aero_of_panels = symmetric.run(), panels.run()
+    # To 1e-6: the two panels are joined to each other in both directions, and the smooth combination of the two
+    # (`_either()`) differs from the joint of a symmetric wing with its mirror image by about that much
     for key in ("CL", "CD", "Cm", "CY", "Cl", "Cn"):
-        assert aero_of_panels[key] == pytest.approx(aero[key], rel=1e-9, abs=1e-12)
+        assert aero_of_panels[key] == pytest.approx(aero[key], rel=1e-5, abs=1e-12)
     for wing, side, panel in [(0, "left", 1), (1, "right", 2)]:
         loads = symmetric.get_spanwise_loads(wing, side, include_stall_margin=True)
         of_panel = panels.get_spanwise_loads(panel, include_stall_margin=True)
         for key in ("CL", "bending_moment", "stall_margin"):
-            assert np.array(of_panel[key]) == pytest.approx(
-                np.array(loads[key]), rel=1e-9, abs=1e-12
+            assert np.array(of_panel[key]) == pytest.approx(  # To 2e-5 at the root strip, by the same
+                np.array(loads[key]), rel=1e-4, abs=1e-12
             )
 
 
@@ -1048,8 +1050,9 @@ def test_strut_to_the_tip_of_a_wing():
 
     CL = get_CL(0)
     assert CL == pytest.approx(get_CL(0, spanwise_resolution=16), rel=0.03)
+    # The joint fades smoothly as the gap opens: by 0.6% in CL at 3 cm, 7.5% of the strut's chord
     for distance_from_tip in (0.002, 0.01, 0.03):
-        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.005)
+        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.008)
 
 
 def test_swept_winglet_as_a_wing_of_its_own():

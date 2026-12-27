@@ -524,12 +524,13 @@ def test_gap_between_a_wing_and_its_winglet():
     assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
 
 
-def test_joint_holds_in_an_optimization():
+def test_joint_is_smooth():
     """
-    How well a winglet is joined to the wing is decided at the initial guess, and holds while the optimizer moves it
-    (Peter Sharpe's rule, 2026-12-27). So the drag has no kink where the winglet's chord stops overlapping the tip's
-    by 10% (its slope by x jumped there from 0.0017 to 0.0032).
+    How well a winglet is joined to the wing changes smoothly with the geometry, and its derivatives are exact in an
+    optimization and in PyTorch: as the winglet's chord stops overlapping the tip's by 10%, too, where the slope of the drag by
+    x had a kink (0.0017 on one side, 0.0032 on the other).
     """
+    torch = pytest.importorskip("torch")
 
     def get_drag(x):
         return _run_wings(
@@ -537,12 +538,15 @@ def test_joint_holds_in_an_optimization():
             [(x, 4, 0, 0.4), (x + 0.6, 4.1, 0.8, 0.3)],
         )["CD"]
 
-    slopes = []
-    for x0 in (1.16 - 1e-5, 1.16 + 1e-5):
+    step = 1e-6
+    for x0 in (1.16 - 1e-4, 1.16, 1.16 + 1e-4):
+        expected = (get_drag(x0 + step) - get_drag(x0 - step)) / (2 * step)
         opti = asb.Opti()
         x = opti.variable(init_guess=x0)
-        slopes.append(opti.debug.value(np.gradient_of(get_drag, x)))
-    assert slopes[0] == pytest.approx(slopes[1], rel=0.02)
+        assert opti.debug.value(np.gradient_of(get_drag, x)) == pytest.approx(expected, rel=1e-4)
+        x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_drag(x), x)
+        assert float(slope) == pytest.approx(expected, rel=1e-4)
 
 
 def test_fin_slides_along_a_wing():

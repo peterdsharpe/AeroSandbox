@@ -2,6 +2,22 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 
 
+def _smooth_step(q: Vectorizable) -> Vectorizable:
+    """
+    Return the smooth step S(q) = 1 / (1 + exp(1 / q - 1 / (1 - q))): 0 up to q = 0, 1 from q = 1 on, and in between, a
+    rise whose value and derivatives all meet those of the two sides, so that it has no kink (it is infinitely
+    differentiable, though not analytic). S(q) + S(1 - q) = 1, so its mean between 0 and 1 is 1/2, as for a straight
+    ramp.
+    """
+    inside = (q > 0) & (q < 1)
+    q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
+    # In a form whose exponentials can underflow, but not overflow
+    lower = np.exp(-1 / q_inside)
+    return np.where(
+        inside, lower / (lower + np.exp(-1 / (1 - q_inside))), np.where(q > 0, 1, 0)
+    )
+
+
 def _get_solid_core_factor(
     distance_squared: Vectorizable,
     radius: Vectorizable | tuple[Vectorizable, ...],
@@ -10,7 +26,7 @@ def _get_solid_core_factor(
     Compute by what factor a core reduces the velocity that a vortex induces, at some distance from the vortex.
 
     With q = distance^2 / radius^2, the factor is the smooth step S(q) = 1 / (1 + exp(1 / q - 1 / (1 - q))) within the
-    core (0 < q < 1), 0 on its axis, and exactly 1 outside of it, so that nothing changes there: outside of the core,
+    core (0 < q < 1, see `_smooth_step()`), 0 on its axis, and exactly 1 outside of it, so that nothing changes there: outside of the core,
     all is as with a core that rotates like a solid body (a Rankine vortex), whose factor is min(q, 1). That one has a
     kink at the edge of the core, where the slope of the velocity jumps, which misleads an optimizer as a vortex of
     another wing passes a control point. S has no kink: at both ends, all of its derivatives vanish, so the factor is
@@ -23,14 +39,7 @@ def _get_solid_core_factor(
     """
     product = 1
     for r in radius if isinstance(radius, tuple) else (radius,):
-        q = np.multiply(distance_squared, 1 / r**2)
-        inside = (q > 0) & (q < 1)
-        q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
-        # 1 - S(q), in a form whose exponentials can underflow, but not overflow
-        outer = np.exp(-1 / (1 - q_inside))
-        product = product * np.where(
-            inside, outer / (np.exp(-1 / q_inside) + outer), np.where(q > 0, 0, 1)
-        )
+        product = product * (1 - _smooth_step(np.multiply(distance_squared, 1 / r**2)))
     return 1 - product
 
 

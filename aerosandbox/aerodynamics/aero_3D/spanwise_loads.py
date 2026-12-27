@@ -20,13 +20,13 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _smooth_step,
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _find_nearby_parts_of_lifting_lines,
     _get_positions_along_wings,
-    _hold,
     _straighten_lifting_line,
 )
 from aerosandbox.common import get_numbers
@@ -55,8 +55,13 @@ def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable
     Get where the sections of a wing (1 in `sides`) and of its mirror image (-1) lie.
 
     Each is a tuple with the leading edge (x, y, z) and the chord at both cross-sections: 8 numbers [m]. As in
-    `Wing.mesh_thin_surface()`, sections without span are left out.
+    `Wing.mesh_thin_surface()`, sections without span are left out, and so are the mirror images of sections that lie
+    on the plane of symmetry, such as those of a fin, which are the sections themselves.
     """
+
+    def is_on_plane(i: int) -> bool:
+        return all(_coincide((xsec.xyz_le[1],), (0,)) for xsec in wing.xsecs[i : i + 2])
+
     return [
         tuple(
             quantity
@@ -70,8 +75,19 @@ def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable
         )
         for side in sides
         for i in range(len(wing.xsecs) - 1)
-        if wing._section_has_span(i)
+        if wing._section_has_span(i) and not (side == -1 and is_on_plane(i))
     ]
+
+
+def _either(values) -> Vectorizable:
+    """
+    Combine numbers from 0 to 1, such as how close a place is to each section of a wing, into how close it is to any:
+    1 minus the product of 1 minus each. This is at least their maximum, and smooth where two of them cross.
+    """
+    product = 1
+    for value in values:
+        product = product * (1 - value)
+    return 1 - product
 
 
 def _get_closeness(
@@ -82,8 +98,11 @@ def _get_closeness(
     """
     Get how close a place is to a wing, from 0 to 1.
 
-    This is 1 if the place is on the wing, 0.37 at a gap of 5% of the chord, and 0.02 at 10%. So it has no jumps, which
-    would mislead an optimizer.
+    This is 1 if the place is on the wing, 0.37 at a gap of 5% of the chord of the place, and 0.02 at 10%. It has no
+    jumps, and no kinks where the chords barely overlap or two sections are about as close, which would mislead an
+    optimizer: the gap is the exact distance, whose square is smooth up to its first derivatives, the overlap of the
+    chords rises by the smooth step `_smooth_step()`, and the sections combine by `_either()`. (Where the chords barely
+    overlap, the slope still has a kink as the place passes the end of a section, as the closest point does.)
 
     Parameters
     ----------
@@ -92,8 +111,8 @@ def _get_closeness(
     sections : list[tuple[Vectorizable, ...]]
         The sections of the wing, from `_get_sections()`.
     compare_chords : bool
-        If True, the two chords must overlap, too. If False, this looks along the x-axis, and only sees the gap in the
-        y-z plane.
+        If True, the two chords must overlap, too, by 10% of their harmonic mean or more for a closeness of 1. If False,
+        this looks along the x-axis, and only sees the gap in the y-z plane.
     """
     if not sections:
         return 0.0
@@ -106,14 +125,15 @@ def _get_closeness(
     t = np.clip(((y - y_a) * dy + (z - z_a) * dz) / (dy**2 + dz**2), 0, 1)
     gap_squared = (y - y_a - t * dy) ** 2 + (z - z_a - t * dz) ** 2
 
-    chord_there = chord_a + t * (chord_b - chord_a)
-    smaller_chord = np.minimum(chord, chord_there) + 1e-6  # [m]
-    closeness = np.exp(-gap_squared / (0.05 * smaller_chord) ** 2)
+    closeness = np.exp(-gap_squared / (0.05 * chord + 1e-6) ** 2)
     if compare_chords:
         x_there = x_a + t * (x_b - x_a)
+        chord_there = chord_a + t * (chord_b - chord_a)
+        # About the smaller chord, but smooth: where the ends of the chords meet, the overlap is 5 times as much or more
+        harmonic_mean = 2 * chord * chord_there / (chord + chord_there + 1e-12) + 1e-6  # [m]
         overlap = np.minimum(x + chord, x_there + chord_there) - np.maximum(x, x_there)
-        closeness = closeness * np.clip(10 * overlap / smaller_chord, 0, 1)
-    return np.max(closeness)
+        closeness = closeness * _smooth_step(10 * overlap / harmonic_mean)
+    return _either(closeness[i] for i in range(len(sections)))
 
 
 def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
@@ -311,8 +331,8 @@ class _SpanwiseLoads:
         other wing. But it is not if the first wing also runs along the other one from there, such as a strake and a
         wing that both start at the root. These two only overlap.
 
-        How well they are joined is a decision about the layout: in an optimization, it comes from the initial guess, and
-        holds while the optimizer moves the geometry (`_hold()`).
+        So how well it is joined is how close the end is to the other wing, times how far the place further along it is
+        (`_get_closeness()`): smooth, so that the results have no jumps or kinks as the geometry changes.
         """
         self._strips = {}
         self._strip_centers = {}
@@ -330,17 +350,12 @@ class _SpanwiseLoads:
                     (
                         end,
                         further,
-                        _hold(
-                            np.array(
-                                [
-                                    np.maximum(
-                                        _get_closeness(end, sections)
-                                        - _get_closeness(further, sections, False),
-                                        0,
-                                    )
-                                    for sections in others
-                                ]
-                            )
+                        np.array(
+                            [
+                                _get_closeness(end, sections)
+                                * (1 - _get_closeness(further, sections, False))
+                                for sections in others
+                            ]
                         ),
                     )
                     for end, further in _get_ends(wing)
@@ -372,7 +387,11 @@ class _SpanwiseLoads:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
             self._strip_centers[wing_index, side] = _compute_strip_centers(
-                widths, [np.max(joined) for *_, joined in self._joints[wing_index]]
+                widths,
+                [
+                    _either(joined[j] for j in range(np.length(joined)))
+                    for *_, joined in self._joints[wing_index]
+                ],
             )
 
     def _get_positions_along_lifting_lines(
@@ -442,13 +461,13 @@ class _SpanwiseLoads:
         joints = np.array(
             [
                 [
-                    1.0 if i == j else np.max(np.array([x[j] for *_, x in ends]))
+                    1.0 if i == j else _either(x[j] for *_, x in ends)
                     for j in range(len(self._joints))
                 ]
                 for i, ends in enumerate(self._joints)
             ]
         )
-        return np.maximum(joints, joints.T)
+        return _either([joints, joints.T])  # Smooth where both are joined to each other
 
     def _get_solid_core_radii(self, spans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """

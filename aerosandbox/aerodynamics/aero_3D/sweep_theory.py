@@ -13,9 +13,9 @@ def _wide(array):
 
 def _hold(x):
     """
-    Return the values of `x`, for a decision about the layout of the wings, such as which ones are joined: from the
-    initial guess in an optimization, so that the decision holds while the optimizer moves the geometry, and the results
-    do not jump or kink as it changes (Peter Sharpe's rule, 2026-12-27; see `Wing._span_sign()`). Arrays that JAX
+    Return the values of `x`, for a decision about the layout of the wings, such as whether a joint is like that of a
+    strut or of a winglet: from the initial guess in an optimization, so that the decision holds while the optimizer
+    moves the geometry, and the results do not jump or kink as it changes (Peter Sharpe's rule, 2026-12-27; see `Wing._span_sign()`). Arrays that JAX
     traces, whose values are not known yet, stay what they are: a formula.
     """
     value = np.get_value(x)
@@ -182,7 +182,7 @@ def _find_nearby_parts_of_lifting_lines(
     joints : list[tuple]
         The ends of the wings that may be joined to another wing. Each is a tuple of the index of the wing, the
         (y, z) coordinates of its end [m], the direction (y, z) from there into the wing, its chord there [m], and how
-        well it is joined to each of the wings, from 0 to 1 (numbers, unless JAX traces them: see `_hold()`).
+        well it is joined to each of the wings, from 0 to 1.
     wake_direction : np.ndarray
         The direction of the trailing vortices: a unit vector in geometry axes.
 
