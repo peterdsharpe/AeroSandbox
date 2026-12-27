@@ -413,6 +413,34 @@ class _Taylor2:
         return _Taylor2((top + onp.log(total)) * softness, d1 * softness, d2 * softness, d3 * softness)
 
 
+def _buffet_mach(Cpmin_0: _Taylor2, Cp_crest_0: _Taylor2) -> _Taylor2:
+    """The Mach number of buffet in `KulfanAirfoil._get_lift_with_derivatives()`, from the incompressible pressures."""
+    T = _Taylor2
+    n = len(Cpmin_0.value)
+    zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+    Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
+    Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
+
+    def get_sonic_mach(Cp_0):
+        return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
+
+    mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+    mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
+    mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
+    return -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+
+
+@functools.lru_cache(maxsize=64)
+def _buffet_mach_without_suction(n: int) -> _Taylor2:
+    """`_buffet_mach()` of n points without suction (where the pressures are left out), the same for every airfoil and
+    angle: so computed once for each n, in read-only arrays."""
+    zeros = [onp.zeros(n) for _ in range(4)]
+    result = _buffet_mach(_Taylor2(*zeros), _Taylor2(*zeros))
+    for x in (result.value, result.d1, result.d2, result.d3):
+        x.setflags(write=False)
+    return result
+
+
 class KulfanAirfoil(Airfoil):
     """
     An airfoil defined parametrically, using Kulfan (CST) parameters rather than coordinates.
@@ -777,25 +805,14 @@ class KulfanAirfoil(Airfoil):
         is_separated = T.softmax(a - 20, -20 - a, 1.0) * (1 / 3)
         weight = (is_separated.tanh() + 1) * 0.5  # Of `np.blend()`
         CL = CL_if_separated * weight + CL * (1 - weight)
+        ### Compressibility
         if not include_pressures:  # Then the buffet factor does not depend on the angle
-            Cpmin_0 = Cp_crest_0 = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
+            mach_buffet = _buffet_mach_without_suction(n)
         else:
             Cp_if_separated = -1 - 0.5 * sin * sin
             Cpmin_0 = Cp_if_separated * weight + Cpmin_0 * (1 - weight)
             Cp_crest_0 = Cp_if_separated * weight + Cp_crest_0 * (1 - weight)
-
-        ### Compressibility
-        zero = T(onp.zeros(n), onp.zeros(n), onp.zeros(n), onp.zeros(n))
-        Cpmin_0 = -T.softmax(-Cpmin_0, zero, 0.001)
-        Cp_crest_0 = -T.softmax(-Cp_crest_0, zero, 0.001)
-
-        def get_sonic_mach(Cp_0):
-            return (1.011571026701678 - Cp_0 + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343) ** -0.5504677038358711
-
-        mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
-        mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0 * Cpmin_0) ** 0.5)) ** 0.5
-        mach_dd = -T.softmax(-mach_dd_crest, -mach_vacuum, 0.02)
-        mach_buffet = -T.softmax(-(mach_dd + 0.10), -(mach_vacuum * (1 + mach_vacuum**4)), 0.02)
+            mach_buffet = _buffet_mach(Cpmin_0, Cp_crest_0)
         beta_squared_ideal = 1 - mach**2
         beta = (
             np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0
