@@ -23,13 +23,18 @@ gives NaN instead of inf.
 """
 
 import collections
+import ctypes
 import functools
+import importlib
 import itertools
 import math
 import operator
+import os
+import threading
+import time
 import warnings
 import weakref
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 import casadi as cas
 import numpy as np
@@ -43,24 +48,111 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
     cas.GlobalOptions.setNumpyMode(-1)
 
 
-def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
-    """
-    Return the options for CasADi's Jacobian of g by x: use the mode of differentiation that needs fewer directions.
+# Steps whose derivatives by an argument are constant. If it is a single number and the other one a vector, CasADi up to 3.8.2
+# gets them wrong in reverse mode with several directions (see `_spread()`).
+WRONG_WITH_ONE_NUMBER = {getattr(cas, f"OP_{name}") for name in "ADD SUB FMOD REMAINDER IF_ELSE_ZERO".split()}
 
-    Reverse mode takes one direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number`
-    wrong: only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
-    Forward mode is right, and faster with several directions, up to twice for `AeroBuildup` at many operating points.
 
-    Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+def _has_steps_with_one_number(expression: cas.MX) -> bool:
+    """Return whether an expression has such steps: not from the translation, but from a graph of CasADi of the user."""
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    for k in range(f.n_instructions()):
+        if f.instruction_id(k) in WRONG_WITH_ONE_NUMBER:
+            step = f.instruction_MX(k)
+            x, y = step.dep(0), step.dep(1)
+            n_x, n_y = x.numel(), y.numel()
+            if n_x != n_y and not (x if n_x == 1 else y).is_constant():
+                return True
+    return False
+
+
+def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     """
-    # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
-    # a direction costs twice as much in reverse mode.
-    entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
-    forward = np.max(_to_numpy(cas.sum2(entries)), initial=0)
-    reverse = np.max(_to_numpy(cas.sum1(entries)), initial=0)
-    if forward <= 2 * reverse:
-        return {"helper_options": {"ad_weight": 0}}
-    return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
+    Return the Jacobian of some columns, one below the other, by x: in one mode, or with the rows with the most entries in
+    reverse mode and the others in forward mode.
+
+    CasADi takes one mode for all rows, with one direction for each group of columns that share no row (forward), or of rows
+    that share no column (reverse). If a few rows depend on all variables, such as a mean over the points of a trajectory,
+    and each of the others on a few, both modes need about as many directions as there are points. Split, they need few.
+
+    One mode is chosen as before: forward, unless the fullest row has more than twice as many entries as the fullest
+    column, since a direction costs twice as much in reverse mode, as in CasADi. A split pays for a second Jacobian, so it
+    is taken only if it needs at most half as many directions, counted so. Each direction through rows that contain
+    derivatives of a block, such as stability derivatives from NeuralFoil, counts 10 times: it needs second derivatives of
+    the block there, which cost far more than the other steps.
+
+    Reverse mode takes several directions at once, unless the user's own graph has a step that CasADi gets wrong then.
+    Remove that once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    """
+    is_reverse, n_directions = _choose_modes(columns, x)
+    return _make_jacobian(columns, x, is_reverse, n_directions)
+
+
+def _choose_modes(columns: list[cas.MX], x: cas.MX) -> tuple[np.ndarray, Callable[[np.ndarray, bool], int]]:
+    """Return which rows `_get_jacobian()` takes in reverse mode, and a function that counts the directions of some rows."""
+    g = cas.vertcat(*columns)
+    pattern = cas.jacobian_sparsity(g, x)
+    has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns), bool), [c.numel() for c in columns])
+    rows, entry_columns = (np.array(i, int) for i in pattern.get_triplet())
+    n_entries = np.bincount(rows, minlength=g.numel())
+    every_column = range(pattern.size2())
+
+    @functools.lru_cache
+    def count(selected: bytes, reverse: bool) -> int:
+        is_selected = np.frombuffer(selected, bool)
+        part = pattern if is_selected.all() else pattern.sub(np.flatnonzero(is_selected).tolist(), every_column)[0]
+        return (part.T if reverse else part).uni_coloring().size2() if part.nnz() else 0
+
+    def n_directions(selected, reverse) -> int:
+        return count(np.asarray(selected, bool).tobytes(), reverse)
+
+    def fewest_directions(selected, reverse) -> int:
+        """At least this many: the entries of the fullest row (forward) or column (reverse)."""
+        counts = np.bincount(entry_columns[selected[rows]]) if reverse else n_entries[selected]
+        return int(np.max(counts, initial=0))
+
+    def cost(is_reverse) -> int:
+        total = 0
+        for weight, reverse in ((1, False), (2, True)):
+            selected = is_reverse == reverse
+            total += weight * n_directions(selected, reverse)
+            if np.any(selected & has_derivatives):
+                total += weight * 9 * n_directions(selected & has_derivatives, reverse)
+        return total
+
+    every_row = np.ones(g.numel(), bool)
+    is_reverse = np.full(g.numel(), fewest_directions(every_row, False) > 2 * fewest_directions(every_row, True))
+    best = None
+    for n in 2 ** np.arange(int(np.max(n_entries, initial=0)).bit_length())[::-1]:  # From few rows in reverse mode to many
+        if not np.any((n < n_entries) & (n_entries <= 2 * n)):  # The same split as for 2 n
+            continue
+        split = n_entries > n
+        lower_bound = fewest_directions(~split, False) + 2 * fewest_directions(split, True)
+        if best is None:  # Only now, since few problems get this far
+            best = cost(is_reverse) / 2
+        if 2 * fewest_directions(split, True) > best:  # (It only grows with more rows.)
+            break
+        if lower_bound <= best and cost(split) <= best:
+            is_reverse, best = split, cost(split)
+    return is_reverse, n_directions
+
+
+def _make_jacobian(columns: list[cas.MX], x: cas.MX, is_reverse: np.ndarray, n_directions) -> cas.MX:
+    """Return the Jacobian of `_get_jacobian()`, with these rows in reverse mode."""
+    # Each part takes the rows of each column, so that the other columns are not in its graph
+    starts = np.cumsum([0, *[c.numel() for c in columns]])
+    parts, order = [], []
+    for is_selected, mode in ((~is_reverse, 0), (is_reverse, 1)):
+        chosen = [np.flatnonzero(is_selected[i:j]) for i, j in zip(starts, starts[1:])]
+        part = cas.vertcat(*[c if len(r) == c.numel() else c[r.tolist()] for c, r in zip(columns, chosen) if len(r)])
+        if part.numel():
+            is_safe = not mode or n_directions(is_selected, True) <= 1 or not _has_steps_with_one_number(part)
+            options = {"ad_weight": mode, **({} if is_safe else {"max_num_dir": 1})}
+            parts.append(cas.jacobian(part, x, {"helper_options": options}))
+            order += [i + r for i, r in zip(starts, chosen)]
+    if len(parts) <= 1:  # (Then with all rows in their order)
+        return parts[0] if parts else cas.MX(0, x.numel())
+    return cas.vertcat(*parts)[np.argsort(np.concatenate(order)).tolist(), :]
 
 
 # Steps whose derivatives are constant almost everywhere, although they are not linear
@@ -351,13 +443,27 @@ def _keeps_zeros(name, args) -> bool:
 
 
 def _spread(x, shape, sparse=False):
-    """Broadcast an array, except for a single number: CasADi's formulas do it themselves. For `sparse`, see `_broadcast()`."""
+    """
+    Broadcast an array, except for a constant number: CasADi's formulas do that themselves. For `sparse`, see `_broadcast()`.
+
+    A single number that depends on variables is repeated, too. With a vector, CasADi up to 3.8.2 gets the derivatives of
+    some steps wrong in reverse mode with several directions, such as those of `vector + number`: only the first row has
+    the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    """
     own = _shape(x)
-    if type(x) is u.Node and (own == shape or math.prod(own) == 1):  # (As `_broadcast()` does, in less time)
+    if type(x) is u.Node and own == shape:  # (As `_broadcast()` does, in less time)
         return _known_zeros(x) if sparse else _column(x)
+    if type(x) is u.Node and math.prod(own) == 1:
+        return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
         return _constant(x)
     return _broadcast(x, shape, sparse)
+
+
+def _repeat(column, n):
+    """Return a column of one element that depends on variables as n elements (see `_spread()`). Others stay."""
+    # (`cas.repmat(column, n, 1)` would be a step with n arguments.)
+    return cas.vec(cas.repmat(column, 1, n)) if type(column) is cas.MX and column.numel() == 1 < n else column
 
 
 # The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
@@ -642,9 +748,10 @@ def _interp(x, xp, fp):
         table = cas.interpolant(
             "cs_interp", "linear", [int(np.prod(_shape(xp)))], 1, {"inline": True}
         )
-        xp = cas.MX(_column(xp))
+        xp, n = cas.MX(_column(xp)), math.prod(_shape(x))
         x = _column(x)
-        x = cas.if_else(x < xp[0], xp[0], cas.if_else(x > xp[-1], xp[-1], x))
+        first, last = (_repeat(xp[i], n) for i in (0, -1))  # (See `_spread()`.)
+        x = cas.if_else(x < first, first, cas.if_else(x > last, last, x))
         return table(cas.MX(x).T, xp, _column(fp)).T
     # The result is linear in `fp`, with weights for the two data points around each `x`. NumPy finds these: it
     # interpolates the index of the data points.
@@ -790,9 +897,8 @@ def to_casadi(x, flat=False):
     try:
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
             column = _translate_input(node) if node.fn is None else _translate(node)
-            if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
-                # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-                column = cas.repmat(column, np.size(node.value), 1)
+            # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
+            column = _repeat(column, np.size(node.value))
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
             if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
@@ -942,6 +1048,80 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
 
+class _Direction(u.Operation):
+    """The derivatives along one direction of a `_ColumnSweep`."""
+
+    sweep: "_ColumnSweep"
+    direction: int
+
+
+class _ColumnSweep:
+    """
+    The derivatives of a column of CasADi by the elements of an input, as one array for each element, whose graphs are made
+    only when an optimization uses them: then those that it uses, in one forward sweep. A constraint on Cnb alone so
+    differentiates only along beta, and one on all five stability derivatives along all five at once.
+    """
+
+    def __init__(self, column: cas.MX, symbol: cas.MX):
+        self.column, self.symbol, self.n = column, symbol, symbol.numel()
+        self.wanted: set[int] = set()  # The directions that the problem being translated uses (see `_plan_sweeps()`)
+        self.made: dict[int, cas.MX] = {}
+        self.all = cas.densify(cas.jtimes(column, symbol, cas.DM.eye(self.n)))  # For the values, and if all are used
+        self.symbols = cas.symvar(column)
+        self.function = cas.Function("f", self.symbols, [self.all])
+        self.last: tuple = (None, None)
+
+    def values(self, *values) -> np.ndarray:
+        key = tuple(np.asarray(v, float).tobytes() for v in values)
+        if self.last[0] != key:
+            [result] = self.function.call([cas.DM(value) for value in values])
+            self.last = key, _to_numpy(result)
+        return self.last[1]
+
+    def graph(self, i: int) -> cas.MX:
+        if i not in self.made:
+            directions = sorted((self.wanted - self.made.keys()) | {i})
+            if len(directions) == self.n:
+                sweep = self.all
+            else:
+                sweep = cas.densify(cas.jtimes(self.column, self.symbol, cas.DM.eye(self.n)[:, directions]))
+            self.made.update({d: sweep[:, k] for k, d in enumerate(directions)})
+            self.wanted.clear()
+            if len(self.made) == self.n:
+                _sweeps.discard(self)
+        return self.made[i]
+
+    def array(self, i: int) -> u.Unsolved:
+        """The derivatives by element i, as an array that depends on the same inputs as the column."""
+
+        def make_graph(*columns):
+            if all(map(cas.is_equal, columns, self.symbols)):
+                return self.graph(i)
+            alone = cas.Function("f", self.symbols, [cas.densify(cas.jtimes(self.column, self.symbol, cas.DM.eye(self.n)[:, i]))])
+            return alone.call(columns, True, False)[0]  # Other inputs, inlined
+
+        def refuse(*_):
+            raise NotImplementedError(
+                "Derivatives by tensors of PyTorch or arrays of JAX do not go through expressions of CasADi."
+            )
+
+        step = _Direction("derivatives in CasADi", lambda *values: self.values(*values)[:, i], make_graph, refuse)
+        step.sweep, step.direction = self, i
+        inputs = [u.Unsolved(_inputs[hash(symbol)]) for symbol in self.symbols]
+        return u.record(step, *[np.ravel(x) if x.ndim > 1 else x for x in inputs])
+
+
+_sweeps: "weakref.WeakSet[_ColumnSweep]" = weakref.WeakSet()  # Those with derivatives whose graphs are not made yet
+
+
+def _plan_sweeps(arrays: Sequence) -> None:
+    """Note the directions of `_ColumnSweep`s that these arrays use, so that their graphs come from one sweep for each."""
+    if _sweeps:
+        for node in u.in_order(list(arrays), is_done=lambda n: n.translation is not None):
+            if isinstance(node.fn, _Direction):
+                node.fn.sweep.wanted.add(node.fn.direction)
+
+
 def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
     return u.Unsolved(
@@ -1017,6 +1197,7 @@ def solve_ode(
 
 
 def _get_columns(arrays: Sequence) -> list[cas.MX]:
+    _plan_sweeps([x for x in arrays if type(x) is u.Unsolved])
     return [
         _dense(to_casadi(x, flat=True))
         if type(x) is u.Unsolved
@@ -1095,6 +1276,56 @@ class _Callback(cas.Callback):
         return [0]
 
 
+def _load_smf() -> dict:
+    """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't work."""
+    try:
+        smf_solver = importlib.import_module("smf_solver")  # The extra `smf`
+    except ImportError:
+        return {}
+    # smf reads these once, when it first factors a matrix. With more threads, the number of iterations changes from run to run.
+    # Its cache of analyses can make a result depend on what the process solved before; in 4,000 solves, it changed none, and
+    # saved no time.
+    os.environ.setdefault("SMF_NUM_THREADS", "1")
+    os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
+    # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`. (Without an options
+    # file `ipopt.opt` of the working directory, which the problems' own solves don't read either.)
+    x = cas.MX.sym("x")
+    quiet = {"ipopt.print_level": 0, "ipopt.sb": "yes", "ipopt.option_file_name": "", "print_time": False}
+    try:
+        options = {f"ipopt.{k}": v for k, v in smf_solver.ipopt_options(native=False).items()}  # (On Windows, it loads DLLs.)
+        trial = cas.nlpsol("smf_trial", "ipopt", {"x": x, "f": (x - 1) ** 2}, {**options, **quiet})
+    except (OSError, RuntimeError) as error:
+        warnings.warn(f"IPOPT can't use smf-solver, so it uses MUMPS: {str(error).splitlines()[-1]}", stacklevel=5)
+        return {}
+    trial(x0=0)
+    status = trial.stats()["return_status"]
+    if status != "Solve_Succeeded":
+        # If the library didn't load ("Invalid_Option"), Python crashes when this solver is deleted, even at its exit: it stays.
+        ctypes.pythonapi.Py_IncRef(ctypes.py_object(trial))
+        warnings.warn(f"smf-solver is installed, but IPOPT can't use it ({status}), so it uses MUMPS.", stacklevel=5)
+        return {}
+    return options
+
+
+_smf_options: dict | None = None  # Until the first problem
+_smf_lock = threading.Lock()
+
+
+def _get_smf_options() -> dict:
+    """`_load_smf()`, once per process."""
+    global _smf_options
+    with _smf_lock:
+        if _smf_options is None:
+            _smf_options = _load_smf()
+        return _smf_options
+
+
+# Where MUMPS solves again after smf: where IPOPT's steps failed (MUMPS solved 4 of 112 such solves, in 1,727 recorded
+# problems from up to 5 starts each). Not where IPOPT finds the problem infeasible or reaches a limit that the user set, which
+# would take twice as long: MUMPS solved 4 of 326 such solves, and smf 6 of 316 where MUMPS failed so.
+_FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected"}
+
+
 class CasadiEngine(Engine):
     """Solves problems with IPOPT, with derivatives from CasADi."""
 
@@ -1116,7 +1347,9 @@ class CasadiEngine(Engine):
         self.problem, constraints = problem, problem.constraints
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
-        g = _join(_get_columns([c.g for c in constraints]))
+        _plan_sweeps([x for x in [problem.f, *[a for c in constraints for a in (c.g, c.lower, c.upper)]] if type(x) is u.Unsolved])  # fmt: skip
+        columns = _get_columns([c.g for c in constraints])
+        g = _join(columns)
         lower = _join(_get_columns([c.lower for c in constraints]))
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
@@ -1133,7 +1366,6 @@ class CasadiEngine(Engine):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
-            "specific_options": {"nlp_jac_g": _get_jacobian_options(g, x)},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -1169,15 +1401,36 @@ class CasadiEngine(Engine):
             self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
+        # smf-solver, if it is installed and the user chose no linear solver (nor a library for one). MUMPS solves again where
+        # smf fails.
+        ipopt = {**{k[6:]: v for k, v in options.items() if k.startswith("ipopt.")}, **options.get("ipopt", {})}
+        chosen = ipopt.get("linear_solver")
+        smf = {} if chosen or "hsllib" in ipopt else _get_smf_options()
+        self.linear_solver = chosen or ("smf" if smf else "mumps")
+
         # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
         # that it returns is wrong for simple bounds, so nothing here uses it.
+        self._nlp = {"x": x, "p": p, "f": f, "g": g}
         try:
-            self._solver = cas.nlpsol(
-                "solver",
-                "ipopt",
-                {"x": x, "p": p, "f": f, "g": g},
-                {**all_options, **options},
-            )
+            # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
+            # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
+            # that CasADi gets wrong with several. In forward mode for all rows, CasADi's own, too, which it prepares faster.
+            given: dict[str, Any] = {**all_options, **options}
+            specific = given.get("specific_options", {})
+            if "jac_g" in given or "nlp_jac_g" in specific:
+                pass
+            elif any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
+                if _has_steps_with_one_number(g):
+                    options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
+            else:
+                is_reverse, n_directions = _choose_modes(columns, x)
+                if is_reverse.any():
+                    jacobian = _make_jacobian(columns, x, is_reverse, n_directions)
+                    all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
+                else:
+                    options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"ad_weight": 0}}}}  # fmt: skip
+            self._options: dict[str, Any] = {**all_options, **options}
+            self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
         except (
             RuntimeError
         ) as error:  # CasADi puts the error of a block into its own message
@@ -1198,14 +1451,27 @@ class CasadiEngine(Engine):
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
+        arguments = {
+            "x0": _to_vector(self.problem.variables, start),
+            "lam_g0": _to_vector(self._duals, start),
+            "p": p,
+            "lbg": lower,
+            "ubg": upper,
+        }
+        linear_solver, solver = self.linear_solver, self._solver
         try:
-            result = self._solver(
-                x0=_to_vector(self.problem.variables, start),
-                lam_g0=_to_vector(self._duals, start),
-                p=p,
-                lbg=lower,
-                ubg=upper,
-            )
+            start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
+            result = solver(**arguments)
+            stats = solver.stats()
+            if linear_solver == "smf" and stats["return_status"] in _FOR_MUMPS:
+                limits = {  # Again with MUMPS, within what is left
+                    "ipopt.max_iter": self._options["ipopt.max_iter"] - stats["iter_count"],
+                    "ipopt.max_wall_time": self._options["ipopt.max_wall_time"] - (time.perf_counter() - start_time),
+                }
+                if min(limits.values()) > 0:
+                    linear_solver = "mumps"
+                    solver = cas.nlpsol("solver", "ipopt", self._nlp, {**self._options, **limits})
+                    result = solver(**arguments)
         except (SystemError, RuntimeError) as error:
             # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
             cause = error
@@ -1224,7 +1490,7 @@ class CasadiEngine(Engine):
         if self._callback is not None and self._callback.error is not None:
             error, self._callback.error = self._callback.error, None
             raise error
-        stats = self._solver.stats()
+        stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
         return _get_values(self.problem, result["x"], result["lam_g"]), stats
@@ -1251,12 +1517,24 @@ class CasadiEngine(Engine):
     def jacobian(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
         symbols = _get_symbols(x)
-        derivatives = cas.jacobian(
-            column, symbols, _get_jacobian_options(column, symbols)
-        )
+        derivatives = _get_jacobian([column], symbols)
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
 
 
+    @staticmethod
+    def jacobian_columns(y: u.Unsolved, x: u.Unsolved) -> list:
+        """The derivatives of y by each element of the input x, as arrays (see `_ColumnSweep`)."""
+        [column] = _get_columns([y])
+        symbol = _get_symbols([x])
+        if any(hash(s) not in _inputs for s in cas.symvar(column)):  # It has symbols that the user made
+            derivatives = adopt(cas.densify(cas.jtimes(column, symbol, cas.DM.eye(symbol.numel()))))
+            return [np.reshape(derivatives, (column.numel(), -1))[:, i] for i in range(symbol.numel())]
+        sweep = _ColumnSweep(column, symbol)
+        _sweeps.add(sweep)
+        return [sweep.array(i) for i in range(symbol.numel())]
+
+
 jacobian = CasadiEngine.jacobian  # For the gradients of `aerosandbox.numpy`
+jacobian_columns = CasadiEngine.jacobian_columns  # And the stability derivatives

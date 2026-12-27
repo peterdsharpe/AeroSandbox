@@ -289,3 +289,23 @@ def test_show_infeasibilities(capsys):
         "7.0)",
         "4.0)",
     ]
+
+    # In the units of the constraint as written, or of the variable: not divided by the `scale` that the solver sees
+    for log_transform in (False, True):
+        opti = asb.Opti()
+        x = opti.variable(
+            init_guess=1, scale=10, lower_bound=5e3, log_transform=log_transform
+        )
+        opti.subject_to(x >= 2e3, scale=1e3)
+        opti.minimize(x)
+        with pytest.warns(UserWarning, match="failed"):
+            sol = opti.solve(
+                verbose=False, max_iter=0, behavior_on_failure="return_last"
+            )
+        sol.show_infeasibilities()
+        lines = capsys.readouterr().out.splitlines()
+        violations = [line.split(" (")[0] for line in lines if "violation" in line]
+        assert [float(v.split(" < ")[0]) for v in violations] == pytest.approx(
+            [5e3, 2e3]
+        )
+        assert [float(v.split(" < ")[1]) for v in violations] == pytest.approx([1, 1])

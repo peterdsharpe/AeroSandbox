@@ -83,6 +83,24 @@ def test_tapered_swept_wing_with_dihedral():
     )
 
 
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_mean_twist_angle_of_tapered_wing(symmetric):
+    """The part with the longer chord counts more, so the mean stays the same if the wing is subdivided."""
+    wing = Wing(
+        symmetric=symmetric,
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=chord, twist_deg=twist)
+            for y, chord, twist in [(0, 2, 0), (3, 1, -3), (4, 0.5, 2)]
+        ],
+    )
+    # The integrals of chord * twist and of chord, over both sections
+    mean_twist = (3 * (0 - 3) / 2 + 1 * (-3 + 1) / 2) / (3 * 1.5 + 1 * 0.75)
+    assert wing.mean_twist_angle_deg() == pytest.approx(mean_twist, rel=1e-3)
+    assert wing.subdivide_sections(20).mean_twist_angle_deg() == pytest.approx(
+        mean_twist, rel=1e-3
+    )
+
+
 def test_twist_turns_about_the_leading_edge():
     """
     The quarter chord goes down, and with it the aerodynamic center. Averages are by area. (This is measured along the
@@ -303,6 +321,31 @@ def test_twist_of_a_left_wing_in_any_library(library):
     assert np.array(values) == pytest.approx([expected, expected], abs=1e-15)
 
 
+def test_frames_of_a_fin_whose_cant_an_optimizer_moves_through_vertical():
+    """In an optimization, the sign of the span comes from the initial guess and holds: the frames keep turning with the
+    fin through vertical, where two fins drawn on either side of it have frames a half-turn apart."""
+
+    def fin(cant_deg):
+        return Wing(
+            xsecs=[
+                WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=Airfoil("naca0012")),
+                WingXSec(xyz_le=np.stack([0, np.sind(cant_deg), np.cosd(cant_deg)]), chord=1, airfoil=Airfoil("naca0012")),
+            ]
+        )
+
+    opti = asb.Opti()
+    cant = opti.variable(init_guess=10.0)
+    opti.subject_to(cant == -10.0)
+    moved = opti.solve(verbose=False)(fin(cant)._compute_frames())  # x, y and z axes, one row per cross-section
+    held = fin(-10.0)
+    held._span_sign_given = 1.0  # As for the fin of the initial guess
+    for axis, expected in zip(moved, held._compute_frames()):
+        assert axis == pytest.approx(expected, abs=1e-12)
+    _, y_drawn, z_drawn = fin(-10.0)._compute_frames()
+    assert moved[1] == pytest.approx(-y_drawn, abs=1e-12)  # A half-turn about x
+    assert moved[2] == pytest.approx(-z_drawn, abs=1e-12)
+
+
 def test_a_left_wing_in_a_turned_frame():
     """A placed wing is a rigid copy of the one given: its frames turn with it, whichever way its sections run then."""
     for angle in (30.0, 180.0):
@@ -341,6 +384,8 @@ def test_is_entirely_symmetric():
         (fin(y=0.1), False),
         (fin(twist=1), False),
         (fin(airfoil="naca2412"), False),
+        (fin(twist=asb.Opti().variable(init_guess=0.0)), False),  # Unknowns may make it so
+        (fin(y=asb.Opti().variable(init_guess=0.0)), False),
     ]:
         assert wing.is_entirely_symmetric() == is_symmetric
         assert asb.Airplane(wings=[fin(), wing]).is_entirely_symmetric() == is_symmetric
@@ -1399,8 +1444,7 @@ def test_smooth_loft_of_an_elliptic_wing():
     assert len(placed.xsecs) == 17 and placed.symmetric
     assert placed.area() == smooth.area()
     assert placed.area(_sectional=True) == pytest.approx(pieces.area(_sectional=True))
-    with pytest.raises(NotImplementedError, match="subdivide_sections"):
-        placed.signed_distance([0, 0, 0])
+    assert placed.signed_distance([0.3, 1, 0]) == smooth.signed_distance([0.3, 1, 0])  # Of the curve
     # A resolution of an analysis counts per section of the curve, but at least its 4 pieces
     assert len(placed.subdivide_sections(8).xsecs) == 33
     assert len(placed.subdivide_sections(2).xsecs) == 17

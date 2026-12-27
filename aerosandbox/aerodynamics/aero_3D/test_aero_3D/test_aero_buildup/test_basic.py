@@ -429,6 +429,66 @@ def test_wave_drag_and_analysis_confidence():
     low_speed, stalled = run(0.2, 4), run(0.2, 40)
     assert low_speed["D_wave"] < 1e-6 * low_speed["D"]
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
+    # The wing's and the airplane's confidence is a smooth minimum of the strips': never above it, at most 0.01 below
+    [wing] = stalled["wing_aero_components"]
+    assert len(wing.sectional_analysis_confidences) == len(wing.sectional_loads)
+    lowest = min(wing.sectional_analysis_confidences)
+    for value in (wing.analysis_confidence, stalled["analysis_confidence"]):
+        assert lowest - 0.01 <= value <= lowest
+
+    # In a roll, the lowest strip changes from one side to the other at p = 0, where the slope has no kink
+    def run_rolling(p):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=10, p=p)
+        return asb.AeroBuildup(make_wing_airplane(), op_point).run()
+
+    p = cas.MX.sym("p")
+    confidence = to_casadi(run_rolling(from_casadi(p, 0.0))["analysis_confidence"])
+    function = cas.Function("f", [p], [confidence, cas.jacobian(confidence, p)])
+    rates = np.array([-0.3, -1e-3, -1e-9, 1e-9, 1e-3, 0.3])
+    values, slopes = [np.array(x).ravel() for x in function(rates[None, :])]
+    aero = run_rolling(rates)
+    [wing] = aero["wing_aero_components"]
+    lowest = np.min(np.array(wing.sectional_analysis_confidences), axis=0)
+    assert np.all((lowest - 0.01 <= values) & (values <= lowest + 1e-12))
+    assert values == pytest.approx(aero["analysis_confidence"], rel=1e-12)
+    assert slopes[0] > 0 > slopes[-1]  # The side that is lowest changes
+    assert slopes[2:4] == pytest.approx([0, 0], abs=1e-6 * slopes[0])
+    step = 1e-6  # The exact slopes are those of central differences, also next to the switch
+    for rate, slope in zip(rates[[0, 1, 4, 5]], slopes[[0, 1, 4, 5]]):
+        ahead, behind = [
+            run_rolling(rate + s)["analysis_confidence"] for s in (step, -step)
+        ]
+        assert slope == pytest.approx((ahead - behind) / (2 * step), rel=1e-4, abs=1e-8)
+
+
+def test_smooth_maximum_has_no_kink():
+    """The smooth maximum of spans has the same slope on both sides of where another element becomes the largest."""
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
+        softmax_scalefree,
+    )
+
+    def tie(t):  # The two largest elements are equal at t = 0
+        return softmax_scalefree(np.array([1 + t, 1 - t, 0.3]))
+
+    step = 1e-7
+    left, right = [(tie(s) - tie(0)) / s for s in (-step, step)]
+    assert left == pytest.approx(right, abs=1e-4)  # A softness of 1% of the largest one gave -0.0069 and 0.0069
+    assert 1 < tie(0) < 1.01
+
+
+def test_second_derivative_in_sweep_of_an_unswept_wing():
+    """IPOPT's exact Hessian at an unswept wing, a usual first guess: an absolute value of the sweep set it to zero."""
+
+    def get_CL(sweep):
+        op_point = asb.OperatingPoint(velocity=30, alpha_deg=4)
+        return asb.AeroBuildup(make_wing_airplane(sweep=sweep), op_point).run()["CL"]
+
+    x = cas.MX.sym("x")
+    CL = to_casadi(get_CL(from_casadi(x, 0.0)))
+    hessian = float(cas.Function("h", [x], [cas.hessian(CL, x)[0]])(0.0))
+    step = 1e-3
+    difference = (get_CL(step) - 2 * get_CL(0.0) + get_CL(-step)) / step**2
+    assert hessian == pytest.approx(difference, rel=1e-3)
 
 
 def test_results_have_the_shape_of_the_operating_point():
@@ -1061,6 +1121,47 @@ def test_trim_in_optimization():
 
     assert 4 < sol(alpha) < 6
     assert -5 < sol(elevator) < 0
+
+
+def test_derivative_along_one_direction_is_differentiated_alone():
+    """
+    With all five derivatives asked for, a constraint on Cnb alone has in its graph the airfoil analyses' derivatives
+    along beta only: its Jacobian and Hessian then don't differentiate those along alpha, p, q and r.
+    """
+    opti = asb.Opti()
+    x_tail = opti.variable(init_guess=4, lower_bound=1, upper_bound=10)
+    alpha = opti.variable(init_guess=3)
+    aero = asb.AeroBuildup(
+        make_wing_and_tail(x_tail, 0.5),
+        asb.OperatingPoint(velocity=50, alpha_deg=alpha),
+        xyz_ref=[0.25, 0, 0],
+    ).run_with_stability_derivatives()
+    Cnb = to_casadi(aero["Cnb"])
+    f = cas.Function("f", cas.symvar(Cnb), [Cnb])
+    assert {g.name() for g in f.find_functions() if "neuralfoil" in g.name()} <= {
+        "neuralfoil",
+        "fwd1_neuralfoil",
+    }
+
+
+def test_derivatives_along_all_directions_are_differentiated_together():
+    """With constraints on derivatives along all five directions, the airfoil analyses' derivatives are one sweep."""
+    from aerosandbox.optimization._casadi_engine import _get_columns
+
+    opti = asb.Opti()
+    x_tail = opti.variable(init_guess=4, lower_bound=1, upper_bound=10)
+    alpha = opti.variable(init_guess=3)
+    aero = asb.AeroBuildup(
+        make_wing_and_tail(x_tail, 0.5),
+        asb.OperatingPoint(velocity=50, alpha_deg=alpha),
+        xyz_ref=[0.25, 0, 0],
+    ).run_with_stability_derivatives()
+    columns = cas.vertcat(*_get_columns([aero[k] for k in ("Cma", "Cnb", "Clp", "Cmq", "Cnr")]))
+    f = cas.Function("f", cas.symvar(columns), [columns])
+    assert {g.name() for g in f.find_functions() if "neuralfoil" in g.name()} == {
+        "neuralfoil",
+        "fwd5_neuralfoil",
+    }
 
 
 def make_vee(
@@ -2258,8 +2359,10 @@ def test_airfoil_method_that_replaces_neuralfoil():
     CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / airplane.s_ref
     assert CD_profile == pytest.approx(np.linspace(0.01, 0.02, n), rel=1e-6)
     assert np.all(aero["D_wave"] == 0)
-    # A smooth minimum of the strips' confidences of 1 (`_smooth_lowest`): 0.01 below them, as the rule for it has it
-    assert aero["analysis_confidence"] == pytest.approx(0.99, abs=1e-12)
+    # A smooth minimum of the strips' confidences of 1, at most 0.01 below
+    assert np.all(
+        (0.99 <= aero["analysis_confidence"]) & (aero["analysis_confidence"] <= 1)
+    )
 
 
 def test_symmetric_airfoil_with_lift_from_its_own_method():

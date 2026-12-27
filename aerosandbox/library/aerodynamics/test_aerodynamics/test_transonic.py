@@ -26,6 +26,27 @@ def test_sears_haack_drag(radius, length):
     assert transonic.sears_haack_drag_from_volume(volume, length) == pytest.approx(CDA)
 
 
+def test_wave_drag_area_from_series():
+    """
+    The series of the area distribution of a Sears-Haack body, S = S_max sin^3(phi), has only A_2 = 3 S_max / L, and
+    the drag of its formula. Coefficients from a quadrature, here.
+    """
+    radius, length = 0.5, 10.0
+    phi, weights = np.polynomial.legendre.leggauss(40)
+    phi, weights = np.pi / 2 * (phi + 1), np.pi / 2 * weights
+    # dS/dX = dS/dphi / (dX/dphi), with X = (L / 2) (1 - cos(phi))
+    slope = 3 * np.pi * radius**2 * np.sin(phi) ** 2 * np.cos(phi) / (length / 2 * np.sin(phi))
+    A = np.array([2 / np.pi * np.sum(weights * slope * np.sin(n * phi)) for n in range(1, 9)])
+    assert A == pytest.approx([0, 3 * np.pi * radius**2 / length, 0, 0, 0, 0, 0, 0], abs=1e-12)
+    assert transonic.wave_drag_area_from_series(A) == pytest.approx(
+        transonic.sears_haack_drag(radius, length)
+    )
+    # Along the last axis, and with more drag for each other term
+    more = np.stack([A, A + np.array([0, 0, 0.01, 0, 0, 0, 0, 0])])
+    drags = transonic.wave_drag_area_from_series(more)
+    assert drags[1] - drags[0] == pytest.approx(np.pi / 4 * 3 * 0.01**2)
+
+
 def test_mach_crit_Korn():
     """
     Korn's equation: M_dd = kappa / cos - (t/c) / cos^2 - CL / (10 cos^3), and

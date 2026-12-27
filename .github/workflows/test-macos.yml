@@ -28,3 +28,23 @@ jobs:
           enable-cache: true
       - name: Test the package
         run: uv run --python 3.14 --extra test --no-dev pytest aerosandbox
+
+  smf:  # As in `run-pytest.yml`: the tests that solve the most, with smf-solver as IPOPT's linear solver
+    name: optimization with smf-solver, Python 3.14, macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Check that smf-solver is installed and loads, so that the tests use it
+        run: >-
+          uv run --python 3.14 --extra test --extra smf --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
+          import _load_smf; assert _load_smf(), 'smf-solver does not load'; print('smf-solver', smf_solver.version())"
+      - name: Test with smf-solver
+        run: >-
+          uv run --python 3.14 --extra test --extra smf --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures
+          aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup
+          aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py

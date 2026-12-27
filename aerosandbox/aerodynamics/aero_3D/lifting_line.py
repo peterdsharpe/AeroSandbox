@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches, find_in, get_numbers
+from aerosandbox.common import _runs_on_batches, find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of
@@ -29,7 +29,6 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
-    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -127,6 +126,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        *,
+        added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -175,6 +176,21 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
             only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
+        added_velocity : Callable[[np.ndarray], np.ndarray] | None
+            The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
+            in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function that takes
+            points, an array of shape (..., 3) in geometry axes [m], and returns the added velocity there, in the same
+            shape, in geometry axes [m/s]. (The freestream at a small angle of attack is about [velocity, 0, 0]; an
+            upwash has a positive z.) It counts wherever the freestream does, as the rotation of `op_point` does: the
+            angle of attack of each section is that at 3/4 of its chord, and its Reynolds number, Mach number and
+            dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
+            same change of the freestream, and the rotation acts like the field
+            `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`. The trailing vortices keep their direction
+            (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, don't
+            feel the field. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
+            or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
+            `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
+            there is none.
         """
         super().__init__()
 
@@ -190,6 +206,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.verbose = verbose
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
+        self.added_velocity = added_velocity
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -466,9 +483,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             back_right_vertices - front_right_vertices,
         )
         chords = np.linalg.norm(chord_vectors, axis=1)
-        positions_along_wings = _get_positions_along_wings(
-            strips=self._strips,
-            strip_centers=self._strip_centers,
+        positions_along_wings, lifting_lines = self._get_positions_along_lifting_lines(
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
@@ -478,7 +493,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             chord_vectors=chord_vectors,
             vortex_bound_leg=vortex_bound_leg,
             positions=positions_along_wings,
-            wing_indices=wing_indices,
+            wing_indices=lifting_lines,
         )
 
         ### Save things to the instance for later access
@@ -520,6 +535,16 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             wide(steady_freestream_velocity), rotation_freestream_velocities
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
+        velocity_changes_along_half_chord = (
+            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
+        )
+        if self.added_velocity is not None:
+            added_velocities = self.added_velocity(vortex_centers)
+            freestream_velocities = freestream_velocities + added_velocities
+            velocity_changes_along_half_chord = velocity_changes_along_half_chord + (
+                self.added_velocity(vortex_centers + chord_vectors / 2)
+                - added_velocities
+            )
 
         # freestream_influences = np.sum(freestream_velocities * normal_directions, axis=1)
 
@@ -530,10 +555,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         ##### Compute the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord.
-        velocity_changes_along_half_chord = (
-            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
-        )
+        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
         V_normal = np.sum(
             (freestream_velocities + velocity_changes_along_half_chord)
             * normal_directions,
@@ -578,6 +600,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 chord_vectors=chord_vectors,
                 positions=positions_along_wings,
                 wing_indices=wing_indices,
+                lifting_lines=lifting_lines,
             )
         )
 
@@ -658,7 +681,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
         has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
         if has_tensors:  # Take the steps with numbers
-            numbers = get_numbers(self)
+            numbers = self._get_numbers()
             numbers.verbose = False
             numbers.run()
             vortex_strengths = numbers.vortex_strengths
@@ -768,6 +791,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             left_trailing_edge_vertices=left_wake_vertices,
             right_trailing_edge_vertices=right_wake_vertices,
             vortex_strengths=tall(self.vortex_strengths),
+            added_velocity=self.added_velocity,
         )
         forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
             leg_forces_geometry, axis=1
@@ -930,6 +954,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         freestream_velocities = np.add(
             wide(self.steady_freestream_velocity), rotation_freestream_velocities
         )
+        if self.added_velocity is not None:
+            freestream_velocities = freestream_velocities + self.added_velocity(points)
 
         V = V_induced + freestream_velocities
 

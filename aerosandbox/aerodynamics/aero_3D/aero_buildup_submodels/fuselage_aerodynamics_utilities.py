@@ -177,32 +177,15 @@ def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.
     Parameters
     ----------
     fineness_ratio : float | np.ndarray
-        The length of the body divided by its maximum diameter [-]. Above 1000, it is taken as 1000. Below 1.01, where
-        the formula loses its precision, the factor goes on with its value and slope at 1.01 (C1), which reaches 0 at
-        0.99992, about where it is 0 exactly, for a sphere.
+        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000.
 
     Returns
     -------
     float | np.ndarray
         The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
     """
-
-    def factor_and_slope(fr):
-        """The factor and its derivative with respect to the fineness ratio, in closed form."""
-        e = (1 - 1 / fr**2) ** 0.5  # Eccentricity
-        log_term = np.log((1 + e) / (1 - e))
-        g, dg = (1 - e**2) / e**3, (e**2 - 3) / e**4  # And its derivative with respect to e
-        alpha_0 = 2 * g * (log_term / 2 - e)
-        beta_0 = 1 / e**2 - g / 2 * log_term
-        d_alpha = 2 * dg * (log_term / 2 - e) + 2 / e
-        d_beta = -3 / e**3 - dg * log_term / 2
-        value = beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)
-        d_value = 2 * d_beta / (2 - beta_0) ** 2 - 2 * d_alpha / (2 - alpha_0) ** 2
-        return value, d_value / (fr**3 * e)
-
-    low = 1.01
-    fineness_ratio = np.minimum(fineness_ratio, 1000)  # (A guard: no body is that slender)
-    above = fineness_ratio >= low
-    value, _ = factor_and_slope(np.where(above, fineness_ratio, low))
-    value_low, slope_low = factor_and_slope(low)
-    return np.where(above, value, value_low + slope_low * (fineness_ratio - low))
+    e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity
+    log_term = np.log((1 + e) / (1 - e))
+    alpha_0 = 2 * (1 - e**2) / e**3 * (log_term / 2 - e)
+    beta_0 = 1 / e**2 - (1 - e**2) / (2 * e**3) * log_term
+    return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)

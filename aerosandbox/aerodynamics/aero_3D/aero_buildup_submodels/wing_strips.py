@@ -627,11 +627,12 @@ class WingStrips:
                 halves = [sweep_of(root, tip) for root, tip in wing._get_roots_and_tips(quarter_chords)]
                 wing_taper = _blend(has_two_halves, wing.taper_ratio(), wing_taper)
                 sweeps = [_blend(has_two_halves, a, sweeps[0]) for a in halves]
-        # The size of the sweep, as the root mean square of the halves' sweeps: the same as |sweep| for one half, or two
-        # that mirror each other, and C-infinity where one half's sweep is 0 and the other's is not, which the mean of
-        # |sweep| is not (Peter, 2026-12-27: no kinks). (Its one kink, where all are 0, meets only tan^2(sweep).) For the
-        # lift slope, only the size of the sweep counts.
-        wing_sweep = np.abs(sweeps[0]) if len(sweeps) == 1 else square_root(sum(sweep**2 for sweep in sweeps) / len(sweeps))
+        # For the lift slope, only the size of the sweep counts: it takes the tangent of this squared. So with one half,
+        # its sign may stay: then it is smooth at zero, also in its second derivatives, which the absolute value would set
+        # to zero there. With two, the root mean square of the halves' sweeps: the same as |sweep| for two that mirror
+        # each other, and C-infinity where one half's sweep is 0 and the other's is not, which the mean of |sweep| is not
+        # (Peter, 2026-12-27: no kinks). (Its one kink, where all are 0, meets only tan^2(sweep).)
+        wing_sweep = sweeps[0] if len(sweeps) == 1 else square_root(sum(sweep**2 for sweep in sweeps) / len(sweeps))
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         ##### Compute the wing span properties

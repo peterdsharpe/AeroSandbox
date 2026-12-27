@@ -206,6 +206,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `too many indices for array`, or `tuple index out of range` | A vector has one dimension. | `x` for `x[:, 0]`, `x[0]` for `x[0, 0]`, `1` for `x.shape[1]` |
 | `An array of shape (3, 1) and one of shape (3,)` | NumPy combines each element with each other one. Version 4 went element by element. | `x * y`, without `np.reshape(x, (-1, 1))` |
 | `operands could not be broadcast together` | A matrix that is not square, and a vector with one element for each row. | `A * x[:, None]` |
+| `unsupported format string`, or `operands could not be broadcast together`, with a result of `get_failure_indices()` | Each index has a last axis more, one entry for each case: each sign of each load, and each point of the section where the stress can be largest. Each case is smooth, for constraints: `opti.subject_to(index <= 1)` holds them all. | `np.max(index, axis=-1)`, the worst case, for reports and plots |
 | `joins arrays, but got a single number` | `np.concatenate()` joins only lists and vectors, as in NumPy. | `np.concatenate([[start], x])` |
 | `keyword argument`, from a function in `np` | All arguments have NumPy's names now. | [The table below](#sec-v5-names), or no name: `np.sum(x)` |
 | `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
@@ -290,6 +291,7 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | `np.reshape(x, (3, 2))` of a vector of variables | `opti.variable(init_guess=np.ones((3, 2)))` |
 | `opti=opti` in analyses, such as `asb.Trim` | Nothing, if you pass a variable: they find its problem. |
 | `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
+| A filter of 4.6's warnings, such as `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` | Nothing: version 5 gives none of them. The class stays, so the line still works. |
 
 : {tbl-colwidths="[50,50]"}
 

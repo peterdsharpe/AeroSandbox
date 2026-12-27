@@ -81,6 +81,11 @@ def pressure_isa(altitude):
     Uses the Barometric formula, as implemented here:
     https://en.wikipedia.org/wiki/Barometric_formula
 
+    The ISA is a set of layers, each with a constant lapse rate. At their boundaries (e.g., 11 km),
+    the slope of the temperature jumps, and so does the curvature of the pressure. In optimizations
+    that may move an altitude across one, use the C2-continuous fit instead,
+    `Atmosphere(method="differentiable")`, the default.
+
     Parameters
     ----------
     altitude
@@ -125,6 +130,10 @@ def temperature_isa(altitude):
     """
     Compute the temperature at a given altitude based on the International Standard Atmosphere.
 
+    The ISA is a set of layers, each with a constant lapse rate. At their boundaries (e.g., 11 km),
+    the slope of the temperature jumps: a kink. In optimizations that may move an altitude across
+    one, use the C2-continuous fit instead, `Atmosphere(method="differentiable")`, the default.
+
     Parameters
     ----------
     altitude
@@ -161,6 +170,11 @@ def altitude_from_density_isa(density):
     Inverts the barometric formula in each layer. With temperature T = T_b + L_b * (h - h_b) and
     density rho = P / (R * T), it becomes rho / rho_b = (T / T_b) ** (-g / (R * L_b) - 1), or
     rho / rho_b = exp(-g * (h - h_b) / (R * T_b)) in a layer of constant temperature.
+
+    The ISA is a set of layers, each with a constant lapse rate. At their boundaries (e.g., 11 km),
+    the slope of the temperature jumps, and so does that of the altitude by density: a kink. In
+    optimizations that may move a density across one, use the C2-continuous fit instead,
+    `Atmosphere(method="differentiable")`, the default.
 
     Parameters
     ----------

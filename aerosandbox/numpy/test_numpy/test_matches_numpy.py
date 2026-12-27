@@ -737,6 +737,29 @@ def _evaluate(function, inputs) -> onp.ndarray:
     )
 
 
+# Elementwise steps of CasADi with two arguments
+BINARY = {
+    getattr(cas, f"OP_{name}")
+    for name in "ADD SUB MUL DIV POW CONSTPOW LT LE EQ NE AND OR IF_ELSE_ZERO FMIN FMAX ATAN2 FMOD REMAINDER HYPOT COPYSIGN".split()
+}
+# The Jacobian in reverse mode, with several directions at once
+REVERSE = {"helper_options": {"ad_weight": 1}}
+
+
+def _steps_with_one_number(function: cas.Function) -> list[str]:
+    """
+    Return the elementwise steps of a function between a single number that is not a constant and more numbers. CasADi up to
+    3.8.2 gets some of their derivatives wrong in reverse mode with several directions (see `_casadi_engine._spread()`).
+    """
+    steps = []
+    for i in range(function.n_instructions()):
+        if function.instruction_id(i) in BINARY:
+            x, y = (function.instruction_MX(i).dep(j) for j in range(2))
+            if any(a.numel() == 1 < b.numel() and not a.is_constant() for a, b in ((x, y), (y, x))):
+                steps.append(str(function.instruction_MX(i)))
+    return steps
+
+
 def _finite_differences(function, inputs, i: int, step: float = 1e-6) -> onp.ndarray:
     """The Jacobian of all results with respect to input number `i`."""
     columns = []
@@ -795,8 +818,15 @@ def test_matches_numpy(module, function, shapes):
             )
 
         vector = cas.veccat(*[to_casadi(result, flat=True) for result in results])
+        assert _steps_with_one_number(cas.Function("f", symbols, [vector])) == []
         evaluate = cas.Function(
-            "f", symbols, [vector, *[cas.jacobian(vector, s) for s in symbols]]
+            "f",
+            symbols,
+            [
+                vector,
+                *[cas.jacobian(vector, s) for s in symbols],
+                *[cas.jacobian(vector, s, REVERSE) for s in symbols],
+            ],
         )
         value, *jacobians = evaluate.call(
             [cas.DM(inputs[i].ravel()) for i in selection]
@@ -804,10 +834,11 @@ def test_matches_numpy(module, function, shapes):
         assert value.full()[:, 0] == pytest.approx(
             _evaluate(reference_function, inputs), rel=1e-9, abs=1e-9
         )
-        for i, jacobian in zip(selection, jacobians):
+        for i, jacobian, reverse in zip(selection, jacobians, jacobians[len(selection) :]):
             assert jacobian.full() == pytest.approx(
                 _finite_differences(reference_function, inputs, i), rel=1e-5, abs=1e-5
             )
+            assert reverse.full() == pytest.approx(jacobian.full(), rel=1e-12, abs=1e-12)
 
 
 @pytest.mark.parametrize("module, function, shapes", ALL_CASES)
