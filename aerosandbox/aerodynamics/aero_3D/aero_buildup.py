@@ -1512,19 +1512,24 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
         # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
         # Where wings touch, the lifting line's ratio of each one's load in the group to its load alone (`AirplaneWake`)
-        AR_3D_factor, AR_3D_factor_opposite = [
-            aerolib.CL_over_Cl(
+        # The factor of the loads equal on both sides is the lifting line's own (`AirplaneWake`: the Weissinger solve of
+        # each wing alone, lift of a uniform incidence over strip theory's, which is within 1% of converged lifting-surface
+        # theory, where the formula above is 2 to 8% high), with the formula's changes with the Mach number and with
+        # the fuselages' end plates, which the lifting line leaves out. The opposite loads keep the formula.
+        def formula(aspect_ratio, mach):
+            return aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
                 mach=mach,
                 sweep_deg=of_strips(strips.sweep_deg),
                 Cl_is_compressible=True,
             )
-            * of_strips(ratio)
-            for aspect_ratio, ratio in (
-                (strips.AR_equal, strips.wake.F_ratio_equal),
-                (strips.AR_opposite, strips.wake.F_ratio_opposite),
-            )
-        ]
+
+        AR_3D_factor = (
+            of_strips(strips.wake.F_lifting_line * strips.wake.F_ratio_equal)
+            * formula(strips.AR_equal, mach)
+            / formula(strips.AR_equal / strips.end_plate_used, 0.0)
+        )
+        AR_3D_factor_opposite = formula(strips.AR_opposite, mach) * of_strips(strips.wake.F_ratio_opposite)
         CL_max_factor = AR_3D_factor**0.2
         lift_per_alpha_lift = AR_3D_factor / CL_max_factor
         downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor

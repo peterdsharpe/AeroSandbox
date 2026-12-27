@@ -159,6 +159,7 @@ class WingStrips:
 
         self.AR_equal = repeat_wing_property("AR_equal")
         self.AR_opposite = repeat_wing_property("AR_opposite")
+        self.end_plate_used = repeat_wing_property("end_plate_used")
         self.sweep_deg = repeat_wing_property("sweep_deg")
         self.spans_effective = [p["span_effective"] for p in wing_properties]
         self.oswalds_efficiencies = [p["oswalds_efficiency"] for p in wing_properties]
@@ -225,7 +226,11 @@ class WingStrips:
             # 10% of the chord apart had 5% more lift slope than the converged VLM, and 21% more at 2%.)
             from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 
-            F0 = CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg) * self.wake.F_ratio_equal
+            F0 = (
+                self.wake.F_lifting_line * self.wake.F_ratio_equal
+                * CL_over_Cl(aspect_ratio=self.AR_equal, mach=0.0, sweep_deg=self.sweep_deg)
+                / CL_over_Cl(aspect_ratio=self.AR_equal / self.end_plate_used, mach=0.0, sweep_deg=self.sweep_deg)
+            )
             n = self.n_strips
             K = self.wake.wash[:n].T + self.wake.wash[n:].T / wide(F0)
             S = tall(0.5 * self.chord * 2 * np.pi * F0)
@@ -426,7 +431,7 @@ class WingStrips:
         ends = [[0.0, 0.0] for _ in range(n)]  # Of each wing: the weights of its first and of its last end being the root
         bridges: list = [[] for _ in range(n)]  # Of each wing: (w, the other half, its root, its chord)
         junctions: list = []
-        mixed = {key: [0.0] * n for key in ("AR_equal", "AR_opposite", "neutral_point_deviation", "oswalds_efficiency", "span_effective", "sweep_deg", "MAC")}
+        mixed = {key: [0.0] * n for key in ("AR_equal", "AR_opposite", "end_plate_used", "neutral_point_deviation", "oswalds_efficiency", "span_effective", "sweep_deg", "MAC")}
         chains: list = []  # (i, j, w): j's root on i's tip, both symmetric
         chained = [0.0] * n  # Of each symmetric wing: the weight of its root being such a junction
         # Of each pair and chain, and each way that they meet: (i, j) with i < j, w, the wing whose strips count with -1 in
@@ -520,6 +525,7 @@ class WingStrips:
         of_strips = lambda values: np.concatenate([v * np.ones(m) for v, m in zip(values, sizes)])
         self.AR_equal = self.AR_equal + of_strips(mixed["AR_equal"])
         self.AR_opposite = self.AR_opposite + of_strips(mixed["AR_opposite"])
+        self.end_plate_used = self.end_plate_used + of_strips(mixed["end_plate_used"])
         self.sweep_deg = self.sweep_deg + of_strips(mixed["sweep_deg"])
         # The Reynolds number of the zero-lift angles: at the mean aerodynamic chord of the wing of both
         wing_of_rep = onp.searchsorted(onp.cumsum(sizes), onp.asarray(self.zero_lift_strips), side="right")
@@ -674,6 +680,7 @@ class WingStrips:
         y, z = quarter_chords[:, 1], quarter_chords[:, 2]
         n_halves = 2 if wing.symmetric else 1  # If this is 1, `half_span` is the span
         span = cos_squared_dihedral = relative_AR_equal = relative_AR_opposite = None
+        end_plate_used = None  # The end-plate factor in the aspect ratios below
 
         if wing.symmetric or has_two_halves is not False:
             ### The two halves influence each other. This depends on the dihedral, and on whether the loads on both halves
@@ -727,6 +734,7 @@ class WingStrips:
             aspect_ratio = span**2 / area
             AR_equal = aspect_ratio * relative_AR_equal
             AR_opposite = aspect_ratio * relative_AR_opposite
+            end_plate_used = end_plate
             # The added number keeps the derivative finite if the wing is vertical.
             span_effective = (
                 span * (relative_AR_equal * (cos_squared_dihedral + 1e-6)) ** 0.5
@@ -735,15 +743,15 @@ class WingStrips:
         if not wing.symmetric and has_two_halves is not True:
             span_effective_one_sided = np.sum(sectional_spans) * end_plate_factor**0.5
             aspect_ratio_one_sided = span_effective_one_sided**2 / half_area
-            values = [span_effective_one_sided] + 3 * [aspect_ratio_one_sided]
+            values = [span_effective_one_sided] + 3 * [aspect_ratio_one_sided] + [end_plate_factor]
             if has_two_halves is not False:  # It depends on optimization variables, or an end is near the plane
                 values = [
                     _blend(has_two_halves, a, b)
                     for a, b in zip(
-                        (span_effective, aspect_ratio, AR_equal, AR_opposite), values
+                        (span_effective, aspect_ratio, AR_equal, AR_opposite, end_plate_used), values
                     )
                 ]
-            span_effective, aspect_ratio, AR_equal, AR_opposite = values
+            span_effective, aspect_ratio, AR_equal, AR_opposite, end_plate_used = values
 
         # The inviscid span efficiency, since the profile drag already includes the viscous drag due to lift.
         oswalds_efficiency = _inviscid_span_efficiency(
@@ -785,6 +793,7 @@ class WingStrips:
             "oswalds_efficiency": oswalds_efficiency,
             "AR_equal": AR_equal,
             "AR_opposite": AR_opposite,
+            "end_plate_used": end_plate_used,
             "relative_AR_equal": relative_AR_equal,
             "relative_AR_opposite": relative_AR_opposite,
             "cos_squared_dihedral": cos_squared_dihedral,
@@ -940,6 +949,7 @@ def _pair_properties(halves: list[dict]) -> dict:
         "sweep_deg": sweep,
         "AR_equal": aspect_ratio * relative_AR_equal,
         "AR_opposite": aspect_ratio * relative_AR_opposite,
+        "end_plate_used": 1.0,  # A wing of two halves has no end plate (`_get_wing_properties`)
         "span_effective": span * (relative_AR_equal * (cos_squared_dihedral + 1e-6)) ** 0.5,
         "oswalds_efficiency": _inviscid_span_efficiency(taper_ratio=taper, aspect_ratio=aspect_ratio, sweep_deg=kink_sweep),
         # As `_get_wing_properties`

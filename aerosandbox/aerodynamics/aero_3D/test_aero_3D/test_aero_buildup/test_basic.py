@@ -1052,11 +1052,6 @@ def _x_np_of_canard_and_wing_in_sections(n: int) -> float:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Without candidate W (branch ab-w14), the wings' own lift slopes from the 3D-factor formula put x_np at "
-    "-0.571 to -0.578 against AVL's -0.5517: the wash between them is right",
-)
 def test_canard_wash_on_a_wing_drawn_in_sections():
     """
     The canard of `test_neutral_point_with_a_tail_or_a_canard`, whose tip vortices cross the wing behind it, with the
@@ -1072,10 +1067,10 @@ def test_canard_wash_on_a_wing_drawn_in_sections():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="The drawings in 1, 2, 4 and 8 sections spread by 0.0070 in x_np (xsmall; 0.0081 at medium), from 0.032 "
-    "(0.035) before each panel took the mean incidence of its strips. What is left is not traced: it comes before that "
-    "fix, with and without W, and the drawing that stands apart is n = 2 at xsmall (-0.5782 against -0.5712 to -0.5749) "
-    "but n = 1 at medium (-0.5523 against -0.5579 to -0.5604); candidates are the two strips per section, with the wash "
+    reason="The drawings in 1, 2, 4 and 8 sections spread by 0.0063 in x_np (xsmall; 0.007 at medium), from 0.029 "
+    "(0.032) before each panel took the mean incidence of its strips. What is left is not traced: it comes before that "
+    "fix, with and without W, and the drawing that stands apart is n = 2 at xsmall (-0.5671 against -0.5608 to -0.5641) "
+    "but n = 1 at medium (-0.5365 against -0.5411 to -0.5431); candidates are the two strips per section, with the wash "
     "of the canard's tip vortices over each strip's half of its section, and their transfer to the panels",
 )
 def test_canard_wash_on_a_wing_drawn_in_sections_does_not_depend_on_the_drawing():
@@ -2683,11 +2678,6 @@ def test_wing_given_as_two_halves(right_half):
         assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Without candidate W (branch ab-w14), each panel alone has the 3D-factor formula's lift slope, 6.5% above the "
-    "VLM's (3.317 and 1.431 against 2.949 and 1.355): the panels' wash on each other is right",
-)
 @pytest.mark.parametrize("gap, vlm", [(0.1, 2.949), (1.0, 1.355)], ids=["10% of the chord", "one chord"])
 def test_two_panels_with_a_root_gap(gap, vlm):
     """

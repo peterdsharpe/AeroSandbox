@@ -762,7 +762,13 @@ def _bound_velocity(
     adb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     na = (a[0] ** 2 + a[1] ** 2 + a[2] ** 2) ** 0.5
     nb = (b[0] ** 2 + b[1] ** 2 + b[2] ** 2) ** 0.5
-    term = (na + nb) / (na * nb * (na * nb + adb) + core**2 * (na + nb) ** 2 + 1e-300)
+    # na nb + a.b, without the cancellation of its two terms near a long leg (a.b < 0), where it is |a x b|^2 / (na nb - a.b)
+    # (the same value): a wing of aspect ratio 1e12 lost its bound leg's wash to rounding. (Both sides of the choice stay
+    # finite, with their derivatives.)
+    p = na * nb
+    behind = adb < 0
+    sum_ = np.where(behind, (axb[0] ** 2 + axb[1] ** 2 + axb[2] ** 2) / np.where(behind, p - adb, 1.0), p + adb)
+    term = (na + nb) / (p * sum_ + core**2 * (na + nb) ** 2 + 1e-300)
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
@@ -1224,7 +1230,7 @@ def _joined_plain(
     of_wings = lambda values: np.concatenate([values[m] * np.ones(n_s[m]) for m in range(n)])
     extra_R, extra_TR, extra_owners, extra_folds = [], [], [], []
     TR, wash = plain.TR, plain.wash
-    F_equal, F_opposite = plain.F_ratio_equal, plain.F_ratio_opposite
+    F_equal, F_opposite, F_lifting_line = plain.F_ratio_equal, plain.F_ratio_opposite, plain.F_lifting_line
     spread_equal, spread_ruled, cross = plain.spread_equal, plain.spread_ruled, plain.cross
     pair_spread = list(plain.pair_spread)
     kept = [1.0] * n  # Of each wing: the weight of the pieces' rows of its panels, 1 - sum W
@@ -1308,6 +1314,7 @@ def _joined_plain(
         wash = wash + guard(W * (tall(sign2) * J.wash[perm2][:, perm] * wide(sign) - plain.wash))
         F_equal = F_equal + guard(on_strips * (J.F_ratio_equal[perm] - plain.F_ratio_equal))
         F_opposite = F_opposite + guard(on_strips * (J.F_ratio_opposite[perm] - plain.F_ratio_opposite))
+        F_lifting_line = F_lifting_line + guard(on_strips * (J.F_lifting_line[perm] - plain.F_lifting_line))
         spread_equal = spread_equal + guard(tall(on_strips) * (both_ways(J.spread_equal) - plain.spread_equal))
         spread_ruled = spread_ruled + guard(tall(on_strips) * (both_ways(J.spread_ruled) - plain.spread_ruled))
         if plain.cross is not None or J.cross is not None:
@@ -1330,7 +1337,7 @@ def _joined_plain(
         TR=np.concatenate([TR] + extra_TR, axis=0),
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
-        wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, spread_equal=spread_equal, spread_ruled=spread_ruled,
+        wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
         cross=cross, pair_spread=pair_spread,
     )
 
@@ -1531,6 +1538,7 @@ def _tee_blend(
             joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds)
         parts.append(joined or SimpleNamespace(
             R=x.R, TR=x.TR, owners=x.owners, wash=x.wash, F_ratio_equal=x.F_ratio_equal, F_ratio_opposite=x.F_ratio_opposite,
+            F_lifting_line=x.F_lifting_line,
             spread_equal=x.spread_equal, spread_ruled=x.spread_ruled, cross=x.cross, pair_spread=x.pair_spread,
             panel_folds=np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, x.panels)]),
             response=x.response, pair_response=x.pair_response,
@@ -1551,6 +1559,7 @@ def _tee_blend(
         wash=mix([x.wash for x in wakes]),
         F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
         F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
+        F_lifting_line=mix([x.F_lifting_line for x in wakes]),
         spread_equal=mix([x.spread_equal for x in wakes]),
         spread_ruled=mix([x.spread_ruled for x in wakes]),
         cross=cross,
@@ -1621,6 +1630,7 @@ class AirplaneWake:
         P = plain if joined is None else joined
         self.R, self.TR, self.owners, self.wash = P.R, P.TR, P.owners, P.wash
         self.F_ratio_equal, self.F_ratio_opposite = P.F_ratio_equal, P.F_ratio_opposite
+        self.F_lifting_line = P.F_lifting_line
         self.spread_equal, self.spread_ruled = P.spread_equal, P.spread_ruled
         self.cross, self.pair_spread = P.cross, P.pair_spread  # pair_spread: [((i, j), w, (spread, ruled))]
         if no_folds:
@@ -1670,6 +1680,7 @@ class AirplaneWake:
         self.wash = (1 - inducing) * P.wash + inducing * split.wash
         self.F_ratio_equal = (1 - of_strips) * P.F_ratio_equal + of_strips * split.F_ratio_equal
         self.F_ratio_opposite = (1 - of_strips) * P.F_ratio_opposite + of_strips * split.F_ratio_opposite
+        self.F_lifting_line = (1 - of_strips) * P.F_lifting_line + of_strips * split.F_lifting_line
         self.spread_equal = tall(1 - of_strips) * P.spread_equal + tall(of_strips) * split.spread_equal
         self.spread_ruled = tall(1 - of_strips) * P.spread_ruled + tall(of_strips) * split.spread_ruled
         # The loads that are opposite on both sides of a wing that folds take the lifting line's response, as the fold
@@ -1932,6 +1943,8 @@ class _Wake:
             [None] * n_wings for _ in range(n_wings)
         ]
         F_ratios: list[tuple[Scalar, Scalar]] = [(1.0, 1.0)] * n_wings
+        # Of each wing alone: the lifting line's own 3D factor of the loads equal on both sides
+        F_lifting_line: list[Scalar] = [1.0] * n_wings
         spread_equal: list = [None] * n_wings
         self.pair_spread: list = []  # Of each pair or chain and way (`entries`): ((i, j), w, (spread, ruled)) over both
         self.pair_response: list = []  # The same, with the lifting line's K over both (`_spread`), for the linear input
@@ -2127,6 +2140,32 @@ class _Wake:
                 self.pair_response.append((chain, w_entry, K[:, :m]))
             if len(members) > 1:  # The same wings, each alone: for the 3D factor of their strips below
                 G_alone = solve(N_alone, alone=True)
+            # The lifting line's own 3D factor of each wing alone: the lift of a uniform incidence of its strips over that
+            # of strip theory (the mean of K, `_spread`, for the wing alone); of the halves of a wing drawn as two and of
+            # chains (`entries`), that of the wing of all, by their weight w, as their ratios below
+            G_own = G_alone if len(members) > 1 else G
+            own_F = {}
+            for a, i in enumerate(members):
+                pn, s = panels[i], strips_list[i]
+                columns = onp.arange(strip_offsets[a], strip_offsets[a + 1])
+                K_own = (pn.strip_overlap @ G_own[offsets[a] : offsets[a + 1], columns]) * wide(s["chord"]) / tall(s["area"])
+                F_lifting_line[i] = own_F[i] = np.sum(s["area"] * np.sum(K_own, axis=1)) / np.sum(s["area"])
+            for chain, w_entry, flipped, _ in [e for e in entries if all(m in members for m in e[0])]:
+                local = [members.index(m) for m in chain]
+                columns = onp.concatenate([onp.arange(strip_offsets[c], strip_offsets[c + 1]) for c in local])
+                rows = onp.concatenate([onp.arange(offsets[c], offsets[c + 1]) for c in local])
+                sizes_ab = [len(strips_list[m]["side"]) for m in chain]
+                T_ab = np.concatenate(
+                    [np.concatenate([panels[m].strip_overlap if m == q else np.zeros((sizes_ab[x], panels[q].n)) for q in chain], axis=1) for x, m in enumerate(chain)],
+                    axis=0,
+                )
+                areas_ab = np.concatenate([strips_list[m]["area"] for m in chain])
+                K = (T_ab @ G_own[rows][:, columns]) * wide(np.concatenate([strips_list[m]["chord"] for m in chain])) / tall(areas_ab)
+                # (A member that counts with -1, `flipped`, takes the incidence of the wing of all with -1, and its lift too)
+                flip = onp.concatenate([onp.full(size, -1.0 if q in flipped else 1.0) for q, size in zip(chain, sizes_ab)])
+                F_all = np.sum(areas_ab * flip * (K @ flip)) / np.sum(areas_ab)
+                for m in chain:  # (A way whose weight is 0 may be degenerate: it does not count, also not as NaN)
+                    F_lifting_line[m] = F_lifting_line[m] + np.where(w_entry > 0, w_entry * (F_all - own_F[m]), 0.0)
             # The loads for a uniform freestream angle, upward and sideways (as in sideslip): strip-theory loads of
             # chord x the normal's z and y. Their totals (lift and side force) are AeroBuildup's own, the rest of the
             # shape is the lifting line's response.
@@ -2349,6 +2388,7 @@ class _Wake:
         self.F_ratio_equal, self.F_ratio_opposite = [
             np.concatenate([ratios[which] * np.ones(m) for ratios, m in zip(F_ratios, n_s)]) for which in (0, 1)
         ]
+        self.F_lifting_line = np.concatenate([value * np.ones(m) for value, m in zip(F_lifting_line, n_s)])
 
         def block(i: int, j: int, part: int) -> Array:
             pair = R[i][j]
