@@ -333,6 +333,23 @@ FLAT = {
 }  # fmt: skip
 
 
+def _times(tangent, slope):
+    """
+    The tangent times the slope of a function. Where the slope is infinite or NaN, as that of `np.sqrt()` at 0, a zero
+    tangent stays zero, as CasADi's structural zeros do.
+    """
+    if np.all(np.isfinite(slope)):
+        return tangent * slope
+    with np.errstate(invalid="ignore", over="ignore"):
+        return np.where(tangent == 0, 0.0, tangent * slope)
+
+
+def _slope(rule, *args):
+    """A rule's slope, without NumPy's warning where it is infinite or NaN: `_times()` takes care of those."""
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return rule(*args)
+
+
 def apply_ufunc(ufunc, inputs, kwargs):
     rules = UFUNCS.get(ufunc)
     if rules is None:
@@ -343,7 +360,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
         rule = rules[0]
         if not callable(rule):
             return Dual(y, x.tangent if rule == 1.0 else x.tangent * rule)
-        return Dual(y, x.tangent * rule(y, x.value))
+        return Dual(y, _times(x.tangent, _slope(rule, y, x.value)))
     a, b = inputs
     a_value = a.value if type(a) is Dual else a
     b_value = b.value if type(b) is Dual else b
@@ -361,7 +378,7 @@ def apply_ufunc(ufunc, inputs, kwargs):
             if rule != 1.0:
                 t = t * rule
         else:
-            t = t * rule(y, a_value, b_value)
+            t = _times(t, _slope(rule, y, a_value, b_value))
         tangent = t if tangent is None else tangent + t
     if tangent is None:
         return y

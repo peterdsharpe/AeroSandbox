@@ -1,3 +1,8 @@
+import json
+from pathlib import Path
+
+import pandas as pd
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
@@ -25,3 +30,8 @@ mses = ms.run(
     Re=Re,
     mach=machs,
 )
+
+# One line of JSON per converged run, as `mses.csv` has them, with the angle of attack as `alpha`
+runs = pd.DataFrame(mses).rename(columns={"alpha_deg": "alpha"})
+with open(Path(__file__).with_name("mses.csv"), "w") as f:
+    f.writelines(json.dumps(run) + "\n" for run in runs.to_dict("records"))

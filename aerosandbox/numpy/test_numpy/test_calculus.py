@@ -1,5 +1,6 @@
 """What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
 
+import warnings
 from typing import Any
 
 import aerosandbox as asb
@@ -145,6 +146,24 @@ def test_forward_mode_keeps_single_precision():
         a @ x[0],
     ]  # (NumPy's types say `a @ x` is an array)
     assert [p.tangent.dtype for p in products] == [onp.float32] * 5
+
+
+def test_forward_mode_zero_changes_stay_zero_where_slopes_are_infinite():
+    """At 0, `sqrt()` and the others have infinite slopes, but a zero change of their input gives none, as in CasADi."""
+    from aerosandbox.numpy import _dual
+
+    cases = {
+        "sqrt(x^2)": lambda x: np.sqrt(x**2),
+        "arctan2(0, 0) + x": lambda x: np.arctan2(0 * x, 0 * x) + x,
+        "0^0.5 + x": lambda x: (0 * x) ** 0.5 + x,
+    }
+    x = _dual.make(0.0, onp.eye(1)[0])
+    symbol = cas.MX.sym("x")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # No NumPy warnings from the infinite slopes
+        for name, f in cases.items():
+            expected = cas.Function("f", [symbol], [cas.jacobian(f(symbol), symbol)])(0)
+            assert _dual.tangent_of(f(x), 1).ravel() == pytest.approx(onp.ravel(expected)), name
 
 
 def test_gradient_of_a_function():
