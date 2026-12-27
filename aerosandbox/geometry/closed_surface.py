@@ -294,22 +294,25 @@ class ClosedSurface:
         # The mean of U_{n-1}(tau) over each triangle is 2 G[tau_a, tau_b, tau_c], a divided difference of G, where
         # G'' = U_{n-1}: G = (T_{n+1} / (n + 1) - T_{n-1} / (n - 1)) / (2 n). The divided differences of the Chebyshev
         # polynomials T_k follow from theirs, T_{k+1} = 2 tau T_k - T_{k-1}, with Leibniz's rule: exact, also where
-        # corners have the same tau.
+        # corners have the same tau. The sums over the triangles are taken of the T_k[tau_a, tau_b, tau_c], and combined
+        # into those of G afterwards, on the small arrays.
         faces = self.faces[self._ends == 0]  # Open at the flat ends of fuselages
-        tau_a, tau_b, tau_c = (tau[faces[:, i]] for i in range(3))
-        normals = _get_normals(self.points, faces)[:, :1]  # x-components
-        a, b, c = [1, tau_c], [0, 1], [0, 0]  # T_k[tau_c], T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]
-        means = [np.sum(normals * onp.ones(len(theta)), axis=0)]  # Of U_0 = 1
+        tau_a, tau_b, tau_c = (2 * tau[faces[:, i]] for i in range(3))  # Twice tau
+        normals = _get_normals(self.points, faces)[:, 0]  # x-components
+        # 4 T_k[tau_c], 2 T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]: scaled by powers of 2, so the same numbers exactly
+        a, b, c = [4, 2 * tau_c], [0, 2], [0, 0]
+        sums = [0, 0]  # Of the normals times T_k[tau_a, tau_b, tau_c], which is 0 for T_0 and T_1
         for k in range(1, n_terms + 1):
-            c_before = c[0]  # Of T_{k-1}
             a, b, c = (
-                [a[1], 2 * tau_c * a[1] - a[0]],
-                [b[1], 2 * (tau_b * b[1] + a[1]) - b[0]],
-                [c[1], 2 * (tau_a * c[1] + b[1]) - c[0]],
+                [a[1], tau_c * a[1] - a[0]],
+                [b[1], tau_b * b[1] + a[1] - b[0]],
+                [c[1], tau_a * c[1] + b[1] - c[0]],
             )  # Now of T_k and T_{k+1}
-            if k >= 2:
-                mean = (c[1] / (k + 1) - c_before / (k - 1)) / k  # Of U_{k-1}
-                means.append(np.sum(normals * mean, axis=0))
+            sums.append(normals @ c[1])
+        means = [np.sum(normals) * onp.ones(len(theta))] + [  # Of U_0 = 1, then U_{k-1}
+            (sums[k + 1] / (k + 1) - sums[k - 1] / (k - 1)) / k
+            for k in range(2, n_terms + 1)
+        ]
         coefficients = -2 / (np.pi * length[:, None]) * np.stack(means, axis=1)
         return coefficients, start, length
 
@@ -327,12 +330,12 @@ class ClosedSurface:
 
         It is a smooth function of the points, with exact derivatives, so it can be the objective of an optimization:
         then make a new surface from the solution and solve again, as for `area()`. It costs about n_roll_angles *
-        n_terms passes over the triangles: about 1 s for 20,000 triangles at the defaults, with NumPy. Under automatic
-        differentiation, memory is about 3 * n_terms * triangles * roll angles numbers (0.5 GB with PyTorch at 20,000
-        triangles and the defaults), so in an `Opti` problem, use a few thousand triangles. With fewer triangles, the
-        surface has less volume, and so less drag: 11% less with 2,000 than with 50,000 triangles for a delta-wing
-        airplane. Whether the airplane is symmetric is judged when the surface is made, and holds for other points of
-        the same surface, too.
+        n_terms passes over the triangles: about 0.3 s for 20,000 triangles at the defaults, with NumPy on one core.
+        Under automatic differentiation, memory is about 3 * n_terms * triangles * roll angles numbers (0.5 GB with
+        PyTorch at 20,000 triangles and the defaults; an `Opti` problem of 3,000 triangles takes 0.65 GB), so in an
+        `Opti` problem, use a few thousand triangles. With fewer triangles, the surface has less volume, and so less drag:
+        11% less with 2,000 than with 50,000 triangles for a delta-wing airplane. Whether the airplane is symmetric is
+        judged when the surface is made, and holds for other points of the same surface, too.
 
         It leaves out the drag due to lift, friction, and the base drag. The flat ends of fuselages, a first or last
         cross-section with an area, are open, as in Harris's program: "the body continues with constant area in the

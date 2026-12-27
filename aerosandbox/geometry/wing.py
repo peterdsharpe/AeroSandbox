@@ -2223,11 +2223,18 @@ class Wing(AeroSandboxObject):
             x = np.linspace(0, 1, n)
             return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
 
+        def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)
+            key = _airfoil_key(airfoil)
+            return _cached(
+                None if key is None else ("repanel", key, n_per_side),
+                lambda: airfoil.repanel(n_per_side, spacing).coordinates,
+            )
+
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
-            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
+            coordinates = [repanel(x.airfoil) for x in wing.xsecs]
             return wing._skin_points(
-                np.stack([airfoil.x() for airfoil in airfoils], axis=1),
-                np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+                np.stack([c[:, 0] for c in coordinates], axis=1),
+                np.stack([c[:, 1] for c in coordinates], axis=1),
             )
 
         ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
