@@ -9,6 +9,7 @@ from typing import Literal, Sequence
 
 from aerosandbox.numpy._dispatch import (
     get_value,
+    hold,
     is_symbolic,
     library_of,
     numpy as _onp,
@@ -132,7 +133,14 @@ def interpolate_cubic(
     d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
 
     ### Evaluate the polynomials
-    i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
+    def find_pieces(xp, x):
+        return _onp.searchsorted(xp, x, side="right") - 1
+
+    if library_of([xp, x]) == "unsolved":  # Where the solver starts, held
+        message = "on which piece of a cubic spline each point is (see `np.interpolate_cubic()`)"
+        i = hold(find_pieces, xp, x, message=message)
+    else:
+        i = find_pieces(get_value(xp), get_value(x))
     i = _onp.clip(i, 0, len(h) - 1)
     t = (x - xp[i])[:, None]
     h = h[i][:, None]
