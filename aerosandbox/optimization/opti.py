@@ -96,13 +96,13 @@ def get_opti(x) -> "Opti | None":
 
 
 def _hold(decide, args, decision, message: str, same) -> None:
-    """Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it before and after each solve."""
+    """
+    Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it before and after each solve.
+    The same choice of the same arrays, made again, replaces the one before: a model built again holds its own.
+    """
     opti = get_opti(args)
     if opti is not None:
-        opti._held.setdefault(
-            (message, _unsolved._key(args)),
-            [decide, args, decision, same, opti._changes_of_start],
-        )
+        opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start]
 
 
 def _start_values(args) -> list | None:
@@ -629,6 +629,7 @@ class Opti:
         # choice, how to compare two, `_changes_of_start` when it was checked last], by what is chosen and from what
         self._held: dict[tuple, list] = {}
         self._changes_of_start = 0  # How often the initial guess or a parameter changed
+        self._start_changed_by: Literal["guess", "multistart"] = "guess"  # For the advice of `_check_held_at_start()`
 
     ### Primary Methods
 
@@ -1822,7 +1823,7 @@ class Opti:
             ):  # As the values of parameters, those of tensors can change until now
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
-        self._check_held_at_start(start)
+        self._check_held_at_start(start, "parameters" if parameter_mapping else self._start_changed_by)
 
         on_iteration = None
         if callback is not None:
@@ -1908,8 +1909,13 @@ class Opti:
             and not (same or _are_equal)(choice, decide(*v), *v)
         ]
 
-    def _check_held_at_start(self, start: Values) -> None:
-        """Warn if the initial guess changed since the model made choices, so that they are other ones where the solver starts."""
+    def _check_held_at_start(
+        self, start: Values, why: Literal["guess", "parameters", "multistart"]
+    ) -> None:
+        """
+        Warn if the initial guess or a parameter changed since the model made choices, so that they are other ones where
+        the solver starts. `why` says what changed it, for the advice.
+        """
         held = [
             item
             for item in self._held.items()
@@ -1923,12 +1929,18 @@ class Opti:
         if changed:
             import warnings
 
+            advice = {
+                "guess": "Set the initial guess and the parameters before you build the model (or give `init_guess` when "
+                "you make a variable), or build the problem again, in a new `Opti`.",
+                "parameters": "For these values of the parameters (from `parameter_mapping` or `solve_sweep()`), build the "
+                "problem again, in a new `Opti` with these values, for each case whose choices differ.",
+                "multistart": "So the solutions of `solve_multistart()` from such starts may be wrong: build the problem "
+                "again, in a new `Opti` whose initial guess is the start or solution that you want.",
+            }[why]
             warnings.warn(
-                "The initial guess changed after the model made these choices, and where the solver starts, they are "
-                "other ones: " + "; ".join(changed) + ". The model was built with the choices at the initial guess of "
-                "then, so what depends on them may be NaN or wrong, such as the modes of `get_modes()`. Set the initial "
-                "guess before you build the model (or give it as `init_guess` when you make the variable), or build the "
-                "model again.",
+                "The initial guess or a parameter changed after the model made these choices, and where the solver "
+                "starts, they are other ones: " + "; ".join(changed) + ". The model was built with the choices of "
+                "then, so what depends on them may be NaN or wrong, such as the modes of `get_modes()`. " + advice,
                 stacklevel=4,  # Where `opti.solve()` was called
             )
 
@@ -2243,6 +2255,7 @@ class Opti:
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
         self._warm_start_duals = False
+        self._start_changed_by = "multistart"
 
         sols = []
         error = None
@@ -2262,6 +2275,7 @@ class Opti:
             self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
+            self._start_changed_by = "guess"
 
         if len(sols) == 0:
             raise RuntimeError(

@@ -9,7 +9,6 @@ from typing import Literal, Sequence
 
 from aerosandbox.numpy._dispatch import (
     get_value,
-    hold,
     is_symbolic,
     library_of,
     numpy as _onp,
@@ -133,20 +132,23 @@ def interpolate_cubic(
     d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
 
     ### Evaluate the polynomials
-    def find_pieces(xp, x):
-        return _onp.searchsorted(xp, x, side="right") - 1
+    curvature = (3 * slopes - 2 * d[:-1] - d[1:]) / h[:, None]
+    third = (d[:-1] + d[1:] - 2 * slopes) / h[:, None] ** 2
 
-    if library_of([xp, x]) == "unsolved":  # Where the solver starts, held
-        message = "on which piece of a cubic spline each point is (see `np.interpolate_cubic()`)"
-        i = hold(find_pieces, xp, x, message=message)
-    else:
-        i = find_pieces(get_value(xp), get_value(x))
-    i = _onp.clip(i, 0, len(h) - 1)
-    t = (x - xp[i])[:, None]
-    h = h[i][:, None]
-    curvature = (3 * slopes[i] - 2 * d[i] - d[i + 1]) / h
-    third = (d[i] + d[i + 1] - 2 * slopes[i]) / h**2
-    return fp[i] + t * (d[i] + t * (curvature + t * third))
+    def piece(i):
+        t = (x - xp[i])[:, None]
+        return fp[i] + t * (d[i] + t * (curvature[i] + t * third[i]))
+
+    if not is_symbolic([xp, x]):
+        i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
+        return piece(_onp.clip(i, 0, len(h) - 1))
+    # Without values (an `Opti`, or tracing), each point takes its piece where it is, at each evaluation, and not a held one:
+    # the spline is C2 across its knots by construction, so this switch has no jump in value, slope or curvature. The pieces
+    # not taken are cubics of finite numbers, so they give no NaN or overflow. The first and last ones extrapolate.
+    result = piece(0)
+    for i in range(1, len(h)):
+        result = _onp.where((x >= xp[i])[:, None], piece(i), result)
+    return result
 
 
 def is_data_structured(

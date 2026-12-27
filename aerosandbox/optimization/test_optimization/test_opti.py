@@ -523,10 +523,6 @@ def test_held_choices_are_made_where_the_solver_starts():
     y = 2 * x
     opti.set_initial(x, -1.0)
     assert not hold(lambda y: y > 0, y, message="whether 2x is positive")
-    xp, fp, bc = np.arange(5.0), np.sin(np.arange(5.0))[:, None], ((2, 0.0), (2, 0.0))
-    opti.set_initial(x, 0.75)  # The piece of a cubic spline, too
-    spline = np.interpolate_cubic(y[None], xp, fp, bc)
-    assert opti.initial()(spline) == pytest.approx(np.interpolate_cubic(np.array([1.5]), xp, fp, bc))
 
     opti = asb.Opti()
     x = opti.variable(init_guess=1.0)

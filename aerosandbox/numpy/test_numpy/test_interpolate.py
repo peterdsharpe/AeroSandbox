@@ -95,6 +95,28 @@ def grid():
     return points, 2 * x + 3 * y - z
 
 
+def test_interpolate_cubic_in_optimization():
+    """
+    Each point takes its piece of the spline where it is, also while the optimizer moves it across knots, where the
+    spline is C2: as scipy's `CubicSpline`, at the optimum and from a formula made at another initial guess.
+    """
+    import scipy.interpolate
+
+    xp, fp, bc = onp.arange(5.0), onp.sin(onp.arange(5.0))[:, None], ((2, 0.0), (2, 0.0))
+    spline = scipy.interpolate.CubicSpline(xp, fp[:, 0], bc_type="natural")
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=4)
+    y = np.interpolate_cubic((1 * x)[None], xp, fp, bc)[0, 0]
+    opti.minimize(-y)
+    sol = opti.solve(verbose=False)
+    assert sol(y) == pytest.approx(spline(sol(x)), abs=1e-12)
+    assert sol(x) == pytest.approx(onp.pi / 2, abs=0.01)
+    slopes = np.gradient_of(lambda x: np.sum(np.gradient_of(lambda x: np.sum(np.interpolate_cubic(x[None], xp, fp, bc)), x)), x)
+    for at in (3 - 1e-9, 3 + 1e-9):
+        opti.set_initial(x, at)
+        assert opti.initial()(slopes) == pytest.approx(spline(3.0, 2), rel=1e-6)
+
+
 @pytest.mark.parametrize("to_array", [np.array, cas.DM])
 @pytest.mark.parametrize("method", ["linear", "bspline"])
 def test_interpn(grid, method, to_array):
