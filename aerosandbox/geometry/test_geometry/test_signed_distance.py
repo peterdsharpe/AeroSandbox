@@ -1027,6 +1027,34 @@ def test_smooth_loft_finds_the_closest_point():
         assert onp.all(onp.abs(tight.signed_distance(on_tight)) < 3e-5)
 
 
+def test_smooth_loft_with_a_curved_root_is_cut_as_its_pieces():
+    """
+    A symmetric smooth wing that curves at its root is cut there by the plane of symmetry as its straight pieces
+    (`mesh_body()`) are, over the first of them: its root lies on y = 0, and the halves meet.
+    """
+    airfoil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(
+        symmetric=True,
+        loft="smooth",
+        xsecs=[
+            asb.WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil)
+            for xyz, chord, twist in [([0, 0, 0], 1.0, 3), ([0.1, 1.0, 0.35], 0.8, 1), ([0.3, 2.0, 0.6], 0.5, -1)]
+        ],
+    )
+    pieces = wing.subdivide_sections(4)
+    root = onp.asarray(pieces.mesh_body(mesh_symmetric=False)[0], float)[:: len(pieces.xsecs)]
+    assert root[:, 1] == pytest.approx(0, abs=1e-15)
+    ### (The pieces' root is cut along the first piece, the curve's along its tangent: they differ by their sag)
+    assert wing.signed_distance(root) == pytest.approx(0, abs=5e-4)
+    assert wing.signed_distance(root * [1, -1, 1]) == pytest.approx(wing.signed_distance(root), abs=1e-15)
+    points = onp.random.default_rng(0).uniform([-0.05, -0.05, -0.15], [1.05, 0.05, 0.15], (300, 3))
+    d, d_pieces = wing.signed_distance(points), pieces.signed_distance(points)
+    assert d == pytest.approx(d_pieces, abs=2e-3)  # Their sag
+    clear = onp.abs(d_pieces) > 2e-3
+    assert onp.all((d < 0)[clear] == (d_pieces < 0)[clear])
+    assert wing.volume() == pytest.approx(pieces.volume(), rel=2e-3)
+
+
 def test_smooth_loft_sag_bounds(monkeypatch):
     """The bound of how far the curved surface is from its straight pieces holds, and is not far above it."""
     import aerosandbox.geometry._signed_distance as sd

@@ -1387,8 +1387,11 @@ class _Curve:
     ----------
     kind : "wing" or "fuselage".
     curved : (section,) which intervals curve, numbers.
-    coefficients : (section, 16): of interval i, the factors of the Hermite basis functions (`_loft.hermite_bases()`)
-        in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none).
+    coefficients : (section, 16 or 25): of interval i, the factors of the Hermite basis functions (`_loft.hermite_bases()`)
+        in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none); of a wing whose root
+        is cut by the plane of symmetry (`Wing._skin_frames()`), then how far that moves its origin and axes at the
+        start of the interval (zero but at the root), which the cross-section at t moves by max(0, 1 - PIECES t) times
+        that, as `mesh_body()` cuts the first of the straight pieces.
     values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)) in its
         frames' terms, the chord, the direction of the untwisted chord, and `Wing._span_sign()`; of a fuselage, the center, unit normal, up direction (zero if
         `has_up` is False), half width, and half height.
@@ -1462,6 +1465,14 @@ def _curve_frames(curve, coefficients, values, t):
         xs = [x, zero, zero]
         u_axis = [a - b for a, b in zip(_product(cx, xs), _product(cz, normal))]
         v_axis = [a + b for a, b in zip(_product(cx, normal), _product(cz, xs))]
+        if np.shape(coefficients)[-1] > 16:  # The root of a symmetric wing, cut by its plane, as the first piece is
+            from aerosandbox.geometry._loft import PIECES
+
+            first = (t < 1 / PIECES + 0 * coefficients[..., 0])[..., None]  # (Its pieces' first cross-section)
+            fraction = np.where(first, 1 - PIECES * t[..., None], 0.0)
+            for k, axis in enumerate((origin, u_axis, v_axis)):
+                cut = coefficients[..., 16 + 3 * k : 19 + 3 * k]
+                axis[0], axis[1] = axis[0] - fraction * cut, axis[1] + np.where(first, PIECES * cut, 0.0)
     else:
         x_axis = _unit(*(mix(d, slice(3, 6)) for d in range(3)))
         if curve.has_up:
@@ -1628,6 +1639,9 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
         one = (1.0 + 0 * m, 0 * m, 0 * m)
         u_axis = v_axis = tuple(a + b for a, b in zip(product(cx, one), product(cz, span)))
         v_axis = tuple(a + b for a, b in zip(product(cx, span), product(cz, one)))
+        if coef.shape[1] > 16:  # The root's cut, on the first piece: (1 - cells t) times a vector (`_curve_frames()`)
+            cu, cv = (onp.where(J == 0, onp.linalg.norm(coef[:, 16 + 3 * k : 19 + 3 * k], axis=-1), 0) for k in (1, 2))
+            u_axis, v_axis = ((a[0] + c, a[1] + cells * c, a[2]) for a, c in ((u_axis, cu), (v_axis, cv)))
     else:
         normal = slice(3, 6)
         m = lowest([at_middle(d, normal) for d in range(4)])

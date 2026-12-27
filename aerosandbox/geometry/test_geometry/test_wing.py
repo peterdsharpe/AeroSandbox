@@ -1118,6 +1118,9 @@ def test_halves_of_a_symmetric_wing_meet_at_the_root():
 
     flat, tip_to_tip = glider_wing(root_twist=0), glider_wing(root_twist=0, symmetric=False)
     assert mesh_volume(flat) == pytest.approx(mesh_volume(tip_to_tip), rel=1e-13)
+    ### `volume()` is that of the skin exactly, with its kinks and twist, as the integrals of `mass_properties()`
+    assert flat.volume() == pytest.approx(tip_to_tip.volume(), rel=1e-13)
+    assert wing.volume() == pytest.approx(wing.mass_properties(density=1).mass, rel=1e-13)
     near_root = np.random.default_rng(0).uniform([-0.01, -0.01, -0.03], [0.26, 0.01, 0.03], (200, 3))
     assert flat.signed_distance(near_root) == pytest.approx(tip_to_tip.signed_distance(near_root), abs=1e-12)
 
