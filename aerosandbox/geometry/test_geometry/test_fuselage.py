@@ -548,7 +548,7 @@ def test_smooth_loft_of_an_ellipsoid():
         return asb.Fuselage(
             loft=loft,
             xsecs=[
-                asb.FuselageXSec(xyz_c=[xi, 0, 0], radius=b * (1 - (xi / a) ** 2) ** 0.5)
+                asb.FuselageXSec(xyz_c=[xi, 0.0, 0.0], radius=b * (1 - (xi / a) ** 2) ** 0.5)
                 for xi in x
             ],
         )

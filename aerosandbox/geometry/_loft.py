@@ -15,7 +15,7 @@ which is the parabola through the end and its two neighbours. A curved interval 
 """
 
 import functools
-from typing import Callable, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, ParamSpec, Sequence, TypeVar
 
 import numpy as onp
 
@@ -91,14 +91,10 @@ def weights(
     if not curved[i]:
         return {i: -1.0, i + 1: 1.0} if derivative else {i: 1 - u, i + 1: u}
     start, end = (_tangent(i, j, h, curved, has_length) for j in (i, i + 1))
-    if start is None and end is None:
-        start = end = {i: 1.0}
-    elif start is None:  # A parabola: the mean of the tangents at both ends is the slope
-        start = {k: -c for k, c in end.items()}
-        start[i] = start.get(i, 0.0) + 2.0
-    elif end is None:
-        end = {k: -c for k, c in start.items()}
-        end[i] = end.get(i, 0.0) + 2.0
+    if start is None:
+        start = {i: 1.0} if end is None else _other_end_of_parabola(end, i)
+    if end is None:
+        end = start if start == {i: 1.0} else _other_end_of_parabola(start, i)
     w = {i: h00, i + 1: h01}
     for basis, tangent in ((h10, start), (h11, end)):
         for k, c in tangent.items():
@@ -108,7 +104,14 @@ def weights(
     return w
 
 
-def blend(w: dict, values: Sequence):
+def _other_end_of_parabola(tangent: dict, i: int) -> dict:
+    """The tangent at one end of interval i, if it is a parabola with `tangent` at the other: the mean is the slope."""
+    other = {k: -c for k, c in tangent.items()}
+    other[i] = other.get(i, 0.0) + 2.0
+    return other
+
+
+def blend(w: dict, values: Any):
     """The sum of the weights times the values of the sections; for arrays of weights, their axes lead."""
     total = 0.0
     for j, c in w.items():
@@ -122,12 +125,14 @@ def blend(w: dict, values: Sequence):
 def on_pieces(method: Callable[P, R]) -> Callable[P, R]:
     """For a smooth loft, the method of its straight pieces (`subdivide_sections(PIECES)`), which the analyses see."""
 
+    name = getattr(method, "__name__")
+
     @functools.wraps(method)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         part = args[0]
         if getattr(part, "loft", "straight") == "smooth":
-            pieces = part.subdivide_sections(PIECES)  # ty: ignore[unresolved-attribute]
-            return getattr(pieces, method.__name__)(*args[1:], **kwargs)
+            pieces = part.subdivide_sections(PIECES)  # ty: ignore[missing-attribute]
+            return getattr(pieces, name)(*args[1:], **kwargs)
         return method(*args, **kwargs)
 
     return wrapper
@@ -139,11 +144,13 @@ def on_curve(method: Callable[P, R]) -> Callable[P, R]:
     the values by section (`_sectional=True`) are those of the pieces.
     """
 
+    name = getattr(method, "__name__")
+
     @functools.wraps(method)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         curve = getattr(args[0], "_curve", None)
         if curve is not None and not kwargs.get("_sectional", False):
-            return getattr(curve, method.__name__)(*args[1:], **kwargs)
+            return getattr(curve, name)(*args[1:], **kwargs)
         return method(*args, **kwargs)
 
     return wrapper

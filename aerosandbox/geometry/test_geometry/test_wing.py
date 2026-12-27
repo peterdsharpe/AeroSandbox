@@ -1,4 +1,5 @@
 import warnings
+from typing import Literal
 
 import casadi as cas
 import pytest
@@ -1006,7 +1007,7 @@ def test_curve_of_a_smooth_loft():
     )
 
 
-def elliptic_wing(loft: str, n: int = 5) -> Wing:
+def elliptic_wing(loft: Literal["straight", "smooth"], n: int = 5) -> Wing:
     y = np.linspace(0, 4, n)
     return Wing(
         symmetric=True,
@@ -1027,7 +1028,8 @@ def test_smooth_loft_of_an_elliptic_wing():
 
     smooth, straight = elliptic_wing("smooth"), elliptic_wing("straight")
     exact = 2 * quad(lambda y: (1 - (y / 4.2) ** 2) ** 0.5, 0, 4)[0]
-    assert abs(smooth.area() - exact) < abs(straight.area() - exact) / 4
+    errors = [float(wing.area()) - exact for wing in (smooth, straight)]
+    assert abs(errors[0]) < abs(errors[1]) / 4
     pieces = smooth.subdivide_sections(4)
     assert pieces.loft == "straight" and len(pieces.xsecs) == 17
     assert [x.chord for x in pieces.xsecs[::4]] == pytest.approx(
@@ -1037,7 +1039,8 @@ def test_smooth_loft_of_an_elliptic_wing():
     assert pieces.xsecs[2].chord - middle > 1e-3  # Curves inboard, too
     # The pieces converge on the curve, whose span and area the smooth wing has
     errors = [
-        abs(smooth.subdivide_sections(k).area() - smooth.area()) for k in (4, 8, 16)
+        abs(float(smooth.subdivide_sections(k).area() - smooth.area()))
+        for k in (4, 8, 16)
     ]
     assert errors[0] / errors[1] == pytest.approx(4, rel=0.1)
     assert errors[1] / errors[2] == pytest.approx(4, rel=0.1)
@@ -1083,7 +1086,7 @@ def test_a_straight_loft_and_creases_are_ruled():
         assert np.all(a.xyz_le == b.xyz_le)
     assert creased.area() == straight.area()
     with pytest.raises(ValueError, match="loft"):
-        Wing(loft="spline")
+        Wing(loft="spline")  # ty: ignore[invalid-argument-type]
 
 
 def test_smooth_loft_of_a_blended_winglet():
