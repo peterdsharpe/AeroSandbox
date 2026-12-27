@@ -12,7 +12,7 @@ So AeroSandbox writes each formula once, with the functions from here, and it do
 import functools
 import importlib
 import types
-from typing import Any
+from typing import Any, Callable
 
 import numpy as _numpy
 
@@ -263,6 +263,40 @@ def hold(decide, *args, message: str, same=None):
     if is_unsolved:
         _module("unsolved").hold(decide, args, decision, message, same)
     return decision
+
+
+def scan(f: Callable, init: Any, xs: Any = None, length: int | None = None) -> tuple[Any, Any]:
+    """
+    Return `(carry, ys)` of the loop `for x in xs: carry, y = f(carry, x)`, with the `y` of each step in `ys`, as
+    `jax.lax.scan()`: so that JAX compiles one step, and not each one of a long recurrence.
+
+    `xs` is a sequence, along its first axis (a list or an array), or a tuple of such sequences, of the same length, whose
+    items `f` gets together, as a tuple. Without `xs`, `f` gets None, `length` times. The carry is an array, or a list or
+    tuple of them, of the same kinds after each step; `y` too, or None.
+
+    - Where `init` or `xs` contain arrays of JAX, this is `jax.lax.scan()`: `xs` and `ys` are then arrays, stacked along
+      their first axis. The carry takes the shapes and types that it has after the first step, so it can start at a
+      plain number; the numbers of `xs` take the precision of the arrays of JAX in `init`.
+    - With anything else, it is the same loop in Python, with exactly its operations, and `ys` is a list. So it is for
+      the unknowns of an `Opti`, too: CasADi's `mapaccum()` gives a smaller graph, but it evaluates it and its
+      derivatives 3 to 10 times more slowly.
+
+    Either way, `ys[i]` is the `y` of step `i`, and `[*ys]` all of them.
+    """
+    n_steps = length if xs is None else len(xs[0] if isinstance(xs, tuple) else xs)
+    if n_steps and library_of((init, xs)) == "jax":
+        return _module("jax").scan(f, init, xs, length)
+    if xs is None:
+        steps = [None] * length
+    elif isinstance(xs, tuple):
+        steps = zip(*xs)
+    else:
+        steps = xs
+    carry, ys = init, []
+    for x in steps:
+        carry, y = f(carry, x)
+        ys.append(y)
+    return carry, ys
 
 
 def _get_cases(x):
