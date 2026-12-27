@@ -40,7 +40,8 @@ def softmax(
         If given, the axis or axes of the one array to reduce, as in
         ``np.max()``: None means all of its entries. This is one array
         operation, also for unknowns of an optimization, rather than one
-        step for each entry.
+        step for each entry. By default (``...``), element-wise across the
+        arguments.
 
     Returns
     -------
@@ -84,7 +85,10 @@ def softmax(
     if axis is not ...:
         if len(args) != 1:
             raise ValueError("With `axis`, call softmax with one array.")
-        x = args[0] / softness
+        x = args[0]
+        if isinstance(x, (list, tuple)):  # As np.max() takes them
+            x = _np.asarray(x)
+        x = x / softness
         largest = _np.max(x, axis=axis, keepdims=True)
         out = largest + _np.log(
             _np.sum(
@@ -139,7 +143,8 @@ def softmin(
         and ``hardness``.
     axis : int | tuple[int, ...] | None, optional
         If given, the axis or axes of the one array to reduce, as in
-        ``np.min()``: None means all of its entries.
+        ``np.min()``: None means all of its entries. By default (``...``),
+        element-wise across the arguments.
 
     Returns
     -------
@@ -162,7 +167,10 @@ def softmin(
            https://www.johndcook.com/soft_maximum.pdf
     """
     return -softmax(
-        *[-arg for arg in args],
+        *[
+            -(_np.asarray(arg) if isinstance(arg, (list, tuple)) else arg)
+            for arg in args
+        ],
         softness=softness,
         hardness=hardness,
         axis=axis,
