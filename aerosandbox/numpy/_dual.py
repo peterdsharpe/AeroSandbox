@@ -266,13 +266,13 @@ FLAT = {
 }  # fmt: skip
 
 
-# Functions whose slope can be infinite or NaN where their inputs are finite, as that of `np.sqrt()` at 0, or that of
-# `np.exp()` above about 709, where it overflows. Only these pay for `_slope()` and `_times()`; the others multiply as they
-# are.
+# Functions whose slope can be infinite or NaN where their inputs are finite: as that of `np.sqrt()` at 0, or those of
+# `np.exp()` above about 709 and of `np.ldexp()`, which overflow. Only these pay for `_slope()` and `_times()`; the others
+# multiply as they are.
 SINGULAR = {
     np.sqrt, np.cbrt, np.arcsin, np.arccos, np.arccosh, np.arctanh, np.log, np.log2, np.log10, np.log1p, np.reciprocal,
     np.divide, np.power, np.float_power, np.arctan2, np.hypot, np.remainder, np.fmod,
-    np.exp, np.exp2, np.expm1, np.sinh, np.cosh,
+    np.exp, np.exp2, np.expm1, np.sinh, np.cosh, np.ldexp,
 }  # fmt: skip
 
 
@@ -285,7 +285,7 @@ def _times(tangent, slope):
     engine gives NaN, as for `sqrt(2 * x**2)` at a kink, and 0 for `cbrt(x**3)`, whose derivative is 1. Numbers carry no
     structure that could tell the two apart.
     """
-    if np.all(np.isfinite(slope)):
+    if np.isfinite(slope).all():
         return tangent * slope
     with np.errstate(invalid="ignore", over="ignore"):
         return np.where(tangent == 0, 0.0, tangent * slope)
