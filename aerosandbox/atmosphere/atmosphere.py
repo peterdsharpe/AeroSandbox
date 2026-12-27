@@ -35,7 +35,7 @@ class Atmosphere(AeroSandboxObject):
     Model an atmosphere, computing atmospheric properties as a function of altitude.
 
     By default, this is a smooth curve through the International Standard Atmosphere, for use in optimizations. With
-    `method="isa"`, it is that standard itself.
+    `method="isa"`, it is that standard itself, whose layers have kinks at their boundaries: not for optimizations.
     """
 
     # Where the model holds, for its warning
@@ -68,7 +68,11 @@ class Atmosphere(AeroSandboxObject):
 
               * 0 to 18 km: 1.0 K in temperature, 0.5% in density, 0.01% in pressure
               * 0 to 80 km: 1.7 K in temperature, 0.6% in density, 0.1% in pressure
-            * "isa" - the International Standard Atmosphere, exactly reproduced.
+            * "isa" - the International Standard Atmosphere, exactly reproduced. Its layers
+              have kinks at their boundaries: at 11 km, for instance, the slope of the
+              temperature jumps from -6.5 K/km to zero, and so do the slopes of the density and
+              the speed of sound. An optimizer that moves an altitude across one gets derivatives
+              that jump there. In optimizations, use the default, "differentiable".
         temperature_deviation : Vectorizable
             A deviation from the temperature model, in Kelvin (or equivalently, Celsius). This
             is useful for modeling the impact of temperature on density altitude, for example.

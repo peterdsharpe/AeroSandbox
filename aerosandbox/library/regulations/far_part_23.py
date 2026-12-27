@@ -623,6 +623,10 @@ def plot_flight_envelope(
     Shows the flight envelope, the gust lines, the maneuvering limits, the stall lines, the
     design speeds, and the highest and lowest load factor.
 
+    The envelope is drawn as the regulation defines it, with minima, maxima and linear
+    interpolation, which have kinks: it is for plots. For constraints, use the cases of
+    `flight_envelope()`, "n_max_cases" and "n_min_cases".
+
     Parameters
     ----------
     envelope : dict[str, Vectorizable | tuple | dict]
