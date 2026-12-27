@@ -280,9 +280,16 @@ def _find_nearby_parts_of_lifting_lines(
             -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
         )
         offsets_here = np.add(_wide(x_at_joint), -_tall(x_at_joint)) * pair(has_offset)
-        is_closer = weights_here > weights
-        weights = np.where(is_closer, weights_here, weights)
-        offsets = np.where(is_closer, offsets_here, offsets)
+        # The offset is that of the closer part, by the weights squared: continuous where two parts are equally close,
+        # where it used to jump from one offset to the other. Only the weight times the offset counts
+        # (`_straighten_lifting_line()`), and that goes to 0 with the weight, also where the offset has no limit.
+        total = weights**2 + weights_here**2
+        offsets = np.where(
+            total > 0,
+            (weights**2 * offsets + weights_here**2 * offsets_here) / np.where(total > 0, total, 1),
+            0,
+        )
+        weights = np.fmax(weights, weights_here)
 
     return weights, offsets
 
