@@ -198,6 +198,12 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Stability derivatives are exact now, so they differ from those of earlier versions by the error of the finite differences: up to 2.7% relative on small derivatives, and for example 1.8e-3 in `Cma` and 1.5e-4 in `CLq` of a glider. A static margin or a dynamic mode's damping moves by as much.
 - `LiftingLine` with variables or tensors gives its solution derivatives from Newton steps with the exact slopes of the airfoils. Its second derivatives, which IPOPT uses, were off by about 1e-6 relative.
 - `np.differentiate_root()` and `LiftingLine` with variables take one more Newton step for each `gradient_of()` or `jacobian_of()` that is running. Before, the Hessian of a limit on a stability derivative of `LiftingLine` was off by up to 24%.
+- Five formulas had a kink in their slope, which can stall an optimizer; now they are smooth:
+  - `FuselageXSec.xsec_perimeter()`, and with it `Fuselage.area_wetted()` and the friction drag of fuselages, is a new fit of the perimeter of a superellipse, within 0.09% of the exact one (the old one: 0.9%). Perimeters change by +0.02% for circles, up to 0.05% for ellipses, 0.3% for boxy sections (shape 10), and 0.6% for diamonds (shape 1).
+  - `KulfanAirfoil.max_thickness()` and `max_camber()` are the crests of the curves, not the largest of 101 samples: up to 2e-5 of the chord more. (Those of an `Airfoil` from coordinates stay the largest sample.)
+  - `solar_flux()` takes the part of the sky that a tilted panel sees as (1 + cos(tilt)) / 2, not 1 - tilt / 180 degrees. A day's energy on a panel tilted by 10 degrees is 0.7% more, by 45 to 60 degrees 1.8%, and by 135 degrees 21% less. Horizontal, vertical and downward panels keep theirs.
+  - For forward sweep, `oswalds_efficiency()` and `optimal_taper_ratio()` reflect the fit of Nita and Scholz about zero sweep, instead of using that of an unswept wing. This lowers the span efficiency; `AeroBuildup` gives a wing with -20 degrees of sweep 0.8% more drag (aspect ratio 8, taper 0.4), and -25 degrees 3.9%. Aft-swept wings keep their results.
+  - Raymer's weights, without a given thickness, size a wing by a smooth minimum of its sections' thicknesses: 0.3 to 0.5% more mass when all sections have the same airfoil.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
