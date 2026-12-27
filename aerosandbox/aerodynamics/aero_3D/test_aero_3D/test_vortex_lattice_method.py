@@ -605,7 +605,8 @@ def test_fin_slides_along_a_wing():
 @pytest.mark.parametrize(
     "wings, message",
     [
-        ([[(0, 0, 0), (0, 4, 0)], [(0, 2, 0), (0, 2, 1)]], "has no cross-section"),
+        ([[(0, 0, 0), (0, 4, 0)], [(0, 2, 0), (0, 2, 1)]], "2 m from the nearest"),
+        ([[(0, 0, 0), (0, 2, 0), (0, 4, 0)], [(0, 2, 0.06), (0, 2, 1)]], "gap of 0.06"),
         ([[(0, 0, 0), (0, 4, 0)], [(-0.5, 0, 0), (-0.5, 1, 0)]], "overlap"),  # A strake
         ([[(0, 0, 0), (0, 4, 0)], [(0.8, 1, 0), (0.8, 3, 0)]], "overlap"),  # A flap
         ([[(0, 0, 0), (0, 4, 0)], [(0, 4, 0.02), (0.3, 4, 1)]], "gap"),  # A winglet
@@ -618,8 +619,10 @@ def test_fin_slides_along_a_wing():
 )
 def test_warnings_about_joints(wings, message):
     """
-    A lattice only sees the joint between a wing and a fin well if both have a cross-section there. (The two
-    halves of a cruciform tail have no strong vortex there.) And the lattices of two wings must not overlap.
+    A lattice only sees the joint between a wing and a fin well if both have a cross-section there, and the fin
+    stands on the wing. Where the fin is joined to the wing, as the analysis sees it, a cross-section far along the
+    span from its root is missing, and a fin above the wing has a gap, also at a cross-section. (The two halves of a
+    cruciform tail have no strong vortex there.) And the lattices of two wings must not overlap.
     """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -650,7 +653,7 @@ def test_warning_about_a_single_fin_on_either_side(y, symmetric):
             chordwise_resolution=1,
         ).run()
 
-    with pytest.warns(UserWarning, match="has no cross-section"):
+    with pytest.warns(UserWarning, match="from the nearest cross-section"):
         analyze([0, 1], [4, 1])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
