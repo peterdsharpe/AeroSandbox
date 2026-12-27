@@ -1049,13 +1049,13 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
 
 
 class _Direction(u.Operation):
-    """The derivatives along one direction of a `_Sweep`."""
+    """The derivatives along one direction of a `_ColumnSweep`."""
 
-    sweep: "_Sweep"
+    sweep: "_ColumnSweep"
     direction: int
 
 
-class _Sweep:
+class _ColumnSweep:
     """
     The derivatives of a column of CasADi by the elements of an input, as one array for each element, whose graphs are made
     only when an optimization uses them: then those that it uses, in one forward sweep. A constraint on Cnb alone so
@@ -1111,11 +1111,11 @@ class _Sweep:
         return u.record(step, *[np.ravel(x) if x.ndim > 1 else x for x in inputs])
 
 
-_sweeps: "weakref.WeakSet[_Sweep]" = weakref.WeakSet()  # Those with derivatives whose graphs are not made yet
+_sweeps: "weakref.WeakSet[_ColumnSweep]" = weakref.WeakSet()  # Those with derivatives whose graphs are not made yet
 
 
 def _plan_sweeps(arrays: Sequence) -> None:
-    """Note the directions of `_Sweep`s that these arrays use, so that their graphs come from one sweep for each."""
+    """Note the directions of `_ColumnSweep`s that these arrays use, so that their graphs come from one sweep for each."""
     if _sweeps:
         for node in u.in_order(list(arrays), is_done=lambda n: n.translation is not None):
             if isinstance(node.fn, _Direction):
@@ -1525,13 +1525,13 @@ class CasadiEngine(Engine):
 
     @staticmethod
     def jacobian_columns(y: u.Unsolved, x: u.Unsolved) -> list:
-        """The derivatives of y by each element of the input x, as arrays (see `_Sweep`)."""
+        """The derivatives of y by each element of the input x, as arrays (see `_ColumnSweep`)."""
         [column] = _get_columns([y])
         symbol = _get_symbols([x])
         if any(hash(s) not in _inputs for s in cas.symvar(column)):  # It has symbols that the user made
             derivatives = adopt(cas.densify(cas.jtimes(column, symbol, cas.DM.eye(symbol.numel()))))
             return [np.reshape(derivatives, (column.numel(), -1))[:, i] for i in range(symbol.numel())]
-        sweep = _Sweep(column, symbol)
+        sweep = _ColumnSweep(column, symbol)
         _sweeps.add(sweep)
         return [sweep.array(i) for i in range(symbol.numel())]
 
