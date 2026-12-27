@@ -144,20 +144,28 @@ def test_mirrored_airplane():
 )
 def test_wing_drawn_from_its_other_end(points, chords):
     """
-    The mirror image of a wing with `symmetric=False` must have mirrored results. Its cross-sections are in the opposite
-    order, so that the upper side of its airfoil is up. The fuselage is an end plate for the fin in both cases.
+    The mirror image of a wing with `symmetric=False` must have mirrored results, and so must the same wing drawn from
+    its other end. (In 4.x, the upper side of the airfoil was up only in one order, so the mirror image had its
+    cross-sections in the opposite order.) A fin on the XZ plane is its own mirror image but for its airfoil and its
+    flap, which turn over. The fuselage is an end plate for the fin in both cases.
     """
+    is_fin = all(y == 0 for _, y, _ in points)
 
-    def run(side):
-        # A control surface belongs to the cross-section where its section starts, and here, to the inner section.
-        i_flap = 0 if side == 1 else 1
+    def run(side, order=1):
+        airfoil = asb.Airfoil("naca2412")
+        if is_fin and side == -1:
+            airfoil = asb.Airfoil("upside down", airfoil.coordinates[::-1] * [1, -1])
         xsecs = [
-            asb.WingXSec(
-                xyz_le=[x, side * y, z], chord=chord, airfoil=asb.Airfoil("naca2412")
-            )
+            asb.WingXSec(xyz_le=[x, side * y, z], chord=chord, airfoil=airfoil)
             for (x, y, z), chord in zip(points, chords)
-        ][::side]
-        xsecs[i_flap].control_surfaces = [asb.ControlSurface(deflection_deg=5)]
+        ]
+        # A control surface belongs to the cross-section where its section starts, here the inner one
+        flap = 5 * side if is_fin else 5
+        xsecs[0].control_surfaces = [asb.ControlSurface(deflection_deg=flap)]
+        xsecs = xsecs[::order]
+        if order == -1:
+            xsecs[0].control_surfaces, xsecs[1].control_surfaces = [], xsecs[2].control_surfaces
+            xsecs[2].control_surfaces = []
         fuselage = asb.Fuselage(
             xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.3) for x in (-3, 4)]
         )
@@ -170,9 +178,10 @@ def test_wing_drawn_from_its_other_end(points, chords):
             asb.OperatingPoint(velocity=50, alpha_deg=5, beta_deg=3 * side),
         ).run()
 
-    right, left = run(1), run(-1)
+    right, left, reversed_ = run(1), run(-1), run(1, order=-1)
     for key, sign in dict(CL=1, CD=1, CY=-1, D_induced=1, Cm=1, Cl=-1, Cn=-1).items():
         assert left[key] == pytest.approx(sign * right[key], rel=1e-6, abs=1e-9), key
+        assert reversed_[key] == pytest.approx(right[key], rel=1e-6, abs=1e-9), key
 
 
 @pytest.mark.parametrize(

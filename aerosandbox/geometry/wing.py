@@ -218,7 +218,7 @@ class Wing(AeroSandboxObject):
     # The direction of the untwisted chord, in geometry axes, for a wing that a frame turned; None: the x-axis. A
     # placed wing is a rigid copy of the one given: its spans are normal to this, and its twists are about them.
     _x_axis = None
-    # The sign of `_span_sign()` that the wing given had in its own axes, for a placed wing; None: from its sections.
+    # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
     _span_sign_given = None
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
@@ -376,8 +376,8 @@ class Wing(AeroSandboxObject):
         twist_deg : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
             value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
-            wing about an axis from the first to the last cross-section. So on a wing that runs to the
-            left, positive is nose-down.
+            wing about the y-axes of its frames, which the deformed wing keeps: so a fin that bends
+            sideways past vertical does not turn over.
         axis_x_over_c : float
             Where along the chord the axis is, as a fraction of the chord.
 
@@ -411,8 +411,11 @@ class Wing(AeroSandboxObject):
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.
+        sign = self._span_sign()  # Which a deformation keeps, as for a fin that bends sideways
+
         def get_vectors_to_leading_edge(points, twist):
             axis = copy.copy(self)
+            axis._span_sign_given = sign
             axis.xsecs = [copy.copy(xsec) for xsec in self.xsecs]
             for i, xsec in enumerate(axis.xsecs):
                 xsec.xyz_le = points[i]
@@ -427,6 +430,7 @@ class Wing(AeroSandboxObject):
         )
 
         new_wing = self.copy()
+        new_wing._span_sign_given = sign
         for i, xsec in enumerate(new_wing.xsecs):
             xsec.xyz_le = xsec.xyz_le + shifts[i]
             xsec.twist_deg = xsec.twist_deg + twist_deg[i]
@@ -876,7 +880,7 @@ class Wing(AeroSandboxObject):
         # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
         directions, has_span = self._get_span_directions()
         xg, _ = _twist_axes(
-            self._span_sign(directions[int(np.argmax(has_span))]) * directions,
+            self._span_sign() * directions,
             (twists[:-1] + twists[1:]) / 2 * has_span,
             self._x_axis,
         )
@@ -1784,7 +1788,7 @@ class Wing(AeroSandboxObject):
         )
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
-            new_wing._span_sign_given = self._span_sign_given
+        new_wing._span_sign_given = self._span_sign_given
         return new_wing.copy()  # So that it shares nothing with this one
 
     def _curve_of_loft(self) -> tuple | None:
@@ -2207,7 +2211,7 @@ class Wing(AeroSandboxObject):
         after = sections[np.minimum(after, len(sections) - 1)]
         yg = (directions[before] + directions[after]) / 2
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
-        yg = (self._span_sign(yg[0]) if len(yg) else 1.0) * yg / cosines
+        yg = self._span_sign() * yg / cosines
 
         xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
         return xg, yg, zg / cosines
@@ -2249,26 +2253,27 @@ class Wing(AeroSandboxObject):
 
         return np.cross(yg, zg), yg, zg
 
-    def _span_sign(self, first: np.ndarray | None = None):
+    def _span_sign(self):
         """
-        The sign of the wing's y-axis along the order of its cross-sections: 1 if its first section with a span runs
-        toward +y in its own axes (or, at y = 0, toward +z, as a fin), else -1. The frames of its cross-sections and
-        sections have their y-axes along the span from -y to +y (or upward), their z-axes up, and their twists positive
-        nose-up, whatever the order. So a left wing from root to tip is the left half of a symmetric one.
+        The sign of the wing's y-axis along the order of its cross-sections: 1 if the wing as a whole, from its first
+        cross-section to its last, runs toward +y in its own axes (or, with no extent in y, toward +z, as a fin), else
+        -1. The frames of its cross-sections and sections have their y-axes along the span from -y to +y (or upward),
+        their z-axes up, and their twists positive nose-up, whatever the order. So a left wing, from root to tip or from
+        tip to root, is the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. Where
+        that direction passes through vertical, such as a fin whose cant passes 90 degrees, the frames turn over.
 
-        A float if the geometry decides it, else an array, so that the formula holds for any value. `first`: the
-        direction of that section, from `_get_span_directions()`, if known.
+        A float if the geometry decides it, else an array, so that the formula holds for any value.
         """
         if self._span_sign_given is not None:
             return self._span_sign_given
-        if first is None:
-            directions, has_span = self._get_span_directions()
-            first = directions[int(np.argmax(has_span))]
-        y_or_z = np.where(first[1] == 0, first[2], first[1])
+        if len(self.xsecs) < 2:
+            return 1.0
+        extent = self._project_on_span_plane(self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le)
+        y_or_z = np.where(extent[1] == 0, extent[2], extent[1])
         known = np.known_value(y_or_z)
         if known is not None:
-            return 1.0 if known > 0 else -1.0
-        return np.where(y_or_z > 0, 1.0, -1.0)
+            return 1.0 if known >= 0 else -1.0
+        return np.where(y_or_z >= 0, 1.0, -1.0)
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,

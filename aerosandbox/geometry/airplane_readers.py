@@ -1196,7 +1196,7 @@ def _build_XFLR5_wing(
     tilt = np.radians(element.get_numbers("tilt_angle", [0.0], notes)[0])
     about_y = np.rotation_matrix_3D(tilt, "y")
     about_z = np.rotation_matrix_3D(tilt, "z")
-    # Each entry has the name, the rotation or reflection, and whether the airfoils are upside down
+    # Each entry has the name, the rotation or reflection, and whether it is XFLR5's left half
     if is_double_fin:  # Turned by 90 degrees; the upper sides are inboard
         turn = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
         placements = [(name, about_z.T @ turn, False)]
@@ -1220,8 +1220,8 @@ def _build_XFLR5_wing(
         position = position * np.array([1, 0, 1])
 
     wings = []
-    for wing_name, transformation, is_upside_down in placements:
-        side = "left_side_foilname" if is_upside_down else "right_side_foilname"
+    for wing_name, transformation, is_left_half in placements:
+        side = "left_side_foilname" if is_left_half else "right_side_foilname"
         xsecs = []
         for section, quarter_chord, chord in zip(sections, quarter_chords, chords):
             if section.get("left_side_foilname") != section.get("right_side_foilname"):
@@ -1230,20 +1230,22 @@ def _build_XFLR5_wing(
                         section.line,
                         "the left and right airfoils differ; the right one is used on both sides.",
                     )
-            airfoil = airfoils[section.get(side)]
-            if is_upside_down and abs(airfoil.max_camber()) > 1e-6:
-                airfoil = Airfoil(
-                    f"{airfoil.name} (upside down)",
-                    airfoil.coordinates[::-1] * np.array([1, -1]),
-                )
             xsecs.append(
                 WingXSec(
                     xyz_le=transformation @ quarter_chord + position,
                     chord=chord,
-                    airfoil=airfoil,
+                    airfoil=airfoils[section.get(side)],
                 )
             )
         wing = Wing(name=wing_name, xsecs=xsecs, symmetric=is_double_fin or not is_fin)
+        # The upper sides of the airfoils face XFLR5's z-axis, as turned: where the wing's own z-axis is the other way
+        if wing._compute_frames()[2][0] @ transformation[:, 2] < 0:
+            for xsec in xsecs:
+                if abs(xsec.airfoil.max_camber()) > 1e-6:
+                    xsec.airfoil = Airfoil(
+                        f"{xsec.airfoil.name} (upside down)",
+                        xsec.airfoil.coordinates[::-1] * np.array([1, -1]),
+                    )
 
         ### So far, `xyz_le` has the quarter-chord points, and there is no twist
         for section, xsec, direction, _, y_local, z_local in zip(

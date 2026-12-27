@@ -1016,10 +1016,11 @@ def test_wing_that_folds_back_over_itself():
     """
     A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as
     separate wings. Its halves are close to each other, but far from each other along the lifting line. The
-    fin between them has 81 degrees of sweep, so this needs a finer mesh than the default.
+    fin between them has 81 degrees of sweep, so this needs a finer mesh than the default. (The frames turn along the
+    whole wing, so its upper half is upside down, unlike the upper wing drawn on its own: hence a symmetric airfoil.)
     """
     root, tip, upper_tip, upper_root = [
-        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
+        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca0012"))
         for xyz_le, chord in [
             ([0, 0, 0], 1),
             ([0.3, 3, 0], 0.8),
