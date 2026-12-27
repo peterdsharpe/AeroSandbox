@@ -50,7 +50,14 @@ def square_root(x):
 
 
 def fraction_between(x, a, b):
-    """Return how far `x` is on the way from `a` to `b`: 0 up to `a`, and 1 from `b` on. If they are equal, it jumps."""
+    """
+    Return how far `x` is on the way from `a` to `b`: 0 up to `a`, and 1 from `b` on. If they are equal, it jumps.
+
+    For the intervals between nodes, this gives linear interpolation, as `np.interp()` does: its slope by `x` (and by the
+    nodes) has a kink wherever `x` passes a node, which is that of the piecewise-linear geometry that it interpolates, and
+    a step where two nodes coincide, as two cross-sections at one station do. So callers in a differentiated path should
+    not move `x` across nodes, or should evaluate a smooth curve of the geometry instead.
+    """
     return np.where(
         a == b,
         np.where(x > a, 1, 0),
