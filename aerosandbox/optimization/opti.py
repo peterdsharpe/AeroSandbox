@@ -1048,7 +1048,12 @@ class Opti:
                 lower, upper = [
                     self.subject_to(part, _stacklevel=_stacklevel + 1) for part in parts
                 ]
-                assert isinstance(lower, Unsolved) and isinstance(upper, Unsolved)
+                if not (isinstance(lower, Unsolved) and isinstance(upper, Unsolved)):
+                    raise TypeError(
+                        "In `(lower <= x) & (x <= upper)`, one part has no variables, and `x` has another shape than "
+                        "a limit, or a limit has variables, too. Then it can't be one constraint: pass the parts in a "
+                        "list, as in `opti.subject_to([lower <= x, x <= upper])`."
+                    )
                 return upper - lower
         if _depends_on_variables(constraint):
             new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
@@ -1816,6 +1821,18 @@ class Opti:
         verbose: bool = ...,
         solve_kwargs: dict | None = ...,
         *,
+        return_callable: Literal[True],
+        garbage_collect_between_runs: bool = ...,
+    ) -> Callable[[Any], np.ndarray]: ...
+
+    @overload
+    def solve_sweep(
+        self,
+        /,  # As in `_restores_parameters()`
+        parameter_mapping: dict[Unsolved, ArrayLike],
+        update_initial_guesses_between_solves: bool,
+        verbose: bool,
+        solve_kwargs: dict | None,
         return_callable: Literal[True],
         garbage_collect_between_runs: bool = ...,
     ) -> Callable[[Any], np.ndarray]: ...
@@ -2667,6 +2684,11 @@ class Opti:
 
     @overload
     def find_variable_declaration(
+        self, index: int, use_full_filename: bool, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_variable_declaration(
         self,
         index: int,
         use_full_filename: bool = ...,
@@ -2713,6 +2735,11 @@ class Opti:
     @overload
     def find_constraint_declaration(
         self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
+    ) -> str: ...
+
+    @overload
+    def find_constraint_declaration(
+        self, index: int, use_full_filename: bool, return_string: Literal[True]
     ) -> str: ...
 
     @overload
@@ -3486,7 +3513,8 @@ class OptiSol:
 
         values = self._values_together(x)
         result = convert(x)
-        del convert  # It refers to itself, which would keep this solution in memory
+        # It refers to itself, which would keep this solution in memory. (`cast`: ty takes the closure's type from here.)
+        convert = cast(Any, None)
         return result
 
     def stats(self) -> dict[str, Any]:

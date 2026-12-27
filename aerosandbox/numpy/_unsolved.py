@@ -221,8 +221,8 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         sum = mean = max = min = prod = cumsum = cumprod = transpose = _method
         ravel = squeeze = swapaxes = diagonal = trace = repeat = take = _method
         clip = dot = all = any = round = std = var = conj = conjugate = _method
-        searchsorted = argmax = argmin = argsort = argpartition = _method
-        nonzero = flatten = compress = reshape = _method
+        searchsorted = flatten = compress = reshape = _method
+        argmax = argmin = argsort = argpartition = nonzero = _no_value  # They raise
         __round__ = copy = __copy__ = __deepcopy__ = _method
         __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
         __mul__ = __rmul__ = __imul__ = __matmul__ = __rmatmul__ = _operator

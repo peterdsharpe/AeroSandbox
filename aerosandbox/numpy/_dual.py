@@ -176,12 +176,15 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
         def _method(self, *args: Any, **kwargs: Any) -> "Dual": ...
         def _operator(self, other: Any) -> "Dual": ...
         def _unary(self) -> "Dual": ...
+        def _plain(self, *args: Any, **kwargs: Any) -> np.ndarray | np.generic: ...
+        def nonzero(self) -> tuple[np.ndarray, ...]: ...
 
         sum = mean = max = min = prod = cumsum = cumprod = transpose = _method
         ravel = squeeze = swapaxes = diagonal = trace = repeat = take = _method
-        clip = dot = all = any = round = std = var = conj = conjugate = _method
-        searchsorted = argmax = argmin = argsort = argpartition = _method
-        nonzero = flatten = _method
+        clip = dot = std = var = conj = conjugate = flatten = _method
+        # Without derivatives: they are constant between jumps
+        all = any = round = searchsorted = argmax = argmin = argsort = _plain
+        argpartition = _plain
         __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
         __mul__ = __rmul__ = __imul__ = __truediv__ = __rtruediv__ = _operator
         __itruediv__ = __pow__ = __rpow__ = __ipow__ = _operator
@@ -404,7 +407,7 @@ def matmul(a, b):
     a2 = a_value[None, :] if a_is_vector else a_value
     b2 = b_value[:, None] if b_is_vector else b_value
     ndim = max(np.ndim(a2), np.ndim(b2))
-    tangent = np.zeros(())
+    tangent: Any = 0.0
     if type(a) is Dual:
         ta = a.tangent[:, None, :] if a_is_vector else a.tangent
         tangent = tangent + np.matmul(_lift(ta, ndim), b2)
