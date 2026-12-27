@@ -1165,9 +1165,19 @@ class _SpanwiseLoads:
             CLs, _ = look_up_samples(
                 np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape))
             )
-            look_up, _ = self._get_section_aerodynamics(strips, Re=Re, mach=mach)
+            look_ups = {}
+
+            def get_CLs(angles):  # For a list of arrays of angles, in one pass
+                m = len(angles)
+                if m not in look_ups:
+                    look_ups[m], _ = self._get_section_aerodynamics(
+                        strips, Re=np.concatenate([Re] * m), mach=np.concatenate([mach] * m)
+                    )
+                CLs, _ = look_ups[m](np.concatenate(angles))
+                return [CLs[i * n_points : (i + 1) * n_points, :] for i in range(m)]
+
             stall_alpha, CL_max = _find_maximum_of_lift(
-                lambda alpha: look_up(alpha)[0],
+                get_CLs,
                 [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
             )
             return CL_max, stall_alpha, cos_sweeps[:n_points, :]

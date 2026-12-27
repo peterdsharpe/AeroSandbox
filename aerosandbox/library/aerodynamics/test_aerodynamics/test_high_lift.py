@@ -182,6 +182,26 @@ def test_Cl_max_is_smooth(get_airfoil):
     assert slope == pytest.approx((left + right) / 2, rel=1e-3)
 
 
+def test_Cl_max_takes_the_largest_of_several_peaks(get_airfoil):
+    """
+    At low Reynolds numbers, NeuralFoil's lift of the NACA 4412 has peaks at 11.5 and 18 degrees, and the samples at
+    whole degrees can rank them wrongly. Cl_max is the largest of all peaks, so it does not jump where the best sample
+    switches (it jumped from 0.92903 to 0.93850 between Reynolds numbers of 39,010 and 39,034), and it is the maximum of a
+    fine sampling.
+    """
+    airfoil = get_airfoil("naca4412")
+    Re = onp.array([39010.4, 39034.3])
+    Cl_max = Cl_max_airfoil(airfoil, Re=Re)
+    alphas = onp.linspace(0, 25, 2501)
+    fine = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=onp.tile(alphas, 2), Re=onp.repeat(Re, len(alphas))
+    )["CL"].reshape(2, -1)
+    assert Cl_max == pytest.approx(fine.max(axis=1), abs=1e-5)
+    assert Cl_max[1] - Cl_max[0] == pytest.approx(fine.max(axis=1)[1] - fine.max(axis=1)[0], abs=1e-5)
+    # The NACA 23012 at 52,710: the samples' best is at 25 degrees, but the maximum is at 8.7
+    assert Cl_max_airfoil(get_airfoil("naca23012"), Re=52710) == pytest.approx(0.96470, abs=1e-5)
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
         get_airfoil("naca2412"),

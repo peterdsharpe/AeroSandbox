@@ -5,7 +5,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy._dispatch import hold, jacobian_of
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
@@ -483,10 +483,11 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
 
 # The angles of attack [degrees] at which NeuralFoil's lift is sampled, to find its maximum
 _ALPHAS_FOR_CL_MAX = onp.arange(26)
-# Steps of the secant method from the maximum of the spline through the samples. In tests of 10 airfoils at 40 Reynolds
-# numbers from 2e4 to 2e7 each, 4 or 5 reach rounding errors in 77% of the cases, 6 in 85%, 8 in 99%, and 12 in all: the
-# sharp peaks of the lift at the lowest Reynolds numbers take the most.
-_N_SECANT_STEPS = 12
+# The most passes of the refinement: in tests of 14 airfoils at 40 Reynolds numbers from 2e4 to 2e7 each, all reach
+# rounding errors within STEPS; for numbers, it stops as soon as all have.
+_N_NEWTON_STEPS = 10
+# The step of the first second point of each pass [degrees]. It only sets the path, not the result.
+_FIRST_STEP = 1e-3
 
 
 def _get_natural_spline_matrix(n: int) -> onp.ndarray:
@@ -501,25 +502,46 @@ def _get_natural_spline_matrix(n: int) -> onp.ndarray:
 _SPLINE_MATRIX = _get_natural_spline_matrix(len(_ALPHAS_FOR_CL_MAX))
 
 
+def _find_local_maxima(*samples) -> onp.ndarray:
+    """
+    The indices of the local maxima of the samples, the two ends included where the lift falls from them, as an array
+    (m, ...) of the shape of each sample: for each element its maxima in order, and then its best one again, so that all
+    elements have m.
+    """
+    Y = onp.stack([onp.asarray(y, float) for y in samples])
+    edge = onp.full((1, *Y.shape[1:]), -onp.inf)
+    is_peak = (Y >= onp.concatenate([edge, Y[:-1]])) & (Y > onp.concatenate([Y[1:], edge]))
+    counts = onp.sum(is_peak, axis=0)
+    m = max(1, int(onp.max(counts)))
+    order = onp.argsort(~is_peak, axis=0, kind="stable")[:m]  # The peaks first, in order
+    rank = onp.arange(m).reshape((m,) + (1,) * (Y.ndim - 1))
+    return onp.where(rank < counts, order, onp.argmax(Y, axis=0)).astype(float)
+
+
 def _find_maximum_of_lift(
-    get_CL: Callable[[Vectorizable], Vectorizable], CLs: list[Vectorizable]
+    get_CLs: Callable[[list], list], CLs: list[Vectorizable]
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Find the maximum of the lift coefficient of airfoils over the angle of attack, from 0 to 25 degrees, and its angle.
 
-    The samples at whole degrees give a start: the maximum of the natural cubic spline through them, in closed form, next
-    to the best sample (within 1e-4 of the maximum, mostly). From there, the secant method on the slope of the lift, which
-    is zero at the maximum, finds it to rounding errors; that does not depend on the start, so the result has no steps or
-    kinks. The derivatives come from the implicit function theorem (`np.differentiate_root()`). By the envelope theorem,
-    the first derivatives of the maximum are those of the lift at its angle. Where two local maxima are equal, the angle
-    jumps from one to the other, and the maximum has a kink, as the larger of two smooth functions does. At an end of the
-    range, where the lift still rises at 25 degrees, the maximum is the lift there.
+    Each local maximum of the samples at whole degrees, the ends included, gives a start: the maximum of the natural cubic
+    spline through the samples, in closed form, next to it. From each, Newton steps on the slope of the lift, which is zero
+    at a maximum, find that maximum to rounding errors; the curvature of each step comes from the exact slopes at two
+    angles of the same pass, of which the second is as far from the first as the last step was. The result is the largest
+    of these maxima. So it has no steps or kinks, except where two maxima of the lift are equal: there it has the kink of
+    the larger of two smooth functions, which belongs to the quantity (Peter Sharpe's ruling: keep it). A peak narrower
+    than the samples, 1 degree, can be missed. The derivatives come from the implicit function theorem
+    (`np.differentiate_root()`); by the envelope theorem, the first derivatives of the maximum are those of the lift at
+    its angle. At an end of the range, where the lift still rises there, a maximum is the lift at the end.
+
+    Which samples are local maxima is a choice from the values: in an optimization, from the initial guess, held while the
+    optimizer moves the design (`np.hold()`, which warns if it changed). Arrays that JAX traces refine from every sample.
 
     Parameters
     ----------
-    get_CL : Callable
-        Gives the lift coefficients at angles of attack [degrees], an array of the shape of each element of `CLs`, each
-        element of which only depends on the same element of the angles.
+    get_CLs : Callable
+        Gives the lift coefficients at a list of arrays of angles of attack [degrees], each of the shape of each element of
+        `CLs`, as a list of such arrays, in one pass. Each lift depends only on its own angle.
     CLs : list
         The lift coefficients at `_ALPHAS_FOR_CL_MAX`.
 
@@ -530,81 +552,116 @@ def _find_maximum_of_lift(
     """
     values = [np.stop_derivatives(CL) for CL in CLs]
     n = len(values)
-    best, start = values[0], 0 * values[0]
-    for alpha, CL in zip(_ALPHAS_FOR_CL_MAX[1:], values[1:]):
-        start = np.where(CL > best, alpha, start)
-        best = np.fmax(best, CL)
     lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
+    is_numbers = np.library_of(values[0]) is None
 
-    ### The maximum of the natural cubic spline through the samples, on the interval [k, k + 1] next to the best one
+    ### The local maxima of the samples, from their values
+    if np.any(np.isnan(np.get_value(values[0]))):  # Traced by JAX: from all samples
+        peaks = [0 * values[0] + i for i in range(n)]
+    else:
+        peaks = list(
+            hold(
+                _find_local_maxima,
+                *values,
+                message="which samples of the lift are local maxima, from which its maximum is found",
+                same=lambda held, new, *_: onp.array_equal(held, new),
+            )
+        )
+
+    ### The maximum of the natural cubic spline through the samples, next to each of them
     shape = np.shape(values[0])
-    curvatures = np.reshape(
-        _SPLINE_MATRIX @ np.reshape(np.stack(values), (n, -1)), (n, *shape)
-    )  # The second derivatives of the spline at the samples
+    rows = _SPLINE_MATRIX @ np.stack([np.reshape(v, -1) for v in values])
+    curvatures = [np.reshape(rows[i], shape) for i in range(n)]  # The second derivatives of the spline at the samples
 
     def at(index, quantities):  # The quantity at a sample, for each element
         return sum(np.where(index == i, quantities[i], 0) for i in range(n))
 
-    def get_spline(k, t):  # The value, slope and curvature of the spline at k + t
+    def get_spline(k, t):  # The slope and curvature of the spline at k + t
         y_k, y_next, M_k, M_next = at(k, values), at(k + 1, values), at(k, curvatures), at(k + 1, curvatures)
-        value = (
-            M_k * (1 - t) ** 3 / 6 + M_next * t**3 / 6 + (y_k - M_k / 6) * (1 - t) + (y_next - M_next / 6) * t
-        )
         slope = -M_k * (1 - t) ** 2 / 2 + M_next * t**2 / 2 + (y_next - y_k) - (M_next - M_k) / 6
-        return value, slope, M_k * (1 - t) + M_next * t
+        return slope, M_k * (1 - t) + M_next * t
 
-    # The spline rises from the best sample toward the interval that holds its maximum, unless that is at an end
-    k = np.clip(start, lowest, highest - 1)
-    _, slope_at_start, _ = get_spline(k, start - k)
-    k = np.where((slope_at_start <= 0) & (start > lowest), start - 1, k)
-    _, slope_0, M_0 = get_spline(k, 0)
-    _, slope_1, M_1 = get_spline(k, 1)
-    # Its slope is a quadratic in t, a t^2 + b t + c; the root where it falls
-    a, b, c = (M_1 - M_0) / 2, M_0, slope_0
-    root = np.sqrt(np.fmax(b**2 - 4 * a * c, 0))
-    t = np.clip(2 * c / np.where(root - b > 0, root - b, 1), 0, 1)
-    t = np.where(slope_0 <= 0, 0, np.where(slope_1 >= 0, 1, t))  # At an end of the range
-    alpha = k + t
-    _, _, curvature = get_spline(k, t)
+    def get_start(start):
+        # The spline rises from the sample toward the interval that holds its maximum, unless that is at an end
+        k = np.clip(start, lowest, highest - 1)
+        slope_at_start, _ = get_spline(k, start - k)
+        k = np.where((slope_at_start <= 0) & (start > lowest), start - 1, k)
+        (slope_0, M_0), (slope_1, M_1) = get_spline(k, 0), get_spline(k, 1)
+        # Its slope is a quadratic in t, a t^2 + b t + c; the root where it falls
+        a, b, c = (M_1 - M_0) / 2, M_0, slope_0
+        root = np.sqrt(np.fmax(b**2 - 4 * a * c, 0))
+        t = np.clip(2 * c / np.where(root - b > 0, root - b, 1), 0, 1)
+        t = np.where(slope_0 <= 0, 0, np.where(slope_1 >= 0, 1, t))  # At an end of the range
+        _, curvature = get_spline(k, t)
+        return k + t, np.where(curvature < 0, curvature, -1)
 
-    is_numbers = np.library_of(values[0]) is None
+    alphas, curvatures_now = zip(*[get_start(p) for p in peaks])
+    alphas, curvatures_now = list(alphas), list(curvatures_now)
+    m = len(alphas)
 
-    def get_slope(alpha, with_value=False):  # Each lift depends only on its own angle
-        if is_numbers:  # In forward mode, along all angles at once, which is fast; with the values from the same run
-            slope, value = jacobian_of(lambda t: (get_CL(alpha + t),) * 2, 0.0, has_aux=True)
-            return (slope, value) if with_value else slope
-        slope = np.gradient_of(lambda x: np.sum(get_CL(x)), alpha, like=values[0])
-        return (slope, None) if with_value else slope
+    size = onp.prod(shape, dtype=int)
 
-    # Between the neighbors of the best sample, a maximum lies; or at the end of the range. The secant method needs only
-    # first derivatives. It keeps the last curvature that it found below zero (at first, the spline's, or 1 per degree
-    # squared where that is not concave), so that it only climbs, and the angles where the lift rises (`low`) and falls
-    # (`high`): a step beyond these goes to the middle between them instead. Its steps only give values: the derivatives
-    # come from the implicit function theorem.
-    low, high = np.fmax(start - 1, lowest), np.fmin(start + 1, highest)
-    curvature = np.where(curvature < 0, curvature, -1)
-    previous = previous_slope = None
-    for _ in range(_N_SECANT_STEPS):
-        slope, value = get_slope(alpha, with_value=True)
-        slope = np.stop_derivatives(slope)
-        if previous is not None:
-            moved = alpha != previous
-            secant = (slope - previous_slope) / np.where(moved, alpha - previous, 1)
-            curvature = np.where(moved & (secant < 0), secant, curvature)
-        low = np.where(slope > 0, alpha, low)
-        high = np.where(slope > 0, high, alpha)
-        previous, previous_slope = alpha, slope
-        step = alpha - slope / curvature
-        alpha = np.stop_derivatives(
-            np.where((step >= low) & (step <= high), step, (low + high) / 2)
+    def join(arrays):  # One vector of several arrays of the shape of the samples, as CasADi needs at most two axes
+        return np.concatenate([np.reshape(a, -1) for a in arrays])
+
+    def split(vector):
+        return [np.reshape(vector[i * size : (i + 1) * size], shape) for i in range(np.length(vector) // size)]
+
+    def get_slopes(alphas, with_values=False):  # In one pass, for all angles
+        if is_numbers:  # In forward mode, which is fast; with the values from the same run
+            slopes, CL = jacobian_of(lambda t: (np.stack(get_CLs([a + t for a in alphas])),) * 2, 0.0, has_aux=True)
+            return (list(slopes), list(CL)) if with_values else list(slopes)
+        slopes = split(
+            np.gradient_of(lambda x: sum(np.sum(c) for c in get_CLs(split(x))), join(alphas), like=values[0])
         )
-    if is_numbers:  # The last angle at which the lift is known, whose step was below rounding errors
-        return previous, value
-    inside = (alpha > lowest) & (alpha < highest)
-    alpha = np.differentiate_root(
-        lambda x: np.where(inside, get_slope(x), x - np.stop_derivatives(x)), alpha
+        return (slopes, None) if with_values else slopes
+
+    ### Newton steps, from both angles of each pass. They only give values: the derivatives come from the implicit
+    # function theorem. Each keeps the angles where the lift rises (`low`) and falls (`high`), and a step beyond these goes
+    # to the middle between them instead. Where the curvature is not below zero, the last one that was, or the spline's.
+    low = [np.fmax(p - 1, lowest) for p in peaks]
+    high = [np.fmin(p + 1, highest) for p in peaks]
+    steps = [0 * a + _FIRST_STEP for a in alphas]
+    for _ in range(_N_NEWTON_STEPS):
+        seconds = [np.clip(a + h, lowest, highest) for a, h in zip(alphas, steps)]
+        slopes, CL = get_slopes(alphas + seconds, with_values=True)
+        slopes = [np.stop_derivatives(s) for s in slopes]
+        new_alphas = []
+        for j in range(m):
+            slope, second_slope = slopes[j], slopes[m + j]
+            moved = seconds[j] != alphas[j]
+            secant = (second_slope - slope) / np.where(moved, seconds[j] - alphas[j], 1)
+            curvatures_now[j] = np.where(moved & (secant < 0), secant, curvatures_now[j])
+            low[j] = np.where(slope > 0, alphas[j], low[j])
+            high[j] = np.where(slope > 0, high[j], alphas[j])
+            step = alphas[j] - slope / curvatures_now[j]
+            new_alphas.append(np.stop_derivatives(
+                np.where((step >= low[j]) & (step <= high[j]), step, (low[j] + high[j]) / 2)
+            ))
+        steps = [new - old for new, old in zip(new_alphas, alphas)]
+        # Within a few units of rounding of the angles: the next passes change nothing that counts
+        if is_numbers and all(np.all(np.abs(h) <= 4 * onp.finfo(float).eps * 25) for h in steps):
+            break
+        if is_numbers:  # The lift at the angles of this pass, which the last pass keeps
+            values_at = CL[:m]
+            last_alphas = alphas
+        alphas = new_alphas
+    if is_numbers:
+        best = onp.argmax(onp.stack(values_at), axis=0)
+        pick = lambda quantities: onp.take_along_axis(onp.stack(quantities), best[None], axis=0)[0]  # noqa: E731
+        return pick(last_alphas), pick(values_at)
+    inside = join([(a > lowest) & (a < highest) for a in alphas])
+    alphas = split(
+        np.differentiate_root(
+            lambda x: np.where(inside, join(get_slopes(split(x))), x - np.stop_derivatives(x)),
+            join(alphas),
+        )
     )
-    return alpha, get_CL(alpha)
+    maxima = get_CLs(alphas)
+    CL_max, alpha = maxima[0], alphas[0]
+    for a, c in zip(alphas[1:], maxima[1:]):  # The larger of each two: a kink only where two maxima are equal
+        alpha, CL_max = np.where(c > CL_max, a, alpha), np.fmax(CL_max, c)
+    return alpha, CL_max
 
 
 def Cl_max_airfoil(
@@ -667,8 +724,12 @@ def Cl_max_airfoil(
                 mach=np.reshape(np.ones((m, 1)) * np.reshape(mach * np.ones(n), (1, -1)), -1),
             )["CL"]
 
+        def get_CLs(angles):  # For a list of arrays of n angles, in one pass
+            CLs = np.reshape(get_CL(np.concatenate([np.reshape(a, -1) for a in angles])), (len(angles), n))
+            return [CLs[i] for i in range(len(angles))]
+
         CLs = np.reshape(get_CL(np.repeat(alphas, n)), (k, n))
-        return _find_maximum_of_lift(get_CL, [CLs[i] for i in range(k)])[1]
+        return _find_maximum_of_lift(get_CLs, [CLs[i] for i in range(k)])[1]
 
     Cl_max = get_Cl_max_from_neuralfoil(Re, mach)
     if method == "datcom":
