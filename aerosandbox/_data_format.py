@@ -78,6 +78,7 @@ _FUNCTIONS = {
 _OTHER_MODULES = [
     "aerosandbox.atmosphere.thermodynamics.gas",
     "aerosandbox.library.gust_pitch_control",
+    "aerosandbox.library.power_battery",
     "aerosandbox.structures.tube_spar_bending",
 ]
 
