@@ -159,6 +159,29 @@ def test_Cl_max_of_a_modern_airfoil(get_airfoil):
     )
 
 
+def test_Cl_max_is_smooth(get_airfoil):
+    """
+    The maximum of NeuralFoil's lift has no kink where the best of the samples at whole degrees switches from one to the
+    next, as for the NACA 4412 at a Reynolds number of 72,611 (from 14 to 15 degrees; the slope by ln(Re) was 0.065 on one
+    side and 0.155 on the other). In an optimization, its derivatives are those of the lift at the maximum.
+    """
+    airfoil = get_airfoil("naca4412")
+
+    def get_Cl_max(ln_Re):
+        return Cl_max_airfoil(airfoil, Re=np.exp(ln_Re))
+
+    ln_Re, step = onp.log(72610.7), 1e-6
+    middle = get_Cl_max(ln_Re)
+    left = (middle - get_Cl_max(ln_Re - step)) / step
+    right = (get_Cl_max(ln_Re + step) - middle) / step
+    assert left == pytest.approx(right, rel=1e-3)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=ln_Re)
+    slope = opti.debug.value(np.gradient_of(get_Cl_max, x))
+    assert slope == pytest.approx((left + right) / 2, rel=1e-3)
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
         get_airfoil("naca2412"),

@@ -31,7 +31,11 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.common import get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.parts import _source
-from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
+from aerosandbox.library.aerodynamics.high_lift import (
+    _ALPHAS_FOR_CL_MAX,
+    _Cl_max_from_charts,
+    _find_maximum_of_lift,
+)
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -1114,7 +1118,7 @@ class _SpanwiseLoads:
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Compute the maximum lift coefficient of the airfoil at each strip [-], and the angle of attack along the chord
-        where NeuralFoil has it [degrees]: two n x K arrays.
+        where NeuralFoil has it [degrees]: two n x K arrays. Both are smooth, as in `_find_maximum_of_lift()`.
 
         See `Cl_max_airfoil()` for the methods. "datcom" ignores control surfaces.
         """
@@ -1122,21 +1126,22 @@ class _SpanwiseLoads:
         Re = np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T
         mach = np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T
         n_points = Re.shape[0]
-        alphas = np.arange(26)
+        alphas = _ALPHAS_FOR_CL_MAX
 
         def get_CL_max_from_neuralfoil(Re, mach):
-            look_up, cos_sweeps = self._get_section_aerodynamics(
+            look_up_samples, cos_sweeps = self._get_section_aerodynamics(
                 strips,
                 Re=np.concatenate([Re] * len(alphas)),
                 mach=np.concatenate([mach] * len(alphas)),
             )
-            CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
-            CL_max = CLs[:n_points, :]
-            stall_alpha = 0 * CL_max
-            for i, alpha in enumerate(alphas):
-                CL = CLs[i * n_points : (i + 1) * n_points, :]
-                stall_alpha = np.where(CL > CL_max, alpha, stall_alpha)
-                CL_max = np.fmax(CL_max, CL)
+            CLs, _ = look_up_samples(
+                np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape))
+            )
+            look_up, _ = self._get_section_aerodynamics(strips, Re=Re, mach=mach)
+            stall_alpha, CL_max = _find_maximum_of_lift(
+                lambda alpha: look_up(alpha)[0],
+                [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+            )
             return CL_max, stall_alpha, cos_sweeps[:n_points, :]
 
         CL_max, stall_alpha, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)

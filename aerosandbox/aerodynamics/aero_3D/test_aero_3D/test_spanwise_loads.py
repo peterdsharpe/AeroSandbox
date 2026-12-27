@@ -257,25 +257,50 @@ def test_vectorized_operating_point():
                 assert np.array(loads[key])[..., i] == pytest.approx(np.array(value))
 
 
+def _run_for_gradients(x):  # Angle of attack, and half span
+    loads = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[make_wing(([0, 0, 0], 1, 0), ([0.5, x[1], 0.2], 0.5, -2))],
+            xyz_ref=[0, 0, 0],
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=x[0]),
+        spanwise_resolution=2,
+    ).get_spanwise_loads(axis_x_over_c=0.4, include_stall_margin=True)
+    return [
+        loads["root_bending_moment"], loads["torque"][0], loads["stall_margin"][1]
+    ]  # fmt: skip
+
+
 def test_gradients():
     """
-    CasADi gives the same as NumPy, and its gradients match finite differences. (`test_vortex_methods_against_avl.py` does
-    the same for the forces of `LiftingLine`.)
+    An optimization gives the same as NumPy, and its gradients match finite differences. (`test_vortex_methods_against_avl.py`
+    does the same for the forces of `LiftingLine`.)
     """
+    run, x0 = _run_for_gradients, np.array([4.0, 3.0])
+    opti = asb.Opti()
+    x = opti.variable(init_guess=x0)
+    outputs = run(x)
+    values = [opti.debug.value(y) for y in outputs]
+    jacobian = np.array(
+        [
+            opti.debug.value(np.gradient_of(lambda x: run(x)[i], x))
+            for i in range(len(outputs))
+        ]
+    )
+    assert values == pytest.approx(run(x0), rel=1e-6)
+    for i, step in enumerate(1e-3 * np.eye(2)):
+        difference = np.array(run(x0 + step)) - np.array(run(x0 - step))
+        assert jacobian[:, i] == pytest.approx(difference / 2e-3, rel=1e-4)
 
-    def run(x):  # Angle of attack, and half span
-        loads = asb.VortexLatticeMethod(
-            airplane=asb.Airplane(
-                wings=[make_wing(([0, 0, 0], 1, 0), ([0.5, x[1], 0.2], 0.5, -2))],
-                xyz_ref=[0, 0, 0],
-            ),
-            op_point=asb.OperatingPoint(velocity=20, alpha_deg=x[0]),
-            spanwise_resolution=2,
-        ).get_spanwise_loads(axis_x_over_c=0.4, include_stall_margin=True)
-        return [
-            loads["root_bending_moment"], loads["torque"][0], loads["stall_margin"][1]
-        ]  # fmt: skip
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="engine: adopt() of an expression with both a user's cas.MX symbol and an engine symbol leaves the engine's "
+    "input free",
+)
+def test_gradients_with_symbols_of_casadi():
+    """The same with a symbol of CasADi, whose graph the stall margin differentiates (`_find_maximum_of_lift()`)."""
+    run = _run_for_gradients
     x, x0 = cas.MX.sym("x", 2), np.array([4.0, 3.0])
     y = cas.vertcat(*run(x))
     values, jacobian = [

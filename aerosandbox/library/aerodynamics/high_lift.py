@@ -1,9 +1,11 @@
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
@@ -479,6 +481,83 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     )
 
 
+# The angles of attack [degrees] at which NeuralFoil's lift is sampled, to find its maximum
+_ALPHAS_FOR_CL_MAX = onp.arange(26)
+# Steps of the secant method from the vertex of the parabola through the best sample and its neighbors. In tests of 10
+# airfoils at 40 Reynolds numbers from 2e4 to 2e7 each, 8 reach rounding errors, except at the sharp peaks of the lift at
+# the lowest Reynolds numbers, which take up to 12.
+_N_SECANT_STEPS = 16
+
+
+def _find_maximum_of_lift(
+    get_CL: Callable[[Vectorizable], Vectorizable], CLs: list[Vectorizable]
+) -> tuple[Vectorizable, Vectorizable]:
+    """
+    Find the maximum of the lift coefficient of airfoils over the angle of attack, from 0 to 25 degrees, and its angle.
+
+    The best of the samples at whole degrees says near which one it is. From there, the secant method on the slope of the
+    lift, which is zero at the maximum, finds it to rounding errors; that does not depend on the start, so the result has
+    no steps or kinks. The derivatives come from the implicit function theorem (`np.differentiate_root()`). By the envelope theorem,
+    the first derivatives of the maximum are those of the lift at its angle. Where two local maxima are equal, the angle
+    jumps from one to the other, and the maximum has a kink, as the larger of two smooth functions does. At an end of the
+    range, where the lift still rises at 25 degrees, the maximum is the lift there.
+
+    Parameters
+    ----------
+    get_CL : Callable
+        Gives the lift coefficients at angles of attack [degrees], an array of the shape of each element of `CLs`, each
+        element of which only depends on the same element of the angles.
+    CLs : list
+        The lift coefficients at `_ALPHAS_FOR_CL_MAX`.
+
+    Returns
+    -------
+    tuple
+        The angles of attack of the maxima [degrees], and the maxima [-].
+    """
+    values = [np.stop_derivatives(CL) for CL in CLs]
+    best, start = values[0], 0 * values[0]
+    for alpha, CL in zip(_ALPHAS_FOR_CL_MAX[1:], values[1:]):
+        start = np.where(CL > best, alpha, start)
+        best = np.fmax(best, CL)
+    lowest, highest = _ALPHAS_FOR_CL_MAX[0], _ALPHAS_FOR_CL_MAX[-1]
+    # The second difference of the samples around the best one, or the one next to it at an end of the range
+    center = np.clip(start, lowest + 1, highest - 1)
+    below, middle, above = [
+        sum(np.where(center == alpha - offset, CL, 0) for alpha, CL in zip(_ALPHAS_FOR_CL_MAX, values))
+        for offset in (-1, 0, 1)
+    ]
+    curvature = below - 2 * middle + above
+    is_peak = (start == center) & (curvature < 0)
+    # The vertex of the parabola through the three samples [degrees]
+    alpha = start + np.where(is_peak, (below - above) / (2 * np.where(is_peak, curvature, -1)), 0)
+
+    def get_slope(alpha):  # Each lift depends only on its own angle
+        if np.library_of(values[0]) is None:  # In forward mode, along all angles at once, which is fast
+            return jacobian_of(lambda t: get_CL(alpha + t), 0.0)
+        return np.gradient_of(lambda x: np.sum(get_CL(x)), alpha, like=values[0])
+
+    # Between the neighbors of the best sample, a maximum lies; or at the end of the range. The secant method needs only
+    # first derivatives. It keeps the last curvature that it found below zero (at first, that of the samples, or 1 per
+    # degree squared where they are not concave), so that it only climbs. Its steps only give values: the derivatives
+    # come from the implicit function theorem.
+    low, high = np.fmax(start - 1, lowest), np.fmin(start + 1, highest)
+    curvature = np.where(curvature < 0, curvature, -1)
+    previous, previous_slope = start, np.stop_derivatives(get_slope(start))
+    for _ in range(_N_SECANT_STEPS):
+        slope = np.stop_derivatives(get_slope(alpha))
+        moved = alpha != previous
+        secant = (slope - previous_slope) / np.where(moved, alpha - previous, 1)
+        curvature = np.where(moved & (secant < 0), secant, curvature)
+        previous, previous_slope = alpha, slope
+        alpha = np.stop_derivatives(np.clip(alpha - slope / curvature, low, high))
+    inside = (alpha > lowest) & (alpha < highest)
+    alpha = np.differentiate_root(
+        lambda x: np.where(inside, get_slope(x), x - np.stop_derivatives(x)), alpha
+    )
+    return alpha, get_CL(alpha)
+
+
 def Cl_max_airfoil(
     airfoil: "Airfoil",
     Re: Vectorizable,
@@ -519,17 +598,20 @@ def Cl_max_airfoil(
     _check_Cl_max_method(method)
     Re, mach = np.asarray(Re), np.asarray(mach)
     n = max(np.length(Re), np.length(mach))
-    alphas = np.arange(26)
+    alphas = _ALPHAS_FOR_CL_MAX
+    k = len(alphas)
 
     def get_Cl_max_from_neuralfoil(Re, mach):
-        CLs = airfoil.get_aero_from_neuralfoil(
-            alpha_deg=np.tile(alphas, n),
-            Re=np.reshape(np.ones((1, 26)) * np.reshape(Re * np.ones(n), (-1, 1)), -1),
-            mach=np.reshape(
-                np.ones((1, 26)) * np.reshape(mach * np.ones(n), (-1, 1)), -1
-            ),
-        )["CL"]
-        return np.max(np.reshape(CLs, (n, 26)), axis=1)
+        def get_CL(alpha):  # For n angles, or k angles for each of the n cases
+            m = np.length(alpha) // n
+            return airfoil.get_aero_from_neuralfoil(
+                alpha_deg=alpha,
+                Re=np.reshape(np.ones((m, 1)) * np.reshape(Re * np.ones(n), (1, -1)), -1),
+                mach=np.reshape(np.ones((m, 1)) * np.reshape(mach * np.ones(n), (1, -1)), -1),
+            )["CL"]
+
+        CLs = np.reshape(get_CL(np.repeat(alphas, n)), (k, n))
+        return _find_maximum_of_lift(get_CL, [CLs[i] for i in range(k)])[1]
 
     Cl_max = get_Cl_max_from_neuralfoil(Re, mach)
     if method == "datcom":
