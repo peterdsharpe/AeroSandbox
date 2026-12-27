@@ -121,20 +121,47 @@ def _get_Cp_at_crest(
 
 
 _OLD_NEURALFOIL = (
-    "AeroSandbox needs NeuralFoil 0.4.5 or newer, for its block steps: "
-    '`pip install --upgrade "neuralfoil>=0.4.5,<0.5"`'
+    'AeroSandbox needs NeuralFoil 0.4.5 or newer: `pip install --upgrade "neuralfoil>=0.4.5"`'
 )
 
 
-def _check_neuralfoil() -> None:
+def _runs_block_steps() -> bool:
     """
-    Raise an `ImportError` for NeuralFoil before 0.4.5, so that analyses agree with optimizations, which need its block
-    steps. This looks for them, not at the version: a copy on `sys.path` has the version of the installed one.
-    """
-    import importlib.util
+    Return whether optimizations run NeuralFoil's block steps (`neuralfoil._casadi_block`), whose protocol NeuralFoil
+    keeps through 0.4.x. From 0.5 on, they use NeuralFoil's own functions, which are exact, but slower.
 
+    Raise an `ImportError` for NeuralFoil before 0.4.5, which has no such steps, so that analyses agree with optimizations.
+    """
+    import neuralfoil
+
+    return _judge_neuralfoil(str(neuralfoil.__version__))
+
+
+@functools.cache
+def _judge_neuralfoil(version: str) -> bool:
+    """See `_runs_block_steps()`. A version that is no number, as "unknown", is judged by the steps that are there; so is a
+    copy on `sys.path`, which has the version of the installed one."""
+    import importlib.util
+    import re
+
+    number = re.match(r"(\d+)\.(\d+)", version)
+    if number and (int(number[1]), int(number[2])) >= (0, 5):
+        return False
     if importlib.util.find_spec("neuralfoil._casadi_block") is None:
         raise ImportError(_OLD_NEURALFOIL)
+    return True
+
+
+@functools.cache
+def _warn_of_neuralfoil_without_block() -> None:
+    """Warn, once, that optimizations with NeuralFoil are slower with this NeuralFoil."""
+    import neuralfoil
+
+    warnings.warn(
+        f"NeuralFoil {neuralfoil.__version__} is newer than this AeroSandbox, which runs NeuralFoil's block steps of 0.4.x "
+        "only. So optimizations use NeuralFoil's own formulas: exact, but slower. A newer AeroSandbox runs them again.",
+        stacklevel=4,
+    )
 
 
 def _evaluate_neuralfoil(
@@ -161,7 +188,7 @@ def _evaluate_neuralfoil(
     """
     import neuralfoil as nf
 
-    _check_neuralfoil()
+    _runs_block_steps()
     alpha, Re, n_crit, xtr_upper, xtr_lower, *camber_weights = inputs[18:]
     kulfan_parameters = dict(
         upper_weights=[inputs[i] + camber_weights[i] for i in range(8)],
@@ -682,7 +709,10 @@ class KulfanAirfoil(Airfoil):
             *camber_weights,
         ]
         # NeuralFoil as one block of the optimization, which loads CasADi. It also knows the derivatives of numbers.
-        use_fast = np.library_of(inputs) in ("unsolved", "dual")
+        library = np.library_of(inputs)
+        use_fast = library in ("unsolved", "dual") and _runs_block_steps()
+        if library == "unsolved" and not use_fast:
+            _warn_of_neuralfoil_without_block()
         if use_fast:
             from aerosandbox.geometry.airfoil._neuralfoil_block import (
                 evaluate_neuralfoil_fast,

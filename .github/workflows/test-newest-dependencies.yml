@@ -40,8 +40,8 @@ jobs:
           uv pip list
       - name: Test with pytest
         run: .venv/bin/pytest --pyargs aerosandbox examples
-      # NeuralFoil and AeroSandbox use each other: AeroSandbox runs the steps of NeuralFoil's block, so it takes NeuralFoil
-      # 0.4.5 up to 0.5, where they may change
+      # NeuralFoil and AeroSandbox use each other, and neither caps the other's version: AeroSandbox runs the steps of
+      # NeuralFoil's block up to 0.4.x, and NeuralFoil's own functions from 0.5 on
       - name: Test the latest NeuralFoil with this AeroSandbox
         if: matrix.versions == 'newest'
         run: |

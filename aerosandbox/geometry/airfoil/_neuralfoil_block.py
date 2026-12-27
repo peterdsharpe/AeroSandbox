@@ -28,7 +28,7 @@ try:
         encode_inputs,
         network,
     )
-except ImportError as error:  # See `_check_neuralfoil()`
+except ImportError as error:  # See `kulfan_airfoil._runs_block_steps()`
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _OLD_NEURALFOIL
 
     raise ImportError(_OLD_NEURALFOIL) from error
