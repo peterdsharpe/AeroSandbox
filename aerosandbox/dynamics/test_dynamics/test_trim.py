@@ -1,4 +1,6 @@
 import functools
+import gc
+import warnings
 
 import numpy as onp
 import pytest
@@ -145,6 +147,32 @@ def test_level_flight_at_many_speeds():
     assert float(np.reshape(scalar_trim.thrust, -1)[0]) == pytest.approx(
         trim.thrust[0], rel=1e-4
     )
+
+
+def test_wing_that_is_upside_down_warns_once():
+    """
+    A fin drawn downward, which is upside down here but not in AeroSandbox 5.0, warns once, at the user's line, though
+    the trim analyses many deflected copies of it. These drop out of the registry of wings that warned when freed.
+    """
+    from aerosandbox.geometry.wing import _warned_upside_down
+
+    airplane = make_airplane()
+    fin = airplane.wings[2]
+    fin.xsecs = fin.xsecs[::-1]
+    before = len(_warned_upside_down)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        trim = asb.Trim(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=20.0),
+            mass_props=mass_props,
+            controls=["Elevator"],
+        )
+    upside_down = [w for w in caught if "upside down" in str(w.message)]
+    assert len(upside_down) == 1 and upside_down[0].filename == __file__
+    del trim
+    gc.collect()
+    assert len(_warned_upside_down) == before + 1  # The fin given
 
 
 def test_modes_of_an_array_of_trimmed_speeds():

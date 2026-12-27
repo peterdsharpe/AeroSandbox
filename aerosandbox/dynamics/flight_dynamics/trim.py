@@ -195,6 +195,8 @@ class Trim(ImplicitAnalysis):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
         ##### Initialize
+        # Upright in AeroSandbox 5.0. Once, here: its deflected copies below count as warned, as the same wings
+        airplane._warn_of_upside_down_wings()
         self.mass_props = mass_props
         self.controls = list(controls)
         self.bank_angle_deg = bank_angle_deg

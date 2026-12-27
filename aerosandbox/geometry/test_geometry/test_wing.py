@@ -877,7 +877,10 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
     twist, camber or a control surface, its results differ, so the first analysis of it warns. Given in the other
     order, it is upright in both; with flipped signs as well, it gives the results of the first one.
     """
+    import gc
+
     from aerosandbox._version5 import Version5Warning
+    from aerosandbox.geometry.wing import _warned_upside_down
 
     def make_wing(
         ys, twist=3.0, airfoil=Airfoil("naca0012"), zs=(0, 0), symmetric=False
@@ -921,3 +924,7 @@ def test_wing_that_is_upside_down_here_but_not_in_version_5_warns():
             -CL(make_wing([0, 0.3], symmetric=True)), rel=1e-9
         )
 
+    # Copies, such as those of `Trim`, drop out of the registry once they are freed
+    del wing, caught
+    gc.collect()
+    assert all(wing.xsecs[0].chord != 0.1 for wing in _warned_upside_down.values())

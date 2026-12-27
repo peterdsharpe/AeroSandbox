@@ -19,8 +19,9 @@ from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.weights.mass_properties import MassProperties
 from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
-# The wings that have warned that they are upside down here, see `Wing._warn_if_upside_down()`: id(wing): reference
-_warned_upside_down = {}
+# The wings that have warned that they are upside down here, see `Wing._warn_if_upside_down()`: id(wing): wing. A wing
+# drops out when it is freed, as the copies that `Trim` makes at each step are.
+_warned_upside_down = weakref.WeakValueDictionary()
 
 
 class Wing(AeroSandboxObject):
@@ -1910,10 +1911,9 @@ class Wing(AeroSandboxObject):
         and has twist, a cambered airfoil or a control surface. (Here, the frames of its cross-sections follow the order
         of these, see `_compute_frame_of_WingXSec()`.) A direction that depends on variables doesn't warn.
         """
-        reference = _warned_upside_down.get(id(self))
         if (
             len(self.xsecs) < 2  # The analysis raises its own error
-            or (reference is not None and reference() is self)
+            or _warned_upside_down.get(id(self)) is self
         ):
             return
         direction = self.xsecs[-1].xyz_le - self.xsecs[0].xyz_le
@@ -1936,7 +1936,7 @@ class Wing(AeroSandboxObject):
             for xsec in self.xsecs
         ):
             return
-        _warned_upside_down[id(self)] = weakref.ref(self)
+        _warned_upside_down[id(self)] = self
         towards = "-y" if y < 0 else "-z"
         _version5.warn(
             f"Wing '{self.name}' runs toward {towards}, from its first cross-section to its last, so here it is upside "

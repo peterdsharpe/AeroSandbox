@@ -1,4 +1,3 @@
-import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -503,7 +502,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 axis_x_over_c=self.axis_x_over_c,
             )
             # It warns as the wing that was given, without the twist of the deformation, see `Wing._warn_if_upside_down()`
-            _warned_upside_down[id(wings[self.wing])] = weakref.ref(wings[self.wing])
+            _warned_upside_down[id(wings[self.wing])] = wings[self.wing]
         # The coefficients keep the reference values of the shape without loads
         airplane = self.airplane._with_fixed_references()
         airplane.wings = wings

@@ -7,7 +7,7 @@ from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.airfoil import Airfoil
-from aerosandbox.geometry.wing import Wing
+from aerosandbox.geometry.wing import Wing, _warned_upside_down
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.numpy.typing import Scalar
@@ -1137,6 +1137,9 @@ class Airplane(AeroSandboxObject):
             )
 
         deflected_airplane = copy.deepcopy(self)
+        for wing, deflected in zip(self.wings, deflected_airplane.wings):
+            if _warned_upside_down.get(id(wing)) is wing:  # The same wing, so it has warned
+                _warned_upside_down[id(deflected)] = deflected
 
         for name, deflection in deflections_deg.items():
             for wi, wing in enumerate(deflected_airplane.wings):
