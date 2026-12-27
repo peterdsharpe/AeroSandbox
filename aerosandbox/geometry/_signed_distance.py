@@ -1534,7 +1534,8 @@ def _curved_candidates(curve, curves, points, coefficients, values, data, entry,
     The closest points of the curved patches that can be closer than `reach`, by Newton's method in (p, t) from the
     closest sample. For each p, t is the closest point of the curve in t (by the same safeguarded Newton's method,
     in a bracket of the sections of samples next to the start); for p, the slope and curvature of the distance along
-    that path, as in `_search()`. Returns the arrays of the candidates that `_search()` needs.
+    that path, as in `_search()`: at most `_STEPS` steps in p, each followed by at most `_STEPS` in t (in practice,
+    a few of each). Returns the arrays of the candidates that `_search()` needs.
     """
     from aerosandbox.geometry._loft import PIECES
 
