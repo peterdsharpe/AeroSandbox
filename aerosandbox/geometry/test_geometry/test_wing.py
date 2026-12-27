@@ -190,13 +190,78 @@ def test_analyses_of_a_left_wing(Analysis):
         airplane = asb.Airplane(wings=[wing], s_ref=0.15, c_ref=0.15, b_ref=1)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            analysis = Analysis(airplane, op_point)
+            aero = analysis.run()
+        values = [float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")]
+        if hasattr(analysis, "get_spanwise_loads"):  # From the first cross-section, here the root
+            loads = analysis.get_spanwise_loads(axis_x_over_c=0.25)
+            values += [float(loads[k]) for k in ("root_bending_moment", "root_torque", "root_shear")]
+        return np.array(values)
+
+    expected = run(make_panel())
+    expected[3:6] *= -1
+    assert expected[0] > 0.5  # A flap that is down, and camber that is up
+    assert run(make_panel(-1)) == pytest.approx(expected, rel=1e-6, abs=1e-9)
+    assert run(make_panel(-1, -1))[:6] == pytest.approx(expected[:6], rel=1e-6, abs=1e-9)
+
+
+def make_airplane_in_order(order: int) -> asb.Airplane:
+    """A right and a left panel, a tail and a fin, each with a cambered airfoil and a control surface, in any order."""
+
+    def make_wing(points, chords, twists, airfoil, surface, symmetric=False, order=1):
+        xsecs = [
+            WingXSec(xyz_le=xyz, chord=c, twist_deg=t, airfoil=Airfoil(airfoil))
+            for xyz, c, t in zip(points, chords, twists)
+        ][::order]
+        xsecs[0].control_surfaces = [surface]  # On the only section, in either order
+        return Wing(name=surface.name, xsecs=xsecs, symmetric=symmetric)
+
+    aileron = ControlSurface(name="aileron", symmetric=False, deflection_deg=3)
+    return asb.Airplane(
+        wings=[
+            make_wing([[0, 0, 0], [0.1, 1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron),
+            make_wing([[0, 0, 0], [0.1, -1, 0.05]], [0.2, 0.1], [2, -1], "naca4412", aileron, order=order),
+            make_wing(
+                [[0.8, 0, 0.05], [0.85, 0.3, 0.05]], [0.1, 0.07], [-2, -2], "naca0010",
+                ControlSurface(name="elevator", deflection_deg=-2), symmetric=True, order=order,
+            ),
+            make_wing(
+                [[0.8, 0, 0], [0.85, 0, 0.2]], [0.1, 0.07], [1, 0], "naca2412",
+                ControlSurface(name="rudder", deflection_deg=2), order=order,
+            ),
+        ],
+        xyz_ref=[0.05, 0, 0],
+        s_ref=0.3,
+        c_ref=0.15,
+        b_ref=2,
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine, asb.Trim],
+)
+def test_airplane_does_not_depend_on_the_order_of_cross_sections(Analysis):
+    """The wings of an airplane act on each other the same in either order: as the wakes of AeroBuildup."""
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2, p=0.1, r=0.1)
+
+    def run(order):
+        airplane = make_airplane_in_order(order)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Of NeuralFoil's models
+            if Analysis is asb.Trim:
+                trim = asb.Trim(
+                    airplane,
+                    asb.OperatingPoint(velocity=20),
+                    asb.MassProperties(mass=2, x_cg=0.05),
+                    controls=["elevator"],
+                    analysis=asb.AeroBuildup,
+                )
+                return np.array([trim.op_point.alpha_deg, *trim.deflections_deg.values(), trim.aero["Cl"]])
             aero = Analysis(airplane, op_point).run()
         return np.array([float(aero[k]) for k in ("CL", "CD", "Cm", "CY", "Cl", "Cn")])
 
-    expected = run(make_panel()) * np.array([1, 1, 1, -1, -1, -1])
-    assert expected[0] > 0.5  # A flap that is down, and camber that is up
-    for wing in (make_panel(-1), make_panel(-1, -1)):
-        assert run(wing) == pytest.approx(expected, rel=1e-6, abs=1e-9)
+    assert run(-1) == pytest.approx(run(1), rel=1e-6, abs=1e-9)
 
 
 @pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])

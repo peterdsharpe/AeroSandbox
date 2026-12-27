@@ -608,8 +608,12 @@ class _SpanwiseLoads:
 
         strip = self._describe_strips(strips, axis_x_over_c)
         middle, width, chord = strip.middle, strip.width, strip.chord
+        # The edges of the faces toward the first and the last cross-section
+        is_turned_over = wing in getattr(self, "_turned_over", set())
         inner, outer = (
-            (strip.left, strip.right) if side == "right" else (strip.right, strip.left)
+            (strip.left, strip.right)
+            if (side == "right") != is_turned_over
+            else (strip.right, strip.left)
         )
 
         ### Sum the loads of the panels in each strip
@@ -681,7 +685,7 @@ class _SpanwiseLoads:
             for m, dm in zip(root_moment, _cross(root, root_force))
         ]
 
-        sign = 1 if side == "right" else -1
+        sign = 1 if (side == "right") != is_turned_over else -1  # Of the direction toward the last xsec
 
         def get_components(force, moment, normal, span_direction):
             """Get the shear, bending moment and torque."""

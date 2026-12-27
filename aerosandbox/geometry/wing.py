@@ -2134,13 +2134,13 @@ class Wing(AeroSandboxObject):
             A pair of values, at the root and at the tip, for each half of the wing. A wing with
             `symmetric=False` that runs from one side of the airplane to the other has two halves, which
             meet where it crosses the XZ plane. Any other wing has one, from its first to its last
-            cross-section. (If this depends on optimization variables, there are always two, which are
-            equal in the second case.)
+            cross-section, or from the last, for a symmetric wing given from the tip. (If this depends on
+            optimization variables, there are always two, which are equal in the second case.)
         """
         first, last = values[0], values[-1]
         has_two_halves = self._has_two_halves()
         if has_two_halves is False:
-            return [(first, last)]
+            return [(last, first)] if self.symmetric and self._is_turned_over() else [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
