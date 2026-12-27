@@ -1170,6 +1170,13 @@ class Wing(AeroSandboxObject):
                 ),
                 shared=all(are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
             )
+            if not curve.shared and not all(isinstance(a, KulfanAirfoil) for a in airfoils):
+                raise NotImplementedError(
+                    f"The signed distance of the smooth wing '{self.name}' needs one airfoil, or Kulfan airfoils, "
+                    "around a curved section (whose curves blend linearly). Convert them with "
+                    "`airfoil.to_kulfan_airfoil()`, make the sections creases (`crease=True`), or use the straight "
+                    "pieces, `wing.subdivide_sections(n).signed_distance(points)`."
+                )
         loft = _Loft(
             origins=xyz_le,
             u_axes=xg * chords,
