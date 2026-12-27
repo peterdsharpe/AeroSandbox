@@ -655,6 +655,7 @@ _NOT_DATA = {
     "XFoil": "runs another program",
     "FittedModel": "contains a function",
     "Mission": "contains functions",
+    "BatteryCell": "contains functions (its open-circuit voltage)",
 }
 
 
