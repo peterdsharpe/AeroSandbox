@@ -117,7 +117,7 @@ def solve_rocket(guesses, scales=(None, None, None, None)):
     return stats["return_status"], stats["iter_count"], sol(mass[-1])
 ```
 
-We compare guesses of zero, the same with rough scales, and realistic guesses:
+We compare guesses of zero (for all but the mass), the same with rough scales, and realistic guesses:
 
 ```{python}
 rough_scales = (1e5, 1e3, 5e5, 5e6)
@@ -153,7 +153,7 @@ if _final_mass < _best * (1 - 1e-6):  # Not the best flight
     _from_zero = (
         "From the same guesses without scales, it stops with "
         f"{_result(from_zero).data}: "
-        f"it burned {_extra:.0%} more propellant than necessary"
+        f"it burned {500e3 - _final_mass:,.0f} kg of propellant, {_extra:.0%} more than the {500e3 - _best:,.0f} kg necessary"
         + (", and only its status shows it" if _status != "Solve_Succeeded" else "")
         + ". Both start at the same point, so the scales decide whether the solver "
         "gets to the best flight at all."
