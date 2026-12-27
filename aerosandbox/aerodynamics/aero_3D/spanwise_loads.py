@@ -231,15 +231,18 @@ def _compute_strip_centers(
         The location of each control point: 0 is at the first edge of its strip, and 1 at the last. With
         even spacing, it is 0.5, except for 0.625 (or 0.375) next to a wing tip.
     """
-    # How fast the location of each edge changes with the parameter. The limit keeps the interpolation
-    # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980. Where it applies, and to which
-    # width, is a decision about the layout of the strips, which holds in an optimization (`_hold()`).
+    # How fast the location of each edge changes with the parameter: the mean of the widths on both sides. Below 3 times
+    # the smaller width, which keeps the interpolation monotone (F. Fritsch and R. Carlson, SIAM Journal on Numerical
+    # Analysis, 1980), it rises smoothly to that limit where one width is more than 3 times the other: 3 - 2 / (r - 1)
+    # times the smaller one, for a ratio r, whose value and slope are those of the mean at r = 3.
     a, b = widths[:-1], widths[1:]
-    is_limited, a_is_smaller = _hold(np.stack([3 * np.minimum(a, b) < (a + b) / 2, a < b]))
+    smaller, larger = np.minimum(a, b), np.maximum(a, b)
+    is_limited = larger > 3 * smaller
+    difference = np.where(is_limited, larger - smaller, 1)
     slopes = np.concatenate(
         [
             np.array([joints[0] * widths[0]]),
-            np.where(is_limited, 3 * np.where(a_is_smaller, a, b), (a + b) / 2),
+            np.where(is_limited, 3 * smaller - 2 * smaller**2 / difference, (a + b) / 2),
             np.array([joints[1] * widths[-1]]),
         ]
     )

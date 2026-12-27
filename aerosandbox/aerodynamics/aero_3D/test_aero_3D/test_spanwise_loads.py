@@ -91,6 +91,16 @@ def test_control_points_of_strips():
         [0.5, 0.5, 0.5, 0.625]
     )
 
+    # Where the strip in the middle is 3 or 5 times as wide as its neighbors, the control points of these move without a
+    # kink. (The limit of the slopes at 3 times the smaller width had one at 5.)
+    step = 1e-6
+    for ratio in (3, 5):
+        centers = [
+            _compute_strip_centers(np.array([1.0, r, 1.0]), joints=(0, 0))[0]
+            for r in (ratio - step, ratio, ratio + step)
+        ]
+        assert centers[1] - centers[0] == pytest.approx(centers[2] - centers[1], rel=1e-3)
+
 
 def test_internal_loads_of_an_elliptic_wing():
     """
