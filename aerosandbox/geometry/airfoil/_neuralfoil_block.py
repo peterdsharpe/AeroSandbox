@@ -592,12 +592,12 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     m.whitener = scale @ W, (shift - mean) @ W
     m.distance = np.ones((n_latent, 1)) * decode[:1] / (-2 * n_latent)
 
-    ### And for airfoils whose sides cross, see `neuralfoil._core.crossing_factor()`: the local thicknesses at the stations,
-    # plus a tolerance, and the sum of the terms of those below zero
+    ### And for airfoils whose sides cross, see `neuralfoil._core.crossing_factor()`: the local thicknesses at the points
+    # NeuralFoil checks, one per column of its matrix, plus a tolerance, and the sum of the terms of those below zero
     m.thickness = scale @ _core.THICKNESS_MATRIX, shift @ _core.THICKNESS_MATRIX
     m.crossing_tolerance = _core.CROSSING_TOLERANCE
     m.crossing_onset, m.crossing_scale = _core.CROSSING_ONSET, _core.CROSSING_SCALE
-    m.crossing = np.ones((_spec.N_BL_POINTS, 1))
+    m.crossing = np.ones((_core.THICKNESS_MATRIX.shape[1], 1))
 
     ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
     # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
