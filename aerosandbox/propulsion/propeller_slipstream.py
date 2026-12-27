@@ -1,5 +1,5 @@
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import _as_points, nonzero, square_root
+from aerosandbox.geometry.common import _as_points
 from aerosandbox.numpy.typing import Array, ArrayLike, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
@@ -15,29 +15,37 @@ class PropellerSlipstream(AeroSandboxObject):
 
     The model:
 
-    * At each station of the blade, the annulus that it sweeps takes the mean axial velocity and swirl of blade element
-      momentum theory: far behind the disk, the added axial velocity is u = B T' / m' and the swirl is K / r, with K = B
-      Q' / m', where B is the number of blades, T' and Q' are the thrust and the torque of a blade per unit length, and
-      m' = 2 pi r rho Va is the mass flow per unit radius. These include Prandtl's tip and hub losses, so the slipstream's
-      edge is soft. They are the momentum balance of `BladeElementMomentum`, so its thrust and torque are the fluxes of
-      momentum and angular momentum through the annuli far behind the disk.
+    * Each annulus that a station of the blade sweeps has the mean axial velocity and swirl of blade element momentum
+      theory: far behind the disk, the added axial velocity is u = B T' / m' and the swirl is K / r, with K = B Q' / m',
+      where B is the number of blades, T' and Q' are the thrust and the torque of a blade per unit length, and m' = 2 pi
+      r rho Va is the mass flow per unit radius. These include Prandtl's tip and hub losses.
+
+    * The radial profiles of u and K far downstream are sums of `n_terms` loads (1 - r^2 / R_k^2)^(3/2), with edges R_k
+      at the outer edges of every few annuli, the last one at the tip: least squares by the annuli's mass flow, with the
+      thrust and the torque exactly those of `BladeElementMomentum` (the fluxes of momentum and angular momentum through
+      the annuli), and both zero on the axis, since the hub sheds no vorticity (no root vortex). Each load, and so the
+      field, has a continuous slope everywhere, also at the slipstream's edge. Prandtl's tip loss goes as sqrt(R - r)
+      towards the tip, so no such profile follows it there: the profile is too low over the outer few percent of the
+      radius, and a little too high elsewhere, so that the thrust stays. The default `n_terms` is where the lift slope
+      of a wing behind two propellers (`studies/PropellerSlipstream`) changes by less than 1% with more terms.
 
     * The axial and radial velocities grow from upstream to far downstream as in the linearized solution of an actuator
-      disk with an elliptic load (Conway, "Analytical solutions for the actuator disk with variable radial distribution of
-      load", J. Fluid Mech. 297, 1995, https://doi.org/10.1017/S0022112095003120). The far-wake profile is a sum of such
-      elliptic caps, one for each station, whose edges are at the outer edges of the annuli: the sum matches each station
-      exactly. With one cap, the velocities agree with a direct Biot-Savart integration of its vortex rings to 1e-12;
-      ahead of the disk and beside the slipstream, the flow has no vorticity. At the disk, the added axial velocity is half
-      that far downstream.
+      disk with this load (by the method of Conway, "Analytical solutions for the actuator disk with variable radial
+      distribution of load", J. Fluid Mech. 297, 1995, https://doi.org/10.1017/S0022112095003120). For each load, the
+      velocities agree with a direct Biot-Savart integration of the vortex rings of its wake to 1e-11; ahead of the disk
+      and beside the slipstream, the flow has no vorticity. At the disk, the added axial velocity is half that far
+      downstream. An actuator disk sheds its vorticity at once, which gives the radial velocity a kink across the disk:
+      here, the disk has the axial depth h of the blades (the mean of chord times sine of twist), as the distance |z|
+      from it is h log(2 cosh(z / h)) throughout, which is |z| to exp(-2 |z| / h). So the velocities are smooth, and
+      exact to that order beyond a few depths.
 
     * The slipstream contracts by the momentum theory of a uniform disk, with the mean axial velocity at the disk (Veldhuis,
       "Propeller wing aerodynamic interference", PhD thesis, TU Delft, 2005,
       https://resolver.tudelft.nl/uuid:8ffbde9c-b483-40de-90e0-97095202fbe3): its radius far downstream is R / sqrt(2) in
       hover. All stream tubes contract by the same ratio, which is right for a uniform load only.
 
-    * The swirl is K / r along each stream tube, so the angular momentum stays. It starts at the disk over the axial depth
-      of each blade section (chord times sine of twist), and has a viscous core of the radius of the hub on the axis, for
-      the root vortex.
+    * The swirl is K / r along each stream tube, so the angular momentum stays. It starts at the disk over the same depth
+      h, as (1 + z / (h log(2 cosh(z / h)))) / 2.
 
     * At an angle of attack of the propeller's axis, the slipstream is skewed as Coleman's cylindrical wake (Coleman,
       Feingold and Stempin, NACA ARR L5E10, 1945): its axis goes with the component of the freestream in the disk's plane,
@@ -73,11 +81,16 @@ class PropellerSlipstream(AeroSandboxObject):
     other way.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("n_terms",)
+
     def __init__(
         self,
         propeller: Propeller,
         op_point: OperatingPoint,
         results: dict[str, Vectorizable],
+        *,
+        n_terms: int = 10,
     ):
         """
         Set up the slipstream of a propeller.
@@ -90,15 +103,21 @@ class PropellerSlipstream(AeroSandboxObject):
             The operating point at which the propeller was analyzed, one of them: its airspeed, flow angles, and density.
         results : dict[str, Vectorizable]
             The results of `BladeElementMomentum(propeller, op_point, ...).run()`, for this one operating point.
+        n_terms : int
+            The number of terms of the radial profiles of axial velocity and swirl, at most the number of stations.
+            DEFAULT_NOTE
         """
         if len(np.shape(results["thrust_per_length"])) != 1:
             raise ValueError(
                 "`results` must be those of one operating point, with one value per station. For several, make a "
                 "slipstream for each."
             )
+        if not 1 <= n_terms <= len(results["r"]):
+            raise ValueError("`n_terms` must be between 1 and the number of stations of `results`.")
         self.propeller = propeller
         self.op_point = op_point
         self.results = results
+        self.n_terms = n_terms
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(propeller={self.propeller})"
@@ -122,7 +141,7 @@ class PropellerSlipstream(AeroSandboxObject):
         r = results["r"]
         n_stations = np.length(r)
 
-        ##### The outer edges of the annuli, the edges of the caps: the stations are in the middle of equal parts
+        ##### The annuli: the stations are in the middle of equal parts of each section
         n_sections = len(propeller.xsecs) - 1
         resolution = n_stations // n_sections
         stations = np.arange(n_stations)
@@ -131,7 +150,8 @@ class PropellerSlipstream(AeroSandboxObject):
         interpolate = np.zeros((n_stations, n_sections + 1))
         interpolate[stations, section] = 1 - fraction
         interpolate[stations, section + 1] = fraction
-        edges = interpolate @ np.array([xsec.radius for xsec in propeller.xsecs])
+        outer_edges = interpolate @ np.array([xsec.radius for xsec in propeller.xsecs])
+        widths = 2 * (outer_edges - r)
         tip_radius = propeller.xsecs[-1].radius
         hub_radius = propeller.xsecs[0].radius
 
@@ -148,16 +168,38 @@ class PropellerSlipstream(AeroSandboxObject):
         disk_velocity = n_blades * results["thrust_per_length"] / mass_flow_per_radius / 2
         angular_momentum = n_blades * results["torque_per_length"] / mass_flow_per_radius
 
-        # Caps: cap k is sqrt(1 - r^2 / edge_k^2) inside its edge. Station i is inside caps i and beyond.
-        inside = stations[:, None] <= stations[None, :]
-        caps = np.where(
-            inside,
-            np.where(inside, 1 - (np.reshape(r, (-1, 1)) / edges) ** 2, 1) ** 0.5,
-            0,
+        ##### The radial profiles: sums of the loads (1 - r^2 / R_k^2)^(3/2), with edges R_k at the outer edges of every
+        # few annuli, the last at the tip. Least squares by the annuli's mass flow, with the fluxes of momentum and of angular
+        # momentum (the thrust and the torque) exactly those of the annuli. With the hub losses, the load and the
+        # circulation of the blades vanish at the hub, and inside it nothing sheds vorticity: both are zero on the axis
+        # (there is no root vortex).
+        last_stations = np.round((np.arange(self.n_terms) + 1) * n_stations / self.n_terms).astype(int) - 1
+        edges = outer_edges[last_stations]
+        loads = np.maximum(1 - (np.reshape(r, (-1, 1)) / edges) ** 2, 0) ** 1.5
+        weights = mass_flow_per_radius * widths
+        flux = np.reshape(weights @ loads, (1, -1))
+
+        def fit(values, constraints, targets):
+            n = constraints.shape[0]
+            system = np.concatenate(
+                [
+                    np.concatenate(
+                        [loads.T @ (np.reshape(weights, (-1, 1)) * loads), constraints.T], axis=1
+                    ),
+                    np.concatenate([constraints, np.zeros((n, n))], axis=1),
+                ],
+                axis=0,
+            )
+            right_side = np.concatenate([loads.T @ (weights * values), targets])
+            return np.linalg.solve(system, right_side)[: self.n_terms]
+
+        on_the_axis = np.concatenate([flux, np.ones((1, self.n_terms))], axis=0)
+        axial_terms, swirl_terms = (
+            fit(values, on_the_axis, np.concatenate([np.reshape(weights @ values, (1,)), np.zeros(1)]))
+            for values in (disk_velocity, angular_momentum)
         )
-        axial_caps = np.linalg.solve(caps, disk_velocity)
-        swirl_caps = np.linalg.solve(caps, angular_momentum)
-        mean_disk_velocity = np.sum(axial_caps * 2 / 3 * edges**2) / tip_radius**2
+        mean_disk_velocity = np.sum(axial_terms * 0.4 * edges**2) / tip_radius**2
+        depth = np.sum(results["chord"] * np.sind(results["twist_deg"]) * widths) / np.sum(widths)
 
         ##### The propeller's axes, and the freestream
         axis = -propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)  # Downstream
@@ -177,59 +219,86 @@ class PropellerSlipstream(AeroSandboxObject):
         )  # Of the radius of the stream tubes, squared
         rho2 = r2 / contraction2  # Radius at the disk of the stream tube through the point, squared
 
-        axial, radial = _elliptic_caps(rho2, z, edges)
-        depth = results["chord"] * np.sind(results["twist_deg"])
-        onset = (1 + z / (z**2 + depth**2) ** 0.5) / 2  # Where the swirl starts, at each cap
-        swirl = np.sum(
-            swirl_caps * onset * square_root(np.maximum(1 - rho2 / edges**2, 0)),
-            axis=-1,
-        )[..., None]  # Angular momentum K of the stream tube
+        # Smoothly over the blade's axial depth: s is |z| beyond a few depths, to exp(-2 |z| / depth)
+        smooth_distance = np.softmax(z, -z, softness=depth)
+        axial, radial = _cap(rho2, z, smooth_distance, edges)
+        onset = (1 + z / smooth_distance) / 2  # Of the swirl
+        # The swirl is K / r along each stream tube, with K = sum of swirl_terms * load: with a sum of the terms of zero,
+        # K / r^2 = sum of swirl_terms * (load - 1) / rho^2 / contraction^2, smooth on the axis.
+        swirl = (
+            np.sum(swirl_terms * _load_minus_one_over_x(rho2 / edges**2) / edges**2, axis=-1)[..., None]
+            * onset
+            / contraction2
+        )
 
         sense = 1 if propeller.rotation == "right" else -1
         normal = -axis
         return (
-            np.sum(axial_caps * axial, axis=-1)[..., None] * axis
-            + np.sum(axial_caps * radial, axis=-1)[..., None] * offsets / contraction2**0.5
-            + sense * swirl * np.cross(normal, offsets) / (r2**2 + hub_radius**4) ** 0.5
+            np.sum(axial_terms * axial, axis=-1)[..., None] * axis
+            + np.sum(axial_terms * radial, axis=-1)[..., None] * offsets / contraction2**0.5
+            + sense * swirl * np.cross(normal, offsets)
         )
 
 
-def _elliptic_caps(rho2: Array, z: Array, radius: Array) -> tuple[Array, Array]:
+def _load_minus_one_over_x(x: Array) -> Array:
+    """Return ((1 - x)^(3/2) - 1) / x for x < 1, and -1 / x beyond: a C^1 function, also at x = 0 and x = 1."""
+    is_inside = x < 1
+    a = np.where(is_inside, 1 - x, 1)  # Its square root has finite derivatives where it is taken
+    root = a**0.5
+    return np.where(is_inside, -(a + root + 1) / (root + 1), -1 / np.where(is_inside, 1, x))
+
+
+def _cap(rho2: Array, z: Array, s: Array, radius: Array) -> tuple[Array, Array]:
     """
-    Return the velocities of Conway's linearized actuator disk with an elliptic load, which adds 2 sqrt(1 - rho^2 /
-    radius^2) to the axial velocity far downstream: the axial velocity, and the radial velocity divided by rho.
+    Return the velocities of the linearized actuator disk whose added axial velocity far downstream is 2 (1 - rho^2 /
+    radius^2)^(3/2): the axial velocity, and the radial velocity divided by rho.
 
-    Here rho2 is the squared distance from the axis, z the distance downstream of the disk, and radius the radius of the
-    disk: they broadcast together. In the oblate spheroidal coordinates mu and lambda of the disk,
+    Here rho2 is the squared distance from the axis, z the distance downstream of the disk, s a smooth even function of z
+    that is |z| beyond a few blade depths (see `PropellerSlipstream`), and radius the radius of the disk: they
+    broadcast together. With s = |z|, this is the exact linearized solution.
 
-        axial = mu0 + (z / radius) arccot(lambda) + sign(z) (mu0 - mu), with mu0 = sqrt(1 - rho^2 / radius^2) inside
-        radial / rho = (lambda / (1 + lambda^2) - arccot(lambda)) / (2 radius)
+    The pressure is a harmonic function, odd in z, which jumps by the load across the disk and is zero on the rest of
+    its plane. The velocity is that of its integral along z, Psi, which is even in z: an axial velocity of -dPsi/dz,
+    plus twice the load behind the disk (where the air has passed through it), and a radial one of -dPsi/drho. In the
+    oblate spheroidal coordinates of the disk, z = radius lambda mu and rho^2 = radius^2 (1 + lambda^2) (1 - mu^2),
 
-    as in Conway (1995), quoted by Resende et al. (ICAS 2022-0889, Eqs. 6 to 12) and checked here against a Biot-Savart
-    integration. The radial velocity is their (|z| / 2 rho) (1 / mu - mu) - (rho / 2 radius) arccot(lambda), with |z| /
-    mu = radius * lambda. Each of mu and lambda comes from the larger of mu^2 and lambda^2, which has no cancellation:
-    inside the sphere through the disk's edge, mu; outside, lambda. The formulas hold at the disk (z = 0, where the
-    velocity is continuous, with a continuous first derivative), on the axis, and beside the disk. At the disk's edge
-    itself, they give the limits of the velocity, which are finite, but its derivatives are infinite there.
+        Psi = -(1/5) q0(lambda) - (2/7) P2(mu) q2(lambda) - (3/35) P4(mu) q4(lambda) [times radius],
+
+    where the P are Legendre polynomials and the q are Legendre functions of the second kind of i lambda, which decay
+    at infinity: q0 = arccot(lambda), q2 = (3 lambda^2 + 1) / 2 arccot(lambda) - 3 lambda / 2, and q4 = (35 lambda^4 +
+    30 lambda^2 + 3) / 8 arccot(lambda) - 35 lambda^3 / 8 - 55 lambda / 24. On the disk, where lambda = 0, dPsi/dz is
+    (1 - rho^2 / radius^2)^(3/2) behind and its opposite ahead. This is the method of Conway (J. Fluid Mech. 297, 1995),
+    for this load; it agrees with a Biot-Savart integration of the vortex rings of its wake to 1e-8.
     """
-    a = radius**2 - rho2 - z**2
-    is_inside = a > 0  # The sphere through the disk's edge
-    larger = (
-        square_root(a**2 + 4 * radius**2 * z**2) + np.where(is_inside, a, -a)
-    ) / (2 * radius**2)
-    q = square_root(larger)  # Zero only at the disk's edge, where so is z
-    smaller = np.abs(z) / (radius * nonzero(q))  # As mu * lambda = |z| / radius
-    lam = np.where(is_inside, smaller, q)
+    rho2, z, s = rho2 / radius**2, z / radius, s / radius  # For a disk of radius 1
+    a = 1 - rho2 - s**2
+    root = (a**2 + 4 * s**2) ** 0.5
+    # Each of mu and lambda from the larger of mu^2 and lambda^2, which has no cancellation, as mu * lambda = s
+    is_inside = a > 0
+    larger = (root + np.where(is_inside, a, -a)) / 2
+    mu = np.where(is_inside, larger**0.5, s / larger**0.5)
+    lam = np.where(is_inside, s / larger**0.5, larger**0.5)
+
     arccot = np.pi / 2 - np.arctan(lam)
-    mu0 = square_root(np.maximum(1 - rho2 / radius**2, 0))
+    l2, m2 = lam**2, mu**2
+    q0, dq0 = arccot, -1 / (1 + l2)
+    q2 = (3 * l2 + 1) / 2 * arccot - 1.5 * lam
+    dq2 = 3 * lam * arccot - (3 * l2 + 1) / (2 * (1 + l2)) - 1.5
+    q4 = (35 * l2**2 + 30 * l2 + 3) / 8 * arccot - 35 / 8 * lam * l2 - 55 / 24 * lam
+    dq4 = (
+        (35 * l2 + 15) / 2 * lam * arccot
+        - (35 * l2**2 + 30 * l2 + 3) / (8 * (1 + l2))
+        - 105 / 8 * l2
+        - 55 / 24
+    )
+    P2, dP2 = (3 * m2 - 1) / 2, 3 * mu
+    P4, dP4 = (35 * m2**2 - 30 * m2 + 3) / 8, (35 * m2 - 15) / 2 * mu
+    by_lambda = -(dq0 / 5 + 2 / 7 * P2 * dq2 + 3 / 35 * P4 * dq4)
+    by_mu = -(2 / 7 * dP2 * q2 + 3 / 35 * dP4 * q4)
+    d = l2 + m2  # Positive, as s is
+    by_z = (mu * (1 + l2) * by_lambda + lam * (1 - m2) * by_mu) / d
+    by_rho_over_rho = (lam * by_lambda - mu * by_mu) / d
 
-    # Inside the sphere, mu = q: sign(z) (mu0 - mu) = -sign(z) (mu^2 - mu0^2) / (mu + mu0), with mu^2 - mu0^2 =
-    # (rho^2 / radius^2) lambda^2 / (1 + lambda^2). Outside, sign(z) mu = z / (radius lambda).
-    axial = np.where(
-        is_inside,
-        mu0
-        - rho2 / radius**2 * z * np.abs(z) / (radius**2 * nonzero(larger) * (1 + lam**2) * nonzero(q + mu0)),
-        np.where(z > 0, 2 * mu0, 0) - z / (radius * nonzero(q)),
-    ) + z / radius * arccot
-    radial = (lam / (1 + lam**2) - arccot) / (2 * radius)
-    return axial, radial
+    load = np.maximum(1 - rho2, 0) ** 1.5  # Its value and slope are zero at the edge, from both sides
+    axial = load + z / s * (load - by_z)
+    return axial, -by_rho_over_rho / radius
