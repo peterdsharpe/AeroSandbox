@@ -166,8 +166,8 @@ class RotorNoise(ExplicitAnalysis):
     9 degrees at these Mach numbers) or past it, which gives a warning; there, separation noise replaces the trailing-
     edge noise of attached flow. Against the measurements below, the geometric angle gives 11 to 13 such stations, and
     CL / (2 pi), which falls again past the maximum lift, 19 to 21; their broadband spectra are 2.4 and 2.8 dB higher on
-    average (RMS errors 8.9 and 9.0 dB, against 14.2), their overall levels 1.8 and 0.9 dB lower, and their A-weighted
-    levels 2.2 and 1.1 dB lower.
+    average (RMS errors 8.9 and 9.0 dB, against 14.2), their overall levels 1.8 and 0.8 dB lower, and their A-weighted
+    levels 2.3 and 1.1 dB lower.
 
     The observer is placed in each section's axes (RP-1218's: from its trailing edge, along the chord downstream, along
     the radius, and normal to the chord towards the suction side) when the sound it hears left the section, at
