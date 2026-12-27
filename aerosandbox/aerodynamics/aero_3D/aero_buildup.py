@@ -46,7 +46,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 )
 from dataclasses import dataclass, field
 from collections.abc import Callable, Sequence
-from typing import Literal
+from typing import Literal, cast
 
 
 def _take_control_surfaces(control_surfaces: list[ControlSurface], indices):
@@ -349,7 +349,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             added velocity there, in the same shape, in geometry axes [m/s]. (The freestream at a small angle of
             attack is about [velocity, 0, 0]; an upwash has a positive z.) It is the same for all operating points of a
             batch. Each strip of a wing meets it at its aerodynamic center, as it meets the rotation of `op_point`
-            there: its angle of attack and sideslip follow, and its Reynolds number, Mach number and dynamic pressure
+            there: its angle of attack, sideslip and dynamic pressure follow, and its Reynolds number and Mach number
             follow the wind that it meets without the rotation, as before. Its induced drag is along that wind, too. A
             fuselage meets the mean of the field along its axis. So a uniform field gives the same loads as the same
             change of the freestream. The rotation acts like the field
@@ -358,9 +358,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`.
             The stability derivatives hold the field fixed. Each strip meets the field on its own: the lift that it adds
             to a strip does not spread to the strips beside it, as in `VortexLatticeMethod` and `LiftingLine`, and the
-            downwash pairs each strip with its mirror image on the other side. So a propeller's slipstream raises the
-            lift of a wing by a quarter to a half of what `VortexLatticeMethod` gives, and its swirl changes the lift
-            of the mirrored strips, too; for the lift that a slipstream adds, use those. The derivatives are exact,
+            downwash pairs each strip with its mirror image on the other side. Fields that change slowly along the span,
+            such as gusts and wide wakes, give changes of lift close to those of `LiftingLine`. But for a propeller's
+            slipstream, the results are rough: it raises the lift of a wing by a quarter to a half of what
+            `VortexLatticeMethod` gives, its swirl can give the wing up to about ten times the thrust (a negative drag)
+            that `VortexLatticeMethod` gives, which an optimizer would use, and the rolling moment can have the wrong
+            sign. For slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a field, both sides of the
+            airplane are analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in
+            symmetric flight. The derivatives are exact,
             also by the variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it
             with the functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy
             and tensors don't mix in `+` and `*`. By default, there is none.
@@ -772,7 +777,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point = self.op_point
         if strips is None:
             strips = self._get_wing_strips(wings)
-        assert strips is not None  # As there are wings
+        strips = cast(WingStrips, strips)  # As there are wings
         density = op_point.atmosphere.density()
         mach = op_point.mach()
         Re_per_length = op_point.reynolds(1)
