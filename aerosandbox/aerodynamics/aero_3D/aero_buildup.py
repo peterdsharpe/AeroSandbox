@@ -1,4 +1,5 @@
 import copy
+import math
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
@@ -32,7 +33,9 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree i
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import (
     WingStrips,
     _chord_axis,
+    _two_halves,
 )
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _soft_abs
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
@@ -143,12 +146,12 @@ def _is_wing_on_both_sides(wing: Wing) -> Scalar:
     """
     if wing.symmetric:
         return 1.0
-    has_two_halves = wing._has_two_halves()
+    has_two_halves = _two_halves(wing)  # By its C-infinity weight, if it is not known to be 0 or 1
     if has_two_halves is False:
         return 0.0
     (_, y_a, z_a), (_, y_b, z_b) = (np.array(wing.xsecs[i].xyz_le) for i in (0, -1))
     weight = (y_b - y_a) ** 2 / nonzero((y_b - y_a) ** 2 + (z_b - z_a) ** 2)
-    return weight if has_two_halves is True else np.where(has_two_halves, weight, 0)
+    return weight if has_two_halves is True else has_two_halves * weight
 
 
 def _may_be_on_both_sides(wing: Wing) -> bool:
@@ -178,6 +181,19 @@ def _wings_on_both_sides(wings: list[Wing]) -> tuple[Array, Scalar | Array]:
     if all(wing.symmetric for wing in wings):
         return roots, 1.0
     return roots, np.stack([_is_wing_on_both_sides(wing) * np.ones(()) for wing in wings])
+
+
+def _smooth_lowest(values: Array) -> Array:
+    """
+    The smooth minimum of each row's values c_i, -s log(sum_i exp(-c_i / s)) with s = 0.01 / ln(N) for N values: never
+    above the lowest one, and at most 0.01 below it (the rule of `continuity-2026-12-27/RULES.md` for
+    `analysis_confidence`, ruled by the release session). A constraint `analysis_confidence >= 0.9` then implies that every
+    strip is at least 0.9. One value is itself.
+    """
+    n = np.shape(values)[1]
+    if n == 1:
+        return values[:, 0]
+    return np.softmin(values, softness=0.01 / math.log(n), axis=1)
 
 
 def _smoothstep(t: ArrayLike) -> Array:
@@ -211,7 +227,7 @@ def _soft_clip(
 
 
 def _datcom_fin_charts(
-    span_over_body_depth: ArrayLike,
+    depth_over_span: ArrayLike,
     taper: ArrayLike,
     area_ratio_tail: ArrayLike,
     tail_height: ArrayLike,
@@ -223,7 +239,8 @@ def _datcom_fin_charts(
 
     Parameters
     ----------
-    span_over_body_depth : b_v / (2 r_1), the span of the fin over the depth of the body at the fin.
+    depth_over_span : 2 r_1 / b_v, the depth of the body at the fin over the span of the fin: the inverse of the charts'
+        b_v / (2 r_1), which is finite where the body ends in a point (r_1 = 0).
     taper : the taper ratio of the fin.
     area_ratio_tail : S_h / S_v, the area of a horizontal tail over that of the fin.
     tail_height : z_h / b_v, the height of the horizontal tail on the fin (0 on the axis of the body, 1 at the tip).
@@ -236,7 +253,7 @@ def _datcom_fin_charts(
     to the digitized charts within 0.035 (22a at taper 0.6 or less), 0.04 (22a at taper 1, above b_v / 2 r_1 = 0.75),
     0.0075 (22c) and 0.0175 (22b), where the charts' own reading uncertainty is about 0.02.
     """
-    u = 1 / nonzero(span_over_body_depth)
+    u = depth_over_span
 
     def rational(a: float, b: float, c: float, d: float, e: float) -> Array:
         return 1 + (a * u + b * u**2) / (1 + c * u + d * u**2 + e * u**4)
@@ -257,8 +274,10 @@ def _datcom_fin_charts(
         + xc * (1 - z) * (0.8036 - 1.0192 * z + 1.0005 * z**2)
     )
 
-    # Fig. 22d is piecewise linear, from 0.75 at 2 to 1 at 3.5; here with a smooth step, within 0.02 of it.
-    k = 0.75 + 0.25 * _smoothstep((span_over_body_depth - 2) / 1.5)
+    # Fig. 22d is piecewise linear, from 0.75 at 2 to 1 at 3.5; here with a smooth step, within 0.02 of it:
+    # smoothstep((1 / u - 2) / 1.5), without dividing by u, which is 0 at a pointed tail. The maximum acts only where the
+    # argument is above 1 on both of its sides (u < 1 / 3.5), where the step is 1 with all its derivatives.
+    k = 0.75 + 0.25 * _smoothstep((1 - 2 * u) / (1.5 * np.maximum(u, 1 / 3.5)))
     return aspect_ratio_gain_body, K_H, aspect_ratio_gain_tail, k
 
 
@@ -669,11 +688,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g_total = [a + b for a, b in zip(F_g_total, F_g)]
             M_g_total = [a + b for a, b in zip(M_g_total, M_g)]
 
-        ##### Add the lowest confidence of any of the airfoil analyses
+        ##### Add the lowest confidence of any of the airfoil analyses: a smooth minimum over all strips of all wings at
+        # once (`_smooth_lowest`), never above the lowest one and at most 0.01 below it
         analysis_confidence = 1.0
-        for comp in wing_aero_components:
-            analysis_confidence = np.minimum(
-                analysis_confidence, comp.analysis_confidence
+        if wing_aero_components:
+            finish = wing_aero_components[0]._strip_confidences[1]
+            analysis_confidence = finish(
+                _smooth_lowest(np.concatenate([comp._strip_confidences[0] for comp in wing_aero_components], axis=1))
             )
 
         return get_loads(
@@ -801,7 +822,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ) / (2 * nonzero(tip_distance))
 
             # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
-            root_distance = square_root((root[1] - y) ** 2 + (root[2] - z) ** 2)
+            # (Rounded within 1% of the root's chord, the branch's tolerance for a point on a line, by `_soft_abs`: a fin
+            # drawn from the axis, as most are, is then no kink where its root crosses the axis, and exact there)
+            root_distance = _soft_abs(square_root((root[1] - y) ** 2 + (root[2] - z) ** 2), 0.01 * c_root)
             gap_squared = (
                 np.maximum(root_distance - radius, 0) ** 2
                 + np.maximum(x[0] - root[0], 0) ** 2
@@ -814,7 +837,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for e, (m, a) in enumerate(zip(mid, at_end)):
                 off_ends = np.maximum(x[0] - m[0], 0) ** 2 + np.maximum(m[0] - x[-1], 0) ** 2
                 along = (1 - np.minimum(off_ends / nonzero(radius_max) ** 2, 1)) ** 2
-                depth = 1 - square_root(distances[e]) / nonzero(radius_at(a))
+                # (r - d) / r, without dividing the distance by a radius of 0 (a pointed tail): then it is -d, outside
+                extent = radius_at(a)
+                depth = (extent - square_root(distances[e])) / nonzero(extent)
                 ends_outside[e] = ends_outside[e] * (1 - along * _smoothstep(depth))
 
             # The panel extended to the axis, with the chord extrapolated linearly
@@ -838,9 +863,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 * _smoothstep((1.25 - tail_height) / 0.25)
                 * tail_present
             )
-            span_over_body_depth = tip_distance / nonzero(2 * radius)
+            depth_over_span = 2 * radius / nonzero(tip_distance)  # 0 at a pointed tail, where the fin meets no body
             gain_body, K_H, gain_tail, k = _datcom_fin_charts(
-                span_over_body_depth,
+                depth_over_span,
                 c_tip / nonzero(c_axis),
                 tail_areas / area,
                 tail_height,
@@ -853,7 +878,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # side force, grows without bound, while the body becomes a wall: the fin is then a panel of twice its span in a
             # reflection plane (aspect ratio 2 A, no lift carried over, k = 1). DATCOM's method holds where its charts
             # vary, b_v / 2 r_1 >= 2 (Fig. 22d's k is constant below), and fades into the wall below that.
-            datcom = _smoothstep((span_over_body_depth - 0.5) / 1.5)
+            # (smoothstep((b_v / 2 r_1 - 0.5) / 1.5), without dividing by r_1, as `_datcom_fin_charts`' k: the maximum acts
+            # only where the step is 1 on both of its sides)
+            datcom = _smoothstep((1 - 0.5 * depth_over_span) / (1.5 * np.maximum(depth_over_span, 0.5)))
             aspect_ratio_effective = datcom * aspect_ratio_effective + (1 - datcom) * 2 * exposed_aspect_ratio
             k = datcom * k + (1 - datcom)
             end_plate_factor = end_plate_factor + weight * (
@@ -1020,8 +1047,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             np.maximum(xyz_c[0, 0] - root_x, 0) ** 2
             + np.maximum(root_x - xyz_c[-1, 0], 0) ** 2
         )
+        # smoothstep((1.5 - (ratio^2 + 1e-6)^0.5) / 0.5), with numerator and denominator times height / 2, so that a
+        # height of 0 (a root at or behind a pointed tail) gives 0, the limit from ahead of it, not a ratio over 1 m
         attachment = (1 - np.minimum(gap_squared / nonzero(height_max / 2) ** 2, 1)) ** 2 * _smoothstep(
-            (1.5 - square_root(ratio**2 + 1e-6)) / 0.5
+            (0.75 * height - square_root((z_axis - root_z) ** 2 + 1e-6 * (height / 2) ** 2)) / nonzero(0.25 * height)
         )
         if not isinstance(on_both_sides, float):
             attachment = on_both_sides * attachment
@@ -1678,9 +1707,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                         alpha_zero_lift[:, columns]
                     ),
                     D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
-                    analysis_confidence=finish(np.min(confidence[:, columns], axis=1)),
+                    analysis_confidence=finish(_smooth_lowest(confidence[:, columns])),
                 )
             )
+            # (points x strips), and how to give them for the operating point(s): for the airplane's (`run`)
+            components[-1]._strip_confidences = (confidence[:, columns], finish)
         for component, count in zip(components, strips.counts):
             component._count = count  # Where the components' spans are compared (`run`)
         return components

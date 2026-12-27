@@ -2258,7 +2258,8 @@ def test_airfoil_method_that_replaces_neuralfoil():
     CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / airplane.s_ref
     assert CD_profile == pytest.approx(np.linspace(0.01, 0.02, n), rel=1e-6)
     assert np.all(aero["D_wave"] == 0)
-    assert np.all(aero["analysis_confidence"] == 1)
+    # A smooth minimum of the strips' confidences of 1 (`_smooth_lowest`): 0.01 below them, as the rule for it has it
+    assert aero["analysis_confidence"] == pytest.approx(0.99, abs=1e-12)
 
 
 def test_symmetric_airfoil_with_lift_from_its_own_method():

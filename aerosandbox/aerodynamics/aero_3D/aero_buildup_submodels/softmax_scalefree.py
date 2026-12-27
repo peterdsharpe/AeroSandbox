@@ -32,7 +32,9 @@ def softmax_scalefree(x: np.ndarray, counts: list | None = None) -> float:
     if len(x) == 1:
         return x[0]
     weighted = counts is not None and not all(are_known_to_be_equal(c, 1.0) for c in counts)
-    softness = 0.01 * np.maximum(np.max(x), 1e-6)
+    # 1% of the root mean square: smooth in x, also where the largest values tie (every round fuselage, whose width and
+    # height are equal), which 1% of the largest is not; and equal to that where all tie
+    softness = 0.01 * (np.mean(x**2) + 1e-12) ** 0.5
     x = x / softness
     largest = np.max(x)
     # Far below the largest one, the exponent is limited, so that nothing underflows

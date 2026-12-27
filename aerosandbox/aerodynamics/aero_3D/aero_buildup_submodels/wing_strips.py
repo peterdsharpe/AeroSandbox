@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
-    WingWake,
     interpolation_matrix,
     tall,
     wide,
@@ -13,7 +12,12 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
     N_PER_SIDE,
     AirplaneWake,
     _WingPanels,
+    _flat_step,
+    _hat_weights,
+    _node_widths,
+    _hinge,
     _smooth_step,
+    _soft_abs,
     _touching,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -110,9 +114,9 @@ class WingStrips:
                 [
                     np.eye(self.n_strips)[self.mirror][i, i]
                     if p["has_two_halves"] is False
-                    else np.where(
+                    else _blend(
                         p["has_two_halves"],
-                        interpolation_matrix(-s["position"], s["position"]),
+                        _hat_weights(-s["position"], s["position"], clamp=True),
                         np.eye(i.stop - i.start),
                     )
                     for i, p, s in zip(self.slices, wing_properties, strips)
@@ -271,8 +275,10 @@ class WingStrips:
             mean_side = side
         else:
             # In between 1 and -1 if a strip extends over the middle of a wing that is given from tip to tip
+            # (|y| rounded within 1% of the chord, as the branch's tolerance for a point on the plane of symmetry: C-infinity
+            # where a cross-section lies there, as in the middle of most such wings, and exact at 0 and beyond)
             middle, strip_end = (start + end) / 2, np.where(is_outer, end, start)
-            mean_side = (np.abs(strip_end) - np.abs(middle)) / (strip_end - middle)
+            mean_side = (_soft_abs(strip_end, 0.01 * chord) - _soft_abs(middle, 0.01 * chord)) / (strip_end - middle)
 
         # The mean of both strips, weighted by area, is the aerodynamic center of the section (moved along the chord below).
         aerodynamic_center = (
@@ -596,29 +602,36 @@ class WingStrips:
     def _get_wing_properties(wing: Wing, end_plate_factor) -> dict:
         """Compute the properties of a wing as a whole, and arrays with those of its cross-sections and sections."""
         ##### Compute general wing properties
-        has_two_halves = wing._has_two_halves()
+        has_two_halves = _two_halves(wing)
         frames = wing._compute_frames()  # Once per wing: all that follows uses these
         quarter_chords = wing._compute_points(0.25, frames=frames)
         chords = stack_attribute(wing.xsecs, "chord")
         end_chords = [chords[0], chords[-1]]
-        if (
-            wing.symmetric
-            or has_two_halves is not False
-            or np.library_of(end_chords) == "unsolved"
-        ):
+        sweep_of = lambda root, tip: np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
+        if wing.symmetric or has_two_halves is True or np.library_of(end_chords) == "unsolved":
             wing_taper = wing.taper_ratio()
+            # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither
+            # has an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign.
+            sweeps = [sweep_of(root, tip) for root, tip in wing._get_roots_and_tips(quarter_chords)]
         else:
             # No end of this wing is the root, so take the wider one: its mirror image, which starts at the other end, has
-            # the same drag. (In an optimization, this would make the drag of equal chords a sharp maximum.)
-            wing_taper = np.minimum(*end_chords) / np.maximum(*end_chords)
-        # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither has
-        # an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign. (For the lift
-        # slope, only the size of the sweep counts.)
-        sweeps = [
-            np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
-            for root, tip in wing._get_roots_and_tips(quarter_chords)
-        ]
-        wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
+            # the same drag. min / max = (sum - |difference|) / (sum + |difference|), with |difference| rounded within the
+            # branch's tolerance, 1% of the chord (`_soft_abs`), so that equal end chords are no kink (Peter, 2026-12-27)
+            total = end_chords[0] + end_chords[1]
+            difference = _soft_abs(end_chords[1] - end_chords[0], 0.01 * total / 2)
+            wing_taper = (total - difference) / (total + difference)
+            sweeps = [sweep_of(quarter_chords[0], quarter_chords[-1])]
+            if has_two_halves is not False:
+                # Those of the wing of two halves, by its weight (`_two_halves`), so that neither jumps where an end
+                # crosses the plane of symmetry (`Wing.taper_ratio()` and `Wing._get_roots_and_tips()` do)
+                halves = [sweep_of(root, tip) for root, tip in wing._get_roots_and_tips(quarter_chords)]
+                wing_taper = _blend(has_two_halves, wing.taper_ratio(), wing_taper)
+                sweeps = [_blend(has_two_halves, a, sweeps[0]) for a in halves]
+        # The size of the sweep, as the root mean square of the halves' sweeps: the same as |sweep| for one half, or two
+        # that mirror each other, and C-infinity where one half's sweep is 0 and the other's is not, which the mean of
+        # |sweep| is not (Peter, 2026-12-27: no kinks). (Its one kink, where all are 0, meets only tan^2(sweep).) For the
+        # lift slope, only the size of the sweep counts.
+        wing_sweep = np.abs(sweeps[0]) if len(sweeps) == 1 else square_root(sum(sweep**2 for sweep in sweeps) / len(sweeps))
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         ##### Compute the wing span properties
@@ -635,14 +648,13 @@ class WingStrips:
         positions = (
             np.concatenate([np.zeros(1), np.cumsum(sectional_spans)]) - half_span / 2
         )
-        # The gap at the root of a symmetric wing
-        span_inboard_to_YZ_plane = (
-            np.min(np.abs(quarter_chords[:, 1])) if wing.symmetric else 0
-        )
-
         ##### Compute the wing area properties
         sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
         half_area = np.sum(sectional_areas)
+        # The gap at the root of a symmetric wing: |y|, rounded within 1% of the chord (`_tolerance`) (the branch's tolerance for a
+        # root on the plane of symmetry), so that it is C-infinity where most roots are, at y = 0, and exact there and beyond
+        tolerance = _tolerance(chords)
+        span_inboard_to_YZ_plane = _gap(quarter_chords[:, 1], tolerance) if wing.symmetric else 0
         wing_MAC = np.sum(wing._get_sectional_MACs() * sectional_areas) / half_area
         area_inboard_to_YZ_plane = span_inboard_to_YZ_plane * wing_MAC
 
@@ -654,7 +666,7 @@ class WingStrips:
             ### The two halves influence each other. This depends on the dihedral, and on whether the loads on both halves
             # are equal (e.g., lift) or opposite (e.g., due to sideslip or roll rate).
             if wing.symmetric:
-                widths = _get_widths(y)
+                widths = _get_widths(y, sectional_spans)
                 end_plate = 1
             else:
                 # Find the dihedral relative to the line from tip to tip. This is 0 for an oblique wing that is banked.
@@ -666,10 +678,21 @@ class WingStrips:
                 )
                 # Only a fin has an end plate at the fuselage, also if it is tilted across the plane of symmetry.
                 end_plate = 1 + (end_plate_factor - 1) * (dz / tip_distance) ** 2
-                y_middle = interpolation_matrix(np.zeros(1), positions) @ y
+                # Each half from the middle (position 0): y at the positions max(position, 0) and min(position, 0), so the
+                # other half's cross-sections are at the middle, rounded within the tolerance (`_hinge`): C-infinity where
+                # a cross-section lies in the middle (`_split_middle_section`), and exact there
+                if all(wing._section_has_span(i) for i in range(len(chords) - 1)):
+                    # (Within no more than half of the sections next to each cross-section, `_node_widths`, so that
+                    # every cross-section off the middle is exact)
+                    near = _node_widths(positions)
+                    rounding = tolerance * near / (tolerance + near)
+                    y_right = _hat_weights(_hinge(positions, rounding), positions) @ y
+                    y_left = _hat_weights(-_hinge(-positions, rounding), positions) @ y
+                else:  # A step in the chord (a section without a span) is a step in y as well
+                    y_middle = interpolation_matrix(np.zeros(1), positions) @ y
+                    y_right, y_left = np.where(positions > 0, y, y_middle), np.where(positions < 0, y, y_middle)
                 widths = (
-                    _get_widths(np.where(positions > 0, y, y_middle))
-                    + _get_widths(np.where(positions < 0, y, y_middle)[::-1])[::-1]
+                    _get_widths(y_right, sectional_spans) + _get_widths(y_left[::-1], sectional_spans[::-1])[::-1]
                 )
             unfolded_spans = square_root(widths**2 + (z[1:] - z[:-1]) ** 2)
             half_span = np.sum(unfolded_spans)
@@ -700,9 +723,9 @@ class WingStrips:
             span_effective_one_sided = np.sum(sectional_spans) * end_plate_factor**0.5
             aspect_ratio_one_sided = span_effective_one_sided**2 / half_area
             values = [span_effective_one_sided] + 3 * [aspect_ratio_one_sided]
-            if has_two_halves is not False:  # It depends on optimization variables
+            if has_two_halves is not False:  # It depends on optimization variables, or an end is near the plane
                 values = [
-                    np.where(has_two_halves, a, b)
+                    _blend(has_two_halves, a, b)
                     for a, b in zip(
                         (span_effective, aspect_ratio, AR_equal, AR_opposite), values
                     )
@@ -800,12 +823,53 @@ class WingStrips:
             / wing["relative_AR_equal"]
             + tall(side) @ wide(side) / wing["relative_AR_opposite"]
         ) / (np.pi * wing["oswalds_efficiency"] * wing["span"] ** 2)
-        if np.is_symbolic(wing["has_two_halves"]):
-            return [
-                np.where(wing["has_two_halves"], a, b)
-                for a, b in ((two_halves, 0), (0, one_sided))
-            ]
+        if wing["has_two_halves"] is not True:
+            return _blend(wing["has_two_halves"], two_halves, 0), _blend(wing["has_two_halves"], 0, one_sided)
         return two_halves, None
+
+
+def _two_halves(wing: Wing) -> bool | Array:
+    """
+    Whether a wing with `symmetric=False` runs from one side of the airplane to the other (`Wing._has_two_halves()`), as
+    a C-infinity weight of the geometry: 0 unless its ends lie on opposite sides of the plane of symmetry, 1 if both lie
+    beyond 2% of the mean of its end chords from it, and `_flat_step` between 1% and 2% (the branch's tolerance for a point on that
+    plane, as in `_pair_halves`). So an end that crosses the plane makes no jump between the wing of two halves and the
+    wing on one side (Peter, 2026-12-27: no kinks, nor jumps). False for a symmetric wing, and for one known to be on one
+    side, and True if the weight is known to be 1; the formulas of both are blended by it (`_blend`) otherwise.
+    """
+    known = wing._has_two_halves()
+    if known is False:
+        return False
+    y_a, y_b = wing.xsecs[0].xyz_le[1], wing.xsecs[-1].xyz_le[1]
+    tolerance = _tolerance(stack_attribute(wing.xsecs, "chord"))
+    beyond = lambda y: _flat_step(y / tolerance - 1)
+    weight = beyond(-y_a) * beyond(y_b) + beyond(y_a) * beyond(-y_b)
+    if known is True and np.is_number(weight) and float(weight) == 1:
+        return True
+    return weight
+
+
+def _gap(y, tolerance):
+    """The gap of a wing's root at the plane of symmetry: the least |y| of its cross-sections, with |y| rounded
+    (`_soft_abs`). A cross-section known to lie on the plane makes it exactly 0, with its derivatives."""
+    if np.is_number(y) and bool(np.any(np.asarray(y) == 0)):
+        return 0 * tolerance
+    return np.min(_soft_abs(y, tolerance))
+
+
+def _tolerance(chords):
+    """
+    The branch's tolerance for a point on a line or a plane: 1% of a wing's chord, here the mean of its end chords: the
+    same for a symmetric wing and for its halves drawn apart, and not 0 for a pointed tip.
+    """
+    return 0.005 * (chords[0] + chords[-1])
+
+
+def _blend(weight, a, b):
+    """a by the weight and b by 1 - weight (`_two_halves`): a for True, b for False."""
+    if weight is True or weight is False:
+        return a if weight else b
+    return weight * a + (1 - weight) * b
 
 
 def _root_on_plane(wing: Wing, p: dict) -> bool:
@@ -827,13 +891,17 @@ def _pair_properties(halves: list[dict]) -> dict:
     over both: so two halves that mirror each other give those of the symmetric wing (to rounding), with each half's own
     frames, also at the root.
     """
-    widths = [_get_widths(h["quarter_chords"][:, 1]) for h in halves]
+    tolerances = [_tolerance(h["chords"]) for h in halves]  # As `_get_wing_properties`
+    widths = [
+        _get_widths(h["quarter_chords"][:, 1], 2 * h["sectional_areas"] / nonzero(h["chords"][1:] + h["chords"][:-1]))
+        for h in halves
+    ]
     dz = [h["quarter_chords"][1:, 2] - h["quarter_chords"][:-1, 2] for h in halves]
     unfolded = [square_root(w**2 + d**2) for w, d in zip(widths, dz)]
     half_spans = [np.sum(u) for u in unfolded]
     half_span = sum(half_spans) / 2  # Of a mean half
     cos_squared_dihedral = sum(np.sum(w**2 / nonzero(u)) for w, u in zip(widths, unfolded)) / sum(half_spans)
-    gaps = [np.min(np.abs(h["quarter_chords"][:, 1])) for h in halves]  # Each half's gap at the root
+    gaps = [_gap(h["quarter_chords"][:, 1], t) for h, t in zip(halves, tolerances)]  # Each half's, as above
     areas = [np.sum(h["sectional_areas"]) for h in halves]
     MAC = sum(np.sum(h["sectional_MACs"] * h["sectional_areas"]) for h in halves) / sum(areas)
     relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
@@ -850,7 +918,7 @@ def _pair_properties(halves: list[dict]) -> dict:
         root, tip = h["quarter_chords"][0], h["quarter_chords"][-1]
         sweeps.append(np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root)))
     kink_sweep = sum(sweeps) / len(sweeps)
-    sweep = sum(np.fabs(x) for x in sweeps) / len(sweeps)
+    sweep = square_root(sum(x**2 for x in sweeps) / len(sweeps))  # As `_get_wing_properties`
     a = aspect_ratio / (aspect_ratio + 2)
     s = np.radians(kink_sweep)
     t = np.exp(-taper)
@@ -908,12 +976,32 @@ def _split_middle_section(wing: Wing) -> Wing:
     return wing
 
 
-def _get_widths(y) -> np.ndarray:
-    """Compute the width of each section of half a wing, from the positions of its cross-sections, from root to tip."""
-    # A section that folds back over the wing, as in a box wing, adds height, but no width.
-    y_so_far = np.where(np.tri(len(y), dtype=bool), y, y[0])  # A row for each position
-    y_max, y_min = np.max(y_so_far, axis=1), np.min(y_so_far, axis=1)
-    return (y_max[1:] - y_max[:-1]) + (y_min[:-1] - y_min[1:])
+def _get_widths(y, spans) -> np.ndarray:
+    """
+    Compute the width of each section of half a wing, from the positions of its cross-sections, from root to tip: how far
+    it extends the range of y that the wing covers so far. A section that folds back over the wing, as in a box wing, adds
+    height, but no width.
+
+    The range's ends are running maxima and minima, max(so far, y) = so far + max(y - so far, 0), with each max rounded
+    (`_hinge`) within 1% of the section's span (the branch's 1% tolerance, of the size of what turns): C-infinity where a
+    section turns from outward to inward, as a vertical winglet does (Peter, 2026-12-27: no kinks), and exact for any
+    section more than 0.6 degrees from vertical. Plain numbers beyond the rounding take the exact max(x, 0), so that a
+    graph has no rounding's terms where it cannot act.
+    """
+    rounding = 0.01 * spans
+
+    def ramp(x, i):
+        if np.is_number(x) and np.is_number(rounding[i]) and abs(float(x)) >= float(rounding[i]):
+            return max(float(x), 0.0)
+        return _hinge(x, rounding[i])
+
+    high = low = y[0]
+    widths = []
+    for i in range(1, len(y)):
+        outward, inward = ramp(y[i] - high, i - 1), ramp(low - y[i], i - 1)
+        high, low = high + outward, low - inward
+        widths.append(outward + inward)
+    return np.stack([w + 0 * y[0] for w in widths])
 
 
 def _is_zero(x) -> bool:
