@@ -666,7 +666,7 @@ def test_modes_are_named_where_the_solver_starts():
     aero |= dict(CYr=0, Clr=0.107, Cnr=-0.125)
     opti = asb.Opti()
     stability = opti.variable(init_guess=-0.3)
-    Cma = -stability  # A formula, made at the initial guess of then: Cma = 0.3, unstable
+    Cma: Any = -stability  # A formula, made at the initial guess of then: Cma = 0.3, unstable
     opti.set_initial(stability, 0.683)
     modes = asb.get_modes(
         airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
