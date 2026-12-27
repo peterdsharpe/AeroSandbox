@@ -193,6 +193,7 @@ def test_rotation_sense_and_mirror_image(propeller):
     """A symmetric pair turns in opposite senses, and their slipstreams are mirror images."""
     airplane = asb.Airplane(parts=[asb.Group(parts=[propeller], symmetric=True)])
     right, left = airplane.propulsors
+    assert isinstance(right, asb.Propeller) and isinstance(left, asb.Propeller)
     assert (right.rotation, left.rotation) == ("right", "left")
 
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
@@ -257,7 +258,7 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
         points, loads = (torch.tensor(x, requires_grad=True) for x in (POINTS, thrust))
         computed = torch.as_tensor(objective(np.adopt(points), np.adopt(loads)))
         computed.backward()
-        gradients = [points.grad.numpy(), loads.grad.numpy()]
+        gradients = [np.asarray(x.grad) for x in (points, loads)]
         computed = computed.item()
     else:
         jax = pytest.importorskip("jax")
@@ -309,6 +310,7 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
         airplane = asb.Airplane(wings=[wing], parts=parts)
         slipstreams = []
         for placed in airplane.propulsors:
+            assert isinstance(placed, asb.Propeller)
             results = asb.BladeElementMomentum(propeller=placed, op_point=op_point, rpm=5000).run()
             slipstreams.append(asb.PropellerSlipstream(placed, op_point, results))
         return AnalysisClass(

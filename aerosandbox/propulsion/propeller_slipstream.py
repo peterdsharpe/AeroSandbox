@@ -105,7 +105,8 @@ class PropellerSlipstream(AeroSandboxObject):
             The results of `BladeElementMomentum(propeller, op_point, ...).run()`, for this one operating point.
         n_terms : int
             The number of terms of the radial profiles of axial velocity and swirl, at most the number of stations.
-            DEFAULT_NOTE
+            With 10, the lift slope of the wing of NACA TR 1263 behind its two propellers changes by less than 1% with
+            more (`studies/PropellerSlipstream`). Fewer than about half the stations, so that each term spans several.
         """
         if len(np.shape(results["thrust_per_length"])) != 1:
             raise ValueError(
