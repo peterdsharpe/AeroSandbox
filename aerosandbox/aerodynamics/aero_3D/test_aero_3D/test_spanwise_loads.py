@@ -283,7 +283,7 @@ def test_gradients():
     values = [opti.debug.value(y) for y in outputs]
     jacobian = np.array(
         [
-            opti.debug.value(np.gradient_of(lambda x: run(x)[i], x))
+            opti.debug.value(np.gradient_of(lambda x, i=i: run(x)[i], x))
             for i in range(len(outputs))
         ]
     )
