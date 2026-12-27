@@ -4,7 +4,7 @@ This module provides differentiable approximations to non-smooth functions
 (like max/min) that are useful for gradient-based optimization.
 """
 
-from types import EllipsisType
+import types
 from typing import Literal
 
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
@@ -15,7 +15,7 @@ def softmax(
     *args: Vectorizable,
     softness: float | None = None,
     hardness: float | None = None,
-    axis: int | tuple[int, ...] | None | EllipsisType = ...,
+    axis: int | tuple[int, ...] | None | types.EllipsisType = ...,
 ) -> Vectorizable:
     """Compute element-wise soft maximum of two or more arrays, or the soft maximum of one array along an axis.
 
@@ -122,7 +122,7 @@ def softmin(
     *args: Vectorizable,
     softness: float | None = None,
     hardness: float | None = None,
-    axis: int | tuple[int, ...] | None | EllipsisType = ...,
+    axis: int | tuple[int, ...] | None | types.EllipsisType = ...,
 ) -> Vectorizable:
     """Compute element-wise soft minimum of two or more arrays, or the soft minimum of one array along an axis.
 
