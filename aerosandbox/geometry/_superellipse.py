@@ -93,7 +93,7 @@ def _of_numbers(function, *shapes: Any) -> Any:
         if shapes[0].ndim:
             flat = [_of_numbers(function, *values) for values in zip(*(s.ravel().tolist() for s in shapes))]
             return onp.reshape(flat, shapes[0].shape)
-    values = tuple(float(s) for s in shapes)
+    values = shapes if all(type(s) is float for s in shapes) else tuple(map(float, shapes))
     key = (function, *values)
     value = _KEPT.get(key)
     return _kept(key, lambda: float(function(*map(_inverse, values)))) if value is None else value
@@ -108,8 +108,18 @@ def area_factor(shape: Any) -> Any:
     The area of a superellipse over that of the box around it: gamma(1 + 1/s)^2 / gamma(1 + 2/s), for numbers and arrays of
     every library, smooth in the shape s > 0. 1/2 of a diamond (s = 1), pi/4 of an ellipse (s = 2), 1 of a box (s = inf).
     """
+    if type(shape) is float or type(shape) is int:  # The most frequent case first, as fast as a formula
+        value = _AREAS.get(shape)
+        if value is None:
+            if len(_AREAS) >= 4096:
+                _AREAS.pop(next(iter(_AREAS)))
+            value = _AREAS[shape] = float(gamma_ratio(_inverse(shape), _inverse(shape)))
+        return value
     known = _of_numbers(_mixed_area, shape, shape)
     return known if known is not None else gamma_ratio(1 / shape, 1 / shape)
+
+
+_AREAS: dict = {}  # Of `area_factor()`, for shapes that are numbers
 
 
 def mixed_area_factor(shape_0: Any, shape_1: Any) -> Any:
