@@ -203,7 +203,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
   - `KulfanAirfoil.max_thickness()` and `max_camber()` are the crests of the curves, not the largest of 101 samples: up to 2e-5 of the chord more. (Those of an `Airfoil` from coordinates stay the largest sample.)
   - `solar_flux()` takes the diffuse light that a tilted panel gets from the sky with the view factor (1 + cos(tilt)) / 2, not 1 - tilt / 180 degrees (from #205, by Egbertjing). A day's energy on a panel tilted by 10 degrees is 0.7% more, by 45 to 60 degrees 1.8%, and by 135 degrees 21% less. Horizontal, vertical and downward panels keep theirs.
   - For forward sweep, `oswalds_efficiency()` and `optimal_taper_ratio()` reflect the fit of Nita and Scholz about zero sweep, instead of using that of an unswept wing. This lowers the span efficiency; `AeroBuildup` gives a wing with -20 degrees of sweep 0.8% more drag (aspect ratio 8, taper 0.4), and -25 degrees 3.9%. Aft-swept wings keep their results.
-  - Raymer's weights, without a given thickness, size a wing by a smooth minimum of its sections' thicknesses: 0.3 to 0.5% more mass when all sections have the same airfoil.
+  - Raymer's weights, without a given thickness, size a wing by a smooth minimum of its sections' thicknesses. It is exact when they are all the same, and close to the thinnest otherwise: where they differ by 1 to 3%, the mass is up to 0.1% lower for two sections, and 0.4% for ten.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

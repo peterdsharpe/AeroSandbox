@@ -194,6 +194,32 @@ def _camber_fit() -> tuple[np.ndarray, np.ndarray]:
     return np.reshape(x, (-1, 1)), np.linalg.pinv(_kulfan_mode_shapes(x))
 
 
+def _exponents(orders: tuple, N1, N2) -> tuple:
+    """The exponents a and b of x/c and 1 - x/c in the terms of `KulfanAirfoil._power_terms()`."""
+    a, b = [], []
+    for n in orders:
+        i = np.arange(n + 1)
+        a += [N1 + i, np.array([1])]
+        b += [N2 + n - i, np.array([n + 1.5])]
+    return np.concatenate(a), np.concatenate(b)
+
+
+@functools.cache
+def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
+    """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
+    a, b = _exponents(orders, N1, N2)
+    x = np.reshape(np.array(x), (-1, 1))
+    return a, b, x**a * (1 - x) ** b
+
+
+@functools.cache
+def _binomials(n: int) -> np.ndarray:
+    """Return the binomial coefficients of the Bernstein polynomials of order n."""
+    from scipy.special import comb
+
+    return comb(n, np.arange(n + 1))
+
+
 def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     """
     Return the height at each x/c (rows) due to a unit value of each Kulfan parameter: the 8 weights
@@ -1112,7 +1138,8 @@ class KulfanAirfoil(Airfoil):
         Return the maximum camber of the airfoil, as a fraction of chord.
 
         This is the crest of the smooth camber line, found by Newton steps from the highest sample; see
-        `max_thickness()`.
+        `max_thickness()`. Near zero camber, as of a symmetric airfoil, the maximum has a kink, and its second derivatives
+        grow without bound.
 
         Parameters
         ----------
@@ -1124,7 +1151,7 @@ class KulfanAirfoil(Airfoil):
         float
             The maximum camber, as a fraction of chord.
         """
-        return self._crest(self.local_camber, (0.5, 0.5), x_over_c_sample)
+        return self._crest((0.5, 0.5), x_over_c_sample)
 
     def max_thickness(
         self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)
@@ -1132,10 +1159,14 @@ class KulfanAirfoil(Airfoil):
         """
         Return the maximum thickness of the airfoil, as a fraction of chord.
 
-        This is the crest of the smooth thickness of the Kulfan parameters: four Newton steps on its slope, from the
-        thickest sample, give it to machine precision. So its derivatives are continuous, also where the thickest sample
-        moves from one point to the next, as they are not for the largest of the samples. Only where two separate crests
-        are equally high, the maximum has a kink, as the larger of two values has.
+        This is the crest of the smooth thickness of the Kulfan parameters: two Newton steps on its slope, from the
+        thickest sample, give it to machine precision, and one more gives it exact first and second derivatives, by the
+        implicit function theorem. So its derivatives are continuous, also where the thickest sample moves from one point
+        to the next, as they are not for the largest of the samples.
+
+        Where two separate crests are equally high, the maximum has a kink, as the larger of two values has. The samples
+        choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the chord for crests at
+        6% and 77% of the chord, of an airfoil 3.4% thick.
 
         Parameters
         ----------
@@ -1147,58 +1178,72 @@ class KulfanAirfoil(Airfoil):
         float
             The maximum thickness, as a fraction of chord.
         """
-        return self._crest(self.local_thickness, (1, -1), x_over_c_sample)
+        return self._crest((1, -1), x_over_c_sample)
 
-    def _crest(self, get_values, factors: tuple, x_over_c_sample) -> float:
+    def _crest(self, factors: tuple, x_over_c_sample) -> float:
         """
         Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
-        to where its slope is zero. If that sample is at the leading or the trailing edge, return it.
+        to where its slope is zero. If that sample is the first or the last one, return it.
         """
-        x = np.array(x_over_c_sample)
-        values = get_values(x)
+        c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
+        x = np.reshape(np.array(x_over_c_sample), (-1,))
+        values = powers @ c + constant_slope * x
         largest = np.max(values)
         is_largest = values == largest
-        is_first = np.logical_and(
-            is_largest, np.cumsum(np.where(is_largest, 1, 0)) == 1
-        )
-        start = np.sum(np.where(is_first, x, 0))
         # The positions depend on the samples only; the steps take them to the crest, with continuous derivatives
-        is_inside = np.logical_and(start > 0, start < 1)
+        start = np.sum(np.where(is_largest, x, 0)) / np.sum(is_largest)
+        is_inside = (values[0] < largest) & (values[-1] < largest)
         x = np.where(is_inside, start, 0.5)
         low, high = x / 2, (1 + x) / 2  # Only to keep the steps inside the airfoil
-        c, a, b, constant_slope = self._power_terms(factors)
-        for _ in range(4):
-            term = c * x**a * (1 - x) ** b
-            rate = a / x - b / (1 - x)
-            slope = np.sum(term * rate) + constant_slope
-            curvature = np.sum(term * (rate**2 - a / x**2 - b / (1 - x) ** 2))
-            is_crest = curvature < 0
-            step = np.where(is_crest, slope / np.where(is_crest, curvature, -1), 0)
-            x = np.clip(x - step, low, high)
-        return np.where(is_inside, get_values(np.reshape(x, (1,)))[0], largest)
 
-    def _power_terms(self, factors: tuple) -> tuple:
+        def slopes(x, c, constant_slope):
+            y = 1 - x
+            terms = c * x**a * y**b
+            p, q = a / x, b / y
+            slope = terms @ (p - q) + constant_slope
+            curvature = terms @ ((p - q) ** 2 - p / x - q / y)
+            # No step where the curve is not a crest: there, the slope is divided by an infinite curvature
+            return slope, np.where(curvature < 0, curvature, -np.inf)
+
+        # The crest, without derivatives, and then a step that gives it the derivatives by the implicit function theorem.
+        # They are exact for the maximum, also the second ones, as its slope is zero there.
+        fixed = np.stop_derivatives(c), np.stop_derivatives(constant_slope)
+        for _ in range(2):
+            slope, curvature = slopes(x, *fixed)
+            x = np.fmin(np.fmax(x - slope / curvature, low), high)
+        slope, curvature = slopes(x, c, constant_slope)
+        x = x - slope / np.stop_derivatives(curvature)
+        value = (x**a * (1 - x) ** b) @ c + constant_slope * x
+        return np.where(is_inside, value, largest)
+
+    def _power_terms(self, factors: tuple, x_over_c) -> tuple:
         """
         Write `factors[0] * upper + factors[1] * lower` surface as `sum(c * x^a * (1 - x)^b) + constant_slope * x`, for
         x = x/c: the class function times the Bernstein polynomials, Kulfan's leading-edge modification, and the
-        trailing-edge thickness. Return c, a, b, and constant_slope.
+        trailing-edge thickness. Return c, a, b, constant_slope, and the matrix of `x^a * (1 - x)^b` at `x_over_c`.
         """
-        from scipy.special import comb
-
-        terms = []
-        for factor, weights in zip(factors, (self.upper_weights, self.lower_weights)):
-            n = np.length(weights) - 1
-            i = np.arange(n + 1)
-            terms.append((factor * comb(n, i) * weights, self.N1 + i, self.N2 + n - i))
-            terms.append(
-                (
-                    np.reshape(factor * self.leading_edge_weight, (1,)),
-                    np.array([1]),
-                    np.array([n + 1.5]),
+        sides = list(zip(factors, (self.upper_weights, self.lower_weights)))
+        orders = tuple(np.length(weights) - 1 for _, weights in sides)
+        c = np.concatenate(
+            [
+                np.concatenate(
+                    [
+                        factor * _binomials(n) * weights,
+                        [factor * self.leading_edge_weight],
+                    ]
                 )
+                for (factor, weights), n in zip(sides, orders)
+            ]
+        )
+        try:  # Plain numbers, almost always: the same for every airfoil of this kind
+            a, b, powers = _powers(
+                tuple(np.ravel(x_over_c).tolist()), orders, self.N1, self.N2
             )
-        c, a, b = (np.concatenate([term[k] for term in terms]) for k in range(3))
-        return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2
+        except (AttributeError, TypeError):
+            a, b = _exponents(orders, self.N1, self.N2)
+            x = np.reshape(np.array(x_over_c), (-1, 1))
+            powers = x**a * (1 - x) ** b
+        return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
     def LE_radius(self, relative_softness: float = 0.03):
         """
@@ -1376,8 +1421,13 @@ class KulfanAirfoil(Airfoil):
             + b_fraction * foil_b.leading_edge_weight,
             TE_thickness=a_fraction * foil_a.TE_thickness
             + b_fraction * foil_b.TE_thickness,
-            N1=a_fraction * foil_a.N1 + b_fraction * foil_b.N1,
-            N2=a_fraction * foil_a.N2 + b_fraction * foil_b.N2,
+            # Almost always, both are the same. Then, they stay numbers, also for a fraction of PyTorch or JAX.
+            N1=foil_a.N1
+            if foil_a.N1 == foil_b.N1
+            else a_fraction * foil_a.N1 + b_fraction * foil_b.N1,
+            N2=foil_a.N2
+            if foil_a.N2 == foil_b.N2
+            else a_fraction * foil_a.N2 + b_fraction * foil_b.N2,
         )
 
 
@@ -1422,11 +1472,23 @@ class _VariableBlend(KulfanAirfoil):
             *(af.local_thickness(x_over_c) for af in self._airfoils)
         )
 
-    def _crest(self, get_values, factors, x_over_c_sample):
-        if all(isinstance(airfoil, KulfanAirfoil) for airfoil in self._airfoils):
-            return super()._crest(get_values, factors, x_over_c_sample)
-        # Coordinates: see `Airfoil.max_thickness()`
-        return np.max(get_values(np.array(x_over_c_sample)))
+    def max_camber(self, x_over_c_sample=np.linspace(0, 1, 101)):
+        if self._is_one_kulfan_airfoil():
+            return super().max_camber(x_over_c_sample)
+        # Coordinates: piecewise linear
+        return Airfoil.max_camber(self, x_over_c_sample)
+
+    def max_thickness(self, x_over_c_sample=np.linspace(0, 1, 101)):
+        if self._is_one_kulfan_airfoil():
+            return super().max_thickness(x_over_c_sample)
+        # Coordinates: piecewise linear
+        return Airfoil.max_thickness(self, x_over_c_sample)
+
+    def _is_one_kulfan_airfoil(self) -> bool:
+        """Whether the blend is the KulfanAirfoil of the blended parameters: of two with the same exponents N1, N2."""
+        a, b = self._airfoils
+        is_kulfan = isinstance(a, KulfanAirfoil) and isinstance(b, KulfanAirfoil)
+        return is_kulfan and a.N1 == b.N1 and a.N2 == b.N2
 
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)
