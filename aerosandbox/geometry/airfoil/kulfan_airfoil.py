@@ -1480,7 +1480,8 @@ class KulfanAirfoil(Airfoil):
         inputs.append(x_over_c_sample)
         if not np.is_number(inputs):
             return self._crest_steps(factors, x_over_c_sample)
-        key = (factors, *((onp.shape(x), onp.asarray(x, float).tobytes()) for x in inputs))
+        arrays = [onp.asarray(x, float) for x in inputs]
+        key = (factors, *((a.shape, a.tobytes()) for a in arrays))
         value = _CRESTS.pop(key, None)
         if value is None:
             value = self._crest_steps(factors, x_over_c_sample)
