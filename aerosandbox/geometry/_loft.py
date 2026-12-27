@@ -51,8 +51,10 @@ from 1 to 8 pieces, and 4 are within 0.1% of 8 (within 1e-6 of 16 for a blended 
 `spanwise_resolution` counts per interval of the curve, but at least this (see `Wing.subdivide_sections()`).
 """
 
-# Gauss-Legendre quadrature on [0, 1] with 5 points, exact for polynomials up to degree 9
-GAUSS_NODES, GAUSS_WEIGHTS = onp.polynomial.legendre.leggauss(5)
+# Gauss-Legendre quadrature on [0, 1] for the integrals along a curved section (span, areas, volume, mass, ...): with 16
+# points, converged to rounding on winglets and fuselages (from 12 to 48 points, the volume and mass change by less
+# than 1e-15; from 16 to 48, a fuselage's wetted area too, where 5 points were off by up to 2e-8)
+GAUSS_NODES, GAUSS_WEIGHTS = onp.polynomial.legendre.leggauss(16)
 GAUSS_NODES, GAUSS_WEIGHTS = (GAUSS_NODES + 1) / 2, GAUSS_WEIGHTS / 2
 
 
@@ -202,12 +204,6 @@ def on_curve(method: Callable[P, R]) -> Callable[P, R]:
 
 
 ### The volume and mass of a curved body
-
-CURVE_NODES = 12
-"""
-Gauss-Legendre points per curved section in the volume and mass of a smooth loft (`section_integrals()`): their change
-from 12 to 48 points is below 1e-15 of the largest, on winglets and fuselages.
-"""
 
 # The moments of a cross-section that `section_integrals()` needs: the integrals of x^p z^q over its area
 POWERS = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3)]

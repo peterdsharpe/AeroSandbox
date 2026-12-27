@@ -136,9 +136,9 @@ class Fuselage(AeroSandboxObject):
               The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
               the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
               analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
-              per interval. `volume()` and `area_wetted()` integrate along the curve itself, by Gauss quadrature with
-              5 points per interval, which gives the volume exactly where the normal and the `shape` are the same
-              along an interval. `mass_properties()` and `area_projected()` are those of the pieces.
+              per interval. `volume()` and `area_wetted()` integrate along the curve itself, converged to rounding (by
+              Gauss quadrature with 16 points per interval), and so does `mass_properties()` for the inside, exactly
+              as `volume()`; its skin and line, and `area_projected()`, are those of the pieces.
               `signed_distance()` is exact: in the intervals that curve, for the surface the pieces approach (as
               1 / n^2 for n pieces), where the cross-sections around them have one `shape` (else it raises an error);
               in a straight interval (next to a crease), for the ruled surface of `loft="straight"`.
@@ -1159,7 +1159,7 @@ class Fuselage(AeroSandboxObject):
         A value for each section, as `sectional`, but for the sections of a smooth loft that curve, the integral of
         `integrand(xsec, w)` along them by the fraction of the section, where `xsec` is the cross-section at a point
         of the curve, and `w` the weights of the cross-sections in its derivative by that fraction. By Gauss
-        quadrature with 5 points, exact for polynomials of degree 9.
+        quadrature (`_loft.GAUSS_NODES`), converged to rounding.
         """
         curve = self._curve_of_loft()
         if curve is None or not any(curve[1]):
@@ -1187,7 +1187,7 @@ class Fuselage(AeroSandboxObject):
         their area is that of `xsec_area()` (as in `volume()`), and their other moments those of the polygons of 360
         points of `mass_properties()`. As `Wing._moments_of_curve()` integrates them, by `_loft.section_integrals()`.
         """
-        from aerosandbox.geometry._loft import CURVE_NODES, cross, dot, polygon_moments, section_integrals, unit, weights
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, polygon_moments, section_integrals, unit, weights
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -1202,8 +1202,10 @@ class Fuselage(AeroSandboxObject):
         normals = [normals[:, k] for k in range(3)]
         ups = None if xsecs.xyz_up is None else [xsecs.xyz_up[:, k] for k in range(3)]
         shapes = xsecs.shape * np.ones(len(self.xsecs))
-        nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes or CURVE_NODES)
-        nodes, node_weights = (nodes + 1) / 2, node_weights / 2
+        nodes, node_weights = GAUSS_NODES, GAUSS_WEIGHTS
+        if n_nodes:  # (To check the convergence)
+            nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes)
+            nodes, node_weights = (nodes + 1) / 2, node_weights / 2
 
         def outline(shape):
             return np.stack([_superellipse(c, shape) for c in (np.cos(_THETA), np.sin(_THETA))], axis=1)

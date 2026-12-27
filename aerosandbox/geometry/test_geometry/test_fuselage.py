@@ -600,6 +600,48 @@ def test_smooth_loft_of_an_ellipsoid():
     assert right.signed_distance([0, 2, 0]) == pytest.approx(smooth.signed_distance([0, 0, 0]), abs=1e-12)
 
 
+def test_volume_and_mass_of_a_smooth_loft_are_those_of_the_curved_surface():
+    """
+    A smooth fuselage's `volume()` is `mass_properties(density=1).mass`, and of elliptic cross-sections, both are the
+    volume of its curved surface, as `signed_distance()` defines it (an independent integral: its cross-sections at 64
+    and 128 steps of each section, joined by straight pieces, extrapolated, with their polygons' area made the
+    ellipses'). So are the center of gravity and the inertia, within the 5e-5 by which the polygons of
+    `mass_properties()` lack the ellipses' area. (Before, the mass was 7e-3 less: that of the pieces.)
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry.test_geometry.test_wing import _curved_cross_sections
+    from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+    def section(xyz, width, height):
+        return asb.FuselageXSec(xyz_c=xyz, width=width, height=height, xyz_up=[0, 0.3, 1])
+
+    fuselage = asb.Fuselage(
+        loft="smooth",
+        xsecs=[
+            section([0, 0, 0], 0.05, 0.06),
+            section([0.3, 0, 0.05], 0.3, 0.35),
+            section([1.2, 0.1, 0.15], 0.4, 0.5),
+            section([2.2, 0.2, 0.5], 0.2, 0.25),
+            section([2.6, 0.2, 0.8], 0.05, 0.05),
+        ],
+    )
+    theta = onp.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9  # As `mass_properties()`'s polygons
+    polygon = onp.stack([onp.cos(theta), onp.sin(theta)], axis=1)
+    area = onp.sum(polygon[:, 0] * onp.roll(polygon[:, 1], -1) - polygon[:, 1] * onp.roll(polygon[:, 0], -1)) / 2
+    mass = fuselage.mass_properties(density=1)
+    assert fuselage.volume() == pytest.approx(mass.mass, rel=1e-14)
+    found = []
+    for n in (64, 128):
+        points = _curved_cross_sections(fuselage, n, lambda share, slots, i: polygon)
+        props = _mass_properties_of_loft(list(points.transpose(1, 0, 2)), list(points[0]), 1.0, 0, 0, "")
+        found.append(onp.array([props.mass, props.x_cg, props.z_cg, props.Ixx, props.Iyy, props.Izz, props.Ixz]))
+    exact = (4 * found[1] - found[0]) / 3
+    assert fuselage.volume() == pytest.approx(exact[0] * np.pi / area, rel=1e-9)
+    assert [mass.x_cg, mass.z_cg, mass.Ixx, mass.Iyy, mass.Izz, mass.Ixz] == pytest.approx(exact[1:], rel=1e-4)
+    assert abs(fuselage.subdivide_sections(4).volume() / fuselage.volume() - 1) > 1e-3  # Not that of the pieces
+
+
 def test_smooth_loft_behind_a_flat_nose():
     """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, the same in every library."""
     jax = pytest.importorskip("jax")

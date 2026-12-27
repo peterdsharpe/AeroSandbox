@@ -170,8 +170,9 @@ class Wing(AeroSandboxObject):
               curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
               `np.cosspace`); with 1, which divides nothing, the 4 evenly spaced pieces themselves. For fewer, use
               `loft="straight"`. `span()`, `area()`, `volume()`, `mean_aerodynamic_chord()` and
-              `aerodynamic_center()` integrate along the curve itself, by Gauss quadrature with 5 points per
-              interval. `mass_properties()` is that of the pieces. `signed_distance()` is exact: in the intervals that curve, for
+              `aerodynamic_center()` integrate along the curve itself, converged to rounding (by Gauss quadrature
+              with 16 points per interval), and so does `mass_properties()` for the inside, exactly as `volume()`;
+              its skin and line are those of the pieces. `signed_distance()` is exact: in the intervals that curve, for
               the surface the pieces approach (as 1 / n^2 for n pieces), with its cross-sections placed along the
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
@@ -990,21 +991,24 @@ class Wing(AeroSandboxObject):
             surface, which `signed_distance()` describes (to rounding; see `_moments_of_curve()`), not that of the 4
             straight pieces per section that `mesh_body()` draws (6e-4 less on a winglet of 4 cross-sections).
         """
-        directions = self._get_span_directions()
-        coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
-        self._check_folds("its volume would be wrong", True, frames, coordinates, directions)
-        if np.is_number(coordinates):  # From moments of the airfoils, which are numbers: as many terms as sections
-            sectional_volumes = _loft_volumes_by_moments(coordinates, frames, stack_attribute(self.xsecs, "chord"))
-        else:  # Formulas of the points, as of a Kulfan airfoil whose weights are unknowns
-            x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
-            sectional_volumes = _loft_volumes(self._skin_points(x, z, frames))
-
-        if self.loft == "smooth":  # The sections that curve: of the curved surface
-            moments = self._moments_of_curve()
-            if moments:
-                sectional_volumes = np.stack(
-                    [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
-                )
+        if self.loft == "smooth":  # On its pieces
+            self._check_folds("its volume would be wrong")
+        moments = self._moments_of_curve() if self.loft == "smooth" else {}
+        sectional_volumes = None
+        if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
+            directions = self._get_span_directions()
+            coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
+            if self.loft != "smooth":
+                self._check_folds("its volume would be wrong", True, frames, coordinates, directions)
+            if np.is_number(coordinates):  # From moments of the airfoils, which are numbers: as many terms as sections
+                sectional_volumes = _loft_volumes_by_moments(coordinates, frames, stack_attribute(self.xsecs, "chord"))
+            else:  # Formulas of the points, as of a Kulfan airfoil whose weights are unknowns
+                x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
+                sectional_volumes = _loft_volumes(self._skin_points(x, z, frames))
+        if moments:  # The sections that curve: of the curved surface
+            sectional_volumes = np.stack(
+                [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
+            )
         if _sectional:
             return sectional_volumes
 
@@ -1927,8 +1931,8 @@ class Wing(AeroSandboxObject):
         """
         A value for each section, as `sectional`, but for the sections of a smooth loft that curve, the integral of
         `integrand` (a function of the weights of the cross-sections at a point of the curve) along its span, as in
-        `span(type=span_type)`: along the curve through the quarter-chord points. By Gauss quadrature with 5 points,
-        which is exact for polynomials of degree 9: so for a volume, if the curve's span is straight.
+        `span(type=span_type)`: along the curve through the quarter-chord points. By Gauss quadrature
+        (`_loft.GAUSS_NODES`), converged to rounding.
         """
         curve = self._curve_of_loft()
         if curve is None or not any(curve[1]):
@@ -1990,9 +1994,9 @@ class Wing(AeroSandboxObject):
         its outline; by Reynolds' transport theorem, the integral of f over the volume grows along t by the integral
         of f(P) (dP/dt . N) over the cross-section, N = U x V, which needs its moments up to the third order
         (`_loft.polygon_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
-        (default `_loft.CURVE_NODES`; the first piece of a cut root on its own), converged to rounding.
+        (by default those of `_loft.GAUSS_NODES`; the first piece of a cut root on its own), converged to rounding.
         """
-        from aerosandbox.geometry._loft import CURVE_NODES, PIECES, cross, dot, polygon_moments, section_integrals, unit, weights
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, polygon_moments, section_integrals, unit, weights
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -2017,8 +2021,10 @@ class Wing(AeroSandboxObject):
 
         coordinates = self._outline_coordinates()
         numbers = np.is_number(coordinates)
-        nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes or CURVE_NODES)
-        nodes, node_weights = (nodes + 1) / 2, node_weights / 2
+        nodes, node_weights = GAUSS_NODES, GAUSS_WEIGHTS
+        if n_nodes:  # (To check the convergence)
+            nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes)
+            nodes, node_weights = (nodes + 1) / 2, node_weights / 2
 
         def integrals(i: int, start: float, stop: float) -> list:
             t = start + (stop - start) * nodes

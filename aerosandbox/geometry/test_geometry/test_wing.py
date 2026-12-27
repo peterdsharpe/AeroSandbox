@@ -1595,6 +1595,86 @@ def test_smooth_loft_of_a_blended_winglet():
     assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet
 
 
+def _curved_cross_sections(part, n: int, outline):
+    """
+    The cross-sections of a smooth part's curved surface at n even steps of each section, as `signed_distance()`
+    defines them (`_signed_distance._curve_frames()`), (point, cross-section, xyz); `outline(share, slots, i)` gives
+    the points (point, 2) of section i's cross-sections for their shares (or None, where they have one curve).
+    """
+    import numpy as onp
+
+    import aerosandbox.geometry._signed_distance as sd
+
+    kept = {}
+    original = sd.signed_distance_to_loft
+
+    def capture(points, loft, split_ends=False):
+        kept["curve"] = loft.curve
+        return original(points, loft, split_ends)
+
+    sd.signed_distance_to_loft = capture
+    try:
+        part.signed_distance(onp.zeros((1, 3)))
+    finally:
+        sd.signed_distance_to_loft = original
+    curve, rows = kept["curve"], []
+    for i in range(len(curve.curved)):
+        t = onp.linspace(0, 1, n + 1)[: n + (i == len(curve.curved) - 1)]
+        coefficients = onp.broadcast_to(curve.coefficients[i], t.shape + curve.coefficients[i].shape)
+        values = [onp.broadcast_to(curve.values[j], t.shape + curve.values[j].shape) for j in curve.slots[i]]
+        origin, u, v, share = sd._curve_frames(curve, coefficients, values, t)
+        ab = outline(share, curve.slots[i], i)  # (point, 2), or (t, point, 2)
+        rows.append(origin[0][:, None] + ab[..., :1] * u[0][:, None] + ab[..., 1:] * v[0][:, None])
+    return onp.concatenate(rows).transpose(1, 0, 2)
+
+
+def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
+    """
+    A smooth winglet's `volume()` is `mass_properties(density=1).mass`, and both are the volume of its curved surface,
+    as `signed_distance()` defines it (an independent integral: its cross-sections at 64 and 128 steps of each section,
+    joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
+    so are the center of gravity and the inertia. (Before, 7e-4 more and 6e-4 less.)
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry.wing import _loft_volumes
+    from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+    a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0008")
+    places = [([0, 0, 0], 1, 4), ([0.2, 1, 0.3], 0.7, 0), ([0.4, 2, 0.9], 0.4, -3), ([0.5, 2.3, 1.6], 0.2, -3)]
+    names = ["Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz"]
+    for symmetric, airfoils in ((False, [a, a, b, b]), (True, [a] * 4), (True, [a, b, a, b])):
+        wing = Wing(
+            symmetric=symmetric,
+            loft="smooth",
+            xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=f) for (p, c, t), f in zip(places, airfoils)],
+        )
+        coordinates = [onp.asarray(c) for c in wing._outline_coordinates()]
+
+        def outline(share, slots, i):
+            if share is None:
+                return coordinates[i]
+            return sum(f[0][:, None, None] * coordinates[min(j, 3)] for f, j in zip(share, slots))
+
+        mass = wing.mass_properties(density=1)
+        assert wing.volume() == pytest.approx(mass.mass, rel=1e-14)
+        found = []
+        for n in (64, 128):
+            points = _curved_cross_sections(wing, n, outline)
+            props = _mass_properties_of_loft(list(points.transpose(1, 0, 2)), list(points[0]), 1.0, 0, 0, "")
+            assert props.mass == pytest.approx(onp.sum(_loft_volumes(points)), rel=1e-12)
+            if symmetric:
+                mirrored = props.copy()
+                mirrored.y_cg, mirrored.Ixy, mirrored.Iyz = -mirrored.y_cg, -mirrored.Ixy, -mirrored.Iyz
+                props = props + mirrored
+            found.append(onp.array([getattr(props, k) for k in ["mass", "x_cg", "z_cg"] + names]))
+        exact = (4 * found[1] - found[0]) / 3
+        assert wing.volume() == pytest.approx(exact[0], rel=1e-10)
+        assert [mass.x_cg, mass.z_cg] == pytest.approx(exact[1:3], rel=1e-9)
+        assert [getattr(mass, k) for k in names] == pytest.approx(exact[3:], abs=1e-9 * onp.max(exact[3:]))
+        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 3e-4  # Not that of the pieces
+
+
 @pytest.mark.parametrize("library", ["torch", "jax", "opti"])
 def test_derivatives_of_smooth_lofts(library):
     """Measures of the curve and points of its pieces, by sizes and places, against central differences."""
