@@ -254,3 +254,49 @@ def test_values_and_derivatives_in_opti(propeller):
     assert sol(computed) == pytest.approx(objective(6000), rel=1e-6)
     derivative = (objective(6001) - objective(5999)) / 2
     assert -sol(opti.lam_g)[0] == pytest.approx(derivative, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    "AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
+    """
+    A propeller ahead of a wing raises its lift; its mirror image, which turns the other way, gives the mirrored loads, and
+    a symmetric pair gives no rolling moment.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=asb.Airfoil("naca0012")),
+            asb.WingXSec(xyz_le=[0.05, 1.0, 0], chord=0.2, airfoil=asb.Airfoil("naca0012")),
+        ],
+    )
+    op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
+    propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0])
+
+    def run(parts):
+        airplane = asb.Airplane(wings=[wing], parts=parts)
+        slipstreams = []
+        for placed in airplane.propulsors:
+            results = asb.BladeElementMomentum(propeller=placed, op_point=op_point, rpm=5000).run()
+            slipstreams.append(asb.PropellerSlipstream(placed, op_point, results))
+        return AnalysisClass(
+            airplane=airplane,
+            op_point=op_point,
+            spanwise_resolution=12,
+            added_velocity=(lambda p: sum(s(p) for s in slipstreams)) if slipstreams else None,
+        ).run()
+
+    without, right = run([]), run([propeller])
+    mirrored = asb.Propeller.from_diameter_and_pitch(
+        diameter=0.3, pitch=0.2, xyz_c=[-0.15, -0.4, 0], rotation="left"
+    )
+    left = run([mirrored])
+    pair = run([asb.Group(parts=[propeller], symmetric=True)])
+
+    assert right["CL"] > 1.05 * without["CL"]
+    assert left["CL"] == pytest.approx(right["CL"], rel=1e-10)
+    for key in ("CY", "Cl", "Cn"):
+        assert left[key] == pytest.approx(-right[key], rel=1e-8, abs=1e-12)
+        assert pair[key] == pytest.approx(0, abs=1e-10)
+    assert pair["CL"] - without["CL"] == pytest.approx(2 * (right["CL"] - without["CL"]), rel=0.05)
