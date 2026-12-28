@@ -658,6 +658,10 @@ _EXAMPLES = {
     "Ellipsoid": lambda: asb.Ellipsoid([1, 2, 3]),
     "Mesh": lambda: asb.Mesh(np.eye(3), [[0, 1, 2]]),
     "SparBox": lambda: asb.SparBox(front=0.2, rear=0.6),
+    "Extrusion": lambda: asb.Extrusion([[0, 0], [0.1, 0], [0, 0.05]], thickness=1e-3, marks=[[[0, 0], [0.05, 0]]]),
+    "Sweep": lambda: asb.Sweep(section=(3e-3, 0.3e-3), path=[[0, 0, 0], [0, 1, 0]]),
+    "BRep": lambda: asb.BRep(pytest.importorskip("cadquery").Solid.makeBox(0.1, 0.2, 0.3)),
+    "Stock": lambda: _get_class("Stock")("balsa", "sheet", density=160, thickness=1.6e-3, sold_as=(0.9, 0.08)),
     "SkinSection": lambda: asb.structures.SkinSection(
         asb.Airfoil("naca2412"), chord=1, skin_thickness=1e-3, material=_material()
     ),

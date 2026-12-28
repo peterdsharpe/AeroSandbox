@@ -25,6 +25,8 @@ LAYERS = {
     "modeling": 1,
     # Geometry
     "geometry": 2,
+    # Manufacturing, from the geometry, the structures and the weights
+    "manufacturing": 3,
     # Physics. `import aerosandbox` itself brings all layers.
     **dict.fromkeys(
         "aerodynamics atmosphere dynamics library performance propulsion structures weights".split(),
