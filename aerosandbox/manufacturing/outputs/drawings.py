@@ -324,10 +324,12 @@ class Sheet:
     def angle(
         self, vertex: _Point, radius: float, from_deg: float, to_deg: float, label: str,
         taken: list[tuple[float, float, float, float]] | None = None,
+        lines: list[onp.ndarray] | None = None,
     ) -> None:
         """
         An angular dimension: a reference line and an arc of `radius` [mm] about `vertex`, between two directions.
-        The label moves away from the boxes (x0, x1, y0, y1) [mm] in `taken`, and adds its own to them.
+        The label goes by the arc, at the first place clear of the boxes (x0, x1, y0, y1) [mm] in `taken` and of the
+        points (n, 2) [mm] in `lines` (outlines, sampled densely); it adds its box to `taken` and its arc to `lines`.
         """
         vertex = onp.asarray(vertex, dtype=float)
         theta = onp.radians(onp.linspace(from_deg, to_deg, 41))
@@ -335,21 +337,29 @@ class Sheet:
         self.line([vertex, vertex + (radius + 3) * onp.array([onp.cos(theta[0]), onp.sin(theta[0])])], color=_DIM,
                   lw=_THIN, zorder=14)
         self.line(points, color=_DIM, lw=_THIN, zorder=14)
-        # The label at the reference line's end, on its side away from the arc, clear of a thick outline
-        reference = onp.array([onp.cos(theta[0]), onp.sin(theta[0])])
-        away = 1.0 if onp.sin(theta[-1]) > onp.sin(theta[0]) else -1.0  # 1 if the arc rises from the reference
-        q = vertex + (radius + 4) * reference + onp.array([0, -away * 2.5])
+        # The label: beside the arc's middle, then further out and up or down, until it is clear
+        middle = (theta[0] + theta[-1]) / 2
+        outward = onp.array([onp.cos(middle), onp.sin(middle)])
         width = len(label) * _CHAR
-        while True:  # The box of the label, moved one line further away while it meets another's
-            x0 = q[0] if reference[0] > 0 else q[0] - width
-            y0 = q[1] - _LINE if away > 0 else q[1]
-            box = (x0, x0 + width, y0, y0 + _LINE)
-            if not any(b[0] < box[1] and box[0] < b[1] and b[2] < box[3] and box[2] < b[3] for b in taken or []):
+        points = onp.concatenate([*(lines or []), points]) if lines else points
+        box = (0.0, 0.0, 0.0, 0.0)
+        q = vertex
+        for step in range(40):
+            q = vertex + (radius + 1.5 + 2.0 * (step // 9)) * outward + onp.array([0, 1.5 * _LINE * [0, -1, 1, -2, 2, -3, 3,
+                                                                                                    -4, 4][step % 9]])
+            x0 = q[0] if outward[0] >= 0 else q[0] - width
+            box = (x0 - 0.5, x0 + width + 0.5, q[1] - _LINE / 2, q[1] + _LINE / 2)
+            inside = (box[0] < points[:, 0]) & (points[:, 0] < box[1]) & (box[2] < points[:, 1]) & (points[:, 1] < box[3])
+            if not inside.any() and not any(
+                b[0] < box[1] and box[0] < b[1] and b[2] < box[3] and box[2] < b[3] for b in taken or []
+            ):
                 break
-            q = q - onp.array([0, away * _LINE])
         if taken is not None:
             taken.append(box)
-        self.text(q, label, ha="left" if reference[0] > 0 else "right", va="top" if away > 0 else "bottom")
+        if lines is not None:
+            lines.append(_sampled([vertex, vertex + (radius + 3) * onp.array([onp.cos(theta[0]), onp.sin(theta[0])])]))
+            lines.append(vertex + radius * onp.stack([onp.cos(theta), onp.sin(theta)], axis=-1))
+        self.text(q, label, ha="left" if outward[0] >= 0 else "right", va="center")
 
     def table(self, xy: _Point, rows: Sequence[str], title: str = "") -> float:
         """Lines of monospaced text below the sheet point `xy` [mm], after a bold `title`; returns their bottom [mm]."""
@@ -536,17 +546,30 @@ def _outline(
     return faces, segments
 
 
-def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> None:
-    """Draw lofts in a view, the nearer over the farther: white faces, black outlines."""
+def _sampled(polyline: Any, step: float = 0.4) -> onp.ndarray:
+    """Points along a polyline (n, 2) [mm], at most `step` apart."""
+    polyline = onp.asarray(polyline, dtype=float)
+    pieces = [
+        a + onp.linspace(0, 1, int(onp.linalg.norm(b - a) / step) + 2)[:, None] * (b - a)
+        for a, b in zip(polyline[:-1], polyline[1:])
+    ]
+    return onp.concatenate(pieces) if pieces else polyline
+
+
+def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> list[onp.ndarray]:
+    """Draw lofts in a view, the nearer over the farther: white faces, black outlines. Returns the outlines' points."""
     from matplotlib.collections import LineCollection, PolyCollection
 
     order = sorted(range(len(skins)), key=lambda k: float(onp.mean(skins[k][0] @ view.toward)))
+    points: list[onp.ndarray] = []
     for rank, k in enumerate(order):
         faces, segments = _outline(skins[k][0], view, skins[k][1])
         z = 1 + rank * 0.01
         sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3, zorder=z))
         sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
                                                capstyle="round", joinstyle="round"))
+        points.extend(_sampled(segment) for segment in segments)
+    return points
 
 
 def _is_fin(wing: "Wing") -> bool:
@@ -666,15 +689,18 @@ class ThreeView:
         top_view = View("top", (0, -1, 0), (1, 0, 0), n, (x_front, y_top))
         side = View("side", (1, 0, 0), (0, 0, 1), n, (x_side, y_front))
         self.views = {"front": front, "top": top_view, "side": side}
-        for view in self.views.values():
-            _draw_parts(sheet, view, skins)
+        self._outlines = {name: _draw_parts(sheet, view, skins) for name, view in self.views.items()}
+        self._captions: list[tuple[float, float, float, float]] = []
 
         ### The views' names
         for view, name in [(front, "FRONT VIEW"), (top_view, "TOP VIEW"), (side, "RIGHT SIDE VIEW (AIRPLANE'S LEFT)")]:
             corners = view(onp.array([lo, hi, [lo[0], hi[1], lo[2]], [hi[0], lo[1], hi[2]]]))
             x_mid = (corners[:, 0].min() + corners[:, 0].max()) / 2
             below = {"top": below_top, "front": 0.0, "side": 9.0 + _LINE}[view.name]  # Dimensions under it
-            sheet.text((x_mid, corners[:, 1].min() - below - 5.0), name, weight="bold", ha="center", va="top")
+            y = corners[:, 1].min() - below - 5.0
+            sheet.text((x_mid, y), name, weight="bold", ha="center", va="top")
+            width = len(name) * _CHAR
+            self._captions.append((x_mid - width / 2 - 1, x_mid + width / 2 + 1, y - _LINE - 1, y + 1))
 
         self._dimension(sheet, airplane, flat, tall, lo, hi)
         self._draw_cg(sheet, airplane, wings)
@@ -812,7 +838,8 @@ class ThreeView:
                                             f"Wing '{name}': y of the MAC from its root", "top"))
 
         ### Front view: dihedral of each panel, at its inboard leading edge, on the right wing (the sheet's left)
-        taken: list[tuple[float, float, float, float]] = []
+        taken = list(self._captions)
+        lines = list(self._outlines["front"])
         for wing in flat:
             name = wing.name or "Wing"
             le = wing._compute_points(0.0)
@@ -828,7 +855,7 @@ class ThreeView:
                 to = float(onp.degrees(onp.arctan2(direction[1], direction[0])))
                 start = 180.0 if direction[0] < 0 else 0.0
                 radius = min(18.0, 0.6 * float(onp.linalg.norm(direction)))
-                sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken)
+                sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken, lines)
                 front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                   f"Wing '{name}': xsecs {i} to {i + 1}, leading edges", "front"))
 
