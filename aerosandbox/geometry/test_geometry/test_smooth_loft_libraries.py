@@ -11,10 +11,10 @@ AIRFOILS = {
 }
 
 
-def make_wing(chord=0.08, loft: str = "smooth", airfoils: str = "one") -> asb.Wing:
+def make_wing(chord=0.08, airfoils: str = "one") -> asb.Wing:
     return asb.Wing(
         symmetric=True,
-        loft=loft,
+        loft="smooth",
         xsecs=[
             asb.WingXSec(xyz_le=[0.01 * i, y, 0], chord=c, airfoil=AIRFOILS[airfoils](i))
             for i, (y, c) in enumerate([(0, 0.1), (0.3, chord), (0.6, 0.05)])
