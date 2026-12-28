@@ -353,9 +353,10 @@ class _Block(cas.Callback):
 class _Contraction(cas.Callback):
     """
     A derivative of a block with directions, which constraints on derivatives (such as stability derivatives) contain: the
-    function `reference`, CasADi's graph of it from the model's tensors, but computed with NumPy from these. The graph
-    copies its inputs through several levels of functions, which made the Hessians of such problems slow. Its own
-    derivatives are those of the graph, except the changes of a reverse derivative, which the Hessian needs.
+    function `reference`, CasADi's graph of it from the model's tensors or formulas, but computed with NumPy from the
+    model's jets along the directions dX, or else from its tensors. The graph copies its inputs through several levels of
+    functions, and NeuralFoil's formulas are large products of matrices, which made the Hessians of such problems slow.
+    Its own derivatives are those of the graph, except the changes of a reverse derivative, which the Hessian needs.
 
     `kind` is "forward" or "reverse" (of a block with directions), or "forward of reverse".
     """
