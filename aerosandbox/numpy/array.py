@@ -154,7 +154,11 @@ def cross(
         and not kwargs
         and type(a) is type(b) is _onp.ndarray
         and a.dtype == b.dtype == float
-        and a.shape == b.shape == (3,)
-    ):  # For two single vectors, NumPy takes several times longer than this
-        return _onp.array(cross(a, b, manual=True))
+        and a.ndim >= 1
+        and b.ndim >= 1
+        and a.shape[-1] == b.shape[-1] == 3
+    ):  # For vectors along the last axis, NumPy takes 2 to 4 times longer than this, with the same products and differences
+        return _onp.stack(
+            cross([a[..., i] for i in range(3)], [b[..., i] for i in range(3)], manual=True), axis=-1
+        )
     return _onp.cross(a, b, *axes, **kwargs)
