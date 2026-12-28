@@ -7,6 +7,7 @@ from aerosandbox.common import (
 )
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -3316,26 +3317,27 @@ def _get_airfoil_of_curve(
 
 def _have_the_same_points(airfoils: list[Airfoil]) -> bool:
     """
-    Whether airfoils of coordinates (not Kulfan airfoils, which blend their weights) have equal points, though they are
-    not known to be equal: such as copies of tensors that a tree gives each cross-section, where a NumPy airfoil was
-    one object. Decided on their values and held (`np.hold()`). Where JAX or PyTorch trace them, they have none: False,
-    so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace (`Airfoil.LE_index` raises).
+    Whether airfoils of coordinates (not Kulfan airfoils, which blend their weights) have equal points, whatever their
+    names, in every library: such as copies of tensors that a tree gives each cross-section, where a NumPy airfoil was
+    one object. Numbers by their values; others decided on their values and held (`np.hold()`). Where JAX or PyTorch
+    trace them, they have none: False, so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace
+    (`Airfoil.LE_index` raises).
     """
     coordinates = []
     for airfoil in airfoils:
         if isinstance(airfoil, KulfanAirfoil) or airfoil.coordinates is None:
             return False
         coordinates.append(airfoil.coordinates)
-    if np.is_number(coordinates) or any(
-        np.shape(c) != np.shape(coordinates[0]) for c in coordinates
-    ):
-        return False  # Numbers are equal only if known to be
+    if any(np.shape(c) != np.shape(coordinates[0]) for c in coordinates):
+        return False
 
     def decide(*values) -> bool:
         return np.is_number(values) and all(
             bool(onp.array_equal(v, values[0])) for v in values[1:]
         )
 
+    if np.is_number(coordinates):
+        return decide(*coordinates)
     return hold(
         decide, *coordinates, message="whether the airfoils of a loft have the same points"
     )
@@ -3352,7 +3354,8 @@ def _blend_of_loft(
     if same_points:
         a, b = airfoil_a.coordinates, airfoil_b.coordinates
         assert a is not None and b is not None
-        return _AirfoilOfLoft(airfoil_a.name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
+        name = airfoil_a.name if airfoil_a.name == airfoil_b.name else _blend_name(airfoil_a.name, airfoil_b.name, fraction)
+        return _AirfoilOfLoft(name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
     blend = airfoil_a.blend_with_another_airfoil(
         airfoil=airfoil_b, blend_fraction=fraction
     )
