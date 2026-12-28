@@ -69,7 +69,7 @@ def _rounding_of_ramp_by_sun(u: Vectorizable) -> Vectorizable:
     C^1, and equal to the ramp bit for bit outside the disk (its curvature is infinite where the disk's edge crosses e0).
     Clip the ramp by `np.where(u > 0, ...)` with the same u, as here, so that derivatives at u = 0 take the same side.
     """
-    is_crossing = (u > -1) & (u < 1)
+    is_crossing = np.fabs(u) < 1
     u_crossing = np.where(is_crossing, u, 0)
     chord = (1 - u_crossing**2) ** 0.5
     fraction = 0.5 + (u_crossing * chord + np.arcsin(u_crossing)) / np.pi
