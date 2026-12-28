@@ -84,7 +84,13 @@ def _times_solid_core_factor(
     """`values * _get_solid_core_factor(distance_squared, radius)`, without the multiplication where no point is in a core.
     The shape of `values` must be that of the result."""
     factor = _get_solid_core_factor(distance_squared, radius)
-    return values if factor is _NO_CORE else values * factor
+    if factor is not _NO_CORE:
+        return values * factor
+    # The values as they are, in the precision of the product with the formula's factor (as its last step has the
+    # integers of `_smooth_step()`, float32 inputs give float64, as everywhere else)
+    radii = radius if isinstance(radius, tuple) else (radius,)
+    dtype = onp.result_type(values, distance_squared, *radii, onp.int64)
+    return values if getattr(values, "dtype", None) == dtype else onp.asarray(values, dtype)
 
 
 def calculate_induced_velocity_horseshoe(
