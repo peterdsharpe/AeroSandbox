@@ -435,7 +435,12 @@ class _PartedSweep:
         directions = np.ascontiguousarray(self.directions[:, part])
         recorder = functools.partial(_DualSweep, directions)
         outputs, sweep = _run(
-            self.inputs[i], part.stop - part.start, self.model_size, self.active, recorder=recorder, pressures=self.pressures
+            self.inputs[i],
+            part.stop - part.start,
+            self.model_size,
+            self.active,
+            recorder=recorder,
+            pressures=self.pressures,
         )
         return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
 

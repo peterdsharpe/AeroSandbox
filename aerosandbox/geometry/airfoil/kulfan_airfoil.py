@@ -190,7 +190,8 @@ def _evaluate_neuralfoil(
     include_boundary_layer : bool
         Whether to include "Cpmin", "Cp_crest" and "boundary_layer".
     include_pressures : bool
-        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too.)
+        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too,
+        with `pressures=True`.)
     """
     import neuralfoil as nf
 
