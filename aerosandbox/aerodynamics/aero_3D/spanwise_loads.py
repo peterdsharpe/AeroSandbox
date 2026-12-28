@@ -33,7 +33,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import get_numbers
+from aerosandbox.common import _user_stacklevel, get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
@@ -146,6 +146,21 @@ def _get_closeness(
         overlap = get_extreme(x + chord, x_there + chord_there, -1) - get_extreme(x, x_there, 1)
         closeness = closeness * _smooth_step(10 * overlap / scale)
     return _unite(closeness[i] for i in range(len(sections)))
+
+
+def _get_gaps(
+    place: tuple[Vectorizable, ...], sections: list[tuple[Vectorizable, ...]]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Get the gap [m] from a place to each of some sections from `_get_sections()`, in the y-z plane, as in
+    `_get_closeness()`, and the y and z of the nearest point of each section.
+    """
+    y_a, z_a, y_b, z_b = [np.array([s[k] for s in sections]) for k in (1, 2, 5, 6)]
+    dy, dz = y_b - y_a, z_b - z_a
+    t = (place[1] - y_a) * dy + (place[2] - z_a) * dz
+    t = np.clip(t / (dy**2 + dz**2), 0, 1)
+    y, z = y_a + t * dy, z_a + t * dz
+    return np.hypot(place[1] - y, place[2] - z), y, z
 
 
 def _get_ends(wing: Wing) -> list[tuple[tuple[Vectorizable, ...], ...]]:
@@ -354,6 +369,8 @@ class _SpanwiseLoads:
         along it is (`_get_closeness()`): smooth, so that the results have no jumps or kinks as the geometry changes, and
         exactly 1 where the end lies on the other wing and the place further along does not, as for the two halves of a
         wing drawn as two wings.
+
+        It warns where the root of a symmetric wing almost meets its mirror image, but does not (`_check_mirror_images()`).
         """
         self._strips = {}
         self._strip_centers = {}
@@ -384,6 +401,31 @@ class _SpanwiseLoads:
                     for end, further in _get_ends(wing)
                 ]
             )
+        self._check_mirror_images(wings)
+
+    def _check_mirror_images(self, wings: list[Wing]) -> None:
+        """
+        Warn where the root of a symmetric wing almost meets its own mirror image, but does not, after `_start_lattice()`.
+
+        This is the rule of `VortexLatticeMethod._check_joints()` for an end joined to another wing: where the root is
+        joined to its mirror image, as `_start_lattice()` sees it (more than half: a gap of less than 0.1 / sqrt(2) of
+        its chord, so a root less than 3.5% of its chord from the plane of symmetry), a gap of more than 0.1% of its
+        chord is a gap. A root further from the plane, as for a wing on each side of a fuselage, gets no warning.
+        """
+        for i, (wing, joints) in enumerate(zip(wings, self._joints)):
+            sections = _get_sections(wing, (-1,)) if wing.symmetric else []
+            for end, _, joined in joints:
+                if not sections or np.is_symbolic([end, sections, joined]):
+                    continue
+                gap = np.min(_get_gaps(end, sections)[0])
+                if joined[i] > 0.5 and gap > 0.001 * end[3]:
+                    warnings.warn(
+                        f"The root of the symmetric wing '{wing.name}' is {gap * 1000:.3g} mm ({gap / end[3]:.1%} of "
+                        "its chord) from its mirror image, so the lattice has a gap between the halves that it can't "
+                        "resolve: the lift may be several percent too small, more so on a finer mesh. Put the root "
+                        "on y = 0.",
+                        stacklevel=_user_stacklevel(),
+                    )
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:
         """
