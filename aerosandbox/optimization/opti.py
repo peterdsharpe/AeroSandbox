@@ -91,7 +91,7 @@ def get_opti(x) -> "Opti | None":
             return _owners[node]()
         if node not in seen:
             seen.add(node)
-            stack.extend(_unsolved.nodes_of([node.args, node.kwargs]))
+            stack.extend(node.inputs)
     return None
 
 
@@ -1410,7 +1410,7 @@ class Opti:
 
         ### Number the elements that it can consist of. NumPy says where each one goes.
         sources, numbers, end = (
-            {x.node, *_unsolved.nodes_of([n.args for n in nodes])},
+            {x.node, *(i for n in nodes for i in n.inputs)},  # (A selection has no arrays in its kwargs)
             {},
             0,
         )

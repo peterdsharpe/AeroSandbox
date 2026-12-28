@@ -405,7 +405,7 @@ def _record_rates(fun, t0, y0, like) -> tuple[Callable, Callable]:
 
     changing, constant = {t.node, y.node}, []
     for node in _unsolved.in_order(rates):
-        needs = _unsolved.nodes_of([node.args, node.kwargs])
+        needs = node.inputs
         if not changing.isdisjoint(needs):
             changing.add(node)
         elif node not in changing:

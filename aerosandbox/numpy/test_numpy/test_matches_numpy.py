@@ -1106,6 +1106,30 @@ def test_repeated_steps_are_recorded_once():
         onp.clip(x, cas.MX(opti.casadi(x)), 9)
 
 
+def test_steps_know_their_inputs():
+    """Engines walk the graph by the inputs of each step, found once: those in its arguments, in their order."""
+    from aerosandbox.numpy._unsolved import in_order, nodes_of
+
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=[1.0, 2.0]), opti.variable(init_guess=3.0)
+    a, b = np.split(x * y, 2)
+    f = np.sum(np.stack([a, b, y * onp.ones(1)]), axis=0) + np.where(x > y, x, y)
+    before = f.node
+    f[1] = y  # A new step: those before it stay as they are
+    assert f.node.inputs == (before, y.node) and before.inputs == tuple(nodes_of([before.args, before.kwargs]))
+    with cas.global_pickle_context():
+        saved = pickle.dumps(f)
+    with cas.global_unpickle_context():
+        copied = pickle.loads(saved)
+    for g in (f, copied):
+        nodes = in_order(g)
+        assert len(nodes) > 10
+        for i, node in enumerate(nodes):
+            assert node.inputs == tuple(nodes_of([node.args, node.kwargs]))
+            assert set(node.inputs) <= set(nodes[:i])
+    assert copied.node is not f.node and len(in_order(copied)) == len(in_order(f))
+
+
 def test_unused_steps_are_forgotten():
     from aerosandbox.numpy import _unsolved
 
