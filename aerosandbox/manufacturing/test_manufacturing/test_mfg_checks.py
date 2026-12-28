@@ -199,10 +199,11 @@ def test_check_interference_by_overlap_volume():
 
 
 def test_check_wrong_split():
-    """The aileron's hinge moved after the structure was built, on the straight lower side: from 75% to 70% of the
-    chord, each rib's tail ends 10 mm aft of the hinge, and its moving piece's beveled face lies aft of where it should;
-    to 77.5%, 5 mm ahead, and the face ahead (each measured along the chord at the hinge's height)."""
-    for hinge, amount in ((0.7, 10.0), (0.775, -5.0)):
+    """The aileron's hinge moved 10 mm after the structure was built, on the straight lower side (which rises 0.1 per
+    unit aft there): from 75% to 70% of the chord, each rib's tail ends 10 mm aft of the hinge; to 80%, 10 mm ahead. The
+    moving pieces' faces, leaning aft 30 degrees, lie parallel to where they should, 10 mm - tan(30 deg) x 1 mm apart
+    along the chord, the other way, for both moves alike."""
+    for hinge, amount in ((0.7, 10.0), (0.8, -10.0)):
         airplane = _glider()
         wing = airplane.wings[0].copy()
         wing.xsecs[0].control_surfaces[0].hinge_point = hinge
@@ -212,10 +213,8 @@ def test_check_wrong_split():
         assert [f.part for f in found] == [f"Aileron rib {k}" for k in range(1, 6)] + [f"rib {k} tail" for k in range(1, 6)]
         tails, moving = [f.amount for f in found[5:]], [f.amount for f in found[:5]]
         assert tails == pytest.approx([amount] * 5, abs=1e-9)
-        if hinge == 0.7:  # Its face, leaning aft 30 degrees, measured at the new hinge, which is 1 mm lower
-            assert moving == pytest.approx([-amount + onp.tan(onp.radians(30)) * 1.0] * 5, abs=1e-9)
-        else:  # The face, at the hinge's height or the rib's inset edge below it
-            assert all(4.5 < x <= 5.0 for x in moving)
+        lower = 0.1 * 1e3 * CHORD * (hinge - 0.75)  # How much higher the new hinge is [mm]
+        assert moving == pytest.approx([-amount - onp.tan(onp.radians(30)) * lower] * 5, abs=1e-9)
         assert _of(findings, "structure's wing") == []  # The same shape
 
 

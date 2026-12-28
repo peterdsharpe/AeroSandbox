@@ -667,7 +667,9 @@ def _splits(structure, wing: "Wing", out: list) -> None:
             lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1)
             for volume, name in moving:
                 outline = onp.asarray(volume.shape.outline, dtype=float)
-                start = float(onp.min(outline[:, 0] - onp.maximum(lean * (outline[:, 1] - v_h), 0)))
+                # Where its front face, a line leaning by the bevel, crosses the hinge's height: the least of each point's
+                # u moved along that line to that height (points aft of the face give more)
+                start = float(onp.min(outline[:, 0] - lean * (outline[:, 1] - v_h)))
                 ahead = u_h + split.gap - start
                 if abs(ahead) > _SAME:
                     out.append(Finding(name, "sizing model",
