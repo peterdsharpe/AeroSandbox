@@ -390,19 +390,19 @@ Always look at the airplane before you analyze it. A picture shows most mistakes
 for part in airplane.parts:  # As given; `airplane.wings` are read-only copies
     if isinstance(part, (asb.Wing, asb.Fuselage)):
         part.color = "cornflowerblue"
-airplane.draw_three_view();
+airplane.draw_three_view(style="3d");
 ```
 
 ```{python}
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_view = airplane.draw_three_view(show=False)[1, 1]
+_view = airplane.draw_three_view(style="3d", show=False)[1, 1]
 _view.set_box_aspect(None, zoom=1.55)
 _common.card(_view, axes=False)
 ```
 
-`airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first, or save it: `airplane.draw_three_view(show=False)`, and then `plt.savefig("three_view.png")`. For line drawings, use `airplane.draw_three_view(style="wireframe")`.
+`airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first, or save it: `airplane.draw_three_view(style="3d", show=False)`, and then `plt.savefig("three_view.png")`. For line drawings, use `airplane.draw_three_view(style="wireframe")`. Without `style`, `airplane.draw_three_view()` draws the dimensioned three-view of a drawing package instead: the front, top and side views on a sheet of paper, in mm, with a title block; `sheet = airplane.draw_three_view(show=False)`, then `sheet.save("three_view.pdf")`.
 
 Drawings show the deflections of flaps, ailerons, and other surfaces at the trailing edge. To check signs and sizes, draw `airplane.with_control_deflections({"Flap": 30, "Aileron": 15})`. Slats and other leading-edge devices are drawn without their deflection.
 

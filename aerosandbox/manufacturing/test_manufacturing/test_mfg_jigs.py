@@ -138,6 +138,22 @@ def _ribbed(symmetric=True, items=(), flat=False, stations=(0, 0.25, 0.5, 0.75, 
     return _wing(symmetric=symmetric, flat=flat, parts=[mfg.WingStructure(items=[ribs, *items])])
 
 
+def test_jigs_gauge_at_a_rib_cut_by_a_web_stays_below_the_wing_and_cradles_go_beside_it():
+    """
+    A rib cut into a nose and a tail by a shear web leaves a slot: the gauge there stops at the wing's lower surface (it
+    reached up 1 km through the slot, so that every cradle "met" it).
+    """
+    wing = _ribbed(items=[mfg.SparCap(0.3, layers=[mfg.Layer(CAP)]), mfg.ShearWeb(BALSA)])
+    jigs = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), "Wing", datum_z=DATUM, cradles_at=[0.1, 0.6],
+                                  gauges_at=[0.5])  # fmt: skip
+    (gauge,) = jigs.gauges
+    assert gauge.reads == "rib" and len(jigs.cradles) == 2
+    outline = shapely.Polygon(gauge.volume.shape.outline)
+    polygon, _ = wing.section_at(0.5)
+    section = shapely.Polygon(polygon.coordinates)
+    assert outline.bounds[3] < section.bounds[3] - 0.5 * (section.bounds[3] - section.bounds[1])  # No spike up the slot
+
+
 def test_jigs_gauge_reads_the_rib_under_a_skin_notched_clear_of_cap_and_strips():
     wing = _ribbed(symmetric=False, items=[
         mfg.SparCap(0.25, layers=[mfg.Layer(CAP)]), mfg.Skin(BALSA, chord=(0, 0.3)), mfg.LeadingEdge(SQUARE),

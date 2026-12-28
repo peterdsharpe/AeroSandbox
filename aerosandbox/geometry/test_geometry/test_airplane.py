@@ -491,7 +491,7 @@ def test_draw_with_every_kind_of_color(color):
     for collection in ax.collections:
         colors = collection.get_facecolor()
         assert np.all(colors[:, 0] > 0) and np.all(colors[:, 1:3] == 0)
-    airplane.draw_three_view(show=False)
+    airplane.draw_three_view(style="3d", show=False)
     airplane.draw_wireframe(show=False)
 
 
@@ -532,7 +532,7 @@ def test_draw_airplane_without_wings_and_fuselages():
     assert len(airplane.draw(backend="matplotlib", show=False).collections) == 3
     for style in ("shaded", "wireframe"):
         axs = airplane.draw_three_view(style=style, show=False)
-        assert axs.shape == (2, 2)
+        assert isinstance(axs, np.ndarray) and axs.shape == (2, 2)
         for ax in axs.flatten():
             assert len(ax.collections if style == "shaded" else ax.lines) >= 3
 
@@ -583,7 +583,7 @@ def test_draw_three_view_on_larger_grid():
     `axs` may have more than 2 rows and columns; the others are left empty.
     """
     _, axs = plt.subplots(2, 3, subplot_kw=dict(projection="3d"))
-    make_airplane_with_rotors().draw_three_view(axs=axs, show=False)
+    make_airplane_with_rotors().draw_three_view(axs=axs, style="3d", show=False)
     assert len(axs[1, 1].collections) > 0
     assert len(axs[0, 2].collections) == 0
 
@@ -628,7 +628,8 @@ def test_draw_parts():
     for part in (make_wing(1, 1), fuselage):
         assert len(part.draw(backend="matplotlib", show=False).collections) == 1
         assert len(part.draw_wireframe(show=False).lines) > 5
-        assert part.draw_three_view(show=False).shape == (2, 2)
+        assert part.draw_three_view(style="3d", show=False).shape == (2, 2)
+        assert part.draw_three_view(show=False).title_block.title == "THREE-VIEW"  # The dimensioned 2D sheet
 
 
 def test_draw_with_plotly():

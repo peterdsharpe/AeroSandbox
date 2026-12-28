@@ -9,6 +9,7 @@ import pytest  # noqa: E402
 
 import aerosandbox as asb  # noqa: E402
 import aerosandbox.manufacturing as mfg  # noqa: E402
+from aerosandbox.manufacturing.outputs.cad import _names  # noqa: E402
 
 
 def _v_tail_airplane() -> asb.Airplane:
@@ -175,6 +176,451 @@ def test_numbers_only():
         asb.WingXSec(xyz_le=[0, 0, 0], chord=opti.variable(init_guess=0.2), airfoil=asb.Airfoil("naca0012")),
         asb.WingXSec(xyz_le=[0, 1, 0], chord=0.1, airfoil=asb.Airfoil("naca0012")),
     ])])
+    before = set(plt.get_fignums())
     with pytest.raises(TypeError, match=r"sol\(airplane\)"):
         mfg.ThreeView(airplane).draw()
-    plt.close("all")
+    for number in set(plt.get_fignums()) - before:  # Only its own: the module's fixture keeps its figures open
+        plt.close(number)
+
+
+##### The sheets of a structure, its parts and its jigs
+
+BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
+THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
+CARBON = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
+SQUARE = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]
+DATUM = -0.03
+MM_PER_PT = 25.4 / 72
+
+
+def structured_glider() -> asb.Airplane:
+    """A small glider: a tapered, twisted wing with dihedral, a structure, an aileron; a stabilizer and a pod."""
+    foil = asb.Airfoil("naca2412")
+    cap = mfg.SparCap(x_over_c=0.3, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
+    structure = mfg.WingStructure(name="Wing structure", items=[
+        mfg.Ribs(stations=onp.linspace(0, 1, 7), stock=BALSA, tabs=mfg.JigTabs(DATUM, x_over_c=(0.4, 0.8))), cap,
+        mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, twist_deg=1, airfoil=foil,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
+        asb.WingXSec(xyz_le=[0.03, 0.5, 0.03], chord=0.15, twist_deg=-1, airfoil=foil),
+    ])  # fmt: skip
+    stabilizer = asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0.6, 0, 0], chord=0.08, airfoil=asb.Airfoil("naca0008")),
+        asb.WingXSec(xyz_le=[0.62, 0.15, 0], chord=0.06, airfoil=asb.Airfoil("naca0008")),
+    ])  # fmt: skip
+    pod = asb.Fuselage(name="Pod", xsecs=[
+        asb.FuselageXSec(xyz_c=[x, 0, -0.01], radius=r) for x, r in [(-0.2, 0), (-0.15, 0.025), (0.1, 0.02), (0.65, 0.005)]
+    ])  # fmt: skip
+    return asb.Airplane(name="Structured glider", parts=[wing, stabilizer, pod])
+
+
+def glider_package(airplane: asb.Airplane | None = None) -> tuple[mfg.DrawingPackage, dict]:
+    """The full package of the glider: every kind of sheet, as `DrawingPackage.add()` takes them."""
+    airplane = structured_glider() if airplane is None else airplane
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[1 / 12, 0.75], gauges_at=[0, 1])
+    sources = {
+        "three-view": mfg.ThreeView(),
+        "plan": mfg.WingPlan("Wing"),
+        "section": mfg.SectionView("Wing", 0.25),
+        "spar schedule": mfg.SparSchedule("Wing"),
+        "ribs": mfg.PartsAtScale(group="rib"),
+        "board": mfg.BoardPlan(jigs, wing="Wing"),
+        "bill of materials": mfg.BillOfMaterialsSheet(),
+        "masses": mfg.MassTable(model={"rib": 0.01, "spar_cap": 0.005, "Wing": 0.05}),
+        "notes": mfg.Notes(notes=["A NOTE OF THE DESIGNER'S."]),
+    }
+    package = mfg.DrawingPackage(airplane, name="Structured glider", design_id="abc123")
+    counts = {name: len(package.add(source)) for name, source in sources.items()}
+    return package, {"sources": sources, "counts": counts, "jigs": jigs, "airplane": airplane}
+
+
+@pytest.fixture(scope="module")
+def drawn(tmp_path_factory):
+    package, found = glider_package()
+    with matplotlib.rc_context({"pdf.compression": 0}):
+        path = package.save(tmp_path_factory.mktemp("package") / "glider.pdf")
+    found["path"], found["package"] = path, package
+    yield found
+    package.close()
+
+
+def _text_boxes(sheet) -> list[tuple[str, onp.ndarray]]:
+    """Each visible text of a sheet and its box [mm]: (x0, y0), (x1, y1)."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    canvas = sheet.fig.canvas
+    renderer = (canvas if hasattr(canvas, "get_renderer") else FigureCanvasAgg(sheet.fig)).get_renderer()
+    to_mm = sheet.ax.transData.inverted()
+    return [
+        (t.get_text(), to_mm.transform(t.get_window_extent(renderer).get_points()))
+        for t in sheet.ax.texts
+        if t.get_text().strip() and t.get_visible()
+    ]
+
+
+def _overlaps(sheet) -> list[tuple[str, str]]:
+    """Pairs of texts whose boxes overlap by more than 0.1 mm each way (Feather's test of its sheets)."""
+    boxes = _text_boxes(sheet)
+    return [
+        (a, b)
+        for i, (a, p) in enumerate(boxes)
+        for b, q in boxes[i + 1 :]
+        if min(p[1, 0], q[1, 0]) - max(p[0, 0], q[0, 0]) > 0.1 and min(p[1, 1], q[1, 1]) - max(p[0, 1], q[0, 1]) > 0.1
+    ]
+
+
+def _pdf_points(path) -> onp.ndarray:
+    """Every point of the paths (moveto, lineto) of an uncompressed PDF [mm on the page]."""
+    found = re.findall(rb"(-?[\d.]+) (-?[\d.]+) [ml]\b", path.read_bytes())
+    return onp.array([[float(x), float(y)] for x, y in found]) * MM_PER_PT
+
+
+def test_package_of_a_glider_pages_title_blocks_and_legible(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    n = len(package.sheets)
+    assert sum(counts.values()) == n and all(c >= 1 for c in counts.values()), counts
+    assert counts["ribs"] >= 2 and counts["board"] >= 2  # Tiled at 1:1
+    assert len(re.findall(rb"/Type /Page\b", drawn["path"].read_bytes())) == n
+    for i, sheet in enumerate(package.sheets):
+        texts = {t.get_text() for t in sheet.ax.texts}
+        assert {f"SHEET {i + 1} OF {n}", "Structured glider", "DESIGN abc123"} <= texts, i
+        assert sheet.title_block.title and re.fullmatch(r"1:[\d.]+|as noted", sheet.title_block.scale)
+        assert _overlaps(sheet) == [], (i + 1, sheet.title_block.title, _overlaps(sheet)[:5])
+        for text, box in _text_boxes(sheet):  # Inside the border
+            assert box.min() >= sheet.margin - 0.1 and box[1, 0] <= sheet.size[0] - sheet.margin + 0.1, (i + 1, text)
+            assert box[1, 1] <= sheet.size[1] - sheet.margin + 0.1, (i + 1, text)
+
+
+def test_wing_plan_dimensions_are_the_wing_s(drawn):
+    plan = drawn["sources"]["plan"]
+    wing = next(w for w in drawn["airplane"].wings if w.name == "Wing")
+    found = {d.name: d for d in plan.dimensions}
+    assert found["Wing: span of one half"].value == pytest.approx(500.0)
+    assert found["Wing: root chord"].value == pytest.approx(200.0) and found["Wing: tip chord"].value == pytest.approx(150.0)
+    for r, f in enumerate(onp.linspace(0, 1, 7)):
+        _, frame = wing.section_at(f)
+        assert found[f"Wing: rib {r + 1} station"].value == pytest.approx(frame.xyz[1] * 1000, abs=0.05)
+    texts = " | ".join(t.get_text() for t in drawn["package"].sheets[drawn["counts"]["three-view"]].ax.texts)
+    for d in plan.dimensions:  # As written on the sheet
+        assert (f"{d.value:.1f}" if d.unit == "mm" else f"{d.value:.2f}") in texts, d
+
+
+def _in_window(ring, window) -> onp.ndarray:
+    return (window[0] <= ring[:, 0]) & (ring[:, 0] <= window[1]) & (window[2] <= ring[:, 1]) & (ring[:, 1] <= window[3])
+
+
+def test_parts_at_one_to_one_are_exact_in_the_pdf(drawn):
+    """Each rib lies in the PDF's coordinates exactly where the nest puts it, to 1e-6 mm, on the tiles that show it."""
+    parts, ribs = drawn["sources"]["ribs"], [v for v in drawn["airplane"].volumes if v.group == "rib"]
+    points = _pdf_points(drawn["path"])
+    assert {name for _, name, _, _ in parts.drawn} == set(_names(ribs))  # Every rib, and its mirror twin
+    shapes = {name: shape for name, shape in zip(_names(ribs), (v.shape for v in ribs))}
+    for _, name, ring, window in parts.drawn:
+        shown = ring[_in_window(ring, window)]
+        nearest = onp.abs(points[None, :, :] - shown[:, None, :]).max(axis=2).min(axis=1)
+        assert nearest.max() < 1e-6, name
+        own = onp.asarray(shapes[name].outline) * 1000
+        # Turned and moved, never scaled: every distance between its points as in the part
+        assert onp.allclose(onp.sort(onp.linalg.norm(ring - ring.mean(axis=0), axis=1)),
+                            onp.sort(onp.linalg.norm(own - own.mean(axis=0), axis=1)), rtol=0, atol=1e-6)
+    sizes = {d.name: d.value for d in parts.dimensions}
+    assert sizes["rib 1 nose: length"] == pytest.approx(onp.ptp(shapes["rib 1 nose"].outline[:, 0]) * 1000, abs=0.05)
+
+
+def test_board_plan_rails_at_one_to_one(drawn):
+    board, jigs = drawn["sources"]["board"], drawn["jigs"]
+    points = _pdf_points(drawn["path"])
+    assert {name for _, name, _, _ in board.drawn} == {rail.name for rail in jigs.rails}
+    for _, name, ring, window in board.drawn:
+        rail = next(r for r in jigs.rails if r.name == name)
+        own = onp.asarray(rail.shape.outline) * 1000
+        assert onp.allclose(onp.sort(onp.linalg.norm(ring - ring.mean(axis=0), axis=1)),
+                            onp.sort(onp.linalg.norm(own - own.mean(axis=0), axis=1)), rtol=0, atol=1e-6)
+        shown = ring[_in_window(ring, window)]
+        assert onp.abs(points[None] - shown[:, None]).max(axis=2).min(axis=1).max() < 1e-6
+    lengths = {d.name: d.value for d in board.dimensions}
+    for rail in jigs.rails:
+        assert lengths[f"{rail.name}: length"] == pytest.approx(onp.ptp(rail.shape.outline, axis=0).max() * 1000, abs=0.05)
+
+
+def test_section_view_layers_are_the_layout_s(drawn):
+    section = drawn["sources"]["section"]
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    cap = wing.parts[0].items[1]
+    found = {d.name: d.value for d in section.dimensions}
+    polygon, _ = wing.section_at(0.25)
+    u = onp.asarray(polygon.coordinates)[:, 0]
+    assert found["Wing: chord at 0.25"] == pytest.approx(onp.ptp(u) * 1000, abs=0.05)
+    for side in ("upper", "lower"):
+        assert found[f"spar cap at 0.3 c {side}: stack"] == pytest.approx(cap.thickness_at(0.25) * 1000, abs=0.005)
+    assert cap.thickness_at(0.25) == pytest.approx(2 * CARBON.thickness)
+    assert found["skin over 0 to 0.3 c, both: thickness"] == pytest.approx(THIN.thickness * 1000, abs=0.005)
+    assert {"rib", "spar_cap", "shear_web", "skin", "leading_edge", "trailing_edge"} - {"rib"} <= set(section.cuts)
+    # The cut caps: two stacks, each as high as the schedule says (area over width; their slant adds 1 / cos)
+    caps = section.cuts["spar_cap"]
+    heights = sorted(p.area / CARBON.width for p in getattr(caps, "geoms", [caps]))
+    assert heights == pytest.approx([cap.thickness_at(0.25)] * 2, rel=0.02)
+
+
+def test_spar_schedule_ends_and_lengths(drawn):
+    schedule = drawn["sources"]["spar schedule"]
+    airplane = drawn["airplane"]
+    wing = next(w for w in airplane.parts if getattr(w, "name", None) == "Wing")
+    found = {d.name: d.value for d in schedule.dimensions}
+    for side in ("upper", "lower"):
+        for k, ends in enumerate((1.0, 0.6)):
+            _, frame = wing.section_at(ends)
+            assert found[f"cap 1 {side} layer {k + 1}: ends at"] == pytest.approx(frame.xyz[1] * 1000, abs=0.05)
+            length = sum(v.shape.length() for v in airplane.volumes[::2]
+                         if v.name.startswith(f"spar cap 1 {side} layer {k + 1}."))
+            assert found[f"cap 1 {side} layer {k + 1}: length"] == pytest.approx(length * 1000, abs=0.05)
+
+
+def test_bill_of_materials_and_mass_tables(drawn):
+    airplane = drawn["airplane"]
+    bom = mfg.bill_of_materials(airplane)
+    sources = drawn["sources"]
+    assert {d.name: d.value for d in sources["bill of materials"].dimensions}["total mass"] == pytest.approx(
+        bom.total_mass() * 1000, abs=0.005)
+    masses = sources["masses"]
+    found = {d.name: d.value for d in masses.dimensions}
+    mass = airplane.mass_properties()
+    assert found["total mass"] == pytest.approx(mass.mass * 1000, abs=0.005)
+    assert [found[f"CG {a}"] for a in "xyz"] == pytest.approx([mass.x_cg * 1000, mass.y_cg * 1000, mass.z_cg * 1000],
+                                                              abs=0.05)
+    assert masses.rows == mfg.compare_mass(airplane, {"rib": 0.01, "spar_cap": 0.005, "Wing": 0.05})
+    assert any(row["note"].startswith("double count") for row in masses.rows)
+    texts = " ".join(t.get_text() for s in drawn["package"].sheets for t in s.ax.texts)
+    assert "double count" in texts and "A NOTE OF THE DESIGNER'S." in texts
+    notes = sources["notes"]
+    assert isinstance(notes.findings, mfg.Findings)
+    for finding in notes.findings:
+        assert finding.part in texts and finding.what[:30] in texts
+
+
+def test_notes_list_given_findings():
+    finding = mfg.Finding("Wing", "tolerance", "trailing edge thickened by 0.12 mm at y 0 to 500 mm", 0.12, "mm")
+    package = mfg.DrawingPackage(name="Notes", design_id="")
+    (sheet,) = package.add(mfg.Notes(findings=[finding]))
+    assert any("trailing edge thickened by 0.12 mm" in t.get_text() for t in sheet.ax.texts)
+    package.close()
+
+
+def test_draw_three_view_both_styles():
+    airplane = _v_tail_airplane()
+    sheet = airplane.draw_three_view(show=False)
+    assert isinstance(sheet, mfg.Sheet) and sheet.size == (279.4, 215.9)
+    view = mfg.ThreeView(airplane)
+    view.draw().close()
+    assert [(d.name, d.value) for d in sheet.dimensions] == [(d.name, d.value) for d in view.dimensions]
+    sheet.close()
+    for style in ("3d", "wireframe"):
+        axs = airplane.draw_three_view(style=style, show=False)
+        assert isinstance(axs, onp.ndarray) and axs.shape == (2, 2) and all(ax.name == "3d" for ax in axs.ravel())
+        plt.close(axs[0, 0].figure)  # Only its own: the module's fixture keeps its figures open
+    with pytest.raises(ValueError, match="axs"):
+        airplane.draw_three_view(axs=axs, show=False)
+    with pytest.raises(ValueError, match="style"):
+        airplane.draw_three_view(style="pencil", show=False)  # ty: ignore[invalid-argument-type]
+
+
+def test_package_has_gauges_registration_marks_clear_of_texts_and_every_part_named_or_keyed(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    assert [g.name for g in drawn["jigs"].gauges] == ["incidence gauge 1", "incidence gauge 2"]
+    board = package.sheets[sum(list(counts.values())[:5]) : sum(list(counts.values())[:6])]
+    named = {t.get_text() for s in board for t in s.ax.texts if t.get_visible()}
+    assert {"incidence gauge 1", "incidence gauge 2", "cradle 1", "cradle 2"} <= named  # Each named on a tile
+    marks = 0
+    for i, sheet in enumerate(package.sheets):
+        crosses = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() == 30]
+        marks += len(crosses)
+        for text, box in _text_boxes(sheet):
+            for segment in crosses:
+                p = onp.linspace(segment[0], segment[-1], 50)
+                inside = (box[0, 0] < p[:, 0]) & (p[:, 0] < box[1, 0]) & (box[0, 1] < p[:, 1]) & (p[:, 1] < box[1, 1])
+                assert not inside.any(), (i + 1, text)
+    assert marks > 0
+    # Each rib on the 1:1 sheets: named on it, or numbered with its name in the key
+    ribs = package.sheets[sum(list(counts.values())[:4]) : sum(list(counts.values())[:5])]
+    texts = {t.get_text() for s in ribs for t in s.ax.texts if t.get_visible()}
+    keyed = {m[2] for t in texts if (m := re.fullmatch(r"\s*(\d+)  (.+)", t))}
+    for name in {name for _, name, _, _ in drawn["sources"]["ribs"].drawn}:
+        assert name in texts or name in keyed, name
+    # Sheet 1: what the MAC stations measure
+    assert sum("MAC at y = " in t.get_text() for t in package.sheets[0].ax.texts) == 2
+
+
+def test_notes_group_findings_by_check_and_kind_of_part():
+    findings = [mfg.Finding(f"rib {i} tail{m}", "inside the skin", f"it reaches {a:.3f} mm out", a, "mm")
+                for i, a in [(1, 21.1), (2, 26.8), (7, 55.4)] for m in ("", " (mirror)")]
+    findings.append(mfg.Finding("spar cap 1 upper layer 1.1 / skin 1.1 plank 1", "interference", "overlap", 221.2, "mm^3"))
+    package = mfg.DrawingPackage(name="Notes", design_id="")
+    sheets = package.add(source := mfg.Notes(findings=findings))
+    assert [(g["check"], g["kind"], g["count"], g["worst"], g["part"]) for g in source.groups] == [
+        ("inside the skin", "rib tail", 6, 55.4, "rib 7 tail"),
+        ("interference", "spar cap upper layer / skin plank", 1, 221.2, "spar cap 1 upper layer 1.1 / skin 1.1 plank 1"),
+    ]
+    texts = [t.get_text() for s in sheets for t in s.ax.texts]
+    assert any(t.startswith("1. INSIDE THE SKIN, rib tail: 6 PARTS; WORST 55.400 mm, rib 7 tail") for t in texts)
+    assert "DETAILS" in texts and sum("it reaches" in t for t in texts) == 6
+    package.close()
+
+
+@pytest.mark.parametrize("version, software", [
+    ("5.0.0.dev0", "AeroSandbox 5.0 (development)"), ("5.0.0", "AeroSandbox 5.0.0"), ("5.1.0rc1", "AeroSandbox 5.1.0rc1"),
+])  # fmt: skip
+def test_title_block_names_the_version(monkeypatch, version, software):
+    monkeypatch.setattr(asb, "__version__", version, raising=False)
+    assert mfg.TitleBlock().software == software
+
+
+def test_title_block_version_of_a_source_folder(monkeypatch):
+    """Run from its source folder (not installed), its version is pyproject.toml's, never "unknown"."""
+    monkeypatch.setattr(asb, "__version__", "unknown", raising=False)
+    software = mfg.TitleBlock().software
+    assert "unknown" not in software and software.startswith("AeroSandbox 5.")
+
+
+def _inside_border(sheet) -> list[str]:
+    """The texts of a sheet that reach past its border."""
+    m, (w, h) = sheet.margin, sheet.size
+    return [t for t, b in _text_boxes(sheet) if b.min() < m - 0.1 or b[1, 0] > w - m + 0.1 or b[1, 1] > h - m + 0.1]
+
+
+def test_three_view_of_a_wing_of_many_sections_keeps_its_scale():
+    """The front page's wing, 16 cross-sections: its lists wrap in the data table, which never sets the scale."""
+    y = onp.linspace(0, 1, 16)
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[-0.25 / 4, y[i], 0], chord=0.25, airfoil=asb.Airfoil("naca0012")) for i in range(16)
+    ])  # fmt: skip
+    sheet = wing.draw_three_view(show=False)
+    assert int(sheet.scale[2:]) <= 25 and _inside_border(sheet) == []
+    sheet.close()
+    huge = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=10, airfoil=asb.Airfoil("naca0012"))
+                                           for y in (0, 300)])  # fmt: skip
+    with pytest.raises(ValueError, match="does not fit on letter at any drafting scale"):
+        huge.draw_three_view(show=False)
+
+
+def test_draw_three_view_has_its_title_block_before_saving():
+    sheet = _v_tail_airplane().draw_three_view(show=False)
+    assert isinstance(sheet, mfg.Sheet)
+    texts = {t.get_text() for t in sheet.ax.texts}
+    assert {"V-tail glider", "THREE-VIEW", "SHEET 1 OF 1", "THIRD ANGLE"} <= texts
+    sheet.close()
+
+
+def test_wing_plan_table_and_ordinates_from_one_origin():
+    """A root 40 mm off the plane of symmetry: the table and the ordinates both give y from the root's leading edge."""
+    foil = asb.Airfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[
+        mfg.WingStructure(items=[mfg.Ribs(stations=[0, 0.5, 1], stock=BALSA)])], xsecs=[
+        asb.WingXSec(xyz_le=[0.01, 0.04, 0], chord=0.2, twist_deg=2, airfoil=foil),
+        asb.WingXSec(xyz_le=[0.05, 0.54, 0.05], chord=0.15, twist_deg=-1, airfoil=asb.Airfoil("naca0012")),
+    ])  # fmt: skip
+    package = mfg.DrawingPackage(asb.Airplane(name="Offset", parts=[wing]), design_id="")
+    (sheet,) = package.add(plan := mfg.WingPlan("Wing"))
+    found = {d.name: d.value for d in plan.dimensions}
+    rows = [t.get_text() for t in sheet.ax.texts if re.match(r"\s+\d+\s+\d\.\d{4}", t.get_text())]
+    assert len(rows) == 3
+    for r, f in enumerate((0, 0.5, 1)):
+        _, frame = wing.section_at(f)
+        y, x = (frame.xyz[1] - 0.04) * 1000, (frame.xyz[0] - 0.01) * 1000
+        assert found[f"Wing: rib {r + 1} station"] == pytest.approx(y, abs=0.05)
+        assert found[f"Wing: rib {r + 1} leading edge x"] == pytest.approx(x, abs=0.05)
+        cells = rows[r].split()
+        assert float(cells[3]) == found[f"Wing: rib {r + 1} station"] and float(cells[2]) == found[f"Wing: rib {r + 1} leading edge x"]
+        assert float(cells[5]) == found[f"Wing: rib {r + 1} incidence"]
+    assert found["Wing: rib 3 incidence"] == pytest.approx(-1.0, abs=0.005)  # At a cross-section, its twist
+
+    assert found["Wing: rib 1 incidence"] == pytest.approx(2.0, abs=0.005)  # Its own plane: off the plane of symmetry
+    assert rows[0].endswith("naca2412") and rows[1].endswith("naca2412 to naca0012") and rows[2].endswith("naca0012")
+    assert not any("540.0" in t.get_text() for t in sheet.ax.texts)  # The absolute y of the tip
+    package.close()
+
+
+def test_section_view_thickness_is_the_airfoil_s(drawn):
+    found = {d.name: d.value for d in drawn["sources"]["section"].dimensions}
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    polygon, _ = wing.section_at(0.25)
+    uv = onp.asarray(polygon.coordinates)
+    chord = onp.ptp(uv[:, 0])
+    assert found["Wing: thickness at 0.25"] == pytest.approx(asb.Airfoil("naca2412").max_thickness() * chord * 1000, abs=0.05)
+    assert found["Wing: depth at 0.25"] == pytest.approx(onp.ptp(uv[:, 1]) * 1000, abs=0.05)
+    assert found["Wing: depth at 0.25"] > found["Wing: thickness at 0.25"] + 0.1
+
+
+def test_notes_keep_each_finding_on_one_sheet_with_the_header():
+    findings = [mfg.Finding(f"part {i}", "interference", f"finding {i}: " + "overlap by a lot, " * 12 + f"end {i}.", i, "mm")
+                for i in range(80)]
+    package = mfg.DrawingPackage(name="Notes", design_id="")
+    sheets = package.add(mfg.Notes(findings=findings))
+    assert len(sheets) >= 3
+    where = {}
+    for k, sheet in enumerate(sheets):
+        texts = [t.get_text() for t in sheet.ax.texts]
+        if k:
+            assert texts[1].startswith("PART") and texts[1].endswith("WHAT"), texts[:3]  # After the title
+        for i in range(80):
+            for word in (f"part {i} ", f"end {i}."):
+                if any(word in t for t in texts):
+                    where.setdefault(i, set()).add(k)
+    assert all(len(sheets_of) == 1 for sheets_of in where.values()) and len(where) == 80
+    package.close()
+
+
+def test_tiles_have_a_check_scale_and_the_board_the_wing_s_outline(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    start = sum(list(counts.values())[:4])
+    tiles = package.sheets[start : start + counts["ribs"] + counts["board"]]
+    for sheet in tiles:
+        assert "20 mm" in {t.get_text() for t in sheet.ax.texts}
+        sizes = [tuple(onp.round(onp.ptp(line.get_xydata(), axis=0), 9)) for line in sheet.ax.lines]
+        assert (20.0, 20.0) in sizes and (100.0, 0.0) in sizes
+    board = drawn["sources"]["board"]
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    le, te = wing._compute_points(0.0), wing._compute_points(1.0)
+    assert onp.allclose(board.outline, onp.concatenate([le, te[::-1], le[:1]]))
+    first = package.sheets[start + counts["ribs"]]
+    dashed = [line for line in first.ax.lines if line.get_zorder() == 3 and len(line.get_xydata()) == len(board.outline)]
+    assert len(dashed) == 1  # The outline at 1:1
+    xy = dashed[0].get_xydata()
+    assert onp.allclose(onp.linalg.norm(onp.diff(xy, axis=0), axis=1),
+                        onp.linalg.norm(onp.diff(board.outline[:, [1, 0]], axis=0), axis=1) * 1000, atol=1e-6)
+
+
+def test_no_tile_is_blank_and_the_board_takes_six_sheets(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    start = sum(list(counts.values())[:4])
+    assert counts["board"] <= 6
+    for sheet in package.sheets[start : start + counts["ribs"] + counts["board"]]:
+        if not sheet._windows:  # The key's sheet
+            assert any(t.get_text().startswith("KEY") for t in sheet.ax.texts)
+            continue
+        for x0, x1, y0, y1 in sheet._windows:
+            inner = (x0 + 0.5, x1 - 0.5, y0 + 0.5, y1 - 0.5)  # Not its frame
+            drawn_lines = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() != 30]
+            assert any(((inner[0] < p[:, 0]) & (p[:, 0] < inner[1]) & (inner[2] < p[:, 1]) & (p[:, 1] < inner[3])).any()
+                       for p in drawn_lines), sheet.title_block.title
+
+
+def test_three_view_summarizes_long_lists():
+    foil = asb.Airfoil("naca0012")
+    y = onp.linspace(0, 1, 16)
+    flat = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, v, 0], chord=0.2, airfoil=foil) for v in y])
+    twists = [2.0, 1.5, 0.5, -0.5, 0.0, 0.25]
+    twisted = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, v, 0.1 * v], chord=0.2, twist_deg=w, airfoil=foil) for v, w in zip(onp.linspace(0, 1, 6), twists)
+    ])  # fmt: skip
+    for wing, expected in [(flat, ["incidence 0.00 at all 16 sections", "dihedral 0.00 at all 15 panels"]),
+                           (twisted, ["incidence 2.00 root, 0.25 tip, range -0.50 to 2.00 (6 sections)",
+                                      "dihedral 5.71 at all 5 panels"])]:  # fmt: skip
+        view = mfg.ThreeView(asb.Airplane(name="Lists", wings=[wing]))
+        sheet = view.draw()
+        texts = {t.get_text().strip() for t in sheet.ax.texts}
+        assert set(expected) <= texts, texts
+        assert len({d.name for d in view.dimensions if "incidence" in d.name}) == len(wing.xsecs)  # Each as data
+        sheet.close()

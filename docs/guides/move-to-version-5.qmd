@@ -175,12 +175,13 @@ Fx = aero["F_g"][..., 0]
 
 To pass the components on, write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`: with `*aero["F_w"]`, a trajectory of three points would pass its three vectors as the components, without an error. (With any other number of points, this is an error.) [The table of results](results.qmd) has all names and shapes.
 
-Four changes are less common:
+Five changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
 - **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
 - **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
+- **`airplane.draw_three_view()` draws the dimensioned three-view,** a sheet of paper with the front, top and side views in mm and a title block (`mfg.ThreeView`), and returns that sheet. For the shaded 3D rendering of version 4, write `style="3d"` (or `"wireframe"`).
 
 ## Errors, and what to write {#sec-v5-errors}
 
@@ -204,6 +205,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 |-----------------|-----------------|-----------------|
 | `unsupported format string`, or `only 0-dimensional arrays can be converted` | `sol()` made a number of each vector with one element. Now it stays a vector, such as a variable with `n_vars=1` or `init_guess=[5]`, and all results that depend on it. | `sol(x)[0]`, or make the variable a number: `init_guess=5` |
 | `too many indices for array`, or `tuple index out of range` | A vector has one dimension. | `x` for `x[:, 0]`, `x[0]` for `x[0, 0]`, `1` for `x.shape[1]` |
+| `'Sheet' object is not subscriptable` | `airplane.draw_three_view()` draws the dimensioned three-view on a sheet of paper (front, top and side views in mm, with a title block) and returns that `mfg.Sheet`. It drew a shaded 3D rendering and returned its axes. | `airplane.draw_three_view(style="3d")[1, 1]` for the 3D rendering's axes, or `sheet.fig` for the sheet's figure |
 | `An array of shape (3, 1) and one of shape (3,)` | NumPy combines each element with each other one. Version 4 went element by element. | `x * y`, without `np.reshape(x, (-1, 1))` |
 | `operands could not be broadcast together` | A matrix that is not square, and a vector with one element for each row. | `A * x[:, None]` |
 | `unsupported format string`, or `operands could not be broadcast together`, with a result of `get_failure_indices()` | Each index has a last axis more, one entry for each case: each point of the section where the stress can be largest, and each case of each load: one for a plain number or NumPy array (its magnitude), two (the load and its negative) for an unknown of an `Opti` or a PyTorch or JAX array. Each case is smooth, for constraints: `opti.subject_to(index <= 1)` holds them all. | `np.max(index, axis=-1)`, the worst case, for reports and plots |

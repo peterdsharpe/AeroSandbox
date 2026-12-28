@@ -152,14 +152,14 @@ for source, plane in [
 for part in from_avl.parts:  # As given; `from_avl.wings` are read-only copies
     if isinstance(part, (asb.Wing, asb.Fuselage)):
         part.color = "cornflowerblue"
-from_avl.draw_three_view();
+from_avl.draw_three_view(style="3d");
 ```
 
 ```{python}
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_view = from_avl.draw_three_view(show=False)[1, 1]
+_view = from_avl.draw_three_view(style="3d", show=False)[1, 1]
 _view.set_box_aspect(None, zoom=1.65)
 _common.card(_view, axes=False)
 ```

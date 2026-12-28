@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
+    from aerosandbox.manufacturing.outputs.drawings import Sheet
 
 
 class Airplane(AeroSandboxObject):
@@ -1047,34 +1048,43 @@ class Airplane(AeroSandboxObject):
     def draw_three_view(
         self,
         axs=None,
-        style: Literal["shaded", "wireframe"] = "shaded",
+        style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
-    ) -> np.ndarray:
+        paper: str = "letter",
+    ) -> "Sheet | np.ndarray":
         """
-        Draw a standard 4-panel three-view diagram of the airplane using Matplotlib backend.
+        Draw a three-view of the airplane with Matplotlib, on a new figure.
 
-        Creates a new figure.
+        By default (`style="2d"`), the dimensioned three-view of a drawing package (`mfg.ThreeView`): the front, top and
+        right-side views in third-angle projection, at a drafting scale, on a sheet of paper with a title block,
+        dimensioned in mm (spans, chords, mean aerodynamic chords, dihedral, incidence, length and height), outlines at
+        zero control deflection. For its center of gravity and static margin, and to set its scale, use
+        `mfg.ThreeView` itself.
 
-        Control surfaces are shown with their deflections (except for leading-edge devices).
+        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: top, front, side and isometric,
+        with control surfaces drawn deflected (except leading-edge devices); `"wireframe"` draws them as wireframes.
 
         Parameters
         ----------
         axs
-            A 2D numpy array of Matplotlib axes objects, with shape at least (2, 2). Each
-            subplot must be 3D. If None, creates a new figure with the required axes.
-        style : Literal["shaded", "wireframe"]
-            Determines what drawing style to use for the three-view. A string, one of:
-
-            * "shaded"
-            * "wireframe"
+            For a 3D style: a 2D numpy array of Matplotlib 3D axes, with shape at least (2, 2), to draw on. If None,
+            creates a new figure with the required axes. Not for `style="2d"`.
+        style : Literal["2d", "3d", "shaded", "wireframe"]
+            "2d": the dimensioned three-view (the default); "3d" or "shaded": a shaded 3D rendering in four views;
+            "wireframe": the same as wireframes.
         show : bool
             A Boolean of whether to show the figure after creating it, or to hold it so that
             the user can modify the figure further before showing.
+        paper : str
+            For `style="2d"`: the paper, one of `mfg.PAPER_SIZES` ("letter", "tabloid", "a4", "a3"), in landscape.
 
         Returns
         -------
-        np.ndarray
-            A 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
+        Sheet | np.ndarray
+            For `style="2d"`, the `mfg.Sheet` drawn: its figure `sheet.fig`, its axes `sheet.ax` (in mm on the paper),
+            its dimensions as data `sheet.dimensions` (a list of `mfg.Dimension`), and `sheet.save("three_view.pdf")`.
+
+            For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:
 
             * axs[0, 0]: Top view
@@ -1083,6 +1093,20 @@ class Airplane(AeroSandboxObject):
             * axs[1, 1]: Isometric view
         """
         import matplotlib.pyplot as plt
+
+        if style not in ("2d", "3d", "shaded", "wireframe"):
+            raise ValueError(f'`style` must be "2d", "3d", "shaded" or "wireframe", not {style!r}.')
+        if style == "2d":
+            if axs is not None:
+                raise ValueError('`axs` is for the 3D styles; the 2D three-view draws on a sheet of its own.')
+            from aerosandbox.manufacturing.outputs.drawings import ThreeView
+
+            sheet = ThreeView(self, paper=paper).draw()
+            if show:
+                plt.show()
+            return sheet
+        style = "shaded" if style == "3d" else style
+
         import aerosandbox.tools.pretty_plots as p
 
         preset_view_angles = np.array(
