@@ -206,6 +206,31 @@ class WingStrips:
             [wing_properties[wing_of_strip[i]]["MAC"] for i in representatives]
         )
 
+        ### Find strips with the same lift slope of their section: that of the clean airfoil, as a flap shifts the zero-lift
+        # angle of a section, but hardly the slope of its linear range. Also taken at the mean aerodynamic chord.
+        slope_representatives: list[int] = []
+        slope_groups: dict[tuple, int] = {}  # For the wing and the airfoil object of a strip, the index of its group
+        slope_group_of_strip = []
+        for i, (wing, airfoil) in enumerate(zip(wing_of_strip, airfoils)):
+            objects = wing, id(airfoil)
+            if objects not in slope_groups:
+                slope_groups[objects] = next(
+                    (
+                        group
+                        for group, j in enumerate(slope_representatives)
+                        if wing == wing_of_strip[j] and are_known_to_be_equal(airfoil, airfoils[j])
+                    ),
+                    len(slope_representatives),
+                )
+                if slope_groups[objects] == len(slope_representatives):
+                    slope_representatives.append(i)
+            slope_group_of_strip.append(slope_groups[objects])
+        self.slope_group = np.array(slope_group_of_strip)
+        self.slope_strips = np.array(slope_representatives)
+        self.slope_chord = np.array(
+            [wing_properties[wing_of_strip[i]]["MAC"] for i in slope_representatives]
+        )
+
         ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
         self.counts = [1.0] * len(wings)
         after_wake = self._pair_halves(wings, wing_properties, strips, end_plate_factors)
@@ -531,6 +556,8 @@ class WingStrips:
         # The Reynolds number of the zero-lift angles: at the mean aerodynamic chord of the wing of both
         wing_of_rep = onp.searchsorted(onp.cumsum(sizes), onp.asarray(self.zero_lift_strips), side="right")
         self.zero_lift_chord = self.zero_lift_chord + np.concatenate([np.reshape(mixed["MAC"][int(m)] + 0.0 * self.zero_lift_chord[0], (1,)) for m in wing_of_rep]) if len(wing_of_rep) else self.zero_lift_chord
+        wing_of_rep = onp.searchsorted(onp.cumsum(sizes), onp.asarray(self.slope_strips), side="right")
+        self.slope_chord = self.slope_chord + np.concatenate([np.reshape(mixed["MAC"][int(m)] + 0.0 * self.slope_chord[0], (1,)) for m in wing_of_rep])
         self.aerodynamic_center = self.aerodynamic_center + tall(of_strips(mixed["neutral_point_deviation"])) * self.xg
         for i in range(n):  # The wake takes the strips' points from these
             if not are_known_to_be_equal(total[i], 0.0):

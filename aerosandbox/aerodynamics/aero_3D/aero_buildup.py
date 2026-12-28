@@ -75,15 +75,37 @@ def _analyze_airfoils(
     mach: np.ndarray,
     control_surfaces: list[ControlSurface],
     model_size: str,
+    set_sizes: Sequence[int] = (),
     **kwargs,
 ) -> dict[str, np.ndarray]:
     """
     Analyze many airfoils with NeuralFoil, each at its own operating point. `indices` selects them from the stack.
     `kwargs` are other arguments of `Airfoil.get_aero_from_neuralfoil()`, the same for all.
 
+    `set_sizes`: the analyses are sets of these sizes, one after the other, in each of which an airfoil has each operating
+    point once (such as the same operating points at several angles). An airfoil's own method gets each set in its own
+    call, as it may take a value for each operating point in its arguments.
+
     NeuralFoil needs about 10 kB for each analysis, most of it for outputs that are not used here. So for NumPy arrays,
     this takes blocks of analyses that fit into the cache of a processor. CasADi gets one block, for a small graph.
     """
+    if airfoils._own_aerodynamics and len(set_sizes) > 1:
+        starts = [sum(set_sizes[:i]) for i in range(len(set_sizes))]
+        parts = [
+            _analyze_airfoils(
+                airfoils,
+                indices[start : start + size],
+                alpha_deg[start : start + size],
+                Re[start : start + size],
+                mach[start : start + size],
+                _take_control_surfaces(control_surfaces, slice(start, start + size)),
+                model_size,
+                **kwargs,
+            )
+            for start, size in zip(starts, set_sizes)
+            if size > 0
+        ]
+        return {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
     n = len(indices)
     is_symbolic = np.is_symbolic(
         [
@@ -1506,8 +1528,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 / of_points(op_point.atmosphere.dynamic_viscosity())
             )
 
-        ##### Compute the zero-lift angle of attack, by extrapolation from alpha = 0 with the lift slope of thin-airfoil
-        # theory. This is done once for each group of strips with the same airfoil and flaps.
+        ##### The lift slope of each strip's section, as a fraction kappa of thin-airfoil theory's 2 pi, and its zero-lift
+        # angle of attack, by extrapolation from alpha = 0 with that slope. In one call of NeuralFoil, at Mach 0: the lift at
+        # alpha = 0 of each group of strips with the same airfoil and flaps, and of each with the same clean airfoil at
+        # +-5 degrees, whose secant is kappa.
+        # The lifting line (below) is an equation for the whole load of a section, Cl = 2 pi kappa (alpha - alpha_0 - w), so
+        # kappa is the slope of the section's linear range, a secant across it, and not the tangent at one angle: at low
+        # Reynolds numbers, laminar separation bends the lift curve within a degree or two of zero lift, where the tangent
+        # can be 2 to 3 times the secant, or negative (S1223 at Re 2e4). +-5 degrees spans these features while staying
+        # in attached flow, the range that the linear lifting line describes.
         Re = Re_per_length
         # One point is enough if the Reynolds number and the deflections are the same at all points.
         n_zero_lift = (
@@ -1517,41 +1546,64 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
         if self.added_velocity is not None:  # The Reynolds numbers follow the field
             n_zero_lift = n_points
-        CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
-        n_groups = len(strips.zero_lift_strips)
-        if n_groups > 0:
-            group = np.repeat(np.arange(n_groups), n_zero_lift)
+
+        def Re_of_groups(group_of_strip: np.ndarray, chord: Array) -> Array:
+            """The Reynolds number of each group of strips at each point, first all points of the first group."""
+            n_groups = len(chord)
+            Re = Re_per_length
             if np.length(Re) > 1:
                 Re = Re[np.tile(np.arange(n_zero_lift), n_groups)]
             # With `added_velocity`, by the mean change over the strips of each group
             if self.added_velocity is not None:
-                is_member = strips.zero_lift_group == np.arange(n_groups)[:, None]
+                is_member = group_of_strip == np.arange(n_groups)[:, None]
                 Re = Re + np.reshape(
                     table(Re_per_length_of_cases - of_points(Re_per_length))
                     @ (is_member / np.sum(is_member, axis=1, keepdims=True)).T,
                     -1,
                     order="F",
                 )
-            airfoil_aero = _analyze_airfoils(
-                strips.airfoils,
-                indices=strips.zero_lift_strips[group],
-                alpha_deg=np.zeros(len(group)),
-                Re=np.maximum(Re * strips.zero_lift_chord[group], 1),
-                mach=np.zeros(len(group)),
-                control_surfaces=_stack_control_surfaces(
-                    [strips.control_surfaces[i] for i in strips.zero_lift_strips],
-                    n_zero_lift,
-                ),
-                model_size=self.model_size,
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
-            )
-            CL_at_zero = np.concatenate([airfoil_aero["CL"], CL_at_zero])
-        alpha_zero_lift = -np.degrees(CL_at_zero / (2 * np.pi))[
-            strips.zero_lift_group[strip_of_case] * n_zero_lift
-            + point_of_case % n_zero_lift
+            return np.maximum(Re * chord[np.repeat(np.arange(n_groups), n_zero_lift)], 1)
+
+        secant_deg = 5.0
+        n_groups, n_slopes = len(strips.zero_lift_strips), len(strips.slope_strips)
+        n_at_zero = n_groups * n_zero_lift
+        Re_of_slopes = Re_of_groups(strips.slope_group, strips.slope_chord)
+        airfoil_aero = _analyze_airfoils(
+            strips.airfoils,
+            indices=np.concatenate(
+                [np.repeat(strips.zero_lift_strips, n_zero_lift), np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2)]
+            ).astype(int),
+            alpha_deg=np.concatenate(
+                [np.zeros(n_at_zero), np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift)]
+            ),
+            Re=np.concatenate(
+                [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord), Re_of_slopes, Re_of_slopes]
+                if n_groups > 0
+                else [Re_of_slopes, Re_of_slopes]
+            ),
+            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift),
+            control_surfaces=_stack_control_surfaces(
+                [strips.control_surfaces[i] for i in strips.zero_lift_strips] + [[]] * (2 * n_slopes),
+                n_zero_lift,
+            ),
+            model_size=self.model_size,
+            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift),
+            n_crit=self.n_crit,
+            xtr_upper=self.xtr_upper,
+            xtr_lower=self.xtr_lower,
+        )
+        CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
+        if n_groups > 0:
+            CL_at_zero = np.concatenate([airfoil_aero["CL"][:n_at_zero], CL_at_zero])
+        n_at_secant = n_slopes * n_zero_lift
+        CL_below, CL_above = (airfoil_aero["CL"][n_at_zero + k * n_at_secant : n_at_zero + (k + 1) * n_at_secant] for k in (0, 1))
+        kappa = ((CL_above - CL_below) / (2 * np.pi * np.radians(2 * secant_deg)))[
+            strips.slope_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift
         ]
+        alpha_zero_lift = -np.degrees(
+            CL_at_zero[strips.zero_lift_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift]
+            / (2 * np.pi * kappa)
+        )
 
         ##### Compute the velocity that each strip sees, without the influence of the wings.
         xg, yg, zg = map(of_strips, (strips.xg, strips.yg, strips.zg))
@@ -1605,12 +1657,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # theory, where the formula above is 2 to 8% high), with the formula's changes with the Mach number and with
         # the fuselages' end plates, which the lifting line leaves out. The opposite loads take the lifting line's response
         # (`AirplaneWake.response_opposite`), with the formula's factor at their Mach number over that at Mach 0.
-        def formula(aspect_ratio, mach):
+        def formula(aspect_ratio, mach, eta: Array | float = 1.0):
             return aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
                 mach=mach,
                 sweep_deg=of_strips(strips.sweep_deg),
                 Cl_is_compressible=True,
+                eta=eta,
             )
 
         AR_3D_factor = (
@@ -1621,7 +1674,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         AR_3D_factor_opposite = formula(strips.AR_opposite, mach) * of_strips(strips.wake.F_ratio_opposite)
         AR_3D_factor_opposite_0 = formula(strips.AR_opposite, 0.0) * of_strips(strips.wake.F_ratio_opposite)
         CL_max_factor = AR_3D_factor**0.2
-        lift_per_alpha_lift = AR_3D_factor / CL_max_factor
+        # These factors are those of sections of thin-airfoil theory's slope 2 pi, which the wake's lifting line assumes
+        # when it takes the strips' loads back to incidences (`angle_like`). A section of slope kappa 2 pi loses more of
+        # its lift to its own downwash: the downwash of the loads equal on both sides takes the formula's ratio for kappa
+        # (DATCOM's eta), as it takes its change with the Mach number.
+        lift_per_alpha_lift = AR_3D_factor * formula(strips.AR_equal, mach, kappa) / formula(strips.AR_equal, mach) / CL_max_factor
         downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor
 
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:

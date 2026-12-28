@@ -278,6 +278,7 @@ def CL_over_Cl(
     *,
     sweep_deg: float = 0.0,
     Cl_is_compressible: bool = True,
+    eta: float = 1.0,
 ) -> float:
     """
     Compute the ratio of 3D lift coefficient (with compressibility) to the 2D lift coefficient.
@@ -309,6 +310,9 @@ def CL_over_Cl(
 
         For most accurate results, set this flag to True, and then model profile
         characteristics separately.
+    eta : float
+        The lift slope of the airfoil as a fraction of thin-airfoil theory's 2 pi (DATCOM's kappa, or eta). A
+        steeper airfoil loses more of its lift to the downwash, so the ratio falls as this rises.
 
     Returns
     -------
@@ -330,14 +334,15 @@ def CL_over_Cl(
 
     ### Formulation from Raymer, Sect. 12.4.1; citing DATCOM.
     # Comparison to experiment suggests this is the most accurate.
-    # Symbolically simplified to remove the PG singularity.
-    eta = 1.0
+    # Symbolically simplified to remove the PG singularity. Written without a division by eta, which makes it the same
+    # function for eta > 0, and the lifting line's for any eta: strip theory (1) at eta = 0, as a section without a lift
+    # slope sheds no wake, and more than 1 below that.
     CL_ratio = aspect_ratio / (
-        2
+        2 * eta
         + (
-            4
-            + (aspect_ratio**2 * beta_squared / eta**2)
-            + (np.tand(sweep_deg) * aspect_ratio / eta) ** 2
+            4 * eta**2
+            + (aspect_ratio**2 * beta_squared)
+            + (np.tand(sweep_deg) * aspect_ratio) ** 2
         )
         ** 0.5
     )
