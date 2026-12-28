@@ -184,7 +184,12 @@ def for_structure(
 
     Examples
     --------
-    >>> jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=-0.01, cradles_at=[0.1, 0.5], gauges_at=[0, 1])
+    >>> balsa = mfg.STOCKS["balsa sheet 1/16 in, medium"]
+    >>> wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+    ...     asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=asb.Airfoil("naca2412")),
+    ...     asb.WingXSec(xyz_le=[0.02, 0.5, 0.03], chord=0.15, twist_deg=-2, airfoil=asb.Airfoil("naca2412")),
+    ... ], parts=[mfg.WingStructure(items=[mfg.Ribs(stations=np.linspace(0, 1, 6), stock=balsa, tabs=mfg.JigTabs(-0.03))])])
+    >>> jigs = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), "Wing", cradles_at=[0.1, 0.5], gauges_at=[0, 1])
     >>> mfg.bill_of_materials(jigs.airplane)
     >>> [gauge.label for gauge in jigs.gauges]
     """
