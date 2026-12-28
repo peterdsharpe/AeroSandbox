@@ -18,6 +18,39 @@ realized solar flux on a given surface as a function of many different parameter
 
 _EARTH_RADIUS = 6371e3  # [m]
 _REFRACTION_AT_HORIZON = 0.56  # [deg], of the sun's light by the air
+# [deg], the sun's mean semidiameter, 16' (the Astronomical Almanac, whose sunrise and sunset are where the center of
+# the sun is 50' below the horizon: 34' of refraction and this). It varies by 1.7% over a year.
+_SUN_RADIUS = 16 / 60
+
+
+def _dip_of_horizon_deg(altitude: Vectorizable) -> Vectorizable:
+    """
+    The angle by which the horizon lies below the horizontal, for an observer at an altitude above the ground [deg]:
+    arccos(R / (R + altitude)), about the square root of 2 altitude / R. Its slope is infinite at altitude 0, which
+    belongs to it. Here, that slope is 0 at altitude 0, and the dip is 0 below, so that an optimization whose altitude is
+    bounded at 0 gets no NaN in its derivatives there; above 0, the values are those of the formula.
+    """
+    ratio = _EARTH_RADIUS / (_EARTH_RADIUS + np.fmax(altitude, 0))
+    is_above = ratio < 1
+    return np.where(is_above, np.arccosd(np.where(is_above, ratio, 0)), 0)
+
+
+def _visible_fraction_of_sun(
+    solar_elevation_angle_deg: Vectorizable, altitude: Vectorizable
+) -> Vectorizable:
+    """
+    The fraction of the sun's disk that is above the horizon, refraction included, as it rises or sets: of a uniform disk
+    of radius `_SUN_RADIUS`, whose center has the given true elevation [deg] and lies u radii above the horizon, it is
+    1/2 + (u sqrt(1 - u^2) + arcsin(u)) / pi. Its slope goes to zero at u = -1 and 1, where it meets 0 and 1, so it is
+    C^1 (its curvature is infinite there, as the edge of the disk crosses the horizon).
+    """
+    u = (
+        solar_elevation_angle_deg + _REFRACTION_AT_HORIZON + _dip_of_horizon_deg(altitude)
+    ) / _SUN_RADIUS
+    is_crossing = (u > -1) & (u < 1)
+    u_crossing = np.where(is_crossing, u, 0)
+    fraction = 0.5 + (u_crossing * (1 - u_crossing**2) ** 0.5 + np.arcsin(u_crossing)) / np.pi
+    return np.where(is_crossing, fraction, np.where(u > 0, 1.0, 0.0))
 
 
 def _prepare_for_inverse_trig(x: Vectorizable) -> Vectorizable:
@@ -227,7 +260,8 @@ def airmass(
 
     Refraction also keeps the sun visible for another 0.56 degrees below the horizon, at any
     altitude. Below that, the Earth blocks the sun, and the airmass is theoretically infinite. This
-    function returns 1e100 in lieu of this here.
+    function returns 1e100 in lieu of this here. (`solar_flux()` takes the airmass without this
+    jump, and dims the light by the part of the sun's disk that has set.)
 
     Sources:
 
@@ -255,31 +289,48 @@ def airmass(
 
         * Always ranges from 0 to Infinity
     """
-    if method == "Young":
-
-        def sea_level_airmass(elevation_angle):
-            cos_zt = np.sind(elevation_angle)  # Cosine of the true zenith angle
-
-            numerator = 1.002432 * cos_zt**2 + 0.148386 * cos_zt + 0.0096467
-            denominator = (
-                cos_zt**3 + 0.149864 * cos_zt**2 + 0.0102963 * cos_zt + 0.000303978
-            )
-            return numerator / denominator
-
-    else:
+    if method != "Young":
         raise ValueError("Bad value of `method`!")
+
+    sun_is_visible = (
+        _lowest_altitude_of_ray(
+            np.fmin(solar_elevation_angle_deg + _REFRACTION_AT_HORIZON, 0), altitude
+        )
+        >= 0
+    )
+
+    return _airmass_of_ray(solar_elevation_angle_deg, altitude) + np.where(
+        sun_is_visible,
+        0,
+        1e100,  # Essentially, infinity.
+    )
+
+
+def _lowest_altitude_of_ray(
+    elevation_angle: Vectorizable, altitude: Vectorizable
+) -> Vectorizable:
+    """Of a straight ray that arrives from below the horizontal at an observer [m]."""
+    return (_EARTH_RADIUS + np.fmax(altitude, 0)) * np.cosd(
+        elevation_angle
+    ) - _EARTH_RADIUS
+
+
+def _airmass_of_ray(
+    solar_elevation_angle_deg: Vectorizable, altitude: Vectorizable
+) -> Vectorizable:
+    """`airmass()` by Young's model, also where the Earth blocks the sun: that of the ray that would reach the observer."""
+
+    def sea_level_airmass(elevation_angle):
+        cos_zt = np.sind(elevation_angle)  # Cosine of the true zenith angle
+
+        numerator = 1.002432 * cos_zt**2 + 0.148386 * cos_zt + 0.0096467
+        denominator = (
+            cos_zt**3 + 0.149864 * cos_zt**2 + 0.0102963 * cos_zt + 0.000303978
+        )
+        return numerator / denominator
 
     def pressure_ratio(altitude):
         return Atmosphere(altitude=altitude).pressure() / 101325.0
-
-    def lowest_altitude_of_ray(elevation_angle):
-        # For rays that arrive from below the horizontal
-        return (earth_radius + np.fmax(altitude, 0)) * np.cosd(
-            elevation_angle
-        ) - earth_radius
-
-    earth_radius = _EARTH_RADIUS
-    refraction_at_horizon = _REFRACTION_AT_HORIZON
 
     airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle_deg)) * (
         pressure_ratio(altitude)
@@ -287,22 +338,14 @@ def airmass(
     airmass_downwards = (
         2
         * sea_level_airmass(0)
-        * pressure_ratio(np.fmax(lowest_altitude_of_ray(solar_elevation_angle_deg), 0))
-        - airmass_upwards
-    )
-    sun_is_visible = (
-        lowest_altitude_of_ray(
-            np.fmin(solar_elevation_angle_deg + refraction_at_horizon, 0)
+        * pressure_ratio(
+            np.fmax(_lowest_altitude_of_ray(solar_elevation_angle_deg, altitude), 0)
         )
-        >= 0
+        - airmass_upwards
     )
 
     return np.where(
         solar_elevation_angle_deg >= 0, airmass_upwards, airmass_downwards
-    ) + np.where(
-        sun_is_visible,
-        0,
-        1e100,  # Essentially, infinity.
     )
 
 
@@ -488,10 +531,7 @@ def _flux_parts(
     solar_elevation = solar_elevation_angle_deg(**location)
     solar_azimuth = solar_azimuth_angle_deg(**location)
 
-    relative_airmass = airmass(
-        solar_elevation_angle_deg=solar_elevation,
-        altitude=altitude,
-    )
+    relative_airmass = _airmass_of_ray(solar_elevation, altitude)
 
     # Source: "Planning and installing..." Earthscan. Full citation in docstring above.
     if air_quality == "typical":
@@ -507,8 +547,10 @@ def _flux_parts(
         )
 
     direct_normal_irradiance = (
-        flux_outside_atmosphere * atmospheric_transmission_fraction
-    )  # This is zero if the sun is below the horizon, since the airmass is then infinite.
+        flux_outside_atmosphere
+        * atmospheric_transmission_fraction
+        * _visible_fraction_of_sun(solar_elevation, altitude)
+    )  # This is zero once the sun has set below the horizon, refraction included.
 
     absorption_and_scattering_losses = (
         flux_outside_atmosphere - direct_normal_irradiance
@@ -574,15 +616,17 @@ def solar_energy_per_day(
     these times, and those where the sun crosses the horizon, the flux is smooth, and Gauss-Legendre quadrature of it
     with 24 nodes on each piece is within about 1e-8 of the energy (the median of random places, days and panels), and
     3e-6 at most, where the sun lingers below the horizontal of a high panel near the poles (its light then passes
-    lower air, whose pressure is a cubic spline in altitude). So the energy is smooth in all parameters, for optimizers,
+    lower air, whose pressure is a cubic spline in altitude), and 5e-6 for a panel that faces down, whose light comes
+    mostly while the sun sets. So the energy is smooth in all parameters, for optimizers,
     as its derivatives are those of the quadrature: the moving ends add no kinks, since the direct light on the panel is
-    zero where the sun rises or sets on it, and the diffuse light where the sun crosses the horizon. Exceptions, from the
-    flux model itself: the light that `airmass()` lets through jumps to zero where the sun disappears below the horizon
-    (refraction included), so the energy has an infinite slope where that first happens on a day, near the polar
-    nights and days. The horizon dips by about the square root of the altitude, so at altitude 0 the slope in altitude
-    is infinite, too (NaN in derivatives there). Where the panel starts to turn its back to the sun at some time of the
-    day, the energy is C^1, not C^2, as the integral of a clipped cosine is. At the poles, the hour angle is not
-    defined.
+    zero where the sun rises or sets on it, and the diffuse light where the sun crosses the horizon. The direct light
+    fades smoothly as the sun's disk sets below the horizon (refraction included), and is zero where it has set, which
+    is an end of pieces too. Exceptions, from the flux model itself: the horizon dips by about
+    the square root of the altitude, so at altitude 0 the slope in altitude is infinite from above (its derivative
+    there is that from below, without the dip, so that a bound of 0 on the altitude gives no NaN). Where the panel
+    starts to turn its back to the sun at some time of the day, and where the sun's disk first touches the horizon
+    on a day (near the polar nights and days), the energy is C^1, not C^2, as the integral of a clipped cosine is. At
+    the poles, the hour angle is not defined.
 
     In an optimization, use this rather than a sum of samples of `solar_flux()` over a day, unless the time series is
     needed, as for the charge of a battery.
@@ -603,14 +647,18 @@ def solar_energy_per_day(
         return np.arccos(_prepare_for_inverse_trig((level - a) / b))
 
     # The sun's elevation, sin(e) = a + b cos(h), above the horizon, the geometric horizon of an observer above the
-    # ground (below which `airmass()` takes the rays that pass below the observer), and the horizon with refraction
+    # ground (below which `airmass()` takes the rays that pass below the observer), and where the sun's disk has set
+    # below the horizon with refraction. (Where its top edge starts to set, the flux is C^1 in time. A piece of its own
+    # would cost 15% more, and change the energy by 1e-8 of a day's mostly, 5e-6 for a panel facing down at 1 km, whose
+    # light comes mostly at sunrise and sunset: 0.3 J/m^2.)
     a, b = sin_dec * sin_lat, cos_dec * cos_lat
-    dip = np.arccosd(_EARTH_RADIUS / (_EARTH_RADIUS + np.fmax(altitude, 0)))
-    up, geometric, visible = (
-        half_width(a, b, np.sind(e)) for e in (0 * dip, -dip, -dip - _REFRACTION_AT_HORIZON)
+    dip = _dip_of_horizon_deg(altitude)
+    up, geometric, down = (
+        half_width(a, b, np.sind(e))
+        for e in (0 * dip, -dip, -dip - _REFRACTION_AT_HORIZON - _SUN_RADIUS)
     )
-    starts = [-up, up, -geometric, geometric, -visible]
-    stops = [up, geometric, -up, visible, -geometric]
+    starts = [-up, up, -geometric, geometric, -down]
+    stops = [up, geometric, -up, down, -geometric]
 
     # The cosine between the panel's normal (east, north, up) and the sun, A + B cos(h) + C sin(h), is positive on the arc
     # of half-width `facing` about `center` (and its copies a turn before and after)
