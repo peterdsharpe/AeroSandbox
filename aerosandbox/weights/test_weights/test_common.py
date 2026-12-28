@@ -1781,6 +1781,10 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
 
     with pytest.raises(AttributeError, match="no_such_attribute"):
         Failing("naca0012").area_ratio
+    with pytest.raises(
+        AttributeError, match="'Failing' object has no attribute '__array_interface__'"
+    ):
+        Failing("naca0012").__array_interface__
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

@@ -389,14 +389,7 @@ def _get_swept_section_aerodynamics(
     """
     aero = airfoil_stack.get_aero_from_neuralfoil(
         alpha_deg=alphas,
-        control_surfaces=[
-            ControlSurface(
-                deflection_deg=surf.deflection_deg * cos_sweeps,
-                hinge_point=surf.hinge_point,
-                trailing_edge=surf.trailing_edge,
-            )
-            for surf in control_surfaces
-        ],
+        control_surfaces=_along_chord(control_surfaces, cos_sweeps),
         **kwargs,
     )
     return {
@@ -404,3 +397,53 @@ def _get_swept_section_aerodynamics(
         "CD": aero["CD"],
         "CM": aero["CM"] / cos_sweeps,
     }
+
+
+def _along_chord(
+    control_surfaces: list[ControlSurface], cos_sweeps: Vectorizable
+) -> list[ControlSurface]:
+    """The control surfaces as the flow along the chord sees them: their deflections are smaller."""
+    return [
+        ControlSurface(
+            deflection_deg=surf.deflection_deg * cos_sweeps,
+            hinge_point=surf.hinge_point,
+            trailing_edge=surf.trailing_edge,
+        )
+        for surf in control_surfaces
+    ]
+
+
+def _get_swept_section_lift_with_slopes(
+    airfoil_stack: _AirfoilStack,
+    alphas: np.ndarray,
+    cos_sweeps: np.ndarray,
+    control_surfaces: list[ControlSurface],
+    Re: np.ndarray,
+    mach: np.ndarray,
+    **kwargs,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    For numbers: the lift coefficients of `_get_swept_section_aerodynamics()`, and their derivatives by the angles of
+    attack [1/degree], from one run (`_AirfoilStack._get_lift_with_derivatives()`). None if some airfoils have their own
+    method.
+    """
+    results = airfoil_stack._get_lift_with_derivatives(
+        alphas,
+        Re,
+        mach,
+        control_surfaces=_along_chord(control_surfaces, cos_sweeps),
+        order=1,
+        **kwargs,
+    )
+    if results is None:
+        return None
+    CL, slopes = results
+    return CL / cos_sweeps, slopes / cos_sweeps
+
+
+# A replacement of `_get_swept_section_aerodynamics()`, such as in a test, has none: then its own lift counts
+setattr(  # noqa: B010 (a function has no such attribute)
+    _get_swept_section_aerodynamics,
+    "lift_with_slopes",
+    _get_swept_section_lift_with_slopes,
+)
