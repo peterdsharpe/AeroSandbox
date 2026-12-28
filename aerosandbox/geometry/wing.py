@@ -2936,7 +2936,7 @@ class Wing(AeroSandboxObject):
             xyz_le[1:] - xyz_le[:-1] if vectors is None else vectors
         )
         # One formula for all: in a batch of `vmap()`, a section can have a span in some airplanes only
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms = square_root(np.sum(vectors**2, axis=1, keepdims=True))  # A norm's slope is NaN at 0 in JAX
         has_length = has_span[:, None] & (norms > 0)
         vectors = np.where(has_length, vectors / nonzero(norms), np.array([[0, 1, 0]]))
         return vectors, has_span

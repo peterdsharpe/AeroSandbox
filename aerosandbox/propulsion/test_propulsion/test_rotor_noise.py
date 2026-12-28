@@ -103,7 +103,7 @@ def test_bessel_against_scipy():
 
 
 @pytest.mark.parametrize("library", ["numpy", "opti", "torch", "jax"])
-def test_bessel_derivatives(library):
+def test_bessel_derivatives(library, request):
     """Derivatives of NumPy (dual numbers), of `Opti` (CasADi), of PyTorch and of JAX."""
     order = np.arange(1, 41)
     x = order * np.linspace(0.05, 1, len(order))
@@ -114,7 +114,7 @@ def test_bessel_derivatives(library):
     else:
         module = pytest.importorskip(library)
         if library == "jax":
-            module.config.update("jax_enable_x64", True)
+            request.getfixturevalue("jax_with_double_precision")
             values = module.numpy.asarray(x)
         else:
             values = module.tensor(x, dtype=module.float64)
