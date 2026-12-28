@@ -251,10 +251,32 @@ def calculate_induced_velocity_horseshoe(
 
     ### Calculate Vij
 
-    # |a||b| + a.b is about 2 d^2 at a distance d from the middle of the bound leg: an area, so its core is the square
-    term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(
-        norm_a * norm_b + a_dot_b, vortex_core_radius**2
+    # |a||b| + a.b is about 2 d^2 at a distance d from the middle of the bound leg: an area, so its core is the square.
+    # Where a and b point opposite ways, as on the leg, |a||b| + a.b cancels; there, it is computed as the same function
+    # |a x b|^2 / (|a||b| - a.b), whose terms don't.
+    norm_a_norm_b = norm_a * norm_b
+    opposite = a_dot_b < 0
+    bound = np.where(
+        opposite,
+        (a_cross_b_x**2 + a_cross_b_y**2 + a_cross_b_z**2)
+        / np.where(opposite, norm_a_norm_b - a_dot_b, 1),
+        norm_a_norm_b + a_dot_b,
     )
+    core = vortex_core_radius**2
+    if not np.is_number(core) or np.any(core != 0):
+        # smoothed_inv(bound, core), in two forms of the same function, so that in single precision, no step overflows
+        # or underflows, nor do its first and second derivatives, the core being tiny: near the leg, in t = bound / core;
+        # farther, where bound > vortex_core_radius (1e8 cores, if 1e-8 m), as 1 / (bound + core^2 / bound). Each gets
+        # inputs that are safe for it.
+        inside = bound < vortex_core_radius
+        t = np.where(inside, bound, 0) / core
+        outside = np.where(inside, 1, bound)
+        bound_inv = np.where(
+            inside, t / (1 + t**2) / core, 1 / (outside + core * (core / outside))
+        )
+    else:
+        bound_inv = 1 / bound
+    term1 = (norm_a_inv + norm_b_inv) * bound_inv
     term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
     term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
     if bound_solid_core_radius is not None:
