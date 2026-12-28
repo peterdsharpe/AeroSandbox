@@ -71,12 +71,21 @@ def _wrap(result, args):
     return result
 
 
+# True while `torch.compile` traces (it folds the call), so that `_apply()` leaves out what it cannot trace. Of PyTorch's
+# checks, this one costs least in eager mode; older versions of PyTorch lack it.
+_compiling = (
+    getattr(torch.compiler, "is_dynamo_compiling", None)
+    or getattr(torch.compiler, "is_compiling", None)
+    or (lambda: False)
+)
+
+
 def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
     result = function(*args, **kwargs)
     # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
-    compiling = torch.compiler.is_compiling()
+    compiling = _compiling()
     if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
