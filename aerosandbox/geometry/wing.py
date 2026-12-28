@@ -2608,7 +2608,10 @@ class Wing(AeroSandboxObject):
         list[tuple]
             A pair of values, at the root and at the tip, for each half of the wing. A wing with
             `symmetric=False` that runs from one side of the airplane to the other has two halves, which
-            meet where it crosses the XZ plane. Any other wing has one, from its first to its last
+            meet where it crosses the XZ plane: each half's root is interpolated within its section that
+            reaches the plane (so where a value steps on the plane, each half has its own), which is
+            decided at the initial guess of an optimization and held, as `_has_two_halves()`, so that the
+            root is a smooth function of the geometry. Any other wing has one, from its first to its last
             cross-section, or from the last, for a symmetric wing whose last one is nearer the plane of
             symmetry (`_root_is_last()`). (If this depends on optimization variables, there are always two,
             which are equal in the second case.)
@@ -2621,20 +2624,31 @@ class Wing(AeroSandboxObject):
                 return [(last, first)] if is_last else [(first, last)]
             return [((1 - is_last) * first + is_last * last, is_last * first + (1 - is_last) * last)]
 
-        # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
+        def decide(y):  # 1 for the first section that reaches the plane from the first end, and from the last
+            a, b = y[:-1], y[1:]
+            reaches = np.where(a * b <= 0, 1.0, 0.0)
+            from_ends = []
+            for near, order in ((a, range(len(y) - 1)), (b, reversed(range(len(y) - 1)))):
+                chosen, before = [0.0] * (len(y) - 1), 1.0
+                for i in order:  # Of nonzero length, since `near` is not 0 there
+                    chosen[i] = before * reaches[i] * np.where(near[i] != 0, 1.0, 0.0)
+                    before = before * (1 - chosen[i])
+                from_ends.append(np.stack(chosen))
+            return np.stack(from_ends)
+
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
         a, b = y[:-1], y[1:]
-        touches_plane = np.where(a * b <= 0, 1, 0)
-        weights = touches_plane / np.maximum(np.sum(touches_plane), 1)
+        sections = hold(decide, y, message=f"in which sections the wing '{self.name}' crosses the XZ plane")
         fractions = a / nonzero(a - b)
-        root = (weights * (1 - fractions)) @ values[:-1] + (
-            weights * fractions
-        ) @ values[1:]
+        first_root, last_root = (
+            (weights * (1 - fractions)) @ values[:-1] + (weights * fractions) @ values[1:] for weights in sections
+        )
 
         if np.is_symbolic(has_two_halves):
-            root = np.where(has_two_halves, root, first)
+            first_root = np.where(has_two_halves, first_root, first)
+            last_root = np.where(has_two_halves, last_root, first)
             first = np.where(has_two_halves, first, last)
-        return [(root, first), (root, last)]
+        return [(first_root, first), (last_root, last)]
 
     def _section_has_span(self, index: int) -> bool:
         """

@@ -1471,6 +1471,34 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
         )
 
 
+def test_root_of_a_wing_from_tip_to_tip_is_smooth_where_a_cross_section_crosses_the_plane():
+    """
+    In an optimization, the section in which each half reaches the XZ plane is held from the initial guess, and the root
+    interpolated within it: no kink where a cross-section passes y = 0, and no jump where a chord step on the plane moves
+    off it. Where the chord steps on the plane, each half has its own root.
+    """
+
+    def make_wing(y, chords):
+        return asb.Wing(xsecs=[WingXSec(xyz_le=[0, yi, 0], chord=c) for yi, c in zip(y, chords)])
+
+    step = make_wing([-1, 0, 0, 1], [1, 0.8, 0.5, 0.4])
+    assert [(float(r), float(t)) for r, t in step._get_roots_and_tips(np.array([1, 0.8, 0.5, 0.4]))] == [
+        (0.8, 1),
+        (0.5, 0.4),
+    ]
+    for y, chords in [(lambda p: [-1, p, 1], [1, 0.8, 0.4]), (lambda p: [-1, 0, p, 1], [1, 0.8, 0.5, 0.4])]:
+        opti = asb.Opti()
+        p = opti.parameter(0)
+        taper = make_wing(y(p), chords).taper_ratio()
+
+        def at(value):
+            opti.set_value(p, value)
+            return opti.value(taper)
+
+        h = 1e-6
+        assert (at(h) - at(0)) / h == pytest.approx((at(0) - at(-h)) / h, abs=1e-5)
+
+
 @pytest.mark.parametrize("n", [2, 3, 4, 6])
 def test_unknown_sizes_with_any_number_of_cross_sections(n):
     """
