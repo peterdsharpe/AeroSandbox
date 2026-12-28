@@ -1477,3 +1477,35 @@ def test_second_derivatives_of_lifting_line_with_a_variable():
         get_slope(8 + step) - 2 * get_slope(8) + get_slope(8 - step)
     ) / step**2
     assert sol(third) == pytest.approx(difference, rel=1e-4)
+
+
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
+@pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])
+def test_lifting_lines_warn_about_a_root_that_misses_its_mirror_image(
+    analysis, y_root, warns
+):
+    """As the vortex lattice: a gap of 0.34 mm between the halves of a symmetric wing warns; none, or 0.6 m, doesn't."""
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=airfoil)
+            for y in (y_root, y_root + 1)
+        ],
+    )
+
+    def analyze():
+        analysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=make_op_point(),
+            spanwise_resolution=2,
+        ).run()
+
+    if warns:
+        with pytest.warns(UserWarning, match=r"0\.34 mm .* mirror image.*y = 0") as caught:
+            analyze()
+        assert [w.filename for w in caught if "mirror image" in str(w.message)] == [__file__]
+    else:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            analyze()
+        assert not [w for w in caught if "mirror image" in str(w.message)]

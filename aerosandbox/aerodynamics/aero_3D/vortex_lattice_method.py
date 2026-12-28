@@ -27,6 +27,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _dot,
     _get_closeness,
+    _get_gaps,
     _get_sections,
     _SpanwiseLoads,
 )
@@ -605,7 +606,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         two distances from the end, in the y-z plane: the gap to the nearest section of the other wing, as
         `_get_closeness()` does, and, from the nearest point of that section, the distance along the other wing's span
         to its nearest cross-section. A gap of more than 0.1% of the chord at the end is a gap. A cross-section further
-        along the span than the gap at which the end is half joined, 7% of its chord, is missing.
+        along the span than the gap at which the end is half joined, 7% of its chord, is missing. The same gap between the
+        root of a symmetric wing and its own mirror image warns, too, in `_start_lattice()`.
         """
         wings = self.airplane.wings
         overlapping_wings, wings_with_gap = set(), {}
@@ -621,18 +623,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     if min(_get_closeness(x, sections) for x in (end, further)) > 0.5:
                         overlapping_wings.add(pair)
                     elif joined[j] > 0.5 and joined[i] < 0.5:
-                        # The nearest point of each section, as in `_get_closeness()`
-                        y_a, z_a, y_b, z_b = [
-                            np.array([s[k] for s in sections]) for k in (1, 2, 5, 6)
-                        ]
-                        dy, dz = y_b - y_a, z_b - z_a
-                        t = (end[1] - y_a) * dy + (end[2] - z_a) * dz
-                        t = np.clip(t / (dy**2 + dz**2), 0, 1)
-                        gaps = np.hypot(end[1] - y_a - t * dy, end[2] - z_a - t * dz)
+                        gaps, ys, zs = _get_gaps(end, sections)
                         k = np.argmin(gaps)  # The nearest section
-                        y, z = y_a[k] + t[k] * dy[k], z_a[k] + t[k] * dz[k]
+                        y_a, z_a, y_b, z_b = [
+                            np.array([s[q] for s in sections]) for q in (1, 2, 5, 6)
+                        ]
                         along = np.min(  # To the nearest cross-section
-                            np.hypot(np.append(y_a, y_b) - y, np.append(z_a, z_b) - z)
+                            np.hypot(np.append(y_a, y_b) - ys[k], np.append(z_a, z_b) - zs[k])
                         )
                         # Half joined at a gap of 0.1 / sqrt(2) of the chord
                         if along > 0.1 * 0.5**0.5 * end[3]:
