@@ -1364,10 +1364,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         a downwash on the other: the effect of the wing's height on the rolling moment (DATCOM, Eq. 5.2.2.1-c).
 
         Each strip gets the mean of the field over its span. The part of a strip that is inside of the fuselage stands
-        for the lift that the fuselage carries over from the wing. Of an antisymmetric load, this vanishes at the middle
-        of the fuselage: there, the field falls linearly from its value at the junction (where the strip's line leaves the
-        fuselage) to zero at the point of the line that is closest to the axis. So the field is continuous, and its mean
-        over a strip is C1 as the strip moves through the surface. Fins get none:
+        for the lift that the fuselage carries over from the wing. There, the field is that of the point's image in the
+        circle, zeta* = R^2 / conj(zeta) (as in Milne-Thomson's circle theorem): R^2 / zeta*^2 = conj(zeta)^2 / R^2. It is
+        a field of the point alone (not of the strip that samples it), equal to the outside field on the surface, smooth
+        inside, and zero on the axis, where the carried-over part of an antisymmetric load vanishes; on a level wing at a
+        height z, its upwash -2 v_y y z / R^2 falls linearly from the junction to the plane of symmetry of the fuselage.
+        So the mean over a strip is C1 in all
+        inputs: as a strip's end, or a junction, moves through the surface, and as the strip's line becomes tangent to
+        it, since the fields inside and outside agree there. Fins get none:
         their end plates contain the effect (`_fins_on_fuselages`). The field fades out ahead of the nose and behind the
         tail over the largest radius.
 
@@ -1406,35 +1410,37 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             R2 = on_both_sides * attachment * R2
             tiny = (1e-6 * R2_max) ** 2
 
-            # The strip runs from p - s d to p + s d, with d pointing away from the axis
+            # The strip runs from p - s d to p + s d; its line is inside of the fuselage from t = -p.d - root to -p.d + root
             py, pz = y - yc, z - zc
-            outward = np.where(py * dy + pz * dz < 0, -1, 1)
-            ey, ez = dy * outward, dz * outward
-            p_dot_d = py * ey + pz * ez
+            p_dot_d = py * dy + pz * dz
             discriminant = np.maximum(p_dot_d**2 - (py**2 + pz**2) + R2, 0)
             root = square_root(discriminant)
-            exit_ = -p_dot_d + root  # Where the line of the strip leaves the fuselage, from its middle
             low = np.clip(-p_dot_d - root, -s, s)
-            high = np.clip(exit_, -s, s)
+            high = np.clip(-p_dot_d + root, -s, s)
 
             def point(t: ArrayLike) -> tuple[Array, Array]:
-                return py + t * ey, pz + t * ez
+                return py + t * dy, pz + t * dz
 
-            junction = inverse(mul(point(exit_), point(exit_)), tiny)
-            # Inside, the field falls linearly from the junction to zero at the point of the line closest to the axis
-            # (t = -p.d): the load that the fuselage carries over from an antisymmetric load vanishes at its middle.
-            inside = (
-                (high + p_dot_d) ** 2 - (np.maximum(low, -p_dot_d) + p_dot_d) ** 2
-            ) / nonzero(2 * root)
             # The integral of 1 / zeta^2 along the strip, outside of the fuselage: from -s to low, and from high to s,
             # as (t_2 - t_1) / (zeta_1 zeta_2) for each.
             first = inverse(mul(point(-s), point(low)), tiny)
             second = inverse(mul(point(high), point(s)), tiny)
-            mean = [
-                (inside * j + (low + s) * a + (s - high) * b) / nonzero(2 * s)
-                for j, a, b in zip(junction, first, second)
+            # Inside, R^2 times the mean of conj(zeta)^2 / R^4 from low to high, with conj(zeta) = conj(p) + t conj(d):
+            # conj(p)^2 + conj(p) conj(d) (low + high) + conj(d)^2 (low^2 + low high + high^2) / 3, over R^2
+            # (0 for a fuselage of no size, R^2 = 0)
+            p_bar, d_bar = (py, -pz), (dy, -dz)
+            pd_bar = mul(p_bar, d_bar)
+            p2_bar, d2_bar = mul(p_bar, p_bar), mul(d_bar, d_bar)
+            moments = (low + high, (low**2 + low * high + high**2) / 3)
+            inside = [
+                (p2 + pd * moments[0] + d2 * moments[1]) * R2 / nonzero(R2**2)
+                for p2, pd, d2 in zip(p2_bar, pd_bar, d2_bar)
             ]
-            total = (total[0] + R2 * mean[0], total[1] + R2 * mean[1])
+            mean = [
+                ((high - low) * i + R2 * ((low + s) * a + (s - high) * b)) / nonzero(2 * s)
+                for i, a, b in zip(inside, first, second)
+            ]
+            total = (total[0] + mean[0], total[1] + mean[1])
         return np.stack(total, axis=1)
 
     def _wings_aerodynamics(

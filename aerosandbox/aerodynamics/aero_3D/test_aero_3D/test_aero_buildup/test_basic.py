@@ -2219,6 +2219,49 @@ def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     assert factors[5:] == pytest.approx(factors[1:5])
 
 
+@pytest.mark.parametrize(
+    "pod, direction",
+    [([1.3, -0.12], [0, 1]), ([1.274887475, -0.05], [1, 0])],
+    ids=["pod tangent to the wing's line", "a strip's middle over the pod's axis"],
+)
+def test_crossflow_of_a_pod_through_a_wing_has_one_slope(pod, direction):
+    """
+    The crossflow of a fuselage at a wing's strips (`AeroBuildup._crossflow_of_fuselages`) is a field of the point alone,
+    equal inside and outside on the fuselage's surface, so the results are C1 as a pod moves through a wing. Before, the
+    field inside depended on which side of the fuselage the strip's middle was, and was zero on the inner side: here, the
+    slope of CL by the pod's height jumped from -0.023 to +2.38 where the pod touched the wing's line, and by its span
+    station from -0.058 to +0.002 where a strip's middle passed over the pod's axis.
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1.0, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.2, 3, 0], chord=0.5, airfoil=airfoil),
+        ],
+    )
+
+    def coefficients(shift):
+        y, z = pod[0] + direction[0] * shift, pod[1] + direction[1] * shift
+        fuselage = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(xyz_c=np.stack([x + 0 * shift, y, z]), radius=r)
+                for x, r in [(-0.6, 0.0), (-0.3, 0.12), (0.8, 0.12), (1.4, 0.0)]
+            ]
+        )
+        airplane = asb.Airplane(wings=[wing], fuselages=[fuselage], xyz_ref=[0.3, 0, 0], s_ref=5, c_ref=0.8, b_ref=6)
+        return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=5)).run()
+
+    for key in ("CL", "Cl", "Cm"):
+        slopes = [
+            float(np.get_value(gradient_of(lambda s: coefficients(s)[key], asb.Opti().variable(init_guess=side * 1e-8))))
+            for side in (-1, 1)
+        ]
+        assert slopes[0] == pytest.approx(slopes[1], rel=1e-3, abs=1e-5), (key, slopes)
+
+
 def test_gradient_of_a_fin_on_a_pointed_fuselage_whose_radius_is_a_variable():
     """
     A fin on the tail cone of a fuselage whose nose and tail are pointed, with radii that are formulas of a variable (R * 0
