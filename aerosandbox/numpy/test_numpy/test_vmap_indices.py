@@ -127,6 +127,9 @@ def test_indices_under_torch_compile():
     i = INDICES[0]
     got = torch.compile(lambda x: np.adopt(x)[0, :, i], backend="eager")(torch.tensor(X))
     assert onp.array_equal(got.numpy(), X[0, :, i.numpy()])
+    for f in [lambda x: np.adopt(x)[i], lambda x: np.adopt(x)[np.adopt(x) > 10]]:  # Also as one graph
+        torch._dynamo.reset()
+        assert torch.equal(torch.compile(f, backend="eager", fullgraph=True)(torch.tensor(X)), f(torch.tensor(X)))
 
 
 def test_mask():

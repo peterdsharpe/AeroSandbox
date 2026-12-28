@@ -322,7 +322,10 @@ def _without_derivatives(x):
 
 
 def is_symbolic(x) -> bool:
-    return torch._C._functorch.is_batchedtensor(_without_derivatives(x))
+    # Not while `torch.compile()` traces, which cannot trace the functions of functorch (a graph break, and no whole graph
+    # with an index of tensors). `get_value()` then breaks the graph and gives the values, as without it. So under
+    # `torch.compile(torch.vmap(f))`, this does not see the batch: what needs values there raises an error.
+    return not _compiling() and torch._C._functorch.is_batchedtensor(_without_derivatives(x))
 
 
 def get_value(x) -> np.ndarray:
