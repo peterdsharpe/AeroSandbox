@@ -679,7 +679,9 @@ class _SpanwiseLoads:
             If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
             lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
             is 'CL_max' minus 'CL', averaged over about half a chord along the span. The wing begins to
-            stall where this margin first reaches zero, and is negative beyond the stall.
+            stall where this margin first reaches zero, and is negative beyond the stall. (In the lifting
+            lines, whose lift falls again beyond the stall, the 'CL' here is that of the airfoil at the
+            strip's angle of attack, so that the margin is zero at the stall angle, where its sign flips.)
             NeuralFoil's maximum lift is often 10 to 30% too high for NACA airfoils. `high_lift_wing()`
             in `aerosandbox.library.aerodynamics` has a better method for these.
             Only stall at positive lift is considered.
@@ -919,8 +921,16 @@ class _SpanwiseLoads:
             CL_max, stall_alpha = self._compute_CL_max(strips)
             margin = CL_max - lift_per_span / force_unit
             if hasattr(self, "alphas_deg"):
-                # In the lifting lines, the lift falls again beyond the stall. In a vortex lattice, it grows on.
+                # In the lifting lines, the lift falls again beyond the stall. In a vortex lattice, it grows on. The
+                # margin is then that of the section's own lift, from the look-up that gives CL_max and stall_alpha:
+                # zero at the stall, with a slope of zero, so that its sign flips there with a continuous slope.
                 alpha = np.reshape(self.alphas_deg[strips.start : strips.stop], (-1, 1))
+                look_up, _ = self._get_section_aerodynamics(
+                    strips,
+                    Re=np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T,
+                    mach=np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T,
+                )
+                margin = CL_max - look_up(alpha.T)[0].T
                 margin = np.where(alpha > stall_alpha, -margin, margin)
             loads["CL_max"] = at_strips(CL_max)
             halves = getattr(self, "_halves", range(len(wings)))
