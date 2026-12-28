@@ -1,4 +1,5 @@
 import copy
+import functools
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -107,13 +108,69 @@ _REYNOLDS = np.array([
     [0, 0, 0, 0, 0, 0, 0],
     [0.12, 0.14, 0.07, 0.01, 0.11, 0.18, 0.20],
 ]).T  # fmt: skip
-# The slopes of this chart's spline by ln(Re) at its lowest and highest Reynolds numbers, for each dy. Along ln(Re),
-# the spline through 4 points is their cubic.
-_REYNOLDS_EDGE_SLOPES = onp.array([
-    [onp.polyval(onp.polyder(onp.polyfit(_REYNOLDS_POINTS[1], row, 3)), edge) for row in _REYNOLDS]
-    for edge in (_REYNOLDS_POINTS[1][0], _REYNOLDS_POINTS[1][-1])
-])  # fmt: skip
 _LOWEST_RE, _HIGHEST_RE = 3e6, 25e6
+
+
+@functools.cache
+def _reynolds_chart_slopes() -> tuple[onp.ndarray, onp.ndarray]:
+    """
+    The slopes by ln(Re) of the monotone cubic through each row of the chart of the Reynolds number, at its points: those
+    of Fritsch & Carlson, "Monotone Piecewise Cubic Interpolation", SIAM J. Numer. Anal. 17 (1980) 238-246, as in SciPy's
+    PCHIP. (The cubic through all four points overshoots: for dy = 2, it peaks at 0.083 near 1.95e7, where the data end
+    at 0.07, and falls at 25e6.) And the slopes by dy of the monotone cubic through each column of these slopes.
+    """
+    from scipy.interpolate import PchipInterpolator
+
+    dy, ln_Re = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
+    slopes = PchipInterpolator(ln_Re, onp.asarray(_REYNOLDS, float), axis=1).derivative()(ln_Re)
+    return slopes, PchipInterpolator(dy, slopes).derivative()(dy)
+
+
+def _hermite(x: Vectorizable, points: onp.ndarray, values: list, slopes: list) -> Vectorizable:
+    """
+    The piecewise cubic with these values and slopes at the points (increasing), at x between the first and the last.
+    Its pieces meet with their values and slopes, so it is C1.
+    """
+    result = 0
+    for k in reversed(range(len(points) - 1)):
+        h = points[k + 1] - points[k]
+        t = (x - points[k]) / h
+        piece = (
+            values[k] * (1 + 2 * t) * (1 - t) ** 2
+            + values[k + 1] * t**2 * (3 - 2 * t)
+            + h * (slopes[k] * t * (1 - t) ** 2 - slopes[k + 1] * t**2 * (1 - t))
+        )
+        result = piece if k == len(points) - 2 else np.where(x <= points[k + 1], piece, result)
+    return result
+
+
+def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
+    """
+    The increment in the maximum lift by the Reynolds number, of Datcom Section 4.1.1.4. Along ln(Re), the chart is a
+    cubic in Hermite form between its points, with the slopes of the monotone cubic through each row
+    (`_reynolds_chart_slopes()`). Across dy, the values at these points are a cubic spline, as in the other charts, and
+    the slopes a monotone cubic, so that they are not below zero where the rows' are not. So the chart rises with Re at
+    every dy, as its data do (checked at 3001 values of dy). Beyond the chart, it continues with its value and slope by
+    ln(Re) at the edge: below 3e6, linearly in Re; above 25e6, as a quadratic in 1 / Re that levels off, by half of that
+    slope, as Re goes to infinity. From 25e6 to 1e8, this adds 0 (dy = 2 to 2.5, where the data level off) to +0.094
+    (dy = 1).
+    """
+    dy_points, ln_Re_points = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
+    slopes, slopes_by_dy = _reynolds_chart_slopes()
+    dy_in_chart = np.clip(dy, dy_points[0], dy_points[-1])
+    columns = range(len(ln_Re_points))
+    # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
+    at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, dy * onp.ones(len(columns)), ln_Re_points)
+    values = [at_points[k] for k in columns]
+    derivatives = [
+        _hermite(dy_in_chart, dy_points, list(slopes[:, k]), list(slopes_by_dy[:, k]))
+        for k in columns
+    ]
+    ln_Re = np.log(Re)
+    result = values[-1] + derivatives[-1] / 2 * (1 - (_HIGHEST_RE / Re) ** 2)
+    result = np.where(ln_Re <= ln_Re_points[-1], _hermite(ln_Re, ln_Re_points, values, derivatives), result)
+    return np.where(Re < _LOWEST_RE, values[0] + derivatives[0] * (Re / _LOWEST_RE - 1), result)
+
 
 ##### Charts for the lift of flaps and slats
 
@@ -470,23 +527,9 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     Compute the maximum lift coefficient of an airfoil by Datcom Section 4.1.1.4.
 
     It holds for smooth airfoils at low speed and Reynolds numbers of 3e6 to 25e6. Beyond these, the chart of the
-    Reynolds number is continued with its value and slope by ln(Re) at its edge: linearly in Re below 3e6, and in 1 / Re
-    above 25e6, so that it changes by at most that slope as Re goes to 0 or to infinity (by 0.185 and 0.209 for the NACA
-    2412). It was held at the edges, which kinked there.
+    Reynolds number is continued smoothly (see `_reynolds_correction()`).
     """
     shape = _nose_and_tail(airfoil)
-    beyond_charts = [
-        np.where(
-            outside,
-            _look_up_curve(shape["dy"], _REYNOLDS_POINTS[0], slopes) * distance,
-            0,
-        )
-        for outside, distance, slopes in zip(
-            (Re < _LOWEST_RE, Re > _HIGHEST_RE),
-            (Re / _LOWEST_RE - 1, 1 - _HIGHEST_RE / Re),
-            _REYNOLDS_EDGE_SLOPES,
-        )
-    ]
     return (
         _look_up(_BASE_POINTS, _BASE, shape["dy"], shape["x_thickness"])
         + _look_up(
@@ -500,9 +543,7 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
         )
         # This is a correction to the effect of camber, so it must vanish without camber
         * np.clip(shape["max_camber"] / 0.01, 0, 1)
-        + _look_up(_REYNOLDS_POINTS, _REYNOLDS, shape["dy"], np.log(Re))
-        + beyond_charts[0]
-        + beyond_charts[1]
+        + _reynolds_correction(shape["dy"], Re)
     )
 
 
@@ -519,7 +560,9 @@ def _reference_Re(Re: Vectorizable) -> Vectorizable:
 def _at_most_one(ratio: Vectorizable) -> Vectorizable:
     """
     A smooth minimum of `ratio` and 1: their mean, weighted by exp(-x / s), with s = 1% of their mean. It is 1 where
-    `ratio` is 1, within 4e-4 of the minimum where `ratio` is 5% off, and within 1e-5 where it is 10% off.
+    `ratio` is 1, within 4e-4 of the minimum where `ratio` is 5% off, and within 1e-5 where it is 10% off. It is
+    furthest above it, by 0.27%, where `ratio` is about 1% off 1, as NeuralFoil's often is at low Mach numbers (the
+    NACA 2412 gets +0.003 at Mach 0.1).
     """
     weight = np.exp((1 - ratio) / (0.005 * (ratio + 1)))
     return ratio + (1 - ratio) / (1 + weight)
@@ -1095,13 +1138,15 @@ def Cl_max_airfoil(
           Reynolds numbers of 3e6 to 25e6 (USAF Datcom, Section 4.1.1.4; Finck, 1978). For the same
           airfoils, the RMS error is 4.5%. NeuralFoil adds the loss of lift at lower Reynolds numbers
           and at high Mach numbers. Do not use this for modern airfoils: it is up to 30% too low.
-          So that it has no kink at the edges of the charts, above 25e6 the chart is continued with
-          its slope there, linearly in 1 / Re (NACA 2412: +0.035 at 3e7, at most +0.21); below 3e6,
-          the loss is that from a reference Reynolds number that falls smoothly from 3e6 to 3e6 / e,
-          where the continued chart applies (NACA 2412: -0.013 at 2e6, -0.009 at 1e6, +0.009 at 1e5,
-          against a loss from 3e6 and the chart held there); and a gain from NeuralFoil, as at Mach
-          0.2 to 0.3, is cut off by a smooth minimum, exact where there is no gain or loss, and within
-          4e-4 where the gain or loss is 5% or more.
+          So that it has no kink at the edges of the charts, the chart of the Reynolds number, a
+          monotone cubic, is continued beyond 25e6 by a quadratic in 1 / Re that levels off (from
+          25e6 to 1e8, it adds 0 to +0.094, depending on the airfoil's nose; the NACA 2412 +0.073);
+          below 3e6, the loss is that from a reference Reynolds number that falls smoothly from 3e6
+          to 3e6 / e, where the continued chart applies (against a loss from 3e6 and the chart held
+          there, the NACA 2412: -0.008 at 2e6, +0.019 at 1e5; thinner airfoils, whose chart levels
+          off at 3e6, keep less of NeuralFoil's loss: the NACA 0006 +0.15 at 1e6); and a gain from
+          NeuralFoil, as at Mach 0.2 to 0.3, is cut off by a smooth minimum (see `_at_most_one()`):
+          +0.27% where NeuralFoil's ratio is about 1% off 1 (the NACA 2412 +0.003 at Mach 0.1).
 
     Returns
     -------

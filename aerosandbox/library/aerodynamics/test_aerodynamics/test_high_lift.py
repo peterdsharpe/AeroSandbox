@@ -270,6 +270,19 @@ def test_Cl_max_falls_with_mach_number(get_airfoil):
     assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
 
 
+def test_datcom_Cl_max_rises_with_Reynolds_number():
+    """
+    The chart's data rise with the Reynolds number for every nose (dy), so Cl_max does, too, from 3e6 to 1e9, for noses
+    across the chart (NACA 0004 to 0015: dy 1 to 4). The cubic through the chart's points overshot them and fell toward
+    25e6 for dy 1.5 to 2.5 (the NACA 0008 by 0.016 from 1.8e7), and its continuation fell on (by 0.128 to 1e9).
+    """
+    Re = onp.geomspace(3e6, 1e9, 200)
+    for thickness in range(4, 16):
+        airfoil = asb.KulfanAirfoil(f"naca00{thickness:02d}")
+        Cl_max = Cl_max_airfoil(airfoil, Re=Re, method="datcom")
+        assert onp.min(onp.diff(Cl_max)) >= -1e-12, thickness
+
+
 @pytest.mark.parametrize("library", ["opti", "torch"])
 def test_datcom_Cl_max_is_smooth_at_the_edges_of_the_charts(get_airfoil, library):
     """
