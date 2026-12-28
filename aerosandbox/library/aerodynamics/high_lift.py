@@ -160,17 +160,23 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     every dy, as its data do (checked at 3001 values of dy). It is for Reynolds numbers from 3e6, where the chart begins
     (`Cl_max_airfoil()` takes it at 3e6 below). Above 25e6, it continues with its value and slope by ln(Re) at the edge,
     as a quadratic in 1 / Re that levels off, by half of that slope, as Re goes to infinity. From 25e6 to 1e8, this adds
-    +0.005 (dy = 2.5, where the data level off) to +0.092 (dy = 4).
+    +0.005 (dy = 2.5, where the data level off) to +0.092 (dy = 4). Beyond dy of 1 and 4, the values and the slopes at
+    the four points level off over half a unit of dy (`_level()`).
     """
     dy_points, ln_Re_points = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
     slopes, slopes_by_dy = _reynolds_chart_slopes()
-    dy_in_chart = np.clip(dy, dy_points[0], dy_points[-1])
+    low, high = dy_points[0], dy_points[-1]
+    dy_in_chart = np.where(dy <= low, low, np.where(dy >= high, high, dy))
+    _, below, _, _ = _level(np.where(dy < low, low - dy, 0), low, dy_points[1] - low)
+    _, above, _, _ = _level(np.where(dy > high, dy - high, 0), high, high - dy_points[-2])
     columns = range(len(ln_Re_points))
     # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
     at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, dy * onp.ones(len(columns)), ln_Re_points)
     values = [at_points[k] for k in columns]
     derivatives = [
         _hermite(dy_in_chart, dy_points, list(slopes[:, k]), list(slopes_by_dy[:, k]))
+        - slopes_by_dy[0, k] * below
+        + slopes_by_dy[-1, k] * above
         for k in columns
     ]
     ln_Re = np.log(Re)
@@ -382,36 +388,173 @@ _ASPECT_RATIO = np.array([
 ])  # fmt: skip
 
 
-def _look_up(points: tuple, values: np.ndarray, *x: Vectorizable) -> Vectorizable:
+##### How the charts continue beyond their edges
+# Beyond an edge e, a chart is a * v + b * s + c * V, from its value v and slope s (outward) at the edge and a physical
+# value V, with weights of the distance u >= 0 beyond the edge; h is the chart's interval at that edge. All have a = 1,
+# b = 0, c = 0 and slope db/du = 1 at u = 0, and da/du = dc/du = 0, so the chart is C1 across its edge.
+Continuation = Callable[[Vectorizable, float, float], tuple]
+
+
+def _linear(u: Vectorizable, e: float, h: float) -> tuple:
+    """With the edge's value and slope."""
+    return 1, u, 0, 0
+
+
+def _level(u: Vectorizable, e: float, h: float) -> tuple:
+    """With the edge's value and a slope that falls linearly to zero over the chart's interval at the edge: then level,
+    s h / 2 beyond the edge's value."""
+    r = np.fmin(u, h)
+    return 1, r - r**2 / (2 * h), 0, 0
+
+
+def _level_in_Re(u: Vectorizable, e: float, h: float) -> tuple:
+    """For an axis of log10(Re): as `_reynolds_correction()` above its chart, a quadratic in 1 / Re, level as Re goes to
+    infinity, s / (2 ln 10) beyond the edge's value."""
+    return 1, (1 - 10 ** (-2 * u)) / (2 * onp.log(10)), 0, 0
+
+
+def _to(value: float, at: float) -> Continuation:
+    """The cubic in Hermite form from the edge's value and slope to `value` with slope 0 at `at`, then `value`."""
+
+    def weights(u: Vectorizable, e: float, h: float) -> tuple:
+        length = abs(at - e)
+        t = np.fmin(u / length, 1)
+        return (1 + 2 * t) * (1 - t) ** 2, length * t * (1 - t) ** 2, t**2 * (3 - 2 * t), value
+
+    return weights
+
+
+def _toward(value: float) -> Continuation:
+    """For an upper edge e > 0: the quadratic in 1 / x with the edge's value and slope that reaches `value` as x goes to
+    infinity."""
+
+    def weights(u: Vectorizable, e: float, h: float) -> tuple:
+        r = e / (e + u)
+        return r * (2 - r), e * r * (1 - r), (1 - r) ** 2, value
+
+    return weights
+
+
+@functools.cache
+def _derivative_table(axes: tuple[bytes, ...], values: bytes, derivative_axes: tuple[int, ...]) -> onp.ndarray:
     """
-    Look up a chart, with cubic splines, at some scalars or vectors of length n. Outside the chart,
-    its edge is held.
+    The derivatives of a chart's spline (in SciPy's order) at its points, along these axes. The spline through them is
+    its derivative where these coordinates are at points, such as at the edges.
+    """
+    from scipy.interpolate import make_interp_spline
+
+    grid = [onp.frombuffer(axis) for axis in axes]
+    table = onp.frombuffer(values).reshape([len(axis) for axis in grid])
+    for i in derivative_axes:
+        table = make_interp_spline(grid[i], table, k=3, axis=i).derivative()(grid[i])
+    return table
+
+
+def _look_up(
+    points: tuple, values: np.ndarray, *x: Vectorizable, beyond: tuple | None = None
+) -> Vectorizable:
+    """
+    Look up a chart, with cubic splines, at some scalars or vectors of length n.
+
+    Beyond its edges, it continues as `beyond` gives, for each axis (lower edge, upper edge), and `_level` where it
+    gives none; inside, these are the spline's values to the last bit. Where several coordinates are beyond, the
+    continuations are taken one axis after the other, with the mixed derivatives at the corner, so the chart is C1
+    everywhere.
     """
     is_scalar = all(np.length(x_i) == 1 for x_i in x)
     n = max(np.length(x_i) for x_i in x)
-    result = np.interpn(
-        points=points,
-        values=values,
-        xi=np.concatenate(
-            [
-                np.reshape(
-                    np.clip(x_i, float(np.min(axis)), float(np.max(axis))) * np.ones(n),
-                    (-1, 1),
-                )
-                for x_i, axis in zip(x, points)
-            ],
-            axis=1,
-        ),
-        method="bspline",
-        bounds_error=False,
-        fill_value=None,
-    )
+    points = tuple(onp.asarray(axis, float) for axis in points)
+    values = onp.asarray(values, float)
+    if beyond is None:
+        beyond = ((_level, _level),) * len(points)
+
+    terms: dict[tuple[int, ...], Vectorizable] = {(): 1}  # Coefficients of the derivatives along these axes
+    constant: Vectorizable = 0
+    at_edges = []
+    for i, (x_i, axis, (lower, upper)) in enumerate(zip(x, points, beyond)):
+        x_i = x_i * np.ones(n)
+        low, high = float(axis[0]), float(axis[-1])
+        # At an edge too, so that its slope comes from b, not from the spline through a clip that splits it
+        is_low, is_high = x_i <= low, x_i >= high
+        at_edges.append(np.where(is_low, low, np.where(is_high, high, x_i)))
+        (a0, b0, c0, v0), (a1, b1, c1, v1) = (
+            continuation(np.where(is_beyond, distance, 0), edge, interval)
+            for continuation, is_beyond, distance, edge, interval in (
+                (lower, is_low, low - x_i, low, axis[1] - axis[0]),
+                (upper, is_high, x_i - high, high, axis[-1] - axis[-2]),
+            )
+        )
+        a = np.where(is_low, a0, np.where(is_high, a1, 1))
+        b = np.where(is_low, -b0, np.where(is_high, b1, 0))
+        c = np.where(is_low, c0 * v0, np.where(is_high, c1 * v1, 0))
+        if np.is_number(x_i) and not onp.any(is_low | is_high):
+            continue
+        constant = constant * a + c
+        terms = {
+            **{axes: coefficient * a for axes, coefficient in terms.items()},
+            **{(*axes, i): coefficient * b for axes, coefficient in terms.items()},
+        }
+
+    xi = np.concatenate([np.reshape(x_i, (-1, 1)) for x_i in at_edges], axis=1)
+    result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
+    if len(terms) > 1:  # Some coordinate is beyond an edge; inside, a = 1, b = c = 0 leave the values as they are
+        result = constant + terms.pop(()) * result
+        axes_bytes = tuple(axis.tobytes() for axis in points)
+        for axes, coefficient in terms.items():
+            table = _derivative_table(axes_bytes, values.tobytes(), axes)
+            result = result + coefficient * np.interpn(
+                points, table, xi, method="bspline", bounds_error=False, fill_value=None
+            )
     return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
 
 
-def _look_up_curve(x: Vectorizable, xp: np.ndarray, fp: np.ndarray) -> Vectorizable:
+def _look_up_curve(
+    x: Vectorizable, xp: np.ndarray, fp: np.ndarray, beyond: tuple = (_level, _level)
+) -> Vectorizable:
     """Look up a curve of a chart, in the same way."""
-    return _look_up((xp,), fp, x)
+    return _look_up((xp,), fp, x, beyond=(beyond,))
+
+
+# Each chart's continuations, for each axis (lower edge, upper edge), where they are not `_level`; then the largest change
+# against holding the edge, at some distance beyond it, over the chart's other coordinates
+_BEYOND = {
+    # Thin airfoils: down to dy = 0.5, -0.025 (a flat plate's Cl_max, 0.75, at dy = 0). Thick: +0.051 at dy >= 5.5.
+    # Forward of x_t = 0.30: +0.048 at x_t <= 0.25. Aft of 0.45: -0.063 at x_t >= 0.5.
+    "base": ((_linear, _level), (_level, _level)),
+    # Negative camber gives a negative increment (-0.12 at -0.5% camber; NACA 4-digit-like rows: -0.02 to -0.06). Above
+    # 6% camber, +0.08 at >= 7%; beyond dy 1 and 5: up to -0.15 and -0.10 (falls below 0 at dy > 5 for some x_c).
+    "camber": ((_level, _level), (_linear, _level), (_level, _level)),
+    # The correction is zero at x_t = 0.30, and forward of it: from there the cubic returns to zero at x_t = 0.25, down to
+    # -0.05 at x_t = 0.283 (dy 1.75, where the spline leaves 0.30 at slope 7.3).
+    "thickness position": ((_level, _level), (_to(0, 0.25), _level)),
+    # Below Re = 1e6, the ratio falls on as on the chart (small airplanes and UAVs fly there): -0.07 to -0.12 at 1e5,
+    # positive down to Re of 10. Above 1e8, it levels off: at most +0.0034 (-0.0004 to +0.0034).
+    "lift slope": ((_linear, _level_in_Re), (_level, _level)),
+    # Flap chords below 0.1: at 0.05, +0.003 to +0.025 (larger at large deflections). Above 0.5: at 0.6, -0.12 at 18 deg.
+    # Above 60 deg, falls on by 0.0016 to 0.0042 per degree. Below 0 deg, -0.06 at -10 deg (the spline's 0.011 per degree).
+    "plain flap large": ((_linear, _linear), (_level, _linear)),
+    # A split flap's lift per degree vanishes with its chord: the cubic to 0 at a chord of 0, positive between (it is if
+    # 3 v + 0.1 s >= 0, which holds). Above 0.4: at 0.5, -0.08 to +0.04. Below 5 deg, on as on the chart, to 0.42-0.70 at
+    # 0 deg (thin-airfoil theory: 0.40-0.75); the lift itself vanishes with the deflection.
+    "split flap": ((_to(0, 0), _linear), (_linear, _level)),
+    # Below 0.1 (the vane of a double-slotted flap), on as on the chart: -0.024 at 0.05. Above 0.4 the chart does not
+    # change, but its spline ends at slope -0.23: -0.017 at >= 0.7. Below 15 deg: -0.02 at 0 deg. Above 70 deg: <= 0.002.
+    "slotted flap": ((_linear, _level), (_linear, _level)),
+    # The drag is zero at zero deflection, and even in it: the cubic returns to zero at -10 deg, down to -0.002 (0.42).
+    # Above 75 deg and the largest chord, rising on, as on the chart: +0.016 and +0.023 per 10 deg and 0.01 chord.
+    "plain flap drag": ((_to(0, -10), _linear), (_level, _linear)),
+    "slotted flap drag": ((_to(0, -10), _linear), (_level, _linear)),
+    # The factor goes to 1 as the aspect ratio grows, as a quadratic in 1 / AR: 1.00 to 1.23 at AR 16, against 1.007 to
+    # 1.245 held (at most -0.02). For flaps of more than half the chord, it dips to 0.983 near AR 19.
+    "aspect ratio": ((_level, _level), (_level, _toward(1))),
+    # Above a flap chord of 0.3, rising on as on the chart: 1.15 at 0.4, 1.25 at 0.5 (held: 1.06).
+    "flap chord": (_level, _linear),
+    # Leading-edge flaps gain nothing on blunt noses (a NACA 4-digit airfoil passes 0.2 at 18% thickness): from 0.2,
+    # where the curve ends at 0 with slope -9.9, the cubic returns to 0 at 0.24.
+    "nose leading-edge flap": (_level, _to(0, 0.24)),
+    # Nor at large deflections: the cubic from 47.5 deg to 0 at 55 deg, positive between.
+    "nose deflection leading-edge flap": (_level, _to(0, 55)),
+}
 
 
 def _lift_of_thin_airfoil(chord_fraction: Vectorizable) -> Vectorizable:
@@ -528,6 +671,12 @@ def _nose_and_tail(airfoil: "Airfoil") -> dict[str, Vectorizable]:
     }
 
 
+def _smooth_step(t: Vectorizable) -> Vectorizable:
+    """3 t^2 - 2 t^3 between 0 and 1, 0 below and 1 above: C1, with slope 0 at both ends."""
+    t = np.clip(t, 0, 1)
+    return t**2 * (3 - 2 * t)
+
+
 def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     """
     Compute the maximum lift coefficient of an airfoil by Datcom Section 4.1.1.4.
@@ -537,18 +686,25 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     """
     shape = _nose_and_tail(airfoil)
     return (
-        _look_up(_BASE_POINTS, _BASE, shape["dy"], shape["x_thickness"])
+        _look_up(_BASE_POINTS, _BASE, shape["dy"], shape["x_thickness"], beyond=_BEYOND["base"])
         + _look_up(
-            _CAMBER_POINTS, _CAMBER, shape["dy"], shape["max_camber"], shape["x_camber"]
+            _CAMBER_POINTS,
+            _CAMBER,
+            shape["dy"],
+            shape["max_camber"],
+            shape["x_camber"],
+            beyond=_BEYOND["camber"],
         )
         + _look_up(
             _THICKNESS_POSITION_POINTS,
             _THICKNESS_POSITION,
             shape["dy"],
             shape["x_thickness"],
+            beyond=_BEYOND["thickness position"],
         )
-        # This is a correction to the effect of camber, so it must vanish without camber
-        * np.clip(shape["max_camber"] / 0.01, 0, 1)
+        # This is a correction to the effect of camber, so it must vanish without camber: 3 t^2 - 2 t^3 of t = camber / 1%,
+        # 0 for no or negative camber and 1 from 1% (where it was t), with slope 0 at both ends
+        * _smooth_step(shape["max_camber"] / 0.01)
         + _reynolds_correction(shape["dy"], Re)
     )
 
@@ -1322,11 +1478,13 @@ def high_lift_airfoil(
                 shape["LE_radius"] / shape["max_thickness"],
                 _NOSE_POINTS[device],
                 _NOSE[device],
+                _BEYOND.get(f"nose {device}", (_level, _level)),
             )
             * _look_up_curve(
                 deflection_deg,
                 _NOSE_DEFLECTION_POINTS[device],
                 _NOSE_DEFLECTION[device],
+                _BEYOND.get(f"nose deflection {device}", (_level, _level)),
             )
         )
         return {
@@ -1342,7 +1500,7 @@ def high_lift_airfoil(
     ### Lift at zero angle of attack
     if device == "plain":
         lift_slope_ratio = _look_up(
-            _LIFT_SLOPE_POINTS, _LIFT_SLOPE, np.log10(Re), shape["TE_slope"]
+            _LIFT_SLOPE_POINTS, _LIFT_SLOPE, np.log10(Re), shape["TE_slope"], beyond=_BEYOND["lift slope"]
         )
         delta_Cl_0 = (
             _lift_of_thin_airfoil(chord_fraction)
@@ -1356,6 +1514,7 @@ def high_lift_airfoil(
                 _PLAIN_FLAP_LARGE,
                 chord_fraction,
                 deflection_deg,
+                beyond=_BEYOND["plain flap large"],
             )
             * np.radians(deflection_deg)
         )
@@ -1363,7 +1522,9 @@ def high_lift_airfoil(
         delta_Cl_0 = (
             2
             * np.pi
-            * _look_up(_SPLIT_FLAP_POINTS, _SPLIT_FLAP, chord_fraction, deflection_deg)
+            * _look_up(
+                _SPLIT_FLAP_POINTS, _SPLIT_FLAP, chord_fraction, deflection_deg, beyond=_BEYOND["split flap"]
+            )
             * np.radians(deflection_deg)
         )
     else:
@@ -1376,6 +1537,7 @@ def high_lift_airfoil(
                     _SLOTTED_FLAP,
                     chord_fraction,
                     deflection_deg + shape["TE_angle_upper"],
+                    beyond=_BEYOND["slotted flap"],
                 )
                 * np.radians(deflection_deg)
             )
@@ -1396,7 +1558,7 @@ def high_lift_airfoil(
         effect_of_chord = chord_fraction / 0.25
     else:
         effect_of_chord = _look_up_curve(
-            chord_fraction, _FLAP_CHORD_POINTS, _FLAP_CHORD
+            chord_fraction, _FLAP_CHORD_POINTS, _FLAP_CHORD, _BEYOND["flap chord"]
         )
 
     base = {"split": "plain", "double-slotted": "fowler"}.get(device, device)
@@ -1424,10 +1586,15 @@ def high_lift_airfoil(
             _SLOTTED_FLAP_DRAG,
             deflection_deg,
             chord_fraction,
+            beyond=_BEYOND["slotted flap drag"],
         )
         if has_slot
         else _look_up(
-            _PLAIN_FLAP_DRAG_POINTS, _PLAIN_FLAP_DRAG, deflection_deg, chord_fraction
+            _PLAIN_FLAP_DRAG_POINTS,
+            _PLAIN_FLAP_DRAG,
+            deflection_deg,
+            chord_fraction,
+            beyond=_BEYOND["plain flap drag"],
         )
     )
 
@@ -1667,6 +1834,7 @@ def high_lift_wing(
                     _ASPECT_RATIO,
                     -_lift_of_thin_airfoil(chord_fraction) / (2 * np.pi),
                     flat_wing.aspect_ratio(),
+                    beyond=_BEYOND["aspect ratio"],
                 )
                 delta_CD = delta_CD + section["delta_Cd"] * area_ratio
             delta_CL_0 = delta_CL_0 + section_CL_0
