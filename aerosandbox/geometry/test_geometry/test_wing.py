@@ -1419,6 +1419,31 @@ def test_subdivided_wing_does_not_merge_tensors():
     assert [g.item() for g in gradients] == pytest.approx([0.75 * total, 0.25 * total])
 
 
+@pytest.mark.parametrize("loft", ["straight", "smooth"])
+@pytest.mark.parametrize("renamed", [False, True])
+def test_subdivided_tensors_keep_an_airfoil_that_two_cross_sections_share(loft, renamed):
+    """
+    A tree gives each cross-section its own copy of the tensors of one airfoil: the loft between them keeps its points,
+    as with numbers. So it does between airfoils of the same points and different names.
+    """
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree as tree
+
+    wing = elliptic_wing(loft, n=3)
+    airfoil = wing.xsecs[0].airfoil
+    points = airfoil.coordinates
+    assert points is not None
+    for xsec in wing.xsecs:
+        xsec.airfoil = airfoil
+    if renamed:
+        wing.xsecs[1].airfoil = Airfoil("tip", coordinates=points.copy())
+    tensors = tree.tree_map(lambda x: torch.tensor(x, dtype=torch.float64, requires_grad=True), wing)
+    for numbers, xsec in zip(wing.subdivide_sections(3).xsecs, tensors.subdivide_sections(3).xsecs):
+        expected = numbers.airfoil.coordinates
+        assert expected is not None and np.array_equal(expected, points)
+        assert np.array_equal(xsec.airfoil.coordinates.detach().numpy(), points)
+
+
 def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
     opti = asb.Opti()
     span = opti.variable(init_guess=4)

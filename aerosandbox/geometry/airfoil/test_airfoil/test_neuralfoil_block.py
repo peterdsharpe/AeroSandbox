@@ -4,6 +4,8 @@ import importlib
 import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from typing import Any, cast
 
 import casadi as cas
 import neuralfoil
@@ -144,6 +146,22 @@ def derivatives_in_the_model(opti, x):
 
 rng = np.random.default_rng(0)
 naca2412 = asb.KulfanAirfoil("naca2412")
+
+
+def slope_along_a_shape(opti, x):
+    """
+    A slope in the model with 11 active inputs, as in a stability derivative of an airplane with variable airfoils: the
+    optimizer needs third derivatives along the direction of the slope, but not the tensors of all of them.
+    """
+    airfoil = asb.KulfanAirfoil(
+        upper_weights=x[:8], lower_weights=naca2412.lower_weights, leading_edge_weight=x[8]
+    )
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=x[9] + np.array([0.0, 4.0, 8.0]), Re=1e6 * x[10], model_size="xsmall"
+    )
+    direction = np.random.default_rng(2).normal(size=11)
+    return {key: cas.jtimes(aero[key], x, direction) for key in ("CL", "CM")}
+
 CASES = {
     operating_points: np.concatenate(
         [
@@ -166,6 +184,7 @@ CASES = {
     airplane: np.array([50.0, 3.0, 0.5, 5.0]),
     derivatives_in_the_model: np.array([3.0, 0.5]),
     blended_airfoils: np.array([3.0, 0.8, 0.5]),
+    slope_along_a_shape: np.r_[naca2412.upper_weights, 0.1, 2.0, 0.5],
 }
 
 
@@ -208,6 +227,62 @@ def compare(monkeypatch, model, x_value):
 def test_equals_graph_of_neuralfoil(monkeypatch, model):
     results = compare(monkeypatch, model, CASES[model])
     assert all(np.all(np.isfinite(result)) for result in results)
+
+
+def test_third_derivatives_along_directions(monkeypatch):
+    """The block computes the third derivatives of a slope along its directions itself, not with NeuralFoil's graph."""
+    _, function = differentiate(slope_along_a_shape, CASES[slope_along_a_shape])
+    functions = [f for f in function.find_functions() if "neuralfoil" in f.name()]
+    assert functions and all(f.class_name() == "CallbackInternal" for f in functions)
+
+
+@pytest.mark.parametrize("in_parts", [False, True])
+def test_jets_equal_tensors(monkeypatch, in_parts):
+    """
+    The jets along directions give the second and third derivatives of the tensors, also where inputs are NaN or inf, and
+    also when they run in parts of points, for less memory.
+    """
+    if in_parts:
+        monkeypatch.setattr(_neuralfoil_block, "JETS_BYTES", 1)  # One point in each part
+    model, active, n = _neuralfoil_block._NeuralFoil("xsmall"), (3, 16, 18, 19), 4
+    X = np.zeros((_neuralfoil_block.N_COLUMNS, n))
+    X[:8] = np.asarray(naca2412.upper_weights, dtype=float)[:, None]
+    X[8:16] = np.asarray(naca2412.lower_weights, dtype=float)[:, None]
+    X[16:23] = np.array([0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0])[:, None]
+    X[18, 1], X[19, 2], X[3, 3] = np.nan, np.inf, -np.inf
+    generator = np.random.default_rng(3)
+    directions = generator.normal(size=(2, n, len(active)))
+    g = generator.normal(size=(n, _neuralfoil_block.N_OUTPUTS))
+    with np.errstate(all="ignore"):
+        Y, D1, D2, D3 = model.tensors(X.tobytes(), n, active)
+        (Y_jets, J, dJ), sweep = model.jets(X.tobytes(), n, active, directions)
+        (H, dH_0), (H_1, dH_1) = sweep.hessians([(g, 0), (g, 1)])
+    assert isinstance(sweep, _neuralfoil_block._PartedSweep) == in_parts
+    np.testing.assert_array_equal(H, H_1)
+    expected = [
+        Y,
+        D1,
+        np.einsum("knb,nabo->knao", directions, D2),
+        np.einsum("nabo,no->nab", D2, g),
+        np.einsum("knc,nabco,no->knab", directions, D3, g),
+    ]
+    for result, value in zip([Y_jets, J, dJ, H, np.stack([dH_0, dH_1])], expected):
+        good = slice(0, 1)  # The point with good inputs: the others give NaN in both, or the same infinite values
+        scale = np.max(np.abs(value[..., good, :, :] if value.ndim == 4 else value[good]))
+        np.testing.assert_allclose(result / scale, value / scale, rtol=0, atol=1e-10)
+
+
+def test_jets_or_tensors():
+    """The cheaper of the two, by the numbers of active inputs and of directions; above `max_active`, the jets."""
+
+    def uses_jets(n_active, n_directions):
+        block = SimpleNamespace(key=(28, _neuralfoil_block._NeuralFoil("xsmall"), tuple(range(n_active))))
+        block.n_directions = n_directions
+        return _block._uses_jets(cast(Any, block))
+
+    assert [uses_jets(2, 1), uses_jets(2, 5), uses_jets(4, 3), uses_jets(4, 5), uses_jets(6, 5), uses_jets(11, 9)] == [
+        False, False, True, False, True, True
+    ]
 
 
 def test_blends_are_one_input(monkeypatch):
@@ -296,7 +371,7 @@ def test_overflow():
 def test_overflow_of_a_derivative():
     """There, the derivatives of a slope of the block, as a limit on a stability derivative needs, stay finite too."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=np.array([0.0, 0.0, 90.0]))  # Few, so the block gives the tensors
+    x = opti.variable(init_guess=np.array([0.0, 0.0, 90.0]))
     airfoil = asb.KulfanAirfoil(
         upper_weights=UPPER, lower_weights=LOWER, leading_edge_weight=x[0], TE_thickness=x[1]
     )
