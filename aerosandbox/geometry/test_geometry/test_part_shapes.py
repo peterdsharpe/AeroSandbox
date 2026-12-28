@@ -69,8 +69,17 @@ def test_sweep_of_rods_and_strips_against_closed_form():
     assert asb.Mesh(*straight.mesh()).volume() == pytest.approx(w * h * 0.2, rel=1e-12)
     assert straight.signed_distance(onp.array([0.1, 0, 0])) == pytest.approx(-h / 2)
 
+    # A rectangle along `up` has no direction for its height; a repeated point is left out
+    with pytest.raises(ValueError, match="piece 1 of this `Sweep`"):
+        asb.Sweep(section=(w, h), path=[[0, 0, 0], [0, 1, 0], [1, 1, 0]], up="x")
+    with pytest.raises(ValueError, match="piece 0"):
+        asb.Sweep(section=(w, h), path=[[0, 0, 0], [0, 0, 1]], up=[0, 0, 2])
+    rod = asb.Sweep(section=d, path=[[0, 0, 0], [0, 0, L], [0, 0, L]], up="z")  # Round: `up` does not matter
+    assert onp.allclose(onp.diag(rod._inertia_per_mass()), [d**2 / 16 + L**2 / 12] * 2 + [d**2 / 8], rtol=1e-12)
+
     pytest.importorskip("cadquery")
     assert asb.BRep(tube._solid()).volume() == pytest.approx(area * L, rel=1e-7)
+    assert asb.BRep(rod._solid()).volume() == pytest.approx(rod.volume(), rel=1e-7)
 
 
 def test_brep_cube_and_its_file(tmp_path):
@@ -81,6 +90,10 @@ def test_brep_cube_and_its_file(tmp_path):
     assert onp.allclose(cube._centroid(), [0.02, 0.01, 0.005])
     assert onp.allclose(cube._inertia_per_mass(), onp.eye(3) * a**2 / 6, atol=1e-15)
     assert cube.signed_distance(onp.array([0.02, 0.01, 0.005])) == pytest.approx(-a / 2)
+    # Integrated once for each shape
+    from aerosandbox.geometry.part_shapes import _PROPERTIES
+
+    assert _PROPERTIES[cube.shape][0] == cube.volume()
     # The shape is fixed: a copy shares it
     assert cube.copy().shape is cube.shape
     # save() and load() keep it exactly
@@ -105,6 +118,13 @@ def test_mirror_twins_and_stock():
                      frame=asb.Frame(xyz=[0.1, 0.3, 0], axis="x", angle_deg=90),
                      shape=asb.Extrusion(OUTLINE, thickness=balsa.thickness, holes=[HOLE]))  # fmt: skip
     assert rib.color == balsa.color
+    # Defaults follow their inputs: the color that of the stock, the thickness of cloth its areal density's
+    rib.stock = mfg.STOCKS["EPS foam 20 kg/m^3"]
+    assert rib.color == "#ffffff" and asb.Volume(shape=rib.shape, stock=balsa, color="red").color == "red"
+    rib.stock = balsa
+    cloth = mfg.Stock("glass", "cloth", density=2540, areal_density=0.048)
+    cloth.density = 1000
+    assert cloth.thickness == pytest.approx(4.8e-5) and vars(cloth)["thickness"] is None  # Only the input is stored
     with pytest.raises(ValueError, match="stock"):
         asb.Volume(shape=asb.Box([1, 1, 1]), stock=balsa, density=100)
     airplane = asb.Airplane(parts=[rib])

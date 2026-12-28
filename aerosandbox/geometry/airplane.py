@@ -1254,11 +1254,15 @@ class Airplane(AeroSandboxObject):
             raise ValueError(
                 f"Airplane '{self.name}' has no wings, fuselages or volumes to compute the mass of."
             )
-        if airplane.volumes and all(
+        volumes = [volume.mass_properties() for volume in airplane.volumes]
+        if volumes and all(
             isinstance(d, (int, float)) and d == 0
             for d in (density, areal_density, linear_density)
         ):
-            components = []  # Without densities, wings and fuselages have no mass: the airplane is its volumes
+            # Without densities, wings and fuselages have no mass: the airplane is its volumes, unless these have none
+            total = sum(volumes[1:], volumes[0])
+            if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
+                return total
         return sum(
             [
                 component.mass_properties(
@@ -1268,7 +1272,7 @@ class Airplane(AeroSandboxObject):
                 )
                 for component in components
             ]
-            + [volume.mass_properties() for volume in airplane.volumes]
+            + volumes
         )
 
     def signed_distance(self, points: ArrayLike, **kwargs) -> np.ndarray:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as onp
 
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.geometry.part_shapes import _tessellation
 
 if TYPE_CHECKING:
     import cadquery as cq
@@ -116,6 +117,19 @@ def _names(volumes) -> list[str]:
         seen.add(name)
         names.append(name)
     return names
+
+
+def _write_stl(path: Path, points: onp.ndarray, faces: onp.ndarray) -> None:
+    """Write a mesh as a binary STL file."""
+    corners = points[faces]
+    normals = onp.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals /= onp.maximum(onp.linalg.norm(normals, axis=1, keepdims=True), 1e-300)
+    records = onp.zeros(len(faces), dtype=[("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("attribute", "<u2")])
+    records["normal"], records["corners"] = normals, corners
+    with open(path, "wb") as file:
+        file.write(b"AeroSandbox".ljust(80, b" "))
+        file.write(onp.uint32(len(faces)).tobytes())
+        file.write(records.tobytes())
 
 
 def _color(color) -> "cq.Color":
@@ -220,8 +234,7 @@ def export_stl(
         if group is not None and volume.group != group:
             continue
         file = folder / (re.sub(r"[^\w.-]+", "_", name).strip("_") + ".stl")
-        _volume_solid(volume, as_placed=not as_printed).exportStl(
-            str(file), tolerance=tolerance_mm, angularTolerance=onp.deg2rad(angular_tolerance_deg), relative=False
-        )
+        solid = _volume_solid(volume, as_placed=not as_printed)
+        _write_stl(file, *_tessellation(solid, tolerance_mm, float(onp.deg2rad(angular_tolerance_deg))))
         written.append(file)
     return written

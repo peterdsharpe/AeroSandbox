@@ -28,7 +28,8 @@ _COLUMNS = (
 class BillOfMaterials:
     """
     The parts of an airplane, one row for each part as given (its mirror twins counted with it), with the columns:
-    its name, group, stock, shape, size (the area and thickness of a flat part, the length of a swept one),
+    its name, group, stock, shape, size (the area and thickness of a shape that has them, such as a flat part,
+    and the length of one that has a `length()`, such as a swept one),
     count, and unit and total mass: "name", "group", "stock", "shape", "area [m^2]", "thickness [m]", "length [m]",
     "count", "unit mass [kg]", "total mass [kg]".
 
@@ -88,7 +89,6 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
     airplane : Airplane
         The airplane, numbers of one airplane (after a solve, `sol(airplane)`).
     """
-    from aerosandbox.geometry.part_shapes import Extrusion, Sweep
     from aerosandbox.geometry.parts import _source
     from aerosandbox.manufacturing.outputs.cad import _check
 
@@ -106,9 +106,9 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
             "group": volume.group,
             "stock": None if volume.stock is None else volume.stock.name,
             "shape": type(shape).__name__,
-            "area [m^2]": shape.area() if isinstance(shape, Extrusion) else None,
-            "thickness [m]": shape.thickness if isinstance(shape, Extrusion) else None,
-            "length [m]": shape.length() if isinstance(shape, Sweep) else None,
+            "area [m^2]": shape.area() if callable(getattr(shape, "area", None)) else None,
+            "thickness [m]": getattr(shape, "thickness", None),
+            "length [m]": shape.length() if callable(getattr(shape, "length", None)) else None,
             "count": 1,
             "unit mass [kg]": mass,
             "total mass [kg]": mass,

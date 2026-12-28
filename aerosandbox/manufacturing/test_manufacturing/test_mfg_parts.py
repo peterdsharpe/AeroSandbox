@@ -52,6 +52,10 @@ def test_bill_of_materials_by_hand():
     assert bom["length [m]"][2] == pytest.approx(0.6) and bom["area [m^2]"][0] == pytest.approx(rib.shape.area())
     mass_properties = airplane.mass_properties()
     assert bom.total_mass() == pytest.approx(mass_properties.mass, rel=1e-12)
+    wing_only = asb.Airplane(parts=[airplane.parts[0].copy(), asb.Volume(name="bay", shape=asb.Box([1, 1, 1]))])
+    wing_only.parts[0].parts = []
+    with pytest.raises(ValueError, match="has a mass of zero"):  # As before: the wing has no density
+        wing_only.mass_properties()
     assert abs(mass_properties.y_cg) < 1e-15  # The mirror twins
     assert "total mass [kg]" in str(bom).splitlines()[0]
 
@@ -79,7 +83,7 @@ def test_export_step_round_trip(tmp_path):
     expected = {"Wing", "Wing (mirror)", "Pod", "mount"} | {
         f"{n}{m}" for n in ("rib_0", "rib_1", "cap", "servo") for m in ("", " (mirror)")
     }
-    assert expected <= leaves
+    assert leaves == expected
     from aerosandbox.geometry._cad import adaptive_volume
 
     shape, color = names["rib_0 (mirror)"]
@@ -103,6 +107,12 @@ def test_export_stl(tmp_path):
     assert mesh.is_watertight and mesh.volume > 0
     rib = _airplane().parts[0].parts[0]
     assert mesh.volume == pytest.approx(rib.volume() * 1e9, rel=1e-7)  # A prism, in an STL file's float32
+    # Curved solids are closed, too: the seams and the poles of a sphere's triangles are joined
+    ball = asb.Airplane(parts=[asb.Volume(name="ball", shape=asb.Ellipsoid([0.03, 0.02, 0.01]))])
+    mesh = trimesh.load_mesh(mfg.export_stl(ball, tmp_path / "ball", tolerance_mm=0.01)[0])
+    assert isinstance(mesh, trimesh.Trimesh) and mesh.is_watertight
+    # (OpenCASCADE meshes the B-splines of a stretched sphere more coarsely than `tolerance_mm`: 0.7% less volume)
+    assert mesh.volume == pytest.approx(4 / 3 * onp.pi * 6e-6 * 1e9, rel=1e-2)
 
 
 def test_numbers_only(tmp_path):

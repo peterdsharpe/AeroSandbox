@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _Default
 
 if TYPE_CHECKING:
     from aerosandbox.structures.sections import Material
@@ -57,6 +57,8 @@ class Stock(AeroSandboxObject):
         Where the numbers come from.
     """
 
+    thickness = _Default(lambda self: None if self.areal_density is None else self.areal_density / self.density)
+
     def __init__(
         self,
         name: str,
@@ -75,8 +77,6 @@ class Stock(AeroSandboxObject):
     ):
         if form not in _FORMS:
             raise ValueError(f"`form` must be one of {_FORMS}, not {form!r}.")
-        if areal_density is not None and thickness is None:
-            thickness = areal_density / density
         self.name = name
         self.form = form
         self.density = density

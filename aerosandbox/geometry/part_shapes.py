@@ -12,6 +12,7 @@ They take numbers only, as after a solve (`sol(airplane)`): their cuts and boole
 from __future__ import annotations
 
 import io
+import weakref
 from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as onp
@@ -99,7 +100,8 @@ def _closed_mesh(points: onp.ndarray, faces: onp.ndarray) -> tuple[onp.ndarray, 
 class Extrusion(AeroSandboxObject):
     """
     A flat part, cut from a sheet: an outline with holes in the (u, v) plane of its own axes (x, y), extruded through its
-    `thickness` along z, from -thickness/2 to thickness/2.
+    `thickness` along z, from -thickness/2 to thickness/2: centered, where Feather's `FlatPart` has its back face at
+    w = 0 (so a placement from there moves by thickness/2 along w).
 
     Its mass properties are exact, in closed form from the polygons, with thickness^2 / 12 through the thickness. Its
     mesh is a constrained triangulation of the polygon (it needs shapely), and its B-rep a prism.
@@ -226,7 +228,9 @@ class Sweep(AeroSandboxObject):
     The section is a rectangle (`section=(width, height)`), whose height lies along `up` and whose width across it, or a
     circle (`section=diameter`), hollow with `inner_diameter` for a tube. Its mass properties are those of each straight
     piece as a rod of its length, plus the section's own inertia about the path, in closed form. At a bend, the pieces
-    are counted to the corner point, as their lengths along the path; the B-rep's mitered corner is not.
+    are counted to the corner point, as their lengths along the path: the volume of a rectangle's mitered B-rep is the
+    same, but its centroid differs a little (6e-6 m on legs of 1 m at a right angle), and a round section's B-rep
+    differs by about 1e-5 in volume. A repeated point of the path (a piece of zero length) is left out.
 
     Parameters
     ----------
@@ -234,14 +238,15 @@ class Sweep(AeroSandboxObject):
         The diameter [m] of a round section, or (width, height) [m] of a rectangle.
     path : array-like
         The polyline (n, 3) [m] that the section's center follows.
-    up : str | array-like
-        The direction of the section's height ("x", "y", "z", or a vector): across the path, as nearly as it can be.
-        Default "z", or "x" for a piece along z.
+    up : str | array-like | None
+        The direction of the section's height ("x", "y", "z", or a vector), projected across each piece. A rectangle
+        along `up` raises a ValueError that names the piece; for a round section, it does not matter. None (the
+        default): "z", or "x" for a piece along z.
     inner_diameter : float
         The inner diameter of a tube [m]; 0 for a solid section.
     """
 
-    def __init__(self, section, path, up="z", inner_diameter: float = 0.0):
+    def __init__(self, section, path, up=None, inner_diameter: float = 0.0):
         what = "`asb.Sweep`"
         numbers_only([section, path, up, inner_diameter], what)
         path = onp.asarray(path, dtype=float)
@@ -257,9 +262,12 @@ class Sweep(AeroSandboxObject):
                 raise ValueError("A `Sweep`'s `section` is a diameter or (width, height).")
             if inner_diameter:
                 raise ValueError("Only a round section (a diameter) has an `inner_diameter`.")
+        if not onp.any(onp.diff(path, axis=0)):
+            raise ValueError("A `Sweep` needs a path of some length, not one point.")
         self.path = path
         self.up = up
         self.inner_diameter = float(inner_diameter)
+        self._frames()  # Raises for a rectangle along `up`
 
     def __repr__(self) -> str:
         return f"Sweep ({self.length() * 1e3:g} mm)"
@@ -282,13 +290,25 @@ class Sweep(AeroSandboxObject):
         from aerosandbox.geometry.parts import _AXES
 
         frames = []
-        for a, b in zip(self.path[:-1], self.path[1:]):
+        for i, (a, b) in enumerate(zip(self.path[:-1], self.path[1:])):
             length = float(onp.linalg.norm(b - a))
+            if length == 0:
+                continue  # A repeated point
             along = (b - a) / length
-            up = onp.asarray(_AXES[self.up] if isinstance(self.up, str) else self.up, dtype=float)
-            if isinstance(self.up, str) and self.up == "z" and abs(along[2]) > 0.999:
+            name = "z" if self.up is None else self.up
+            up = onp.asarray(_AXES[name] if isinstance(name, str) else name, dtype=float)
+            if self.up is None and abs(along[2]) > 0.999:
                 up = onp.array([1.0, 0.0, 0.0])
+            up = up / onp.linalg.norm(up)
             up = up - onp.dot(up, along) * along
+            if onp.linalg.norm(up) < 1e-9:
+                if isinstance(self.section, tuple):
+                    raise ValueError(
+                        f"The piece {i} of this `Sweep` (from {a} to {b}) runs along `up` = {self.up}, so the height of "
+                        "its rectangle has no direction. Give an `up` across it."
+                    )
+                up = onp.eye(3)[onp.argmin(onp.abs(along))]  # A round section: any direction across it
+                up = up - onp.dot(up, along) * along
             up = up / onp.linalg.norm(up)
             frames.append((a, length, onp.stack([onp.cross(up, along), up, along])))
         return frames
@@ -377,8 +397,13 @@ class Sweep(AeroSandboxObject):
             normal = cq.Vector(*axes[2])
             outer = cq.Wire.makeCircle(self.section / 2, cq.Vector(*start), normal)
             inner = [cq.Wire.makeCircle(self.inner_diameter / 2, cq.Vector(*start), normal)] if self.inner_diameter else []
-        path = cq.Wire.makePolygon([cq.Vector(*p) for p in self.path])
+        kept = onp.concatenate([[True], onp.any(onp.diff(self.path, axis=0) != 0, axis=1)])  # Without repeated points
+        path = cq.Wire.makePolygon([cq.Vector(*p) for p in self.path[kept]])
         return cq.Solid.sweep(outer, inner, path, transitionMode="right")
+
+
+# The mass properties of each shape of a `BRep`, while it lives: a shape is fixed, so they are integrated once
+_PROPERTIES: "weakref.WeakKeyDictionary[Any, tuple]" = weakref.WeakKeyDictionary()
 
 
 class BRep(AeroSandboxObject):
@@ -421,31 +446,34 @@ class BRep(AeroSandboxObject):
 
     __hash__ = None
 
-    def _properties(self):
+    def _properties(self) -> tuple:
+        """The volume, centroid and inertia per mass, integrated once for each shape (see `_PROPERTIES`)."""
+        cached = _PROPERTIES.get(self.shape)
+        if cached is not None:
+            return cached
         from OCP.BRepGProp import BRepGProp  # ty: ignore[missing-module-member]
         from OCP.GProp import GProp_GProps  # ty: ignore[missing-module-member]
 
         properties = GProp_GProps()
         BRepGProp.VolumeProperties_s(self.shape.wrapped, properties, 1e-9)
-        return properties
+        c, matrix = properties.CentreOfMass(), properties.MatrixOfInertia()
+        # The inertia about the centroid, with -∫xy off the diagonal, as `Mesh` gives it
+        inertia = onp.array([[matrix.Value(i, j) for j in (1, 2, 3)] for i in (1, 2, 3)]) / properties.Mass()
+        cached = _PROPERTIES[self.shape] = (properties.Mass(), onp.array([c.X(), c.Y(), c.Z()]), inertia)
+        return cached
 
     def volume(self):
-        return self._properties().Mass()
+        return self._properties()[0]
 
     def _centroid(self):
-        c = self._properties().CentreOfMass()
-        return onp.array([c.X(), c.Y(), c.Z()])
+        return self._properties()[1].copy()
 
     def _inertia_per_mass(self):
-        properties = self._properties()
-        matrix = properties.MatrixOfInertia()  # About the centroid, with -∫xy off the diagonal, as `Mesh` gives it
-        return onp.array([[matrix.Value(i, j) for j in (1, 2, 3)] for i in (1, 2, 3)]) / properties.Mass()
+        return self._properties()[2].copy()
 
     def mesh(self, tolerance: float = 1e-4):
         """A tessellation, within `tolerance` [m] of the surface."""
-        vertices, triangles = self.shape.tessellate(tolerance)
-        points = onp.array([[v.x, v.y, v.z] for v in vertices])
-        return _closed_mesh(points, onp.asarray(triangles, dtype=int))
+        return _closed_mesh(*_tessellation(self.shape, tolerance))
 
     def signed_distance(self, points):
         from aerosandbox.geometry.parts import Mesh
@@ -454,6 +482,25 @@ class BRep(AeroSandboxObject):
 
     def _solid(self) -> "cq.Shape":
         return self.shape
+
+
+def _tessellation(shape: "cq.Shape", tolerance: float, angular_tolerance: float = 0.1) -> tuple:
+    """
+    A closed mesh of a solid, points (n, 3) and faces (m, 3), within `tolerance` of it (in its units): OpenCASCADE's
+    triangles of each face, with the points that faces share (and those on a seam) joined, and the triangles of no area
+    (at the poles of a sphere) left out.
+    """
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh  # ty: ignore[missing-module-member]
+
+    BRepMesh_IncrementalMesh(shape.wrapped, tolerance, False, angular_tolerance)  # Absolute (`tessellate()`: relative)
+    vertices, triangles = shape.tessellate(tolerance, angular_tolerance)
+    points = onp.array([[v.x, v.y, v.z] for v in vertices])
+    size = onp.max(onp.ptp(points, axis=0))
+    _, first, index = onp.unique(onp.round(points / size, 10), axis=0, return_index=True, return_inverse=True)
+    faces = first[index.ravel()][onp.asarray(triangles, dtype=int)]
+    kept = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+    used, faces = onp.unique(faces[kept], return_inverse=True)
+    return points[used], faces.reshape(-1, 3)
 
 
 def _brep_text(shape: "cq.Shape") -> str:

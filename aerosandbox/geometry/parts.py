@@ -25,6 +25,7 @@ from aerosandbox.common import (
     _is_read_only,
     _ReadOnlyDict,
     _ReadOnlyList,
+    _Default,
 )
 
 if TYPE_CHECKING:
@@ -503,7 +504,7 @@ class Volume(AeroSandboxObject):
         self.frame = frame
         self.parts = list(parts or [])
         self.symmetric = symmetric
-        self.color = color if color is not None or stock is None else stock.color
+        self.color = color
         self.stock = stock
         self.group = group
 
@@ -515,6 +516,7 @@ class Volume(AeroSandboxObject):
     _axes = None
     stock = None
     group = None
+    color = _Default(lambda self: None if self.stock is None else self.stock.color)
     _mirrored = False  # Whether its axes are a mirror image, which turns the faces of its mesh inside out
 
     def __repr__(self) -> str:
