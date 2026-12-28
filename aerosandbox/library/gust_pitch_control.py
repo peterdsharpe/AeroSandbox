@@ -31,6 +31,11 @@ class TransverseGustPitchControl(ImplicitAnalysis):
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("timesteps",)
+    # What `calculate_transients()` keeps for later queries: not part of the model
+    _results = (
+        "added_mass_lift", "gust_lift", "optimal_lift_history", "optimal_pitching_profile_deg",
+        "optimal_pitching_profile_rad", "pitching_lift",
+    )  # fmt: skip
 
     @ImplicitAnalysis.initialize
     def __init__(

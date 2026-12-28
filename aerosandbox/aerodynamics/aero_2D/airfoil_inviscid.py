@@ -1,7 +1,7 @@
 import itertools
 import warnings
 
-from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.common import ImplicitAnalysis, _user_stacklevel
 from aerosandbox.geometry import Airfoil
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_2D.singularities import (
@@ -56,7 +56,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             warnings.warn(
                 "With an angle of attack, the air flows through the ground. Use `alpha_deg=0`, and turn the airfoils "
                 "with `Airfoil.rotate()` instead.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
         if isinstance(airfoil, Airfoil):

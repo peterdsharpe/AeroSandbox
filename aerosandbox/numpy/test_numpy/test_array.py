@@ -5,6 +5,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
+import numpy as onp
 
 
 def test_array_with_unknown_contents_and_dtype():
@@ -98,3 +99,15 @@ def test_errors_for_shapes_that_do_not_fit():
     ):
         with pytest.raises(ValueError):
             function()
+
+
+@pytest.mark.parametrize("shapes", [((3,), (3,)), ((3,), (5, 3)), ((2, 1, 3), (4, 3)), ((7, 3), (7, 3))])
+def test_cross_of_numbers_is_numpys_to_the_bit(shapes):
+    """`np.cross()` of float arrays along their last axis takes NumPy's products and differences, broadcast as NumPy does."""
+    rng = onp.random.default_rng(0)
+    a, b = (rng.normal(size=shape) for shape in shapes)
+    a.flat[0], b.flat[-1] = onp.inf, -0.0  # Special values follow the same steps
+    result = np.cross(a, b)
+    reference = onp.cross(a, b)
+    assert result.shape == reference.shape and result.dtype == reference.dtype
+    assert result.tobytes() == reference.tobytes()

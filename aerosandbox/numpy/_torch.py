@@ -15,6 +15,7 @@ from aerosandbox.numpy._dispatch import (
     library_of,
     split_aux,
 )
+from aerosandbox.numpy._dispatch import is_symbolic as lacks_values
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
@@ -131,6 +132,11 @@ def _move(function, x, *args, **kwargs):
 
     NumPy moves their numbers. Zero stands for the zeros that some of these functions add, such as `np.tril()`.
     """
+    if lacks_values([args, kwargs]):
+        raise ValueError(
+            f"`np.{function.__name__}()` needs the values of its arguments other than the array, which `torch.vmap()` "
+            "does not have. Pass them from outside of the function that it maps."
+        )
     numbers = np.arange(1, x.numel() + 1).reshape(x.shape)
     numbers = function(numbers, *tree(_value_of, args), **tree(_value_of, kwargs))
     numbers = torch.as_tensor(np.array(numbers), device=x.device)
@@ -139,32 +145,103 @@ def _move(function, x, *args, **kwargs):
 
 
 def _is_array(i) -> bool:
-    """Return whether this part of an index is an array whose values are known. (With `torch.vmap()`, they are not.)"""
-    is_tensor = isinstance(i, torch.Tensor)
-    return isinstance(i, (list, np.ndarray)) or (is_tensor and not is_symbolic(i))
+    return isinstance(i, (list, np.ndarray, torch.Tensor))
 
 
 def _runs_backwards(i) -> bool:
     return isinstance(i, slice) and (i.step or 1) < 0
 
 
+def _is_0d(i) -> bool:
+    """An array of no axes, which NumPy takes as an array, and PyTorch as a number."""
+    return isinstance(i, (torch.Tensor, np.ndarray)) and i.ndim == 0
+
+
+def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
+    """
+    Return an index of arrays only, which takes from `x` what NumPy takes with `index`, and the shape that NumPy gives, for
+    an index with arrays whose values `torch.vmap()` does not have, so that NumPy can't move the numbers (see `_move()`).
+
+    PyTorch alone can put the axes elsewhere: it puts those of `x[0, :, i]` last, and under `torch.vmap()`, its axis of
+    the batch separates the arrays from slices before them, so that `x[:, i] = new` writes elsewhere. It also takes an
+    index of no axes by its value, which `torch.vmap()` does not have under derivatives. With arrays only, of at least one
+    axis, the axes are those of the arrays, broadcast together. Where `x[i] = new` meets a position more than once, the
+    value that stays is any one of them, not the last one as in NumPy, and each of them gets a derivative.
+    """
+    parts: list = []
+    for i in index if isinstance(index, tuple) else (index,):
+        if isinstance(i, bool) or getattr(i, "dtype", None) in (torch.bool, np.bool_):
+            if lacks_values(i) or isinstance(i, bool):
+                raise ValueError(
+                    "Under `torch.vmap()`, a mask whose values it does not have can't index, nor a mask together with "
+                    "arrays of the batch: the number of elements is not known. Use `np.where()`."
+                )
+            parts += torch.nonzero(torch.as_tensor(i, device=x.device), as_tuple=True)
+        elif _is_array(i) or isinstance(i, (int, np.integer)):
+            parts.append(torch.as_tensor(i, device=x.device))
+        else:
+            parts.append(i)
+    arrays = [k for k, i in enumerate(parts) if isinstance(i, torch.Tensor)]
+    # Separated by a slice, `None` or `...`, the axes of the arrays come first, as in NumPy
+    is_together = arrays[-1] - arrays[0] == len(arrays) - 1
+    rest = x.ndim - sum([i is not None and i is not ... for i in parts])
+    k = next((k for k, i in enumerate(parts) if i is ...), len(parts))
+    parts[k : k + 1] = [slice(None)] * rest
+    block = torch.broadcast_shapes(*[i.shape for i in parts if isinstance(i, torch.Tensor)])
+    first = next(k for k, i in enumerate(parts) if isinstance(i, torch.Tensor))
+    start = sum([not isinstance(i, torch.Tensor) for i in parts[:first]]) if is_together else 0
+    axis, sizes, ranges = 0, [], []
+    for i in parts:
+        if isinstance(i, slice):
+            ranges.append(torch.arange(*i.indices(x.shape[axis]), device=x.device))
+        if not isinstance(i, torch.Tensor):
+            sizes.append(len(ranges[-1]) if isinstance(i, slice) else 1)
+        axis += i is not None
+    shape = (*sizes[:start], *block, *sizes[start:])
+    ndim, b, result = max(len(shape), 1), 0, []
+    for i in parts:
+        if isinstance(i, torch.Tensor):
+            after = len(shape) - start - len(block)
+            result.append(i.reshape((1,) * (ndim - after - i.ndim) + tuple(i.shape) + (1,) * after))
+            continue
+        if isinstance(i, slice):
+            p = b if b < start else b + len(block)
+            result.append(ranges.pop(0).reshape((1,) * p + (-1,) + (1,) * (ndim - p - 1)))
+        b += 1
+    return tuple(result), shape
+
+
 def _getitem(self, index):
     parts = index if isinstance(index, tuple) else (index,)
     # PyTorch refuses slices that run backwards. If numbers or `...` separate arrays, it can have another order of axes.
     needs_numpy = any([_runs_backwards(i) for i in parts]) or (
-        any([i is ... or isinstance(i, (int, np.integer)) for i in parts])
-        and any([_is_array(i) for i in parts])
+        any([i is ... or isinstance(i, (int, np.integer)) or _is_0d(i) for i in parts])
+        and any([_is_array(i) and not _is_0d(i) for i in parts])
     )
     with torch._C.DisableTorchFunctionSubclass():
+        if _in_batch(index):
+            index, shape = _as_arrays(self, index)
+            return _apply(torch.reshape, [torch.Tensor.__getitem__(self, index), shape])
         if needs_numpy:
             return _apply(_move, [operator.getitem, self, index])
         return _apply(torch.Tensor.__getitem__, [self, index])
+
+
+def _in_batch(index) -> bool:
+    """Return whether an index holds tensors whose values `torch.vmap()` does not have. Fast for plain numbers."""
+    if type(index) is tuple:
+        return any([isinstance(i, torch.Tensor) and is_symbolic(i) for i in index])
+    return isinstance(index, torch.Tensor) and is_symbolic(index)
 
 
 def _setitem(self, index, new):
     parts = index if isinstance(index, tuple) else (index,)
     with torch._C.DisableTorchFunctionSubclass():
         new = _tensor(new, self).to(self.dtype)
+        if _in_batch(index):
+            index, shape = _as_arrays(self, index)
+            new = torch.broadcast_to(new, shape).reshape(torch.broadcast_shapes(*[i.shape for i in index]))
+            return torch.Tensor.__setitem__(self, index, new)
         if any([_runs_backwards(i) or _is_array(i) for i in parts]):
             numbers = np.arange(self.numel()).reshape(self.shape)
             numbers = numbers[tree(_value_of, index)]
@@ -420,6 +497,8 @@ def _join(function):
 
 def _interp(x, xp, fp, left=None, right=None, period=None):
     x, xp, fp = _promote([x, xp, fp])
+    # PyTorch takes an index of no axes by its value, which `torch.vmap()` does not have under derivatives
+    shape, x = x.shape, x.reshape(-1)
     if period is not None:
         left = right = None  # As in NumPy
         x, xp = x % period, xp % period
@@ -446,7 +525,8 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
         fp[i] + slope * (torch.clamp(x, xp[0], xp[-1]) - xp[i]),
     )
     y = y if left is None else torch.where(x < xp[0], left, y)
-    return y if right is None else torch.where(x > xp[-1], right, y)
+    y = y if right is None else torch.where(x > xp[-1], right, y)
+    return y.reshape(shape)
 
 
 def _transpose(x, axes=None):
@@ -515,6 +595,20 @@ def _svd(a, full_matrices=True, compute_uv=True):
 def _searchsorted(a, v, side="left"):
     a, v = _promote([a.detach().contiguous(), v.detach().contiguous()])
     return torch.searchsorted(a, v, side=side)
+
+
+def _take(a, indices, axis=None, **kwargs):
+    if kwargs or not lacks_values(indices):
+        return _move(np.take, a, indices, axis, **kwargs)
+    if axis is None:
+        a, axis = a.reshape(-1), 0
+    return _getitem(a, (slice(None),) * (axis % a.ndim) + (indices,))
+
+
+def _take_along_axis(arr, indices, axis=-1):
+    if not lacks_values(indices):
+        return _move(np.take_along_axis, arr, indices, axis)
+    return torch.take_along_dim(arr, indices, axis)
 
 
 def _put_item(x, new, i):
@@ -609,6 +703,8 @@ _OF_ONE_ARRAY = dict(
     nonzero=lambda a: torch.nonzero(a, as_tuple=True),
     flatnonzero=lambda a: torch.nonzero(a.reshape(-1))[:, 0],
     unique=_unique,
+    take=_take,
+    take_along_axis=_take_along_axis,
     **{
         "linalg.norm": _norm,
         "linalg.vector_norm": _vector_norm,
@@ -625,8 +721,7 @@ _OF_ONE_ARRAY = dict(
     **{
         name: functools.partial(_move, getattr(np, name))
         for name in (
-            "delete diag diagflat diagonal flip fliplr flipud repeat resize roll rollaxis rot90 take take_along_axis tile "
-            "tril triu".split()
+            "delete diag diagflat diagonal flip fliplr flipud repeat resize roll rollaxis rot90 tile tril triu".split()
         )
     },
 )

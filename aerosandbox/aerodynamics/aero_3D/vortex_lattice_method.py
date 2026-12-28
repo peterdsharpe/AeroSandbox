@@ -4,7 +4,7 @@ from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -108,6 +108,16 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "_halves", "_joints", "_left_wake_vertices", "_panels_per_strip", "_right_wake_vertices", "_strip_centers",
+        "_strip_nodes", "_strips", "_turned_over", "_wing_indices", "areas", "back_left_vertices", "back_right_vertices",
+        "collocation_points", "control_surface_deflections", "force_body", "force_geometry", "force_wind",
+        "forces_geometry", "freestream_velocities", "front_left_vertices", "front_right_vertices", "is_trailing_edge",
+        "left_vortex_vertices", "moment_body", "moment_geometry", "moment_wind", "moments_geometry",
+        "normal_directions", "right_vortex_vertices", "steady_freestream_direction", "steady_freestream_velocity",
+        "streamlines", "vortex_bound_leg", "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
@@ -190,7 +200,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             panels are spaced.
         vortex_core_radius : float
             The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
-            vortex widens downstream, so even 1% of the chord gives wrong results.
+            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
+            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
+            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
+            with the default radius, and 8% low with 1e-6 m.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction. The latter gives a more accurate lift: with
@@ -542,6 +555,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.back_right_vertices = back_right_vertices
         self.front_right_vertices = front_right_vertices
         self.is_trailing_edge = is_trailing_edge
+        if np.library_of(normal_directions) in ("torch", "jax"):
+            # Zeros of NumPy where nothing deflects: in the library of the geometry, as the other results
+            control_surface_deflections = convert_like(
+                control_surface_deflections, normal_directions
+            )
         self.control_surface_deflections = control_surface_deflections
         self.normal_directions = normal_directions
         self.areas = areas
@@ -1271,10 +1289,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         # At the first and the last cross-section of each strip
         x_first, z_first, x_last, z_last = [stations] * n, camber[:], [stations] * n, camber[:]
         moved = [i for i, nodes_of_strip in nodes.items() if nodes_of_strip is not x]
+
+        def moved_camber(j, x_moved):
+            # The leading and the trailing edge stay, with the camber they have: there, that of a `KulfanAirfoil` has an
+            # infinite slope, and their zero derivatives by the hinges times it would give NaN.
+            middle = wing.xsecs[j].airfoil.local_camber(x_moved[1:-1])
+            return np.concatenate([camber[j][:1], middle, camber[j][-1:]])
+
         for i in moved:
             x_first[i] = x_last[i + 1] = with_middles(nodes[i])
-            z_first[i] = wing.xsecs[i].airfoil.local_camber(x_first[i])
-            z_last[i + 1] = wing.xsecs[i + 1].airfoil.local_camber(x_first[i])
+            z_first[i] = moved_camber(i, x_first[i])
+            z_last[i + 1] = moved_camber(i + 1, x_first[i])
 
         def mesh(x_nondim, z_nondim):
             points = wing._compute_points(np.stack(x_nondim, axis=1), np.stack(z_nondim, axis=1))

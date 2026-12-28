@@ -167,7 +167,13 @@ def test_save_and_load(tmp_path):
     copy_of_wing = wing.copy()
     wing.save(tmp_path / "wing.asb", verbose=False)
     assert wing == copy_of_wing
-    assert asb.load(tmp_path / "wing.asb", verbose=False) == wing
+    loaded = asb.load(tmp_path / "wing.asb", verbose=False)
+    assert loaded == wing
+    # Its metadata are not in its tree
+    from aerosandbox import common
+
+    (leaves, (_, layout)), (fresh_leaves, (_, fresh_layout)) = map(common._to_tree, (loaded, copy_of_wing))
+    assert layout.keys == fresh_layout.keys and len(leaves) == len(fresh_leaves)
 
     with open(tmp_path / "old.asb", "wb") as f:
         dill.dump(copy_of_wing, f)
@@ -510,13 +516,20 @@ def _make_slipstream():
     return asb.PropellerSlipstream(propeller, op_point, dict(results), n_terms=2)
 
 
+def _made(analysis_class, op_point=None, **kwargs):
+    """
+    Return an analysis of the airplane of `_make_airplane()`, not run.
+    """
+    if op_point is None:
+        op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
+    return analysis_class(_make_airplane(), op_point, **kwargs)
+
+
 def _run(analysis_class, op_point=None, **kwargs):
     """
     Return an analysis that has its own results as an attribute.
     """
-    if op_point is None:
-        op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
-    analysis = analysis_class(_make_airplane(), op_point, **kwargs)
+    analysis = _made(analysis_class, op_point, **kwargs)
     analysis.results = analysis.run()
     return analysis
 
@@ -714,6 +727,112 @@ def test_save_every_class(name, tmp_path):
             analysis.__dict__.pop(key, None)
     if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
         assert x == y
+
+
+# Analyses of `_EXAMPLES` as their constructors make them, before any method runs
+_NOT_RUN = {
+    "AeroBuildup": lambda: _made(asb.AeroBuildup),
+    "AeroelasticAnalysis": lambda: _made(
+        asb.AeroelasticAnalysis,
+        EI=1e3,
+        GJ=1e3,
+        axis_x_over_c=0.35,
+        spanwise_resolution=2,
+        chordwise_resolution=1,
+    ),
+    "BladeElementMomentum": lambda: asb.BladeElementMomentum(
+        _make_propeller(),
+        asb.OperatingPoint(velocity=np.linspace(0, 12, 3)),
+        rpm=6000,
+        radial_resolution=5,
+    ),
+    "LiftingLine": lambda: _made(asb.LiftingLine),
+    "NonlinearLiftingLine": lambda: _made(
+        asb.NonlinearLiftingLine, spanwise_resolution=2
+    ),
+    "RotorNoise": lambda: asb.RotorNoise(
+        _run_propeller(),
+        observer_positions=np.array([[1.0, 0, 1], [0, 0.5, 2]]),
+        n_harmonics=3,
+    ),
+    "VortexLatticeMethod": lambda: _made(
+        asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=2
+    ),
+}
+
+# Methods that the test below doesn't call: they draw, write files, make new objects, or run another program
+_NOT_CALLED = (
+    "draw",
+    "plot",
+    "export",
+    "save",
+    "write",
+    "show",
+    "render",
+    "copy",
+    "generate_polars",
+)
+
+
+@pytest.mark.parametrize("name", _EXAMPLES)
+def test_methods_keep_only_declared_results(name):
+    """
+    What the methods of an object keep on it for later queries, such as the results of `run()`, is named in the
+    `_results` of its class, so that it is not in the object's tree for JAX and PyTorch: the tree is the same after a
+    method runs. Each public method that takes no arguments runs here.
+    """
+    x = _NOT_RUN.get(name, _EXAMPLES[name])()
+    at_construction = set(vars(x))
+    leaves, (_, layout) = common._to_tree(x)
+    for method in sorted(dir(type(x))):
+        attribute = inspect.getattr_static(type(x), method)
+        if (
+            method.startswith("_")
+            or any(word in method for word in _NOT_CALLED)
+            or isinstance(attribute, property)
+            or not callable(attribute)
+        ):
+            continue
+        f = getattr(x, method)
+        try:
+            parameters = inspect.signature(f).parameters.values()
+        except (TypeError, ValueError):
+            continue
+        if any(p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in parameters):
+            continue
+        try:
+            f()
+        except Exception:  # Such as a query that needs another input
+            continue
+    declared = {n for c in type(x).__mro__ for n in vars(c).get("_results", ())}
+    assert set(vars(x)) - at_construction <= declared
+    new, (_, new_layout) = common._to_tree(x)
+    assert new_layout.keys == layout.keys and len(new) == len(leaves)
+
+
+
+def test_warnings_of_constructors_name_the_users_line():
+    """
+    A warning of a constructor names the first line outside AeroSandbox, however many of its frames lie between: those
+    of a function of AeroSandbox that makes the object, or of a subclass's constructor.
+    """
+    import inspect
+
+    from aerosandbox.library.regulations.far_part_23 import gust_load_factors
+
+    class MyXSec(asb.WingXSec):
+        def __init__(self, chord: float):
+            super().__init__(chord=chord)  # Without an airfoil
+
+    with pytest.warns(UserWarning, match="airfoil is not specified") as record:
+        MyXSec(chord=1.0)
+    line = inspect.getsourcelines(MyXSec.__init__)[1] + 1  # `super().__init__()`
+    assert (record[0].filename, record[0].lineno) == (__file__, line)
+
+    with pytest.warns(UserWarning, match="only valid from") as record:
+        line = inspect.stack()[0].lineno + 1
+        gust_load_factors(1000.0, 16.0, 1.5, 5.0, 60.0, 15.0, altitude=90e3)
+    assert (record[0].filename, record[0].lineno) == (__file__, line)
 
 
 def _implicit_analyses(x) -> list:
@@ -1782,6 +1901,10 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
 
     with pytest.raises(AttributeError, match="no_such_attribute"):
         Failing("naca0012").area_ratio
+    with pytest.raises(
+        AttributeError, match="'Failing' object has no attribute '__array_interface__'"
+    ):
+        Failing("naca0012").__array_interface__
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

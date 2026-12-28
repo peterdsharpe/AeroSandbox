@@ -157,6 +157,7 @@ AeroSandbox imports neither library. It registers its classes with one when it m
 - **The same answer to the questions that decide the model.** For each wing with `symmetric=False`, all airplanes must agree whether it crosses y = 0, from one side of the airplane to the other. For each section of a wing, all must agree whether it has a span, or is a step with two cross-sections at the same place. For each airfoil given by coordinates, the leading edge must be the same point. AeroSandbox raises a `NotImplementedError` if the airplanes of a batch disagree: put them in separate batches, or use a loop.
 - **No `if` on a number that differs** between the airplanes. In your own function, write `np.where(span > 3, a, b)` instead of `if span > 3:`.
 - **Functions from `aerosandbox.numpy`**, not from NumPy itself, as for [gradients](aerosandbox-numpy.qmd).
+- **Indices that differ** between the airplanes, as in `x[i]` or `np.take(x, i)`, work as in NumPy, except for two things. A mask, as in `x[x > 0]`, raises an error, since the number of elements would differ: use `np.where()`. And where `x[i] = new` writes to the same position twice, one of the values stays, but not always the last one, as it would in NumPy.
 
 Where we know that a step cannot run in a batch, it raises an error. Here is what we checked against a loop:
 

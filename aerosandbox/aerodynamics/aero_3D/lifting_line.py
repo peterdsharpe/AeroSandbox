@@ -109,6 +109,16 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "_halves", "_joints", "_section_CL_slopes", "_strip_centers", "_strips", "_turned_over", "_wing_indices",
+        "airfoils", "alphas_deg", "areas", "back_left_vertices", "back_right_vertices", "chord_vectors", "chords",
+        "control_surfaces", "forces_geometry", "freestream_velocities", "front_left_vertices", "front_right_vertices",
+        "left_vortex_vertices", "local_forward_direction", "moments_geometry", "n_panels", "normal_directions",
+        "right_vortex_vertices", "steady_freestream_direction", "steady_freestream_velocity", "streamlines",
+        "vortex_bound_leg", "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
+
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
@@ -161,7 +171,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
         vortex_core_radius : float
-            The regularization radius of each vortex core [m].
+            The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
+            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
+            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
+            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
+            with the default radius, and 8% low with 1e-6 m.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -636,6 +650,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         def get_section_CLs(alphas):
             return get_section_aerodynamics(alphas)["CL"]
 
+        # With numbers, the lift and its slopes come from one run, unless some airfoils have their own method
+        lift_with_slopes = getattr(
+            _get_swept_section_aerodynamics, "lift_with_slopes", lambda *_, **__: None
+        )
+        has_one_run = [True]
         # An airfoil's own method may need numbers. Then the slopes come from differences, as they only guide the steps.
         has_exact_slopes = [True]
 
@@ -645,6 +664,27 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             derivatives of the angles of attack by the vortex strengths.
             """
             alphas, alpha_influences = get_alphas(vortex_strengths)
+            if has_one_run[0] and not (is_symbolic or has_tensors):
+                lift = lift_with_slopes(
+                    airfoil_stack,
+                    alphas=alphas,
+                    cos_sweeps=cos_sweeps,
+                    control_surfaces=stacked_control_surfaces,
+                    Re=Res,
+                    mach=machs,
+                    model_size=self.model_size,
+                    n_crit=self.n_crit,
+                    xtr_upper=self.xtr_upper,
+                    xtr_lower=self.xtr_lower,
+                )
+                if lift is not None:
+                    CLs, CLas = lift
+                    return (
+                        CL_per_vortex_strength * vortex_strengths - CLs,
+                        CLas,
+                        alpha_influences,
+                    )
+                has_one_run[0] = False
             CLs = get_section_CLs(alphas)
             if np.library_of(CLs) in ("torch", "jax"):
                 CLas = np.stop_derivatives(

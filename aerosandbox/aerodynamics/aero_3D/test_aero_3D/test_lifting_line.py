@@ -7,9 +7,15 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D import lifting_line
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    _AirfoilStack,
+    _stack_control_surfaces,
+)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
+    _get_swept_section_lift_with_slopes,
 )
+from aerosandbox.numpy._dispatch import jacobian_of
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -653,6 +659,34 @@ def test_sweep_that_the_strips_feel():
         (tan_sweep - tan_sweeps) * analysis.vortex_bound_leg[:, 1] * is_right
     )
     assert shift == pytest.approx(chord * tan_sweep / (2 * np.pi), rel=0.02)
+
+
+def test_lift_and_slopes_from_one_run():
+    """
+    With numbers, `LiftingLine` takes the lift of its sections and its slopes by the angle from one run of NeuralFoil.
+    These are those of the sections' aerodynamics, to round-off: with sweep, control surfaces, past stall, and above
+    Mach 0.2, where the pressures change the lift.
+    """
+    stack = _AirfoilStack([asb.Airfoil("naca2412"), asb.KulfanAirfoil("naca0012")] * 2)
+    surfaces = _stack_control_surfaces(
+        [[asb.ControlSurface(deflection_deg=10)], [], [], [asb.ControlSurface(deflection_deg=-5, hinge_point=0.8)]]
+    )
+    alphas = np.array([3.0, -8.0, 14.0, 35.0])
+    kwargs: dict[str, Any] = dict(
+        cos_sweeps=np.array([1.0, 0.9, 0.7, 0.95]),
+        control_surfaces=surfaces,
+        Re=np.array([1e6, 2e5, 3e5, 5e6]),
+        mach=np.array([0.1, 0.75, 0.3, 0.6]),
+    )
+    lift = _get_swept_section_lift_with_slopes(stack, alphas=alphas, **kwargs)
+    assert lift is not None
+    CL, slopes = lift
+
+    def get_CL(alphas):
+        return _get_swept_section_aerodynamics(stack, alphas=alphas, **kwargs)["CL"]
+
+    assert CL == pytest.approx(get_CL(alphas), rel=1e-12)
+    assert slopes == pytest.approx(jacobian_of(lambda x: get_CL(alphas + x), 0.0), rel=1e-10)
 
 
 def test_maximum_lift_of_a_swept_wing():

@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _user_stacklevel
 from pathlib import Path
 from typing import Any, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
@@ -91,7 +91,7 @@ class MassProperties(AeroSandboxObject):
 
             warnings.warn(
                 "Defining a MassProperties object with zero mass. This can cause problems (divide-by-zero) in dynamics calculations, if this is not intended.\nTo silence this warning, please explicitly set `mass=0` in the MassProperties constructor.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             mass = 0
 

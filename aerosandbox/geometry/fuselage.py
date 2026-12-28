@@ -1,4 +1,4 @@
-from aerosandbox.common import _unexpected_arguments_error
+from aerosandbox.common import _unexpected_arguments_error, _user_stacklevel
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 import numpy as onp
@@ -172,7 +172,7 @@ class Fuselage(AeroSandboxObject):
 
             warnings.warn(
                 "The `xyz_le` input for Fuselage is pending deprecation and will be removed in a future version. Use Fuselage().translate(xyz) instead.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             xyz_le = kwargs.pop("xyz_le")
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]

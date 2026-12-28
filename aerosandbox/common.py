@@ -21,6 +21,26 @@ import warnings
 import weakref
 
 
+@functools.cache
+def _is_own_module(name: str) -> bool:
+    """Whether a module is one of AeroSandbox's own: in its package, and none of its tests."""
+    parts = name.split(".")
+    return parts[0] == "aerosandbox" and not any(p.startswith("test_") for p in parts)
+
+
+def _user_stacklevel() -> int:
+    """
+    Return the `stacklevel` for `warnings.warn()` in the function that calls this, which names the first frame outside
+    AeroSandbox's own modules, however many of its frames lie between: the user's code, a script, or a test.
+    """
+    frame, level = sys._getframe(1), 1
+    while frame.f_back is not None and _is_own_module(
+        frame.f_globals.get("__name__", "")
+    ):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
 class _FloatResult(np.float64):
     """
     A float that can still be indexed like an array of length 1, with a DeprecationWarning.
@@ -382,6 +402,12 @@ def _get_derived_attributes(cls: type) -> frozenset[str]:
     )
 
 
+@functools.cache
+def _get_result_attributes(cls: type) -> frozenset[str]:
+    """Return the names of `_results` of each base of a class: what its methods keep on an object for later queries."""
+    return frozenset(name for c in cls.__mro__ for name in vars(c).get("_results", ()))
+
+
 def _floats(x):
     """
     Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
@@ -538,11 +564,17 @@ class _ReadOnlyDict(dict):
 
 
 def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
-    """Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch."""
+    """
+    Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch: those of all its attributes but
+    the results that its methods keep (see `_results`), so that the tree stays the same when a method runs.
+    """
     attributes = dict(vars(obj))
     layout = attributes.pop(_LAYOUT, None)
     numbers = []
     if layout is None:
+        results = _get_result_attributes(type(obj))
+        if results:
+            attributes = {k: v for k, v in attributes.items() if k not in results}
         fixed = _get_fixed_attributes(type(obj))
         parts = [_split(v, numbers, k in fixed) for k, v in attributes.items()]
         layout = _Branch(dict, tuple(attributes), tuple(parts))
@@ -783,7 +815,10 @@ class AeroSandboxObject(ABC):
     fixed: it decides what a model is. So is all that is in the attributes that a
     class names in ``_decides_the_model``, such as counts, indices, options, and
     the exponents of the shapes of a ``KulfanAirfoil``, which its formulas can only
-    use as plain numbers.
+    use as plain numbers. The results that its methods keep on an object for later
+    queries, which a class names in ``_results`` (such as those of an analysis's
+    ``run()``), are not in its tree, so that a function of JAX or PyTorch flattens
+    the same tree before and after a call that runs the object.
 
     AeroSandbox imports neither JAX nor PyTorch. It registers its classes with each
     when it is loaded, and an object is a tree for a library only if the library
@@ -801,6 +836,9 @@ class AeroSandboxObject(ABC):
     _asb_metadata: dict[str, str] | None = None
     # Attributes whose contents are fixed, also numbers; see above. Those of the base classes count, too.
     _decides_the_model: tuple[str, ...] = ("analysis_specific_options",)
+    # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
+    # `_asb_metadata` is what `save()` and `load()` keep, so that a loaded object has the tree of a fresh one.
+    _results: tuple[str, ...] = ("_asb_metadata",)
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
@@ -867,10 +905,12 @@ class AeroSandboxObject(ABC):
         """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
         if name in _renamed.RENAMED:
             self._check_renamed(name)
-        attribute = inspect.getattr_static(type(self), name, None)
-        if hasattr(type(attribute), "__get__"):
-            # A property that raised an `AttributeError` inside: show its own error
-            return attribute.__get__(self, type(self))
+        # No property has a special name, and NumPy asks for many, such as `__array_interface__`
+        if not (name.startswith("__") and name.endswith("__")):
+            attribute = inspect.getattr_static(type(self), name, None)
+            if hasattr(type(attribute), "__get__"):
+                # A property that raised an `AttributeError` inside: show its own error
+                return attribute.__get__(self, type(self))
         raise AttributeError(
             f"{type(self).__name__!r} object has no attribute {name!r}",
             name=name,

@@ -101,6 +101,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> outputs = analysis.run()
     """
 
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "CD", "CDs", "CL", "CL_over_CD", "CLs", "CMs", "CY", "Cl", "Cm", "Cn", "_halves", "_joints", "_strip_centers",
+        "_strips", "_turned_over", "airfoils", "alphas_deg", "areas", "back_left_vertices", "back_right_vertices",
+        "chord_vectors", "chords", "control_surfaces", "forces_geometry", "freestream_velocities",
+        "front_left_vertices", "front_right_vertices", "left_vortex_vertices", "local_forward_direction",
+        "moments_geometry", "n_panels", "normal_directions", "right_vortex_vertices", "sol", "solve",
+        "steady_freestream_direction", "steady_freestream_velocity", "streamlines", "vortex_bound_leg",
+        "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
+
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
@@ -150,7 +161,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
         vortex_core_radius : float
-            The regularization radius of each vortex core [m].
+            The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
+            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
+            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
+            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
+            with the default radius, and 8% low with 1e-6 m.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.

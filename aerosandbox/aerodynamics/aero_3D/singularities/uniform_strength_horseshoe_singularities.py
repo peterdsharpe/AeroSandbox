@@ -42,7 +42,8 @@ def _get_solid_core_factor(
     radius. This is smooth where two of them cross, as their minimum is not.
 
     For NumPy arrays, the factor is computed only where a point can be in all cores, which is rare, and is exactly 1
-    elsewhere, as the formula gives it there.
+    elsewhere, as the formula gives it there. Where no point can be, it is `_NO_CORE`, the number 1 (see
+    `_times_solid_core_factor()`).
     """
     radii = radius if isinstance(radius, tuple) else (radius,)
     scales = [1 / r**2 for r in radii]
@@ -56,7 +57,10 @@ def _get_solid_core_factor(
     largest = scales[0]
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
-    inside = ~(onp.multiply(distance_squared, largest) >= 1 - 1 / 750)
+    q = onp.multiply(distance_squared, largest)
+    if onp.min(q, initial=onp.inf) >= 1 - 1 / 750:  # Also False if some q is NaN
+        return _NO_CORE
+    inside = ~(q >= 1 - 1 / 750)
     # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
     factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
     if onp.any(inside):
@@ -67,6 +71,26 @@ def _get_solid_core_factor(
             product = product * (1 - _smooth_step(q))
         factor[inside] = 1 - product
     return factor
+
+
+_NO_CORE = 1.0
+
+
+def _times_solid_core_factor(
+    values: Vectorizable,
+    distance_squared: Vectorizable,
+    radius: Vectorizable | tuple[Vectorizable, ...],
+) -> Vectorizable:
+    """`values * _get_solid_core_factor(distance_squared, radius)`, without the multiplication where no point is in a core.
+    The shape of `values` must be that of the result."""
+    factor = _get_solid_core_factor(distance_squared, radius)
+    if factor is not _NO_CORE:
+        return values * factor
+    # The values as they are, in the precision of the product with the formula's factor (as its last step has the
+    # integers of `_smooth_step()`, float32 inputs give float64, as everywhere else)
+    radii = radius if isinstance(radius, tuple) else (radius,)
+    dtype = onp.result_type(values, distance_squared, *radii, onp.int64)
+    return values if getattr(values, "dtype", None) == dtype else onp.asarray(values, dtype)
 
 
 def calculate_induced_velocity_horseshoe(
@@ -240,16 +264,17 @@ def calculate_induced_velocity_horseshoe(
         leg_squared = a_dot_leg + norm_b**2 - a_dot_b
         # The leg can be a point. A smaller number would give infinite derivatives in single precision
         t = np.clip(a_dot_leg / (leg_squared + 1e-18), 0, 1)
-        term1 = term1 * _get_solid_core_factor(
+        term1 = _times_solid_core_factor(
+            term1,
             np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
             bound_solid_core_radius,
         )
     if solid_core_radius is not None:
-        term2 = term2 * _get_solid_core_factor(
-            a_cross_u_x**2 + a_cross_u_y**2 + a_cross_u_z**2, solid_core_radius
+        term2 = _times_solid_core_factor(
+            term2, a_cross_u_x**2 + a_cross_u_y**2 + a_cross_u_z**2, solid_core_radius
         )
-        term3 = term3 * _get_solid_core_factor(
-            b_cross_u_x**2 + b_cross_u_y**2 + b_cross_u_z**2, solid_core_radius
+        term3 = _times_solid_core_factor(
+            term3, b_cross_u_x**2 + b_cross_u_y**2 + b_cross_u_z**2, solid_core_radius
         )
 
     constant = gamma / (4 * np.pi)

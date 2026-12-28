@@ -191,6 +191,17 @@ def test_solid_core_of_the_bound_leg():
     assert get_difference([0, 1.11, 0.001]) == pytest.approx(0)
 
 
+def test_solid_core_changes_nothing_outside():
+    """Where no point is inside a core, the velocities are those without one, to the last bit."""
+    points = np.array([[1.0, 0.5, 0.3], [2.0, -3.0, 1.0]]).T
+    left, right = np.array([0, -1, 0]), np.array([0, 1, 0])
+    without = get_horseshoe_velocity(points, left, right)
+    within = get_horseshoe_velocity(
+        points, left, right, solid_core_radius=0.1, bound_solid_core_radius=(0.1, 0.2)
+    )
+    assert within.tobytes() == without.tobytes()
+
+
 def test_solid_core_is_smooth():
     """
     The factor of the core has no kink at its edge (a Rankine core has one there, which misleads an optimizer): it is
