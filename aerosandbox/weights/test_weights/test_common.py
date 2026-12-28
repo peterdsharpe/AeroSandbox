@@ -1024,6 +1024,28 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
     assert registered[-1] is MyObject
 
 
+def test_objects_made_under_torch_compile(monkeypatch):
+    """
+    `torch.compile()` takes a function that makes objects as one graph, and does not compile it again when a module is
+    imported since (as compiling does).
+    """
+    torch = pytest.importorskip("torch")
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+
+    def f(m):
+        total = asb.MassProperties(mass=m, x_cg=m) + asb.MassProperties(mass=2 * m)
+        return total.x_cg
+
+    m = torch.tensor(3.0, dtype=torch.float64)
+    assert f(m) == 1  # Without compiling first, so that AeroSandbox has loaded what it knows of PyTorch
+    compiled = torch.compile(f, backend="eager", fullgraph=True)
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        assert compiled(m) == 1
+        monkeypatch.setitem(sys.modules, "asb_new_module", types.ModuleType("asb_new_module"))
+        assert compiled(m) == 1
+
+
 def test_integers_become_floats(tmp_path):
     """
     Objects store integers as floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts
