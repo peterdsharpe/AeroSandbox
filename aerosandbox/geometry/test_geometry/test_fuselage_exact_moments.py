@@ -109,6 +109,107 @@ def test_straight_loft_is_exact(shapes):
     assert mass.mass == pytest.approx(fuselage.volume(), rel=1e-14)
 
 
+@pytest.mark.parametrize(
+    "shapes, rel",
+    [([s, s, s], 1e-8) for s in SHAPES] + [([2, 3, 2], 1e-8), ([1, 3, 3], 5e-8), ([0.7, 100, 10], 5e-8)],
+)
+def test_skin_converges(shapes, rel, monkeypatch):
+    """
+    The moments of the skin of tilted straight lofts, from a cross-section of zero size, are within the stated accuracy
+    of the quadrature's limit (step 1/16 and 40 nodes in t), of the outlines' size times their largest.
+    """
+    import aerosandbox.geometry._superellipse as superellipse
+
+    fuselage = _fuselage(shapes)
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    found = onp.array([float(m) for m in superellipse.straight_loft_skin_moments(*fuselage._loft_axes())])
+    monkeypatch.setattr(superellipse, "_SKIN_STEP", 1 / 16)
+    monkeypatch.setattr(superellipse, "_SKIN_T_NODES", 40)
+    superellipse._skin_nodes.cache_clear()
+    try:
+        reference = onp.array([float(m) for m in superellipse.straight_loft_skin_moments(*fuselage._loft_axes())])
+    finally:
+        superellipse._skin_nodes.cache_clear()
+    assert onp.abs(found - reference).max() < rel * onp.abs(reference).max()
+
+
+@pytest.mark.parametrize("shape", [0.7, 2, 15, 100, 1e4, math.inf])
+def test_skin_for_an_unknown_shape(shape):
+    """
+    The nodes for a shape that is an unknown (one for all cross-sections), which serve every shape at once, give the
+    skin within 1e-8 of those for the shape as a number, tilted and twisted, from a cross-section of zero size.
+    """
+    from aerosandbox.geometry._superellipse import straight_loft_skin_moments
+
+    fuselage = _fuselage([shape] * 3)
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    axes = fuselage._loft_axes()
+    known = onp.array([float(m) for m in straight_loft_skin_moments(*axes)])
+    unknown = onp.array([float(m) for m in straight_loft_skin_moments(*axes, _for_every_shape=True)])
+    assert onp.abs(unknown - known).max() < 1e-8 * onp.abs(known).max()
+
+
+@pytest.mark.parametrize("shape", [3.0, 100.0])
+def test_skin_with_the_shape_a_variable(shape, monkeypatch):
+    """
+    With the shape a variable of an `Opti`, one for all cross-sections, the skin's mass and inertia are within 1e-8 of
+    the quadrature's limit for the shape as a number (step 1/16 and 40 nodes in t).
+    """
+    import aerosandbox.geometry._superellipse as superellipse
+
+    def skin(s):
+        fuselage = _fuselage([s] * 3)
+        fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+        mass = fuselage.mass_properties(areal_density=1.0)
+        return [mass.mass, mass.x_cg, mass.Ixx, mass.Iyy, mass.Izz, mass.Ixz]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=shape)
+    opti.minimize((x - shape) ** 2)
+    solution = opti.solve(verbose=False)
+    found = onp.array([float(solution(v)) for v in skin(x)])
+    monkeypatch.setattr(superellipse, "_SKIN_STEP", 1 / 16)
+    monkeypatch.setattr(superellipse, "_SKIN_T_NODES", 40)
+    superellipse._skin_nodes.cache_clear()
+    try:
+        reference = onp.array([float(v) for v in skin(shape)])
+    finally:
+        superellipse._skin_nodes.cache_clear()
+    scale = onp.array([reference[0], 1, *[onp.abs(reference[2:5]).max()] * 4])  # Mass, length, inertia
+    assert onp.all(onp.abs(found - reference) < 1e-8 * scale)
+
+
+def test_skin_of_tilted_twisted_ellipses():
+    """
+    The skin of tilted and twisted straight lofts between ellipses, from a cross-section of zero size, matches an
+    independent quadrature of |X_t x X_theta| from the points themselves (exponentially convergent, as the integrand
+    is periodic and smooth in theta: the trapezoidal rule there, Gauss in t), within 1e-8 of the largest moment.
+    """
+    from aerosandbox.geometry._superellipse import straight_loft_skin_moments
+
+    fuselage = _fuselage([2, 2, 2, 2])
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    C, U, V, _ = fuselage._loft_axes()
+    theta = onp.linspace(0, 2 * onp.pi, 512, endpoint=False)
+    t, t_weights = onp.polynomial.legendre.leggauss(40)
+    t, t_weights = (t + 1) / 2, t_weights / 2
+    reference = onp.zeros(10)
+    for k in range(len(fuselage.xsecs) - 1):
+        def point(j: int) -> onp.ndarray:
+            return C[j] + onp.outer(onp.cos(theta), U[j]) + onp.outer(onp.sin(theta), V[j])
+
+        def tangent(j: int) -> onp.ndarray:
+            return -onp.outer(onp.sin(theta), U[j]) + onp.outer(onp.cos(theta), V[j])
+
+        for tt, wt in zip(t, t_weights):
+            x, y, z = ((1 - tt) * point(k) + tt * point(k + 1)).T
+            normal = onp.cross(point(k + 1) - point(k), (1 - tt) * tangent(k) + tt * tangent(k + 1))
+            area = wt * 2 * onp.pi / len(theta) * onp.linalg.norm(normal, axis=1)
+            reference += [onp.sum(area * f) for f in (1 + 0 * x, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z)]
+    found = onp.array([float(m) for m in straight_loft_skin_moments(C, U, V, onp.array([2.0] * 4))])
+    assert onp.abs(found - reference).max() < 1e-8 * onp.abs(reference).max()
+
+
 def test_cylinders_and_cones():
     """Closed forms of a circular cylinder and of a cone of square cross-sections, to rounding."""
     cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (1, 3)])

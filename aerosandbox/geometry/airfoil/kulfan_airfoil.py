@@ -15,7 +15,7 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
-from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
+from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
@@ -127,7 +127,7 @@ def _get_Cp_at_crest(
 
 
 _OLD_NEURALFOIL = (
-    'AeroSandbox needs NeuralFoil 0.4.8 or newer: `pip install --upgrade "neuralfoil>=0.4.8"`'
+    'AeroSandbox needs NeuralFoil 0.4.9 or newer: `pip install --upgrade "neuralfoil>=0.4.9"`'
 )
 
 
@@ -190,7 +190,8 @@ def _evaluate_neuralfoil(
     include_boundary_layer : bool
         Whether to include "Cpmin", "Cp_crest" and "boundary_layer".
     include_pressures : bool
-        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too.)
+        Whether to include "Cpmin" and "Cp_crest" with the boundary layer. (`evaluate_neuralfoil_fast()` gives them, too,
+        with `pressures=True`.)
     """
     import neuralfoil as nf
 
@@ -462,7 +463,7 @@ class KulfanAirfoil(Airfoil):
     ...     upper_weights=opti.variable(init_guess=[0.2] * 8),
     ...     lower_weights=opti.variable(init_guess=[-0.1] * 8),
     ... )
-    >>> opti.subject_to(airfoil.local_thickness() > 0)  # At 101 stations from the leading to the trailing edge
+    >>> opti.subject_to(airfoil.sides_apart() > 0)
     """
 
     TE_thickness: float = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
@@ -950,11 +951,11 @@ class KulfanAirfoil(Airfoil):
             )
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
             if self._blend is None:
-                nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)
+                nf_aero |= evaluate_neuralfoil_fast(inputs, model_size, pressures=include_boundary_layer)
             else:
                 fraction, start, change = self._blend
                 nf_aero |= evaluate_neuralfoil_fast(
-                    [*start, *inputs[18:]], model_size, fraction, change
+                    [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
 
         CL = nf_aero["CL"]
@@ -1413,6 +1414,9 @@ class KulfanAirfoil(Airfoil):
         -------
         Vectorizable
             Local thickness of the airfoil (y/c).
+
+        To keep the sides from crossing in an optimization, use `sides_apart()`: `local_thickness() > 0` can't see
+        crossings close to the edges.
         """
         upper = self.upper_coordinates(x_over_c=x_over_c)
         lower = self.lower_coordinates(x_over_c=x_over_c)
@@ -1421,6 +1425,32 @@ class KulfanAirfoil(Airfoil):
             return upper[0, 1] - lower[0, 1]
         else:
             return upper[:, 1] - lower[:, 1]
+
+    def sides_apart(self) -> Vectorizable:
+        """
+        Return 101 values that are all positive when the upper side is above the lower one: in an optimization,
+        `opti.subject_to(airfoil.sides_apart() > 0)`. A `TE_thickness` that is a variable needs its own bound `>= 0`.
+
+        The first 99 are the local thickness at x/c = 0.01, 0.02, ..., 0.99. Toward the edges, the thickness goes to 0
+        whatever its sign, so these can't see a crossing within 1% of the chord from either edge, and optimizers find
+        them there. The last two are the leading terms of the thickness near each edge, which keep its sign right
+        there:
+
+        - Near the leading edge, the thickness is about `x ** N1 * (upper_weights[0] - lower_weights[0])`; the last but
+          one value is this difference of the first weights.
+        - Near the trailing edge, it is about `x * TE_thickness + (1 - x) ** N2 * (upper_weights[-1] -
+          lower_weights[-1])`; the last value is this at x/c = 0.99, over `0.01 ** N2`. For a sharp trailing edge, it
+          is the difference of the last weights; a thick one may have the lower weight larger, as some real airfoils
+          do. For `N2 >= 1` (the default is 1), this leading term is concave toward the edge where the difference is
+          negative, so a trailing edge that is positive at x/c = 0.99 and at its edge can't cross in between.
+
+        Between the 99 points, the sides could still cross, but with both edges kept, only by tiny amounts (under 1e-7
+        of the chord in the tutorial's optimizations).
+        """
+        upper, lower = (cast(Vector, w) for w in (self.upper_weights, self.lower_weights))
+        TE_factor = 0.99 / 0.01**self.N2
+        edges = [upper[0] - lower[0], upper[-1] - lower[-1] + TE_factor * self.TE_thickness]
+        return np.concatenate([self.local_thickness(np.linspace(0.01, 0.99, 99)), np.stack(edges)])
 
     def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
         """

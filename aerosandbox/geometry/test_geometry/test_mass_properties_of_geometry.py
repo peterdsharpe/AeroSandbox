@@ -149,7 +149,7 @@ def test_solid_bodies_match_closed_forms():
 
 def test_skins_match_closed_forms():
     """
-    Compares skins with their closed forms: open tubes, cones, spheres, and a box of six plates.
+    Compares skins with their closed forms: open tubes, cones, spheres (of 60 sections), and a box of six plates.
     """
     ### A tube with a radius of 0.5 m, and a length of 3 m
     mass = 0.4 * np.pi * 3
@@ -158,7 +158,7 @@ def test_skins_match_closed_forms():
         mass, 1.5, 0, 0, mass * 0.5**2, I_transverse, I_transverse
     )
     skin = make_body((0, 1, 1), (3, 1, 1)).mass_properties(areal_density=0.4)
-    assert_close(skin, expected, rel=1.1e-4)
+    assert_close(skin, expected, rel=1e-9)
 
     ### A cone without its base. (The mass is distributed like that of a flat triangle.)
     mass = 0.4 * np.pi * 0.5 * (3**2 + 0.5**2) ** 0.5
@@ -167,7 +167,7 @@ def test_skins_match_closed_forms():
         mass, 2, 0, 0, mass * 0.5**2 / 2, I_transverse, I_transverse
     )
     skin = make_body((0, 0, 0), (3, 1, 1)).mass_properties(areal_density=0.4)
-    assert_close(skin, expected, rel=1.1e-4)
+    assert_close(skin, expected, rel=1e-9)
 
     ### A sphere with a radius of 0.5 m
     theta = np.linspace(0, np.pi, 61)
@@ -178,7 +178,7 @@ def test_skins_match_closed_forms():
 
     ### A box of 3 x 0.8 x 0.5 m, with flat ends
     skin = make_body(
-        *[(0, 0, 0), (0, 0.8, 0.5), (3, 0.8, 0.5), (3, 0, 0)], shape=1e4
+        *[(0, 0, 0), (0, 0.8, 0.5), (3, 0.8, 0.5), (3, 0, 0)], shape=np.inf
     ).mass_properties(areal_density=0.4)
     size = np.array([3, 0.8, 0.5])
     mass, second_moments = 0, np.zeros(3)
@@ -189,7 +189,7 @@ def test_skins_match_closed_forms():
             mass_of_pair * size**2 * np.where(np.arange(3) == normal, 1 / 4, 1 / 12)
         )
     expected = from_second_moments(mass, [1.5, 0, 0], np.diag(second_moments))
-    assert_close(skin, expected, rel=2e-3)
+    assert_close(skin, expected, rel=1e-9)
 
 
 def test_swept_wing_with_dihedral_matches_closed_form():

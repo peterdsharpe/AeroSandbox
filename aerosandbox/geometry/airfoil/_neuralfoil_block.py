@@ -260,6 +260,214 @@ def _outer_products(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.vecdot(x[:, :, None], y[:, None])
 
 
+class _DualVariable(NamedTuple):
+    """
+    Values [point, entry] in a `_DualSweep`, with their slopes [point, input, entry] as in `_Sweep`, and the changes of
+    both along some directions of the inputs: [direction, point, entry] and [direction, point, input, entry].
+    """
+
+    value: np.ndarray
+    slopes: np.ndarray
+    index: int
+    change: np.ndarray
+    slope_changes: np.ndarray
+
+
+class _DualSweep:
+    """
+    The computation of `_Sweep` in dual numbers: each number has its change along each of some `directions`
+    [direction, point, active input]. The slopes of the result then change by the second derivatives along the
+    directions, and `hessians()` gives the Hessian with its changes, the third derivatives along the directions: what
+    CasADi needs for a problem that constrains a derivative (such as a stability derivative), without the tensors of
+    `_Jet`, which grow with the cube of the number of active inputs.
+    """
+
+    has_third_derivatives = True
+    # The steps that `_Sweep` makes of the others
+    exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
+
+    def __init__(self, directions: np.ndarray, zero_rule=False):
+        self.directions = directions
+        self.steps: list = []
+        self.nbytes = 0
+        self.zero_rule = zero_rule  # As in `_Sweep`
+        self.only = slice(None)  # The directions that `_hessians()` carries back
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
+
+    def _add(self, value, slopes, change, slope_changes, pull_back, curvatures=()) -> _DualVariable:
+        """
+        As in `_Sweep`, but `pull_back(recorder, g, dg)` also turns the changes dg of the sensitivities, and each
+        curvature (c, dc, dx, ddx, dy, ddy) has the changes of c, dx and dy, too.
+        """
+        self.steps.append((pull_back, curvatures))
+        self.nbytes += slopes.nbytes + slope_changes.nbytes
+        return _DualVariable(value, slopes, len(self.steps) - 1, change, slope_changes)
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _DualVariable:
+        # The inputs are linear in the active inputs: their slopes do not change
+        change = (self.directions[:, :, None] @ slopes[None])[:, :, 0]
+        return self._add(value, slopes, change, np.zeros((len(change), *slopes.shape)), lambda s, g, dg: [])
+
+    def linear(self, x: _DualVariable, W: np.ndarray, b=0.0) -> _DualVariable:
+        m, i = self._multiply, x.index
+        return self._add(
+            m(x.value, W) + b,
+            m(x.slopes, W),
+            m(x.change, W),
+            m(x.slope_changes, W),
+            lambda s, g, dg: [(i, s._multiply(g, W.T), s._multiply(dg, W.T))],
+        )
+
+    def elementwise(self, x: _DualVariable, y, dy, ddy, dddy=None) -> _DualVariable:
+        t, i = self._times, x.index
+        ddy_dx = t(ddy, x.change)  # The changes of dy
+        slope_changes = t(x.slope_changes, dy[:, None]) + t(x.slopes[None], ddy_dx[:, :, None])
+        curvatures = []
+        if _any(ddy) or _any(dddy):
+            curvatures = [(ddy, t(dddy, x.change), x.slopes, x.slope_changes, x.slopes, x.slope_changes)]
+        return self._add(
+            y,
+            t(x.slopes, dy[:, None]),
+            t(x.change, dy),
+            slope_changes,
+            lambda s, g, dg: [(i, s._times(g, dy), s._times(dg, dy) + s._times(g, ddy_dx[s.only]))],
+            curvatures,
+        )
+
+    def multiply(self, x: _DualVariable, y: _DualVariable) -> _DualVariable:
+        t, v, w = self._times, x.value, y.value
+        slope_changes = t(x.slope_changes, w[:, None]) + t(x.slopes[None], y.change[:, :, None])
+        slope_changes += t(y.slope_changes, v[:, None]) + t(y.slopes[None], x.change[:, :, None])
+        return self._add(
+            t(v, w),
+            t(x.slopes, w[:, None]) + t(y.slopes, v[:, None]),
+            t(x.change, w) + t(v, y.change),
+            slope_changes,
+            lambda s, g, dg: [
+                (x.index, s._times(g, w), s._times(dg, w) + s._times(g, y.change[s.only])),
+                (y.index, s._times(g, v), s._times(dg, v) + s._times(g, x.change[s.only])),
+            ],
+            [
+                (1.0, 0.0, x.slopes, x.slope_changes, y.slopes, y.slope_changes),
+                (1.0, 0.0, y.slopes, y.slope_changes, x.slopes, x.slope_changes),
+            ],
+        )
+
+    def add(self, *terms: _DualVariable) -> _DualVariable:
+        indices = [x.index for x in terms]
+        return self._add(
+            sum(x.value for x in terms),
+            sum(x.slopes for x in terms),
+            sum(x.change for x in terms),
+            sum(x.slope_changes for x in terms),
+            lambda s, g, dg: [(i, g, dg) for i in indices],
+        )
+
+    def hessians(self, weights: list) -> list[tuple[np.ndarray, np.ndarray]]:
+        """
+        For each pair (g, j) of weights g [point, output] and a direction j: the Hessian [point, input, input] of the sum of
+        g times the last variable, and its change along direction j. Each goes back through the steps once, with the
+        changes along that direction only.
+        """
+        return [self._hessian(g, j) for g, j in weights]
+
+    def _hessian(self, g: np.ndarray, j: int) -> tuple[np.ndarray, np.ndarray]:
+        H = self._hessians(g, j)
+        if not self.zero_rule and not all(np.isfinite(h).all() for h in H):
+            self.zero_rule = True
+            H = self._hessians(g, j)
+        return H
+
+    def _hessians(self, g: np.ndarray, j: int) -> tuple[np.ndarray, np.ndarray]:
+        t, only = self._times, slice(j, j + 1)
+        self.only = only
+        outer = _outer_products
+        if self.zero_rule:
+            outer = lambda x, y: _block._matmul(x, np.swapaxes(y, 1, 2))  # noqa: E731
+        sensitivities: list[Any] = [(0.0, 0.0)] * (len(self.steps) - 1) + [(g, np.zeros((1, *g.shape)))]
+        H: Any = 0.0
+        dH: Any = 0.0
+        for pull_back, curvatures in reversed(self.steps):
+            g, dg = sensitivities.pop()
+            for i, g_i, dg_i in pull_back(self, g, dg):
+                sensitivities[i] = (sensitivities[i][0] + g_i, sensitivities[i][1] + dg_i)
+            for c, dc, dx, ddx, dy, ddy in curvatures:
+                dc, ddx, ddy = (x[only] if np.ndim(x) else x for x in (dc, ddx, ddy))
+                w, dw = t(g, c), t(dg, c) + t(g, dc)  # [point, entry], [1, point, entry]
+                w_dx = t(w[:, None], dx)
+                H = H + outer(w_dx, dy)
+                # The change of w * dx * dy, as one product: [d(w * dx), w * dx] times [dy, ddy]
+                n, a, e = dx.shape
+                left = np.concatenate([t(dw[:, :, None], dx) + t(w[:, None], ddx), w_dx[None]], axis=-1)
+                right = np.concatenate([dy[None], ddy], axis=-1)
+                dH = dH + outer(left.reshape(n, a, 2 * e), right.reshape(n, a, 2 * e))
+        self.only = slice(None)
+        return H, dH
+
+
+class _PartedSweep:
+    """
+    The jets of a block whose `_DualSweep` would keep more than `JETS_BYTES`, run in parts of points that keep no sweep:
+    `hessians()` runs each part again, the same steps for the same points, and frees it after its Hessians.
+    """
+
+    nbytes = 0
+
+    def __init__(
+        self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int, pressures: bool
+    ):
+        columns = np.frombuffer(X).reshape(N_COLUMNS, n)
+        self.parts = [slice(i, min(i + size, n)) for i in range(0, n, size)]
+        self.inputs = [np.ascontiguousarray(columns[:, part]).tobytes() for part in self.parts]
+        self.model_size, self.active, self.directions, self.pressures = model_size, active, directions, pressures
+        Y, J, dJ = zip(*(self._run(i)[0] for i in range(len(self.parts))))
+        self.outputs = np.concatenate(Y), np.concatenate(J), np.concatenate(dJ, axis=1)
+
+    def _run(self, i: int) -> tuple:
+        part = self.parts[i]
+        directions = np.ascontiguousarray(self.directions[:, part])
+        recorder = functools.partial(_DualSweep, directions)
+        outputs, sweep = _run(
+            self.inputs[i],
+            part.stop - part.start,
+            self.model_size,
+            self.active,
+            recorder=recorder,
+            pressures=self.pressures,
+        )
+        return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
+
+    def hessians(self, weights: list) -> list[tuple[np.ndarray, np.ndarray]]:
+        """As `_DualSweep.hessians()`."""
+        results: list[list] = [[] for _ in weights]
+        for i, part in enumerate(self.parts):
+            _, sweep = self._run(i)
+            for result, H in zip(results, sweep.hessians([(g[part], j) for g, j in weights])):
+                result.append(H)
+        return [(np.concatenate([H for H, _ in r]), np.concatenate([dH for _, dH in r])) for r in results]
+
+
+# The most memory that the sweep of one block's jets keeps, about a laptop's share: above it, `_PartedSweep`
+JETS_BYTES = 2**28
+
+
+@functools.cache
+def _slope_bytes(model_size: str, pressures: bool) -> int:
+    """The memory of the slopes that a `_Sweep` keeps, for one point and one active input: from a run of one point."""
+    X = np.zeros((N_COLUMNS, 1))
+    X[16:23, 0] = [0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., the Reynolds number, ...)
+    with np.errstate(all="ignore"):
+        _, sweep = _run(X.tobytes(), 1, model_size, (18,), pressures=pressures)
+    return sweep.nbytes
+
+
 class _JetVariable(NamedTuple):
     """
     Values [point, entry] in a `_Jet`, with their derivatives of order 1 to 3 along the active inputs: [input, point, entry],
@@ -483,11 +691,11 @@ def _run(
     active: tuple,
     recorder: Callable[..., Any] = _Sweep,
     pressures: bool = True,
-) -> tuple[_Variable, _Sweep]:
+) -> tuple[Any, Any]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
     `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
-    (1 to 3) along one. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
+    (1 to 3) along one; with `_DualSweep`, the changes of the slopes along its directions. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
     outputs, s = _record(X, n, model_size, active, recorder(), pressures)
@@ -543,9 +751,13 @@ class _NeuralFoil(NamedTuple):
     """NeuralFoil of one model size, as a model for `aerosandbox.optimization._block`."""
 
     model_size: str
+    # Whether "Cpmin" and "Cp_crest" are computed (else they are 0): only the transonic model reads them
+    pressures: bool = True
     name = "neuralfoil"
     n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
-    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better
+    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. The
+    # jets (`jets()`) take less time than both, except for few active inputs and many directions: see
+    # `aerosandbox.optimization._block._uses_jets()`.
     max_active = 6
 
     @property
@@ -553,17 +765,30 @@ class _NeuralFoil(NamedTuple):
         return N_POINTS
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple[_Variable, _Sweep]:
-        return _run(X, n, self.model_size, active)
+        return _run(X, n, self.model_size, active, pressures=self.pressures)
 
     def formulas(self, columns: list) -> cas.MX:
-        return _get_formulas(columns, self.model_size)
+        return _get_formulas(columns, self.model_size, self.pressures)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
         """The outputs [point, output] and their derivatives [point, input, ..., input, output] up to the third order."""
-        (Y, D1, D2, D3), _ = _run(X, n, self.model_size, active, recorder=_Jet)
+        (Y, D1, D2, D3), _ = _run(X, n, self.model_size, active, recorder=_Jet, pressures=self.pressures)
         c = _combinations(len(active))
         D2, D3 = D2[c.pair], D3[c.triple]  # [input, ..., point, output]
         return Y, *(np.moveaxis(D, -2, 0) for D in (D1, D2, D3))
+
+    def jets(self, X: bytes, n: int, active: tuple, directions: np.ndarray) -> tuple:
+        """
+        The outputs [point, output], their slopes [point, input, output] and the changes of these along the `directions`
+        [direction, point, active input], [direction, point, input, output], with the sweep for `hessians()`.
+        """
+        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _slope_bytes(self.model_size, self.pressures))
+        if size < n:
+            sweep = _PartedSweep(X, n, self.model_size, active, directions, max(size, 1), self.pressures)
+            return sweep.outputs, sweep
+        recorder = functools.partial(_DualSweep, directions)
+        outputs, sweep = _run(X, n, self.model_size, active, recorder=recorder, pressures=self.pressures)
+        return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
 
 
 def is_in_graph(expression: cas.MX) -> bool:
@@ -592,34 +817,36 @@ def _blend(columns: list) -> list:
     return [x + fraction * d for x, d in zip(columns[:N_INPUTS], directions)]
 
 
-def _get_formulas(inputs: list, model_size: str) -> cas.MX:
-    """Return the outputs [point, output] as a graph of NeuralFoil's own formulas."""
+def _get_formulas(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
+    """Return the outputs [point, output] as a graph of NeuralFoil's own formulas. Without `pressures`, as `_run()`."""
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil(_blend([anp.adopt(x) for x in inputs]), model_size)
-    return cas.horzcat(*[cas.vec(aero[key]) for key in OUTPUTS])
+    aero = _evaluate_neuralfoil(_blend([anp.adopt(x) for x in inputs]), model_size, pressures)
+    zero = cas.MX(cas.vec(aero["CL"]).shape[0], 1)
+    return cas.horzcat(*[cas.vec(aero[key]) if key in aero else zero for key in OUTPUTS])
 
 
-def _to_graph(inputs: list, model_size: str) -> cas.MX:
+def _to_graph(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
     if not is_in_optimization(inputs):
-        return _get_formulas(inputs, model_size)
-    return _block.apply(_NeuralFoil(model_size), inputs)
+        return _get_formulas(inputs, model_size, pressures)
+    return _block.apply(_NeuralFoil(model_size, pressures), inputs)
 
 
-def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
+def _to_numbers(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
     X = np.stack(np.broadcast_arrays(*[np.ravel(x) for x in inputs])).astype(float)
-    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=())
+    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=(), pressures=pressures)
     return Y
 
 
-def _to_formula(inputs: list, model_size: str) -> np.ndarray:
+def _to_formula(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil(_blend(inputs), model_size)
-    return anp.stack([anp.reshape(aero[key], -1) for key in OUTPUTS], axis=1)
+    aero = _evaluate_neuralfoil(_blend(inputs), model_size, pressures)
+    zero = 0 * anp.reshape(aero["CL"], -1)
+    return anp.stack([anp.reshape(aero[key], -1) if key in aero else zero for key in OUTPUTS], axis=1)
 
 
-def _forward(inputs: list, model_size: str):
+def _forward(inputs: list, model_size: str, pressures: bool = True):
     """The outputs for numbers with derivatives (see `aerosandbox.numpy._dual`): the slopes of the block along them."""
     from aerosandbox.numpy._dual import Dual, values
 
@@ -636,7 +863,7 @@ def _forward(inputs: list, model_size: str):
         part = slice(i, i + N_POINTS)
         X_part = np.ascontiguousarray(X[:, part])
         (Y[part], J, *_), _ = _run(
-            X_part.tobytes(), X_part.shape[1], model_size, active
+            X_part.tobytes(), X_part.shape[1], model_size, active, pressures=pressures
         )
         dY[:, part] = np.einsum("pao,kap->kpo", J, T[:, :, part])
     return Dual(Y, dY)
@@ -646,16 +873,16 @@ _neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula, _forw
 
 
 def evaluate_neuralfoil_fast(
-    inputs: list, model_size: str, fraction=0.0, directions: list | None = None
+    inputs: list, model_size: str, fraction=0.0, directions: list | None = None, pressures: bool = True
 ) -> dict:
     """
     See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`.
 
     The inputs of NeuralFoil are `inputs[i] + fraction * directions[i]`, where `directions` are numbers, for the first
-    ones of the inputs.
+    ones of the inputs. Without `pressures`, "Cpmin" and "Cp_crest" are 0, which saves time.
     """
     directions = [*(directions or []), *[0.0] * (N_INPUTS - len(directions or []))]
     inputs = [*inputs, fraction, *directions]
-    Y = _neuralfoil(inputs, model_size)
+    Y = _neuralfoil(inputs, model_size, pressures)
     is_scalar = all(np.ndim(x) == 0 for x in inputs)
     return {key: Y[0, i] if is_scalar else Y[:, i] for i, key in enumerate(OUTPUTS)}
