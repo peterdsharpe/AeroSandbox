@@ -4,7 +4,7 @@ from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -108,6 +108,16 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "_halves", "_joints", "_left_wake_vertices", "_panels_per_strip", "_right_wake_vertices", "_strip_centers",
+        "_strip_nodes", "_strips", "_turned_over", "_wing_indices", "areas", "back_left_vertices", "back_right_vertices",
+        "collocation_points", "control_surface_deflections", "force_body", "force_geometry", "force_wind",
+        "forces_geometry", "freestream_velocities", "front_left_vertices", "front_right_vertices", "is_trailing_edge",
+        "left_vortex_vertices", "moment_body", "moment_geometry", "moment_wind", "moments_geometry",
+        "normal_directions", "right_vortex_vertices", "steady_freestream_direction", "steady_freestream_velocity",
+        "streamlines", "vortex_bound_leg", "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
@@ -542,6 +552,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.back_right_vertices = back_right_vertices
         self.front_right_vertices = front_right_vertices
         self.is_trailing_edge = is_trailing_edge
+        if np.library_of(normal_directions) in ("torch", "jax"):
+            # Zeros of NumPy where nothing deflects: in the library of the geometry, as the other results
+            control_surface_deflections = convert_like(
+                control_surface_deflections, normal_directions
+            )
         self.control_surface_deflections = control_surface_deflections
         self.normal_directions = normal_directions
         self.areas = areas

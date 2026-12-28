@@ -3,6 +3,7 @@ from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
     _unexpected_arguments_error,
+    _user_stacklevel,
 )
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
@@ -208,7 +209,7 @@ class Wing(AeroSandboxObject):
 
             warnings.warn(
                 "The `xyz_le` input for Wing is pending deprecation and will be removed in a future version. Use Wing().translate(xyz) instead.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             xyz_le = kwargs.pop("xyz_le")
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
@@ -226,7 +227,7 @@ class Wing(AeroSandboxObject):
                 warnings.warn(
                     f"Control surfaces extend from their cross-section to the next one. So, these have no effect, since only "
                     f"the last cross-section of the wing '{name}' has them: {sorted(without_effect)}.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
     # Objects from old files don't have these
@@ -3556,7 +3557,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "An airfoil is not specified for WingXSec. Defaulting to NACA 0012.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             airfoil = Airfoil("naca0012")
         if control_surfaces is None:
@@ -3582,7 +3583,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "DEPRECATED: Define control surfaces using the `control_surfaces` parameter, which takes in a list of asb.ControlSurface objects.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             control_surface_is_symmetric = deprecated_kwargs.pop(
                 "control_surface_is_symmetric", True

@@ -1,5 +1,5 @@
 import copy
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere._isa_atmo_functions import (
     altitude_from_density_isa,
@@ -95,7 +95,7 @@ class Atmosphere(AeroSandboxObject):
                     f"The atmosphere model is only valid from {lower / 1e3:g} to {upper / 1e3:g} km, but got "
                     f"altitudes from {np.min(values) / 1e3:g} to {np.max(values) / 1e3:g} km. "
                     "Outside of this range, the results are extrapolated.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
     def __repr__(self) -> str:
