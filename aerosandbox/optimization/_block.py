@@ -527,8 +527,10 @@ def _uses_jets(block: _Block) -> bool:
     """
     Whether the contractions of a block take the model's jets, rather than its tensors. For k directions, the jets cost
     about k + 1 runs; the tensors one run with all C(a + 3, 3) derivatives up to the third of a active inputs. With
-    NeuralFoil (10 to 300 points, 1 to 6 active inputs, 1 to 5 directions), the jets took less time where
-    C(a + 3, 3) > 6 (k + 1), and the tensors elsewhere.
+    NeuralFoil's "xsmall" model (10 to 300 points, 1 to 6 active inputs, 1 to 5 directions), the jets took less time
+    where C(a + 3, 3) > 6 (k + 1), and the tensors elsewhere. Larger models favor the jets more (on "medium", the jets
+    were up to 1.5 times as fast where this picks the tensors), so the rule never picks the slower of the two by more
+    than that, and the tensors are the path from before the jets.
     """
     _, model, active = block.key
     if not hasattr(model, "jets"):
