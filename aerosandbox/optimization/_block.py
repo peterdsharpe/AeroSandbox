@@ -13,6 +13,10 @@ A model is hashable, and has:
   the sum of g * Y, for g [point, output], and `sweep.nbytes` the memory that the sweep keeps;
 - `tensors(X: bytes, n: int, active: tuple) -> (Y, D1, D2, D3)`, optionally: the outputs, and their derivatives
   [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
+- `jets(X: bytes, n: int, active: tuple, directions) -> ((Y, J, dJ), sweep)`, optionally, and used instead of the tensors:
+  Y and J with the changes dJ [direction, point, active input, output] of J along `directions` [direction, point, active
+  input], and `sweep.hessians(g)`, the Hessian of the sum of g * Y with its changes along them [direction, point, active
+  input, active input]: the third derivatives along only the directions that CasADi asks for;
 - `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
   outputs as a graph of CasADi, from one column per input. It may raise an error instead.
 """
@@ -66,6 +70,7 @@ class _NewestRuns(threading.local):
         self.results = {}
         self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
+        self.jets = {}  # Of `model.jets()`, for their arguments. Only the last few.
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
         """
@@ -89,6 +94,16 @@ class _NewestRuns(threading.local):
                 tensors[key] = model.tensors(X, n, active)
             self.with_tensors.add(key[1:])
         return tensors[key]
+
+    def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
+        """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
+        jets, key = self.jets, (X, directions.tobytes(), n, model, active)
+        if key not in jets:
+            while jets and (len(jets) >= 8 or sum(sweep.nbytes for _, sweep in jets.values()) > 5e8):
+                del jets[next(iter(jets))]
+            with np.errstate(all="ignore"):
+                jets[key] = model.jets(X, n, active, directions)
+        return jets[key]
 
     def _free_memory(self):
         """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
@@ -120,6 +135,7 @@ def forget_runs():
     newest_runs.results.clear()
     newest_runs.tensors.clear()
     newest_runs.with_tensors.clear()
+    newest_runs.jets.clear()
 
 
 def has_callbacks(expression: cas.MX) -> bool:
@@ -351,7 +367,7 @@ class _Contraction(cas.Callback):
         limit = getattr(model, "max_active", None)
         has_tensors = hasattr(model, "tensors") and (limit is None or len(active) <= limit)
         sparsities = [reference.sparsity_out(i) for i in range(reference.n_out())]
-        if block.is_gradient or not has_tensors or not all(s.is_dense() or s.nnz() == 0 for s in sparsities):
+        if block.is_gradient or not (has_tensors or hasattr(model, "jets")) or not all(s.is_dense() or s.nnz() == 0 for s in sparsities):
             return reference
         contractions = block.__dict__.setdefault("_contractions", {})  # They stay alive with the block, as CasADi needs
         if (name, kind) not in contractions:
@@ -361,6 +377,8 @@ class _Contraction(cas.Callback):
     def __init__(self, name, reference: cas.Function, block: "_Block", kind: str):
         super().__init__()
         self.reference, self.block, self.kind = reference, block, kind
+        # The model's jets along the directions dX take less time than its tensors, already for one active input
+        self.uses_jets = hasattr(block.key[1], "jets")
         self.construct(name)
         _live[hash(self)] = self
 
@@ -399,8 +417,6 @@ class _Contraction(cas.Callback):
     def eval_buffer(self, arg, res):
         n, model, active = self.block.key
         n_in, n_out, k, a = model.n_inputs, model.n_outputs, self.block.n_directions, list(active)
-        _, D1, D2, D3 = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
-
         def read(i, *shape, size=n_in):
             """Input i as [point, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
             if arg[i] is None:
@@ -420,44 +436,87 @@ class _Contraction(cas.Callback):
 
         dX = read(2, k)  # [point, direction, active input]
         with np.errstate(all="ignore"):
-            if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
-                m = self.reference.sparsity_in(4).size2() // n_in
-                fX, fdX = read(4, m), read(6, m, k)
-                D2_fX = _by(D2, fX)  # [point, change, input, output]
-                results = [
-                    _matmul(dX[:, None], D2_fX) + _matmul(fdX.reshape(n, m * k, -1), D1).reshape(n, m, k, -1)
-                ]
-            elif self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
-                v = self.reference.sparsity_in(4).size2() // (k * n_out)
-                g = read_weights(4, v, k)
-                g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
-                results = [
-                    place(_against(g_dX, D2)),
-                    None,
-                    place(_against(g, D1)),
-                ]
-            else:  # Inputs: those of the reverse, its outputs, and the changes of its inputs
-                v = self.reference.sparsity_in(4).size2() // (k * n_out)
-                m = self.reference.sparsity_in(8).size2() // n_in
-                g, fX = read_weights(4, v, k), read(8, m)
-                fdX, fg = read(10, m, k), read_weights(12, m, v, k)
-                # As products of matrices for each point, the small axes first
-                g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
-                changes = np.swapaxes(dX, 1, 2)[:, None, None] @ fg
-                changes += np.swapaxes(fdX, 2, 3)[:, :, None] @ g[:, None]
-                faX = _against(changes, D2)
-                n_active = len(active)
-                D3_g_dX = _against(g_dX, D3.reshape(n, n_active**2, *D3.shape[3:]))
-                D3_g_dX = D3_g_dX.reshape(n, v, n_active, n_active)  # [point, weight, input, input]
-                faX += np.transpose(_matmul(D3_g_dX, np.swapaxes(fX, 1, 2)[:, None]), (0, 3, 1, 2))
-                D2_fX = _by(D2, fX)
-                fadX = _against(fg, D1)
-                fadX += _matmul(g.reshape(n, 1, v * k, -1), np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
-                results = [place(faX), None, place(fadX)]
+            if self.uses_jets:
+                results = self._from_jets(arg, read, read_weights, place, dX)
+            else:
+                results = self._from_tensors(arg, read, read_weights, place, dX)
         for buffer, result in zip(res, results):
             if buffer is not None and result is not None:  # (CasADi asks for some outputs only.)
                 np.frombuffer(buffer)[:] = result.reshape(n, -1).T.ravel()
         return 0
+
+    def _from_jets(self, arg, read, read_weights, place, dX) -> list:
+        """
+        The results from the model's jets: its slopes J [point, input, output], their changes dJ along the directions dX
+        [direction, point, input, output], and the Hessians of weighted sums of the outputs with their changes along dX,
+        the third derivatives, which only the forward of a reverse needs.
+        """
+        n, model, active = self.block.key
+        n_in, n_out, k = model.n_inputs, model.n_outputs, self.block.n_directions
+        directions = np.ascontiguousarray(np.swapaxes(dX, 0, 1))
+        (_, J, dJ), sweep = newest_runs.get_jets(bytes(arg[0]), directions, n, model, active)
+        if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
+            m = self.reference.sparsity_in(4).size2() // n_in
+            fX, fdX = read(4, m), read(6, m, k)
+            changes = _matmul(fdX.reshape(n, m * k, -1), J).reshape(n, m, k, -1)
+            return [_einsum("nma,knao->nmko", fX, dJ) + changes]
+        v = self.reference.sparsity_in(4).size2() // (k * n_out)
+        g = read_weights(4, v, k)  # [point, weight, direction, output]
+        if self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
+            return [place(_einsum("nvko,knao->nva", g, dJ)), None, place(_against(g, J))]
+        # Inputs: those of the reverse, its outputs, and the changes of its inputs
+        m = self.reference.sparsity_in(8).size2() // n_in
+        fX, fdX, fg = read(8, m), read(10, m, k), read_weights(12, m, v, k)
+        H = np.empty((n, v, k, len(active), len(active)))  # Of the weights g, and their changes along dX
+        dH = np.zeros((n, v, len(active), len(active)))
+        for i, j in itertools.product(range(v), range(k)):
+            H[:, i, j], changes = sweep.hessians(np.ascontiguousarray(g[:, i, j]))
+            dH[:, i] += changes[j]
+        faX = _einsum("nmvko,knao->nmva", fg, dJ) + _einsum("nvkab,nmkb->nmva", H, fdX)
+        faX += _einsum("nvab,nmb->nmva", dH, fX)
+        fadX = _against(fg, J) + _einsum("nvkab,nmb->nmvka", H, fX)
+        return [place(faX), None, place(fadX)]
+
+    def _from_tensors(self, arg, read, read_weights, place, dX) -> list:
+        """The results from the model's tensors D1, D2, D3 [point, input, ..., input, output]."""
+        n, model, active = self.block.key
+        n_in, n_out, k = model.n_inputs, model.n_outputs, self.block.n_directions
+        _, D1, D2, D3 = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+        if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
+            m = self.reference.sparsity_in(4).size2() // n_in
+            fX, fdX = read(4, m), read(6, m, k)
+            D2_fX = _by(D2, fX)  # [point, change, input, output]
+            results = [
+                _matmul(dX[:, None], D2_fX) + _matmul(fdX.reshape(n, m * k, -1), D1).reshape(n, m, k, -1)
+            ]
+        elif self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
+            v = self.reference.sparsity_in(4).size2() // (k * n_out)
+            g = read_weights(4, v, k)
+            g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
+            results = [
+                place(_against(g_dX, D2)),
+                None,
+                place(_against(g, D1)),
+            ]
+        else:  # Inputs: those of the reverse, its outputs, and the changes of its inputs
+            v = self.reference.sparsity_in(4).size2() // (k * n_out)
+            m = self.reference.sparsity_in(8).size2() // n_in
+            g, fX = read_weights(4, v, k), read(8, m)
+            fdX, fg = read(10, m, k), read_weights(12, m, v, k)
+            # As products of matrices for each point, the small axes first
+            g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
+            changes = np.swapaxes(dX, 1, 2)[:, None, None] @ fg
+            changes += np.swapaxes(fdX, 2, 3)[:, :, None] @ g[:, None]
+            faX = _against(changes, D2)
+            n_active = len(active)
+            D3_g_dX = _against(g_dX, D3.reshape(n, n_active**2, *D3.shape[3:]))
+            D3_g_dX = D3_g_dX.reshape(n, v, n_active, n_active)  # [point, weight, input, input]
+            faX += np.transpose(_matmul(D3_g_dX, np.swapaxes(fX, 1, 2)[:, None]), (0, 3, 1, 2))
+            D2_fX = _by(D2, fX)
+            fadX = _against(fg, D1)
+            fadX += _matmul(g.reshape(n, 1, v * k, -1), np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
+            results = [place(faX), None, place(fadX)]
+        return results
 
 
 def _by(D: np.ndarray, x: np.ndarray) -> np.ndarray:
