@@ -950,11 +950,11 @@ class KulfanAirfoil(Airfoil):
             )
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
             if self._blend is None:
-                nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)
+                nf_aero |= evaluate_neuralfoil_fast(inputs, model_size, pressures=include_boundary_layer)
             else:
                 fraction, start, change = self._blend
                 nf_aero |= evaluate_neuralfoil_fast(
-                    [*start, *inputs[18:]], model_size, fraction, change
+                    [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
 
         CL = nf_aero["CL"]

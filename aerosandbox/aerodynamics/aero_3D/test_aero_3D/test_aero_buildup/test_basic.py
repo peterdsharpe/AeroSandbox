@@ -2086,9 +2086,9 @@ def test_many_operating_points(monkeypatch):
     original = _neuralfoil_block._run
     cases = []
 
-    def counted(X, n, *args):
+    def counted(X, n, *args, **kwargs):
         cases.append(n)
-        return original(X, n, *args)
+        return original(X, n, *args, **kwargs)
 
     monkeypatch.setattr(_neuralfoil_block, "_run", counted)
 
