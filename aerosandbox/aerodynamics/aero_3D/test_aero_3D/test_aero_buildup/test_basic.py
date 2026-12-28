@@ -216,6 +216,43 @@ def test_symmetric_wing_drawn_any_way():
     assert np.sign(CY[1] - CY[0]) == np.sign(CY[2] - CY[1])
 
 
+def test_symmetric_wing_drawn_any_way_with_a_tail_and_a_fin():
+    """
+    A symmetric wing with dihedral, twist, camber and a flap, behind which are a tail and a fin, gives the same six
+    coefficients drawn from its root or from its tip, on the right side or on the left, in sideslip and in roll and yaw
+    rates: the wake joins the same halves, and the tail and the fin see the same downwash and sidewash. The reference
+    lengths are given, so that the test is of the analysis alone.
+    """
+    wing_airfoil, tail_airfoil = asb.Airfoil("naca2412"), asb.Airfoil("naca0010")
+
+    def run(side, order):
+        points = [([0, 0.1, 0], 1.0, 2), ([0.15, 2.0, 0.15], 0.8, 0), ([0.3, 4.0, 0.4], 0.5, -2)]
+        xsecs = [
+            asb.WingXSec(xyz_le=[x, side * y, z], chord=chord, twist_deg=twist, airfoil=wing_airfoil)
+            for (x, y, z), chord, twist in points
+        ]
+        # A control surface belongs to the cross-section where its section starts
+        xsecs[0 if order == 1 else 1].control_surfaces = [asb.ControlSurface(deflection_deg=5)]
+        tail = [asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=tail_airfoil) for xyz, chord in [([4, 0, 0.5], 0.6), ([4.2, 1.2, 0.5], 0.4)]]
+        fin = [asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=tail_airfoil) for xyz, chord in [([3.9, 0, 0], 0.7), ([4.2, 0, 1.0], 0.45)]]
+        return asb.AeroBuildup(
+            asb.Airplane(
+                wings=[asb.Wing(symmetric=True, xsecs=xsecs[::order]), asb.Wing(symmetric=True, xsecs=tail), asb.Wing(xsecs=fin)],
+                xyz_ref=[0.3, 0, 0],
+                s_ref=3.0,
+                c_ref=0.8,
+                b_ref=8.2,
+            ),
+            asb.OperatingPoint(velocity=25, alpha_deg=4, beta_deg=3, p=0.2, r=0.1),
+        ).run()  # fmt: skip
+
+    right = run(1, 1)
+    for side, order in [(1, -1), (-1, 1), (-1, -1)]:
+        drawn = run(side, order)
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert drawn[key] == pytest.approx(right[key], rel=1e-9), (side, order, key)
+
+
 def test_symmetric_wing_whose_halves_overlap_at_the_root():
     """
     A V whose halves overlap at the root by d = 3% of the chord acts as one wing, as halves that overlap are no gap
