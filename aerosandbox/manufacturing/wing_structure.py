@@ -435,7 +435,7 @@ def _rotation_frame(origin, axes):
 
     from aerosandbox.geometry.parts import Frame
 
-    turn = Rotation.from_matrix(axes).as_rotvec()
+    turn = Rotation.from_matrix(onp.array(axes, dtype=float)).as_rotvec()  # A copy: SciPy 1.15 refuses read-only arrays
     angle = float(onp.linalg.norm(turn))
     if angle < 1e-15:
         return Frame(xyz=tuple(float(x) for x in origin))
