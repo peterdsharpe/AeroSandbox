@@ -276,7 +276,7 @@ _lattice_factor = _rudder_effect(asb.VortexLatticeMethod) / _lifting_line
 Each section takes its lift from its airfoil, corrected by a quick lifting line of the wakes, not from a solution over the whole surface. This is why it is fast, and where most of its limits come from:
 
 - **Give a wing a few sections** if it has twist, taper, or flaps on a part of its span. Within a section, the distribution of the lift is not computed.
-- **Check chords that narrow and widen again along the span with another method,** such as [a lifting line or a vortex lattice](vortex-lattice-and-lifting-lines.qmd). On such a wing, the span efficiency is right, but the load of each section stays near that of a wing without the narrow part.
+- **Check chords that narrow and widen again along the span with another method,** such as [a lifting line or a vortex lattice](vortex-lattice-and-lifting-lines.qmd). On such a wing, the span efficiency is right, but each section's load follows its own chord too closely, as in strip theory: on a real wing, the load evens out along the span.
 - **Pitch damping of swept wings** (`Cmq`) comes out too large, by up to 16% at an aspect ratio of 4 and 40° of sweep.
 - **Draw wings through the fuselage**, to the middle of the airplane. With a gap, the static margin can be wrong by 10% of the chord or more.
 - **Trim a swept flying wing with two methods.** The pitching moment of flaps and elevons on swept wings is inaccurate here, most of all if they are close to the root. A vortex lattice is better at that, but it leaves out the friction that matters on small wings. [Center of gravity of a flying wing](../examples/flying-wing.qmd) compares the methods.
