@@ -2914,3 +2914,40 @@ def test_wing_in_a_slipstream():
     assert np.sum(lift[in_stream]) > 1.2 * np.sum(lift_without[in_stream])
     assert np.max(lift[in_stream]) > 5 * np.max(lift_without[in_stream])  # Of the swirl
     assert lift[y < -0.6] == pytest.approx(lift_without[y < -0.6], rel=0.01)
+
+
+def test_symmetric_wing_drawn_on_either_side_with_a_tail():
+    """
+    With a tail and a fin, whose strips meet the wing's wake, a symmetric wing still gives the same results drawn on the
+    right or the left, from its root or from its tip, with the airplane's default references: the wake bridges the gap
+    between the two roots, the ends nearer the plane of symmetry. (Before, a wing drawn on the left gave Cm -0.488
+    instead of -0.313: its wake took the tip for the root.)
+    """
+    tail_airfoil = asb.Airfoil("naca0010")
+
+    def run(side, order):
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec([4.0, 0, 0.5], 0.6, airfoil=tail_airfoil),
+                asb.WingXSec([4.2, 1.2, 0.5], 0.4, airfoil=tail_airfoil),
+            ],
+        )
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec([3.9, 0, 0], 0.7, airfoil=tail_airfoil),
+                asb.WingXSec([4.2, 0, 1.0], 0.45, airfoil=tail_airfoil),
+            ]
+        )
+        airplane = asb.Airplane(wings=[make_symmetric_wing(side, order), tail, fin], xyz_ref=[0.3, 0, 0])
+        return asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=25, alpha_deg=4, beta_deg=3, p=0.2, r=0.1)
+        ).run_with_stability_derivatives()
+
+    right = run(1, 1)
+    keys = [key for key, value in right.items() if key[0] == "C" and np.size(value) == 1]
+    assert len(keys) >= 6
+    for side, order in [(-1, 1), (1, -1), (-1, -1)]:
+        drawn = run(side, order)
+        for key in keys:
+            assert drawn[key] == pytest.approx(right[key], rel=1e-9, abs=1e-12), (side, order, key)
