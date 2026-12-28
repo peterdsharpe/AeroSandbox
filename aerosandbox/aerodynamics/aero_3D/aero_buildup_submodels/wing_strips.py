@@ -584,11 +584,11 @@ class WingStrips:
                 for x in into[m] + out_of[m]:
                     if x not in on_path:
                         weight = weight * (1 - links[x][2])
-            joint = {key: wing_properties[members[0]][key] for key in ("quarter_chords", "chords", "sectional_areas", "sectional_MACs")}
+            joint = {key: wing_properties[members[0]][key] for key in ("quarter_chords", "leading_edges", "chords", "sectional_areas", "sectional_MACs")}
             for x in path:
                 p, reverse = wing_properties[links[x][1]], links[x][3]
                 order = (lambda a: a[::-1]) if reverse else (lambda a: a)
-                joint = {key: np.concatenate([joint[key], order(p[key])[1:]], axis=0) for key in ("quarter_chords", "chords")} | {
+                joint = {key: np.concatenate([joint[key], order(p[key])[1:]], axis=0) for key in ("quarter_chords", "leading_edges", "chords")} | {
                     key: np.concatenate([joint[key], order(p[key])]) for key in ("sectional_areas", "sectional_MACs")
                 }
             both = _pair_properties([joint, joint])
@@ -624,6 +624,7 @@ class WingStrips:
         has_two_halves = _two_halves(wing)
         frames = wing._compute_frames()  # Once per wing: all that follows uses these
         quarter_chords = wing._compute_points(0.25, frames=frames)
+        leading_edges = stack_attribute(wing.xsecs, "xyz_le")
         chords = stack_attribute(wing.xsecs, "chord")
         end_chords = [chords[0], chords[-1]]
         sweep_of = lambda root, tip: np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
@@ -673,7 +674,7 @@ class WingStrips:
         half_area = np.sum(sectional_areas)
         # The gap at the root of a symmetric wing (`_root_gap`)
         tolerance = _tolerance(chords)
-        span_inboard_to_YZ_plane = _root_gap(quarter_chords[:, 1]) if wing.symmetric else 0
+        span_inboard_to_YZ_plane = _root_gap(leading_edges[:, 1]) if wing.symmetric else 0
         wing_MAC = np.sum(wing._get_sectional_MACs() * sectional_areas) / half_area
         area_inboard_to_YZ_plane = span_inboard_to_YZ_plane * wing_MAC
 
@@ -802,6 +803,7 @@ class WingStrips:
             "positions": positions,
             "chords": chords,
             "quarter_chords": quarter_chords,
+            "leading_edges": leading_edges,
             "frames": frames,
             # The indices of the sections that have a span
             "sections": np.array(
@@ -873,11 +875,13 @@ def _two_halves(wing: Wing) -> bool | Array:
 
 def _root_gap(y: Array) -> Scalar:
     """
-    The gap at the root of a symmetric wing (or of a half given apart), from the y of its cross-sections: the root's
-    distance from the plane of symmetry, outward, so negative where the two halves overlap (Peter Sharpe's rule,
-    2026-12-27: by the root's y, with no minimum of |y|, whose kink an optimizer would meet). The root is the end nearer
-    the plane, and outward is the side of the other end: from the geometry's values (of an optimization, at its initial
-    guess), held, so that a wing drawn from its tip or on the left side has the same gap.
+    The gap at the root of a symmetric wing (or of a half given apart), from the y of its cross-sections' leading edges:
+    the root's distance from the plane of symmetry, outward, so negative where the two halves overlap (Peter Sharpe's
+    rule, 2026-12-27: by the root's y, with no minimum of |y|, whose kink an optimizer would meet). The root is the end
+    nearer the plane, and outward is the side of the other end: from the geometry's values (of an optimization, at its
+    initial guess), held, so that a wing drawn from its tip or on the left side has the same gap. The leading edge is
+    where the root is placed, and where the wake decides whether the halves join (`trefftz_wake._junctions`); the
+    quarter chord of a twisted root swings sideways off the plane where dihedral tilts the axis of the twist.
     """
     first, last = y[0], y[-1]
     root_is_first = hold(
@@ -920,7 +924,7 @@ def _root_on_plane(wing: Wing, p: dict) -> bool:
 def _half(p: dict, from_last: bool) -> dict:
     """The arrays of a wing on one side (`WingStrips._get_wing_properties`) as a half of a wing, from its root to its tip."""
     order = (lambda a: a[::-1]) if from_last else (lambda a: a)
-    return {key: order(p[key]) for key in ("quarter_chords", "chords", "sectional_areas", "sectional_MACs")}
+    return {key: order(p[key]) for key in ("quarter_chords", "leading_edges", "chords", "sectional_areas", "sectional_MACs")}
 
 
 def _pair_properties(halves: list[dict]) -> dict:
@@ -939,7 +943,7 @@ def _pair_properties(halves: list[dict]) -> dict:
     half_spans = [np.sum(u) for u in unfolded]
     half_span = sum(half_spans) / 2  # Of a mean half
     cos_squared_dihedral = sum(np.sum(w**2 / nonzero(u)) for w, u in zip(widths, unfolded)) / sum(half_spans)
-    gaps = [_root_gap(h["quarter_chords"][:, 1]) for h in halves]  # Each half's, as above
+    gaps = [_root_gap(h["leading_edges"][:, 1]) for h in halves]  # Each half's, as above
     areas = [np.sum(h["sectional_areas"]) for h in halves]
     MAC = sum(np.sum(h["sectional_MACs"] * h["sectional_areas"]) for h in halves) / sum(areas)
     relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
