@@ -470,6 +470,42 @@ def test_projections_of_an_elliptic_cylinder(direction):
         assert fuselage.area_projected(type) == pytest.approx(hull.volume, rel=1e-3)
 
 
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_projected_area_is_smooth_where_the_largest_end_switches(library, request):
+    """
+    Of a tilted fuselage, whose last cross-section grows past the first: the end that faces the plane is a smooth
+    maximum of their projections, not the largest, which an optimizer would meet as a kink (Peter Sharpe's rule,
+    2026-12-27). The slope is the same on both sides, and equals central differences in each library. (The maximum gave
+    0.707 and 1.596.)
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    def area_projected(r):
+        xsecs = make_cylinder([1, 0, 1]).xsecs
+        last = xsecs[-1]
+        xsecs[-1] = asb.FuselageXSec(xyz_c=last.xyz_c, xyz_normal=last.xyz_normal, radius=0.2 + r)
+        return asb.Fuselage(xsecs=xsecs).area_projected()
+
+    like = None
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        like = torch.tensor(0.0, dtype=torch.float64)
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        like = jax.numpy.asarray(0.0)
+    h = 1e-7
+    slopes = []
+    for r in (-1e-5, 0.0, 1e-5):
+        difference = (area_projected(r + h) - area_projected(r - h)) / (2 * h)
+        slope = float(np.get_value(gradient_of(area_projected, r, like=like)))
+        assert slope == pytest.approx(difference, rel=1e-5)
+        slopes.append(slope)
+    assert slopes[0] == pytest.approx(slopes[2], rel=1e-2)
+
+
 def test_projected_area_of_a_cone():
     """From the front or from the back, with the centroid at 2/3 of the length."""
     xsecs = [asb.FuselageXSec(xyz_c=[x, 0, 0], radius=x / 10) for x in (0, 3)]

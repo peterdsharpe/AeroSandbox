@@ -341,7 +341,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         wings = []
         is_reversed = False
         for i, wing in enumerate(self.airplane.wings):
-            if i == self.wing and wing.symmetric and wing._is_turned_over():
+            if i == self.wing and np.get_value(wing._root_is_last()) == 1:
                 # Given from the tip: the same wing from its root, where it is clamped
                 wing, is_reversed = wing._reversed(), True
             # A smooth wing (as placed, its straight pieces) is divided along its curve, by its own cross-sections

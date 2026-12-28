@@ -567,19 +567,25 @@ def _panel_airplane(order=1, side=1, symmetric=False):
 
 @pytest.mark.parametrize("Analysis", [asb.VortexLatticeMethod, asb.LiftingLine])
 def test_loads_of_a_symmetric_wing_given_from_the_tip(Analysis):
-    """They run from its root, also if its cross-sections start at the tip, and match those from the root."""
-    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3)
+    """
+    They run from its root, also if its cross-sections start at the tip, and match those from the root; and a wing
+    drawn on the left has the same loads on each side, in sideslip too. (Before, "right" was the half drawn, and a
+    wing drawn on the left from its root summed its loads from the tip.)
+    """
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=4)
     for side in ("right", "left"):
         loads = [
-            Analysis(_panel_airplane(order, symmetric=True), op_point).get_spanwise_loads(
+            Analysis(_panel_airplane(order, drawn, symmetric=True), op_point).get_spanwise_loads(
                 side=side, axis_x_over_c=0.25, include_stall_margin=True
             )
+            for drawn in (1, -1)
             for order in (1, -1)
         ]
         for key, value in loads[0].items():
-            assert np.array(loads[1][key], dtype=float) == pytest.approx(
-                np.array(value, dtype=float), rel=1e-9, abs=1e-12
-            ), key
+            for drawing in loads[1:]:
+                assert np.array(drawing[key], dtype=float) == pytest.approx(
+                    np.array(value, dtype=float), rel=1e-9, abs=1e-12
+                ), key
 
 
 @pytest.mark.parametrize(

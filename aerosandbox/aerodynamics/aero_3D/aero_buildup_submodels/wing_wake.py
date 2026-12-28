@@ -91,24 +91,28 @@ class WingWake:
         self.chords = np.reshape(self.chords * np.ones((n_sides, 1)), -1)
 
         self.has_bridge = wing.symmetric
+        # The root is the end nearer the plane of symmetry, decided from values and held (`Wing._root_is_last()`), so that
+        # the wing gives the same results drawn on either side, from either end
+        root_is_last = np.get_value(wing._root_is_last()) == 1
         if self.has_bridge:
             # Another vortex bridges the gap between the left and the right root, if there is one
-            root = quarter_chords[-1:] if is_turned_over else quarter_chords[:1]
-            self.left = np.concatenate([self.left, root * np.array([1, -1, 1])])
-            self.right = np.concatenate([self.right, root])
+            root = quarter_chords[-1:] if root_is_last else quarter_chords[:1]
+            ends = [root * np.array([1, -1, 1]), root][:: -1 if np.get_value(wing._side()) < 0 else 1]
+            self.left = np.concatenate([self.left, ends[0]])
+            self.right = np.concatenate([self.right, ends[1]])
         self.mean_width = total_span / (n * n_sections)
 
         ### Find the strengths of the vortices, for a unit circulation of each section.
         # The positions of their centers along the span, from the wing's middle
         if wing.symmetric:
-            inner = np.abs(quarter_chords[-1 if is_turned_over else 0, 1])
+            inner = wing._root_y()
             half_span = inner + total_span
         else:
             inner = -total_span / 2
             half_span = total_span / 2
         starts = inner + np.cumsum(spans) - spans
         position = starts[:, None, None] + spans[:, None, None] * middles
-        if is_turned_over and wing.symmetric:  # Given from the tip: from the root, as the other order
+        if root_is_last:  # Given from the tip: from the root, as the other order
             position = 2 * inner + total_span - position
         position = np.reshape(position * sides[:, None], -1)
         width = np.repeat(spans / n, n_sides * n)
@@ -135,7 +139,7 @@ class WingWake:
         if wing.symmetric:
             # The bridging vortex has half the circulation at the roots, since AeroBuildup counts half of the gap as a
             # part of the span. As there, this fades out if the wing is vertical, as with twin fins.
-            if is_turned_over:  # The roots are the last vortices of the last section, on both sides
+            if root_is_last:  # The roots are the last vortices of the last section, on both sides
                 roots = (self.distribution[-n - 1 : -n] + self.distribution[-1:]) / 2
             else:
                 roots = (self.distribution[:1] + self.distribution[n : n + 1]) / 2
