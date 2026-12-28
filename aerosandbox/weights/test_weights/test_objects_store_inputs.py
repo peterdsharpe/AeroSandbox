@@ -331,6 +331,7 @@ def test_files_and_pickles_of_earlier_versions_load(tmp_path):
         tube.save(tmp_path / "again.asb", verbose=False)
 
     model = asb.load(interpolation_file, verbose=False)
+    assert isinstance(model, asb.InterpolatedModel)
     assert {"x_data", "y_data", "x_data_coordinates_values"}.isdisjoint(vars(model))
     assert model({"a": 0.5, "b": 1.0}) == pytest.approx(2.5)
 
