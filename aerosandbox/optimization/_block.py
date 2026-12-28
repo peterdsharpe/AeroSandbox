@@ -96,7 +96,7 @@ class _NewestRuns(threading.local):
         """
         Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
 
-        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
+        A run that is repeated for its sweep keeps its place among the older ones, so it goes first.
         """
         results, key = self.results, (X, n, model, active)
         if key not in results or (needs_sweep and results[key][1] is None):
@@ -123,33 +123,22 @@ class _NewestRuns(threading.local):
     def _keep(self, name: str, key: tuple, result) -> None:
         """
         Keep a new result in `self.<name>`, and free memory: the runs and tensors, with their inputs, up to `MEMORY`, the
-        jets up to as much, and up to 400 runs and 8 each of tensors and jets. Beyond these, the oldest runs lose their
-        sweeps first, then the oldest results go: runs, then tensors, then jets. The new one stays.
+        jets up to as much, and up to 400 runs and 8 each of tensors and jets. Beyond these, the oldest results go first.
+        The new one stays.
         """
         sizes = self.sizes
-        getattr(self, name)[key] = result  # (A run repeated for its sweep keeps its place, so it loses the sweep first.)
+        getattr(self, name)[key] = result  # (A run repeated for its sweep keeps its place, so it goes first.)
         sizes[name, key] = _nbytes((key, result))
         kinds = ("jets",) if name == "jets" else ("results", "tensors")  # (Two budgets, so that the sweeps of a run and
         # of its jets, of a large model, both stay)
         excess = sum(size for (kind, _), size in sizes.items() if kind in kinds) - MEMORY
-        for old, (outputs, sweep) in list(self.results.items()) if name != "jets" else []:
-            if excess <= 0:
+        cache, limit = getattr(self, name), {"results": 400, "tensors": 8, "jets": 8}[name]
+        for kind, old in list(sizes):  # From the oldest
+            if excess <= 0 and len(cache) <= limit:
                 break
-            if sweep is not None and (name, key) != ("results", old):
-                self.results[old] = outputs, None
-                sizes["results", old] -= _nbytes(sweep)
-                excess -= _nbytes(sweep)
-        for other, limit in (("results", 400), ("tensors", 8), ("jets", 8)):
-            if other not in kinds:
-                continue
-            cache = getattr(self, other)
-            for old in list(cache):
-                if excess <= 0 and len(cache) <= limit:
-                    break
-                if (other, old) != (name, key):
-                    del cache[old]
-                    excess -= sizes.pop((other, old), 0)
-
+            if kind in kinds and (kind, old) != (name, key) and (excess > 0 or kind == name):
+                del getattr(self, kind)[old]
+                excess -= sizes.pop((kind, old))
 
 newest_runs = _NewestRuns()
 _blocks = {}
