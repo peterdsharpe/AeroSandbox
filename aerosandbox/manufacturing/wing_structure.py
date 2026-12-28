@@ -117,7 +117,8 @@ class Ribs(AeroSandboxObject):
     ----------
     stations : array-like
         The span fractions (see `Wing.section_at()`). A rib at 0 or 1 (in the section's plane) moves in by half its
-        thickness, so that its face lies on the wing's end plane.
+        thickness, so that its face lies on the wing's end plane. At the root of a symmetric wing whose halves meet
+        there, that plane is the plane of symmetry: the root rib lies parallel to it, its face on it, also with dihedral.
     stock : Stock
         A sheet.
     plane : str | array-like
@@ -640,6 +641,9 @@ class _Build:
         self._stations: dict = {}
         self._centers: dict = {}
         self.hinges = [self._hinge_of(split) for split in self.splits]
+        # The span fraction of a symmetric wing's root where its halves meet on the plane of symmetry, else None
+        root_cut = wing._root_cut()
+        self.root_fraction = None if root_cut is None or not bool(root_cut[2]) else float(wing._root_is_last())
 
     def station(self, span_fraction: float, plane=None) -> _Station:
         key = (round(span_fraction, 12), None if plane is None else tuple(onp.round(onp.concatenate(plane), 12)))
@@ -970,10 +974,13 @@ class _Build:
         for item in self.ribs:
             for r, f in enumerate(item.stations):
                 plane = None
-                if not (isinstance(item.plane, str) and item.plane == "section"):
-                    normal = onp.array([0.0, 1.0, 0.0]) if isinstance(item.plane, str) else onp.asarray(item.plane, dtype=float)
-                    if isinstance(item.plane, str) and item.plane != "flight":
-                        raise ValueError(f'`plane` must be "section", "flight" or a normal, not {item.plane!r}.')
+                kind = item.plane
+                if isinstance(kind, str) and kind == "section" and f == self.root_fraction:
+                    kind = "flight"  # Where the halves meet: in the plane of symmetry, its face on it, off its mirror image
+                if not (isinstance(kind, str) and kind == "section"):
+                    normal = onp.array([0.0, 1.0, 0.0]) if isinstance(kind, str) else onp.asarray(kind, dtype=float)
+                    if isinstance(kind, str) and kind != "flight":
+                        raise ValueError(f'`plane` must be "section", "flight" or a normal, not {kind!r}.')
                     middle = self.station(f)
                     normal = normal / onp.linalg.norm(normal)
                     normal = normal if normal @ middle.normal >= 0 else -normal  # Toward the span

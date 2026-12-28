@@ -582,3 +582,17 @@ def test_structure_webs_per_rib_bay_and_wide_covers_in_planks():
     mass = sum(v.mass_properties().mass for v in skins)
     assert mass == pytest.approx(sum(v.mass_properties().mass for v in whole), rel=1e-12)
     assert sum(v.shape.area() for v in planks) == pytest.approx(whole[0].shape.surface_area(), rel=1e-12)
+
+
+def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():
+    """With dihedral, the root rib's outer face lies on the plane of symmetry, never across it."""
+    for airfoil, dihedral in [(HEXAGON, 0.05), (asb.Airfoil("sd7037"), 0.04)]:
+        wing = _wing(airfoil, chords=(0.2, 0.12), dihedral=dihedral, span=0.75)
+        wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0, 0.5, 1], BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
+        volumes = asb.Airplane(parts=[wing]).volumes
+        root = next(v for v in volumes if v.group == "rib")
+        y = root.mesh()[0][:, 1]
+        assert y.min() >= -1e-12 and y.min() == pytest.approx(0, abs=1e-12)
+        assert y.max() == pytest.approx(_size(BALSA, "thickness"), abs=1e-12)  # In the plane of symmetry
+        mirror = next(v for v in volumes if v.group == "rib" and v is not root)
+        assert mirror.mesh()[0][:, 1].max() <= 1e-12
