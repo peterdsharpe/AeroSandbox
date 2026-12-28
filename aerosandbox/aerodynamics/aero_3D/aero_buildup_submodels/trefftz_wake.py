@@ -1011,11 +1011,11 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool
     )
     yz2 = (end[1] - left[:, 1] - t * d[:, 1]) ** 2 + (end[2] - left[:, 2] - t * d[:, 2]) ** 2
     dx2 = (end[0] - left[:, 0] - t * d[:, 0]) ** 2
-    weight = (
-        _smooth_step((4 - yz2 / (0.01 * chord) ** 2) / 3)
-        * _smooth_step((1.21 - dx2 / (0.5 * (other_chord + chord)) ** 2) / 0.21)
-        * not_bridge
+    # Both steps in one call: in the y-z plane, and along x
+    steps = _smooth_step(
+        np.stack([(4 - yz2 / (0.01 * chord) ** 2) / 3, (1.21 - dx2 / (0.5 * (other_chord + chord)) ** 2) / 0.21])
     )
+    weight = steps[0] * steps[1] * not_bridge
     # Over the other wing's panels (or ends): 1 - prod(1 - w), the union, as `_junctions` joins weights. It is the
     # maximum wherever at most one is above 0, 1 where any is 1, and C1 (C-infinity in the weights) where two panels'
     # weights cross, which the maximum is not (Peter, 2026-12-27: no kinks)
