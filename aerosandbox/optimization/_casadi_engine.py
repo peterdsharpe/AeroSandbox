@@ -456,7 +456,7 @@ def _spread(x, shape, sparse=False):
     if type(x) is u.Node and math.prod(own) == 1:
         return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
-        return _constant(x)
+        return cas.DM(1, 1) if sparse and not np.all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
 
 
@@ -840,9 +840,10 @@ def _translate(node, sparse=False):
             return None
         x, y = (*args, None)[:2]
         if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].nnz() == 0:
-            # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN
+            # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN. (Not where
+            # its value is NaN: that of an unsolved array is unknown, or holds only at the initial guess.)
             stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
-            stored = np.broadcast_to(stored, math.prod(shape)) & ~np.isnan(np.broadcast_to(y.value, shape).ravel())
+            stored = np.broadcast_to(stored, math.prod(shape))
             return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
         columns = [_spread(x, shape, sparse) for x in args]
         f = ELEMENTWISE[name]
@@ -1237,6 +1238,31 @@ def _join(columns: list[cas.MX]) -> cas.MX:
     return cas.vertcat(*columns) if columns else cas.MX(0, 1)
 
 
+def _without_moves(column: cas.MX) -> tuple[cas.MX, np.ndarray]:
+    """
+    Return a column without its last steps if these only put its elements in another order, such as `np.stack(..., axis=-1)`,
+    and the place of each of its elements in what is left. As rows of a problem, they need no copy: IPOPT ignores their order.
+    """
+    steps = []
+    while column.n_dep() == 1 and column.dep(0).numel() == column.numel() and column.dep(0).is_dense():
+        if not (column.is_op(cas.OP_RESHAPE) or column.is_op(cas.OP_TRANSPOSE) or column.is_op(cas.OP_GETNONZEROS)):
+            break
+        steps.append(column)
+        column = column.dep(0)
+    places = np.arange(column.numel())  # Of the elements of each step, in the order in which CasADi stores them
+    for step in reversed(steps):
+        if step.is_op(cas.OP_TRANSPOSE):
+            rows, columns = step.dep(0).size()
+            places = places.reshape(columns, rows).T.ravel()
+        elif step.is_op(cas.OP_GETNONZEROS):
+            numbers = step.info().get("nz")
+            # Each element of the step before once: its places are 0 to n - 1, whatever moves came before it
+            if numbers is None or not np.array_equal(np.sort(numbers), np.arange(places.size)):
+                return steps[0], np.arange(steps[0].numel())
+            places = places[numbers]
+    return _vec(column), places
+
+
 def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
     parts = [np.ravel(_get_value(x.node, values)) for x in arrays]
     return np.concatenate([np.zeros(0), *parts])
@@ -1263,8 +1289,10 @@ def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
     return values
 
 
-def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
+def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM, rows: np.ndarray | None = None) -> Values:
+    """The values of the variables and the duals, from the rows of a problem whose row of each element of `opti.g` is in `rows`."""
     duals = [c.dual for c in problem.constraints]
+    lam_g = lam_g if rows is None else cas.DM(_to_numpy(lam_g).ravel()[rows])
     return {**_to_values(problem.variables, x), **_to_values(duals, lam_g)}
 
 
@@ -1375,8 +1403,14 @@ class CasadiEngine(Engine):
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
         _plan_sweeps([x for x in [problem.f, *[a for c in constraints for a in (c.g, c.lower, c.upper)]] if type(x) is u.Unsolved])  # fmt: skip
-        columns = _get_columns([c.g for c in constraints])
+        parts = [_without_moves(column) for column in _get_columns([c.g for c in constraints])]
+        columns = [column for column, _ in parts]
         g = _join(columns)
+        # The row of each element of `opti.g`
+        starts = np.cumsum([0, *(c.numel() for c in columns)])
+        rows = np.concatenate([np.zeros(0, int), *(places + start for (_, places), start in zip(parts, starts))])
+        self._rows = None if np.array_equal(rows, np.arange(len(rows))) else rows
+        self._order = None if self._rows is None else np.argsort(rows)  # The element of `opti.g` in each row
         lower = _join(_get_columns([c.lower for c in constraints]))
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
@@ -1473,14 +1507,18 @@ class CasadiEngine(Engine):
             self._callback.iteration, self._callback.error = 0, None
             self._callback.function = callback and (
                 lambda iteration, x, lam_g: callback(
-                    iteration, _get_values(problem, x, lam_g)
+                    iteration, _get_values(problem, x, lam_g, self._rows)
                 )
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
+        lam_g0 = _to_vector(self._duals, start)
+        if self._order is not None:
+            lower, upper = (_to_numpy(x).ravel()[self._order] for x in (lower, upper))
+            lam_g0 = lam_g0[self._order]
         arguments = {
             "x0": _to_vector(self.problem.variables, start),
-            "lam_g0": _to_vector(self._duals, start),
+            "lam_g0": lam_g0,
             "p": p,
             "lbg": lower,
             "ubg": upper,
@@ -1520,7 +1558,7 @@ class CasadiEngine(Engine):
         stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
-        return _get_values(self.problem, result["x"], result["lam_g"]), stats
+        return _get_values(self.problem, result["x"], result["lam_g"], self._rows), stats
 
     @staticmethod
     def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:

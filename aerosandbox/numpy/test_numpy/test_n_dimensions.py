@@ -9,7 +9,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.test_numpy.test_matches_numpy import _make_input as make_input
 from aerosandbox.numpy.test_numpy.test_matches_numpy import test_matches_numpy as check
-from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
+from aerosandbox.optimization._casadi_engine import adopt, from_casadi, to_casadi
 
 T, M, V, S = (2, 3, 4), (3, 4), (4,), ()
 STACK, SQ, POINTS = (2, 5, 3, 3), (3, 3), (5, 3)
@@ -206,6 +206,8 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     y = np.cross(v, w) * b + np.sum(v * w) + v / b + onp.eye(3) @ v
     assert to_casadi(np.sum(v * w)).is_zero() and to_casadi(np.cross(v, w)[:2]).is_zero()
     assert cas.jacobian(to_casadi(np.sum(y * w)), x).nnz() == 0  # [a / b + a, 0, a b^2] * [0, b, 0]
+    flow = np.array([a, 0, b]) + np.cross(np.stack([v, w]) - onp.array([0.5, 0, 0]), onp.zeros(3))  # Without rotation
+    assert to_casadi(flow[:, 1]).is_zero()
     e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
     assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
 
@@ -217,6 +219,24 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
     ).fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+
+
+def test_known_zeros_over_unknowns():
+    """
+    A known zero over an array whose value is NaN is zero: that value is unknown (a symbol of CasADi) or holds only at the
+    initial guess. Over a known zero, it is NaN.
+    """
+    s = cas.MX.sym("s", 2)
+    v = adopt(s)
+    zero = np.where(v > 0, 0.0, 0.0)
+    f = cas.Function("f", [s], [to_casadi(zero / (v + 1), flat=True), to_casadi(zero / zero, flat=True)])
+    over_v, over_zero = (onp.ravel(r.full()) for r in f([1, 2]))
+    assert over_v.tolist() == [0, 0] and onp.isnan(over_zero).all()
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1.0, lower_bound=1)
+    opti.minimize((x - 2) ** 2)
+    assert opti.solve(verbose=False)(np.where(x > 0, 0.0, 0.0) / np.sqrt(x)) == 0
 
 
 SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])
@@ -233,13 +253,16 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
     arrays = [np.array([a, 0, b, 0, 0, 1, 0]), np.array([b, 0, 0, a, 0, 0, 1])]
     zeros, special = arrays[0][[1, 3, 4]], SPECIAL[[0, 4, 6]]  # Known to be zero; 0, inf, NaN
     if name == "where":
-        cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special)]
+        cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special),
+                 (arrays[1] > 0, arrays[0], 0.0), (arrays[1] > 0, 0.0, arrays[0])]  # fmt: skip
     elif getattr(onp, name).nin == 1:
         cases = [arrays[:1], [zeros]]
     else:
         cases = [(arrays[0], SPECIAL), (SPECIAL, arrays[0]), (arrays[0], a), (b, arrays[0]), arrays]
         cases += [(zeros, special), (special, zeros), (zeros, arrays[1][[1, 3, 4]]), (zeros, arrays[1][[1, 2, 4]])]
         cases += [(np.log(arrays[0]), arrays[1]), (zeros, np.log(arrays[0][[1, 3, 4]])), (zeros, b)]
+        if name not in ("divide", "fmod"):  # A quotient with a single zero follows CasADi's rule (see the engine)
+            cases += [(arrays[0], 0.0), (0.0, arrays[0]), (zeros, 0.0)]
     for args in cases:
         with onp.errstate(all="ignore"):
             result = getattr(np, name)(*args)
