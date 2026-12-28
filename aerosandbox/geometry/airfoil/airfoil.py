@@ -1058,6 +1058,14 @@ class Airfoil(Polygon):
         -------
         Vectorizable
             Local camber of the airfoil (y/c) [1D array].
+
+        Notes
+        -----
+        Each surface is joined by straight lines between the airfoil's points, and holds its end points' values beyond
+        them. So the result has a kink where a sample sits on one of the points, an end included: x/c = 0 at a
+        normalized airfoil's leading-edge point, and x/c = 1 where a trailing-edge point lies exactly at 1. There, the
+        derivatives by that point's coordinates differ on its two sides, and PyTorch and JAX pick different ones. A
+        `KulfanAirfoil` has no such kinks.
         """
         upper = self.upper_coordinates()[::-1]
         lower = self.lower_coordinates()
@@ -1091,6 +1099,10 @@ class Airfoil(Polygon):
         -------
         Vectorizable
             Local thickness of the airfoil (y/c) [1D array].
+
+        Notes
+        -----
+        This has kinks where a sample sits on one of the airfoil's points, its ends included, as in `local_camber()`.
         """
         upper = self.upper_coordinates()[::-1]
         lower = self.lower_coordinates()
