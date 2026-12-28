@@ -1,4 +1,5 @@
 import functools
+import itertools
 from typing import Any
 
 import aerosandbox as asb
@@ -3551,11 +3552,31 @@ def test_fins_on_two_tails_in_any_order():
         assert results[1][key] == pytest.approx(results[0][key], rel=1e-12, abs=1e-14)
 
 
+@pytest.mark.parametrize("ys", [(0.62, -0.58), (-0.5, 0.1, 0.55)], ids=["twin fins 0.62 and -0.58", "three fins"])
+def test_fins_on_one_tail_in_any_order(ys):
+    """
+    Fins off the middle of one tail, not mirror images of each other, give the same results in every order of the wings:
+    each fin's root has a vertex of the tail, and fins within a panel or two of each other share one, at their mean, by
+    C-infinity weights of how far apart they are (`trefftz_wake._tee_layouts`). Before, only the first fin in the order
+    of the wings had a vertex, and the other's root vortex stayed near the tail's collocation points: with the order, the twin
+    fins' CL changed by 11% and Cn by 85%, and the three fins' CL by 87% (the spread over all orders).
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    tail, *fins = _dihedral_tail_and_fins(0.0, ys).wings
+    results = [
+        asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0), op).run()
+        for wings in itertools.permutations([tail, *fins])
+    ]
+    for result in results[1:]:
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert result[key] == pytest.approx(results[0][key], rel=1e-12, abs=1e-14)
+
+
 def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
     """
-    Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: the tail has a vertex at the root
-    of the first fin in the order of the wings (`trefftz_wake._tee_layouts`), so second differences in delta at 0, at
-    h and h / 2, have a ratio of 4. Before, the vertex went to the fin nearest the tail's root, which switched at
+    Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: the fins share the tail's vertex at
+    their mean place on its right side (`trefftz_wake._tee_layouts`), so second differences in delta at 0, at h and
+    h / 2, have a ratio of 4. Before, the vertex went to the fin nearest the tail's root, which switched at
     delta = 0 where both are at mirrored places: CL and Cl kinked there (a ratio of 2).
     """
     op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
