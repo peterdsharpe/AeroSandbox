@@ -1478,8 +1478,10 @@ def test_root_of_a_wing_from_tip_to_tip_is_smooth_where_a_cross_section_crosses_
     off it. Where the chord steps on the plane, each half has its own root.
     """
 
+    airfoil = Airfoil("naca0012")
+
     def make_wing(y, chords):
-        return asb.Wing(xsecs=[WingXSec(xyz_le=[0, yi, 0], chord=c) for yi, c in zip(y, chords)])
+        return asb.Wing(xsecs=[WingXSec(xyz_le=[0, yi, 0], chord=c, airfoil=airfoil) for yi, c in zip(y, chords)])
 
     step = make_wing([-1, 0, 0, 1], [1, 0.8, 0.5, 0.4])
     assert [(float(r), float(t)) for r, t in step._get_roots_and_tips(np.array([1, 0.8, 0.5, 0.4]))] == [
