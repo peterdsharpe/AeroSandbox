@@ -172,7 +172,7 @@ def test_check_finds_square_ends_across_the_plane_of_symmetry(monkeypatch):
     found = _of(mfg.check(_glider(dihedral_deg=5)), "interference")
     pairs = [f.part.split(" / ") for f in found]
     across = {a for a, b in pairs if b == a + " (mirror)"}
-    assert {"leading edge 1", "trailing edge 1"} <= across
+    assert {"leading edge 1", "Aileron trailing edge 1", "spar 1.1"} <= across
 
 
 def test_check_thickness_against_the_stock():

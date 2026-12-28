@@ -578,6 +578,33 @@ def test_structure_webs_per_rib_bay_and_wide_covers_in_planks():
     assert sum(v.shape.area() for v in planks) == pytest.approx(whole[0].shape.surface_area(), rel=1e-12)
 
 
+def test_structure_planks_meet_on_one_mitered_face():
+    """
+    Neighboring planks share their seam's face, mitered as the whole cover's: they don't overlap (square to their own
+    edges at a seam round the nose, they did by 316 mm^3), weigh what the whole does, and unroll to flat edges of equal
+    length along the seam.
+    """
+    from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
+
+    pytest.importorskip("manifold3d")
+    planks = [v for v in _glider() if v.group == "skin" and not v._mirrored and v.name.startswith("skin 1.1 plank")]
+    assert len(planks) == 2
+    first, second = (v.shape for v in planks)
+    assert onp.allclose(first._sides()[:, :, -1], second._sides()[:, :, 0], rtol=0, atol=1e-15)  # One face
+    shift = onp.mean(first.sections.reshape(-1, 3), axis=0)
+    overlap = _manifold(*first.mesh(), shift) ^ _manifold(*second.mesh(), shift)
+    assert _volume_and_area(overlap)[0] == pytest.approx(0, abs=1e-9)  # [mm^3]
+    wide = mfg.Stock("balsa 1/32, wide", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.5), grain="length")
+    whole = next(v for v in _glider(wide) if v.name == "skin 1.1")
+    mass = sum(v.mass_properties().mass for v in planks)
+    assert mass == pytest.approx(whole.mass_properties().mass, rel=1e-12)
+    # The seam is a ruling of each: its flat edge (from the first station to the second) as long on both patterns
+    flat = [shape._unrolled().reshape(2, -1, 2) for shape in (first, second)]
+    seam = [onp.linalg.norm(flat[0][1, -1] - flat[0][0, -1]), onp.linalg.norm(flat[1][1, 0] - flat[1][0, 0])]
+    assert seam[0] == pytest.approx(seam[1], rel=1e-12)
+    assert seam[0] == pytest.approx(onp.linalg.norm(first.sections[1, -1] - first.sections[0, -1]), rel=1e-12)
+
+
 def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():
     """With dihedral, the root rib's outer face lies on the plane of symmetry, never across it."""
     for airfoil, dihedral in [(HEXAGON, 0.05), (asb.Airfoil("sd7037"), 0.04)]:

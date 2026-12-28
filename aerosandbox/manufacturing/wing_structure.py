@@ -575,10 +575,11 @@ class _Station:
         return onp.array(points), xc, sides, onp.array(edge_of)
 
 
-def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[onp.ndarray]:
+def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple[onp.ndarray, tuple | None]]:
     """
     A cover's mid-surface between two stations (2, n, 3), cut along its rulings into spanwise planks, each its own
-    sections (2, m, 3), neighbors sharing the ruling of their seam: as few as fit across the grain (at `grain_deg` from
+    sections (2, m, 3) and its neighbors' points next to it (`FormedSheet(ends=)`, so that a seam's faces are mitered as
+    the whole cover's, one face shared), neighbors sharing the ruling of their seam: as few as fit across the grain (at `grain_deg` from
     the span) in the width of the stock's sheets as sold less `_PLANK_ALLOWANCE`, and as even as they go (the widest as
     narrow as it can be). One plank, the whole, if it fits, or if the stock has no sheet size. A plank of one strip
     between two rulings that is still wider is kept (the cut files say so).
@@ -587,7 +588,7 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[onp
 
     size = stock.sold_as
     if not isinstance(size, (tuple, list)) or len(size) != 2:
-        return [sections]
+        return [(sections, None)]
     n = sections.shape[1]
     flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, n, 2)  # Each plank's own pattern is a rigid copy of its part
 
@@ -617,7 +618,12 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[onp
             else:
                 low = middle
         found = seams(limit)
-    return [sections[:, a : b + 1] for a, b in zip(found[:-1], found[1:])]
+    if len(found) == 2:
+        return [(sections, None)]
+    return [
+        (sections[:, a : b + 1], (sections[:, a - 1] if a > 0 else None, sections[:, b + 1] if b < n - 1 else None))
+        for a, b in zip(found[:-1], found[1:])
+    ]
 
 
 def _signed_area(points: onp.ndarray) -> float:
@@ -887,8 +893,8 @@ class _Build:
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     sections = [self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)]
                     planks = _planks(onp.array(sections), cover.stock, cover.grain_deg)
-                    for p, plank in enumerate(planks):
-                        shape = FormedSheet(plank, _size(cover.stock, "thickness"), grain_deg=cover.grain_deg)
+                    for p, (plank, ends) in enumerate(planks):
+                        shape = FormedSheet(plank, _size(cover.stock, "thickness"), grain_deg=cover.grain_deg, ends=ends)
                         volume = self.Volume(
                             name=f"{'' if not moves else found[0].name + ' '}{cover._group} {c + 1}.{j + 1}{name}"
                             + (f" plank {p + 1}" if len(planks) > 1 else ""),
