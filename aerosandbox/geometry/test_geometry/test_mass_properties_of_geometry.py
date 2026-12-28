@@ -293,6 +293,29 @@ def test_airfoils_with_corners(name):
     )
 
 
+@pytest.mark.parametrize("name", ["plate", "stepped"])
+def test_airfoils_with_vertical_edges_joined_to_another(name):
+    """
+    An airfoil with vertical edges, lofted to a NACA airfoil: where their points are joined at the same x/c, each keeps
+    its own outline exactly, the vertical edges too (they collapsed when interpolated in x/c alone).
+    """
+    coordinates = {
+        "plate": [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01]],
+        "stepped": [[1, 0.01], [0.5, 0.01], [0.5, 0.06], [0.02, 0.06], [0, 0], [1, 0]],
+    }[name]
+    airfoils = [asb.Airfoil(name, np.array(coordinates)), asb.Airfoil("naca2412")]
+    wing = make_wing(([0, 0, 0], 1, 0, airfoils[0]), ([0, 2, 0], 1, 0, airfoils[1]))
+    for airfoil, outline in zip(airfoils, wing._outline_coordinates()):
+        assert asb.Airfoil("joined", np.array(outline)).area() == pytest.approx(airfoil.area(), rel=1e-12)
+
+
+def test_thin_airfoil_has_a_mass():
+    """The check for a mass of zero compares with the scale of the terms that cancel, not with the volume's."""
+    thin = asb.Airfoil("thin", np.array([[1, 0], [0.5, 5e-7], [0, 0], [0.5, -5e-7]]))
+    wing = make_wing(([0, 0, 0], 1, 0, thin), ([0, 1, 0], 1, 0, thin))
+    assert wing.mass_properties(density=1).mass == pytest.approx(thin.area(), rel=1e-6)
+
+
 def test_mass_agrees_with_volumes_and_areas():
     """
     `volume()` and `area()` are exact for wings without twist and with one airfoil, except for the

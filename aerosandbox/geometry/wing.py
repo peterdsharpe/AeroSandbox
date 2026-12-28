@@ -2964,7 +2964,7 @@ def _loft_volumes_by_moments(coordinates: list, frames: tuple, chords) -> np.nda
 _SOLID_TRIPLES = [(k, l, m) for k in range(5) for l in range(k + 1, 5) for m in range(l + 1, 5)]
 
 
-def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray, onp.ndarray]:
     """
     For a section between corresponding airfoil points a and b (point, 2), numbers: the factors of the integrals of 1,
     X_j and X_j X_k over its ruled solid in the determinants of its 5 vectors e (`_SOLID_TRIPLES`), as arrays (10,),
@@ -2975,7 +2975,8 @@ def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.nda
     d) over its surface (as in `_mass_properties_of_loft()`): over the patches, and the end's flat face, taken as
     patches from the end's outline to its first point. The start's face adds nothing, as it lies in a plane through the
     origin. Each integrand is a polynomial of at most degree 4 in each direction, exact by 3 Gauss points, and a sum
-    of products of c times det(e_k, e_l, e_m). Kept for the arrays of `_cached()`.
+    of products of c times det(e_k, e_l, e_m). Last, for the scale of rounding: the sum over the patches of the absolute
+    values of their factors of det_t in the volume, (10,). Kept for the arrays of `_cached()`.
     """
     from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS
 
@@ -2989,21 +2990,26 @@ def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.nda
         c, c_t, c_s = (x.reshape(-1, 5) for x in (c, c_t, c_s))
         w = onp.tile(onp.outer(EDGE_WEIGHTS, EDGE_WEIGHTS).ravel(), len(start))
         g = (w[:, None, None, None] * c[:, :, None, None] * c_t[:, None, :, None] * c_s[:, None, None, :]).reshape(-1, 125)
-        return [g.sum(axis=0), c.T @ g, (c[:, :, None] * c[:, None, :]).reshape(-1, 25).T @ g]
+        per_patch = triples(g.reshape(len(start), -1, 125).sum(axis=1))  # (patch, triple)
+        return [g.sum(axis=0), c.T @ g, (c[:, :, None] * c[:, None, :]).reshape(-1, 25).T @ g, onp.abs(per_patch).sum(axis=0)]
+
+    def triples(total: onp.ndarray) -> onp.ndarray:
+        """The factors (..., 125) of det(e_k, e_l, e_m) as those of the triples k < l < m, (..., 10)."""
+        total = total.reshape(-1, 5, 5, 5)
+        return onp.stack([
+            sum(sign * total[(slice(None), *(triple[i] for i in permutation))] for permutation, sign in _PERMUTATIONS)
+            for triple in _SOLID_TRIPLES
+        ], axis=-1)
 
     def compute():
         start, end = onp.zeros((len(a), 5)), onp.zeros((len(b), 5))
         start[:, :2], end[:, 2], end[:, 3:] = a, 1.0, b
         sums = [x + y for x, y in zip(patches(start, end), patches(end, onp.tile(end[:1], (len(end), 1))))]
-        factors = []
-        for total, degree in zip(sums, (0, 1, 2)):
-            total = total.reshape(-1, 5, 5, 5)
-            factor = onp.stack([
-                sum(sign * total[(slice(None), *(triple[i] for i in permutation))] for permutation, sign in _PERMUTATIONS)
-                for triple in _SOLID_TRIPLES
-            ], axis=-1) / (3 + degree)
-            factors.append(factor.reshape((5,) * degree + (len(_SOLID_TRIPLES),)))
-        return tuple(factors)
+        factors = [
+            (triples(total) / (3 + degree)).reshape((5,) * degree + (len(_SOLID_TRIPLES),))
+            for total, degree in zip(sums[:3], (0, 1, 2))
+        ]
+        return (*factors, sums[3] / 3)
 
     key = ("solid", id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, as `_section_moments()`
     kept = _MOMENTS.get(key)
@@ -3019,13 +3025,15 @@ def _loft_integrals_by_moments(coordinates: list, frames: tuple, chords, origin)
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the loft of these airfoil points (numbers, one array
     (point, 2) for each cross-section) in these frames, with (x, y, z) relative to `origin`, of either sign, and the sum of
-    the absolute values of its sections' volumes: `volume_moments` of `_mass_properties_of_loft()`, the same numbers,
+    the absolute values of its terms: `volume_moments` of `_mass_properties_of_loft()`, the same numbers,
     from factors of the points (`_solid_moments()`), with as many terms as sections whatever the number of points.
     """
     xyz_le, xg, _, zg = frames
     u, v = chords[:, None] * xg, chords[:, None] * zg
     e = [u[:-1], v[:-1], xyz_le[1:] - xyz_le[:-1], u[1:], v[1:]]  # (section, xyz) each
-    f0, f1, f2 = (onp.stack(f) for f in zip(*(_solid_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:]))))
+    f0, f1, f2, f_abs = (
+        onp.stack(f) for f in zip(*(_solid_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:])))
+    )
     dets = [np.sum(e[k] * _cross(e[l], e[m]), axis=-1) for k, l, m in _SOLID_TRIPLES]
 
     def by_dets(f):  # f: (section, ..., triple)
@@ -3040,7 +3048,8 @@ def _loft_integrals_by_moments(coordinates: list, frames: tuple, chords, origin)
         integrals.append(np.sum(
             second + shift[:, j] * first[:, k] + shift[:, k] * first[:, j] + shift[:, j] * shift[:, k] * volume
         ))
-    return integrals, np.sum(np.abs(volume))
+    # The scale of rounding: of the terms that cancel, also where the volume is zero, as for a flat plate
+    return integrals, sum(np.sum(f_abs[:, t] * np.abs(det)) for t, det in enumerate(dets))
 
 
 def _next(points):
@@ -3277,47 +3286,83 @@ class _AirfoilOfLoft(Airfoil):
 def _joined_outlines(coordinates: list, xs: list) -> list:
     """
     The points (point, 2) of airfoils, so that they correspond: on each side (upper and lower, from the point of the
-    smallest x/c), each airfoil at the union of all their x/c on that side, by linear interpolation (beyond its ends, its
-    end point). An airfoil of points is piecewise linear in x/c on each side, so each keeps its own shape (and area) exactly;
-    where its x/c on a side are the union, it keeps its own points, to the bit: so airfoils of the same sampling (NACA,
-    Kulfan) are joined point by point, and others never by their indices alone. `xs`: the x/c of each airfoil (numbers
-    where known). The union is of their values, so it needs them: not for coordinate airfoils whose x/c are traced by
-    `jax.jit()` or unknowns of an `Opti`, where not even the leading edge can be found (a `NotImplementedError`).
+    smallest x/c), each airfoil at the union of all their x/c on that side (see `_join_plan()`), by linear interpolation
+    (beyond its ends, its end point). An airfoil of points is piecewise linear in x/c on each side, so each keeps its own
+    outline exactly, with segments of zero length added; where its x/c on a side are the union, it keeps its own points,
+    to the bit: so airfoils of the same sampling (NACA, Kulfan) are joined point by point, and others never by their
+    indices alone. `xs`: the x/c of each airfoil (numbers where known). Which points correspond is decided on the values
+    (for unknowns of an `Opti`, at its initial guess, held: `np.hold()`); the interpolation is a formula of the x/c.
+    Coordinate airfoils whose x/c are traced by `jax.jit()` have no values to decide on: a `NotImplementedError`.
     """
-
-    def value_of(x):
-        value = x if np.is_number(x) else np.known_value(x)
-        if value is None:
-            raise NotImplementedError(
-                "The x/c of different airfoils whose points are unknowns or traced (as by `jax.jit()`) must be known, "
-                "to join their points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one airfoil for "
-                "all cross-sections."
-            )
-        return onp.asarray(value, dtype=float)
-
-    sides: list[list] = [[], []]  # Of each airfoil: (x, z, x's values) of its upper side, from the leading edge, and its lower
-    for c, x in zip(coordinates, xs):
-        values = value_of(x)
-        le = int(onp.argmin(values))
-        for side, part in enumerate((onp.arange(le, -1, -1), onp.arange(le, len(values)))):
-            sides[side].append((x[part], c[part, 1], values[part]))
+    values = [x if np.is_number(x) else np.known_value(x) for x in xs]
+    if any(v is None for v in values):  # Unknowns of an `Opti`, or traced by JAX
+        les, plans = hold(_join_plan, *xs, message="which points of the wing's different airfoils correspond")
+    else:
+        les, plans = _join_plan(*values)
     joined: list[list] = [[], []]
-    for side, parts in enumerate(sides):
-        values = onp.concatenate([v for _, _, v in parts])
-        order = onp.argsort(values, kind="stable")
-        union = order[onp.concatenate([[True], onp.diff(values[order]) > 0])]  # Of each value, the first
-        at = values[union]
-        if not all(np.is_number(x) for x, _, _ in parts):  # With the derivatives of the x/c that it takes
-            at = np.concatenate([x for x, _, _ in parts])[union]
-        for x, z, v in parts:
-            if onp.shape(v) == onp.shape(union) and onp.array_equal(v, values[union]):
-                joined[side].append(np.stack([x, z], axis=1))
-            else:  # Steps back in x (as near some noses) are held at their highest x
-                x = onp.maximum.accumulate(x) if np.is_number(x) else x
-                ends = values[union] < v[0], values[union] > onp.max(v)  # Beyond them: its end point, with no area
-                points = np.where(ends[0], x[0], np.where(ends[1], x[-1], at))
-                joined[side].append(np.stack([points, np.interp(at, x, z)], axis=1))
+    for side, (sources, rows) in enumerate(plans):
+        parts = []
+        for c, x, le in zip(coordinates, xs, les):
+            index = onp.arange(le, -1, -1) if side == 0 else onp.arange(le, onp.shape(x)[0])
+            parts.append((x[index], c[index, 1]))
+        offsets = onp.cumsum([0] + [onp.shape(x)[0] for x, _ in parts])
+        at = np.concatenate([x for x, _ in parts])[onp.array([offsets[k] + i for k, i in sources])]  # The union
+        for (x, z), (own, lo, hi) in zip(parts, rows):
+            own, lo, hi = (onp.array(r, dtype=int) for r in (own, lo, hi))
+            mine, others = onp.flatnonzero(own >= 0), onp.flatnonzero(own < 0)
+            if len(others) == 0:
+                joined[side].append(np.stack([x[own], z[own]], axis=1))
+                continue
+            x_lo, x_hi, z_lo, z_hi, x_at = x[lo[others]], x[hi[others]], z[lo[others]], z[hi[others]], at[others]
+            order = onp.argsort(onp.concatenate([mine, others]))
+            joined[side].append(np.stack([
+                np.concatenate([x[own[mine]], x_at])[order],
+                np.concatenate([z[own[mine]], z_lo + (z_hi - z_lo) / (x_hi - x_lo) * (x_at - x_lo)])[order],
+            ], axis=1))
     return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
+
+
+def _join_plan(*values) -> tuple:
+    """
+    For `_joined_outlines()`, from the values of the airfoils' x/c: the index of each one's leading edge (its smallest
+    x/c), and for each side, from the leading edge, the union of their x/c: each distinct x/c as many times as the airfoil
+    with the most points there has, as (airfoil, point) of the first that has it; and for each airfoil, at each place of
+    the union, its own point (or -1) and else the points of the interpolation: the j-th copy of an x/c takes an airfoil's
+    j-th point there (its last, if it has fewer), beyond its ends its end point, and between its points, the last point
+    before and the first one after (so the near ones of a vertical edge). As tuples of ints, so that `np.hold()` compares.
+    """
+    try:
+        values = [onp.asarray(v, dtype=float) for v in values]
+    except Exception:
+        values = [onp.full(1, onp.nan)]
+    if any(onp.any(onp.isnan(v)) for v in values):
+        raise NotImplementedError(
+            "The x/c of different airfoils whose points are traced (as by `jax.jit()`) must be known, to join their "
+            "points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one airfoil for all cross-sections."
+        )
+    les = tuple(int(onp.argmin(v)) for v in values)
+    plans = []
+    for side in (0, 1):
+        sides = [  # Steps back in x (as near some noses) are held at their highest x
+            onp.maximum.accumulate(v[le::-1] if side == 0 else v[le:]) for v, le in zip(values, les)
+        ]
+        distinct = onp.unique(onp.concatenate(sides))
+        starts = [onp.searchsorted(v, distinct, "left") for v in sides]
+        counts = [onp.searchsorted(v, distinct, "right") - start for v, start in zip(sides, starts)]
+        sources: list = []
+        rows: list = [([], [], []) for _ in sides]
+        for d in range(len(distinct)):
+            first = next(k for k in range(len(sides)) if counts[k][d])
+            for j in range(int(max(c[d] for c in counts))):
+                sources.append((first, int(starts[first][d] + min(j, counts[first][d] - 1))))
+                for k, v in enumerate(sides):
+                    start, count = int(starts[k][d]), int(counts[k][d])
+                    own = start + min(j, count - 1) if count else 0 if start == 0 else len(v) - 1 if start == len(v) else -1
+                    rows[k][0].append(own)
+                    rows[k][1].append(start - 1 if own < 0 else 0)
+                    rows[k][2].append(start if own < 0 else 0)
+        plans.append((tuple(sources), tuple(tuple(tuple(r) for r in row) for row in rows)))
+    return les, tuple(plans)
 
 
 class WingXSec(AeroSandboxObject):
