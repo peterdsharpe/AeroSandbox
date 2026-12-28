@@ -371,6 +371,27 @@ def test_known_loads_give_one_case():
     assert count(torque=torch.tensor(-50.0), shear=torch.tensor(200.0)) == 2 * 2
 
 
+def test_tensor_loads_with_dimensions_of_numpy():
+    """Loads of PyTorch work with the dimensions of a section as NumPy arrays, which PyTorch refuses in `ndarray + tensor`."""
+    torch = pytest.importorskip("torch")
+    loads = dict(
+        bending_moment=np.array([300.0, -200, 0]),
+        shear=np.array([200.0, 0, -100]),
+        torque=np.array([-50.0, 20, 0]),
+        chordwise_bending_moment=np.array([0.0, 100, -50]),
+    )
+    for section in [
+        TubeSection(0.1, 2e-3 * np.ones(3), aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3 * np.ones(3), aluminum),
+    ]:
+        known = get_worst_cases(section, **loads)
+        for key in loads:
+            tensor = torch.tensor(loads[key], requires_grad=True)
+            indices = get_worst_cases(section, **(loads | {key: tensor}))
+            for name, index in indices.items():
+                assert np.get_value(index) == pytest.approx(known[name], rel=1e-12)
+
+
 def test_failure_indices_are_smooth_where_a_load_changes_sign():
     """
     Each case of a failure index is smooth where a load changes sign, and the worst case is the

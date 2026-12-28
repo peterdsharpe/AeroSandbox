@@ -21,7 +21,11 @@ def _signs(x: Vectorizable) -> tuple[Vectorizable, ...]:
     `Opti`, or a PyTorch or JAX array) gives two, the load and its negative, each smooth where the
     load changes sign; so the number of cases is the same under tracing, as by `jax.jit()`.
     """
-    return (np.abs(x),) if np.is_number(x) else (x, -x)
+    if np.is_number(x):
+        return (np.abs(x),)
+    # As the attributes of objects: so that a tensor of PyTorch works with NumPy arrays
+    x = np.adopt(x)
+    return x, -x
 
 
 def _cases(f, *alternatives) -> list[Vectorizable]:
@@ -434,7 +438,11 @@ class TubeSection(_Section):
     ):
         outer_radius = (self.diameter + self.wall_thickness) / 2
         moment_of_inertia = p["EI"] / self.material.elastic_modulus
-        moment = np.sqrt(bending_moment**2 + chordwise_bending_moment**2 + 1e-12)
+        moment = np.sqrt(
+            np.adopt(bending_moment) ** 2
+            + np.adopt(chordwise_bending_moment) ** 2
+            + 1e-12
+        )
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
             "axial": [moment * outer_radius / moment_of_inertia],
