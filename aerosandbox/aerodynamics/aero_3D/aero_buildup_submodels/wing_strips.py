@@ -761,24 +761,8 @@ class WingStrips:
             sweep_deg=kink_sweep,
         )
 
-        ### Model for the neutral point movement due to lifting-line unsweep near centerline
-        # See /studies/AeroBuildup_LL_unsweep_calibration
-        a = aspect_ratio / (aspect_ratio + 2)
-        s = np.radians(kink_sweep)
-        t = np.exp(-wing_taper)
-        neutral_point_deviation_due_to_unsweep = (
-            -(
-                (
-                    (
-                        (3.557726 ** (a**2.8443985))
-                        * ((((s * a) + (t * 1.9149417)) + -1.4449639) * s)
-                    )
-                    + (a + -0.89228547)
-                )
-                * -0.16073418
-            )
-            * wing_MAC
-        )
+        ### Model for the neutral point movement due to lifting-line unsweep near centerline (`_neutral_point_deviation`)
+        neutral_point_deviation_due_to_unsweep = _neutral_point_deviation(AR_equal, kink_sweep, wing_taper, wing_MAC)
 
         # The cosine and the sine of the dihedral of each section
         sectional_directions = (
@@ -961,9 +945,6 @@ def _pair_properties(halves: list[dict]) -> dict:
         sweeps.append(np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root)))
     kink_sweep = sum(sweeps) / len(sweeps)
     sweep = square_root(sum(x**2 for x in sweeps) / len(sweeps))  # As `_get_wing_properties`
-    a = aspect_ratio / (aspect_ratio + 2)
-    s = np.radians(kink_sweep)
-    t = np.exp(-taper)
     return {
         "MAC": MAC,
         "sweep_deg": sweep,
@@ -972,13 +953,22 @@ def _pair_properties(halves: list[dict]) -> dict:
         "end_plate_used": 1.0,  # A wing of two halves has no end plate (`_get_wing_properties`)
         "span_effective": span * (relative_AR_equal * (cos_squared_dihedral + 1e-6)) ** 0.5,
         "oswalds_efficiency": _inviscid_span_efficiency(taper_ratio=taper, aspect_ratio=aspect_ratio, sweep_deg=kink_sweep),
-        # As `_get_wing_properties`
-        "neutral_point_deviation": -(
-            (((3.557726 ** (a**2.8443985)) * ((((s * a) + (t * 1.9149417)) + -1.4449639) * s)) + (a + -0.89228547))
-            * -0.16073418
-        )
-        * MAC,
+        "neutral_point_deviation": _neutral_point_deviation(aspect_ratio * relative_AR_equal, kink_sweep, taper, MAC),
     }
+
+
+def _neutral_point_deviation(aspect_ratio: Scalar | Array, kink_sweep: Scalar | Array, taper: Scalar | Array, MAC: Scalar | Array) -> Scalar | Array:
+    """
+    How far the neutral point of a wing lies behind its strips' sectional aerodynamic centers [m]: a fit to the vortex
+    lattice for flat wings (see /studies/AeroBuildup_LL_unsweep_calibration), the lifting line's unsweep near the plane of
+    symmetry and, at low aspect ratios, the load's shift toward the leading edge. The aspect ratio is the wing's effective
+    one for its lift, that of the flat wing with the same lift slope (`_relative_aspect_ratios_of_a_vee`): so twin fins
+    far apart take each fin's, not that of both as one wing.
+    """
+    a = aspect_ratio / (aspect_ratio + 2)
+    s = np.radians(kink_sweep)
+    t = np.exp(-taper)
+    return -(((3.557726 ** (a**2.8443985)) * ((((s * a) + (t * 1.9149417)) + -1.4449639) * s)) + (a + -0.89228547)) * -0.16073418 * MAC
 
 
 def _chord_axis(wing: Wing) -> np.ndarray:

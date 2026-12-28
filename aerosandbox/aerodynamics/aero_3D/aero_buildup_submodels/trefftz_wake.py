@@ -1236,6 +1236,25 @@ def _spread(K: Array, uniform: Array, weights: Array) -> Array:
     return ratio * K + (tall(uniform) - ratio * (K[:, :n] @ tall(uniform))) @ r / total
 
 
+def _spread_of_one_side(K: Array, uniform: Array, weights: Array, two_halves: bool | Array) -> Array:
+    """
+    `_spread` for a wing that may lie on one side of the plane of symmetry (`wing_strips._two_halves`: the weight of its
+    being a wing of two halves). A wing of two halves splits its loads into those equal and opposite on both sides, and
+    keeps the strips' own shape for a uniform incidence of the equal ones (`_spread`), as the opposite ones get the lifting
+    line's whole response K (`AirplaneWake`). A wing on one side, such as a fin, has no mirror image: its load is all of
+    one kind, so a uniform incidence takes K's shape as well, with the lift of the strips' own, K / K_mean. So a fin's load
+    in sideslip has the lifting line's shape, with the end plate of a tail or wing at its root, as the opposite loads of
+    twin fins drawn as one symmetric wing have it.
+    """
+    if two_halves is True:
+        return _spread(K, uniform, weights)
+    n = np.length(uniform)
+    ratio = np.sum(weights * uniform) / (wide(weights) @ K[:, :n] @ tall(uniform))
+    if two_halves is False:
+        return ratio * K
+    return two_halves * _spread(K, uniform, weights) + (1 - two_halves) * ratio * K
+
+
 def _joined_plain(
     wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
     halves: list | None, pairs: dict | None, chains: tuple, plain: "_Wake", folds: list,
@@ -1278,6 +1297,7 @@ def _joined_plain(
     F_equal, F_opposite, F_lifting_line = plain.F_ratio_equal, plain.F_ratio_opposite, plain.F_lifting_line
     spread_equal, spread_ruled, cross = plain.spread_equal, plain.spread_ruled, plain.cross
     pair_spread = list(plain.pair_spread)
+    pair_response = list(plain.pair_response)
     kept = [1.0] * n  # Of each wing: the weight of the pieces' rows of its panels, 1 - sum W
     for members, W, flipped in segments:
         if _is_zero_here(W):
@@ -1376,6 +1396,11 @@ def _joined_plain(
             if tuple(chain) == members and w is W:
                 own = onp.concatenate([onp.arange(start_s[m], start_s[m + 1]) for m in members])
                 pair_spread[x] = (chain, w, tuple(guard(both_ways(M)[own][:, own]) for M in (J.spread_equal, J.spread_ruled)))
+        # and the lifting line's response over the wing of all, for the opposite loads (`AirplaneWake`): J's
+        for x, (chain, w, K) in enumerate(pair_response):
+            if tuple(chain) == members and w is W:
+                own = onp.concatenate([onp.arange(start_s[m], start_s[m + 1]) for m in members])
+                pair_response[x] = (chain, w, guard(both_ways(J.response)[own][:, own]))
     of_panels = np.concatenate([kept[m] * np.ones(pn.n) for m, pn in enumerate(plain.panels)])
     return SimpleNamespace(
         R=np.concatenate([plain.R] + extra_R, axis=0),
@@ -1383,7 +1408,7 @@ def _joined_plain(
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
         wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
-        cross=cross, pair_spread=pair_spread,
+        cross=cross, pair_spread=pair_spread, response=plain.response, pair_response=pair_response,
     )
 
 
@@ -1613,10 +1638,10 @@ def _tee_blend(
             for of_all in zip(*[x.pair_spread for x in wakes])
         ],
         panel_folds=np.concatenate([x.panel_folds for x in wakes]),
-        response=mix([x.response for x in wakes]) if split else None,
+        response=mix([x.response for x in wakes]),
         pair_response=[
             (of_all[0][0], of_all[0][1], mix([entry[2] for entry in of_all])) for of_all in zip(*[x.pair_response for x in wakes])
-        ] if split else [],
+        ],
     )
 
 
@@ -1641,7 +1666,7 @@ class AirplaneWake:
         pairs: dict | None = None,
         chains: tuple | None = None,
     ):
-        self.spread_opposite = None
+        self.response_opposite = None  # Set below
         # With several groups of touching wings, the blocks of R, TR (rows) and owners of each group, which are 0 elsewhere:
         # (its strips, R, TR, owners), for products with fewer zeros
         self.of_groups = None
@@ -1678,6 +1703,32 @@ class AirplaneWake:
         self.F_lifting_line = P.F_lifting_line
         self.spread_equal, self.spread_ruled = P.spread_equal, P.spread_ruled
         self.cross, self.pair_spread = P.cross, P.pair_spread  # pair_spread: [((i, j), w, (spread, ruled))]
+        n_s = [len(s["side"]) for s in strips_list]
+        slices = [slice(a, b) for a, b in zip(onp.cumsum([0] + n_s)[:-1], onp.cumsum(n_s))]
+
+        def with_pairs(response: Array, pair_response: list) -> Array:
+            """The response of each wing's strips, with that of the wing of all of each pair or chain, by its weight w, in
+            place of each member's own"""
+            for members, w, K in pair_response:
+                blocks = [[None] * len(wings) for _ in wings]
+                o = onp.cumsum([0] + [n_s[m] for m in members])
+                for x, a in enumerate(members):
+                    for y, b in enumerate(members):
+                        blocks[a][b] = w * (K[o[x] : o[x + 1], o[y] : o[y + 1]] - response[slices[a], slices[b]])
+                response = response + np.concatenate(
+                    [np.concatenate([np.zeros((n_s[a], n_s[b])) if blocks[a][b] is None else blocks[a][b] for b in range(len(wings))], axis=1) for a in range(len(wings))],
+                    axis=0,
+                )
+            return response
+
+        # The loads that are opposite on both sides take the lifting line's response K (strips x strips, `_spread`), as
+        # the equal ones take its load shape: alpha_eff = (F / F_0) K alpha (`aero_buildup`), with alpha the opposite part
+        # of the strips' circulation per unit of their speed, F the strips' own 3D factor for opposite loads and F_0 the
+        # same at Mach 0, so that K keeps the strips' compressibility. The strips' own response (F alone) is local, so its
+        # error follows the load's shape: a V in sideslip (a uniform opposite incidence) took the formula's 5% excess, a
+        # rectangle in roll 17% too much damping, a taper of 0.3 4% too little, and a winglet's side force put none of its
+        # end-plate load on the wing. A wing that folds takes the split panels' K, by its fold weight (below).
+        self.response_opposite = with_pairs(P.response, P.pair_response)
         if no_folds:
             if joined is None and plain.blocks is not None:
                 n_r = np.shape(plain.owners)[1]
@@ -1694,25 +1745,12 @@ class AirplaneWake:
         if split.layouts:  # A vertex at each T on the split panels too, as on the plain ones
             split = _tee_blend(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, split.layouts, folds, split=True)
             of_split = split.panel_folds
-        n_s = [len(s["side"]) for s in strips_list]
         # The spread over both halves of a pair, and their lifting line's response, blended as each wing's
         self.pair_spread = []
         for (members, w, a_parts), (_, _, b_parts) in zip(P.pair_spread, split.pair_spread):
             rows = np.concatenate([folds[m] * np.ones(n_s[m]) for m in members])
             self.pair_spread.append((members, w, tuple(tall(1 - rows) * a + tall(rows) * b for a, b in zip(a_parts, b_parts))))
-        slices = [slice(a, b) for a, b in zip(onp.cumsum([0] + n_s)[:-1], onp.cumsum(n_s))]
-        response = split.response
-        assert response is not None  # The split wake has it
-        for members, w, K in split.pair_response:  # The response of the wing of all, by w, in place of each one's
-            blocks = [[None] * len(wings) for _ in wings]
-            o = onp.cumsum([0] + [n_s[m] for m in members])
-            for x, a in enumerate(members):
-                for y, b in enumerate(members):
-                    blocks[a][b] = w * (K[o[x] : o[x + 1], o[y] : o[y + 1]] - response[slices[a], slices[b]])
-            response = response + np.concatenate(
-                [np.concatenate([np.zeros((n_s[a], n_s[b])) if blocks[a][b] is None else blocks[a][b] for b in range(len(wings))], axis=1) for a in range(len(wings))],
-                axis=0,
-            )
+        response = with_pairs(split.response, split.pair_response)
         of_strips = np.concatenate([f * np.ones(m) for f, m in zip(folds, n_s)])
         of_plain = np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)]) if joined is None else joined.panel_folds
         if of_split is None:
@@ -1728,20 +1766,7 @@ class AirplaneWake:
         self.F_lifting_line = (1 - of_strips) * P.F_lifting_line + of_strips * split.F_lifting_line
         self.spread_equal = tall(1 - of_strips) * P.spread_equal + tall(of_strips) * split.spread_equal
         self.spread_ruled = tall(1 - of_strips) * P.spread_ruled + tall(of_strips) * split.spread_ruled
-        # The loads that are opposite on both sides of a wing that folds take the lifting line's response, as the fold
-        # weight says: alpha_eff = F (I + w (K / F_0 - I)) alpha, with alpha the opposite part of the strips' circulation
-        # per unit of their speed (as the strips' own opposite downwash takes it, `aero_buildup`), K the split panels' response to the strips'
-        # incidences (strips x strips, `_spread`) and F_0 the strips' own 3D factor for opposite loads at Mach 0 (so K
-        # keeps the strips' compressibility). A strip's own aspect ratio is that of the whole wing; across a fold, it is
-        # no measure of the surface: a winglet in sideslip took the wing's (+11% in its side force), and its side force
-        # put none of the end-plate load on the wing (half of the winglets' Clb). The lifting line has both. The loads
-        # equal on both sides already get its shape (`_spread`); straight wings (w = 0) keep their strips' own response.
-        from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
-
-        F_0 = np.concatenate(
-            [CL_over_Cl(aspect_ratio=p["AR_opposite"], mach=0.0, sweep_deg=p["sweep_deg"]) * np.ones(m) for p, m in zip(wing_properties, n_s)]
-        ) * self.F_ratio_opposite
-        self.spread_opposite = tall(of_strips) * (response / tall(F_0) - np.eye(len(of_strips)))
+        self.response_opposite = tall(1 - of_strips) * self.response_opposite + tall(of_strips) * response
         if P.cross is not None or split.cross is not None:  # By the fold weight of the wing that takes the load
             zeros = (onp.zeros((len(of_strips), len(of_strips))),) * 3
             self.cross = tuple(
@@ -2156,7 +2181,9 @@ class _Wake:
                 columns = onp.arange(strip_offsets[a], strip_offsets[a + 1])
                 G_i = G_both[offsets[a] : offsets[a + 1], onp.concatenate([columns, columns + n_s])]
                 K = (pn.strip_overlap @ G_i) * wide(np.concatenate([s["chord"], s["chord"]])) / tall(s["area"])
-                both = _spread(K, onp.ones(len(s["side"])), s["area"])
+                both = _spread(K, onp.ones(len(s["side"])), s["area"]) if wings[i].symmetric else _spread_of_one_side(
+                    K, onp.ones(len(s["side"])), s["area"], wing_properties[i]["has_two_halves"]
+                )
                 m = len(s["side"])
                 spread_equal[i] = (both[:, :m], both[:, m:] - both[:, :m])
                 response[i] = K[:, :m]
@@ -2414,12 +2441,9 @@ class _Wake:
                     offset_s += m
                 offset_p += k
         n_s = [len(s["side"]) for s in strips_list]
-        # Of all strips (block diagonal, by wing): the lifting line's own response K, for the opposite loads of wings that
-        # fold (`AirplaneWake`, from the split panels only)
-        self.response = (
-            assemble([[response[i] if i == j else np.zeros((n_s[i], n_s[j])) for j in range(n_wings)] for i in range(n_wings)])
-            if split
-            else None
+        # Of all strips (block diagonal, by wing): the lifting line's own response K, for the opposite loads (`AirplaneWake`)
+        self.response = assemble(
+            [[response[i] if i == j else np.zeros((n_s[i], n_s[j])) for j in range(n_wings)] for i in range(n_wings)]
         )
         # Of all strips (block diagonal, by wing): the spread of the incidences equal on both sides. (Spreading the
         # opposite ones as well, with the antisymmetric uniform load as the one kept, fixes the roll damping of

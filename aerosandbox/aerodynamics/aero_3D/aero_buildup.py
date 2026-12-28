@@ -596,13 +596,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             like the field `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except in the Reynolds and Mach
             numbers and in the direction of the induced drag, which follow the freestream. The wakes, which give the
             downwash on the other wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are
-            those of `op_point`. The stability derivatives hold the field fixed. The incidence that the field adds to
-            the loads equal on both sides is spread along the span by the wake's lifting line, as other incidences are;
-            the loads opposite on both sides keep each strip's own response, with its mirror image. So a field on one
-            side changes the other side's strips at its mirror image too, and slipstreams are rough: behind a propeller
-            near static thrust (8 m/s, 10 N, on a wing of 2 m span), the wing's lift rises by 12%, as in
-            `LiftingLine` (12%) and `VortexLatticeMethod` (15%), but the other side's tip loses 5% of its lift, where
-            they add 0.2 to 0.9%, and the swirl gives 3 to 6 times their thrust (with two propellers turning opposite
+            those of `op_point`. The stability derivatives hold the field fixed. The incidence that the field adds is
+            spread along the span by the wake's lifting line, as other incidences are: by its load shape for the loads
+            equal on both sides, and by its whole response for the opposite ones. Slipstreams are rough: behind a
+            propeller near static thrust (8 m/s, 10 N, on a wing of 2 m span), the wing's lift rises by 13%, as in
+            `LiftingLine` (12%) and `VortexLatticeMethod` (15%), but the other side's tip loses 1.7% of its lift, where
+            they add 0.2 to 0.9%, and the swirl gives 1.1 to 2 times their thrust (with two propellers turning opposite
             ways, the lift rises by 43%, against their 24 to 31%, and the swirl gives 0.4 to 0.8 of their thrust). For
             slipstreams, use `VortexLatticeMethod` or `LiftingLine`. With a field, both sides of the airplane are
             analyzed, as it need not be symmetric, so the airfoils of the wings cost twice as much in symmetric flight,
@@ -1604,7 +1603,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # The factor of the loads equal on both sides is the lifting line's own (`AirplaneWake`: the Weissinger solve of
         # each wing alone, lift of a uniform incidence over strip theory's, which is within 1% of converged lifting-surface
         # theory, where the formula above is 2 to 8% high), with the formula's changes with the Mach number and with
-        # the fuselages' end plates, which the lifting line leaves out. The opposite loads keep the formula.
+        # the fuselages' end plates, which the lifting line leaves out. The opposite loads take the lifting line's response
+        # (`AirplaneWake.response_opposite`), with the formula's factor at their Mach number over that at Mach 0.
         def formula(aspect_ratio, mach):
             return aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
@@ -1619,6 +1619,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             / formula(strips.AR_equal / strips.end_plate_used, 0.0)
         )
         AR_3D_factor_opposite = formula(strips.AR_opposite, mach) * of_strips(strips.wake.F_ratio_opposite)
+        AR_3D_factor_opposite_0 = formula(strips.AR_opposite, 0.0) * of_strips(strips.wake.F_ratio_opposite)
         CL_max_factor = AR_3D_factor**0.2
         lift_per_alpha_lift = AR_3D_factor / CL_max_factor
         downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor
@@ -1681,7 +1682,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
             # An incidence that varies along the span, equal on both sides (twist, camber, flaps, pitch rate, other
             # wings' wash) is spread by the lifting line's load shape; a uniform one keeps each strip's own 3D factor
-            # (`trefftz_wake._spread`). The opposite loads keep the strips' own response: see `AirplaneWake`.
+            # (`trefftz_wake._spread`). The opposite loads get the lifting line's response, below.
             # The lifting line takes the incidence at its own panels. The part of the operating point (freestream, rates,
             # other wings' wash) is linear along a straight section, and is interpolated linearly between the strips.
             # The part of the ruled surface (the strip's incidence to the x axis less its zero-lift angle, to first
@@ -1701,18 +1702,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
             speed_in_plane = speed * velocity_in_plane
             circulation = speed_in_plane * (alpha_lift - downwash_equal)
-            downwash_opposite = (
-                downwash_per_alpha_lift_opposite
-                * (circulation - on_other_side(circulation))
-                / (speed_in_plane + on_other_side(speed_in_plane))
-            )
-            # A wing that folds: its opposite loads take the lifting line's response (`AirplaneWake.spread_opposite`), to
-            # the same opposite angle as above
-            spread_opposite = 0.0
-            if strips.wake.spread_opposite is not None:
-                opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
-                spread_opposite = influence(strips.wake.spread_opposite, opposite)
-                downwash_opposite = downwash_opposite - (1 - downwash_per_alpha_lift_opposite) * spread_opposite
+            # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
+            # the strips' circulation per unit of their speed: alpha_eff = (F / F_0) K opposite / CL_max_factor
+            opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
+            spread_opposite = influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0 - opposite
+            downwash_opposite = downwash_per_alpha_lift_opposite * opposite - (1 - downwash_per_alpha_lift_opposite) * spread_opposite
             alpha = alpha - downwash_equal - downwash_opposite
 
             cases = np.flatnonzero(analyze)
