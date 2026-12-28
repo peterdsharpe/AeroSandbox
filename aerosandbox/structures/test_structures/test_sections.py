@@ -392,6 +392,25 @@ def test_tensor_loads_with_dimensions_of_numpy():
                 assert np.get_value(index) == pytest.approx(known[name], rel=1e-12)
 
 
+def test_loads_of_pandas_with_variables():
+    """Loads from pandas, such as columns of a table of load cases, together with loads that are variables."""
+    pd = pytest.importorskip("pandas")
+    moment, torque = np.array([300.0, -200, 0]), np.array([-50.0, 20, 0])
+    for section in [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+    ]:
+        known = get_worst_cases(section, bending_moment=moment, torque=torque)
+        opti = asb.Opti()
+        for loads in [
+            dict(bending_moment=pd.Series(moment), torque=opti.variable(torque)),
+            dict(bending_moment=opti.variable(moment), torque=pd.Series(torque)),
+        ]:
+            indices = opti.initial()(get_worst_cases(section, **loads))
+            for name, index in indices.items():
+                assert index == pytest.approx(known[name], rel=1e-12)
+
+
 def test_failure_indices_are_smooth_where_a_load_changes_sign():
     """
     Each case of a failure index is smooth where a load changes sign, and the worst case is the
