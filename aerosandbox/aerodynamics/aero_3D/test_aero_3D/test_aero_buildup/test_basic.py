@@ -190,8 +190,8 @@ def test_symmetric_wing_drawn_any_way():
     A symmetric wing gives the same results drawn from its root or from its tip, on the right side or on the left. Its
     root is the end nearer the plane of symmetry, and the gap there counts with its sign (Peter Sharpe's rule,
     2026-12-27: by the root's y), so halves that overlap are no gap: with |y|, the side force of a V folded where its
-    root crosses the plane. (4.x took the root of a wing drawn from its tip, and 5.0 that of a wing drawn on the left, for
-    its tip, which changed Cm by 1.1% here.)
+    root crosses the plane. (Taking the end that `Wing._span_sign()` names as the root, as `Wing._root_y()` does, gives
+    the tip of a wing drawn on the left from its root, which changed Cm by 1.1% here.)
     """
     airfoil = asb.Airfoil("naca0012")
 
