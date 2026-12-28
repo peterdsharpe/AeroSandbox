@@ -393,6 +393,9 @@ _NOT_OBJECTS = {
     "Engine",
     "Figure3D",
     "GFG",
+    "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
+    "HotWireMachine",
+    "HotWireTemplate",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",

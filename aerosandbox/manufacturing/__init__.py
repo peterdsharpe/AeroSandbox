@@ -15,6 +15,7 @@ from aerosandbox.manufacturing.outputs.drawings import (
     TitleBlock,
     View,
 )
+from aerosandbox.manufacturing.hot_wire import HotWireCut, HotWireMachine, HotWireTemplate
 
 __all__ = [
     "PAPER_SIZES",
@@ -26,3 +27,4 @@ __all__ = [
     "TitleBlock",
     "View",
 ]
+__all__ += ["HotWireCut", "HotWireMachine", "HotWireTemplate"]
