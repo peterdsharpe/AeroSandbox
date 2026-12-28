@@ -163,12 +163,12 @@ def export_step(
     cq.Assembly
         The assembly that was written.
     """
+    volumes = _check(airplane, "`mfg.export_step()`")  # Before the import: the error needs no CadQuery
     with optional_package("cad"):
         import cadquery as cq
 
     from aerosandbox.geometry._cad import fuselage_surface, wing_surface
 
-    volumes = _check(airplane, "`mfg.export_step()`")
     assembly = cq.Assembly(name=airplane.name or "airplane")
     names: set[str] = set()
 
@@ -223,10 +223,10 @@ def export_stl(
     list[Path]
         The files written.
     """
+    volumes = _check(airplane, "`mfg.export_stl()`")  # Before the import: the error needs no CadQuery
     with optional_package("cad"):
         import cadquery  # noqa: F401
 
-    volumes = _check(airplane, "`mfg.export_stl()`")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
