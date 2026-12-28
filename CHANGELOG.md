@@ -34,6 +34,12 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
+
+-----
+
+# Released versions
+
 ## 4.6.1
 
 This version requires NeuralFoil 0.4.8 or newer. Optimizations use AeroSandbox's own fast copy of NeuralFoil, which now gets NeuralFoil's smooth limits and its lower confidence for airfoils whose sides cross, so they give the same results as NeuralFoil itself. If you optimized a design with 4.6.0, check its airfoils for crossings (below). Each iteration takes about as long as before: within the noise in a transport-aircraft optimization, and about 10% longer for NeuralFoil's part of a small problem. Compared with 4.6.0 on NeuralFoil 0.4.8, other results change at most by rounding, except those of `VortexLatticeMethod` on panels shorter than about a millimeter or with a `vortex_core_radius` of your own (see below). Rounding can still change an optimizer's path and, where a problem has several local optima, the one it ends at. An air race optimization now ends at another local optimum, 2.7% worse in its objective of lap time and mean altitude. An optimization of a glider's best glide ends at other local optima from two of four starting speeds, with sink rates 0.8% and 2.7% higher.
@@ -45,12 +51,6 @@ This version requires NeuralFoil 0.4.8 or newer. Optimizations use AeroSandbox's
 - **Optimizations that don't use CD no longer stop where it overflows:** an optimizer can try extreme airfoils, such as Kulfan weights of about 900 at 30° angle of attack, where CD is infinite. In 4.6.0, all derivatives of AeroSandbox's fast copy of NeuralFoil were then NaN, also those of CL and the confidence, and IPOPT stopped with `Invalid_Number_Detected`. Now outputs that the problem doesn't use don't affect the derivatives, as in NeuralFoil's own graph.
 - **Stability derivatives outside an optimization are faster:** `run_with_stability_derivatives()` of `AeroBuildup` takes 13% less time on a test airplane, with the same results.
 - **`run_python_file()` finds a file written just before,** such as the script that `run_all_python_files()` makes of a notebook. Before, on some file systems, Python could still use its older listing of the folder and raise `ModuleNotFoundError`, now and then.
-
-<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
-
------
-
-# Released versions
 
 ## 4.6.0
 
