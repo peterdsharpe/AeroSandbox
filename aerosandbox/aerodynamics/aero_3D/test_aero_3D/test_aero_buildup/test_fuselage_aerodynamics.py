@@ -418,3 +418,23 @@ def test_two_cross_sections_at_one_station():
     values = np.array([aero[k] for k in keys])
     assert np.all(np.isfinite(values))
     assert np.array([opti.value(symbolic[k]) for k in keys]) == pytest.approx(values, rel=1e-12, abs=1e-14)
+
+
+def test_slopes_stay_bounded_as_a_section_shortens():
+    """A section of length dx between two longer ones, whose end moves up by z: the slopes in z stay bounded as dx goes to
+    0, since each section's axis is the direction of the sum of its vector and its neighbours'. With the section's own
+    direction, they grew as 1 / dx (dCm/dz 4.7 at dx = 0.01, 4.8e4 at 1e-6)."""
+    z = cas.MX.sym("z")
+    keys = ("CL", "CY", "Cm", "Cn")
+
+    def slopes(dx):
+        body = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, h], radius=r) for x, h, r in
+                                   [(-1, 0, 0.0), (-0.6, 0, 0.25), (2.0, 0, 0.3), (2.0 + dx, z, 0.2), (4.5, 0, 0.05)]])
+        airplane = asb.Airplane(fuselages=[body], xyz_ref=[0.3, 0, 0], s_ref=5, c_ref=0.8, b_ref=6)
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=5)).run()
+        y = cas.vertcat(*[aero[k] for k in keys])
+        return cas.Function("slopes", [z], [cas.jacobian(y, z)])(0.0).full().ravel()
+
+    short, shorter = slopes(1e-2), slopes(1e-6)
+    assert np.all(np.isfinite(shorter))
+    assert shorter == pytest.approx(short, rel=0.05, abs=1e-3)

@@ -2315,10 +2315,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         sect_vectors = xyz_c[1:] - xyz_c[:-1]
         sect_midpoints = (xyz_c[1:] + xyz_c[:-1]) / 2
         sect_lengths = square_root(dot(sect_vectors, sect_vectors))
+        # The axis of each section: the direction of the sum of its vector and its neighbours' (the section's own
+        # direction on a straight body, and defined at a section of zero length between two that have one)
+        padded = np.concatenate([0 * sect_vectors[:1], sect_vectors, 0 * sect_vectors[:1]], axis=0)
+        axis_vectors = padded[:-2] + padded[1:-1] + padded[2:]
+        axis_lengths = square_root(dot(axis_vectors, axis_vectors))
         sect_directions = np.where(
-            (sect_lengths == 0)[:, None],
+            (axis_lengths == 0)[:, None],
             np.array([[1, 0, 0]]),
-            sect_vectors / nonzero(sect_lengths)[:, None],
+            axis_vectors / nonzero(axis_lengths)[:, None],
         )
 
         # The mean area, if the width and the height vary linearly. For cross-sections of the same proportions, the last
