@@ -1457,8 +1457,11 @@ class KulfanAirfoil(Airfoil):
         Return the maximum camber of the airfoil, as a fraction of chord.
 
         This is the crest of the smooth camber line, found by Newton steps from the highest sample; see
-        `max_thickness()`. Near zero camber, as of a symmetric airfoil, the maximum has a kink, and its second derivatives
-        grow without bound.
+        `max_thickness()`. It is the largest camber, not a signed one: an airfoil with no positive camber, such as a
+        symmetric one or one cambered downward, has a largest camber of 0, at its leading and trailing edges. So the
+        value has a kink at zero camber (for camber s times a shape, the slope by s is the shape's crest above zero, 0
+        below), and its second derivatives grow without bound near it. For an optimization near zero camber, constrain
+        `local_camber(x)` at fixed points x instead.
 
         Parameters
         ----------
