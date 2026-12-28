@@ -194,13 +194,7 @@ def test_trees_keep_what_placement_and_deform_set(cls, kwargs):
     assert_same(jax.tree.unflatten(structure, leaves).run(), expected)
 
 
-# Not AeroBuildup: on float64 tensors, it differs from NumPy on this airplane (its smooth loft), with or without a tree;
-# its tree is checked above, and `torch.func` through it in `test_torch_func_over_analysis_objects`.
-@pytest.mark.parametrize(
-    "cls, kwargs",
-    [(cls, kwargs) for cls, kwargs in PLACED if cls is not asb.AeroBuildup],
-    ids=[c.__name__ for c, _ in PLACED if c is not asb.AeroBuildup],
-)
+@pytest.mark.parametrize("cls, kwargs", PLACED, ids=[c.__name__ for c, _ in PLACED])
 def test_torch_func_through_placed_and_deformed_wings(cls, kwargs):
     torch = pytest.importorskip("torch")
     from torch.utils import _pytree as tree

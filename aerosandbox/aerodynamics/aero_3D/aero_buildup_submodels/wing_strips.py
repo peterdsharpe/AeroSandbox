@@ -532,15 +532,14 @@ def _split_middle_section(wing: Wing) -> Wing:
     i = (
         len(wing.xsecs) // 2 - 1
     )  # The section between the two cross-sections in the middle
-    if (
-        wing._has_two_halves() is False
-        or len(wing.xsecs) % 2 == 1
-        or not are_known_to_be_equal(wing.xsecs[i].airfoil, wing.xsecs[i + 1].airfoil)
-    ):
+    if wing._has_two_halves() is False or len(wing.xsecs) % 2 == 1:
         return wing
     end = wing.xsecs[i + 1].copy()
     end.control_surfaces = []  # These belong to the next section
     section = Wing(xsecs=[wing.xsecs[i], end]).subdivide_sections(2)
+    # The middle's airfoil is the blend that the strips take there, so that both halves get the strips of the section.
+    # It is that airfoil itself if the two are known to be equal; arrays of PyTorch and JAX, which a tree copies, are not.
+    section.xsecs[1].airfoil = _get_airfoil_between(wing.xsecs[i], end)
     wing = wing.copy()
     wing.xsecs = wing.xsecs[:i] + section.xsecs[:-1] + wing.xsecs[i + 1 :]
     return wing
