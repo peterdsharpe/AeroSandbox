@@ -418,36 +418,44 @@ def test_formed_sheet_follows_its_inputs_and_measures_its_twist():
         assert (error < 1e-12) if developable else (error > 1e-6)
 
 
-def test_structure_goes_with_its_wing():
+def test_structure_stays_as_placed_when_the_wings_are_set(tmp_path):
+    """Setting the wings places every part: a structure stays as it was placed, built for its wing as it was."""
     mass = _sized_airplane(0.2).mass_properties().mass
-    kept = _sized_airplane(0.2)
-    kept.wings = kept.wings  # The same placed wing again: it keeps its structure
-    assert kept.mass_properties().mass == mass
-    placed = _sized_airplane(0.2)._placed()
-    placed.wings = placed.wings
-    assert placed.mass_properties().mass == mass
-    replaced = _sized_airplane(0.2)
-    wing = replaced.wings[0].copy()
+    twice = _sized_airplane(0.2)
+    twice.wings = twice.wings
+    twice.wings = twice.wings
+    assert twice.mass_properties().mass == mass
+    copied = _sized_airplane(0.2)
+    copied.wings = copied.wings
+    copied = copied.copy()
+    copied.wings = copied.wings
+    assert copied.mass_properties().mass == mass
+    path = tmp_path / "airplane.asb"
+    _sized_airplane(0.2)._placed().save(path)
+    loaded = asb.load(path)
+    loaded.wings = loaded.wings
+    assert loaded.mass_properties().mass == mass
+    edited = _sized_airplane(0.2)
+    wing = edited.wings[0].copy()
     wing.xsecs[0].chord = 0.3
-    replaced.wings = [wing]  # A new wing, without a structure of its own: the old one goes with the old wing
-    assert len(replaced.volumes) == 0
-    # A new wing with its own structure has that structure's mass, as a fresh airplane does
-    fresh = _sized_airplane(0.3)
-    renewed = _sized_airplane(0.2)
-    renewed.wings = [fresh.parts[0]]
-    assert renewed.mass_properties().mass == pytest.approx(fresh.mass_properties().mass, rel=1e-12)
+    edited.wings = [wing]  # The structure stays, built for the wing as it was placed
+    assert edited.mass_properties().mass == mass
+    assert {v.group for v in edited.volumes} == {"rib", "spar_cap", "skin"}
 
 
 def test_structure_aeroelastic_analysis_runs():
-    """It sets the airplane's wings to the deformed ones: the structure goes with the old wing, and the lift is that
-    of the same airplane without a structure."""
+    """It sets the airplane's wings to the deformed ones: the lift is that of the same airplane without a structure, and
+    the deformed airplane keeps the structure's mass."""
     options = dict(op_point=asb.OperatingPoint(velocity=20, alpha_deg=4), EI=50.0, GJ=20.0, axis_x_over_c=0.3,
                    mass_per_length=0.2, mass_x_over_c=0.4)  # fmt: skip
-    result = asb.AeroelasticAnalysis(airplane=_sized_airplane(0.2), **options).run()
+    airplane = _sized_airplane(0.2)
+    result = asb.AeroelasticAnalysis(airplane=airplane, **options).run()
     plain = _sized_airplane(0.2)
     plain.parts[0].parts = []
     assert 0.1 < result["CL"] < 1
     assert result["CL"] == asb.AeroelasticAnalysis(airplane=plain, **options).run()["CL"]
+    deformed = result["deformed_airplane"]
+    assert deformed.mass_properties().mass == airplane.mass_properties().mass
 
 
 def test_structure_double_count_on_a_placed_airplane():
@@ -476,7 +484,7 @@ def test_structure_full_skin_ends_where_its_stations_covers_meet():
         station = build.station(f)
         end = onp.max(station.to_plane(skin.shape.sections[k])[:, 0])
         meet = build.inner_polygon(station).bounds[2]
-        assert abs(end - meet) < 1e-4  # The mid-surface, t / 2 off the covers' inside, ends within 0.1 mm of it
+        assert abs(end - meet) < 1e-9  # The mid-surface ends there
 
 
 def test_formed_sheets_unroll_once(monkeypatch):

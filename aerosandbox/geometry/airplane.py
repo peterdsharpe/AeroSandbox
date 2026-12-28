@@ -19,7 +19,6 @@ from aerosandbox.geometry.parts import (
     _of_kind,
     _builds_volumes,
     _as_placed,
-    _source,
     _walk,
 )
 from aerosandbox.common import _make, _ReadOnlyList
@@ -254,14 +253,9 @@ class Airplane(AeroSandboxObject):
         parts = list(parts)
 
         def goes(part) -> bool:
-            """Whether a placed part goes: one of this kind, or one whose volumes are of it, or a structure (which goes
-            with its wing) whose wing is replaced: no new wing is that wing, placed and unchanged."""
-            if isinstance(part, kind) or _builds_volumes(part, kind):
-                return True
-            if not (issubclass(Wing, kind) and _builds_volumes(part, Volume)):
-                return False
-            wing = part._hangs_from()
-            return wing is None or not any(_is_read_only(new) and _source(new) is wing for new in parts)
+            """Whether a placed part goes: one of this kind, or one whose volumes are of it. The parts that hung from a
+            wing, structures included, stay as they were placed."""
+            return isinstance(part, kind) or _builds_volumes(part, kind)
 
         self.parts = _editable([part for part in others if not goes(part)] + parts)
 
@@ -271,9 +265,9 @@ class Airplane(AeroSandboxObject):
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
         To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes. A wing's structure (`mfg.WingStructure`) goes
-        with its wing: it stays where a wing of this tuple is set again unchanged, and goes where the wing is replaced,
-        such as by an edited copy (give that its own structure in its `parts`).
+        children any more: all of its parts are placed in airplane axes, and the parts that hung from a wing stay as they
+        were placed: a volume keeps its place, and a structure (`mfg.WingStructure`) is built for its wing as it was. To
+        change a wing together with its parts, change the wing in `parts`.
         """
         return self._parts_of_kind(Wing)
 

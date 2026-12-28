@@ -834,7 +834,7 @@ class _Build:
         middle = _offset(points[chain], distances[chain[:-1]], closed=False)
         if x1 >= 1:  # To the trailing edge: it ends where the covers' insides meet there, at this station
             close = self.inner_polygon(st).bounds[2] / st.chord
-            at = clipped[chain]
+            at = middle[:, 0] / st.chord  # The mid-surface's own x/c (u / c), so its end lands on the meeting point
             if kind != "lower":  # The upper side's end comes first
                 middle[::-1] = _ended(middle[::-1], at[::-1], close)
             if kind != "upper":
@@ -1045,9 +1045,6 @@ class _Build:
 ##### The structure
 
 
-# The wing that each `WingStructure` was last placed under, while both live: its id -> (weak references to it, the wing)
-_HUNG_FROM: dict[int, tuple] = {}
-
 # The structure that each `WingStructure` built last, while it lives: its id -> (a weak reference to it, the wing, the
 # items, the groups)
 _BUILT: dict[int, tuple] = {}
@@ -1064,8 +1061,8 @@ class WingStructure(AeroSandboxObject):
     Mass comes from the parts' geometry only. Groups meant to touch (glue lines) are listed in `TOUCHING`.
 
     How far parts may reach out of the wing's surface (`wing.signed_distance()`): ribs (cut to the covers' insides at
-    both their faces) and skins and films (offset in their sections' planes; ending where the covers' insides meet at a
-    sharp trailing edge; across a nose sharper than their offset) lie inside, to 1e-5 m. A `Sweep` (spar caps, edge
+    both their faces) and skins and films (offset in their sections' planes; their mid-surface ending where the covers'
+    insides meet at a sharp trailing edge, its square end's corners slope x t / 2 to each side of that; across a nose sharper than their offset) lie inside, to 1e-5 m. A `Sweep` (spar caps, edge
     stock, spars) is straight in each bay with square ends, so an end sticks out of the wing's end plane by up to
     width / 2 x tan(the angle between its path and that plane's normal) (0.87 mm for 3 mm stock at 30 degrees of sweep),
     and within a twisted bay its section is off by up to half the bay's twist x width / 2; a shear web's end, whose
@@ -1109,14 +1106,19 @@ class WingStructure(AeroSandboxObject):
         and builds its volumes only when they are read (`_placed_volumes()`): so the analyses of an airplane with a
         structure run with unknowns of an `Opti`, and reading its volumes raises the error of `numbers_only()`.
         """
-        from aerosandbox.geometry.parts import _copy_without_tree, _put
+        from aerosandbox.geometry.parts import _compose, _copy_without_tree, _Pose, _put
 
         new = _copy_without_tree(self)
+        if self._wing is not None:  # Placed already (such as after `airplane.wings = [...]`): as it was placed
+            if pose is not None:
+                here = _compose(pose, _Pose(0.0 * pose.xyz if self._xyz is None else self._xyz, self._axes))
+                _put(new, "_xyz", here.xyz + 0.0)
+                if here.axes is not None:
+                    _put(new, "_axes", here.axes + 0.0)
+            _put(new, "_mirror", bool(self._mirror or mirror))  # Its halves already, if it had them
+            return [new]
         if hasattr(parent, "section_at"):
             _put(new, "_wing", _copy_without_tree(parent))
-            key = id(self)
-            reference = weakref.ref(self, lambda r: _HUNG_FROM.pop(key, None) if _HUNG_FROM.get(key, (None,))[0] is r else None)
-            _HUNG_FROM[key] = (reference, weakref.ref(parent))
         if pose is not None:
             _put(new, "_xyz", pose.xyz + 0.0)  # Not the array of a frame, which the user may change
             if pose.axes is not None:
@@ -1132,16 +1134,6 @@ class WingStructure(AeroSandboxObject):
             out.extend(self._placed_volumes())
             return
         _place(self._parts_in(parent), kind, self, pose, mirror, out)
-
-    def _hangs_from(self):
-        """The wing (as given) that this placed structure hangs from, or None if it is not known (as after `load()`)."""
-        from aerosandbox.geometry.parts import _source
-
-        given = _source(self)
-        entry = _HUNG_FROM.get(id(given))
-        if entry is None or entry[0]() is not given:
-            return None
-        return entry[1]()
 
     def _placed_volumes(self) -> list:
         """The volumes of a placed structure, in airplane axes, built now (or kept from the last build)."""
