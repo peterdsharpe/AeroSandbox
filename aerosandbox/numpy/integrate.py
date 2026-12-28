@@ -369,6 +369,7 @@ def _solve_ivp_with_derivatives(
         residuals = residuals - stop_derivatives(residuals)
         residuals = _onp.reshape(residuals, (n_steps, -1, 1))
         changes = (inverse @ residuals)[..., 0]
+
         # A change at the end of a step is one at the start of the next. Through `scan()`, JAX compiles one step,
         # instead of running each operation of each step by itself.
         def carry_over(previous, step):

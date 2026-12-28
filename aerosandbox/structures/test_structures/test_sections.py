@@ -339,10 +339,12 @@ def test_size_spar_in_optimization():
 
 def test_known_loads_give_one_case():
     """
-    A known load gives one case, its magnitude, and a load that is a variable gives one for each
-    sign. The worst case is the same.
+    A load that is a plain number or a NumPy array gives one case, its magnitude, and one that can
+    carry derivatives gives two, the load and its negative. The worst case is the same.
     """
-    loads = dict(bending_moment=-300, shear=200, torque=-50, chordwise_bending_moment=100)
+    loads = dict(
+        bending_moment=-300, shear=200, torque=-50, chordwise_bending_moment=100
+    )
     sections = [
         TubeSection(0.1, 2e-3, aluminum),
         BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),

@@ -736,7 +736,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             def take_step(carry, _):
                 residuals, CLas, alpha_influences = get_residuals(carry[0])
                 CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
-                change = np.linalg.solve(get_jacobian(CLas, alpha_influences), residuals)
+                change = np.linalg.solve(
+                    get_jacobian(CLas, alpha_influences), residuals
+                )
                 return (carry[0] - change, CLas), None
 
             (vortex_strengths, CLas), _ = scan(
@@ -778,7 +780,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
                 # The residuals of `get_residuals()`, without its slopes
                 alphas, _ = get_alphas(vortex_strengths)
-                residuals = CL_per_vortex_strength * vortex_strengths - get_section_CLs(alphas)
+                CLs = get_section_CLs(alphas)
+                residuals = CL_per_vortex_strength * vortex_strengths - CLs
                 vortex_strengths = vortex_strengths - np.linalg.solve(
                     jacobian, residuals - np.stop_derivatives(residuals)
                 )
