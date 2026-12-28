@@ -40,11 +40,12 @@ dependencies = [
     "dill>=0.3.6",
     "matplotlib>=3.8.4",
     # 0.4.5 has the steps of NeuralFoil's block (`neuralfoil._casadi_block`),
-    # which 5.0's block runs; 0.4.7 has a confidence that leads an optimizer
-    # out of airfoils whose sides cross. No upper limit: NeuralFoil keeps the
-    # steps' protocol through 0.4.x, and from 0.5 on, 5.0 finds this at run
-    # time and uses NeuralFoil's own functions instead.
-    "neuralfoil>=0.4.7",
+    # which 5.0's block runs; 0.4.8 has a confidence that leads an optimizer
+    # out of airfoils whose sides cross, also near the leading edge. No upper
+    # limit: NeuralFoil keeps the steps' protocol through 0.4.x, and from 0.5
+    # on, 5.0 finds this at run time and uses NeuralFoil's own functions
+    # instead.
+    "neuralfoil>=0.4.8",
     "numpy>=2.0.0",
     "pandas>=2.2.2",
     "scipy>=1.15.0",
