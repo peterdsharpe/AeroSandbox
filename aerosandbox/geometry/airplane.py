@@ -16,6 +16,8 @@ from aerosandbox.geometry.parts import (
     _is_flat,
     _is_read_only,
     _placed_parts,
+    _of_kind,
+    _builds_volumes,
     _as_placed,
     _walk,
 )
@@ -237,19 +239,19 @@ class Airplane(AeroSandboxObject):
             _is_as_given(part) for part in parts
         ):
             return tuple(_placed_parts(parts, kind))
-        return tuple(part for part in parts if isinstance(part, kind))
+        return tuple(_of_kind(parts, kind))
 
     def _parts_of_kind(self, kind: type) -> tuple:
         parts = self.__dict__.get("parts", [])
         if type(parts) is _ReadOnlyList:  # Placed already
-            return _PlacedParts(part for part in parts if isinstance(part, kind))
+            return _PlacedParts(_of_kind(parts, kind))
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
         others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
         self.parts = _editable(
-            [part for part in others if not isinstance(part, kind)] + list(parts)
+            [part for part in others if not isinstance(part, kind) and not _builds_volumes(part, kind)] + list(parts)
         )
 
     @property

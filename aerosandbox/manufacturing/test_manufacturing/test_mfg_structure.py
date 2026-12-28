@@ -231,6 +231,8 @@ def test_structure_bill_of_materials_by_hand():
     assert airplane.mass_properties().y_cg == pytest.approx(0, abs=1e-15)
     rows = mfg.compare_mass(airplane, model={"rib": groups["rib"] * 1.01, "spar_cap": groups["spar_cap"]}, tolerance=0.05)
     assert {row["group"] for row in rows} >= {"rib", "spar_cap"}
+    double = mfg.compare_mass(airplane, model={"Wing": 0.05})  # The model also gives the wing, with its structure, a mass
+    assert double[0]["note"].startswith("double count")
 
 
 def test_structure_needs_numbers():
@@ -262,3 +264,63 @@ def test_structure_jig_tabs_stand_on_the_datum():
         assert onp.min(points[:, 2]) == pytest.approx(datum, abs=1e-12)
         lowest = points[onp.isclose(points[:, 2], datum, atol=1e-12)]
         assert len(lowest) == 4  # The two tabs' bottom edges, on the lower face (the rib leans with the dihedral)
+
+
+def _sized_airplane(chord):
+    """A wing with a structure, its root chord `chord` (a number or an unknown of an `Opti`)."""
+    foil = asb.Airfoil("naca2412")
+    structure = mfg.WingStructure(name="Wing structure", items=[
+        mfg.Ribs(stations=onp.linspace(0, 1, 4), stock=BALSA), _cap(), mfg.Skin(THIN, chord=(0, 0.3)),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chord, airfoil=foil),
+        asb.WingXSec(xyz_le=[0.02, 0.6, 0.03], chord=0.12, airfoil=foil),
+    ])  # fmt: skip
+    return asb.Airplane(name="Sized", parts=[wing])
+
+
+def _same(a, b) -> bool:
+    """Whether two lists of placed volumes are the same, bit for bit."""
+    def numbers(v):
+        shape = v.shape
+        arrays = [getattr(shape, k) for k in ("outline", "path", "sections") if hasattr(shape, k)]
+        arrays += list(getattr(shape, "holes", [])) + [v._xyz, v._axes]
+        return [onp.asarray(x) for x in arrays]
+
+    return len(a) == len(b) and all(
+        x.name == y.name and all(onp.array_equal(p, q) for p, q in zip(numbers(x), numbers(y))) for x, y in zip(a, b)
+    )
+
+
+def test_structure_with_unknowns_lets_analyses_run(tmp_path):
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.3)
+    airplane = _sized_airplane(chord)
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
+    for analysis in (asb.VortexLatticeMethod, asb.LiftingLine):
+        analysis(airplane=airplane, op_point=op_point).run()
+    aero = asb.AeroBuildup(airplane=airplane, op_point=op_point).run()
+    opti.subject_to(aero["L"] >= 6.0)
+    opti.minimize(aero["D"])
+    # Reading the structure's numbers raises the error of `numbers_only()`, naming the structure; never leaves it out
+    with pytest.raises(TypeError, match=r"The structure 'Wing structure'.*unknowns of an `Opti`"):
+        airplane.volumes
+    with pytest.raises(TypeError, match=r"The structure 'Wing structure'.*unknowns of an `Opti`"):
+        airplane._placed().volumes
+    with pytest.raises(TypeError, match="unknowns of an `Opti`"):
+        airplane.mass_properties()
+    with pytest.raises(TypeError, match="unknowns of an `Opti`"):
+        mfg.bill_of_materials(airplane)
+    with pytest.raises(TypeError, match="unknowns of an `Opti`"):
+        mfg.export_stl(airplane, tmp_path)
+    sol = opti.solve(verbose=False)
+    solved = sol(airplane)
+    # After the solve, the same volumes as an airplane given those numbers, bit for bit, by every way of reading them
+    reference = _sized_airplane(float(sol(chord))).volumes
+    assert len(reference) > 0
+    assert _same(solved.volumes, reference)
+    assert _same(solved._placed().volumes, reference)
+    assert _same(solved._view().volumes, reference)
+    mass = solved.mass_properties()
+    assert mass.mass == _sized_airplane(float(sol(chord))).mass_properties().mass
+    assert mfg.bill_of_materials(solved).total_mass() == pytest.approx(mass.mass, rel=1e-12)

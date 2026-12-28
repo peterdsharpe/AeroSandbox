@@ -959,6 +959,12 @@ class WingStructure(AeroSandboxObject):
     """
 
     frame = None
+    # Once placed (see `_placed()`): a frozen copy of its wing as given, where that sits in airplane axes, and whether
+    # it is a mirror image
+    _wing = None
+    _xyz = None
+    _axes = None
+    _mirror = False
 
     def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None):
         self.items = list(items)
@@ -969,22 +975,62 @@ class WingStructure(AeroSandboxObject):
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
 
     def _placed(self, pose, mirror, parent) -> list:
-        return []  # Its parts are placed as its children; see `_parts_in()`
+        """
+        Placed with the whole tree (as for an analysis), it is one read-only part that keeps a frozen copy of its wing,
+        and builds its volumes only when they are read (`_placed_volumes()`): so the analyses of an airplane with a
+        structure run with unknowns of an `Opti`, and reading its volumes raises the error of `numbers_only()`.
+        """
+        from aerosandbox.geometry.parts import _copy_without_tree, _put
+
+        new = _copy_without_tree(self)
+        if hasattr(parent, "section_at"):
+            _put(new, "_wing", _copy_without_tree(parent))
+        if pose is not None:
+            _put(new, "_xyz", pose.xyz + 0.0)  # Not the array of a frame, which the user may change
+            if pose.axes is not None:
+                _put(new, "_axes", pose.axes + 0.0)
+        _put(new, "_mirror", bool(mirror))
+        return [new]
+
+    def _volumes_in(self, parent, pose, mirror: bool, kind, out: list) -> None:
+        """Place its volumes (built from its wing `parent`) at `pose` into `out`; if placed already, as it was placed."""
+        from aerosandbox.geometry.parts import _place
+
+        if self._wing is not None:  # A placed structure (as in a placed airplane, also one saved and loaded)
+            out.extend(self._placed_volumes())
+            return
+        _place(self._parts_in(parent), kind, self, pose, mirror, out)
+
+    def _placed_volumes(self) -> list:
+        """The volumes of a placed structure, in airplane axes, built now (or kept from the last build)."""
+        from aerosandbox.geometry.parts import _Pose, _placed_structure_volumes
+
+        if self._wing is None:
+            raise TypeError(f"The structure '{self.name}' must be a part of a Wing.")
+        pose = None if self._xyz is None else _Pose(self._xyz, self._axes)
+        return _placed_structure_volumes(self, pose, self._mirror)
 
     def _parts_in(self, wing) -> list:
         """Its parts in the wing's axes, as `Group`s of `Volume`s; built again only when the wing or the items change."""
+        from aerosandbox.common import _make
+        from aerosandbox.geometry.parts import _source
+
         if not hasattr(wing, "section_at"):
             raise TypeError(f"The structure '{self.name}' must be a part of a Wing, not of a {type(wing).__name__}.")
-        what = "`mfg.WingStructure`"
+        what = f"The structure '{self.name}' (`mfg.WingStructure`)"
         numbers_only(self.items, what)
         numbers_only(wing, what, wing._batch_shape())
-        cached = _BUILT.get(id(self))
-        if cached is not None and cached[0]() is self and cached[1] == wing and cached[2] == self.items:
+        # The wing without its frame and parts, as a placed structure keeps it; and the structure as given
+        bare = _make(type(wing))
+        bare.__dict__.update({k: v for k, v in vars(wing).items() if k not in ("frame", "parts")})
+        owner = _source(self)
+        key = id(owner)
+        cached = _BUILT.get(key)
+        if cached is not None and cached[0]() is owner and cached[1] == bare and cached[2] == self.items:
             return cached[3]
         with optional_package("cad"):
             import shapely  # noqa: F401
         groups = _Build(self, wing).build()
-        key = id(self)
-        reference = weakref.ref(self, lambda r: _BUILT.pop(key, None) if _BUILT.get(key, (None,))[0] is r else None)
-        _BUILT[key] = (reference, wing.copy(), [item.copy() for item in self.items], groups)
+        reference = weakref.ref(owner, lambda r: _BUILT.pop(key, None) if _BUILT.get(key, (None,))[0] is r else None)
+        _BUILT[key] = (reference, bare.copy(), [item.copy() for item in self.items], groups)
         return groups
