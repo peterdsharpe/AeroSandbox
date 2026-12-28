@@ -665,6 +665,19 @@ _EXAMPLES = {
     "Sweep": lambda: asb.Sweep(section=(3e-3, 0.3e-3), path=[[0, 0, 0], [0, 1, 0]]),
     "BRep": lambda: asb.BRep(pytest.importorskip("cadquery").Solid.makeBox(0.1, 0.2, 0.3)),
     "Stock": lambda: _get_class("Stock")("balsa", "sheet", density=160, thickness=1.6e-3, sold_as=(0.9, 0.08)),
+    "FormedSheet": lambda: asb.FormedSheet([[[0, 0, 0], [0.1, 0, 0]], [[0, 0.5, 0], [0.1, 0.5, 0.01]]], thickness=1e-3),
+    "WingStructure": lambda: _get_class("WingStructure")(items=[_get_class("Ribs")(stations=[0, 1], stock=_stock())]),
+    "Ribs": lambda: _get_class("Ribs")(stations=[0, 0.5], stock=_stock(), tabs=_get_class("JigTabs")(datum_z=-0.01)),
+    "JigTabs": lambda: _get_class("JigTabs")(datum_z=-0.01),
+    "Layer": lambda: _get_class("Layer")(_stock(), ends_at=0.6),
+    "SparCap": lambda: _get_class("SparCap")(x_over_c=0.25, layers=[_get_class("Layer")(_stock())]),
+    "Spar": lambda: _get_class("Spar")(_stock(), x_over_c=0.3),
+    "ShearWeb": lambda: _get_class("ShearWeb")(_stock()),
+    "Skin": lambda: _get_class("Skin")(_stock(), chord=(0, 0.3)),
+    "Film": lambda: _get_class("Film")(_stock()),
+    "LeadingEdge": lambda: _get_class("LeadingEdge")(_stock()),
+    "TrailingEdge": lambda: _get_class("TrailingEdge")(_stock()),
+    "ControlSurfaceSplit": lambda: _get_class("ControlSurfaceSplit")("Aileron", gap=1e-3, bevel_deg=30),
     "SkinSection": lambda: asb.structures.SkinSection(
         asb.Airfoil("naca2412"), chord=1, skin_thickness=1e-3, material=_material()
     ),
@@ -705,6 +718,10 @@ _NOT_DATA = {
     "Mission": "contains functions",
     "BatteryCell": "contains functions (its open-circuit voltage)",
 }
+
+
+def _stock():
+    return _get_class("Stock")("balsa", "strip", density=160, thickness=1.6e-3, width=3e-3)
 
 
 def test_all_classes_have_an_example():

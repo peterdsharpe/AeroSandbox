@@ -1,0 +1,253 @@
+"""A wing's structure as parts (`mfg.WingStructure`): insets, notches, layer schedules, formed sheets, splits, masses."""
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.manufacturing as mfg
+from aerosandbox.manufacturing.wing_structure import _Build, _size
+
+shapely = pytest.importorskip("shapely")
+
+BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
+THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
+CARBON = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
+SQUARE = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]
+FILM = mfg.STOCKS["covering film 30 g/m^2 (light)"]
+
+# A hexagonal airfoil, flat from 20% to 60% of the chord on both sides, with a reflex dent at 15% on the lower side
+HEXAGON = asb.Airfoil(
+    "hexagon",
+    coordinates=onp.array(
+        [[1, 0], [0.6, 0.06], [0.2, 0.06], [0, 0], [0.1, -0.04], [0.15, -0.02], [0.2, -0.04], [0.6, -0.04], [1, 0]]
+    ),
+)
+
+
+def _wing(airfoil=HEXAGON, sweep_deg=0.0, chords=(0.2, 0.2), twist_deg=0.0, dihedral=0.0, surfaces=(), span=0.5):
+    tip = [span * onp.tan(onp.radians(sweep_deg)), span, dihedral]
+    return asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=airfoil, control_surfaces=list(surfaces)),
+        asb.WingXSec(xyz_le=tip, chord=chords[1], twist_deg=twist_deg, airfoil=airfoil),
+    ])  # fmt: skip
+
+
+def _distance_to_line(point, a, b):
+    d = (b - a) / onp.linalg.norm(b - a)
+    q = point - a
+    return abs(q[0] * d[1] - q[1] * d[0])
+
+
+def test_structure_dbox_insets_only_its_stretch_mitered():
+    t = _size(THIN, "thickness")
+    build = _Build(mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3))]), _wing())
+    inset, points, xc, sides, distances, _, steps = build.inset(build.station(0.5))
+    m = len(points)
+    middle = (xc + onp.roll(xc, -1)) / 2
+    covered = (middle <= 0.3) & (sides != "")
+    assert onp.allclose(distances[covered], t, rtol=1e-12) and onp.all(distances[~covered] == 0)
+    # Each offset point lies exactly its edges' distances from them: two points at a step, one (mitered) elsewhere
+    k = 0
+    for i in range(m):
+        before, after = (i - 1) % m, i
+        lines = [(points[e], points[(e + 1) % m], distances[e]) for e in (before, after)]
+        if steps[i]:
+            for (a, b, d), q in zip(lines, inset[k : k + 2]):
+                assert _distance_to_line(q, a, b) == pytest.approx(d, abs=1e-15)
+            k += 2
+        else:
+            for a, b, d in lines:
+                assert _distance_to_line(inset[k], a, b) == pytest.approx(d, abs=1e-15)
+            k += 1
+    # The reflex dent (lower side, 15% of the chord) is mitered: one point, t from both its edges, inside the dent
+    dent = int(onp.flatnonzero(onp.isclose(xc, 0.15))[0])
+    assert not steps[dent]
+    assert onp.count_nonzero(steps) == 2  # The D-box's two ends, at 30% of the chord
+    # Aft of the D-box the rib reaches the outline
+    rib = build.inner_polygon(build.station(0.5))
+    aft = points[(xc > 0.35) & (xc < 0.95)]
+    assert onp.max(shapely.distance(shapely.points(aft), rib.exterior)) < 1e-15
+
+
+def test_structure_rib_at_an_angle_gets_t_over_cos():
+    t, angle = _size(THIN, "thickness"), 20.0
+    normal = [0.0, onp.cos(onp.radians(angle)), onp.sin(onp.radians(angle))]
+    build = _Build(mfg.WingStructure(items=[mfg.Skin(THIN)]), _wing())
+    station = build.station(0.5, (build.station(0.5).origin, onp.array(normal)))
+    _, points, xc, sides, distances, _, _ = build.inset(station)
+    after = onp.roll(xc, -1)
+    flat = (sides == "lower") & (xc >= 0.2) & (after <= 0.6) & (after > xc)  # Edges along x
+    assert onp.any(flat)
+    # (to 1e-9: the rulings' directions come from the sections 1e-6 m to each side)
+    assert onp.allclose(distances[flat], t / onp.cos(onp.radians(angle)), rtol=1e-9, atol=0)
+    square = build.station(0.5)  # In the section's plane, normal to this skin: t
+    assert onp.allclose(build.inset(square)[4][flat], t, rtol=1e-12)
+
+
+def _cap():
+    return mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
+
+
+def test_structure_notch_depth_and_layer_schedule():
+    cap = _cap()
+    structure = mfg.WingStructure(items=[mfg.Ribs([0.5, 0.8], BALSA), cap, mfg.Skin(THIN, chord=(0, 0.3))])
+    wing = _wing(chords=(0.24, 0.16))
+    wing.parts = [structure]
+    volumes = asb.Airplane(parts=[wing]).volumes[::2]
+    t = _size(CARBON, "thickness")
+    for f, layers in [(0.0, 2), (0.3, 2), (0.6, 2), (0.6 + 1e-9, 1), (1.0, 1)]:
+        assert cap.thickness_at(f) == pytest.approx(layers * t, rel=1e-15)
+    # Each layer ends at its own station
+    build = _Build(structure, wing)
+    end = build.station(0.6).to_3d(build.on_cover(build.station(0.6), "upper", 0.4)[0])
+    second = [v for v in volumes if v.name.startswith("spar cap 1 upper layer 2")]
+    assert onp.max([v.shape.path[-1, 1] for v in second]) == pytest.approx(end[1], abs=1e-12)
+    # The notch is as deep as the stack, measured along the skin's inward normal from the skin's inside
+    for r, f in enumerate([0.5, 0.8]):
+        rib = next(v for v in volumes if v.name == f"rib {r + 1}")
+        polygon = shapely.Polygon(rib.shape.outline, rib.shape.holes)
+        point, _, normal = build.on_cover(build.station(f), "upper", 0.4)
+        ray = shapely.LineString([point, point + normal * 0.01])
+        hit = ray.intersection(polygon.exterior)
+        depth = onp.min(onp.linalg.norm(shapely.get_coordinates(hit) - point, axis=1))
+        assert depth == pytest.approx(cap.thickness_at(f), rel=1e-9)
+
+
+def test_structure_parts_lie_inside_the_wing():
+    """Within 0.2 mm: a rib's faces, half its thickness off its section, on a tapered wing (here 0.8 mm x 0.1); a
+    Sweep's square end on a swept end plane (half its width x tan(sweep)); and a Sweep's height that keeps one direction
+    over a twisted bay."""
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]
+    wing = _wing(asb.Airfoil("naca2412"), sweep_deg=3, chords=(0.2, 0.14), twist_deg=-2, dihedral=0.03, surfaces=surfaces)
+    wing.parts = [mfg.WingStructure(items=[
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), _cap(), mfg.ShearWeb(THIN),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+        mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
+    ])]  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    placed = airplane.wings[0]
+    volumes = airplane.volumes
+    groups = {v.group for v in volumes}
+    assert groups == {"rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar"}
+    for volume in volumes[::2]:  # Each part, not its mirror image
+        points = volume.mesh()[0]
+        worst = max(onp.max(placed.signed_distance(chunk)) for chunk in onp.array_split(points, max(1, len(points) // 2000)))
+        assert worst < 2e-4, volume.name
+
+
+def test_structure_aileron_splits_at_its_hinge_over_its_sections():
+    gap, hinge = 1e-3, 0.7
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
+    stations = [0.1, 0.4, 0.7, 0.9]
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(stations, BALSA), mfg.Skin(THIN), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit("Aileron", gap=gap, bevel_deg=30, hinge="lower"),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=HEXAGON),
+        asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.2, airfoil=HEXAGON, control_surfaces=surfaces),
+        asb.WingXSec(xyz_le=[0.02, 0.5, 0], chord=0.15, airfoil=HEXAGON),
+    ])  # fmt: skip
+    groups = structure._parts_in(wing)
+    aileron = next(g for g in groups if g.name == "Aileron")
+    start = onp.cumsum([0, 0.3, onp.hypot(0.02, 0.2)])  # Not needed by the split: span by the quarter-chord line
+    build = _Build(structure, wing)
+    f0, f1 = build.xsec_fractions[1], build.xsec_fractions[2]
+    assert f0 == pytest.approx(start[1] / start[2], rel=1e-2)
+    moving_ribs = {v.name for v in aileron.parts if v.group == "rib"}
+    assert moving_ribs == {f"Aileron rib {r + 1}" for r, f in enumerate(stations) if f0 <= f <= f1}
+    assert {v.group for v in aileron.parts} == {"rib", "skin", "trailing_edge"}
+    ribs = {v.name: v for g in groups if g.name == "ribs" for v in g.parts}
+    for r, f in enumerate(stations):
+        station = build.station(f)
+        lower, xc = station.side("lower")
+        u_h = onp.interp(hinge, xc, lower[:, 0])
+        fixed = ribs[f"rib {r + 1}"].shape.outline
+        if f0 <= f <= f1:
+            moving = next(v for v in aileron.parts if v.name == f"Aileron rib {r + 1}").shape.outline
+            assert onp.max(fixed[:, 0]) == pytest.approx(u_h, abs=1e-12)
+            # The gap from the hinge point, and the bevel opening toward the upper side: the front face's points lie on
+            # the line through (u_h + gap, v_h) that leans aft by 30 degrees going up
+            v_h = onp.interp(hinge, xc, lower[:, 1])
+            front = moving[moving[:, 0] < u_h + gap + 0.01]
+            lean = (front[:, 0] - u_h - gap) / (front[:, 1] - v_h)
+            assert len(front) >= 2 and onp.allclose(lean, onp.tan(onp.radians(30)), rtol=1e-9)
+        else:
+            assert onp.max(fixed[:, 0]) > u_h + 0.1 * station.chord
+    # The skins split at the hinge only in the aileron's bay; the trailing edge stock there moves with it
+    assert {v.name for v in aileron.parts if v.group != "rib"} == {
+        "Aileron skin 1.2 upper aft", "Aileron skin 1.2 lower aft", "Aileron trailing edge 2"
+    }
+
+
+def test_structure_swept_cap_weighs_one_over_cos_sweep():
+    def cap_mass(sweep_deg):
+        wing = _wing(sweep_deg=sweep_deg)
+        wing.parts = [mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(CARBON)], side="upper")])]
+        return mfg.bill_of_materials(asb.Airplane(parts=[wing])).mass_by_group()["spar_cap"]
+
+    assert cap_mass(30) / cap_mass(0) == pytest.approx(1 / onp.cos(onp.radians(30)), rel=1e-12)
+
+
+def test_structure_formed_skin_unrolls_to_its_area():
+    wing = _wing(asb.Airfoil("naca2412"), sweep_deg=10, chords=(0.25, 0.12))  # Tapered, not twisted: developable
+    wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)])]
+    sheets = [v for v in asb.Airplane(parts=[wing]).volumes if v.group in ("skin", "film")]
+    assert len(sheets) == 4
+    for v in sheets:
+        assert v.shape.area() == pytest.approx(v.shape.surface_area(), rel=1e-9)
+        assert v.stock is not None
+        assert v.mass_properties().mass == pytest.approx(v.shape.area() * v.shape.thickness * v.stock.density, rel=1e-12)
+    # A panel by hand: a flat trapezoid bent along a ruling
+    sheet = asb.FormedSheet([[[0, 0, 0], [0.1, 0, 0], [0.1, 0, 0.1]], [[0, 1, 0], [0.2, 1, 0], [0.2, 1, 0.2]]], 1e-3)
+    assert sheet.area() == pytest.approx(0.15 + 0.15 * onp.sqrt(1.01), rel=1e-12)
+    grown = asb.FormedSheet(sheet.sections, 1e-3, overlap=0.01)
+    assert grown.area() > sheet.area() + 0.01 * 2.4
+
+
+def test_structure_bill_of_materials_by_hand():
+    span, chord = 0.5, 0.2
+    t_cap, w_cap, t_web, t_rib = _size(CARBON, "thickness"), _size(CARBON, "width"), _size(THIN, "thickness"), _size(BALSA, "thickness")
+    stations = [0, 0.5, 1]
+    wing = _wing(span=span, chords=(chord, chord))
+    wing.parts = [mfg.WingStructure(items=[
+        mfg.Ribs(stations, BALSA), mfg.SparCap(0.4, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN), mfg.TrailingEdge(SQUARE),
+    ])]  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    bom = mfg.bill_of_materials(airplane)
+    groups = bom.mass_by_group()
+    depth = 0.1 * chord  # The flat stretch's depth
+    web_height = depth - 2 * t_cap
+    # The rib: the hexagon less two notches and the web's slot (between the notches), up to the trailing-edge stock
+    hexagon = shapely.Polygon(onp.asarray(HEXAGON.coordinates) * chord)
+    te = next(v for v in airplane.volumes if v.group == "trailing_edge").shape.path[0]
+    rib_area = hexagon.intersection(shapely.box(-1, -1, te[0] - _size(SQUARE, "width") / 2, 1)).area - 2 * w_cap * t_cap - t_web * web_height
+    assert groups["rib"] == pytest.approx(2 * len(stations) * rib_area * t_rib * BALSA.density, rel=1e-9)
+    assert groups["spar_cap"] == pytest.approx(2 * 2 * w_cap * t_cap * span * CARBON.density, rel=1e-12)
+    assert groups["shear_web"] == pytest.approx(2 * web_height * span * t_web * THIN.density, rel=1e-12)
+    assert groups["trailing_edge"] == pytest.approx(2 * _size(SQUARE, "width") * _size(SQUARE, "thickness") * span * SQUARE.density, rel=1e-12)
+    assert bom.total_mass() == pytest.approx(airplane.mass_properties().mass, rel=1e-12)
+    assert airplane.mass_properties().y_cg == pytest.approx(0, abs=1e-15)
+    rows = mfg.compare_mass(airplane, model={"rib": groups["rib"] * 1.01, "spar_cap": groups["spar_cap"]}, tolerance=0.05)
+    assert {row["group"] for row in rows} >= {"rib", "spar_cap"}
+
+
+def test_structure_needs_numbers():
+    opti = asb.Opti()
+    wing = _wing(chords=(opti.variable(init_guess=0.2), 0.2))
+    wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0, 1], BALSA)])]
+    with pytest.raises(TypeError, match=r"sol\(airplane\)"):
+        asb.Airplane(parts=[wing]).volumes
+    with pytest.raises(TypeError, match="must be a part of a Wing"):
+        asb.Airplane(parts=[mfg.WingStructure(items=[])]).volumes
+
+
+def test_structure_solids():
+    pytest.importorskip("cadquery")
+    wing = _wing()
+    wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0.5], BALSA), mfg.Skin(THIN, chord=(0, 0.3)), mfg.SparCap(0.4, [mfg.Layer(CARBON)])])]
+    for v in asb.Airplane(parts=[wing]).volumes[::2]:
+        solid = v.shape._solid()
+        assert solid.isValid()
+        assert asb.BRep(solid).volume() == pytest.approx(v.shape.volume() if v.group != "skin" else v.shape.surface_area() * v.shape.thickness, rel=2e-3)

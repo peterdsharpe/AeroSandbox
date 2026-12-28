@@ -38,3 +38,34 @@ __all__ = [
     "View",
 ]
 __all__ += ["HotWireCut", "HotWireMachine", "HotWireTemplate"]
+from aerosandbox.manufacturing.wing_structure import (
+    TOUCHING,
+    ControlSurfaceSplit,
+    Film,
+    JigTabs,
+    Layer,
+    LeadingEdge,
+    Ribs,
+    ShearWeb,
+    Skin,
+    Spar,
+    SparCap,
+    TrailingEdge,
+    WingStructure,
+)
+
+__all__ += [
+    "TOUCHING",
+    "ControlSurfaceSplit",
+    "Film",
+    "JigTabs",
+    "Layer",
+    "LeadingEdge",
+    "Ribs",
+    "ShearWeb",
+    "Skin",
+    "Spar",
+    "SparCap",
+    "TrailingEdge",
+    "WingStructure",
+]

@@ -8,7 +8,8 @@ placed in airplane axes, without frames or children (`airplane.wings`, `.fuselag
 
 A kind of part takes part in the tree with two methods: `_placed(pose, mirror, parent)`, which returns its copies in
 airplane axes (itself and, if `mirror`, its mirror image about the airplane's XZ plane), and `_frame_on(on)` if other
-parts may be attached `On` it.
+parts may be attached `On` it. A kind of part whose parts its parent defines (`mfg.WingStructure`, under a wing) has
+`_parts_in(parent)`, which returns them, to be placed as its children.
 """
 
 import weakref
@@ -371,6 +372,9 @@ def _place(parts, kind=None, parent=None, pose=None, mirror=False, out=None) -> 
                 )
                 out.append(copy)
         children = getattr(part, "parts", ())
+        made = getattr(part, "_parts_in", None)  # A kind of part whose parts its parent defines, such as a structure
+        if made is not None and (kind is None or issubclass(Volume, kind)):
+            children = [*made(parent), *children]
         if children:
             _place(children, kind, part, here, mirrored, out)
     return out
@@ -455,7 +459,7 @@ class Volume(AeroSandboxObject):
     ----------
     name : str
         A name.
-    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox | Extrusion | Sweep | BRep
+    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox | Extrusion | Sweep | BRep | FormedSheet
         Its shape, in its own axes.
     mass : float | None
         Its mass [kg]. Give this or `density`, or neither for a volume without mass (a space kept free). It overrides
