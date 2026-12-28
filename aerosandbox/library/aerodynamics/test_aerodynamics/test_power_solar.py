@@ -237,7 +237,8 @@ def test_solar_flux_against_clear_sky_model():
 def test_horizontal_panel_gets_no_more_than_arrives_from_space(altitude, air_quality):
     """
     With the sun on the horizon at 18 km, a horizontal panel used to get 122 W/m^2, and still
-    69 W/m^2 with the sun at -3 degrees.
+    69 W/m^2 with the sun at -3 degrees. Within the sun's radius of the horizontal, the bound is
+    the light of its top edge.
     """
     time = np.linspace(0, 86400, 1001)
     flux = solar_flux(
@@ -247,8 +248,9 @@ def test_horizontal_panel_gets_no_more_than_arrives_from_space(altitude, air_qua
         altitude=altitude,
         air_quality=air_quality,
     )
+    elevation = solar_elevation_angle_deg(latitude_deg=40, day_of_year=355, time=time)
     flux_from_space = solar_flux_outside_atmosphere_normal(355) * np.sind(
-        solar_elevation_angle_deg(latitude_deg=40, day_of_year=355, time=time)
+        np.where(np.abs(elevation) < 16 / 60, elevation + 16 / 60, elevation)
     )
     assert np.all(flux >= 0)
     assert np.all(flux <= np.maximum(flux_from_space, 0) + 1e-9)

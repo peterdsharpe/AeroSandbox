@@ -47,10 +47,38 @@ def _visible_fraction_of_sun(
     u = (
         solar_elevation_angle_deg + _REFRACTION_AT_HORIZON + _dip_of_horizon_deg(altitude)
     ) / _SUN_RADIUS
+    return _fraction_of_disk_above(u)
+
+
+def _fraction_of_disk_above(u: Vectorizable) -> Vectorizable:
+    """Of a uniform disk of unit radius whose center lies u above a straight line, the fraction above the line."""
     is_crossing = (u > -1) & (u < 1)
     u_crossing = np.where(is_crossing, u, 0)
     fraction = 0.5 + (u_crossing * (1 - u_crossing**2) ** 0.5 + np.arcsin(u_crossing)) / np.pi
     return np.where(is_crossing, fraction, np.where(u > 0, 1.0, 0.0))
+
+
+def _rounding_of_ramp_by_sun(u: Vectorizable) -> Vectorizable:
+    """
+    The mean of max(u + v, 0) over a uniform disk of unit radius, v being the height of its points above its center,
+    less max(u, 0): u F(u) + 2 (1 - u^2)^(3/2) / (3 pi) - max(u, 0), with F the fraction of the disk above v = -u.
+
+    A quantity that is a ramp in the elevation of a point source, J max(e - e0, 0) near e0, becomes that plus
+    J r `_rounding_of_ramp_by_sun((e - e0) / r)` for a sun of angular radius r [rad], to first order in r: the slope
+    of this jumps by -1 at u = 0, which cancels the ramp's kink, and it and its slope are zero for |u| >= 1. So the sum is
+    C^1, and equal to the ramp bit for bit outside the disk (its curvature is infinite where the disk's edge crosses e0).
+    Clip the ramp by `np.where(u > 0, ...)` with the same u, as here, so that derivatives at u = 0 take the same side.
+    """
+    is_crossing = (u > -1) & (u < 1)
+    u_crossing = np.where(is_crossing, u, 0)
+    chord = (1 - u_crossing**2) ** 0.5
+    fraction = 0.5 + (u_crossing * chord + np.arcsin(u_crossing)) / np.pi
+    rounding = (
+        u_crossing * fraction
+        + 2 / (3 * np.pi) * (1 - u_crossing**2) * chord
+        - np.where(u_crossing > 0, u_crossing, 0)
+    )
+    return np.where(is_crossing, rounding, 0.0)
 
 
 def _prepare_for_inverse_trig(x: Vectorizable) -> Vectorizable:
@@ -256,7 +284,11 @@ def airmass(
     rays then pass through lower, denser air: they descend to a lowest point, and climb again to
     the observer. The airmass of such a ray is twice that of the horizontal ray through its lowest
     point, less that of a ray that leaves the observer at the opposite elevation angle. (This
-    neglects refraction. It is within 25% of an integral of density along the ray.)
+    neglects refraction. It is within 25% of an integral of density along the ray.) Below the
+    geometric horizon, the lowest point is the ground. Within the sun's radius (16') of the
+    geometric horizon, it is the mean of those of the rays from the sun's disk, to first order in
+    its radius, so that the airmass has no kink there (higher by up to 0.21 times the sun's
+    radius times the distance to the horizon: 550 m at 24 km).
 
     Refraction also keeps the sun visible for another 0.56 degrees below the horizon, at any
     altitude. Below that, the Earth blocks the sun, and the airmass is theoretically infinite. This
@@ -332,20 +364,34 @@ def _airmass_of_ray(
     def pressure_ratio(altitude):
         return Atmosphere(altitude=altitude).pressure() / 101325.0
 
+    # The lowest point of the ray is the ground below the geometric horizon (the ray that reaches the observer from there
+    # is bent by refraction to graze it), with a kink there: its slope by elevation jumps by the distance to the
+    # horizon, (R + altitude) sin(dip). Over the sun's disk, the lowest point is the mean of those of its rays.
+    is_upwards = solar_elevation_angle_deg >= 0
+    dip = _dip_of_horizon_deg(altitude)
+    u = (solar_elevation_angle_deg + dip) / _SUN_RADIUS
+    lowest_altitude = np.where(
+        is_upwards,
+        altitude,
+        np.where(u > 0, _lowest_altitude_of_ray(solar_elevation_angle_deg, altitude), 0),
+    ) + (_EARTH_RADIUS + np.fmax(altitude, 0)) * np.sind(dip) * np.radians(
+        _SUN_RADIUS
+    ) * _rounding_of_ramp_by_sun(u)
+
+    pressure_ratio_here = pressure_ratio(altitude)
+    pressure_ratio_lowest = pressure_ratio(lowest_altitude)
+
     airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle_deg)) * (
-        pressure_ratio(altitude)
+        pressure_ratio_here
     )
-    airmass_downwards = (
-        2
-        * sea_level_airmass(0)
-        * pressure_ratio(
-            np.fmax(_lowest_altitude_of_ray(solar_elevation_angle_deg, altitude), 0)
-        )
-        - airmass_upwards
-    )
+    airmass_downwards = 2 * sea_level_airmass(0) * pressure_ratio_lowest - airmass_upwards
 
     return np.where(
-        solar_elevation_angle_deg >= 0, airmass_upwards, airmass_downwards
+        is_upwards,
+        # Where the sun's disk reaches below the geometric horizon, which dips less than its radius below 69 m
+        airmass_upwards
+        + 2 * sea_level_airmass(0) * (pressure_ratio_lowest - pressure_ratio_here),
+        airmass_downwards,
     )
 
 
@@ -418,9 +464,10 @@ def solar_flux(
         (e.g. the panel is pointed the wrong way), we assume that the panel receives no direct
         irradiation. (However, it may still receive minor amounts of power due to diffuse
         irradiation from re-scattering.) So the flux has a kink in its slope where the sun rises
-        or sets on the panel, and on the horizon, and a sum of samples over time gets kinks
-        wherever these move past a sample: for the energy of a day, use
-        `solar_energy_per_day()`, which has none.
+        or sets on the panel, and a sum of samples over time gets kinks wherever these move past
+        a sample: for the energy of a day, use `solar_energy_per_day()`, which has none. Where the
+        sun crosses the horizontal and the horizon, the flux is C^1, as the light comes from the
+        sun's disk (radius 16'), not a point.
     air_quality : Literal["typical", "clean", "polluted"]
         Indicates the amount of pollution in the air. A string, one of:
 
@@ -552,10 +599,15 @@ def _flux_parts(
         * _visible_fraction_of_sun(solar_elevation, altitude)
     )  # This is zero once the sun has set below the horizon, refraction included.
 
-    absorption_and_scattering_losses = (
-        flux_outside_atmosphere - direct_normal_irradiance
-    ) * np.fmax(np.sind(solar_elevation), 0)
-    # Per unit of horizontal area, over which a beam from a low sun spreads out.
+    u = solar_elevation / _SUN_RADIUS
+    absorption_and_scattering_losses = (flux_outside_atmosphere - direct_normal_irradiance) * (
+        np.where(u > 0, np.sind(solar_elevation), 0)
+        + np.radians(_SUN_RADIUS) * _rounding_of_ramp_by_sun(u)
+    )
+    # Per unit of horizontal area, over which a beam from a low sun spreads out: the sine of the elevation of the sun's
+    # disk, as a mean over its part above the horizontal. While the disk crosses it, this adds up to 0.5 W/m^2 to the
+    # diffuse light (at a true elevation of 0, at sea level), and it starts where the disk's top rises above it, 16'
+    # before the center, rather than with a kink.
 
     scattering_losses = absorption_and_scattering_losses * (10.0 / 28.0)
     # Source: https://www.pveducation.org/pvcdrom/properties-of-sunlight/air-mass
@@ -619,9 +671,10 @@ def solar_energy_per_day(
     lower air, whose pressure is a cubic spline in altitude), and 5e-6 for a panel that faces down, whose light comes
     mostly while the sun sets. So the energy is smooth in all parameters, for optimizers,
     as its derivatives are those of the quadrature: the moving ends add no kinks, since the direct light on the panel is
-    zero where the sun rises or sets on it, and the diffuse light where the sun crosses the horizon. The direct light
-    fades smoothly as the sun's disk sets below the horizon (refraction included), and is zero where it has set, which
-    is an end of pieces too. Exceptions, from the flux model itself: the horizon dips by about
+    zero where the sun rises or sets on it, and the diffuse light where the top of the sun's disk crosses the horizontal
+    (the diffuse light has pieces of its own while the disk crosses it). The direct light fades smoothly as the sun's
+    disk sets below the horizon (refraction included), and is zero where it has set, which is an end of pieces too.
+    Exceptions, from the flux model itself: the horizon dips by about
     the square root of the altitude, so at altitude 0 the slope in altitude is infinite from above (its derivative
     there is that from below, without the dip, so that a bound of 0 on the altitude gives no NaN). Where the panel
     starts to turn its back to the sun at some time of the day, and where the sun's disk first touches the horizon
@@ -674,8 +727,10 @@ def solar_energy_per_day(
         for turn in (-2 * np.pi, 0, 2 * np.pi):
             lows.append(np.fmax(start, center - facing + turn))
             highs.append(np.fmin(stop, center + facing + turn))
-    lows.append(-up)  # The diffuse light, while the sun is up
-    highs.append(up)
+    # The diffuse light, while the sun's disk is above the horizontal, as it rises, is up, and sets
+    top_up, bottom_up = (half_width(a, b, np.sind(e)) for e in (-_SUN_RADIUS, _SUN_RADIUS))
+    lows.extend([-top_up, -bottom_up, bottom_up])
+    highs.extend([-bottom_up, bottom_up, top_up])
     lows, highs = np.stack(lows, axis=-1), np.stack(highs, axis=-1)
     widths = np.fmax(highs - lows, 0)  # Where the arcs meet, the flux on the panel is zero, so this has no kink
     hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES
@@ -695,8 +750,10 @@ def solar_energy_per_day(
     )
     cosine = per_node(A) + per_node(B) * np.cos(hours) + per_node(C) * np.sin(hours)
     sums = np.sum(_WEIGHTS * direct * cosine, axis=-1)  # [..., piece]
-    diffuse_sum = np.sum(_WEIGHTS * diffuse[..., -1, :], axis=-1)
-    integral = np.sum(widths[..., :-1] / 2 * sums[..., :-1], axis=-1) + widths[..., -1] / 2 * diffuse_sum
+    diffuse_sums = np.sum(_WEIGHTS * diffuse[..., -3:, :], axis=-1)
+    integral = np.sum(widths[..., :-3] / 2 * sums[..., :-3], axis=-1) + np.sum(
+        widths[..., -3:] / 2 * diffuse_sums, axis=-1
+    )
     return integral * (86400 / (2 * np.pi))
 
 
