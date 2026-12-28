@@ -1173,21 +1173,20 @@ def stop_derivatives(x: cas.MX) -> cas.MX:
 
 @functools.lru_cache(maxsize=16)
 def make_interpolant(
-    axes: tuple[bytes, ...], values: bytes, degree: int
+    axes: tuple[bytes, ...], values: bytes, degree: int, outputs: int = 1
 ) -> cas.Function:
-    """Return a function that interpolates in a table, see `aerosandbox.numpy.interpolate`."""
+    """Return a function that interpolates in a table, see `aerosandbox.numpy.interpolate`. With several outputs, CasADi
+    takes those of each point together, the first axis of its order."""
     if degree == 1:
-        return cas.interpolant(
-            "interpolant",
-            "linear",
-            [np.frombuffer(axis) for axis in axes],
-            np.frombuffer(values),
-        )
+        grid = [np.frombuffer(axis) for axis in axes]
+        table = np.frombuffer(values).reshape([len(axis) for axis in grid] + [outputs], order="F")
+        return cas.interpolant("interpolant", "linear", grid, np.moveaxis(table, -1, 0).ravel("F"))
     from aerosandbox.numpy.interpolate import _get_spline
 
-    spline = _get_spline(axes, values, degree)
+    spline = _get_spline(axes, values, degree, outputs)
+    coefficients = spline.c if outputs == 1 else np.moveaxis(spline.c, -1, 0)
     return cas.Function.bspline(
-        "interpolant", spline.t, spline.c.ravel("F"), [degree] * len(spline.t), 1
+        "interpolant", spline.t, coefficients.ravel("F"), [degree] * len(spline.t), outputs
     )
 
 

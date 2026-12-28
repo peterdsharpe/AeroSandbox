@@ -7,6 +7,7 @@ from aerosandbox.common import (
 )
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -3299,14 +3300,9 @@ def _get_airfoil_of_loft(
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
     fraction = weight_b / (weight_a + weight_b + 1e-100)
-    blend = airfoil_a.blend_with_another_airfoil(
-        airfoil=airfoil_b, blend_fraction=fraction
+    return _blend_of_loft(
+        airfoil_a, airfoil_b, fraction, _have_the_same_points([airfoil_a, airfoil_b])
     )
-    if type(blend) is Airfoil:
-        blend = _AirfoilOfLoft(
-            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
-        )
-    return blend
 
 
 def _get_airfoil_of_curve(
@@ -3321,15 +3317,64 @@ def _get_airfoil_of_curve(
     airfoils = [xsecs[j].airfoil for j in order]
     if all(are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
         return airfoils[0]
+    same_points = _have_the_same_points(airfoils)
     blend, total = airfoils[0], weights[index] * xsecs[index].chord
     for j, airfoil in zip(order[1:], airfoils[1:]):
         weight = weights[j] * xsecs[j].chord
         total = total + weight
         fraction = weight / (total + 1e-100)
-        new = blend.blend_with_another_airfoil(airfoil=airfoil, blend_fraction=fraction)
-        if type(new) is Airfoil:
-            new = _AirfoilOfLoft(new.name, new.coordinates, blend, airfoil, fraction)
-        blend = new
+        blend = _blend_of_loft(blend, airfoil, fraction, same_points)
+    return blend
+
+
+def _have_the_same_points(airfoils: list[Airfoil]) -> bool:
+    """
+    Whether airfoils of coordinates (not Kulfan airfoils, which blend their weights) have equal points, whatever their
+    names, in every library: such as copies of tensors that a tree gives each cross-section, where a NumPy airfoil was
+    one object. Numbers by their values; others decided on their values and held (`np.hold()`). Where JAX or PyTorch
+    trace them, they have none: False, so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace
+    (`Airfoil.LE_index` raises).
+    """
+    coordinates = []
+    for airfoil in airfoils:
+        if isinstance(airfoil, KulfanAirfoil) or airfoil.coordinates is None:
+            return False
+        coordinates.append(airfoil.coordinates)
+    if any(np.shape(c) != np.shape(coordinates[0]) for c in coordinates):
+        return False
+
+    def decide(*values) -> bool:
+        return np.is_number(values) and all(
+            bool(onp.array_equal(v, values[0])) for v in values[1:]
+        )
+
+    if np.is_number(coordinates):
+        return decide(*coordinates)
+    return hold(
+        decide, *coordinates, message="whether the airfoils of a loft have the same points"
+    )
+
+
+def _blend_of_loft(
+    airfoil_a: Airfoil, airfoil_b: Airfoil, fraction, same_points: bool
+) -> Airfoil:
+    """
+    The blend of two airfoils with `fraction` of `airfoil_b`, as an `_AirfoilOfLoft` where it is of coordinates. Airfoils
+    with the same points blend point by point, so the blend has exactly their points, and derivatives by both; others
+    are repaneled (`Airfoil.blend_with_another_airfoil()`).
+    """
+    if same_points:
+        a, b = airfoil_a.coordinates, airfoil_b.coordinates
+        assert a is not None and b is not None
+        name = airfoil_a.name if airfoil_a.name == airfoil_b.name else _blend_name(airfoil_a.name, airfoil_b.name, fraction)
+        return _AirfoilOfLoft(name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
+    blend = airfoil_a.blend_with_another_airfoil(
+        airfoil=airfoil_b, blend_fraction=fraction
+    )
+    if type(blend) is Airfoil:
+        blend = _AirfoilOfLoft(
+            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
+        )
     return blend
 
 
