@@ -1,5 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import (
+    _fits,
     _float_results,
     _Results,
     _unexpected_arguments_error,
@@ -370,13 +371,19 @@ class Airfoil(Polygon):
         """
         Do the same as `normalize(return_dict=True)`, but with a KulfanAirfoil as "airfoil".
 
-        This is fast if it was done before for the same coordinates. Do not change the result.
+        This is fast if it was done before for the same coordinates, or for the same tensors in one run of an analysis
+        (see `common._fits_once()`). Do not change the result.
         """
         self.x()  # Raises an error if there are no coordinates
         if not np.is_number(
             self.coordinates
-        ):  # Such as tensors, whose derivatives a cache would lose
-            return _normalize_and_fit(self.coordinates)
+        ):  # Such as tensors, whose derivatives a cache of values would lose
+            fits = _fits.get()
+            if fits is None:
+                return _normalize_and_fit(self.coordinates)
+            if id(self.coordinates) not in fits:
+                fits[id(self.coordinates)] = (self.coordinates, _normalize_and_fit(self.coordinates))
+            return fits[id(self.coordinates)][1]
         return _normalize_and_fit_numbers(
             np.asarray(self.coordinates, dtype=float).tobytes()
         )

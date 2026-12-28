@@ -10,6 +10,7 @@ import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
+import contextvars
 import copy
 import functools
 import inspect
@@ -270,6 +271,27 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
                 )
 
 
+# Within a run of an analysis: the fits of the airfoils whose coordinates are tensors or JAX arrays, by the id of the
+# coordinates, kept with them (see `Airfoil._normalize_to_kulfan_airfoil()`)
+_fits: contextvars.ContextVar[dict | None] = contextvars.ContextVar("fits", default=None)
+
+
+def _fits_once(method: Callable) -> Callable:
+    """Let a method, and all that it calls, fit each airfoil of tensors or JAX arrays only once, as numbers are."""
+
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        if _fits.get() is not None:
+            return method(*args, **kwargs)
+        token = _fits.set({})
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _fits.reset(token)
+
+    return wrapped
+
+
 def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
     """
     Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
@@ -322,7 +344,7 @@ def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
             )
 
         wrapped._batch_axes = 0 if one_at_a_time else 1  # The method takes these itself
-        return wrapped
+        return _fits_once(wrapped)
 
     return decorate
 
