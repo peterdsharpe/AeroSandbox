@@ -319,6 +319,59 @@ def test_bounds_that_are_variables(sign):
     assert sol(dual) == pytest.approx(sign * 6)  # Positive at the upper limit
 
 
+def test_constraints_whose_last_step_moves_their_elements():
+    """
+    IPOPT gets the rows of such constraints, as from `np.stack(..., axis=-1)`, in the order in which they are computed, without
+    a copy in each evaluation. Each element keeps its limits, dual, start of the dual and scale: those of the same problem
+    written without the moves, where all duals differ.
+    """
+    slopes = onp.roll(onp.arange(1, 13), 9).reshape(2, 3, 2) / 4  # The smallest, 1 / 4, at [1, 1, 1]
+    limits = onp.arange(1, 13).reshape(2, 3, 2) / 10
+    limits_a = onp.array([0.1, 0.2, 0.3])
+
+    def make(moved):
+        opti = asb.Opti()
+        p = opti.parameter(1.0)
+        a = opti.variable(init_guess=onp.zeros(3))
+        b, c = (opti.variable(init_guess=onp.zeros((2, 3))) for _ in range(2))
+        if moved:
+            stack = np.stack([b * slopes[..., 0], c * slopes[..., 1]], axis=-1)
+            duals = opti.subject_to([opti.bounded(-p * limits_a[::-1], a[::-1], 1), stack <= p * limits])
+        else:
+            duals = opti.subject_to([opti.bounded(-p * limits_a, a, 1)])
+            duals += opti.subject_to([b * slopes[..., 0] <= p * limits[..., 0], c * slopes[..., 1] <= p * limits[..., 1]])
+        goals = onp.arange(15.0)
+        opti.minimize(np.sum((a + 1 + goals[:3]) ** 2) + np.sum((b - 2 - goals[3:9].reshape(2, 3)) ** 2) + np.sum((c - 9 - goals[9:].reshape(2, 3)) ** 2))  # fmt: skip
+        return opti, p, duals
+
+    def by_element(sol, duals, moved):
+        if not moved:
+            return onp.concatenate([onp.ravel(sol(d)) for d in duals])
+        first, second = sol(duals[0]), sol(duals[1])
+        return onp.concatenate([first[::-1], onp.ravel(second[..., 0]), onp.ravel(second[..., 1])])
+
+    results = []
+    for moved in (False, True):
+        opti, p, duals = make(moved)
+        calls = []
+        sol = opti.solve(verbose=False, callback=lambda i: calls.append(by_element(opti.debug, duals, moved)))
+        assert calls[-1] == pytest.approx(by_element(sol, duals, moved), rel=1e-12)
+        steps = opti._engine._solver.get_function("nlp_g")
+        assert cas.OP_GETNONZEROS not in [steps.instruction_id(k) for k in range(steps.n_instructions())]
+        opti.set_initial_from_sol(sol, initialize_duals=True)
+        warm = opti.solve({p: 1.1}, verbose=False)
+        sweep = opti.solve_sweep({p: onp.array([0.8, 1.2])}, verbose=False)
+        element = "(element [1, 1, 1] of 12" if moved else "limits[..., 1]` (element [1, 1] of 6"
+        scale = [entry["size"] for entry in opti.check()["scales"]["constraints"] if element in entry["name"]]
+        assert scale == [0.25]
+        results.append(([by_element(s, duals, moved) for s in (sol, warm, *sweep)], warm.stats()["iter_count"]))
+    (expected, n_warm), (duals, n_moved) = results
+    assert onp.unique(expected[0]).size == 15
+    for result, reference in zip(duals, expected, strict=True):
+        assert result == pytest.approx(reference, rel=1e-12)
+    assert n_moved == n_warm
+
+
 def test_constraint_scale():
     """
     `scale=` divides a constraint for the solver. Of 1e-9 * x**2 <= 1e-9, it sees violations as tiny: without a scale, it
