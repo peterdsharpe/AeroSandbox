@@ -456,7 +456,7 @@ def _spread(x, shape, sparse=False):
     if type(x) is u.Node and math.prod(own) == 1:
         return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
-        return _constant(x)
+        return cas.DM(1, 1) if sparse and not np.all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
 
 
