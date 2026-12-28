@@ -3,7 +3,7 @@ from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches, find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
-from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy._dispatch import jacobian_of, scan
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -730,9 +730,21 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             vortex_strengths = -np.linalg.solve(
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
-        for step in range(0 if has_tensors else 12 if is_symbolic else 80):
+        if is_symbolic:
+            # 12 steps, through `scan()`, so that JAX traces one step and not 12. For an `Opti`, this is the same loop
+            # in Python. Each step is the large-residual step below.
+            def take_step(carry, _):
+                residuals, CLas, alpha_influences = get_residuals(carry[0])
+                CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
+                change = np.linalg.solve(get_jacobian(CLas, alpha_influences), residuals)
+                return (carry[0] - change, CLas), None
+
+            (vortex_strengths, CLas), _ = scan(
+                take_step, (vortex_strengths, thin_airfoil_CLas), length=12
+            )
+        for step in range(0 if has_tensors or is_symbolic else 80):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
-            largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
+            largest_residual = np.max(np.abs(residuals))
             if largest_residual < 1e-10:
                 break
             if largest_residual > 1e-3:
@@ -764,7 +776,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 CLas = numbers._section_CL_slopes
             jacobian = np.stop_derivatives(get_jacobian(CLas, alpha_influences))
             for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
-                residuals, _, _ = get_residuals(vortex_strengths)
+                # The residuals of `get_residuals()`, without its slopes
+                alphas, _ = get_alphas(vortex_strengths)
+                residuals = CL_per_vortex_strength * vortex_strengths - get_section_CLs(alphas)
                 vortex_strengths = vortex_strengths - np.linalg.solve(
                     jacobian, residuals - np.stop_derivatives(residuals)
                 )
