@@ -435,7 +435,8 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
         0,
         len(xp) - 2,
     )
-    # A vertical segment is met only beyond an end, where NumPy holds the end's value
+    # A segment of zero length is met at its own x, where NumPy gives its later point's value, or beyond an end, where
+    # NumPy holds the end's value
     run = xp[i + 1] - xp[i]
     is_vertical = run == 0
     slope = (fp[i + 1] - fp[i]) / torch.where(is_vertical, 1, run)
