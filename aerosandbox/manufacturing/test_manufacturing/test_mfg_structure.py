@@ -782,3 +782,32 @@ def test_structure_stations_that_differ_by_rounding_are_one():
         assert onp.all(onp.isfinite(web.mesh()[0])) and web.shape.surface_area() > 1e-4
 
 
+def test_structure_cap_straddling_a_cover_s_end_sits_on_it():
+    """
+    A cap centered on the D-box's end sits on the D-box across its width: no overlap with it (its forward half ran
+    through the D-box by its thickness), and a gap of the D-box's thickness to the film aft; the web follows.
+    """
+    from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
+
+    wing = _wing()  # Flat from 20 % to 60 %, untapered
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 0.5, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing.parts = [structure]
+    build = _Build(structure, wing)
+    st = build.station(0.5)
+    cap = build.caps[0]
+    for side in ("upper", "lower"):
+        point, _, normal = build.on_cap(st, side, cap, 0.5)
+        aft, _, _ = build.on_cover(st, side, 0.31)  # Under the film only
+        gap = (point - aft) @ normal / onp.linalg.norm(normal)
+        assert gap == pytest.approx(_size(THIN, "thickness"), abs=1e-9)
+    pytest.importorskip("manifold3d")
+    volumes = [v for v in asb.Airplane(parts=[wing]).volumes if not v._mirrored]
+    skins = [v for v in volumes if v.group == "skin"]
+    for part in (v for v in volumes if v.group in ("spar_cap", "shear_web")):
+        for skin in skins:
+            shift = onp.mean(skin.mesh()[0], axis=0)
+            overlap = _volume_and_area(_manifold(*part.mesh(), shift) ^ _manifold(*skin.mesh(), shift))[0]
+            assert overlap < 1e-6, (part.name, skin.name)  # [mm^3]

@@ -444,7 +444,7 @@ class _Ribs:
                 h = cap.thickness_at(span_fraction)
                 if "lower" not in build._sides(cap) or h == 0:
                     continue
-                point, tangent, normal = build.on_cover(st, "lower", cap.x_over_c)
+                point, tangent, normal = build.on_cap(st, "lower", cap, span_fraction)
                 a, b = cap._extent(span_fraction)
                 corners = ((a, 0), (b, 0), (b, h), (a, h))
                 out.append(shapely.Polygon([point + tangent * s + normal * t for s, t in corners]))

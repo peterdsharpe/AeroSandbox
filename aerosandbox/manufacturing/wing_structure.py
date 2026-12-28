@@ -160,6 +160,9 @@ class SparCap(AeroSandboxObject):
     Spar caps at `x_over_c`, on the covers' inside, on the upper, the lower or both sides: a schedule of layers, each
     ending at its own station, which staggers the ends. Each layer is a `Sweep` along the wing, one per bay, its ends cut
     by the bay's end planes (so a swept cap's length and mass include 1 / cos(sweep)), see `WingStructure`.
+    A cap sits on the innermost of the covers' insides across its whole width: one that straddles a cover's end (a
+    cap at a D-box's aft edge) sits on that cover, leaving a gap of its thickness on the other side, where builders
+    fit a cap strip or sand.
 
     Parameters
     ----------
@@ -784,9 +787,32 @@ class _Build:
                 return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e] * st.factor[edge_of[e]]
         raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
 
+    def on_cap(self, st: _Station, side: str, cap: "SparCap", span_fraction: float):
+        """
+        `on_cover()` at the cap's x/c, moved in onto the innermost of the covers' insides across the cap's width (its
+        `_extent()` along the cover): a cap that straddles a cover's end sits on that cover, leaving a gap of its
+        thickness on the other side.
+        """
+        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
+        a, b = cap._extent(span_fraction)
+        inward = normal / onp.linalg.norm(normal)
+        ring = self._inset_of(st)[0]  # The covers' insides (a step where a cover ends)
+        ring = onp.vstack([ring, ring[:1]])
+        along, depth = (ring - point) @ tangent, (ring - point) @ inward
+        found = [depth[(along >= a) & (along <= b)]]
+        for s in (a, b):  # Where the insides cross the sides of the cap's strip
+            d0, d1 = along[:-1] - s, along[1:] - s
+            crossing = d0 * d1 < 0
+            t = d0[crossing] / (d0[crossing] - d1[crossing])
+            found.append(depth[:-1][crossing] + t * (depth[1:][crossing] - depth[:-1][crossing]))
+        depth = onp.concatenate(found)
+        near = 2 * sum(_size(c.stock, "thickness") for c in self.covers) * float(onp.max(st.factor))  # This side's
+        shift = max(0.0, float(onp.max(depth[onp.abs(depth) <= near], initial=0.0)))
+        return point + inward * shift, tangent, normal
+
     def _stack_inner(self, st, cap, side, span_fraction):
         """The point of the stack's inner face at the cap's center (u, v)."""
-        point, _, normal = self.on_cover(st, side, cap.x_over_c)
+        point, _, normal = self.on_cap(st, side, cap, span_fraction)
         return point + normal * cap.thickness_at(span_fraction)
 
     def _sides(self, cap):
@@ -824,7 +850,7 @@ class _Build:
                     centers, normals = [], []
                     for f in self._paths(layer.ends_at):
                         st = self.station(f)
-                        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
+                        point, tangent, normal = self.on_cap(st, side, cap, f)
                         if cap._rods():
                             d = _size(layer.stock, "diameter")
                             center = point + tangent * cap._slots()[k] * d + normal * d / 2
@@ -1081,7 +1107,7 @@ class _Build:
                         h = cap.thickness_at(f)
                         if h == 0:
                             continue
-                        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
+                        point, tangent, normal = self.on_cap(st, side, cap, f)
                         a, b = cap._extent(f)
                         notch = [point + tangent * s + normal * t for s, t in ((a, -_GROW), (b, -_GROW), (b, h), (a, h))]
                         body = body.difference(shapely.Polygon(notch))

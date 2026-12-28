@@ -52,7 +52,7 @@ def _of(findings, name):
     return [f for f in findings if f.check == name]
 
 
-@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35", "jig tabs"])
+@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35", "jig tabs", "cap at the D-box's end"])
 def test_check_passes_a_clean_glider(shape):
     if shape == "hexagon":
         airplane = _glider()
@@ -60,11 +60,14 @@ def test_check_passes_a_clean_glider(shape):
         airplane = _glider(sweep_deg=float(shape.split()[1]))
     elif shape == "V-tail 35":
         airplane = _glider(dihedral_deg=35)
-    elif shape == "jig tabs":  # Tabs 12 to 20 mm down to the board, out of the surface as meant, aft of the D-box
-        items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA, tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))),
-                 mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.25)),
-                 mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE)]  # fmt: skip
-        airplane = _glider(items=items)  # Covered after the tabs come off, so no film here
+    elif shape == "jig tabs":  # Tabs 12 to 20 mm down to the board, through the D-box and the film, which come later
+        airplane = _glider(tabs=mfg.JigTabs(datum_z=-0.02))
+    elif shape == "cap at the D-box's end":  # It sits on the D-box, a gap of its thickness aft (the drawings' glider)
+        items = [mfg.Ribs(onp.linspace(0, 1, 7), BALSA, tabs=mfg.JigTabs(-0.02, x_over_c=(0.4, 0.8))),
+                 mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]), mfg.ShearWeb(THIN),
+                 mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+                 mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30)]  # fmt: skip
+        airplane = _glider(items=items)
     else:
         airplane = _glider(airfoil=asb.Airfoil("naca2412"), sweep_deg=3, twist_deg=-2, chords=(0.2, 0.14))
     findings = mfg.check(airplane)

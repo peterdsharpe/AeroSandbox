@@ -10,8 +10,10 @@ The checks, each a `Finding.check`:
   distance, a smooth loft's straight pieces' distance from its curves, against the limit; and each trailing edge that a
   spline surface thickens, with its size, place and change of volume.
 - "inside the skin": every part of a wing's structure (a `mfg.WingStructure`'s parts, and parts of its kinds hung in a
-  wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind; a rib's
-  jig tabs (`mfg.JigTabs`), which stand down to the building board, are not checked by their own outline.
+  wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind.
+  A rib's jig tabs (`mfg.JigTabs`) exist only while it stands on the building board, and come off before covering:
+  they are checked against what is there during the build (the board, the jigs of `mfg.jigs`, other ribs, caps),
+  never against the surface, covers, films or skins.
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
   kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
@@ -47,6 +49,7 @@ _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contac
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
 _SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay
+_COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
@@ -170,7 +173,8 @@ def check(
             _splits(structure, wing, out)
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
-        _interference(good, wings, out)
+        tabbed = {n: (w, tabs) for v, n, w, tabs in judged if tabs and v.group == "rib"}
+        _interference(good, wings, out, tabbed)
     _stock_sizes(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
@@ -363,46 +367,74 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray], kept: onp.ndarr
     return worst
 
 
-def _off_tabs(volume: "Volume", wing: "Wing", tabs: list) -> onp.ndarray | None:
+def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
     """
-    For a rib of a structure with jig tabs (`mfg.JigTabs`), which points of its outline (as in each face's ring of
-    `_planar_rings()`) lie off its tabs. A tab stands from the rib down to the building board, out of the surface as
-    it is meant to, so its own outline (its strip of the chord, from the board up to the section's mean line, as
-    `WingStructure` cuts it) is not checked; the rest of the rib is. None for other shapes.
+    The outlines of a rib's jig tabs (`mfg.JigTabs`), as shapely polygons in its own axes' (x, y): each tab's strip of
+    the chord, from below the board up to the section's mean line, as `WingStructure` cuts it; [] for other shapes.
     """
     import shapely
 
     from aerosandbox.geometry.part_shapes import Extrusion
 
-    shape = volume.shape
-    if not isinstance(shape, Extrusion):
-        return None
+    if not isinstance(volume.shape, Extrusion):
+        return []
     xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
     axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
-    outline = onp.asarray(shape.outline, dtype=float)
-    points = xyz + onp.column_stack([outline, onp.zeros(len(outline))]) @ axes.T
-    normal = axes[:, 2]
-    if wing.symmetric and xyz[1] * wing._side() < 0:  # The mirror image's
-        points, xyz, normal = (a * onp.array([1.0, -1.0, 1.0]) for a in (points, xyz, normal))
+    flip = onp.array([1.0, -1.0, 1.0]) if wing.symmetric and xyz[1] * wing._side() < 0 else onp.ones(3)  # A mirror image
     try:
-        polygon, frame = wing.section_at(plane=(xyz, normal))
+        polygon, frame = wing.section_at(plane=(xyz * flip, axes[:, 2] * flip))
     except ValueError:
-        return None
+        return []
     origin, frame_axes = _pose_axes(frame)
-    uv = ((points - origin) @ frame_axes)[:, [0, 2]]
     section = onp.asarray(polygon.coordinates, dtype=float)
     chord = float(onp.ptp(section[:, 0]))
-    off = onp.ones(len(uv), dtype=bool)
+    out = []
     for tab in tabs:
         for x in tab.x_over_c:
             u = x * chord
             cut = shapely.Polygon(section).intersection(shapely.LineString([(u, -1e3), (u, 1e3)]))
             if cut.is_empty:
                 continue
-            middle = (cut.bounds[1] + cut.bounds[3]) / 2
-            near = onp.abs(uv[:, 0] - u) <= tab.width / 2 + _SAME
-            off &= ~(near & (uv[:, 1] <= middle))
-    return off
+            top = (cut.bounds[1] + cut.bounds[3]) / 2
+            w = tab.width / 2 + _SAME
+            corners = onp.array([(u - w, top - 1e3), (u + w, top - 1e3), (u + w, top), (u - w, top)])
+            points = (origin + corners[:, :1] * frame_axes[:, 0] + corners[:, 1:] * frame_axes[:, 2]) * flip
+            out.append(shapely.Polygon(((points - xyz) @ axes)[:, :2]))
+    return out
+
+
+def _off_tabs(volume: "Volume", wing: "Wing", tabs: list) -> onp.ndarray | None:
+    """
+    For a rib of a structure with jig tabs, which points of its outline (as in each face's ring of `_planar_rings()`)
+    lie off its tabs (`_tab_outlines()`): a tab stands from the rib down to the building board, out of the surface as
+    it is meant to, so its own outline is not checked; the rest of the rib is. None for other shapes.
+    """
+    import shapely
+
+    outlines = _tab_outlines(volume, wing, tabs)
+    if not outlines:
+        return None
+    outline = onp.asarray(volume.shape.outline, dtype=float)
+    return ~shapely.covers(shapely.union_all(outlines), shapely.points(outline))
+
+
+def _without_tabs(volume: "Volume", wing: "Wing", tabs: list) -> tuple | None:
+    """A rib's mesh without its jig tabs (`_tab_outlines()`), placed as it is; None if it has none."""
+    import shapely
+
+    from aerosandbox.geometry.part_shapes import Extrusion
+
+    outlines = _tab_outlines(volume, wing, tabs)
+    if not outlines:
+        return None
+    shape = volume.shape
+    body = shapely.Polygon(shape.outline, list(shape.holes)).difference(shapely.union_all(outlines))
+    body = max(getattr(body, "geoms", [body]), key=lambda g: g.area)
+    rib = Extrusion(onp.asarray(body.exterior.coords)[:-1], shape.thickness, holes=[onp.asarray(r.coords)[:-1] for r in body.interiors])
+    points, faces = rib.mesh()
+    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+    return xyz + onp.asarray(points) @ axes.T, onp.asarray(faces)[:, ::-1] if onp.linalg.det(axes) < 0 else onp.asarray(faces)
 
 
 def _twist(wing: "Wing") -> float:
@@ -507,12 +539,14 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
-def _interference(parts: list, wings: list, out: list) -> None:
+def _interference(parts: list, wings: list, out: list, tabbed: dict | None = None) -> None:
     """
     Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
     surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
-    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts.
+    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts. A rib's jig
+    tabs (`tabbed`: its name -> (its wing, the tabs)) come off before it is covered, so against a cover they are not
+    measured (`_without_tabs()`).
     """
     import manifold3d
 
@@ -526,7 +560,13 @@ def _interference(parts: list, wings: list, out: list) -> None:
     for i, j in zip(*onp.nonzero(onp.triu(overlaps, 1))):
         (a, name_a), (b, name_b) = parts[i], parts[j]
         shift = (onp.maximum(low[i], low[j]) + onp.minimum(high[i], high[j])) / 2  # Small numbers for float32
-        ma, mb = _manifold(*meshes[i], shift), _manifold(*meshes[j], shift)
+        mesh_a, mesh_b = meshes[i], meshes[j]
+        for k, (rib, other) in enumerate(((name_a, b), (name_b, a))):
+            if tabbed and rib in tabbed and other.group in _COVERS:
+                bare = _without_tabs(parts[i if k == 0 else j][0], *tabbed[rib])
+                if bare is not None:
+                    mesh_a, mesh_b = (bare, mesh_b) if k == 0 else (mesh_a, bare)
+        ma, mb = _manifold(*mesh_a, shift), _manifold(*mesh_b, shift)
         if ma.status() != manifold3d.Error.NoError or mb.status() != manifold3d.Error.NoError:
             which = name_a if ma.status() != manifold3d.Error.NoError else name_b
             out.append(Finding(which, "interference", f"its mesh is not closed, so its overlaps can't be measured "
