@@ -77,6 +77,14 @@ CASES = {
 }
 
 
+@pytest.fixture
+def no_runs():
+    """No results of runs before and after, so that a test that fails leaves none to the tests after it."""
+    _block.forget_runs()
+    yield
+    _block.forget_runs()
+
+
 @pytest.mark.parametrize("get_factors", CASES, ids=lambda f: f.__name__)
 def test_block_equals_formula(monkeypatch, get_factors):
     """Values, first, second and third derivatives, to rounding, at points inside, at the edges, and outside."""
@@ -92,10 +100,10 @@ def test_block_equals_formula(monkeypatch, get_factors):
     assert onp.count_nonzero(results[1]) > 0 and onp.count_nonzero(results[3]) > 0
 
 
+@pytest.mark.usefixtures("no_runs")
 @pytest.mark.parametrize("get_factors", [several_radii, pairs], ids=lambda f: f.__name__)
 def test_rows_only(monkeypatch, get_factors):
     """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
-    _block.forget_runs()
     results, _ = differentiate(get_factors, CASES[get_factors])
     run, tensors = module._SolidCore.run, module._SolidCore.tensors
 
@@ -119,7 +127,6 @@ def test_rows_only(monkeypatch, get_factors):
     _block.forget_runs()
     for result, expected in zip(results, differentiate(get_factors, CASES[get_factors])[0]):
         onp.testing.assert_array_equal(result, expected)
-    _block.forget_runs()
 
 
 def test_no_point_in_a_core(monkeypatch):
@@ -172,10 +179,10 @@ def test_tail_in_the_cores(monkeypatch):
     assert solve() == pytest.approx(with_block, abs=1e-8)
 
 
+@pytest.mark.usefixtures("no_runs")
 def test_memory(monkeypatch):
     """A block with many points, such as one for all pairs of a vortex method, keeps its runs within the memory allowed."""
     monkeypatch.setattr(_block, "MEMORY", 2e6)
-    _block.forget_runs()
     opti = cas.Opti()
     x = opti.variable(2)
     q = onp.linspace(0, 2, 20_000)  # [point]: about a fifth of them inside a core of radius 1
@@ -188,7 +195,6 @@ def test_memory(monkeypatch):
     kept = sum(_block._nbytes(item) for cache in (runs.results, runs.tensors, runs.jets) for item in cache.items())
     assert 0 < len(runs.results) < 20
     assert kept <= _block.MEMORY
-    _block.forget_runs()
 
 
 def test_is_in_optimization():
