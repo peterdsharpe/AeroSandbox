@@ -73,6 +73,40 @@ def test_maxima_are_those_of_the_smooth_curves():
     assert kulfan.max_thickness() == asb.KulfanAirfoil(**kulfan.kulfan_parameters).max_thickness()
 
 
+def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
+    """
+    Where the samples of two crests of the thickness are equally high (here, at 15% and 76% of the chord, where w added to
+    the seventh weight is 0.13906769), the maximum of numbers jumps from one to the other, by 2.1e-7 of the chord. In an optimization, the crest of the
+    initial guess is held: the maximum is smooth there, and the `Opti` warns if the other one is higher at the solution.
+    """
+    upper = np.array([0.05, 0.08, 0.02, 0, 0, 0.02, 0.08, 0.03])
+
+    def max_thickness(w):
+        weights = np.concatenate([upper[:6], np.reshape(upper[6] + w, (1,)), upper[7:]])
+        return asb.KulfanAirfoil(upper_weights=weights, lower_weights=-weights, leading_edge_weight=0).max_thickness()
+
+    w0, h = 0.1390676, 1e-6
+    assert max_thickness(w0 + h) - max_thickness(w0) > 1e-7  # The jump, of numbers
+    opti = asb.Opti()
+    w = opti.parameter(w0)
+    held = max_thickness(w)
+
+    def at(value):
+        opti.set_value(w, value)
+        return opti.value(held)
+
+    assert at(w0) == pytest.approx(max_thickness(w0), rel=1e-12)
+    assert (at(w0 + h) - at(w0)) / h == pytest.approx((at(w0) - at(w0 - h)) / h, rel=1e-4)
+
+    opti = asb.Opti()
+    w = opti.variable(init_guess=w0)
+    opti.subject_to(w == w0 + 1e-3)
+    held = max_thickness(w)
+    with pytest.warns(UserWarning, match="which crest of a Kulfan airfoil is the highest"):
+        sol = opti.solve(verbose=False)
+    assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
+
+
 def test_operations_agree_with_those_on_coordinates():
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)

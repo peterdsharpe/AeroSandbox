@@ -15,6 +15,7 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, cast
 
@@ -1482,9 +1483,11 @@ class KulfanAirfoil(Airfoil):
         implicit function theorem. So its derivatives are continuous, also where the thickest sample moves from one point
         to the next, as they are not for the largest of the samples.
 
-        Where two separate crests are equally high, the maximum has a kink, as the larger of two values has. The samples
-        choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the chord for crests at
-        6% and 77% of the chord, of an airfoil 3.4% thick.
+        Where two separate crests are equally high, the maximum has a kink, as the larger of two values has. With
+        numbers, the samples choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the
+        chord for crests at 6% and 77% of the chord, of an airfoil 3.4% thick. In an optimization, the crest that is the
+        highest at the initial guess is held, so that the maximum is smooth, and the `Opti` warns if the samples of
+        another one are higher at the solution. (Arrays that JAX traces have no values: for them, the samples choose.)
 
         Parameters
         ----------
@@ -1524,11 +1527,33 @@ class KulfanAirfoil(Airfoil):
         c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
         x = np.reshape(np.array(x_over_c_sample), (-1,))
         values = powers @ c + constant_slope * x
+        n = len(x)
+
+        def decide(values):  # The samples of the highest crest: from the largest down to the lowest on each side
+            if np.library_of(values) is not None:  # Traced by JAX, or bare symbols of CasADi: all of them
+                return 0, n - 1
+            v = onp.ravel(values)
+            first = last = int(onp.argmax(v))
+            while first > 0 and v[first - 1] <= v[first]:
+                first -= 1
+            while last < n - 1 and v[last + 1] <= v[last]:
+                last += 1
+            return first, last
+
+        # Held in an optimization, so that the maximum does not jump to another crest where the samples of two are equal
+        first, last = hold(
+            decide,
+            values,
+            message="which crest of a Kulfan airfoil is the highest",
+            same=lambda held, new, values: held[0] <= int(onp.argmax(values)) <= held[1],
+        )
+        x, values = x[first : last + 1], values[first : last + 1]
         largest = np.max(values)
         is_largest = values == largest
         # The positions depend on the samples only; the steps take them to the crest, with continuous derivatives
         start = np.sum(np.where(is_largest, x, 0)) / np.sum(is_largest)
-        is_inside = (values[0] < largest) & (values[-1] < largest)
+        ends = [values[i] < largest for i, end in ((0, first == 0), (-1, last == n - 1)) if end]
+        is_inside = ends[0] & ends[1] if len(ends) == 2 else ends[0] if ends else True
         x = np.where(is_inside, start, 0.5)
         low, high = x / 2, (1 + x) / 2  # Only to keep the steps inside the airfoil
 
