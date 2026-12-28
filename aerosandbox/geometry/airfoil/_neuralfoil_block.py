@@ -690,7 +690,9 @@ class _NeuralFoil(NamedTuple):
     model_size: str
     name = "neuralfoil"
     n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
-    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better
+    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. Both
+    # only stand behind the jets (`jets()`, which take less time for any number of active inputs), for the derivatives
+    # that CasADi rarely asks for, see `aerosandbox.optimization._block._Contraction`.
     max_active = 6
 
     @property
