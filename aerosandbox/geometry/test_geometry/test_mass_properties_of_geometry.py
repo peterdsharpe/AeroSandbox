@@ -315,7 +315,7 @@ def test_airfoil_whose_x_steps_back_joined_to_another(hooked_first):
     Where an airfoil's x/c steps back near its nose, the other airfoil's points at that x/c lie on its own outline (they
     stuck out by 8e-5 of the chord), and each keeps its own outline.
     """
-    hook = asb.Airfoil("naca0012").coordinates.copy()
+    hook = np.array(asb.Airfoil("naca0012").coordinates)
     le = int(np.argmin(hook[:, 0]))
     hook[le - 4, 0] = hook[le - 2, 0] * 0.5
     airfoils = [asb.Airfoil("hooked", hook), asb.Airfoil("naca2412").repanel(400)]
