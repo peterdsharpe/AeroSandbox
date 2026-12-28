@@ -1289,10 +1289,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         # At the first and the last cross-section of each strip
         x_first, z_first, x_last, z_last = [stations] * n, camber[:], [stations] * n, camber[:]
         moved = [i for i, nodes_of_strip in nodes.items() if nodes_of_strip is not x]
+
+        def moved_camber(j, x_moved):
+            # The leading and the trailing edge stay, with the camber they have: there, that of a `KulfanAirfoil` has an
+            # infinite slope, and their zero derivatives by the hinges times it would give NaN.
+            middle = wing.xsecs[j].airfoil.local_camber(x_moved[1:-1])
+            return np.concatenate([camber[j][:1], middle, camber[j][-1:]])
+
         for i in moved:
             x_first[i] = x_last[i + 1] = with_middles(nodes[i])
-            z_first[i] = wing.xsecs[i].airfoil.local_camber(x_first[i])
-            z_last[i + 1] = wing.xsecs[i + 1].airfoil.local_camber(x_first[i])
+            z_first[i] = moved_camber(i, x_first[i])
+            z_last[i + 1] = moved_camber(i + 1, x_first[i])
 
         def mesh(x_nondim, z_nondim):
             points = wing._compute_points(np.stack(x_nondim, axis=1), np.stack(z_nondim, axis=1))

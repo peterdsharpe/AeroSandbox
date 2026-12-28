@@ -215,6 +215,46 @@ def test_hinge_moves_without_a_kink():
         assert np.array_equal(getattr(with_hinge, name), getattr(without, name))
 
 
+@pytest.mark.parametrize("airfoil", [asb.KulfanAirfoil("naca2412"), asb.Airfoil("naca2412")], ids=["kulfan", "coordinates"])
+def test_derivative_by_the_hinge_is_finite(airfoil):
+    """
+    The camber of a `KulfanAirfoil` has an infinite slope at the leading edge, whose node does not move with the hinge: the
+    derivative of Cm by the hinge's x/c was NaN, in PyTorch and in JAX, in both modes. It is the same in each library.
+    """
+    torch = pytest.importorskip("torch")
+    jax = pytest.importorskip("jax")
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    def get_Cm(hinge):
+        xsecs = [
+            asb.WingXSec(
+                xyz_le=[0, 0, 0],
+                chord=1,
+                airfoil=airfoil,
+                control_surfaces=[asb.ControlSurface(hinge_point=hinge, deflection_deg=5)],
+            ),
+            asb.WingXSec(xyz_le=[0, 5, 0], chord=0.5, airfoil=airfoil),
+        ]
+        return asb.VortexLatticeMethod(
+            asb.Airplane(xyz_ref=[0.02, 0, 0], wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
+            asb.OperatingPoint(velocity=20, alpha_deg=5),
+            spanwise_resolution=1,
+            chordwise_resolution=4,
+        ).run()["Cm"]
+
+    expected = float(jacobian_of(get_Cm, 0.75))
+    assert np.isfinite(expected) and expected != 0
+    opti = asb.Opti()
+    h = opti.variable(init_guess=0.75)
+    assert float(opti.debug.value(np.gradient_of(get_Cm, h))) == pytest.approx(expected, rel=1e-9)
+    h = torch.tensor(0.75, dtype=torch.float64, requires_grad=True)
+    (slope,) = torch.autograd.grad(get_Cm(h), h)
+    assert float(slope) == pytest.approx(expected, rel=1e-9)
+    with jax.enable_x64(True):
+        slope = jax.jacfwd(get_Cm)(0.75)
+    assert float(slope) == pytest.approx(expected, rel=1e-9)
+
+
 def test_two_hinges_close_together():
     """
     Two flaps, whose hinges come closer: the panel between them shrinks, and the solid core of the bound vortex in
