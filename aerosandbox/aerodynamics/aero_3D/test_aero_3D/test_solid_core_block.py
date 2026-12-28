@@ -1,5 +1,7 @@
 """Tests of the factor of the solid cores as one block in optimizations, against CasADi's derivatives of its formula."""
 
+from types import SimpleNamespace
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -82,6 +84,36 @@ def test_block_equals_formula(monkeypatch, get_factors):
         scale = onp.abs(expected).max()
         onp.testing.assert_allclose(result / scale, expected / scale, rtol=0, atol=1e-13)
     assert onp.count_nonzero(results[1]) > 0 and onp.count_nonzero(results[3]) > 0
+
+
+@pytest.mark.parametrize("get_factors", [several_radii, pairs], ids=lambda f: f.__name__)
+def test_rows_only(monkeypatch, get_factors):
+    """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
+    _block.forget_runs()
+    results, _ = differentiate(get_factors, CASES[get_factors])
+    run, tensors = module._SolidCore.run, module._SolidCore.tensors
+
+    def at_points(D, rows, n):
+        result = onp.zeros((n, *D.shape[1:]))
+        result[rows] = D
+        return result
+
+    def dense_run(self, X, n, active):
+        (Y, D1, rows), sweep = run(self, X, n, active)
+        hessian = lambda g: at_points(sweep.hessian(g[rows]), rows, n)  # noqa: E731
+        return (Y, at_points(D1, rows, n)), SimpleNamespace(nbytes=0, hessian=hessian)
+
+    def dense_tensors(self, X, n, active):
+        Y, *derivatives, rows = tensors(self, X, n, active)
+        return Y, *(at_points(D, rows, n) for D in derivatives)
+
+    monkeypatch.setattr(module._SolidCore, "sparse", False)
+    monkeypatch.setattr(module._SolidCore, "run", dense_run)
+    monkeypatch.setattr(module._SolidCore, "tensors", dense_tensors)
+    _block.forget_runs()
+    for result, expected in zip(results, differentiate(get_factors, CASES[get_factors])[0]):
+        onp.testing.assert_array_equal(result, expected)
+    _block.forget_runs()
 
 
 def test_tail_in_the_cores(monkeypatch):

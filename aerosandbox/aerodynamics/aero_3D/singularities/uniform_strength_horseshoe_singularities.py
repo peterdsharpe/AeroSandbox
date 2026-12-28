@@ -192,19 +192,9 @@ def _times(x: tuple, y: tuple) -> tuple:
     return v * w, x1 * w[:, None] + v[:, None] * y1, d2, d3
 
 
-def _by_point(n: int, shape: tuple) -> onp.ndarray:
-    """
-    Zeros [point, *shape], stored with the points last. `aerosandbox.optimization._block` multiplies these with the
-    changes of the inputs [..., point], whose points are last, too: then `np.einsum()` takes 8 times less time.
-    """
-    return onp.zeros((*shape, n)).transpose(len(shape), *range(len(shape)))
-
-
 class _Curvatures(NamedTuple):
-    """The second derivatives D2 [row, active input, active input, 1] of `_SolidCore.run()`, at `rows` of n points."""
+    """The second derivatives D2 [row, active input, active input, 1] of `_SolidCore.run()`, at its rows."""
 
-    n: int
-    rows: onp.ndarray
     D2: onp.ndarray
 
     @property
@@ -212,10 +202,8 @@ class _Curvatures(NamedTuple):
         return self.D2.nbytes
 
     def hessian(self, g: onp.ndarray) -> onp.ndarray:
-        """The Hessian [point, active input, active input] of the sum of g [point, 1] times the factors."""
-        H = _by_point(self.n, self.D2.shape[1:3])
-        H[self.rows] = self.D2[..., 0] * g[self.rows, 0, None, None]
-        return H
+        """The Hessian [row, active input, active input] of the sum of g [row, 1] times the factors."""
+        return self.D2[..., 0] * g[:, 0, None, None]
 
 
 class _SolidCore(NamedTuple):
@@ -233,6 +221,7 @@ class _SolidCore(NamedTuple):
     name = "solid_core_factor"
     n_outputs = 1
     max_points = None  # (A point has a few numbers only.)
+    sparse = True  # Derivatives at the rows of `_get_jets()` only
 
     @property
     def n_inputs(self) -> int:
@@ -240,18 +229,15 @@ class _SolidCore(NamedTuple):
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple:
         Y, (D1, D2), rows = _get_jets(X, n, active, order=2)
-        J = _by_point(n, (len(active), 1))
-        J[rows] = D1
-        return (Y, J), _Curvatures(n, rows, D2)
+        return (Y, D1, rows), _Curvatures(D2)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
-        """The factors [point, 1], and their derivatives [point, active input, ..., active input, 1] of order 1 to 3."""
+        """
+        The factors [point, 1], their derivatives [row, active input, ..., active input, 1] of order 1 to 3, and the
+        rows.
+        """
         Y, derivatives, rows = _get_jets(X, n, active, order=3)
-        results = [Y]
-        for D in derivatives:
-            results.append(onp.zeros((n, *D.shape[1:])))
-            results[-1][rows] = D
-        return tuple(results)
+        return Y, *derivatives, rows
 
     def formulas(self, columns: list):
         import casadi as cas
