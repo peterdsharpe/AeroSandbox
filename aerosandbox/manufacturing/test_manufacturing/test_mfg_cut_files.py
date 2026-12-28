@@ -17,6 +17,7 @@ BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
 THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
 GAP = 0.5e-3
 SVG = "{http://www.w3.org/2000/svg}"
+LWPolyline = pytest.importorskip("ezdxf.entities").LWPolyline
 
 
 def _circle(center, radius, n=16):
@@ -76,13 +77,19 @@ def _read_svg(path):
 
 def _read_dxf(path, sheets):
     """The CUT polylines of a DXF file, grouped by part (its outline, then its holes, in order), by name."""
+    from ezdxf import units
+
     document = ezdxf.readfile(path)
-    assert document.units == ezdxf.units.MM
+    assert document.units == units.MM
     polylines = iter(document.modelspace().query('LWPOLYLINE[layer=="CUT"]'))
     rings = {}
     for sheet in sheets:
         for part in sheet.parts:
-            rings[part.name] = [onp.array(next(polylines).get_points("xy")) for _ in range(1 + len(part.holes))]
+            rings[part.name] = []
+            for _ in range(1 + len(part.holes)):
+                polyline = next(polylines)
+                assert isinstance(polyline, LWPolyline)
+                rings[part.name].append(onp.array(polyline.get_points("xy")))
     assert next(polylines, None) is None
     return rings, document
 
@@ -111,7 +118,7 @@ def test_cut_files_read_back_with_each_part_as_cut(tmp_path):
 def test_nest_keeps_the_gap_on_the_sheet():
     volumes = _airplane().volumes
     sheets = mfg.nest(volumes, BALSA, gap=GAP)
-    length, width = BALSA.sold_as
+    length, width = 36 * 0.0254, 3 * 0.0254  # As sold
     names = [p.name for s in sheets for p in s.parts]
     assert len(names) == len(set(names)) == len(volumes) == 2 * (6 + 1 + 1)  # Each part and its mirror twin
     for sheet in sheets:
@@ -180,11 +187,8 @@ def test_cut_files_carry_a_50_mm_square_on_each_sheet(tmp_path):
     texts = [e.text for e in root.iter(f"{SVG}text")]
     _, document = _read_dxf(mfg.write_dxf(sheets, tmp_path / "balsa.dxf"), sheets)
     space = document.modelspace()
-    dxf_squares = [
-        onp.array(e.get_points("xy"))
-        for e in space.query('LWPOLYLINE[layer=="TEXT"]')
-        if len(e) == 4 and onp.allclose(onp.ptp(onp.array(e.get_points("xy")), axis=0), 50.0, rtol=0, atol=1e-12)
-    ]
+    lines = [onp.array(e.get_points("xy")) for e in space.query('LWPOLYLINE[layer=="TEXT"]') if isinstance(e, LWPolyline)]
+    dxf_squares = [p for p in lines if len(p) == 4 and onp.allclose(onp.ptp(p, axis=0), 50.0, rtol=0, atol=1e-12)]
     dxf_texts = [e.dxf.text for e in space.query("TEXT")]
     svg_squares = [
         onp.array(re.findall(r"-?\d+(?:\.\d+)?", e.get("d", "")), dtype=float).reshape(-1, 2) for e in squares
@@ -223,18 +227,18 @@ def test_nest_needs_numbers():
 def test_nest_a_glider_wing_structure(tmp_path):
     """The flat parts of a small glider's structure (ribs cut by the web, a D-box, a film) nest and write."""
     film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
-    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
-        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.12, airfoil=asb.Airfoil("naca2412")),
-        asb.WingXSec(xyz_le=[0.02, 0.45, 0.02], chord=0.09, airfoil=asb.Airfoil("naca2412")),
-    ])  # fmt: skip
-    wing.parts = [mfg.WingStructure(items=[
+    structure = mfg.WingStructure(items=[
         mfg.Ribs(stations=onp.linspace(0, 1, 9), stock=BALSA, lightening_holes=[0.6]),
         mfg.SparCap(x_over_c=0.3, layers=[mfg.Layer(mfg.STOCKS["carbon strip 0.3 x 3 mm"])]),
         # Its grain along the span: one web over the panel, 450 mm long, fits a 3 in sheet only that way
         mfg.ShearWeb(THIN, grain_deg=0),
         mfg.Skin(THIN, chord=(0, 0.25)), mfg.Film(film),
         mfg.TrailingEdge(mfg.STOCKS["balsa strip 3 x 3 mm, medium"]),
-    ])]  # fmt: skip
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.12, airfoil=asb.Airfoil("naca2412")),
+        asb.WingXSec(xyz_le=[0.02, 0.45, 0.02], chord=0.09, airfoil=asb.Airfoil("naca2412")),
+    ])  # fmt: skip
     volumes = asb.Airplane(parts=[wing]).volumes
     for stock in (BALSA, THIN, film):
         sheets = mfg.nest(volumes, stock, gap=GAP)

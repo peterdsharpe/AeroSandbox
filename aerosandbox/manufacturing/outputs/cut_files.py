@@ -64,7 +64,7 @@ class NestedPart:
 
     @property
     def outline(self) -> onp.ndarray:
-        """Its outline on the sheet (n, 2) [m], counterclockwise."""
+        """Its outline on the sheet (n, 2) [m], running the same way round as its shape's (a mirror twin's too)."""
         ring = _apply(self.transform, self.shape.outline)
         return ring[::-1] if self.mirrored else ring
 
