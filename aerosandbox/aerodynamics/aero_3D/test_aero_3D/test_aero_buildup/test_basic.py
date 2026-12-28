@@ -730,10 +730,8 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
         raise AssertionError("NeuralFoil's graph")
 
     monkeypatch.setattr(_NeuralFoil, "formulas", refuse)
-    tensors, runs = _NeuralFoil.tensors, []
-    monkeypatch.setattr(
-        _NeuralFoil, "tensors", lambda *a: runs.append(1) or tensors(*a)
-    )
+    jets, runs = _NeuralFoil.jets, []
+    monkeypatch.setattr(_NeuralFoil, "jets", lambda *a: runs.append(1) or jets(*a))
 
     def solve(exact: bool):
         opti = asb.Opti()
