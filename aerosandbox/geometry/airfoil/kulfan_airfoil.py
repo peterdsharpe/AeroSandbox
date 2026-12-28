@@ -1427,25 +1427,29 @@ class KulfanAirfoil(Airfoil):
 
     def sides_apart(self) -> Vectorizable:
         """
-        Return 103 values that are all positive when the upper side is above the lower one: in an optimization,
-        `opti.subject_to(airfoil.sides_apart() > 0)`.
+        Return 101 values that are all positive when the upper side is above the lower one: in an optimization,
+        `opti.subject_to(airfoil.sides_apart() > 0)`. A `TE_thickness` that is a variable needs its own bound `>= 0`.
 
-        The first 101 are the local thickness at x/c = 0, 0.01, ..., 1. At the edges, the thickness goes to 0 whatever
-        its sign, so these can't see a crossing within 1% of the chord from either edge, and optimizers find them
-        there. The last two keep the sign right at the edges:
+        The first 99 are the local thickness at x/c = 0.01, 0.02, ..., 0.99. Toward the edges, the thickness goes to 0
+        whatever its sign, so these can't see a crossing within 1% of the chord from either edge, and optimizers find
+        them there. The last two are the leading terms of the thickness near each edge, which keep its sign right
+        there:
 
-        - At the leading edge, the thickness is `x ** N1` times `upper_weights[0] - lower_weights[0]`.
-        - At the trailing edge, it is `x * TE_thickness + (1 - x) ** N2 * (upper_weights[-1] - lower_weights[-1])`. The
-          value is this at x/c = 0.99 for `N2 = 1`, divided by 0.01. For a sharp trailing edge, it is the difference
-          of the last weights; a thick one may have the lower weight larger, as some real airfoils do.
+        - Near the leading edge, the thickness is about `x ** N1 * (upper_weights[0] - lower_weights[0])`; the last but
+          one value is this difference of the first weights.
+        - Near the trailing edge, it is about `x * TE_thickness + (1 - x) ** N2 * (upper_weights[-1] -
+          lower_weights[-1])`; the last value is this at x/c = 0.99, over `0.01 ** N2`. For a sharp trailing edge, it
+          is the difference of the last weights; a thick one may have the lower weight larger, as some real airfoils
+          do. For `N2 >= 1` (the default is 1), this leading term is concave toward the edge where the difference is
+          negative, so a trailing edge that is positive at x/c = 0.99 and at its edge can't cross in between.
 
-        Between the 101 points, the sides could still cross, but with both edges kept, only by tiny amounts: in the
-        optimizations of the airfoil tutorial, on 1,001 points, by less than 1e-7 of the chord, and only where an
-        airfoil as thin as paper has 0 thickness at the points.
+        Between the 99 points, the sides could still cross, but with both edges kept, only by tiny amounts (under 1e-7
+        of the chord in the tutorial's optimizations).
         """
         upper, lower = (cast(Vector, w) for w in (self.upper_weights, self.lower_weights))
-        edges = [upper[0] - lower[0], upper[-1] - lower[-1] + 99 * self.TE_thickness]
-        return np.concatenate([self.local_thickness(), np.stack(edges)])
+        TE_factor = 0.99 / 0.01**self.N2
+        edges = [upper[0] - lower[0], upper[-1] - lower[-1] + TE_factor * self.TE_thickness]
+        return np.concatenate([self.local_thickness(np.linspace(0.01, 0.99, 99)), np.stack(edges)])
 
     def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
         """
