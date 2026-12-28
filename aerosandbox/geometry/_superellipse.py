@@ -310,8 +310,16 @@ def straight_loft_moments(
         out = sum(g[i][:, None] * (values @ table[:, i, :]) for i in range(len(_TRIPLES)))
     if include is not None:
         out = out * np.reshape(include, (-1, 1))
-    points = [c0, c1, *basis]
     scale = 0.0 if np.is_symbolic(out) else np.sum(np.abs(out[:, 0]))  # For a check of a mass of zero
+    return _moments_of_points(out, [c0, c1, *basis]), scale
+
+
+def _moments_of_points(out: Any, points: list) -> list:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz, summed over the sections, from the coefficients `out`
+    (section, output) of the 6 vectors `points` (each an array (section, 3)) in X = sum of a_i points_i: the integral
+    of 1 (output 0), of a_i (1 + i), and of a_i a_j (7 + 6 i + j).
+    """
     mass = np.sum(out[:, 0])
     first = sum(np.sum(out[:, 1 + i : 2 + i] * points[i], axis=0) for i in range(6))
     second = sum(
@@ -321,4 +329,157 @@ def straight_loft_moments(
     return [
         mass, first[0], first[1], first[2],
         second[0, 0], second[1, 1], second[2, 2], second[0, 1], second[1, 2], second[0, 2],
-    ], scale
+    ]
+
+
+### The skin between two superellipses
+
+# The area element of the skin, |X_t x X_theta|, has a square root, and no closed form. Its integrals are a quadrature:
+# in theta, in each quadrant, the tanh-sinh rule (Takahasi and Mori, "Double exponential formulas for numerical
+# integration", Publ. RIMS 9 (1974) 721-741), as the outlines have powers |cos|^p and |sin|^p (p = 2/s) at the ends of
+# the quadrants, which it integrates with an error exponential in 1/h for every p. Its nodes cluster at the ends
+# doubly exponentially, beyond the smallest double (an edge of a box-like shape, s = 100, is at theta < 1e-15 where it
+# is half done), so they are kept as logarithms. They reach as far as the sharpest shape needs: as the terms near the
+# ends are functions of tau - log(1 / p), the same h holds for every s. Its step h = 1/6 is the largest of 1/4, 1/5,
+# 1/6 whose error is below 1e-8 times the area for equal shapes from 0.7 to inf; each halving of h squares the error.
+# In t, along the straight lines, Gauss-Legendre with 16 nodes: where the two outlines have equal shapes, the area
+# element is close to linear in t, and the error is below 1e-15; between different shapes, it decreases only as a
+# power of the nodes, as at the ends of the quadrants one outline's tangent is much longer than the other's (16 nodes:
+# 2e-9 from 10 to 2, 1e-8 from 1 to 3, 4e-8 from 0.7 to 100; 8 nodes: 2e-9, 4e-7, 3e-6). So the skin is within 1e-8
+# of the exact values by design for equal shapes, and 5e-8 between very different ones. The largest errors measured
+# (tilted and twisted sections): 5.8e-9 at s = 15, 2e-9 at s = 100, and 4.7e-8 between 0.7 and 100.
+_SKIN_STEP = 1 / 6
+_SKIN_T_NODES = 16
+
+
+@functools.cache
+def _skin_nodes(power: float) -> tuple[onp.ndarray, ...]:
+    """
+    The nodes of the tanh-sinh rule over a turn, for the outlines of powers p >= `power`: log|cos theta|,
+    log|sin theta|, the signs of cos theta and sin theta, and the weights times |sin theta / cos theta| and times
+    |cos theta / sin theta|, at the nodes of the four quadrants. The nodes run as far as the terms of p = `power`
+    (each about |cos|^p or |sin|^p) are above 1e-16 of the total.
+    """
+    last = math.ceil(math.asinh(math.log(1e16) / (math.pi * power)) / _SKIN_STEP)
+    tau = _SKIN_STEP * onp.arange(-last, last + 1)
+    z = math.pi / 2 * onp.sinh(tau)
+    # phi = (pi / 4) (1 + tanh z) = (pi / 2) / (1 + exp(-2z)) in [0, pi/2], and pi/2 - phi, of their logarithms; and
+    # the weight h dphi/dtau over each, h pi cosh(tau) / (1 + exp(+-2z)), without the logarithms, which would cancel
+    log_phi = math.log(math.pi / 2) - onp.logaddexp(0, -2 * z)
+    log_rest = math.log(math.pi / 2) - onp.logaddexp(0, 2 * z)
+    over_phi = _SKIN_STEP * math.pi * onp.cosh(tau) * onp.exp(-onp.logaddexp(0, 2 * z))
+    over_rest = _SKIN_STEP * math.pi * onp.cosh(tau) * onp.exp(-onp.logaddexp(0, -2 * z))
+    sinc_phi, sinc_rest = onp.sinc(onp.exp(log_phi) / math.pi), onp.sinc(onp.exp(log_rest) / math.pi)
+    log_sin_phi, log_cos_phi = log_phi + onp.log(sinc_phi), log_rest + onp.log(sinc_rest)
+    sin_over_cos = over_rest / sinc_rest * onp.exp(log_sin_phi)  # The weight times sin phi / cos phi
+    cos_over_sin = over_phi / sinc_phi * onp.exp(log_cos_phi)
+    ones = onp.ones_like(tau)
+    return (  # theta = phi + k pi/2
+        onp.concatenate([log_cos_phi, log_sin_phi] * 2),
+        onp.concatenate([log_sin_phi, log_cos_phi] * 2),
+        onp.concatenate([ones, -ones, -ones, ones]),
+        onp.concatenate([ones, ones, -ones, -ones]),
+        onp.concatenate([sin_over_cos, cos_over_sin] * 2),
+        onp.concatenate([cos_over_sin, sin_over_cos] * 2),
+    )
+
+
+def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: Any) -> list:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the skin of the straight loft between consecutive
+    superellipses (as in `straight_loft_moments()`, without the flat ends), summed over the sections, by the quadrature
+    above: within 1e-8 of the exact values for equal shapes from 0.7 to inf, and 5e-8 between very different ones.
+
+    On the section between k and k + 1, X = (1 - t) P_k + t P_k+1, and the area element is |N| with N = X_t x X_theta =
+    (1 - t) A + t B, A = X_t x Q_k', B = X_t x Q_k+1', so |N|^2 is quadratic in t. A and B are sums of 10 cross
+    products of D, U and V times products of c, e and their derivatives, which are numbers where the shapes are.
+    """
+    # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
+    eps = float(onp.finfo(float).eps)
+    if np.is_number(shapes):
+        powers = 2 / onp.asarray(shapes, dtype=float) + eps
+        smallest = float(onp.min(powers))
+        if bool(onp.all(powers == powers[0])):  # One row for all sections
+            p0 = p1 = powers[:1, None]
+        else:
+            p0, p1 = powers[:-1, None], powers[1:, None]
+    else:
+        powers = 2 / shapes + eps
+        p0, p1 = np.reshape(powers[:-1], (-1, 1)), np.reshape(powers[1:], (-1, 1))
+        if np.library_of(powers) == "unsolved":  # One row for all sections, if it is one formula (one unknown)
+            difference = np.known_value(powers - powers[0])
+            if difference is not None and not onp.any(difference):
+                p0 = p1 = np.reshape(powers[0], (1, 1))
+        # The nodes that the values need (of PyTorch, or JAX outside of `jit`), or else those that every shape needs
+        smallest = eps if np.is_symbolic(shapes) else float(onp.min(2 / onp.asarray(np.get_value(shapes), float))) + eps
+    log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = _skin_nodes(smallest)
+
+    def outline(p: Any) -> tuple:
+        """c, e and their derivatives times the weights, at the nodes."""
+        c = sign_cos * np.exp(p * log_cos)
+        e = sign_sin * np.exp(p * log_sin)
+        return c, e, -p * (sign_sin * sign_cos) * c * over_cos, p * (sign_cos * sign_sin) * e * over_sin
+
+    c0, e0, dc0, de0 = outline(p0)
+    c1, e1, dc1, de1 = outline(p1)
+    d = centers[1:] - centers[:-1]
+    u0, v0, u1, v1 = u_axes[:-1], v_axes[:-1], u_axes[1:], v_axes[1:]
+    terms_a = [  # X_t x Q_k' = (D + U1 c1 + V1 e1 - U0 c0 - V0 e0) x (U0 c0' + V0 e0')
+        (np.cross(d, u0), dc0), (np.cross(d, v0), de0), (np.cross(u0, v0), e0 * dc0 - c0 * de0),
+        (np.cross(u1, u0), c1 * dc0), (np.cross(u1, v0), c1 * de0),
+        (np.cross(v1, u0), e1 * dc0), (np.cross(v1, v0), e1 * de0),
+    ]
+    terms_b = [  # X_t x Q_k+1' = (D + U1 c1 + V1 e1 - U0 c0 - V0 e0) x (U1 c1' + V1 e1')
+        (np.cross(d, u1), dc1), (np.cross(d, v1), de1), (np.cross(u1, v1), c1 * de1 - e1 * dc1),
+        (-np.cross(u0, u1), c0 * dc1), (-np.cross(u0, v1), c0 * de1),
+        (-np.cross(v0, u1), e0 * dc1), (-np.cross(v0, v1), e0 * de1),
+    ]
+
+    def vector(terms: list) -> list:
+        return [sum(cross[:, k : k + 1] * factor for cross, factor in terms) for k in range(3)]
+
+    a, b = vector(terms_a), vector(terms_b)
+    aa = sum(x * x for x in a)
+    ab = sum(x * y for x, y in zip(a, b))
+    bb = sum(y * y for y in b)
+    # X = (1 - t) (C_k + U_k c_k + V_k e_k) + t (C_k+1 + U_k+1 c_k+1 + V_k+1 e_k+1): the coefficient of each point is a
+    # function of t (of its end) times one of theta, so the sums over t come first: of the area times (1 - t)^2,
+    # t (1 - t) and t^2, at each theta
+    t_nodes, t_weights = onp.polynomial.legendre.leggauss(_SKIN_T_NODES)
+    by_t: dict = {}
+    for t, weight in zip((t_nodes + 1) / 2, t_weights / 2):
+        # The small number keeps the derivatives finite where the skin has no area (as in `_mass_properties_of_loft()`)
+        area = weight * (aa * (1 - t) ** 2 + ab * (2 * t * (1 - t)) + bb * t**2 + 1e-30) ** 0.5
+        for ends, f in (((0, 0), (1 - t) ** 2), ((0, 1), t * (1 - t)), ((1, 1), t**2)):
+            by_t[ends] = by_t[ends] + f * area if ends in by_t else f * area
+    ends = [0, 1, 0, 0, 1, 1]  # Of the points C_k, C_k+1, U_k, V_k, U_k+1, V_k+1
+    factors = [None, None, c0, e0, c1, e1]  # Their functions of theta (None: 1)
+    # The sums over theta to make, of each function of t: {ends: [(output, factor), ...]}
+    sums: dict = {key: [] for key in by_t}
+    sums[0, 0].append((0, None))  # The mass, the integral of ((1 - t) + t)^2 times the area
+    sums[0, 1].append((0, 2.0))
+    sums[1, 1].append((0, None))
+    for i in range(6):
+        for other in (0, 1):  # Of x_i, (1 - t + t) times its coefficient
+            sums[tuple(sorted((ends[i], other)))].append((1 + i, factors[i]))
+        for j in range(6):
+            fi, fj = factors[i], factors[j]
+            sums[tuple(sorted((ends[i], ends[j])))].append(
+                (7 + 6 * i + j, fj if fi is None else fi if fj is None else fi * fj)
+            )
+    columns: list = [[] for _ in range(_N_OUT)]
+    for key, items in sums.items():
+        known = [f for _, f in items if f is not None and not isinstance(f, float)]
+        if all(f.shape[0] == 1 for f in known):  # One product for all of them
+            ones = onp.ones((1, by_t[key].shape[1]))
+            rows = [ones * (1.0 if f is None else f) if f is None or isinstance(f, float) else f for _, f in items]
+            table = onp.concatenate(rows) if all(np.is_number(r) for r in rows) else np.concatenate(rows, axis=0)
+            values = by_t[key] @ np.transpose(table)  # (section, item)
+            for n, (output, _) in enumerate(items):
+                columns[output].append(values[:, n])
+        else:
+            for output, f in items:
+                columns[output].append(np.sum(by_t[key] if f is None or isinstance(f, float) else by_t[key] * f, axis=1)
+                                       * (f if isinstance(f, float) else 1.0))
+    out = np.stack([sum(c) for c in columns], axis=1)
+    return _moments_of_points(out, [centers[:-1], centers[1:], u0, v0, u1, v1])

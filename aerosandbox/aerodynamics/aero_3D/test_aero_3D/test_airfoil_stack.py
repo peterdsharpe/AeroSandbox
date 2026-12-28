@@ -423,3 +423,37 @@ def test_airfoil_between_two_cross_sections():
     tripped = TrippedAirfoil("naca2412")
     xsecs = [asb.WingXSec(chord=chord, airfoil=tripped) for chord in (1, 2)]
     assert _get_airfoil_between(*xsecs) is tripped
+
+
+def test_each_airfoil_of_tensors_is_fitted_once_per_run(monkeypatch):
+    """As numbers are by a cache: a tensor's fit can't be kept for later runs, which may need derivatives anew."""
+    torch = pytest.importorskip("torch")
+    from aerosandbox.geometry.airfoil import airfoil as airfoil_module
+
+    calls = []
+    fit = airfoil_module._normalize_and_fit
+    monkeypatch.setattr(
+        airfoil_module, "_normalize_and_fit", lambda x: calls.append(x) or fit(x)
+    )
+
+    def make_analysis(convert) -> asb.LiftingLine:
+        xsecs = [
+            asb.WingXSec(
+                xyz_le=[0, y, 0],
+                chord=1,
+                airfoil=asb.Airfoil(coordinates=convert(asb.Airfoil(name).coordinates)),
+            )
+            for y, name in ((0, "naca0012"), (2, "naca4412"))
+        ]
+        return asb.LiftingLine(
+            asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
+            asb.OperatingPoint(velocity=20, alpha_deg=3),
+            spanwise_resolution=2,
+        )
+
+    expected = make_analysis(lambda x: x).run()["CL"]
+    analysis = make_analysis(torch.tensor)
+    for run in (1, 2):
+        calls.clear()
+        assert float(analysis.run()["CL"]) == pytest.approx(expected, rel=1e-12)
+        assert len(calls) == 2

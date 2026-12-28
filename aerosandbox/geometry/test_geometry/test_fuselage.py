@@ -663,7 +663,7 @@ def test_volume_and_mass_of_a_smooth_loft_are_those_of_the_curved_surface():
             section([2.6, 0.2, 0.8], 0.05, 0.05),
         ],
     )
-    theta = onp.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9  # As `mass_properties()`'s polygons
+    theta = onp.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9  # Polygons of 360 points, as `mass_properties()` had
     polygon = onp.stack([onp.cos(theta), onp.sin(theta)], axis=1)
     area = onp.sum(polygon[:, 0] * onp.roll(polygon[:, 1], -1) - polygon[:, 1] * onp.roll(polygon[:, 0], -1)) / 2
     mass = fuselage.mass_properties(density=1)

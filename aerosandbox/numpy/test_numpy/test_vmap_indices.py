@@ -68,6 +68,10 @@ INDEXES = {  # Of `X`, with the indices `i` of a row
     "None, :, i": lambda i: (None, _, i),
     "i0, None, i": lambda i: (i[0], None, i),
     "i, ..., i": lambda i: (i, ..., i),
+    "True, i": lambda i: (True, i),  # NumPy takes `True` as a mask of no axes, which adds an axis of one
+    "i, :, True": lambda i: (i, _, True),
+    "[i0, i1]": lambda i: [i[0], i[1]],  # One array, as in NumPy: PyTorch alone takes it as `i0, i1`
+    ":, [i0, i1]": lambda i: (_, [i[0], i[1]]),
 }
 TAKES = [
     lambda x, i: np.take(x, i, axis=-1),

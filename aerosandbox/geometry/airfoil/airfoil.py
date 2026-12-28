@@ -1,5 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import (
+    _fits,
     _float_results,
     _Results,
     _unexpected_arguments_error,
@@ -370,13 +371,19 @@ class Airfoil(Polygon):
         """
         Do the same as `normalize(return_dict=True)`, but with a KulfanAirfoil as "airfoil".
 
-        This is fast if it was done before for the same coordinates. Do not change the result.
+        This is fast if it was done before for the same coordinates, or for the same tensors in one run of an analysis
+        (see `common._fits_once()`). Do not change the result.
         """
         self.x()  # Raises an error if there are no coordinates
         if not np.is_number(
             self.coordinates
-        ):  # Such as tensors, whose derivatives a cache would lose
-            return _normalize_and_fit(self.coordinates)
+        ):  # Such as tensors, whose derivatives a cache of values would lose
+            fits = _fits.get()
+            if fits is None:
+                return _normalize_and_fit(self.coordinates)
+            if id(self.coordinates) not in fits:
+                fits[id(self.coordinates)] = (self.coordinates, _normalize_and_fit(self.coordinates))
+            return fits[id(self.coordinates)][1]
         return _normalize_and_fit_numbers(
             np.asarray(self.coordinates, dtype=float).tobytes()
         )
@@ -1270,10 +1277,12 @@ class Airfoil(Polygon):
         Return the index of the leading edge point in the airfoil coordinates.
         """
         index = np.known_value(np.argmin(self.x()))
-        if index is None:  # In a batch of `vmap()`
+        if index is None:  # In a batch of `vmap()`, or traced by `jax.jit()`
             raise NotImplementedError(
-                "The airfoils of a batch have their leading edges at different points. Give them the same x "
-                "coordinates, such as with `KulfanAirfoil.to_airfoil()`, or use a loop."
+                f"The leading edge of the airfoil '{self.name}' is not known: its x coordinates are traced by "
+                "`jax.jit()`, or the airfoils of a batch have their leading edges at different points. So it cannot be "
+                "repaneled, nor blended with another airfoil (as by `Wing.subdivide_sections()`). In a batch, give them "
+                "the same x coordinates, such as with `KulfanAirfoil.to_airfoil()`; or use a loop."
             )
         return int(index)
 
@@ -1537,9 +1546,12 @@ class Airfoil(Polygon):
         x_te = (self.x()[0] + self.x()[-1]) / 2
         y_te = (self.y()[0] + self.y()[-1]) / 2
 
-        distance_to_te = ((self.x() - x_te) ** 2 + (self.y() - y_te) ** 2) ** 0.5
+        # The farthest point from the trailing edge, by the square of the distance: its square root, at the trailing
+        # edge's own points 0, would have an infinite slope there, and the zeros by which they reach the result times
+        # it would be NaN in PyTorch and JAX.
+        squared_distance_to_te = (self.x() - x_te) ** 2 + (self.y() - y_te) ** 2
 
-        le_index = np.argmax(distance_to_te)
+        le_index = np.argmax(squared_distance_to_te)
 
         x_translation = -self.x()[le_index]
         y_translation = -self.y()[le_index]
@@ -1550,7 +1562,7 @@ class Airfoil(Polygon):
         )
 
         ### Step 2: Scale so that the chord length is 1.
-        scale_factor = 1 / distance_to_te[le_index]
+        scale_factor = 1 / squared_distance_to_te[le_index] ** 0.5
 
         newfoil = newfoil.scale(
             scale_x=scale_factor,

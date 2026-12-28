@@ -18,6 +18,7 @@ from aerosandbox.geometry._superellipse import (
     mixed_area_factor,
     outline_moments,
     straight_loft_moments,
+    straight_loft_skin_moments,
 )
 
 if TYPE_CHECKING:
@@ -582,10 +583,12 @@ class Fuselage(AeroSandboxObject):
         The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
         skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
         shape has straight lines between the points of the cross-sections at the same angle, as `mesh_body()` draws
-        them. The inside is exact, in closed form (the volume that of `volume()`); the skin uses polygons of 360
-        points as cross-sections. For a smooth loft, the inside is that of its curved surface where it curves (to
-        rounding), and the skin and the line are those of its straight pieces (4 per section, as `mesh_body()` draws
-        them).
+        them. The inside is exact, in closed form (the volume that of `volume()`), and so is the line. The skin is a
+        quadrature of its area element (see `_superellipse.straight_loft_skin_moments()`): within 1e-8 of the exact
+        values for equal shapes from 0.7 to inf (a box), and 5e-8 between very different shapes, such as 0.7 and 100
+        (the largest errors measured: 5.8e-9 at shape 15, and 4.7e-8). All are smooth in every parameter. For a smooth loft, the inside is that of its curved surface where
+        it curves (to rounding), and the skin and the line are those of its straight pieces (4 per section, as
+        `mesh_body()` draws them).
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
@@ -618,13 +621,12 @@ class Fuselage(AeroSandboxObject):
         >>> battery = asb.MassProperties(mass=0.3, x_cg=0.15)
         >>> shell + battery
         """
-        from aerosandbox.weights.mass_properties_of_shapes import (
-            _mass_properties_from_moments,
-            _mass_properties_of_loft,
-        )
+        from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_from_moments, _moments_of_polyline
 
         has_inside = not (np.is_number(density) and np.all(density == 0))
-        has_skin = not all(np.is_number(x) and np.all(x == 0) for x in (areal_density, linear_density))
+        has_area = not (np.is_number(areal_density) and np.all(areal_density == 0))
+        has_line = not (np.is_number(linear_density) and np.all(linear_density == 0))
+        has_skin = has_area or has_line
         name = f"Fuselage '{self.name}'"
         if len(self.xsecs) < 2:
             raise ValueError(f"{name} needs at least 2 cross-sections to have a mass.")
@@ -645,25 +647,37 @@ class Fuselage(AeroSandboxObject):
                 ))
             return sum(parts[1:], parts[0])
 
-        volume_moments = self._moments_of_straight_sections() if has_inside else None
-        if volume_moments is not None and not has_skin:
-            totals, scale = volume_moments
-            sign = np.where(totals[0] < 0, -1, 1)  # Positive, however the cross-sections run
-            mass = density * sign * totals[0]
-            if not np.is_symbolic(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(density * scale)):
-                raise ValueError(
-                    f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
-                    "(if it has a volume), `areal_density`, or `linear_density`."
-                )
-            return _mass_properties_from_moments([density * sign * f for f in totals], self.xsecs[0].xyz_c)
-        return _mass_properties_of_loft(  # The skin and the line along the polygons of `_THETA`
-            outlines=self._get_outlines(_THETA),
-            center_line=[xsec.xyz_c for xsec in self.xsecs],
-            density=density,
-            areal_density=areal_density,
-            linear_density=linear_density,
-            name=name,
-            volume_moments=volume_moments,
+        zero = [0.0] * 10
+        volume, volume_scale = self._moments_of_straight_sections() if has_inside else (zero, 0.0)
+        centers = self._stack_xsecs().xyz_c
+        centers = centers - centers[0]
+        skin = straight_loft_skin_moments(*self._loft_axes()) if has_area else zero
+        line = _moments_of_polyline(centers) if has_line else zero
+        sign = np.where(volume[0] < 0, -1, 1)  # Positive, however the cross-sections run
+        totals = [density * sign * v + areal_density * a + linear_density * l for v, a, l in zip(volume, skin, line)]
+        # What the mass would be if no parts of the volume canceled, as they do for a flat plate
+        scale = density * volume_scale + areal_density * skin[0] + linear_density * line[0]
+        if not np.is_symbolic(totals[0]) and np.any(np.abs(totals[0]) <= 1e-12 * np.abs(scale)):
+            raise ValueError(
+                f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
+                "(if it has a volume), `areal_density`, or `linear_density`."
+            )
+        return _mass_properties_from_moments(totals, self.xsecs[0].xyz_c)
+
+    def _loft_axes(self) -> tuple:
+        """
+        The centers of the cross-sections, relative to that of the first, their half widths and heights times their
+        axes, and their shapes, as `_superellipse.straight_loft_moments()` takes them: arrays with a row for each.
+        """
+        xsecs = self._stack_xsecs()
+        _, yg, zg = self._compute_frames()
+        widths: Any = xsecs.width  # Arrays, with a value for each cross-section
+        heights: Any = xsecs.height
+        return (
+            xsecs.xyz_c - xsecs.xyz_c[0],
+            yg * widths[:, None] / 2,
+            zg * heights[:, None] / 2,
+            xsecs.shape * np.ones(len(self.xsecs)),
         )
 
     def _moments_of_straight_sections(self, include: np.ndarray | None = None) -> tuple[list, Any]:
@@ -673,17 +687,7 @@ class Fuselage(AeroSandboxObject):
         cross-section, of either sign, exactly; and the sum of the sections' volumes' absolute values. See
         `_superellipse.straight_loft_moments()`.
         """
-        xsecs = self._stack_xsecs()
-        _, yg, zg = self._compute_frames()
-        widths: Any = xsecs.width  # Arrays, with a value for each cross-section
-        heights: Any = xsecs.height
-        return straight_loft_moments(
-            xsecs.xyz_c - xsecs.xyz_c[0],
-            yg * widths[:, None] / 2,
-            zg * heights[:, None] / 2,
-            xsecs.shape * np.ones(len(self.xsecs)),
-            include,
-        )
+        return straight_loft_moments(*self._loft_axes(), include)
 
     def signed_distance(
         self, points: ArrayLike, split_ends: bool = False
@@ -1350,11 +1354,6 @@ def _without_jumps(
     signs = 1 - 2 * np.mod(np.cumsum(jumps), 2)
     signs = np.concatenate([np.ones(1), signs])[:, None]
     return xg, signs * yg, signs * zg
-
-
-# The angles of the points of the polygons of the skin in `mass_properties()`. (The small offset keeps the derivative
-# with respect to the `shape` finite.)
-_THETA = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
 
 
 def _superellipse(c, shape):
