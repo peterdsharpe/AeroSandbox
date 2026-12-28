@@ -185,6 +185,37 @@ def test_wing_drawn_from_its_other_end(points, chords):
         assert reversed_[key] == pytest.approx(right[key], rel=1e-6, abs=1e-9), key
 
 
+def test_symmetric_wing_drawn_any_way():
+    """
+    A symmetric wing gives the same results drawn from its root or from its tip, on the right side or on the left. Its
+    root is the end nearer the plane of symmetry, and the gap there counts with its sign (Peter Sharpe's rule,
+    2026-12-27: by the root's y), so halves that overlap are no gap: with |y|, the side force of a V folded where its
+    root crosses the plane. (4.x took the root of a wing drawn from its tip, and 5.0 that of a wing drawn on the left, for
+    its tip, which changed Cm by 1.1% here.)
+    """
+    airfoil = asb.Airfoil("naca0012")
+
+    def run(root_y=0.1, side=1, order=1, dihedral=0, **op_point):
+        tip = [0.2, root_y + 4 * np.cosd(dihedral), 4 * np.sind(dihedral)]
+        xsecs = [
+            asb.WingXSec(xyz_le=[x, side * y, z], chord=chord, airfoil=airfoil)
+            for (x, y, z), chord in [([0, root_y, 0], 1.0), (tip, 0.5)]
+        ]
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs[::order])]),
+            asb.OperatingPoint(velocity=20, **op_point),
+        ).run()
+
+    right = run(alpha_deg=4)
+    for side, order in [(1, -1), (-1, 1), (-1, -1)]:
+        drawn = run(side=side, order=order, alpha_deg=4)
+        for key in ("CL", "CD", "Cm"):
+            assert drawn[key] == pytest.approx(right[key], rel=1e-9), (side, order, key)
+
+    CY = [run(root_y, dihedral=40, beta_deg=4)["CY"] for root_y in (-0.05, 0, 0.05)]
+    assert np.sign(CY[1] - CY[0]) == np.sign(CY[2] - CY[1])
+
+
 @pytest.mark.parametrize(
     "Analysis",
     [

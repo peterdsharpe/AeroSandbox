@@ -29,7 +29,8 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
-from aerosandbox.numpy.typing import Array
+from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy.typing import Array, Scalar
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -670,10 +671,9 @@ class WingStrips:
         ##### Compute the wing area properties
         sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
         half_area = np.sum(sectional_areas)
-        # The gap at the root of a symmetric wing: |y|, rounded within 1% of the chord (`_tolerance`) (the branch's tolerance for a
-        # root on the plane of symmetry), so that it is C-infinity where most roots are, at y = 0, and exact there and beyond
+        # The gap at the root of a symmetric wing (`_root_gap`)
         tolerance = _tolerance(chords)
-        span_inboard_to_YZ_plane = _gap(quarter_chords[:, 1], tolerance) if wing.symmetric else 0
+        span_inboard_to_YZ_plane = _root_gap(quarter_chords[:, 1]) if wing.symmetric else 0
         wing_MAC = np.sum(wing._get_sectional_MACs() * sectional_areas) / half_area
         area_inboard_to_YZ_plane = span_inboard_to_YZ_plane * wing_MAC
 
@@ -871,12 +871,29 @@ def _two_halves(wing: Wing) -> bool | Array:
     return weight
 
 
-def _gap(y, tolerance):
-    """The gap of a wing's root at the plane of symmetry: the least |y| of its cross-sections, with |y| rounded
-    (`_soft_abs`). A cross-section known to lie on the plane makes it exactly 0, with its derivatives."""
-    if np.is_number(y) and bool(np.any(np.asarray(y) == 0)):
-        return 0 * tolerance
-    return np.min(_soft_abs(y, tolerance))
+def _root_gap(y: Array) -> Scalar:
+    """
+    The gap at the root of a symmetric wing (or of a half given apart), from the y of its cross-sections: the root's
+    distance from the plane of symmetry, outward, so negative where the two halves overlap (Peter Sharpe's rule,
+    2026-12-27: by the root's y, with no minimum of |y|, whose kink an optimizer would meet). The root is the end nearer
+    the plane, and outward is the side of the other end: from the geometry's values (of an optimization, at its initial
+    guess), held, so that a wing drawn from its tip or on the left side has the same gap.
+    """
+    first, last = y[0], y[-1]
+    root_is_first = hold(
+        lambda first, last: np.where(np.abs(first) <= np.abs(last), 1.0, 0.0),
+        first,
+        last,
+        message="which end of a wing is its root, the one nearer the plane of symmetry",
+    )
+    root = root_is_first * first + (1 - root_is_first) * last
+    tip = root_is_first * last + (1 - root_is_first) * first
+    side = hold(
+        lambda tip: np.where(tip < 0, -1.0, 1.0),
+        tip,
+        message="on which side of the plane of symmetry a wing lies",
+    )
+    return side * root
 
 
 def _tolerance(chords):
@@ -913,7 +930,6 @@ def _pair_properties(halves: list[dict]) -> dict:
     over both: so two halves that mirror each other give those of the symmetric wing (to rounding), with each half's own
     frames, also at the root.
     """
-    tolerances = [_tolerance(h["chords"]) for h in halves]  # As `_get_wing_properties`
     widths = [
         _get_widths(h["quarter_chords"][:, 1], 2 * h["sectional_areas"] / nonzero(h["chords"][1:] + h["chords"][:-1]))
         for h in halves
@@ -923,7 +939,7 @@ def _pair_properties(halves: list[dict]) -> dict:
     half_spans = [np.sum(u) for u in unfolded]
     half_span = sum(half_spans) / 2  # Of a mean half
     cos_squared_dihedral = sum(np.sum(w**2 / nonzero(u)) for w, u in zip(widths, unfolded)) / sum(half_spans)
-    gaps = [_gap(h["quarter_chords"][:, 1], t) for h, t in zip(halves, tolerances)]  # Each half's, as above
+    gaps = [_root_gap(h["quarter_chords"][:, 1]) for h in halves]  # Each half's, as above
     areas = [np.sum(h["sectional_areas"]) for h in halves]
     MAC = sum(np.sum(h["sectional_MACs"] * h["sectional_areas"]) for h in halves) / sum(areas)
     relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
