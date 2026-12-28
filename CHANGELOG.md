@@ -210,6 +210,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `np.is_casadi_type(x)` is now `np.is_symbolic(x)`. The old name still works in this version, with a warning.
 - The modules `determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` of `aerosandbox.numpy` are gone. Import from `aerosandbox.numpy`.
 - A metaclass of your own for a subclass of an AeroSandbox class must derive from `type(asb.AeroSandboxObject)`: one derived from `abc.ABCMeta` alone now conflicts with it. (Subclasses that also inherit `abc.ABC` or `typing.Generic`, and dataclasses, need nothing.)
+- A warning in the constructor of your own subclass of an AeroSandbox class needs a `stacklevel` one higher to name the line that made the object, since constructors are called through the classes' metaclass. On Python 3.12 and newer, `warnings.warn(..., skip_file_prefixes=(os.path.dirname(asb.__file__),))` names it at any depth. AeroSandbox's own warnings of constructors name the first line outside AeroSandbox, also when a function of AeroSandbox makes the object.
 
 ### Numbers that change
 

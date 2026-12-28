@@ -777,6 +777,30 @@ def test_tree_leaves_of_user_classes_and_loaded_objects(tmp_path):
     assert Data(1.0) == Data(1.0) and vars(Data(1.0)) == {"x": 1.0}
 
 
+def test_warnings_of_constructors_name_the_users_line():
+    """
+    A warning of a constructor names the first line outside AeroSandbox, however many of its frames lie between: those
+    of the classes' metaclass, of a function of AeroSandbox that makes the object, or of a subclass's constructor.
+    """
+    import inspect
+
+    from aerosandbox.library.regulations.far_part_23 import gust_load_factors
+
+    class MyXSec(asb.WingXSec):
+        def __init__(self, chord: float):
+            super().__init__(chord=chord)  # Without an airfoil
+
+    with pytest.warns(UserWarning, match="airfoil is not specified") as record:
+        MyXSec(chord=1.0)
+    line = inspect.getsourcelines(MyXSec.__init__)[1] + 1  # `super().__init__()`
+    assert (record[0].filename, record[0].lineno) == (__file__, line)
+
+    with pytest.warns(UserWarning, match="only valid from") as record:
+        line = inspect.stack()[0].lineno + 1
+        gust_load_factors(1000.0, 16.0, 1.5, 5.0, 60.0, 15.0, altitude=90e3)
+    assert (record[0].filename, record[0].lineno) == (__file__, line)
+
+
 def _implicit_analyses(x) -> list:
     """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
     if not isinstance(x, asb.AeroSandboxObject):

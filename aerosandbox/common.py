@@ -21,6 +21,26 @@ import warnings
 import weakref
 
 
+@functools.cache
+def _is_own_module(name: str) -> bool:
+    """Whether a module is one of AeroSandbox's own: in its package, and none of its tests."""
+    parts = name.split(".")
+    return parts[0] == "aerosandbox" and not any(p.startswith("test_") for p in parts)
+
+
+def _user_stacklevel() -> int:
+    """
+    Return the `stacklevel` for `warnings.warn()` in the function that calls this, which names the first frame outside
+    AeroSandbox's own modules, however many of its frames lie between: the user's code, a script, or a test.
+    """
+    frame, level = sys._getframe(1), 1
+    while frame.f_back is not None and _is_own_module(
+        frame.f_globals.get("__name__", "")
+    ):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
 class _FloatResult(np.float64):
     """
     A float that can still be indexed like an array of length 1, with a DeprecationWarning.

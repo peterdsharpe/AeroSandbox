@@ -3,6 +3,7 @@ from aerosandbox.common import (
     _float_results,
     _Results,
     _unexpected_arguments_error,
+    _user_stacklevel,
 )
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
@@ -187,6 +188,7 @@ class Airfoil(Polygon):
                         f"Airfoil {self.name} was found in the UIUC airfoil database, but could not be parsed.\n"
                         f"Check for any non-Unicode-compatible characters in the file, or specify the airfoil "
                         f"coordinates yourself.",
+                        stacklevel=_user_stacklevel(),
                     )
         else:
             try:  # If coordinates is a string, assume it's a filepath to a .dat file
@@ -215,7 +217,7 @@ class Airfoil(Polygon):
             warnings.warn(
                 f"Airfoil {self.name} had no coordinates assigned, and could not parse the `coordinates` input!",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
         elif not np.is_symbolic(self.coordinates) and super().area() < 0:
             self.coordinates = self.coordinates[::-1]  # Start on the upper surface
@@ -238,7 +240,7 @@ class Airfoil(Polygon):
                 "Airfoil constructor will be deprecated in an upcoming release. Their functionality is replaced"
                 "by `Airfoil.get_aero_from_neuralfoil()`, which is faster and has better properties for optimization.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
             generate_polars = deprecated_keyword_arguments.get("generate_polars", False)
