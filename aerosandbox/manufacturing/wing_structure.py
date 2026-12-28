@@ -260,7 +260,9 @@ class TrailingEdge(LeadingEdge):
 class ControlSurfaceSplit(AeroSandboxObject):
     """
     Splits the ribs, skins and trailing-edge stock at the hinge line of the wing's `ControlSurface` named `name` (its
-    `hinge_point` over the sections where it applies), and makes the moving part its own `Group` of that name.
+    `hinge_point` over the sections where it applies), and makes the moving part its own `Group` of that name. Ribs at
+    its ends are split too; films are not (a film may be the hinge). The fixed part of a rib ends square to the chord at
+    the hinge point, on the wing's surface; the moving part starts `gap` aft of it.
 
     Parameters
     ----------
@@ -292,7 +294,7 @@ def _left_normals(points: onp.ndarray, closed: bool) -> onp.ndarray:
     return onp.stack([-segments[:, 1], segments[:, 0]], axis=1) / onp.linalg.norm(segments, axis=1)[:, None]
 
 
-def offset(points, distances, closed: bool = True, steps=None) -> onp.ndarray:
+def _offset(points, distances, closed: bool = True, steps=None) -> onp.ndarray:
     """
     A polyline (n, 2) moved to its left (inward on a counterclockwise ring) by `distances`, one per edge (edge i from
     point i to i + 1): mitered, so that each offset edge lies exactly its distance from its own edge, at a reflex corner
@@ -562,7 +564,7 @@ class _Build:
             keys.append(tuple(key))
         steps = [keys[i - 1] != keys[i] for i in range(len(keys))]
         distances = onp.array(distances)
-        return offset(points, distances, True, steps), points, xc, sides, distances, edge_of, steps
+        return _offset(points, distances, True, steps), points, xc, sides, distances, edge_of, steps
 
     def inner_polygon(self, st: _Station):
         """The outline inside the covers, as a shapely polygon (the trailing edge's crossing cut away)."""
@@ -743,7 +745,7 @@ class _Build:
         lower = [i for i in _Station.chain("lower", len(xc), i_le, st.closed) if within[i]]
         chain = upper + lower[1:] if kind == "wrap" else (upper if kind == "upper" else lower)
         # Ring edge chain[k] joins chain[k] to chain[k + 1]; the ends move square to their own edges
-        return st.to_3d(offset(points[chain], distances[chain[:-1]], closed=False))
+        return st.to_3d(_offset(points[chain], distances[chain[:-1]], closed=False))
 
     def _edge_fractions(self, forward: bool) -> onp.ndarray:
         return self._paths(1.0) if forward else self._bays()
