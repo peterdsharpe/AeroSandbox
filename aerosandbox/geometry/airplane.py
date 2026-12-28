@@ -1,9 +1,11 @@
+import functools
 import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
+import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
@@ -311,9 +313,18 @@ class Airplane(AeroSandboxObject):
 
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy that has the reference values as numbers, so that they no longer follow the geometry."""
+        from aerosandbox.geometry.wing import _cached, _numbers_key
+
         airplane = self.copy()
-        for key in ("s_ref", "c_ref", "b_ref"):
-            setattr(airplane, key, getattr(self, key))
+        keys = ("s_ref", "c_ref", "b_ref")
+        wing = None if all(key in vars(self) for key in keys) else self._get_main_wing()
+        wing_key = None if wing is None else _numbers_key(wing)
+        for key in keys:
+            if key in vars(self) or wing_key is None:
+                value = getattr(self, key)
+            else:  # Kept while the main wing is numbers, for the next analyses
+                value = onp.array(_cached((key, wing_key), functools.partial(getattr, self, key)))[()]
+            setattr(airplane, key, value)
         return airplane
 
     def _warn_if_the_first_wing_is_small(self) -> None:

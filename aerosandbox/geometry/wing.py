@@ -2,6 +2,7 @@ from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
+    _to_tree,
     _unexpected_arguments_error,
     _user_stacklevel,
 )
@@ -3182,6 +3183,24 @@ def _cached(key, compute: Callable):
         if len(_CACHE) > _CACHE_SIZE:
             _CACHE.pop(next(iter(_CACHE)), None)
     return value
+
+
+def _numbers_key(obj: AeroSandboxObject) -> tuple | None:
+    """What an object is, if all its numbers are real numbers of NumPy's double precision or integers (not unknowns of an
+    `Opti`, tensors or traced), so that `_cached()` keeps what it gives exactly: its fixed parts (see `_to_tree()`) and the
+    bytes of its numbers, of the objects in it alike; None otherwise."""
+    numbers, fixed = _to_tree(obj)
+    keys = []
+    for x in numbers:
+        key = None
+        if isinstance(x, AeroSandboxObject):
+            key = _numbers_key(x)
+        elif np.is_number(x) and ((x := onp.asarray(x)).dtype == onp.float64 or x.dtype.kind in "iu"):
+            key = (x.dtype.str, x.shape, x.tobytes())
+        if key is None:
+            return None
+        keys.append(key)
+    return fixed, tuple(keys)
 
 
 def _airfoil_key(airfoil) -> tuple | None:
