@@ -109,6 +109,21 @@ def test_sun_direction(latitude):
     assert np.all((0 <= azimuth) & (azimuth <= 360))
 
 
+def test_azimuth_is_smooth_through_solar_noon():
+    """
+    The azimuth's slope in time at solar noon is that of central differences, not 0, and the flux of a panel facing
+    east is smooth there. By an arccosine, it was 0, and the flux jumped by 2.8e-5 W/m^2.
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    azimuth = lambda t: solar_azimuth_angle_deg(latitude_deg=40, day_of_year=172, time=t)
+    h = 1e-3
+    assert float(gradient_of(azimuth, onp.array(0.0))) == pytest.approx((azimuth(h) - azimuth(-h)) / (2 * h), rel=1e-8)
+    flux = lambda t: solar_flux(latitude_deg=40, day_of_year=172, time=t, panel_tilt_angle_deg=60, panel_azimuth_angle_deg=90)
+    h = 1e-6
+    assert (flux(h) - flux(0.0)) / h == pytest.approx((flux(0.0) - flux(-h)) / h, rel=1e-4)
+
+
 def test_length_day_near_the_poles():
     """The sun does not set in summer, and does not rise in winter."""
     assert length_day(latitude_deg=80, day_of_year=172) == pytest.approx(

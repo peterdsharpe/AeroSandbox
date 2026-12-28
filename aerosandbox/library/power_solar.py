@@ -236,12 +236,7 @@ def solar_azimuth_angle_deg(
 
         * Output ranges from 0 to 360 degrees.
     """
-    return _solar_azimuth_angle_deg(
-        latitude_deg=latitude_deg,
-        day_of_year=day_of_year,
-        time=time,
-        elevation=solar_elevation_angle_deg(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time),
-    )
+    return _solar_azimuth_angle_deg(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)
 
 
 def _solar_azimuth_angle_deg(
@@ -249,27 +244,19 @@ def _solar_azimuth_angle_deg(
     latitude_deg: Vectorizable,
     day_of_year: Vectorizable,
     time: Vectorizable,
-    elevation: Vectorizable,
 ) -> Vectorizable:
-    """`solar_azimuth_angle_deg()`, given the solar elevation angle [deg] of the same place and time."""
+    """
+    `solar_azimuth_angle_deg()`: the angle of the sun's direction from north toward east, by the arctangent of its east
+    and north parts, which is exact and smooth through solar noon and midnight (an arccosine of the north part had a
+    slope of zero there, and an error of about 1e-6 degrees).
+    """
     declination = declination_angle_deg(day_of_year)
-    sdec = np.sind(declination)
-    cdec = np.cosd(declination)
-    slat = np.sind(latitude_deg)
-    clat = np.cosd(latitude_deg)
-    ctime = np.cosd(time / 86400 * 360)
-
-    cele = np.cosd(elevation)
-
-    cos_azimuth = (sdec * clat - cdec * slat * ctime) / cele
-
-    azimuth_raw = np.arccosd(_prepare_for_inverse_trig(cos_azimuth))
-
-    is_solar_morning = np.mod(time, 86400) > 43200
-
-    solar_azimuth_angle_deg = np.where(is_solar_morning, azimuth_raw, 360 - azimuth_raw)
-
-    return solar_azimuth_angle_deg
+    hour_angle = time / 86400 * 360
+    east = -np.cosd(declination) * np.sind(hour_angle)
+    north = np.sind(declination) * np.cosd(latitude_deg) - np.cosd(declination) * np.sind(latitude_deg) * np.cosd(
+        hour_angle
+    )
+    return np.mod(np.arctan2d(east, north), 360)
 
 
 @renamed_arguments
@@ -636,7 +623,7 @@ def _flux_parts(
 
     location = dict(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)
     solar_elevation = solar_elevation_angle_deg(**location)
-    solar_azimuth = _solar_azimuth_angle_deg(**location, elevation=solar_elevation)
+    solar_azimuth = _solar_azimuth_angle_deg(**location)
 
     dip = _dip_of_horizon_deg(altitude)
     relative_airmass = _airmass_of_ray(solar_elevation, altitude, dip)
