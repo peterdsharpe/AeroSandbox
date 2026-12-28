@@ -24,6 +24,7 @@ from aerosandbox.geometry.common import numbers_only
 from aerosandbox.geometry.polygon import Polygon
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry.parts import Frame
     from aerosandbox.geometry.wing import Wing
 
 _TOLERANCE = 0.05e-3
@@ -34,15 +35,30 @@ _TICK = 2e-3
 """The length [m] of a synchronization mark on a template, inward from its edge."""
 
 
+_CLEARANCE = 10e-3
+"""How far [m] the wire's path starts and ends aft of the block, and its moves to and from there pass above it."""
+
+_MITER_LIMIT = 2.0
+"""At a convex corner, the farthest [in half kerfs] that the kerfed outline goes from the corner: sharper corners (a
+mitered point beyond it, for corners under 60°, such as a sharp trailing edge) are cut off square at that distance."""
+
+
 def _kerf_offset(outline: onp.ndarray, distance: float) -> onp.ndarray:
     """
-    A closed polyline (N, 2) offset outward by `distance` (inward if negative), mitered: each vertex moves to where the
-    two offset lines of its edges meet, so it is exactly `distance` from the lines of both its edges (and each offset
-    edge is parallel to its edge, at that distance). On a straight edge and at a reflex corner, that is the distance to
-    the outline; at a convex corner the vertex lies farther out, on the corner's bisector (by `distance / cos(half the
-    turn)`), as a mitered offset does, where a round one (shapely's `buffer()`) would add an arc. Edges of zero length
-    (a closed trailing edge given twice) are skipped, so their two vertices get the same point, and the outline keeps
-    its number of points.
+    A closed polyline (N, 2) offset outward by `distance` (inward if negative), mitered, as pairs of points (N, 2, 2):
+    each vertex moves to where the two offset lines of its edges meet, so it is exactly `distance` from the lines of
+    both its edges (and each offset edge is parallel to its edge, at that distance), and both points of its pair are
+    that point. On a straight edge and at a reflex corner, that is the distance to the outline; at a convex corner the
+    vertex lies farther out, on the corner's bisector (by `distance / cos(half the turn)`), where a round offset
+    (shapely's `buffer()`) would add an arc.
+
+    A convex corner whose mitered point would lie more than `_MITER_LIMIT` times `distance` from it (a corner under
+    60°, such as a sharp trailing edge, whose point grows without bound as it sharpens) is cut off square instead: by a
+    line across the bisector at that distance, from one offset line to the other, the two points of the vertex's pair.
+    The wire then passes twice the half kerf from the corner instead of once, so it leaves up to half a kerf of foam
+    beyond the corner (0.4 mm for a kerf of 0.8 mm), to be sanded off; it is never closer than the half kerf to the
+    outline. Edges of zero length (a closed trailing edge given twice) are skipped, so their two vertices get the same
+    points.
     """
     points = onp.asarray(outline, dtype=float)
     n = len(points)
@@ -60,7 +76,29 @@ def _kerf_offset(outline: onp.ndarray, distance: float) -> onp.ndarray:
     cosines = onp.sum(n1 * n2, axis=1)
     if onp.any(cosines <= -1 + 1e-12):
         raise ValueError(f"The outline turns back on itself at point {int(onp.argmin(cosines))}: no mitered kerf.")
-    return points + distance * (n1 + n2) / (1 + cosines)[:, None]
+    miter = points + distance * (n1 + n2) / (1 + cosines)[:, None]
+    pairs = onp.stack([miter, miter], axis=1)
+    t1, t2 = tangents[before], tangents[after]
+    turns = onp.sign(area) * onp.sign(distance) * (t1[:, 0] * t2[:, 1] - t1[:, 1] * t2[:, 0])
+    half = onp.sqrt((1 + cosines) / 2)  # The cosine of half the turn: the miter is distance / half from the corner
+    for k in onp.flatnonzero((turns > 0) & (half * _MITER_LIMIT < 1)):
+        share = (_MITER_LIMIT - half[k]) / (1 / half[k] - half[k])  # From the offset edge's end to the miter
+        foot = (points[k] + distance * n1[k], points[k] + distance * n2[k])
+        pairs[k] = [f + share * (miter[k] - f) for f in foot]
+    return pairs
+
+
+def _kerf_ends(root: onp.ndarray, tip: onp.ndarray, distance: float) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    The kerfed root and tip outlines (`_kerf_offset()`), matched point by point: a vertex cut off square at either end
+    gives two points at both ends (the other end's mitered point twice), so the rulings still pair. Returns both
+    outlines (M, 2) and the index (M,) of each point's vertex in the sections.
+    """
+    pairs = [_kerf_offset(uv, distance) for uv in (root, tip)]
+    split = onp.any(pairs[0][:, 0] != pairs[0][:, 1], axis=1) | onp.any(pairs[1][:, 0] != pairs[1][:, 1], axis=1)
+    index = onp.repeat(onp.arange(len(split)), onp.where(split, 2, 1))
+    second = onp.concatenate([[False], index[1:] == index[:-1]])
+    return pairs[0][index, second.astype(int)], pairs[1][index, second.astype(int)], index
 
 
 class HotWireMachine:
@@ -69,7 +107,7 @@ class HotWireMachine:
     Y up), `tower_span` apart.
     """
 
-    def __init__(self, tower_span: float, feed_max: float):
+    def __init__(self, tower_span: float, feed_max: float, axes: str = "XYUV"):
         """
         Parameters
         ----------
@@ -77,14 +115,20 @@ class HotWireMachine:
             The distance between the planes of the two towers [m], along the wire.
         feed_max : float
             The largest speed of the wire [m/s] at either tower: a cut file moves the faster tower at this speed.
+        axes : str
+            The G-code letters of the axes: the left tower's horizontal and vertical, then the right tower's. "XYUV"
+            (LinuxCNC's foam cutters); many GRBL-based, FluidNC and Mach3 cutters use "XYZA".
         """
+        if len(axes) != 4 or len(set(axes.upper())) != 4 or not axes.isalpha():
+            raise ValueError(f"`axes` must be four different letters, such as \"XYUV\", not {axes!r}.")
+        self.axes = axes.upper()
         if not tower_span > 0 or not feed_max > 0:
             raise ValueError(f"`tower_span` and `feed_max` must be positive, not {tower_span} and {feed_max}.")
         self.tower_span = float(tower_span)
         self.feed_max = float(feed_max)
 
     def __repr__(self) -> str:
-        return f"HotWireMachine(tower_span={self.tower_span}, feed_max={self.feed_max})"
+        return f"HotWireMachine(tower_span={self.tower_span}, feed_max={self.feed_max}, axes={self.axes!r})"
 
 
 @dataclass
@@ -122,7 +166,9 @@ class HotWireCut:
     (see the module's docstring), extended along each wire line to the planes of the towers. So the wire passes through
     both kerfed outlines exactly, and the files give the towers' positions. A wire cuts only ruled surfaces: for
     `loft="smooth"`, or a panel over several sections, the cut differs from the wing's surface between its ends, by
-    `ruled_error`, and `notes` says so above 0.05 mm; the cut is still made.
+    `ruled_error`, and `notes` says so above 0.05 mm; the cut is still made. Where an end's plane is not square to the
+    wire (a break in dihedral, or the root of a symmetric wing with dihedral), the block's faces are square to it: sand
+    the core's ends to the templates' planes.
 
     The kerf is constant: a kerf that varies with the wire's speed waits for a measured need. Two effects of a
     constant kerf, both small, are not corrected:
@@ -164,7 +210,7 @@ class HotWireCut:
         panel: tuple[int, int] | None = None,
         kerf: float = 0.0,
         machine: HotWireMachine | None = None,
-        margins: float | Sequence[float] = 0.0,
+        margins: float | Sequence[float] = 10e-3,
         span_fractions: tuple[float, float] | None = None,
     ):
         """
@@ -180,7 +226,8 @@ class HotWireCut:
         machine : HotWireMachine | None
             The cutter; needed for `path()` and the files.
         margins : float | Sequence[float]
-            Foam added on each side of the panel [m], for `block()`: one number, or (length, span, height).
+            Foam added on each side of the panel [m], for `block()`: one number, or (length, span, height). 10 mm
+            by default.
         span_fractions : tuple[float, float] | None
             Instead of `panel`, the root and tip as fractions of the wing's span, as `Wing.section_at()` takes them.
         """
@@ -203,23 +250,24 @@ class HotWireCut:
         self.machine = machine
         self.margins = onp.broadcast_to(onp.asarray(margins, dtype=float), (3,)).copy()
 
-        ### The ends: each section, kerfed in its own plane, in geometry axes
+        ### The ends: each section, kerfed in its own plane, in geometry axes, matched point by point
+        sections = [wing.section_at(fraction) for fraction in self.span_fractions]
+        uvs = [onp.asarray(polygon.coordinates, dtype=float) for polygon, _ in sections]
+        if len(uvs[0]) != len(uvs[1]):
+            raise ValueError("The root and tip sections have different numbers of points: no rulings to follow.")
+        *kerfed_uvs, self._index = _kerf_ends(uvs[0], uvs[1], self.kerf / 2)
         ends = []
-        for fraction in self.span_fractions:
-            polygon, frame = wing.section_at(fraction)
+        for (_, frame), uv, kerfed in zip(sections, uvs, kerfed_uvs):
             turn = _turn(frame)
-            uv = onp.asarray(polygon.coordinates, dtype=float)
-            kerfed = _kerf_offset(uv, self.kerf / 2)
+            origin = onp.asarray(frame.xyz, dtype=float)
             ends.append({
-                "origin": onp.asarray(frame.xyz, dtype=float),
+                "origin": origin,
                 "turn": turn,  # Columns: the section's chord line, its normal, its up
-                "section": onp.asarray(frame.xyz) + uv[:, :1] * turn[:, 0] + uv[:, 1:] * turn[:, 2],
-                "kerfed": onp.asarray(frame.xyz) + kerfed[:, :1] * turn[:, 0] + kerfed[:, 1:] * turn[:, 2],
+                "section": origin + uv[self._index, :1] * turn[:, 0] + uv[self._index, 1:] * turn[:, 2],
+                "kerfed": origin + kerfed[:, :1] * turn[:, 0] + kerfed[:, 1:] * turn[:, 2],
                 "uv": uv,
                 "kerfed_uv": kerfed,
             })
-        if len(ends[0]["uv"]) != len(ends[1]["uv"]):
-            raise ValueError("The root and tip sections have different numbers of points: no rulings to follow.")
         self._ends = ends
 
         ### The machine's axes and datum
@@ -297,6 +345,7 @@ class HotWireCut:
         indices = onp.unique(onp.concatenate([
             onp.round(onp.linspace(0, leading, 10)), onp.round(onp.linspace(leading, n - 1, 10))[1:-1]
         ]).astype(int))
+        indices = onp.searchsorted(self._index, indices)  # The first kerfed point of each of those vertices
         out = {}
         for name, end in zip(("root", "tip"), self._ends):
             normal = end["turn"][:, 1]
@@ -321,13 +370,17 @@ class HotWireCut:
         """
         The wire's path at the two towers, (N, 4) [m]: columns XL, YL (the left tower, at the root's side) and XR, YR
         (the right one), in machine axes from the block's datum. Row k is the wire through the k-th points of the
-        kerfed root and tip outlines, extended to the towers' planes. The path enters at the block's aft face, level
-        with the trailing edge, runs round the outline from the trailing edge over the upper side, and leaves where it
-        entered. Where two points of the outline coincide (a closed trailing edge), so do their rows.
+        kerfed root and tip outlines, extended to the towers' planes. The path starts 10 mm aft of the block, level
+        with the trailing edge, runs round the outline from the trailing edge over the upper side, and leaves to where
+        it started. Where two points of the outline coincide (a closed trailing edge), so do their rows.
+
+        Extended to the towers, the wire can pass below the block's bottom (Y < 0) outside the block, at a twisted
+        panel's trailing edge: the block then needs a support at least that high under it (the files' headers give the
+        lowest Y).
         """
         left, right = self.towers
         root, tip = (self._to_machine(end["kerfed"]) for end in self._ends)
-        aft = self._extent[0] + 2 * self.margins[0]
+        aft = self._extent[0] + 2 * self.margins[0] + _CLEARANCE
         entry = [onp.array([[aft, p[0, 1], p[0, 2]]]) for p in (root, tip)]
         root, tip = (onp.concatenate([e, p, p[:1], e]) for e, p in zip(entry, (root, tip)))
         columns = []
@@ -348,6 +401,8 @@ class HotWireCut:
     def _header(self) -> list[str]:
         assert self.machine is not None
         block = self.block()
+        path = self.path()
+        lowest = float(onp.min(path[:, [1, 3]])) * 1e3
         where = (
             f"cross-sections {self.panel[0]} to {self.panel[1]}" if self.panel is not None
             else f"span fractions {self.span_fractions[0]:.6g} to {self.span_fractions[1]:.6g}"
@@ -355,11 +410,15 @@ class HotWireCut:
         lines = [
             f"AeroSandbox hot-wire cut of the wing '{self.wing.name}', {where}",
             f"Kerf {self.kerf * 1e3:.4g} mm: the wire runs {self.kerf * 1e3 / 2:.4g} mm outside the foam",
-            "Units mm. XL, YL: left tower, root side; XR, YR: right tower, tip side; from the block's lower forward edge",
+            "Units mm. XL, YL: left tower, root side; XR, YR: right tower, tip side, G-code axes "
+            f"{self.machine.axes}; from the block's lower forward edge",
             f"Towers {self.machine.tower_span * 1e3:.6g} mm apart; the faster one at {self.machine.feed_max * 60e3:.6g} mm/min",
             f"Block {block['length'] * 1e3:.1f} long x {block['span'] * 1e3:.1f} span x {block['height'] * 1e3:.1f} high mm, "
             f"the root face {self.towers[0] * -1e3:.2f} mm from the left tower",
             f"Ruled surface within {self.ruled_error * 1e3:.3g} mm of the wing's surface",
+            f"Lowest wire point at the towers: Y {lowest:.3f} mm"
+            + (": below the block's bottom, so set the block on a support at least that high" if lowest < 0 else ""),
+            "No command heats the wire: switch it on before the first cut move, and off at the end",
         ]
         return lines + self.notes
 
@@ -378,29 +437,36 @@ class HotWireCut:
 
     def write_gcode(self, path: str | Path) -> Path:
         """
-        Write the path as four-axis G-code: X, Y the left tower and U, V the right one [mm], `G1 X Y U V F` moves in
-        inverse-time feed (`G93`: F is 1 / the move's time in minutes), so that the faster tower of each move runs at
-        the machine's `feed_max` whatever axes a controller measures its feed along. The wire starts at the first
-        point (`G0`), and skips moves of zero length. Comments in parentheses give the panel, the kerf and the units. Returns the path.
+        Write the path as four-axis G-code [mm], in the machine's `axes` letters (X, Y the left tower and U, V the
+        right one by default): `G1` moves in inverse-time feed (`G93`: F is 1 / the move's time in minutes), so that
+        the faster tower of each move runs at the machine's `feed_max` whatever axes a controller measures its feed
+        along; moves of zero length are skipped. The wire starts at the zero, the block's lower forward edge (or
+        anywhere above it): rapid moves (`G0`) take it up to 10 mm above the block, aft to 10 mm behind it, and down to
+        the path's start; after the cut, up and forward again, to end above the zero. Comments in parentheses give the
+        panel, the kerf and the units. Returns the path.
         """
         assert self.machine is not None
         path = Path(path)
         rows = onp.round(self.path() * 1e3, 4)
         lengths = onp.max(onp.linalg.norm(onp.diff(rows, axis=0).reshape(-1, 2, 2), axis=2), axis=1)
         feed = self.machine.feed_max * 60e3  # mm/min
+        top = round((self.block()["height"] + _CLEARANCE) * 1e3, 4)
+        a, b, c, d = self.machine.axes
+
+        def move(code: str, row: Sequence[float], f: str = "") -> str:
+            return f"{code} {a}{row[0]:.4f} {b}{row[1]:.4f} {c}{row[2]:.4f} {d}{row[3]:.4f}{f}"
+
+        above = [rows[0][0], top, rows[0][2], top]
         lines = [f"({line.replace('(', '').replace(')', '')})" for line in self._header()]
-        lines += ["G21 (mm)", "G90 (absolute)", "G0 X{:.4f} Y{:.4f} U{:.4f} V{:.4f}".format(*rows[0]), "G93 (inverse time)"]
-        lines += [
-            "G1 X{:.4f} Y{:.4f} U{:.4f} V{:.4f} F{:.6g}".format(*row, feed / length)
-            for row, length in zip(rows[1:], lengths)
-            if length > 0
-        ]
-        lines += ["G94 (units per minute)", "M2"]
+        lines += ["G21 (mm)", "G90 (absolute)", "G94 (units per minute)"]
+        lines += [move("G0", [0, top, 0, top]), move("G0", above), move("G0", rows[0]), "G93 (inverse time)"]
+        lines += [move("G1", row, f" F{feed / length:.6g}") for row, length in zip(rows[1:], lengths) if length > 0]
+        lines += ["G94 (units per minute)", move("G0", above), move("G0", [0, top, 0, top]), "M2"]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
 
-def _turn(frame) -> onp.ndarray:
+def _turn(frame: "Frame") -> onp.ndarray:
     """The turn of a `Frame` from `Wing.section_at()`, as a matrix whose columns are its x, y and z axes."""
     from scipy.spatial.transform import Rotation
 
