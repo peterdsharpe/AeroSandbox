@@ -10,6 +10,7 @@ import torch._functorch.pyfunctorch
 
 from aerosandbox.numpy._dispatch import (
     JOINS,
+    _libraries,
     factorize,
     invalidate,
     library_of,
@@ -58,6 +59,11 @@ class Array(torch.Tensor):
             # As without this method: NumPy converts tensors, unless they need derivatives
             return function._implementation(*args, **kwargs)
         return _call(function, args, kwargs)
+
+
+# Now, as `_unsolved.py` does for its own: else `torch.compile()` adds them while it traces, and compiles again on the
+# next call
+_libraries[torch.Tensor] = _libraries[Array] = "torch"
 
 
 def _wrap(result, args):
@@ -839,6 +845,11 @@ def _name_of(function) -> str:
         is_linalg = "linalg" in getattr(function, "__module__", "")
         name = _names[function] = "linalg." * is_linalg + function.__name__.lstrip("_")
     return name
+
+
+# Those of the tables now, which `torch.compile()` cannot add while it traces (on its first call in a new process)
+for _function in [*COMPOSITES, *map(_function_at, _FUNCTIONS)]:
+    _name_of(_function)
 
 
 def _call(function, args, kwargs):

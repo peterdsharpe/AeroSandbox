@@ -740,6 +740,10 @@ def _register_with_torch(cls: type) -> None:
     torch.utils._pytree.register_pytree_node(
         cls, _to_tree, lambda numbers, fixed: _from_tree(fixed, numbers)
     )
+    # And load what AeroSandbox knows of PyTorch now, which `torch.compile()` cannot do while it traces
+    from aerosandbox.numpy import _dispatch
+
+    _dispatch._module("torch")
 
 
 _REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}

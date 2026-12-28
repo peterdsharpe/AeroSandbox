@@ -1024,26 +1024,38 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
     assert registered[-1] is MyObject
 
 
-def test_objects_made_under_torch_compile(monkeypatch):
+def test_objects_made_under_torch_compile():
     """
-    `torch.compile()` takes a function that makes objects as one graph, and does not compile it again when a module is
-    imported since (as compiling does).
+    `torch.compile()` takes a function that makes objects as one graph, also as the first use of AeroSandbox in a new
+    process that imported PyTorch first, and does not compile it again when a module is imported since (as compiling
+    does).
     """
     torch = pytest.importorskip("torch")
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
+    code = """
+import sys, types, torch, aerosandbox as asb
 
-    def f(m):
-        total = asb.MassProperties(mass=m, x_cg=m, Ixx=m) + asb.MassProperties(mass=2 * m, y_cg=m)
-        return torch.as_tensor(total.inertia_tensor).sum() + total.x_cg
+def f(m):
+    total = asb.MassProperties(mass=m, x_cg=m, Ixx=m) + asb.MassProperties(mass=2 * m, y_cg=m)
+    return torch.as_tensor(total.inertia_tensor).sum() + total.x_cg
 
-    m = torch.tensor(3.0, dtype=torch.float64)
-    expected = float(f(m))  # Without compiling first, so that AeroSandbox has loaded what it knows of PyTorch
-    compiled = torch.compile(f, backend="eager", fullgraph=True)
-    with torch._dynamo.config.patch(error_on_recompile=True):
-        assert float(compiled(m)) == pytest.approx(expected)
-        monkeypatch.setitem(sys.modules, "asb_new_module", types.ModuleType("asb_new_module"))
-        assert float(compiled(m)) == pytest.approx(expected)
+m = torch.tensor(3.0, dtype=torch.float64)
+compiled = torch.compile(f, backend="eager", fullgraph=True)
+with torch._dynamo.config.patch(error_on_recompile=True):
+    first = compiled(m)
+    sys.modules["asb_new_module"] = types.ModuleType("asb_new_module")
+    print(float(first), float(compiled(m)), float(f(m)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(asb.__file__).parents[1],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    first, again, eager = map(float, run.stdout.split())
+    assert first == pytest.approx(eager) and again == pytest.approx(eager)
 
 
 def test_integers_become_floats(tmp_path):
