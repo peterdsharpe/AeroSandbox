@@ -176,9 +176,11 @@ def test_numbers_only():
         asb.WingXSec(xyz_le=[0, 0, 0], chord=opti.variable(init_guess=0.2), airfoil=asb.Airfoil("naca0012")),
         asb.WingXSec(xyz_le=[0, 1, 0], chord=0.1, airfoil=asb.Airfoil("naca0012")),
     ])])
+    before = set(plt.get_fignums())
     with pytest.raises(TypeError, match=r"sol\(airplane\)"):
         mfg.ThreeView(airplane).draw()
-    plt.close("all")
+    for number in set(plt.get_fignums()) - before:  # Only its own: the module's fixture keeps its figures open
+        plt.close(number)
 
 
 ##### The sheets of a structure, its parts and its jigs
@@ -247,7 +249,10 @@ def drawn(tmp_path_factory):
 
 def _text_boxes(sheet) -> list[tuple[str, onp.ndarray]]:
     """Each visible text of a sheet and its box [mm]: (x0, y0), (x1, y1)."""
-    renderer = sheet.fig.canvas.get_renderer()
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    canvas = sheet.fig.canvas
+    renderer = (canvas if hasattr(canvas, "get_renderer") else FigureCanvasAgg(sheet.fig)).get_renderer()
     to_mm = sheet.ax.transData.inverted()
     return [
         (t.get_text(), to_mm.transform(t.get_window_extent(renderer).get_points()))
@@ -415,7 +420,7 @@ def test_draw_three_view_both_styles():
     for style in ("3d", "wireframe"):
         axs = airplane.draw_three_view(style=style, show=False)
         assert isinstance(axs, onp.ndarray) and axs.shape == (2, 2) and all(ax.name == "3d" for ax in axs.ravel())
-        plt.close("all")
+        plt.close(axs[0, 0].figure)  # Only its own: the module's fixture keeps its figures open
     with pytest.raises(ValueError, match="axs"):
         airplane.draw_three_view(axs=axs, show=False)
     with pytest.raises(ValueError, match="style"):
@@ -492,7 +497,7 @@ def test_three_view_of_a_wing_of_many_sections_keeps_its_scale():
         asb.WingXSec(xyz_le=[-0.25 / 4, y[i], 0], chord=0.25, airfoil=asb.Airfoil("naca0012")) for i in range(16)
     ])  # fmt: skip
     sheet = wing.draw_three_view(show=False)
-    assert sheet.scale == "1:25" and _inside_border(sheet) == []
+    assert int(sheet.scale[2:]) <= 25 and _inside_border(sheet) == []
     sheet.close()
     huge = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=10, airfoil=asb.Airfoil("naca0012"))
                                            for y in (0, 300)])  # fmt: skip
@@ -572,9 +577,9 @@ def test_tiles_have_a_check_scale_and_the_board_the_wing_s_outline(drawn):
     start = sum(list(counts.values())[:4])
     tiles = package.sheets[start : start + counts["ribs"] + counts["board"]]
     for sheet in tiles:
-        assert "50 x 50 mm" in {t.get_text() for t in sheet.ax.texts}
+        assert "20 mm" in {t.get_text() for t in sheet.ax.texts}
         sizes = [tuple(onp.round(onp.ptp(line.get_xydata(), axis=0), 9)) for line in sheet.ax.lines]
-        assert (50.0, 50.0) in sizes and (100.0, 0.0) in sizes
+        assert (20.0, 20.0) in sizes and (100.0, 0.0) in sizes
     board = drawn["sources"]["board"]
     wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
     le, te = wing._compute_points(0.0), wing._compute_points(1.0)
@@ -585,3 +590,37 @@ def test_tiles_have_a_check_scale_and_the_board_the_wing_s_outline(drawn):
     xy = dashed[0].get_xydata()
     assert onp.allclose(onp.linalg.norm(onp.diff(xy, axis=0), axis=1),
                         onp.linalg.norm(onp.diff(board.outline[:, [1, 0]], axis=0), axis=1) * 1000, atol=1e-6)
+
+
+def test_no_tile_is_blank_and_the_board_takes_six_sheets(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    start = sum(list(counts.values())[:4])
+    assert counts["board"] <= 6
+    for sheet in package.sheets[start : start + counts["ribs"] + counts["board"]]:
+        if not sheet._windows:  # The key's sheet
+            assert any(t.get_text().startswith("KEY") for t in sheet.ax.texts)
+            continue
+        for x0, x1, y0, y1 in sheet._windows:
+            inner = (x0 + 0.5, x1 - 0.5, y0 + 0.5, y1 - 0.5)  # Not its frame
+            drawn_lines = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() != 30]
+            assert any(((inner[0] < p[:, 0]) & (p[:, 0] < inner[1]) & (inner[2] < p[:, 1]) & (p[:, 1] < inner[3])).any()
+                       for p in drawn_lines), sheet.title_block.title
+
+
+def test_three_view_summarizes_long_lists():
+    foil = asb.Airfoil("naca0012")
+    y = onp.linspace(0, 1, 16)
+    flat = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, v, 0], chord=0.2, airfoil=foil) for v in y])
+    twists = [2.0, 1.5, 0.5, -0.5, 0.0, 0.25]
+    twisted = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, v, 0.1 * v], chord=0.2, twist_deg=w, airfoil=foil) for v, w in zip(onp.linspace(0, 1, 6), twists)
+    ])  # fmt: skip
+    for wing, expected in [(flat, ["incidence 0.00 at all 16 sections", "dihedral 0.00 at all 15 panels"]),
+                           (twisted, ["incidence 2.00 root, 0.25 tip, range -0.50 to 2.00 (6 sections)",
+                                      "dihedral 5.71 at all 5 panels"])]:  # fmt: skip
+        view = mfg.ThreeView(asb.Airplane(name="Lists", wings=[wing]))
+        sheet = view.draw()
+        texts = {t.get_text().strip() for t in sheet.ax.texts}
+        assert set(expected) <= texts, texts
+        assert len({d.name for d in view.dimensions if "incidence" in d.name}) == len(wing.xsecs)  # Each as data
+        sheet.close()

@@ -252,6 +252,7 @@ class Sheet:
             self.title_block.design_id = design_id
         self._title_block_artists: list[Artist] = []
         self.dimensions: list[Dimension] = []  # What a sheet source dimensioned on it, as data
+        self._windows: list[tuple[float, ...]] = []  # A tiled drawing's windows (x0, x1, y0, y1) [mm] on it
         self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=_OUTLINE)
 
     @property
@@ -597,6 +598,19 @@ def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> list[onp.ndarra
     return points
 
 
+def _summary(values: Sequence[float], of: str) -> str:
+    """
+    A list of values (degrees) for the three-view's data table: up to 4 listed, root first; all equal as one ("0.00 at
+    all 16 sections"); else the root's, the tip's and the range. The values at each section stay in `dimensions`.
+    """
+    if len(values) <= 4:
+        return ", ".join(f"{v:.2f}" for v in values) + f" ({of} in order)"
+    texts = [f"{v:.2f}" for v in values]
+    if len(set(texts)) == 1:
+        return f"{texts[0]} at all {len(values)} {of}"
+    return f"{texts[0]} root, {texts[-1]} tip, range {min(values):.2f} to {max(values):.2f} ({len(values)} {of})"
+
+
 def _is_fin(wing: "Wing") -> bool:
     """
     Whether a wing is a fin: not symmetric, and spanning more in z than in y. Its span (height) and chords are
@@ -712,7 +726,7 @@ class ThreeView:
                 sheet.close()
                 raise ValueError(
                     f"The three-view of '{airplane.name}' does not fit on {sheet.paper} at any drafting scale up to "
-                    f"1:{SCALES[-1]:g}: give a larger `paper`, or a `scale`."
+                    f"1:{SCALES[-1]:g}: give a larger `paper`, or draw it with `mfg.ThreeView(airplane, scale=...)`."
                 )
             n = found
         k = 1000 / n
@@ -786,7 +800,7 @@ class ThreeView:
             for i, twist in enumerate(twists):
                 self._table.append(Dimension(f"{name}: incidence {i}", round(twist, 2), "deg",
                                              f"Wing '{name}'.xsecs[{i}].twist_deg", "table"))
-            rows.append("  incidence " + ", ".join(f"{t:.2f}" for t in twists) + " (xsecs in order)")
+            rows.append("  incidence " + _summary(twists, "sections"))
             le_points = wing._compute_points(0.0)
             dihedrals = [
                 float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1]))))
@@ -801,7 +815,7 @@ class ThreeView:
                     self._table.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                  f"Wing '{name}': xsecs {i} to {i + 1}, leading edges in front view",
                                                  "table"))
-                rows.append("  dihedral " + ", ".join(f"{d:.2f}" for d in dihedrals))
+                rows.append("  dihedral " + _summary(dihedrals, "panels"))
         if self.mass_props is not None:
             cg = _numbers(onp.array(self.mass_props.xyz_cg, dtype=float), "the center of gravity", 1)
             for axis, value in zip("xyz", cg):
@@ -940,10 +954,10 @@ class ThreeView:
 
 
 _TABLE_FONT = 6.0  # [pt] Of tables
-_TABLE_WIDTH = 58  # Characters of a line of the three-view's data table, which wraps longer ones
+_TABLE_WIDTH = 66  # Characters of a line of the three-view's data table, which wraps longer ones
 _REGISTRATION = 5.0  # [mm] Half the size of a registration mark's cross
 _OVERLAP = 12.0  # [mm] Shared by two neighboring tiles of a drawing at 1:1, with the registration marks in it
-_CHECK_SQUARE = 50.0  # [mm] The square of the check of a print's scale, as on the cut files
+_CHECK_SQUARE = 20.0  # [mm] The square of the check of a print's scale, in the band left of the title block
 _CHECK_BAR = 100.0  # [mm] Its bar
 _GRAYS = ("0.55", "0.8", "0.35", "0.68", "0.9", "0.45", "0.25", "0.75")  # Fills of the groups of a section
 
@@ -1162,10 +1176,11 @@ class _Tiles:
     """
 
     def __init__(self, extent: tuple[float, float, float, float], title: str, package: DrawingPackage,
-                 paper: str | None):
+                 paper: str | None, occupied: Sequence[Any] = ()):
         self.extent = extent  # (x0, y0, x1, y1) [mm] of the drawing, on paper
         self.title, self.package, self.paper = title, package, paper
         self.bottom = 0.0  # The windows' lowest edge on the sheets [mm], once drawn
+        self.occupied = list(occupied)  # Lines of the drawing [mm]: a window that shows none of them is left out
 
     def sheets(self, draw: Any) -> list[tuple[Sheet, list]]:
         """
@@ -1178,7 +1193,7 @@ class _Tiles:
         left, bottom, right, top = probe.content
         probe.close()
         top -= 2 * _LINE  # For the windows' names
-        bottom = self.bottom = self._above_check_scale(probe)  # Above the check scale, and the note below the windows
+        self.bottom = bottom  # The check scale and the note are in the band below
         name_room = _LINE + 1.0
         width, height = right - left, top - bottom
         w_draw, h_draw = x1 - x0, y1 - y0
@@ -1189,7 +1204,7 @@ class _Tiles:
         step = (w_window - _OVERLAP if nx > 1 else w_window, h_window - _OVERLAP if ny > 1 else h_window)
         marks = self._marks(nx, ny, step, w_window, h_window)
         per_sheet = max(int((height + 4.0) // (h_window + name_room + 4.0)), 1)
-        windows = [(i, j) for j in range(ny) for i in range(nx)]
+        windows = [(i, j) for j in range(ny) for i in range(nx) if self._shows_something(i, j, step, w_window, h_window)]
         out = []
         r = _REGISTRATION / 2 + 0.5
         for start in range(0, len(windows), per_sheet):
@@ -1214,30 +1229,34 @@ class _Tiles:
                 sheet.rectangle((window[0], window[2]), (window[1], window[3]), color=_DIM)
                 placed.append((shift, window))
             self._check_scale(sheet)
+            sheet._windows = [w for _, w in placed]
             out.append((sheet, placed))
         return out
 
-    @staticmethod
-    def _above_check_scale(sheet: Sheet) -> float:
-        """The lowest a window goes [mm]: above the check scale (`_check_scale()`) and a line of notes."""
-        return sheet.margin + 4.0 + _CHECK_SQUARE + 4.0 + _LINE + 1.0
+    def _shows_something(self, i: int, j: int, step: tuple[float, float], w_window: float, h_window: float) -> bool:
+        """Whether the window in column i, row j shows a point of the drawing's `occupied` lines (all, without them)."""
+        if not self.occupied:
+            return True
+        x0, _, _, y1 = self.extent
+        window = (x0 + i * step[0], x0 + i * step[0] + w_window, y1 - j * step[1] - h_window, y1 - j * step[1])
+        return any(_shows(_sampled(line, 1.0), window) for line in self.occupied)
 
     @staticmethod
     def _check_scale(sheet: Sheet) -> None:
         """
-        A check of the print's scale at the sheet's lower left: a 50 mm square and a 100 mm bar, in mm on the paper,
-        so that a print scaled to fit the page shows it.
+        A check of the print's scale in the band left of the title block: a 20 mm square and a 100 mm bar, in mm on the
+        paper, so that a print scaled to fit the page shows it.
         """
-        x, y = sheet.margin + 4.0, sheet.margin + 4.0
+        x, y = sheet.margin + 4.0, sheet.margin + 2.0
         sheet.rectangle((x, y), (x + _CHECK_SQUARE, y + _CHECK_SQUARE), lw=_THIN)
-        sheet.text((x + _CHECK_SQUARE / 2, y + _CHECK_SQUARE / 2), f"{_CHECK_SQUARE:g} x {_CHECK_SQUARE:g} mm", size=_TABLE_FONT,
+        sheet.text((x + _CHECK_SQUARE / 2, y + _CHECK_SQUARE / 2), f"{_CHECK_SQUARE:g} mm", size=_TABLE_FONT,
                    ha="center", va="center")
-        x_bar, y_bar = x + _CHECK_SQUARE + 6.0, sheet.margin + 30.0
+        x_bar, y_bar = x + _CHECK_SQUARE + 6.0, sheet.margin + 18.0
         sheet.line([[x_bar, y_bar], [x_bar + _CHECK_BAR, y_bar]], lw=_THIN)
         for tick in (0.0, _CHECK_BAR / 2, _CHECK_BAR):
             sheet.line([[x_bar + tick, y_bar - 1.5], [x_bar + tick, y_bar + 1.5]], lw=_THIN)
-        sheet.text((x_bar, y_bar + 2.5), f"CHECK: {_CHECK_BAR:g} mm ON PAPER (PRINT AT 100%, NOT FIT TO PAGE)",
-                   size=_TABLE_FONT, va="bottom")
+        sheet.text((x_bar, y_bar + 2.0), f"CHECK: {_CHECK_BAR:g} mm AND A {_CHECK_SQUARE:g} mm SQUARE ON PAPER; "
+                   "PRINT AT 100%", size=_TABLE_FONT, va="bottom")
 
     def _marks(self, nx: int, ny: int, step: tuple[float, float], w_window: float, h_window: float) -> onp.ndarray:
         """
@@ -1482,7 +1501,8 @@ class PartsAtScale:
             for s, stock_sheet in enumerate(nested):
                 length, width = (k * x for x in stock_sheet.size)
                 title = f"{what}S AT {_scale_text(self.scale)}, {stock.name.upper()}"
-                tiles = _Tiles((0.0, 0.0, length, width), title, package, self.paper)
+                tiles = _Tiles((0.0, 0.0, length, width), title, package, self.paper,
+                               [k * p.outline for p in stock_sheet.parts])
 
                 keyed: list[tuple[int, str]] = []
 
@@ -2148,7 +2168,8 @@ class BoardPlan:
 
         out: list[Sheet] = []
         self.drawn = []
-        tiles = _Tiles((lo[0], lo[1], hi[0], hi[1]), "BOARD PLAN AT 1:1", package, self.paper)
+        tiles = _Tiles((lo[0], lo[1], hi[0], hi[1]), "BOARD PLAN AT 1:1", package, self.paper,
+                       [view(face) for v in [*plates, *ribs] for face in _faces(v)] + [view(self.outline)])
         for sheet, windows in tiles.sheets(draw):
             sheet.scale = sheet.title_block.scale = "1:1"
             for shift, window in windows:
