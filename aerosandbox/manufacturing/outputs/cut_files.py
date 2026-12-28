@@ -22,12 +22,14 @@ _GRAIN_DEG = {"length": 0.0, "width": 90.0}
 """The direction of a sheet's grain [degrees] from its length, by `Stock.grain`."""
 _TOLERANCE = 1e-12  # [m] Of the gap and the sheet's edges, for rounding: a part may sit a gap off another's bounds
 _SLIDE = 1e-9  # [m] How near a part slides to the place where it would touch another, by bisection
+_CELLS = 1e5  # Of the raster of a sheet, on which a part finds its first free place
+_BATCH = 256  # Places of a part checked exactly at once
 _TEXT_HEIGHT = 2.5  # [mm] Of the labels
 _CALIBRATION = 50.0  # [mm] The side of the calibration square
 _MARGIN = 10.0  # [mm] Between a sheet, its title and its calibration square, and between sheets
 
 
-def _apply(transform: onp.ndarray, points) -> onp.ndarray:
+def _apply(transform: onp.ndarray, points: "onp.ndarray | Sequence") -> onp.ndarray:
     """Points (n, 2) moved by a 3 x 3 transform of the plane."""
     return onp.asarray(points, dtype=float) @ transform[:2, :2].T + transform[:2, 2]
 
@@ -49,7 +51,7 @@ class NestedPart:
     is -1), so that its marks and label come out on its top face as on the other half's part.
     """
 
-    def __init__(self, name: str, shape: "Extrusion", transform):
+    def __init__(self, name: str, shape: "Extrusion", transform: "onp.ndarray | Sequence"):
         self.name = name
         self.shape = shape
         self.transform = onp.asarray(transform, dtype=float)
@@ -142,16 +144,23 @@ def _flat_parts(volumes: list["Volume"], stock: "Stock") -> list[tuple[str, "Ext
     return out
 
 
-def nest(volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3) -> list[StockSheet]:
+def nest(
+    volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3, margin: float | None = None
+) -> list[StockSheet]:
     """
     Nest the flat parts of one stock on sheets of it as sold, by a greedy bottom-left fill: each part, the largest
-    first, goes on the first sheet where it fits, as near the sheet's start (x = 0, along its length) as it goes, then
-    as near its side (y = 0), then a new sheet.
+    first, goes on the first sheet where it fits, else on a new one, as near the sheet's start (x, along its length) as
+    it goes, then as near its side (y).
 
     The flat parts are the volumes of `stock` whose shape is an `asb.Extrusion`, or an `asb.FormedSheet`, whose flat
     pattern is cut; other shapes are left out. A mirror twin is a part of its own, cut as the mirror image. A stock with
     a grain (`stock.grain`, "length" or "width") turns each part so that its grain runs along the sheet's, by 0 or 180
-    degrees; one without turns them by 0, 90, 180 or 270 degrees.
+    degrees; one without turns them by 0, 90, 180 or 270 degrees. A part larger than the sheet in every turn raises a
+    ValueError that gives its name and size: split it, turn its grain, or use a larger stock.
+
+    Each sheet's free places are found on a raster of about `_CELLS` cells and checked exactly; from the first clear
+    one, the part slides toward the sheet's side, then toward its start, as far as it stays `gap` from the others
+    (exactly, to 1e-9 m). The result depends only on the parts and the stock.
 
     Parameters
     ----------
@@ -160,7 +169,10 @@ def nest(volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3) -> li
     stock : Stock
         The stock to nest, sold in sheets: `stock.sold_as` is (length, width) [m].
     gap : float
-        The least distance between two parts [m], for the kerf. Parts may reach the sheet's edges.
+        The least distance between two parts [m], for the kerf.
+    margin : float | None
+        The least distance from a part to the sheet's edges [m], which are rough on a sheet as sold, and where a cutter
+        can't cut. None (the default): the gap.
 
     Returns
     -------
@@ -176,8 +188,9 @@ def nest(volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3) -> li
         batch = onp.shape(volume._xyz)[:-1] if volume._xyz is not None else ()
         if batch:
             numbers_only(None, what, batch)
-    if not gap >= 0:
-        raise ValueError(f"The gap must be zero or more, not {gap}.")
+    margin = gap if margin is None else margin
+    if not (gap >= 0 and margin >= 0):
+        raise ValueError(f"The gap and the margin must be zero or more, not {gap} and {margin}.")
     length, width = _sheet_size(stock)
     if stock.grain is not None and stock.grain not in _GRAIN_DEG:
         raise ValueError(f"A sheet's grain runs along its {' or '.join(_GRAIN_DEG)}, not {stock.grain!r}.")
@@ -185,6 +198,7 @@ def nest(volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3) -> li
         import shapely
 
     items = []
+    usable = onp.array([length, width]) - 2 * margin
     for name, shape, mirror in _flat_parts(volumes, stock):
         if stock.grain is None:
             turns = [_turn(angle) @ mirror for angle in (0.0, 90.0, 180.0, 270.0)]
@@ -193,90 +207,144 @@ def nest(volumes: Iterable["Volume"], stock: "Stock", gap: float = 0.5e-3) -> li
             angle = _GRAIN_DEG[stock.grain] - onp.degrees(onp.arctan2(g[1], g[0]))
             turns = [_turn(angle) @ mirror, _turn(angle + 180.0) @ mirror]
         options = []
-        for turn in turns:  # Each turned and moved so that its bounds start at (0, 0)
+        for turn in turns:  # Each turned and moved so that its bounds start at the margins
             ring = _apply(turn, shape.outline)
             lo, hi = ring.min(axis=0), ring.max(axis=0)
-            placed = _moved(*-lo) @ turn
+            placed = _moved(*(margin - lo)) @ turn
             polygon = shapely.Polygon(_apply(placed, shape.outline), [_apply(placed, h) for h in shape.holes])
             options.append((placed, hi - lo, polygon))
-        fitting = [o for o in options if o[1][0] <= length + _TOLERANCE and o[1][1] <= width + _TOLERANCE]
+        fitting = [o for o in options if onp.all(o[1] <= usable + _TOLERANCE)]
         if not fitting:
             along, across = options[0][1] * 1e3
             turned = "with its grain along the sheet's" if stock.grain is not None else "in each turn of 90 degrees"
             raise ValueError(
                 f"The part '{name}' is {along:.1f} x {across:.1f} mm (along the sheet's length x across it), larger "
-                f"than a sheet of '{stock.name}', {length * 1e3:.1f} x {width * 1e3:.1f} mm, {turned}."
+                f"than a sheet of '{stock.name}', {length * 1e3:.1f} x {width * 1e3:.1f} mm less margins of "
+                f"{margin * 1e3:g} mm, {turned}. Split it, turn its grain, or use a larger stock."
             )
         items.append((name, shape, fitting))
     items.sort(key=lambda item: -max(o[1][0] * o[1][1] for o in item[2]))
 
-    sheets: list[tuple[list[NestedPart], list]] = []  # Each: its parts, and their polygons
+    sheets: list[_Sheet] = []
     for name, shape, fitting in items:
-        candidates = [*sheets, ([], [])]  # The sheets so far, then a new one, which it fits
-        k, found = 0, _position(fitting, candidates[0][1], length, width, gap)
-        while found is None:
-            k += 1
-            found = _position(fitting, candidates[k][1], length, width, gap)
-        parts, polygons = candidates[k]
-        if k == len(sheets):
-            sheets.append((parts, polygons))
-        transform, polygon = found
-        parts.append(NestedPart(name, shape, transform))
-        polygons.append(polygon)
-    return [StockSheet(stock, parts) for parts, _ in sheets]
+        candidates = [*sheets, _Sheet(length, width, gap, margin)]  # The open sheets, then a new one, which it fits
+        sheet, found = next((s, f) for s in candidates if (f := s.position(fitting)) is not None)
+        if sheet not in sheets:
+            sheets.append(sheet)
+        sheet.add(NestedPart(name, shape, found[0]), found[1])
+    return [StockSheet(stock, sheet.parts) for sheet in sheets]
 
 
-def _position(options: list, polygons: list, length: float, width: float, gap: float) -> tuple | None:
+class _Sheet:
     """
-    The bottom-left place of a part among the polygons on a sheet, in its best turn: (its transform, its polygon there),
-    or None. The places tried are the sheet's corner and a gap past the others' bounds, the least x first, then the
-    least y; from the first that is clear, the part slides toward y = 0, then toward x = 0, as far as it stays clear (to
-    `_SLIDE`). Of the turns, the one that ends nearest x = 0, then y = 0, is kept.
+    A sheet being filled: its parts, their polygons [m], and a raster of the cells inside its margins whose centers lie
+    within the gap of a part, which shows where a new part may fit, to be checked exactly.
     """
-    import shapely
 
-    tree = shapely.STRtree(polygons)
-    bounds = shapely.bounds(onp.array(polygons, dtype=object)).reshape(-1, 4)
+    def __init__(self, length: float, width: float, gap: float, margin: float):
+        self.length, self.width, self.gap, self.margin = length, width, gap, margin
+        self.cell = float(onp.sqrt(max(length - 2 * margin, 0) * max(width - 2 * margin, 0) / _CELLS)) or 1.0
+        shape = onp.maximum(onp.ceil((onp.array([length, width]) - 2 * margin) / self.cell).astype(int), 1)
+        self.taken = onp.zeros(shape, dtype=bool)  # [along x, along y]
+        self.parts: list[NestedPart] = []
+        self.polygons: list = []
 
-    best = None
-    for placed, (w, h), polygon in options:
+    def _centers(self, lo, hi) -> tuple:
+        """The cells' indices from `lo` to `hi` (inclusive) along x and y, and their centers [m]."""
+        a, b = (onp.arange(lo[k], hi[k] + 1) for k in (0, 1))
+        x, y = onp.meshgrid(self.margin + (a + 0.5) * self.cell, self.margin + (b + 0.5) * self.cell, indexing="ij")
+        return a, b, x, y
 
-        def clear(at) -> bool:
-            moved = shapely.transform(polygon, lambda p: p + at)
-            near = tree.query(moved, predicate="dwithin", distance=gap)
-            return not len(near) or bool(onp.all(shapely.distance(moved, tree.geometries[near]) >= gap - _TOLERANCE))
+    def add(self, part: NestedPart, polygon) -> None:
+        import shapely
 
-        xs = onp.unique(onp.concatenate([[0.0], bounds[:, 2] + gap]))
-        ys = onp.unique(onp.concatenate([[0.0], bounds[:, 3] + gap]))
-        xs, ys = xs[xs + w <= length + _TOLERANCE], ys[ys + h <= width + _TOLERANCE]
-        for x in xs:
-            if best is not None and x > best[0][0]:
-                break
-            y = next((y for y in ys if clear(onp.array([x, y]))), None)
-            if y is None:
+        self.parts.append(part)
+        self.polygons.append(polygon)
+        x0, y0, x1, y1 = onp.array(polygon.bounds) + [-self.gap, -self.gap, self.gap, self.gap]
+        lo = onp.maximum(onp.floor((onp.array([x0, y0]) - self.margin) / self.cell).astype(int), 0)
+        hi = onp.minimum(onp.floor((onp.array([x1, y1]) - self.margin) / self.cell).astype(int), onp.array(self.taken.shape) - 1)
+        if onp.all(hi >= lo):
+            a, b, x, y = self._centers(lo, hi)
+            self.taken[onp.ix_(a, b)] |= shapely.dwithin(polygon, shapely.points(x, y), self.gap)
+
+    def position(self, options: list) -> tuple | None:
+        """
+        The bottom-left place of a part in its best turn: (its transform, its polygon there), or None. For each turn,
+        the places on the raster where its cells meet no taken cell, the least x first, then the least y, are checked
+        exactly, a batch at a time; the first that is clear slides down, then left, as far as it stays clear. Of the
+        turns, the one that ends at the least x, then y.
+        """
+        import shapely
+        from scipy.signal import fftconvolve
+
+        tree = shapely.STRtree(self.polygons)
+        gap, cell, taken = self.gap, self.cell, self.taken
+        used = sum(p.area for p in self.polygons)
+
+        best = None
+        for placed, size, polygon in options:
+            if used + polygon.area > self.length * self.width:
                 continue
-            at = onp.array([x, y])
-            for axis in (1, 0):  # Down, then left: straight to the edge if clear there, else by bisection
+            count = shapely.get_num_coordinates(polygon)
+
+            def blocked(offsets: onp.ndarray) -> onp.ndarray:
+                """Whether the part, moved by each offset (m, 2), comes nearer to another part than the gap."""
+                moved = shapely.transform(onp.full(len(offsets), polygon), lambda p: p + onp.repeat(offsets, count, axis=0))
+                near, other = tree.query(moved, predicate="dwithin", distance=gap)
+                close = shapely.distance(moved[near], tree.geometries[other]) < gap - _TOLERANCE
+                out = onp.zeros(len(offsets), dtype=bool)
+                out[near[close]] = True
+                return out
+
+            def clear(at) -> bool:
+                return not blocked(onp.asarray(at, dtype=float)[None])[0]
+
+            # Offsets of the part, in cells, from the margins, as far as it stays inside them
+            room = onp.floor((onp.array([self.length, self.width]) - 2 * self.margin - size) / cell + 1e-9).astype(int)
+            room = onp.minimum(room, onp.array(taken.shape) - 1)
+            if self.polygons:
+                cells = onp.ceil(size / cell - 1e-9).astype(int)
+                _, _, x, y = self._centers((0, 0), cells - 1)
+                mask = shapely.contains_xy(polygon, x, y).astype(float)
+                padded = onp.zeros(onp.array(taken.shape) + cells, dtype=float)
+                padded[: taken.shape[0], : taken.shape[1]] = taken
+                hits = fftconvolve(padded, mask[::-1, ::-1], mode="valid")[: room[0] + 1, : room[1] + 1]
+                free = onp.argwhere(hits < 0.5)
+                free = free[onp.lexsort((free[:, 1], free[:, 0]))] * cell
+            else:
+                free = onp.zeros((1, 2))
+            if best is not None:  # Only where it could end before the best turn so far
+                free = free[free[:, 0] <= best[0][0] + _TOLERANCE]
+            start = None
+            for k in range(0, len(free), _BATCH):
+                batch = free[k : k + _BATCH]
+                fits = onp.flatnonzero(~blocked(batch))
+                if len(fits):
+                    start = batch[fits[0]]
+                    break
+            if start is None:
+                continue
+            at = onp.asarray(start, dtype=float)
+            for axis in (1, 0):  # Down, then left: straight to the margin if clear there, else by bisection
                 edge = at.copy()
                 edge[axis] = 0.0
                 if clear(edge):
                     at = edge
                     continue
-                blocked = 0.0
-                while at[axis] - blocked > _SLIDE:
+                low = 0.0
+                while at[axis] - low > _SLIDE:
                     middle = at.copy()
-                    middle[axis] = (at[axis] + blocked) / 2
+                    middle[axis] = (at[axis] + low) / 2
                     if clear(middle):
                         at = middle
                     else:
-                        blocked = middle[axis]
+                        low = middle[axis]
             if best is None or tuple(at) < tuple(best[0]):
                 best = (at, placed, polygon)
-            break
-    if best is None:
-        return None
-    at, placed, polygon = best
-    return _moved(*at) @ placed, shapely.transform(polygon, lambda p: p + at)
+        if best is None:
+            return None
+        at, placed, polygon = best
+        return _moved(*at) @ placed, shapely.transform(polygon, lambda p: p + at)
 
 
 ##### Writers
@@ -284,22 +352,28 @@ def _position(options: list, polygons: list, length: float, width: float, gap: f
 
 class _Drawing:
     """
-    What a cut file draws, in mm, the sheets one above another from the first, each with its parts, its outline and a
+    What a cut file draws, in mm, the sheets one above another, the first at the top, each with its parts, its outline and a
     title above it, and below it the calibration square, labeled.
     """
 
     def __init__(self, sheets: "StockSheet | Sequence[StockSheet]"):
         sheets = [sheets] if isinstance(sheets, StockSheet) else list(sheets)
+        if not sheets:
+            raise ValueError("A cut file needs at least one sheet; `mfg.nest()` found no parts of that stock.")
         self.sheets = sheets
         self.parts: list[tuple[str, list[onp.ndarray]]] = []  # Each part's name, and its outline and holes
         self.score: list[onp.ndarray] = []
         self.lines: list[onp.ndarray] = []  # The sheets' outlines
         self.squares: list[onp.ndarray] = []  # The calibration squares
         self.labels: list[tuple[str, float, float]] = []  # Each text and its middle
-        y0, right = 0.0, 0.0
-        for k, sheet in enumerate(sheets):
+        bottoms: list[float] = []
+        top = 0.0  # Each sheet's lower edge, from the last sheet up
+        for sheet in sheets[::-1]:
+            bottoms.insert(0, top + _MARGIN + _CALIBRATION + _MARGIN)
+            top = bottoms[0] + 1e3 * sheet.size[1] + _MARGIN
+        right = 0.0
+        for k, (sheet, y0) in enumerate(zip(sheets, bottoms)):
             length, width = (1e3 * s for s in sheet.size)
-            y0 += _MARGIN + _CALIBRATION + _MARGIN
             corner = onp.array([0.0, y0 - _MARGIN - _CALIBRATION])
             self.squares.append(onp.array([[0, 0], [1, 0], [1, 1], [0, 1]]) * _CALIBRATION + corner)
             self.labels.append((f"{_CALIBRATION:g} x {_CALIBRATION:g} mm", *(corner + _CALIBRATION / 2)))
@@ -315,10 +389,9 @@ class _Drawing:
                 f"{len(sheet.parts)} parts, {sheet.fraction_used():.0%} used"
             )
             self.labels.append((title, length / 2, y0 + width + _MARGIN / 2))
-            y0 += width + _MARGIN
             right = max(right, length)
         self.lower_left = (-_MARGIN, 0.0)
-        self.upper_right = (right + _MARGIN, y0)
+        self.upper_right = (right + _MARGIN, top)
 
 
 def _xml(text: str) -> str:
@@ -337,7 +410,8 @@ def write_svg(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     a mm), the sheets one above another: the cut lines red (group "cut": each part one path, its outline and holes,
     titled with its name), the score lines blue ("score"), and in black ("text") each part's name on it, each sheet's
     outline and title, and below each sheet a 50 mm calibration square, labeled: measure it after importing, since
-    programs differ in their DPI. The text is SVG text: some cutting programs leave it out.
+    programs differ in their DPI. The first sheet is at the top. The text is SVG text: some cutting programs leave it
+    out. The sheets' outlines and the squares are lines of the "text" group: set it to draw, or off, not to cut.
 
     Parameters
     ----------
@@ -384,6 +458,7 @@ def write_svg(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
         "</svg>",
     ]
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(svg) + "\n", encoding="utf-8")
     return path
 
@@ -393,6 +468,8 @@ def write_dxf(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     Write nested sheets (`mfg.nest()`) as one DXF file (R2010) in mm, the sheets one above another, on the layers CUT
     (each part's outline, then its holes, as closed polylines), SCORE (its marks) and TEXT (each part's name on it, each
     sheet's outline and title, and below each sheet a 50 mm calibration square, labeled: measure it after importing).
+    The first sheet is at the top. The sheets' outlines and the squares are on the layer TEXT: set it to draw, or off,
+    not to cut.
 
     Parameters
     ----------
@@ -429,5 +506,6 @@ def write_dxf(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
         entity = space.add_text(text, height=_TEXT_HEIGHT, dxfattribs={"layer": "TEXT"})
         entity.set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     document.saveas(path)
     return path

@@ -194,7 +194,7 @@ def test_structure_formed_skin_unrolls_to_its_area():
     wing = _wing(asb.Airfoil("naca2412"), sweep_deg=10, chords=(0.25, 0.12))  # Tapered, not twisted: developable
     wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)])]
     sheets = [v for v in asb.Airplane(parts=[wing]).volumes if v.group in ("skin", "film")]
-    assert len(sheets) == 4
+    assert len(sheets) == 8  # Each half's film, and its D-box (0.62 c = 155 mm wide at the root) in three planks
     for v in sheets:
         assert v.shape.area() == pytest.approx(v.shape.surface_area(), rel=1e-9)
         assert v.stock is not None
@@ -540,3 +540,45 @@ def test_structure_offsets_vectorized_and_insets_once(monkeypatch):
         build.on_cover(station, "lower", x)
     build.inner_polygon(station)
     assert calls == []
+
+
+def _glider(dbox_stock=THIN):
+    """A glider's wing of 0.2 m root and 0.12 m tip chord, 0.75 m semispan, 13 ribs, a web and a D-box (0 to 30%)."""
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(stations=onp.linspace(0, 1, 13), stock=BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(BALSA),
+        mfg.Skin(dbox_stock, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = _wing(asb.Airfoil("sd7037"), chords=(0.2, 0.12), span=0.75)
+    wing.parts = [structure]
+    return asb.Airplane(parts=[wing]).volumes
+
+
+def test_structure_webs_per_rib_bay_and_wide_covers_in_planks():
+    """Webs fit between neighboring ribs; a D-box wider than its 3 in sheets comes in spanwise planks that cover it."""
+    volumes = _glider()
+    stations = onp.linspace(0, 1, 13)
+    webs = [v for v in volumes if v.group == "shear_web"][::2]  # Each half's, not their mirror images
+    assert len(webs) == len(stations) - 1
+    ends = sorted({round(float(y) / 0.75, 12) for v in webs for y in v.shape.sections[:, :, 1].ravel()})
+    assert onp.allclose(ends, stations, rtol=0, atol=1e-12)  # Each between two ribs (a straight wing: y on a station)
+    # The D-box, 0.62 c round the nose (124 mm at the root), in planks no wider than a 76.2 mm sheet less 2 mm
+    skins = [v for v in volumes if v.group == "skin"]
+    assert [v.name for v in skins[::2]][:2] == ["skin 1.1 plank 1", "skin 1.1 plank 2"]  # Each followed by its twin
+    for v in skins:
+        assert v.stock is not None and v.stock.grain == "length"
+        assert v.shape.grain_deg == 0  # Along the span
+    for sheet in mfg.nest(volumes, THIN):  # They nest, each grain along its sheet
+        for part in sheet.parts:
+            assert abs(part.grain[1]) < 1e-12 * onp.linalg.norm(part.grain)
+            assert onp.ptp(part.outline[:, 1]) <= 0.0762 - 2e-3 + 1e-12
+    mfg.nest(volumes, BALSA)  # Ribs and webs (the web's grain across the span) nest on 3 in sheets
+    # The same D-box from one wide sheet: one part, which the planks cover exactly, of the same mass
+    wide = mfg.Stock("balsa 1/32, wide", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.5), grain="length")
+    whole = [v for v in _glider(wide) if v.group == "skin"]
+    assert [v.name for v in whole] == ["skin 1.1", "skin 1.1"]
+    planks = skins[::2]
+    joined = onp.concatenate([planks[0].shape.sections] + [p.shape.sections[:, 1:] for p in planks[1:]], axis=1)
+    assert onp.array_equal(joined, whole[0].shape.sections)  # Along its rulings, seams shared
+    mass = sum(v.mass_properties().mass for v in skins)
+    assert mass == pytest.approx(sum(v.mass_properties().mass for v in whole), rel=1e-12)
+    assert sum(v.shape.area() for v in planks) == pytest.approx(whole[0].shape.surface_area(), rel=1e-12)

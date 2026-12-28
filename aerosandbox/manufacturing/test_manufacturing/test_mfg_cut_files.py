@@ -127,7 +127,7 @@ def test_nest_keeps_the_gap_on_the_sheet():
         assert all(p.is_valid for p in polygons)
         for part, polygon in zip(sheet.parts, polygons):
             x0, y0, x1, y1 = polygon.bounds
-            assert x0 >= -1e-12 and y0 >= -1e-12 and x1 <= length + 1e-12 and y1 <= width + 1e-12, part.name
+            assert min(x0, y0, length - x1, width - y1) >= GAP - 1e-12, part.name  # The margin: by default the gap
         for i in range(len(polygons)):
             for j in range(i):
                 assert polygons[i].distance(polygons[j]) >= GAP - 1e-12, (sheet.parts[i].name, sheet.parts[j].name)
@@ -177,15 +177,16 @@ def test_formed_sheet_unrolls_to_its_lengths(tmp_path):
 
 
 def test_cut_files_carry_a_50_mm_square_on_each_sheet(tmp_path):
-    sheets = mfg.nest(_airplane().volumes, BALSA, gap=GAP)
+    short = mfg.Stock("balsa sheet 12 x 3 in", "sheet", 160, thickness=BALSA.thickness, sold_as=(0.3048, 0.0762), grain="length")
+    sheets = mfg.nest(_airplane(short).volumes, short, gap=GAP)
     assert len(sheets) >= 2
-    _, root = _read_svg(mfg.write_svg(sheets, tmp_path / "balsa.svg"))
+    _, root = _read_svg(mfg.write_svg(sheets, tmp_path / "cut" / "balsa.svg"))  # Into a new folder
     # One unit of the viewBox is one mm
     width, height = (float(root.get(key, "").removesuffix("mm")) for key in ("width", "height"))
     assert [float(v) for v in root.get("viewBox", "").split()[2:]] == [width, height]
     squares = [e for e in root.iter(f"{SVG}path") if (e.get("id") or "").startswith("calibration")]
     texts = [e.text for e in root.iter(f"{SVG}text")]
-    _, document = _read_dxf(mfg.write_dxf(sheets, tmp_path / "balsa.dxf"), sheets)
+    _, document = _read_dxf(mfg.write_dxf(sheets, tmp_path / "dxf" / "balsa.dxf"), sheets)
     space = document.modelspace()
     lines = [onp.array(e.get_points("xy")) for e in space.query('LWPOLYLINE[layer=="TEXT"]') if isinstance(e, LWPolyline)]
     dxf_squares = [p for p in lines if len(p) == 4 and onp.allclose(onp.ptp(p, axis=0), 50.0, rtol=0, atol=1e-12)]
@@ -194,6 +195,8 @@ def test_cut_files_carry_a_50_mm_square_on_each_sheet(tmp_path):
         onp.array(re.findall(r"-?\d+(?:\.\d+)?", e.get("d", "")), dtype=float).reshape(-1, 2) for e in squares
     ]
     assert len(svg_squares) == len(dxf_squares) == len(sheets)
+    assert all(a[:, 1].min() < b[:, 1].min() for a, b in zip(svg_squares, svg_squares[1:]))  # The first sheet at the top
+    assert all(a[:, 1].min() > b[:, 1].min() for a, b in zip(dxf_squares, dxf_squares[1:]))  # (y up)
     for square in svg_squares + dxf_squares:
         sides = onp.linalg.norm(onp.roll(square, -1, axis=0) - square, axis=-1)
         assert onp.allclose(sides, 50.0, rtol=0, atol=2e-9)  # The SVG to 1e-9 mm
@@ -201,6 +204,27 @@ def test_cut_files_carry_a_50_mm_square_on_each_sheet(tmp_path):
     for sheet in sheets:  # Each part's name on it
         for part in sheet.parts:
             assert part.name in texts and part.name in dxf_texts
+    with pytest.raises(ValueError, match="at least one sheet"):
+        mfg.write_svg([], tmp_path / "empty.svg")
+
+
+def test_nest_fills_the_room_left_on_a_sheet_before_a_new_one():
+    """A square goes into the notch of a U that fills its sheet (inside the margins), not on a sheet of its own."""
+    card = mfg.Stock("card", "sheet", 700, thickness=1e-3, sold_as=(0.1, 0.05), grain="length")
+    u = [[0, 0], [0.099, 0], [0.099, 0.049], [0.065, 0.049], [0.065, 0.019], [0.035, 0.019], [0.035, 0.049], [0, 0.049]]
+    square = [[0, 0], [0.02, 0], [0.02, 0.02], [0, 0.02]]
+    volumes = [
+        asb.Volume(name=name, stock=card, shape=asb.Extrusion(outline, 1e-3))
+        for name, outline in [("u", u), ("square", square), ("square 2", square)]
+    ]
+    sheets = mfg.nest(volumes, card, gap=GAP)
+    assert [[p.name for p in s.parts] for s in sheets] == [["u", "square"], ["square 2"]]
+    u_part, in_notch = sheets[0].parts
+    assert in_notch._polygon().distance(u_part._polygon()) >= GAP - 1e-12
+    assert onp.min(in_notch.outline[:, 1]) == pytest.approx(0.0195 + GAP, abs=1e-8)  # Down to the notch's floor
+    # The same parts give the same sheets
+    again = mfg.nest(volumes, card, gap=GAP)
+    assert all(onp.array_equal(p.transform, q.transform) for s, t in zip(sheets, again) for p, q in zip(s.parts, t.parts))
 
 
 def test_nest_turns_a_part_by_90_degrees_only_without_grain():
@@ -230,8 +254,7 @@ def test_nest_a_glider_wing_structure(tmp_path):
     structure = mfg.WingStructure(items=[
         mfg.Ribs(stations=onp.linspace(0, 1, 9), stock=BALSA, lightening_holes=[0.6]),
         mfg.SparCap(x_over_c=0.3, layers=[mfg.Layer(mfg.STOCKS["carbon strip 0.3 x 3 mm"])]),
-        # Its grain along the span: one web over the panel, 450 mm long, fits a 3 in sheet only that way
-        mfg.ShearWeb(THIN, grain_deg=0),
+        mfg.ShearWeb(THIN),  # Its grain across the span: a piece per rib bay fits a 3 in sheet
         mfg.Skin(THIN, chord=(0, 0.25)), mfg.Film(film),
         mfg.TrailingEdge(mfg.STOCKS["balsa strip 3 x 3 mm, medium"]),
     ])  # fmt: skip
