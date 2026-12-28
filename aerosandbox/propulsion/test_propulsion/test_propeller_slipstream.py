@@ -312,6 +312,38 @@ def test_results_of_another_propeller_fail(propeller):
         asb.PropellerSlipstream(other, asb.OperatingPoint(velocity=10), results)(np.zeros((1, 3)))
 
 
+def test_kept_terms_follow_every_input(propeller):
+    """
+    With numbers, what doesn't depend on the points is kept for the next calls, by the values of all that it depends on:
+    a change of the results, the propeller, its sense of rotation, the operating point or the number of terms, also in
+    the object after a call, gives the field that a new slipstream gives without anything kept.
+    """
+    from aerosandbox.propulsion import propeller_slipstream
+
+    slipstream, results = _analyze(propeller, 10.0, alpha_deg=3)
+    points = np.array([[0.2, 0.42, -0.04], [0.5, 0.35, 0.0]])
+    changes = {
+        "results": {**results, "thrust_per_length": 1.1 * results["thrust_per_length"]},
+        "propeller": asb.Propeller.from_diameter_and_pitch(
+            diameter=0.25, pitch=0.13, xyz_c=[0.1, 0.4, -0.05], xyz_normal=[1, 0.1, 0]
+        ),
+        "rotation": asb.Propeller.from_diameter_and_pitch(
+            diameter=0.25, pitch=0.13, xyz_c=[0.1, 0.4, -0.05], rotation="left"
+        ),
+        "op_point": asb.OperatingPoint(velocity=10.0, alpha_deg=6),
+        "n_terms": 24,
+    }
+    for name, value in changes.items():
+        edited = asb.PropellerSlipstream(propeller, slipstream.op_point, results)
+        before = edited(points)
+        setattr(edited, "propeller" if name == "rotation" else name, value)
+        after = edited(points)
+        propeller_slipstream._TERMS.clear()
+        expected = asb.PropellerSlipstream(edited.propeller, edited.op_point, edited.results, n_terms=edited.n_terms)(points)
+        assert np.max(np.abs(after - before)) > 1e-3 * np.max(np.abs(before)), name
+        assert np.array_equal(after, expected), name
+
+
 def test_rotation_sense_and_mirror_image(propeller):
     """A symmetric pair turns in opposite senses, and their slipstreams are mirror images."""
     airplane = asb.Airplane(parts=[asb.Group(parts=[propeller], symmetric=True)])
@@ -392,6 +424,19 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
     assert np.asarray(gradients[0]) == pytest.approx(by_points, rel=1e-8, abs=1e-10)
     assert np.asarray(gradients[1]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
 
+    # Also by the loads in the object, as a tree of the library: the field follows its attributes
+    numbers = {k: np.asarray(v, dtype=float) if np.asarray(v).dtype.kind in "fi" else v for k, v in results.items()}
+    slipstream = asb.PropellerSlipstream(propeller, slipstream.op_point, numbers, n_terms=N_TERMS)
+    if library == "torch":
+        from torch.utils import _pytree
+
+        tree = _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), slipstream)
+        by_tree = torch.func.grad(lambda s: torch.as_tensor(np.sum(np.multiply(s(POINTS), WEIGHTS))))(tree)
+    else:
+        with jax.enable_x64(True):
+            by_tree = jax.grad(lambda s: jax.numpy.asarray(np.sum(np.multiply(s(POINTS), WEIGHTS))))(slipstream)
+    assert np.asarray(by_tree.results["thrust_per_length"]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
+
 
 def test_values_and_derivatives_in_opti(propeller):
     """Through `BladeElementMomentum` in an `Opti`, by the rpm, against central differences."""
@@ -430,6 +475,8 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
     op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, 0.4, 0])
 
+    calls = []
+
     def run(parts):
         airplane = asb.Airplane(wings=[wing], parts=parts)
         slipstreams = []
@@ -437,14 +484,22 @@ def test_wing_in_slipstreams_and_mirror_images(AnalysisClass):
             assert isinstance(placed, asb.Propeller)
             results = asb.BladeElementMomentum(propeller=placed, op_point=op_point, rpm=5000).run()
             slipstreams.append(asb.PropellerSlipstream(placed, op_point, results))
+
+        def field(points):
+            calls.append(np.array(points))
+            return sum(s(points) for s in slipstreams)
+
         return AnalysisClass(
             airplane=airplane,
             op_point=op_point,
             spanwise_resolution=12,
-            added_velocity=(lambda p: sum(s(p) for s in slipstreams)) if slipstreams else None,
+            added_velocity=field if slipstreams else None,
         ).run()
 
     without, right = run([]), run([propeller])
+    if AnalysisClass is not asb.NonlinearLiftingLine:  # Whose first guess is a LiftingLine, which takes it again
+        # The field once at each set of points
+        assert not any(np.array_equal(a, b) for i, a in enumerate(calls) for b in calls[:i])
     mirrored = asb.Propeller.from_diameter_and_pitch(
         diameter=0.3, pitch=0.2, xyz_c=[-0.15, -0.4, 0], rotation="left"
     )

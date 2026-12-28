@@ -16,7 +16,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library import aeroacoustics as aa
-from aerosandbox.numpy._dispatch import gradient_of
+from aerosandbox.numpy._dispatch import gradient_of, jacobian_of
 
 ### RP-1218, tables D2 and D3: the output of BPM's own code. Columns: frequency [Hz], then the SPL_1/3 [dB] of the
 ### pressure side, the suction side, separation, laminar vortex shedding (D2) or the tip vortex (D3), and the total.
@@ -450,6 +450,49 @@ def test_negative_angles():
     assert sum(v for k, v in squares.items() if k != "total") == pytest.approx(
         squares["total"], rel=1e-14
     )
+
+
+def test_across_zero_angle():
+    """Within +-0.5 deg, where the sides swap roles: tripped, with unequal sides, BPM's total, nearly continuous there,
+    stays within 0.15 dB of its values at +-0.5 deg in each band; on BPM's NACA 0012, the result is even in the angle,
+    with exact slopes (dual numbers) and second derivatives that agree on both sides of 0 and of +-0.5 deg."""
+    f = aa.third_octave_band_centers(100, 20000)
+    total = aa.airfoil_self_noise(
+        f[:, None],
+        50.0,
+        0.12,
+        0.3,
+        onp.linspace(-0.5, 0.5, 41),
+        **thicknesses(1e-3, 3e-3, 5e-3, 8e-3),
+        distance=1.22,
+    )["total"]
+    ends = total[:, [0, -1]]
+    assert onp.all(total > ends.min(axis=1, keepdims=True) - 0.15)
+    assert onp.all(total < ends.max(axis=1, keepdims=True) + 0.15)
+
+    def overall(alpha):
+        return np.sum(
+            bpm_case(f, 0.1016, 71.3, alpha, 0.45, False, tip_alpha_deg=alpha)[
+                "mean_square_pressure"
+            ]["total"]
+        )
+
+    for alpha in (0.2, 0.45):
+        assert overall(-alpha) == pytest.approx(overall(alpha), rel=1e-12)
+
+    def slope(alpha):
+        return float(jacobian_of(overall, onp.float64(alpha)))
+
+    h = 1e-4
+    for b in (-0.5, 0.0, 0.5):
+        here = slope(b)
+        assert here == pytest.approx(
+            (overall(b + 1e-6) - overall(b - 1e-6)) / 2e-6, rel=1e-6, abs=1e-9
+        )
+        assert (slope(b + h) - here) / h == pytest.approx(
+            (here - slope(b - h)) / h, rel=2e-3
+        ), b
+    assert slope(0.0) == pytest.approx(0, abs=1e-12)
 
 
 def test_a_weighting():

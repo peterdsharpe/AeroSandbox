@@ -10,9 +10,10 @@ give exact derivatives with NumPy, PyTorch, JAX and the unknowns of an `Opti`:
   BPM's spectral shapes). Square roots and denominators are kept positive off their pieces by soft floors whose
   softness is tied to the same width. `studies/AirfoilSelfNoise/smooth_forms.py` finds the widths and prints the
   largest errors.
-* BPM's regime switches are blends in mean-square pressure over 1 degree of the angle of attack, by a step that is
-  C-infinity and exactly 0 and 1 outside the degree, centred on BPM's switch: the swap of the sides' roles at 0 (BPM's
-  symmetry) and the stall at alpha*_0. The ellipse of the separation-noise level ends with vertical tangents at
+* BPM's regime switches are blends over 1 degree of the angle of attack, by a step that is C-infinity and exactly 0
+  and 1 outside the degree, centred on BPM's switch: the swap of the sides' roles at 0 (BPM's symmetry), where BPM
+  is evaluated once with the parameters of the two roles blended (see `airfoil_self_noise()`), and the stall at
+  alpha*_0, in mean-square pressure. The ellipse of the separation-noise level ends with vertical tangents at
   gamma_0 -+ gamma, where BPM cuts it off; there the degree lies inside the ellipse, so that the step, flat to all
   orders, takes the tangents away.
 * The listing's cap of the bluntness shape G5 (at its shape for h / delta*_avg = 0.25) is a soft minimum that is exact
@@ -542,8 +543,18 @@ def airfoil_self_noise(
     Angles of attack: the sides named "pressure" and "suction" in the arguments are those at positive angles, where the
     flow comes from the pressure side. At negative angles they swap roles, by BPM's symmetry, which it was fitted for
     on the symmetric NACA 0012: the result at -alpha is that at alpha with the two sides' thicknesses exchanged, and its
-    "pressure_side" and "suction_side" are of the sides in those roles. Between -0.5 and 0.5 degrees, the mean-square
-    pressures of the two are blended (C-infinity), so that the result is BPM's beyond 0.5 degrees either way.
+    "pressure_side" and "suction_side" are of the sides in those roles. Between -0.5 and 0.5 degrees, the two roles are
+    blended (C-infinity), so that the result is BPM's beyond 0.5 degrees either way. With the step w from 0 to 1 of the
+    other blends, BPM is evaluated once, at the angle alpha (2 w - 1), an even C-infinity form of |alpha|: the
+    turbulent-boundary-layer noise of each side has its own thickness, and the parameters of its role (the Strouhal
+    number of the spectrum's peak, and delta K1, which only the pressure side has) are blended by w and 1 - w, as are
+    the two sides' mean squares into "pressure_side" and "suction_side"; separation noise and laminar vortex shedding,
+    which BPM gives of the side in one role, take the thicknesses of the two sides blended by w. A choice, which is even
+    in the angle for a symmetric section. There BPM's tripped total is continuous, with a kink (0.11 dB between -0.5
+    and 0.5 degrees in a band, with sides of 1 and 3 mm at 50 m/s); against a blend of the mean-square pressures of
+    BPM's results at the two angles, a band differs by up to 0.03 dB tripped (0.03 dB on a NACA 4412 rotor station at
+    zero lift, with NeuralFoil's boundary layers), and untripped, where BPM's laminar vortex shedding jumps (by up to
+    15 dB in a band), by up to 4.5 dB (0.7 dB overall).
 
     At angles above alpha*_0 (gamma_0 of RP-1218 eq. 50, about 9.3 degrees at Mach 0.2, or 12.5 degrees, whichever is
     less), the flow is stalled: the pressure- and suction-side terms vanish, and separation noise has the low-frequency
@@ -551,15 +562,16 @@ def airfoil_self_noise(
     numeric inputs above alpha*_0 - 0.5 degree give a warning. In an optimization, constrain the angle below
     alpha*_0 - 0.5 degree to stay in BPM's attached regime.
 
-    Smooth forms, and what they change: where BPM's published model jumps between regimes (the swap of the sides' roles
-    at zero angle, the stall at alpha*_0, the ends of the separation-noise ellipse), this blends the two regimes' mean-
-    square pressures over a width of 1 degree of the angle of attack. The width is a choice: the result is exactly BPM's
-    outside that degree (0.5 degree to either side of the swap and of the stall; for the ellipse, the degree lies just
-    inside each end), and inside the blend it differs from the published jump (by up to
-    18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's pieces join continuously, the
-    joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10 logarithm of a length, Strouhal or
-    Reynolds number), and approach the pieces exponentially away from the joins; see the module's docstring for each
-    width.
+    Smooth forms, and what they change: where BPM's published model switches between regimes (the swap of the sides'
+    roles at zero angle, where its laminar vortex shedding and separation noise jump, the stall at alpha*_0, the ends of
+    the separation-noise ellipse), this blends the two regimes (at zero angle, as above, else their mean-square
+    pressures) over a width of 1 degree of the angle of attack.
+    The width is a choice: the result is exactly BPM's outside that degree (0.5 degree to either side of the swap and of
+    the stall; for the ellipse, the degree lies just inside each end), and inside the blend it differs from the
+    published jump (by up to 18 dB on 11 of the 106 spectra of the UCI data, where BPM itself jumps). Where BPM's
+    pieces join continuously, the joins are smooth within 0.1 dB of the published pieces (or 0.001 in the base-10
+    logarithm of a length, Strouhal or Reynolds number), and approach the pieces exponentially away from the joins; see
+    the module's docstring for each width.
     Given as a `direction`, the high-frequency directivity is also smoothed within 1 degree of the chord line, where
     BPM's form has no limit, and is BPM's exactly outside: see `direction`.
 
@@ -673,7 +685,7 @@ def airfoil_self_noise(
         directivities = _directivities_from_direction(
             mach, tuple(map(np.adopt, direction))
         )
-    return _airfoil_self_noise(
+    mean_squares = _airfoil_self_noise(
         directivities,
         frequency,
         velocity,
@@ -692,6 +704,18 @@ def airfoil_self_noise(
         speed_of_sound=speed_of_sound,
         kinematic_viscosity=kinematic_viscosity,
     )
+    reference_pressure = 20e-6  # [Pa]
+    mean_square_pressure = {
+        key: value * reference_pressure**2 for key, value in mean_squares.items()
+    }
+    with onp.errstate(
+        divide="ignore"
+    ):  # An absent mechanism, as past stall, is at -inf dB
+        levels = {
+            key: 10 * np.log10(value / reference_pressure**2)
+            for key, value in mean_square_pressure.items()
+        }
+    return {**levels, "mean_square_pressure": mean_square_pressure}
 
 
 def _airfoil_self_noise(
@@ -716,7 +740,7 @@ def _airfoil_self_noise(
 ) -> dict[str, Any]:
     """
     `airfoil_self_noise()`, given the directivities (high, low) of RP-1218's eqs. B1 and B2 with their convective
-    factors.
+    factors: the mean squares of its mechanisms and their "total", relative to (20 uPa)^2, without the levels.
     """
     frequency, velocity, chord, span, alpha_deg = map(
         np.adopt, (frequency, velocity, chord, span, alpha_deg)
@@ -756,43 +780,65 @@ def _airfoil_self_noise(
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
     scale = mach**5 * span / distance**2
 
+    ### At negative angles, the sides swap roles: BPM at -alpha with the sides exchanged. BPM runs once, at the angle
+    ### alpha (2 w - 1), an even C-infinity |alpha|, with the step w of the swap: each side's turbulent-boundary-layer
+    ### noise has its own thickness, and the parameters of its role (the Strouhal number of the spectrum's peak, and
+    ### delta K1, only of the pressure side) are blended by w between the two roles; separation and laminar shedding
+    ### take the thicknesses of the sides in their roles, blended by w. Outside the degree, w is exactly 0 or 1: BPM's.
+    positive = _smoothstep(alpha_deg / _REGIME_BLEND_DEG + 0.5)
+
+    def blend(at_positive, at_negative):
+        return positive * at_positive + (1 - positive) * at_negative
+
     def boundary_layer_noise(alpha, delta_star_p, delta_star_s, delta_p):
         """
-        The mean squares of the mechanisms whose sides are those of a positive angle `alpha`, relative to (20 uPa)^2.
+        The mean squares of the mechanisms, relative to (20 uPa)^2, at the angle `alpha` >= 0, of the sides that are the
+        pressure (`delta_star_p`) and the suction side (`delta_star_s`) at positive angles, and of the boundary layer
+        thickness `delta_p` of the side in the pressure role.
         """
         ### Turbulent boundary layer, trailing edge: eqs. 24 to 50
-        St_pressure = frequency * delta_star_p / velocity
-        St_suction = frequency * delta_star_s / velocity
         log10_St1 = np.log10(0.02) - 0.6 * np.log10(mach)
         log10_St2 = log10_St1 + _log10_St2_over_St1(alpha)
         log10_St1_mean = np.log10((10**log10_St1 + 10**log10_St2) / 2)
         K1 = _K1(reynolds_number)
-        delta_K1 = _delta_K1(alpha, velocity * delta_star_p / kinematic_viscosity)
-        pressure = (
-            delta_star_p
-            * scale
-            * directivity_high
-            * 10
-            ** (
-                (
-                    _A(np.log10(St_pressure) - log10_St1, reynolds_number)
-                    + K1
-                    - 3
-                    + delta_K1
+
+        def side(delta_star, log10_St_peak, delta_K1):
+            return (
+                delta_star
+                * scale
+                * directivity_high
+                * 10
+                ** (
+                    (
+                        _A(
+                            np.log10(frequency * delta_star / velocity) - log10_St_peak,
+                            reynolds_number,
+                        )
+                        + K1
+                        - 3
+                        + delta_K1
+                    )
+                    / 10
                 )
-                / 10
             )
+
+        def delta_K1(delta_star):
+            return _delta_K1(alpha, velocity * delta_star / kinematic_viscosity)
+
+        side_p = side(
+            delta_star_p,
+            blend(log10_St1, log10_St1_mean),
+            positive * delta_K1(delta_star_p),
         )
-        suction = (
-            delta_star_s
-            * scale
-            * directivity_high
-            * 10
-            ** (
-                (_A(np.log10(St_suction) - log10_St1_mean, reynolds_number) + K1 - 3)
-                / 10
-            )
+        side_s = side(
+            delta_star_s,
+            blend(log10_St1_mean, log10_St1),
+            (1 - positive) * delta_K1(delta_star_s),
         )
+        pressure, suction = blend(side_p, side_s), blend(side_s, side_p)  # By role
+        # Separation noise, of the side in the suction role (BPM jumps there between the sides' thicknesses)
+        delta_star_s = blend(delta_star_s, delta_star_p)
+        St_suction = frequency * delta_star_s / velocity
 
         ### K2 - K1 of eq. 49, as a factor of mean-square pressure. Its ellipse ends with vertical tangents at
         ### gamma_0 -+ gamma, where BPM jumps to no separation noise below and to -12 dB above: blends over 1 degree
@@ -853,24 +899,12 @@ def _airfoil_self_noise(
             )
         return mean_squares
 
-    ### At negative angles, the sides swap roles: a blend over 1 degree centred on 0
-    positive = _smoothstep(alpha_deg / _REGIME_BLEND_DEG + 0.5)
-    at_positive = boundary_layer_noise(
-        alpha_deg,
+    mean_squares = boundary_layer_noise(
+        alpha_deg * (2 * positive - 1),
         displacement_thickness_pressure,
         displacement_thickness_suction,
-        boundary_layer_thickness_pressure,
+        blend(boundary_layer_thickness_pressure, boundary_layer_thickness_suction),
     )
-    at_negative = boundary_layer_noise(
-        -alpha_deg,
-        displacement_thickness_suction,
-        displacement_thickness_pressure,
-        boundary_layer_thickness_suction,
-    )
-    mean_squares = {
-        key: positive * at_positive[key] + (1 - positive) * at_negative[key]
-        for key in at_positive
-    }
 
     ### Tip vortex, rounded tip: eqs. 61 to 65, even in the tip's angle, which goes into them as |alpha| by a blend
     ### over 1 degree centred on 0: zero only at 0, where the mean square goes to zero flat to all orders
@@ -921,18 +955,7 @@ def _airfoil_self_noise(
         )
 
     mean_squares["total"] = sum(mean_squares.values())
-    reference_pressure = 20e-6  # [Pa]
-    mean_square_pressure = {
-        key: value * reference_pressure**2 for key, value in mean_squares.items()
-    }
-    with onp.errstate(
-        divide="ignore"
-    ):  # An absent mechanism, as past stall, is at -inf dB
-        levels = {
-            key: 10 * np.log10(value / reference_pressure**2)
-            for key, value in mean_square_pressure.items()
-        }
-    return {**levels, "mean_square_pressure": mean_square_pressure}
+    return mean_squares
 
 
 def naca0012_boundary_layer_thicknesses(
