@@ -513,7 +513,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - Wings: lift, profile drag, wave drag and pitching moment of each section, from the airfoil's aerodynamics
       (NeuralFoil) at the local flow angle, Reynolds number and Mach number, corrected for the finite span. Control
       surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates.
-    - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
+    - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane of a wake that
+      carries the loads of the strips, so twist, taper and control surfaces change it.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
       fuselage also acts as an end plate for a fin that starts or ends on its surface.
@@ -522,9 +523,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
-    - The effect of twist on induced drag, for which it takes the lift distribution of an untwisted wing. In truth, 8
-      degrees of washout add about 20% at a lift coefficient of 0.4. To choose the twist, use `LiftingLine` or
+    - The shape of the load on a planform whose chords narrow and widen again along the span: the strips' loads stay
+      near those of strip theory, though the span efficiency is right. To choose such chords, use `LiftingLine` or
       `VortexLatticeMethod`.
+    - The pitch damping (`Cmq`) of swept wings is too large, by up to 16% (aspect ratio 4, 40 degrees of sweep).
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
@@ -537,7 +539,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       `Wing`. Their lift is 20% to 35% too high, and a ring gets 30% too little induced drag. It is better to draw the
       part that folds back as a separate `Wing`.
     - The lift due to pitch rate of a wing alone.
-    - Propulsors, ground effect, and interference drag. Slipstreams and gusts can be given as `added_velocity`.
+    - Surfaces within a few percent of a chord of each other (two fins side by side, a fin whose root lifts off a tail)
+      act as one plate when they touch, and as separate surfaces coupled by their wakes beyond about 2% of a chord. In
+      between, the results change steeply: a fin whose root lifts from 1.2% to 1.8% of the tail's chord off the tail
+      loses 13% of its side force. A V drawn as two `Wing`s whose tips are 1% to 2% of a chord apart can give wrong
+      results, NaN included; draw it as one symmetric `Wing`. Surfaces farther apart, such as a biplane or a slotted
+      flap drawn as its own `Wing`, are within a few percent of a vortex lattice.
+    - Propulsors, ground effect, and interference drag. Slipstreams and gusts can be given as `added_velocity`. The
+      slipstreams of two inboard propellers add too much lift: 43% where a vortex lattice gives 31%.
+    - In an optimization, some facts of the drawing (a step in a wing's chord or in a fuselage, which end of a fin is
+      its root, whether close fins on a tail share a vertex) are decided at the initial guess, and held while the
+      optimizer moves the geometry.
 
     `VortexLatticeMethod`, `LiftingLine` and `AVL` solve for the distribution of lift.
 
