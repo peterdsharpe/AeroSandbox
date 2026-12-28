@@ -1296,3 +1296,71 @@ def test_derivative_of_several_quantities(axis, method):
         assert np.moveaxis(result, axis, -1).reshape(-1, 5) == pytest.approx(
             np.stack(rows), abs=1e-6
         )
+
+
+def get_n_rows(opti) -> int:
+    """The number of constraints that IPOPT sees, besides the bounds of the variables."""
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    return engine._solver.size1_in("lbg")
+
+
+def make_problem_with_bounds():
+    """Bounds of every kind that IPOPT gets as bounds of the variables, and three constraints that stay rows."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(4), scale=2, lower_bound=0.5)
+    y = opti.variable(init_guess=3.0, scale=10, log_transform=True, upper_bound=2)
+    p = opti.parameter(0.2)
+    constraints = [
+        x[1:3] <= 0.8,  # A slice
+        x[3] >= 1.5,
+        2 * x[3] >= 4,  # The tighter one on the same element
+        asb.Opti.bounded(-1, x[0], 0.7),
+        x[0] >= p,  # Rows: a limit that is a parameter, an equality, and a sum
+        x[2] == 0.6,
+        x[1] ** 2 + y >= 1,
+    ]
+    duals = opti.subject_to(constraints)
+    opti.minimize(np.sum((x - np.array([0, 1, 0.3, 1])) ** 2) + (y - 3) ** 2)
+    return opti, x, y, constraints, duals
+
+
+def test_simple_bounds_go_to_ipopt():
+    """With the same solution and duals as constraints, for each constraint as written."""
+    results = []
+    for detect_simple_bounds in (False, True):
+        opti, x, y, constraints, duals = make_problem_with_bounds()
+        sol = opti.solve(verbose=False, detect_simple_bounds=detect_simple_bounds)
+        assert get_n_rows(opti) == (13 if not detect_simple_bounds else 3)
+        for c, d in zip(constraints, duals):
+            assert np.all(sol(opti.dual(c)) == sol(d))
+        results.append([sol(x), sol(y), *(sol(d) for d in duals), sol(opti.lam_g)])
+    assert onp.hstack(results[1][:6]) == pytest.approx([0.5, 0.8, 0.6, 2, 2, 0.4, 0, 0, 1, 0], abs=1e-7)
+    for got, expected in zip(*results[::-1]):
+        assert got == pytest.approx(expected, abs=1e-7)
+
+
+def test_simple_bounds_in_a_callback_and_a_warm_start():
+    opti, x, y, constraints, duals = make_problem_with_bounds()
+    values = []
+    sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.debug(duals[2])))
+    assert len(values) == sol.stats()["iter_count"] + 1
+    assert values[-1] == sol(duals[2]) == pytest.approx(1, abs=1e-7)
+    opti.set_initial_from_sol(sol, initialize_duals=True)
+    again = opti.solve(verbose=False, detect_simple_bounds=True)
+    assert again(duals[2]) == pytest.approx(1, abs=1e-7)
+    assert again.stats()["iter_count"] < sol.stats()["iter_count"]
+
+
+@pytest.mark.parametrize("upper", [1, 0.5])
+def test_simple_bounds_that_meet_or_cross_stay_constraints(upper):
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, n_vars=2)
+    opti.subject_to([x >= 1, x[0] <= upper])
+    opti.minimize(np.sum(x**2))
+    if upper < 1:
+        with pytest.raises(RuntimeError, match="Solver failed"):
+            opti.solve(verbose=False, detect_simple_bounds=True)
+    else:
+        assert opti.solve(verbose=False, detect_simple_bounds=True)(x) == pytest.approx([1, 1])
+    assert get_n_rows(opti) == 2  # Those of x[0]
