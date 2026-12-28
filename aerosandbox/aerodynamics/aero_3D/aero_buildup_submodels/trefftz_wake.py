@@ -23,6 +23,7 @@ operating point costs a few products of small matrices. The lifting-line solve o
 import functools
 import itertools
 import math
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as onp
@@ -79,6 +80,20 @@ def _soft_abs(x: ArrayLike, width: ArrayLike) -> Array:
         return 0 * width  # Exactly 0 for any width, with its derivatives (a root on the plane of symmetry)
     magnitude = np.abs(x)
     return magnitude * _flat_step(magnitude / width)
+
+
+def _of_unit(f: Callable[[Array], Array]) -> Callable[[Array], Array]:
+    """
+    p -> f(clip(p, 0, 1)) for an inverse spacing f, whose slope is infinite at 0 and 1 (an arcsine or arccosine): the
+    same values, with the derivative 0 where p is clipped. (Through `np.clip`, it was 0 times f's infinite slope at the
+    end, NaN: PyTorch's and JAX's derivatives of two fins side by side in their junction's band, whose T lies at an end.)
+    """
+
+    def of_unit(p: Array) -> Array:
+        inside = (p > 0) * (p < 1)
+        return np.where(inside, f(np.where(inside, p, 0.5)), f(np.where(p >= 1, 1.0, 0.0)))
+
+    return of_unit
 
 
 def _node_widths(nodes: Array) -> Array:
@@ -326,9 +341,9 @@ class _WingPanels:
             self.per_side = n
             self.edge_positions = edge_positions
             if wing.symmetric and are_known_to_be_equal(chained, 0.0):
-                self.angle_of = lambda p: 2 / onp.pi * np.arcsin(np.clip(p, 0, 1))
+                self.angle_of = _of_unit(lambda p: 2 / onp.pi * np.arcsin(p))
             elif not wing.symmetric and half is None and (two_halves is True or two_halves is False):
-                self.angle_of = lambda p: np.arccos(1 - 2 * np.clip(p, 0, 1)) / onp.pi
+                self.angle_of = _of_unit(lambda p: np.arccos(1 - 2 * p) / onp.pi)
             self.two_halves = two_halves is True and not wing.symmetric  # Drawn from tip to tip: mirrored vertices
         else:
             # Panels of a wing that folds: n_per_side in each section, cosine spaced at both of its ends (with the
@@ -349,9 +364,9 @@ class _WingPanels:
             # For a vertex at a T in a section (`_tee_layouts`): the angle of a fraction of each section that is spaced by
             # one of these alone, its vertices' (section, index), and the sections' ends as fractions of the wing
             inverse = {
-                both_ends: lambda f: np.arccos(1 - 2 * np.clip(f, 0, 1)) / onp.pi,
-                from_start: lambda f: 2 / onp.pi * np.arcsin(np.clip(f, 0, 1)),
-                from_end: lambda f: 2 / onp.pi * np.arccos(1 - np.clip(f, 0, 1)),
+                both_ends: _of_unit(lambda f: np.arccos(1 - 2 * f) / onp.pi),
+                from_start: _of_unit(lambda f: 2 / onp.pi * np.arcsin(f)),
+                from_end: _of_unit(lambda f: 2 / onp.pi * np.arccos(1 - f)),
             }
             moved = {}  # Of each section: its vertices at T's, at these angles (formulas of the geometry)
             for (section, v), u in tee or []:
@@ -2358,6 +2373,16 @@ class _Wake:
                 rows_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             columns_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             bound = _bound_velocity(points, left, right, 1e-8, receiving_normal)
+            # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart; and of the pairs of
+            # rows and panels (None where all are 1)
+            of_pairs = [[junction[i][j] for j in members] for i in members]
+            if all(np.is_number(w) for row in of_pairs for w in row):
+                touching = onp.array(of_pairs, dtype=float)
+            else:
+                touching = np.stack([np.stack(row) for row in of_pairs])
+            seen = None
+            if not all(are_known_to_be_equal(w, 1.0) for row in of_pairs for w in row):
+                seen = _placement(rows_of, len(members)).T @ touching @ _placement(columns_of, len(members))
             # Sheets that lie on each other (`_stacked`, of each pair of panels on different wings or sides): half of
             # the 2D field of the other's bound vortex moves from the other's load to the panel's own (with the sign of
             # how both are drawn). Loads the same on both sheets (s_ij Gamma_i = Gamma_j) see no change, so their sum
@@ -2379,6 +2404,12 @@ class _Wake:
                     if symmetric:
                         stacked, drawn, own = S_R @ stacked, S_R @ drawn, S_R
                     moved = 0.5 * stacked * _line_velocity(points, left, right, receiving_normal)
+                    if seen is not None:
+                        # Only as far as the wings touch, as the rest of their terms: where the junction's weight goes to 0,
+                        # the wings fall into two groups, which see each other by section 3 alone (with the moved term kept
+                        # on the panel's own column there, the other sheet counted twice: the fins side by side jumped
+                        # from 9.131 to 9.658 N in D as their gap passed the junction's band, coinc22)
+                        moved = moved * seen
                     bound = bound - moved + tall(np.sum(moved * drawn, axis=1)) * own
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             if tee_moves:
@@ -2413,15 +2444,8 @@ class _Wake:
                 for (a, b), w in [((members.index(i), members.index(j)), w) for (i, j), w in half_pairs.items() if i in members and j in members]:
                     alone = alone + w * (((rows_of[:, None] == a) & (columns_of[None, :] == b)) | ((rows_of[:, None] == b) & (columns_of[None, :] == a)))
                 N_alone = N * alone
-            # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart
-            of_pairs = [[junction[i][j] for j in members] for i in members]
-            if all(np.is_number(w) for row in of_pairs for w in row):
-                touching = onp.array(of_pairs, dtype=float)
-            else:
-                touching = np.stack([np.stack(row) for row in of_pairs])
-            if not all(are_known_to_be_equal(w, 1.0) for row in of_pairs for w in row):
-                # Wings see each other in this solve only as far as they touch
-                N = N * (_placement(rows_of, len(members)).T @ touching @ _placement(columns_of, len(members)))
+            if seen is not None:  # Wings see each other in this solve only as far as they touch
+                N = N * seen
             n_s = sum(len(strips_list[i]["side"]) for i in members)
             E_rows, E_ruled_rows, offset_p, offset_s = [], [], 0, 0
             for i in members:

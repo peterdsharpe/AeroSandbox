@@ -485,10 +485,19 @@ class WingStrips:
                 w_1 = apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1)
                 w_2 = apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0)
                 if not (_is_zero_here(w_1) or _is_zero_here(w_2)):
-                    # Both (two fins of a V that closes, whose roots and tips meet): no halves of one wing, but two sheets
-                    # that lie on each other, as two fins side by side, which `trefftz_wake._stacked` takes as one sheet
-                    # with both loads; by the weight of meeting both ways, so that the V closes into them continuously
-                    w_1, w_2 = w_1 * (1 - w_2), w_2 * (1 - w_1)
+                    # Both (two fins of a V that closes, whose roots meet and whose tips come within the junctions' band):
+                    # the halves of one wing that meet where their ends are nearer, by shares of the squared distances
+                    # between the ends of each way, d_2 / (d_1 + d_2) for the first. Where both may meet, the ends that meet
+                    # exactly take all of it, so that the V of two wings is the V drawn as one symmetric wing (whose tips
+                    # never join each other) at every angle; where both meet exactly (the V closed, two coincident fins),
+                    # each way takes half. (With w_1 (1 - w_2), the V became two stacked fins as its tips came within 2 %
+                    # of the chord: a NaN at a half angle of 0.23 degrees, D 22.0 N at 0.24, against 9.15 drawn as one.)
+                    ends_i, ends_j = ends_of[i], ends_of[j]
+                    d_1 = np.sum((ends_i[0][0] - ends_j[1][0]) ** 2)
+                    d_2 = np.sum((ends_i[1][0] - ends_j[0][0]) ** 2)
+                    tiny = 1e-30 * (ends_i[0][1] ** 2 + ends_j[1][1] ** 2)  # (Only where both are 0: half each)
+                    share_1 = (d_2 + tiny) / (d_1 + d_2 + 2 * tiny)
+                    w_1, w_2 = w_1 * (1 - w_2 * (1 - share_1)), w_2 * (1 - w_1 * share_1)
                 for w, x, nodes, flip in (
                     (w_1, xi - pi[0], (pj[-1] - xj)[::-1], True),
                     (w_2, pi[-1] - xi, xj - pj[0], False),

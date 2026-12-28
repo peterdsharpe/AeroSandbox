@@ -4149,6 +4149,19 @@ def test_fins_side_by_side_through_zero_gap():
     assert abs(Y0) < 0.6 * abs(float(apart["Y"]))
 
 
+def test_fins_side_by_side_through_the_edge_of_their_junction():
+    """
+    Where the junction's weight of two fins side by side goes to 0 (at 2% of the chord), they fall into two groups,
+    which see each other by section 3: scanned one-sidedly across that edge, no step. (coinc21's rule for stacked sheets
+    kept its term on each panel's own column at weight 0, so the other sheet counted twice there: D jumped by 5.5%, from
+    9.131 to 9.658 N, within 1e-4 of the chord.)
+    """
+    op = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
+    D = [float(asb.AeroBuildup(_side_by_side_fins(0.0096 + 5e-5 * k), op).run()["D"]) for k in range(13)]  # Steps of 1e-4 c
+    assert all(d == d for d in D)
+    assert max(abs(b - a) for a, b in zip(D, D[1:])) < 0.01 * D[0]
+
+
 def test_biplane_against_a_converged_vortex_lattice():
     """
     Two stacked rectangles (aspect ratio 8, chord 1) a quarter chord apart: each sees the other's bound vorticity as a
@@ -4181,3 +4194,24 @@ def test_vee_through_90_degrees_of_dihedral():
         assert float(r["D"]) == pytest.approx(float(at_90["D"]), rel=0.02 * step + 1e-9), d
         assert abs(float(r["L"]) - float(at_90["L"])) <= 0.5 * step + 1e-9, d
         assert float(r["Y"]) == pytest.approx(float(at_90["Y"]), rel=0.05 * step + 1e-9), d
+
+
+def test_vee_of_two_wings_is_the_vee_of_one():
+    """
+    A V drawn as two wings that meet at their roots is the V drawn as one symmetric wing, also where its tips come within
+    the junctions' band of each other: the halves meet where their ends are nearer (`WingStrips._pair_halves`). (By the
+    weight of meeting both ways, the V became two stacked fins there: a NaN at a half angle of 0.23 degrees, and D 22.0 N
+    at 0.24, against 9.15 drawn as one.)
+    """
+    import math
+
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
+    fin = lambda y: asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, y, 1], chord=0.5, airfoil=af)])
+    for half_angle in (0.1, 0.23, 0.25, 1.0, 5.0):
+        t = math.tan(math.radians(half_angle))
+        a = asb.AeroBuildup(asb.Airplane(wings=[fin(t), fin(-t)], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+        one = asb.Wing(symmetric=True, xsecs=fin(t).xsecs)
+        b = asb.AeroBuildup(asb.Airplane(wings=[one], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+        for k in ("L", "Y", "D", "l_b", "m_b", "n_b"):
+            assert float(a[k]) == pytest.approx(float(b[k]), rel=1e-9, abs=1e-9 * abs(float(b["Y"]))), (half_angle, k)
