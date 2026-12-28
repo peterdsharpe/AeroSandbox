@@ -1272,10 +1272,10 @@ class Airfoil(Polygon):
         index = np.known_value(np.argmin(self.x()))
         if index is None:  # In a batch of `vmap()`, or traced by `jax.jit()`
             raise NotImplementedError(
-                f"The leading edge of the airfoil '{self.name}' is not known: its x coordinates are traced by `jax.jit()`, "
-                "or differ between the airfoils of a batch. So it cannot be repaneled, nor blended with another airfoil "
-                "(as by `Wing.subdivide_sections()`). In a batch, give them the same x coordinates, such as with "
-                "`KulfanAirfoil.to_airfoil()`; or use a loop."
+                f"The leading edge of the airfoil '{self.name}' is not known: its x coordinates are traced by "
+                "`jax.jit()`, or the airfoils of a batch have their leading edges at different points. So it cannot be "
+                "repaneled, nor blended with another airfoil (as by `Wing.subdivide_sections()`). In a batch, give them "
+                "the same x coordinates, such as with `KulfanAirfoil.to_airfoil()`; or use a loop."
             )
         return int(index)
 
