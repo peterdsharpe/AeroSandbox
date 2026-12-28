@@ -3185,16 +3185,23 @@ def _cached(key, compute: Callable):
     return value
 
 
-def _numbers_key(obj: AeroSandboxObject) -> tuple | None:
+def _numbers_key(obj: AeroSandboxObject, visiting: frozenset = frozenset()) -> tuple | None:
     """What an object is, if all its numbers are real numbers of NumPy's double precision or integers (not unknowns of an
     `Opti`, tensors or traced), so that `_cached()` keeps what it gives exactly: its fixed parts (see `_to_tree()`) and the
-    bytes of its numbers, of the objects in it alike; None otherwise."""
+    bytes of its numbers, of the objects in it alike; None otherwise, also where its fixed parts can't be hashed (a set)
+    or it contains itself (`visiting`: the ids of the objects it is in)."""
+    if id(obj) in visiting:
+        return None
     numbers, fixed = _to_tree(obj)
+    try:
+        hash(fixed)
+    except TypeError:
+        return None
     keys = []
     for x in numbers:
         key = None
         if isinstance(x, AeroSandboxObject):
-            key = _numbers_key(x)
+            key = _numbers_key(x, visiting | {id(obj)})
         elif np.is_number(x) and ((x := onp.asarray(x)).dtype == onp.float64 or x.dtype.kind in "iu"):
             key = (x.dtype.str, x.shape, x.tobytes())
         if key is None:

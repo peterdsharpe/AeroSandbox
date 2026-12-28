@@ -144,6 +144,17 @@ def test_fixed_references_follow_changes_of_the_main_wing():
     wing.xsecs[1].chord = asb.Opti().variable(init_guess=2)
     assert np.is_symbolic(fixed()[0])
 
+    # Not kept, but right, for wings whose key can't be made: unhashable fixed parts, or a wing that contains itself
+    def CL(edit):
+        wing = make_wing(half_span=4, chord=1, symmetric=True)
+        edit(wing)
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=3)
+        return asb.AeroBuildup(Airplane(wings=[wing]), op_point).run()["CL"]
+
+    expected = CL(lambda wing: None)
+    assert CL(lambda wing: setattr(wing, "analysis_specific_options", {asb.AVL: {"tags": {1, 2}}})) == expected
+    assert CL(lambda wing: setattr(wing.xsecs[1], "wing", wing)) == expected
+
 
 @pytest.mark.parametrize(
     "package, use",
