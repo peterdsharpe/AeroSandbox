@@ -567,16 +567,16 @@ def _reference_Re(Re: Vectorizable) -> Vectorizable:
     return np.where(t <= 0, _LOWEST_RE, np.where(t >= 1, Re, inside))
 
 
-def _at_most_one(ratio: Vectorizable) -> Vectorizable:
+def _cap_gain(ratio: Vectorizable) -> Vectorizable:
     """
-    A smooth minimum of `ratio` and 1: their mean, weighted by exp(-x / s), with s = 1% of their mean. It is 1 where
-    `ratio` is 1, within 4e-4 of the minimum where `ratio` is 5% off, and within 1e-5 where it is 10% off. It is
-    furthest above it, by 0.27%, where `ratio` is about 1% off 1, as NeuralFoil's often is at low Mach numbers (the
-    NACA 2412 gets +0.003 at Mach 0.1). It is not monotone: where `ratio` is 1.3% to 10% above 1, it falls back toward 1
-    (by a slope of -0.098 at most).
+    `ratio` itself where it is at most 1 (a loss), and 1 + w tanh((ratio - 1) / w) above (a gain), with w = 1%. It rises
+    with `ratio`, and is C2 at 1 (value 1, slope 1, curvature 0 on both sides), so a gain passes with slope 1 where
+    there is none, and is held under +1%. A cap that is C1 and exactly 1 at 1 must let some gain through, as its slope
+    there is 1, so it needs a width: w = 1% is a choice, small against the gains of NeuralFoil at low Mach numbers
+    (the NACA 2412 gets +0.96% at Mach 0.2 and Re 9e6, NeuralFoil's gain there being 4%).
     """
-    weight = np.exp((1 - ratio) / (0.005 * (ratio + 1)))
-    return ratio + (1 - ratio) / (1 + weight)
+    width = 0.01
+    return np.where(ratio <= 1, ratio, 1 + width * np.tanh((ratio - 1) / width))
 
 
 # The angles of attack [degrees] at which NeuralFoil's lift is sampled, to find its maximum
@@ -1156,11 +1156,12 @@ def Cl_max_airfoil(
           (see `_reference_Re()`): 3e6 up to 3e6, Re from 6e6, the chart's second point, and a C1
           blend between. So below 3e6, the chart at 3e6 is scaled by NeuralFoil's loss from 3e6, and
           Cl_max falls with Re no more than NeuralFoil's own does (up to 0.001 for thin airfoils).
-          From 6e6 up at Mach 0, it is the chart. At Mach 0.3, it falls by up to 0.0035 just above
-          3e6, where NeuralFoil's ratio is a gain of 1 to 10%, over which the soft
-          cap below falls back to 1. And a gain from
-          NeuralFoil, as at Mach 0.2 to 0.3, is cut off by a smooth minimum (see `_at_most_one()`):
-          +0.27% where NeuralFoil's ratio is about 1% off 1 (the NACA 2412 +0.003 at Mach 0.1).
+          From 6e6 up at Mach 0, it is the chart. A gain from NeuralFoil, as at Mach 0.1 to 0.3, is
+          held under +1% by a cap that rises with it (see `_cap_gain()`); a loss is kept as it is.
+          So Cl_max falls with Re only where NeuralFoil's ratio falls, by at most the chart times
+          that fall. Against a hard minimum of the ratio and 1, values are up to 0.019 higher (NACA
+          2412 at Mach 0.3 and Re 1e9), and where the ratio falls from a gain to about 1, Cl_max
+          falls with it, by up to 0.013 (NACA 0005 above 1.5e8 at Mach 0.3).
 
     Returns
     -------
@@ -1221,7 +1222,7 @@ def Cl_max_airfoil(
     if method == "datcom":
         Re_reference = _reference_Re(Re)
         ratio = Cl_max / get_Cl_max_from_neuralfoil(Re_reference, 0)
-        Cl_max = _Cl_max_from_charts(airfoil, Re_reference) * _at_most_one(ratio)
+        Cl_max = _Cl_max_from_charts(airfoil, Re_reference) * _cap_gain(ratio)
     return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
 
 

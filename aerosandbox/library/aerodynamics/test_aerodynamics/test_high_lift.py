@@ -265,8 +265,8 @@ def test_Cl_max_falls_with_mach_number(get_airfoil):
         mach=onp.array([0, 0.2, 0.5, 0.7]),
         method="datcom",
     )
-    # NeuralFoil's gain at Mach 0.2 is cut off by a smooth minimum
-    assert Cl_max[1] == pytest.approx(Cl_max[0], rel=3e-3)
+    # NeuralFoil's gain at Mach 0.2 is held under +1%
+    assert Cl_max[0] < Cl_max[1] < 1.01 * Cl_max[0]
     assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
 
 
@@ -288,6 +288,42 @@ def test_datcom_Cl_max_rises_with_Reynolds_number():
         Cl_max = Cl_max_airfoil(airfoil, Re=Re, method="datcom")
         assert onp.min(onp.diff(Cl_max[Re >= 3e6])) >= -1e-12, thickness
         assert largest_fall(Cl_max) <= largest_fall(Cl_max_airfoil(airfoil, Re=Re)) + 1e-4, thickness
+
+
+@pytest.mark.parametrize("mach", [0, 0.3])
+def test_datcom_Cl_max_falls_only_where_NeuralFoils_ratio_falls(mach):
+    """
+    Cl_max by Datcom is the chart at a reference Reynolds number, both rising with Re, times a cap of NeuralFoil's ratio
+    of Cl_max at Re and at the reference, which rises with slope at most 1. So between neighbouring Reynolds numbers, it
+    falls by no more than the chart times the fall of the ratio, and not where the ratio does not fall. (A soft minimum
+    of the ratio and 1 turned back toward 1 as a gain grew, so that Cl_max fell just above 3e6 at Mach 0.3.)
+    """
+    from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts, _reference_Re
+
+    Re = onp.geomspace(1e5, 1e9, 120)
+    Re_reference = _reference_Re(Re)
+    names = [f"naca00{thickness:02d}" for thickness in range(4, 16)] + ["naca2412", "naca23012", "naca64a010"]
+    for name in names:
+        airfoil = asb.KulfanAirfoil(name)
+        Cl_max = Cl_max_airfoil(airfoil, Re=Re, mach=mach, method="datcom")
+        ratio = Cl_max_airfoil(airfoil, Re=Re, mach=mach) / Cl_max_airfoil(airfoil, Re=Re_reference)
+        chart = _Cl_max_from_charts(airfoil, Re_reference)
+        fall_of_ratio = onp.maximum(ratio[:-1] - ratio[1:], 0)
+        assert onp.all(onp.diff(Cl_max) >= -chart[:-1] * fall_of_ratio - 1e-12), name
+
+
+def test_cap_of_NeuralFoils_gain():
+    """It keeps a loss as it is, holds a gain under +1%, and rises with the ratio."""
+    from aerosandbox.library.aerodynamics.high_lift import _cap_gain
+
+    ratio = onp.linspace(0.5, 1.5, 100_001)
+    capped = _cap_gain(ratio)
+    assert onp.min(onp.diff(capped)) >= 0
+    assert onp.array_equal(capped[ratio <= 1], ratio[ratio <= 1])
+    assert _cap_gain(1.0) == 1
+    assert onp.max(capped) <= 1.01
+    step = 1e-6
+    assert (_cap_gain(1 + step) - 1) / step == pytest.approx(1, abs=1e-5)
 
 
 @pytest.mark.parametrize("library", ["opti", "torch"])

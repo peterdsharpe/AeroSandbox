@@ -39,8 +39,8 @@ from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _Cl_max_from_charts,
-    _at_most_one,
     _by_elements,
+    _cap_gain,
     _find_maximum_from_derivatives,
     _find_maximum_of_lift,
     _reference_Re,
@@ -1274,7 +1274,7 @@ class _SpanwiseLoads:
         )
         CL_max = np.multiply(
             np.multiply(Cl_max_from_charts, cos_sweeps),
-            _at_most_one(CL_max / CL_max_at_Re_reference),
+            _cap_gain(CL_max / CL_max_at_Re_reference),
         )
         return CL_max.T, stall_alpha.T
 
