@@ -1358,22 +1358,26 @@ def test_measured_roll_due_to_dihedral(airfoil, wing, measured):
 
 def test_measured_vee_tail():
     """
-    Compares the side force of an isolated V-tail with wind tunnel tests, relative to the lift of the same tail without
-    dihedral. (NeuralFoil's lift slope is much higher than the measured one at this Reynolds number, 200,000.)
-
-    From: Purser and Campbell, "Experimental Verification of a Simplified Vee-Tail Theory and Analysis of Available Data on
-    Complete Models with Vee Tails", NACA Report 823, 1945, Fig. 5. It is 20% too high here, and was 70% too high.
+    Compares the side force slope of an isolated V-tail with wind tunnel tests, relative to the lift slope of the same
+    tail without dihedral, both at zero angles, as measured: Purser and Campbell, "Experimental Verification of a
+    Simplified Vee-Tail Theory and Analysis of Available Data on Complete Models with Vee Tails", NACA Report 823, 1945,
+    Fig. 5 (tail surface A: aspect ratio 5.55, taper 0.39, NACA 0012, at a Reynolds number of 199,000 on its mean
+    geometric chord, "Test conditions"). AVL 3.40 with the lift slope of the airfoil from the "xsmall" model there (1.38 *
+    2 pi, much higher than the measured one) gives -0.2156; with 2 pi, -0.2352. It was 70% too high.
     """
+    aspect_ratio, taper = 5.55, 0.39
+    mean_chord = 2 / 3 * 4 / aspect_ratio / (1 + taper) * (1 + taper + taper**2) / (1 + taper)
+    velocity = 199e3 * asb.Atmosphere().kinematic_viscosity() / mean_chord
 
-    def run(dihedral, **kwargs):
+    def run(dihedral):
         return asb.AeroBuildup(
             make_vee(
-                aspect_ratio=5.55, taper=0.39, dihedral=dihedral, airfoil="naca0012"
+                aspect_ratio=aspect_ratio, taper=taper, dihedral=dihedral, airfoil="naca0012"
             ),
-            asb.OperatingPoint(velocity=8, **kwargs),
-        ).run()
+            asb.OperatingPoint(velocity=velocity),
+        ).run_with_stability_derivatives(p=False, q=False, r=False)
 
-    ratio = run(38.8, beta_deg=4)["CY"] / run(0, alpha_deg=4)["CL"]
+    ratio = run(38.8)["CYb"] / run(0)["CLa"]
     assert ratio == pytest.approx(-0.0149 / 0.0675, rel=0.25)
 
 
@@ -1405,19 +1409,19 @@ def test_vee_tail_behind_a_wing():
 
 
 @pytest.mark.parametrize("n_sections", [1, 8])
-@pytest.mark.parametrize("aspect_ratio, lifting_line", [(4, -0.441), (12, -0.718)])
-def test_roll_damping(aspect_ratio, lifting_line, n_sections):
+@pytest.mark.parametrize("aspect_ratio, avl", [(4, -0.3346), (12, -0.6307)])
+def test_roll_damping(aspect_ratio, avl, n_sections):
     """
-    Compares Clp with lifting-line theory (Glauert's series with 80 terms, and a lift slope of 1.08 * 2 pi), for flat
-    wings. It is within 19% here, partly because the lift slope of the airfoil from the "xsmall" model is a little low:
-    0.106 per degree at a Reynolds number of 2e6, and 0.110 in XFoil. With one effective aspect ratio for all loads, it
-    was 52% and 20% too strong.
+    Compares Clp with AVL 3.40 for flat wings, converged (32 x 12 and 48 x 16 cosine-spaced panels per half wing agree to
+    1e-4), with the lift slope of the airfoil from the "xsmall" model at alpha = 0 (`cl_alpha_factor` 0.964 and 1.009 at
+    the Reynolds numbers 2.05e6 and 6.85e5; with 2 pi, -0.3375 and -0.6273). With one effective aspect ratio for all
+    loads, it was 52% and 20% too strong.
     """
     aero = asb.AeroBuildup(
         make_vee(aspect_ratio, dihedral=0, n_sections=n_sections),
         asb.OperatingPoint(velocity=60),
     ).run_with_stability_derivatives(alpha=False, beta=False, q=False, r=False)
-    assert aero["Clp"] == pytest.approx(lifting_line, rel=0.2)
+    assert aero["Clp"] == pytest.approx(avl, rel=0.2)
 
 
 def test_number_of_sections_does_not_matter():
