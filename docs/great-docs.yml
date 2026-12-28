@@ -133,6 +133,9 @@ reference:
         - Ellipsoid
         - Mesh
         - SparBox
+        - Extrusion
+        - Sweep
+        - BRep
         - geometry.closed_surface.ClosedSurface
         - reflect_over_XZ_plane
         - Polygon
@@ -591,7 +594,8 @@ reference:
       desc: >-
         Drawings of an airplane, in mm: sheets with a title block, views at drafting scales, a multi-page PDF, and the
         dimensioned three-view in third-angle projection; hot-wire foam cutting (kerfed templates, a synchronized
-        four-axis path, CSV and G-code files, block sizes). Use `import aerosandbox.manufacturing as mfg`.
+        four-axis path, CSV and G-code files, block sizes). The CAD of its tree of parts (STEP, STL), its bill of
+        materials, and the stock that parts are made from. Use `import aerosandbox.manufacturing as mfg`.
       contents:
         - manufacturing.ThreeView
         - manufacturing.DrawingPackage
@@ -604,6 +608,13 @@ reference:
         - manufacturing.HotWireCut
         - manufacturing.HotWireMachine
         - manufacturing.HotWireTemplate
+        - manufacturing.export_step
+        - manufacturing.export_stl
+        - manufacturing.bill_of_materials
+        - manufacturing.BillOfMaterials
+        - manufacturing.compare_mass
+        - manufacturing.Stock
+        - manufacturing.STOCKS
 
     - title: aerosandbox.numpy
       desc: >-

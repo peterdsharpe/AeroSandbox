@@ -65,7 +65,7 @@ cad = [
     "cadquery>=2.6.0",
     "ezdxf>=1.4.0",
     "manifold3d>=3.1.0",
-    "shapely>=2.0.4",
+    "shapely>=2.1",  # For `constrained_delaunay_triangles()`
     "trimesh>=4.4.1",
 ]
 # A faster linear solver for IPOPT, which `Opti` uses when it is installed (not part of `full`). Only where it has wheels: Linux

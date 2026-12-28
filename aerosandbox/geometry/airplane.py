@@ -1219,7 +1219,8 @@ class Airplane(AeroSandboxObject):
         This is the sum of `mass_properties()` of all wings and fuselages, with the same densities
         for each, and of all volumes, with their own masses. Where they overlap (e.g., a wing that
         passes through a fuselage, or a fuel tank in a wing), all count. Propulsors are not included.
-        If the parts have different densities, add them up instead, as in the example.
+        If the parts have different densities, add them up instead, as in the example. Without densities,
+        an airplane with volumes is the sum of these, such as the parts of its structure.
 
         Parameters
         ----------
@@ -1253,6 +1254,15 @@ class Airplane(AeroSandboxObject):
             raise ValueError(
                 f"Airplane '{self.name}' has no wings, fuselages or volumes to compute the mass of."
             )
+        volumes = [volume.mass_properties() for volume in airplane.volumes]
+        if volumes and all(
+            isinstance(d, (int, float)) and d == 0
+            for d in (density, areal_density, linear_density)
+        ):
+            # Without densities, wings and fuselages have no mass: the airplane is its volumes, unless these have none
+            total = sum(volumes[1:], volumes[0])
+            if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
+                return total
         return sum(
             [
                 component.mass_properties(
@@ -1262,7 +1272,7 @@ class Airplane(AeroSandboxObject):
                 )
                 for component in components
             ]
-            + [volume.mass_properties() for volume in airplane.volumes]
+            + volumes
         )
 
     def signed_distance(self, points: ArrayLike, **kwargs) -> np.ndarray:
