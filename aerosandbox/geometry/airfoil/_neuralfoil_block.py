@@ -420,11 +420,13 @@ class _PartedSweep:
 
     nbytes = 0
 
-    def __init__(self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int):
+    def __init__(
+        self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int, pressures: bool
+    ):
         columns = np.frombuffer(X).reshape(N_COLUMNS, n)
         self.parts = [slice(i, min(i + size, n)) for i in range(0, n, size)]
         self.inputs = [np.ascontiguousarray(columns[:, part]).tobytes() for part in self.parts]
-        self.model_size, self.active, self.directions = model_size, active, directions
+        self.model_size, self.active, self.directions, self.pressures = model_size, active, directions, pressures
         Y, J, dJ = zip(*(self._run(i)[0] for i in range(len(self.parts))))
         self.outputs = np.concatenate(Y), np.concatenate(J), np.concatenate(dJ, axis=1)
 
@@ -432,7 +434,14 @@ class _PartedSweep:
         part = self.parts[i]
         directions = np.ascontiguousarray(self.directions[:, part])
         recorder = functools.partial(_DualSweep, directions)
-        outputs, sweep = _run(self.inputs[i], part.stop - part.start, self.model_size, self.active, recorder=recorder)
+        outputs, sweep = _run(
+            self.inputs[i],
+            part.stop - part.start,
+            self.model_size,
+            self.active,
+            recorder=recorder,
+            pressures=self.pressures,
+        )
         return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
 
     def hessians(self, weights: list) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -450,12 +459,12 @@ JETS_BYTES = 2**28
 
 
 @functools.cache
-def _slope_bytes(model_size: str) -> int:
+def _slope_bytes(model_size: str, pressures: bool) -> int:
     """The memory of the slopes that a `_Sweep` keeps, for one point and one active input: from a run of one point."""
     X = np.zeros((N_COLUMNS, 1))
     X[16:23, 0] = [0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., the Reynolds number, ...)
     with np.errstate(all="ignore"):
-        _, sweep = _run(X.tobytes(), 1, model_size, (18,))
+        _, sweep = _run(X.tobytes(), 1, model_size, (18,), pressures=pressures)
     return sweep.nbytes
 
 
@@ -742,6 +751,8 @@ class _NeuralFoil(NamedTuple):
     """NeuralFoil of one model size, as a model for `aerosandbox.optimization._block`."""
 
     model_size: str
+    # Whether "Cpmin" and "Cp_crest" are computed (else they are 0): only the transonic model reads them
+    pressures: bool = True
     name = "neuralfoil"
     n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
     # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. The
@@ -754,14 +765,14 @@ class _NeuralFoil(NamedTuple):
         return N_POINTS
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple[_Variable, _Sweep]:
-        return _run(X, n, self.model_size, active)
+        return _run(X, n, self.model_size, active, pressures=self.pressures)
 
     def formulas(self, columns: list) -> cas.MX:
-        return _get_formulas(columns, self.model_size)
+        return _get_formulas(columns, self.model_size, self.pressures)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
         """The outputs [point, output] and their derivatives [point, input, ..., input, output] up to the third order."""
-        (Y, D1, D2, D3), _ = _run(X, n, self.model_size, active, recorder=_Jet)
+        (Y, D1, D2, D3), _ = _run(X, n, self.model_size, active, recorder=_Jet, pressures=self.pressures)
         c = _combinations(len(active))
         D2, D3 = D2[c.pair], D3[c.triple]  # [input, ..., point, output]
         return Y, *(np.moveaxis(D, -2, 0) for D in (D1, D2, D3))
@@ -771,11 +782,12 @@ class _NeuralFoil(NamedTuple):
         The outputs [point, output], their slopes [point, input, output] and the changes of these along the `directions`
         [direction, point, active input], [direction, point, input, output], with the sweep for `hessians()`.
         """
-        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _slope_bytes(self.model_size))
+        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _slope_bytes(self.model_size, self.pressures))
         if size < n:
-            sweep = _PartedSweep(X, n, self.model_size, active, directions, max(size, 1))
+            sweep = _PartedSweep(X, n, self.model_size, active, directions, max(size, 1), self.pressures)
             return sweep.outputs, sweep
-        outputs, sweep = _run(X, n, self.model_size, active, recorder=functools.partial(_DualSweep, directions))
+        recorder = functools.partial(_DualSweep, directions)
+        outputs, sweep = _run(X, n, self.model_size, active, recorder=recorder, pressures=self.pressures)
         return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
 
 
@@ -805,34 +817,36 @@ def _blend(columns: list) -> list:
     return [x + fraction * d for x, d in zip(columns[:N_INPUTS], directions)]
 
 
-def _get_formulas(inputs: list, model_size: str) -> cas.MX:
-    """Return the outputs [point, output] as a graph of NeuralFoil's own formulas."""
+def _get_formulas(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
+    """Return the outputs [point, output] as a graph of NeuralFoil's own formulas. Without `pressures`, as `_run()`."""
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil(_blend([anp.adopt(x) for x in inputs]), model_size)
-    return cas.horzcat(*[cas.vec(aero[key]) for key in OUTPUTS])
+    aero = _evaluate_neuralfoil(_blend([anp.adopt(x) for x in inputs]), model_size, pressures)
+    zero = cas.MX(cas.vec(aero["CL"]).shape[0], 1)
+    return cas.horzcat(*[cas.vec(aero[key]) if key in aero else zero for key in OUTPUTS])
 
 
-def _to_graph(inputs: list, model_size: str) -> cas.MX:
+def _to_graph(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
     if not is_in_optimization(inputs):
-        return _get_formulas(inputs, model_size)
-    return _block.apply(_NeuralFoil(model_size), inputs)
+        return _get_formulas(inputs, model_size, pressures)
+    return _block.apply(_NeuralFoil(model_size, pressures), inputs)
 
 
-def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
+def _to_numbers(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
     X = np.stack(np.broadcast_arrays(*[np.ravel(x) for x in inputs])).astype(float)
-    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=())
+    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=(), pressures=pressures)
     return Y
 
 
-def _to_formula(inputs: list, model_size: str) -> np.ndarray:
+def _to_formula(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil(_blend(inputs), model_size)
-    return anp.stack([anp.reshape(aero[key], -1) for key in OUTPUTS], axis=1)
+    aero = _evaluate_neuralfoil(_blend(inputs), model_size, pressures)
+    zero = 0 * anp.reshape(aero["CL"], -1)
+    return anp.stack([anp.reshape(aero[key], -1) if key in aero else zero for key in OUTPUTS], axis=1)
 
 
-def _forward(inputs: list, model_size: str):
+def _forward(inputs: list, model_size: str, pressures: bool = True):
     """The outputs for numbers with derivatives (see `aerosandbox.numpy._dual`): the slopes of the block along them."""
     from aerosandbox.numpy._dual import Dual, values
 
@@ -849,7 +863,7 @@ def _forward(inputs: list, model_size: str):
         part = slice(i, i + N_POINTS)
         X_part = np.ascontiguousarray(X[:, part])
         (Y[part], J, *_), _ = _run(
-            X_part.tobytes(), X_part.shape[1], model_size, active
+            X_part.tobytes(), X_part.shape[1], model_size, active, pressures=pressures
         )
         dY[:, part] = np.einsum("pao,kap->kpo", J, T[:, :, part])
     return Dual(Y, dY)
@@ -859,16 +873,16 @@ _neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula, _forw
 
 
 def evaluate_neuralfoil_fast(
-    inputs: list, model_size: str, fraction=0.0, directions: list | None = None
+    inputs: list, model_size: str, fraction=0.0, directions: list | None = None, pressures: bool = True
 ) -> dict:
     """
     See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`.
 
     The inputs of NeuralFoil are `inputs[i] + fraction * directions[i]`, where `directions` are numbers, for the first
-    ones of the inputs.
+    ones of the inputs. Without `pressures`, "Cpmin" and "Cp_crest" are 0, which saves time.
     """
     directions = [*(directions or []), *[0.0] * (N_INPUTS - len(directions or []))]
     inputs = [*inputs, fraction, *directions]
-    Y = _neuralfoil(inputs, model_size)
+    Y = _neuralfoil(inputs, model_size, pressures)
     is_scalar = all(np.ndim(x) == 0 for x in inputs)
     return {key: Y[0, i] if is_scalar else Y[:, i] for i, key in enumerate(OUTPUTS)}

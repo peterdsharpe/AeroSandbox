@@ -272,6 +272,33 @@ def test_jets_equal_tensors(monkeypatch, in_parts):
         np.testing.assert_allclose(result / scale, value / scale, rtol=0, atol=1e-10)
 
 
+def test_pressures_only_where_read(monkeypatch):
+    """
+    At Mach numbers known to be low, a stack of airfoils needs no pressures: its block leaves them out (0), and gives the
+    same other outputs, to the bit.
+    """
+    get_block, models = _block._get_block, []
+
+    def record(*args, **kwargs):
+        models.append(args[4])
+        return get_block(*args, **kwargs)
+
+    monkeypatch.setattr(_block, "_get_block", record)
+    differentiate(known_low_mach_without_360_deg_effects, CASES[known_low_mach_without_360_deg_effects])
+    assert models and not any(model.pressures for model in models)
+    X = np.zeros((_neuralfoil_block.N_COLUMNS, 3))
+    X[:8] = np.asarray(naca2412.upper_weights, dtype=float)[:, None]
+    X[8:16] = np.asarray(naca2412.lower_weights, dtype=float)[:, None]
+    X[16:23] = np.array([[0.1, 0.002, a, 1e6, 9.0, 1.0, 1.0] for a in (-4.0, 3.0, 12.0)]).T
+    with_pressures, without = (
+        _neuralfoil_block._NeuralFoil("xsmall", pressures).tensors(X.tobytes(), 3, (18, 19)) for pressures in (True, False)
+    )
+    pressures = [_neuralfoil_block.OUTPUTS.index(key) for key in ("Cpmin", "Cp_crest")]
+    for a, b in zip(with_pressures, without):
+        np.testing.assert_array_equal(np.delete(a, pressures, axis=-1), np.delete(b, pressures, axis=-1))
+        assert np.all(b[..., pressures] == 0) and np.all(a[..., pressures[0]] != 0)
+
+
 def test_jets_or_tensors():
     """The cheaper of the two, by the numbers of active inputs and of directions; above `max_active`, the jets."""
 
