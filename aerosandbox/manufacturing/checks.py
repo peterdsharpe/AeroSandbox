@@ -10,7 +10,8 @@ The checks, each a `Finding.check`:
   distance, a smooth loft's straight pieces' distance from its curves, against the limit; and each trailing edge that a
   spline surface thickens, with its size, place and change of volume.
 - "inside the skin": every part of a wing's structure (a `mfg.WingStructure`'s parts, and parts of its kinds hung in a
-  wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind.
+  wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind; a rib's
+  jig tabs (`mfg.JigTabs`), which stand down to the building board, are not checked by their own outline.
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
   kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
@@ -159,14 +160,15 @@ def check(
     _tolerances(wings, surface, tolerance_mm, has_cad, out)
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
     broken = {names[i] for i in invalid}
-    judged = []  # (part, name, its wing) for the check of the skin
+    judged = []  # (part, name, its wing, its structure's jig tabs) for the check of the skin
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
             own = list(structure._placed_volumes())
-            judged += [(v, n, wing) for v, n in zip(own, _names(own)) if n not in broken]
+            tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
+            judged += [(v, n, wing, tabs) for v, n in zip(own, _names(own)) if n not in broken]
             _splits(structure, wing, out)
-    _inside(judged + _in_wings(airplane, good, wings), out)
+    _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
         _interference(good, wings, out)
     _stock_sizes(good, out)
@@ -330,10 +332,11 @@ def _planar_rings(volume: "Volume") -> list[onp.ndarray] | None:
     return [xyz + ring @ axes.T for ring in rings]
 
 
-def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None:
+def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray], kept: onp.ndarray | None = None) -> float | None:
     """
     How far the points of rings, each in one plane, lie outside the wing's exact sections in those planes
-    (`section_at(plane=...)`), measured in the planes [m]; None where a ring is not planar or a plane misses the wing.
+    (`section_at(plane=...)`), measured in the planes [m], of the points that `kept` (one per point of each ring) keeps;
+    None where a ring is not planar or a plane misses the wing.
     """
     import shapely
 
@@ -355,8 +358,51 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None
         section = shapely.Polygon(onp.asarray(polygon.coordinates, dtype=float))
         apart = shapely.distance(shapely.points(uv), section.exterior)
         inside = shapely.contains_xy(section, uv[:, 0], uv[:, 1])
-        worst = max(worst, float(onp.max(onp.where(inside, -apart, apart))))
+        signed = onp.where(inside, -apart, apart)
+        worst = max(worst, float(onp.max(signed if kept is None else onp.where(kept, signed, -onp.inf))))
     return worst
+
+
+def _off_tabs(volume: "Volume", wing: "Wing", tabs: list) -> onp.ndarray | None:
+    """
+    For a rib of a structure with jig tabs (`mfg.JigTabs`), which points of its outline (as in each face's ring of
+    `_planar_rings()`) lie off its tabs. A tab stands from the rib down to the building board, out of the surface as
+    it is meant to, so its own outline (its strip of the chord, from the board up to the section's mean line, as
+    `WingStructure` cuts it) is not checked; the rest of the rib is. None for other shapes.
+    """
+    import shapely
+
+    from aerosandbox.geometry.part_shapes import Extrusion
+
+    shape = volume.shape
+    if not isinstance(shape, Extrusion):
+        return None
+    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+    outline = onp.asarray(shape.outline, dtype=float)
+    points = xyz + onp.column_stack([outline, onp.zeros(len(outline))]) @ axes.T
+    normal = axes[:, 2]
+    if wing.symmetric and xyz[1] * wing._side() < 0:  # The mirror image's
+        points, xyz, normal = (a * onp.array([1.0, -1.0, 1.0]) for a in (points, xyz, normal))
+    try:
+        polygon, frame = wing.section_at(plane=(xyz, normal))
+    except ValueError:
+        return None
+    origin, frame_axes = _pose_axes(frame)
+    uv = ((points - origin) @ frame_axes)[:, [0, 2]]
+    section = onp.asarray(polygon.coordinates, dtype=float)
+    chord = float(onp.ptp(section[:, 0]))
+    off = onp.ones(len(uv), dtype=bool)
+    for tab in tabs:
+        for x in tab.x_over_c:
+            u = x * chord
+            cut = shapely.Polygon(section).intersection(shapely.LineString([(u, -1e3), (u, 1e3)]))
+            if cut.is_empty:
+                continue
+            middle = (cut.bounds[1] + cut.bounds[3]) / 2
+            near = onp.abs(uv[:, 0] - u) <= tab.width / 2 + _SAME
+            off &= ~(near & (uv[:, 1] <= middle))
+    return off
 
 
 def _twist(wing: "Wing") -> float:
@@ -374,21 +420,22 @@ def _inside(judged: list, out: list) -> None:
     stations; other shapes by the wing's signed distance at the points of their meshes.
     """
     by_wing: dict[int, tuple] = {}
-    for volume, name, wing in judged:
-        by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float)))
+    for volume, name, wing, tabs in judged:
+        by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float), tabs))
     for wing, found in by_wing.values():
         twist = _twist(wing)
         worst: list[float | None] = []
-        for volume, _, _ in found:
+        for volume, _, _, tabs in found:
             rings = _planar_rings(volume)
-            worst.append(None if rings is None else _outside_of_sections(wing, rings))
+            kept = _off_tabs(volume, wing, tabs) if tabs and volume.group == "rib" else None
+            worst.append(None if rings is None else _outside_of_sections(wing, rings, kept))
         rest = [i for i, w in enumerate(worst) if w is None]  # By the signed distance, in one call
         if rest:
             distances = _distances(wing, onp.concatenate([found[i][2] for i in rest]))
             ends = onp.cumsum([len(found[i][2]) for i in rest])[:-1]
             for i, d in zip(rest, onp.split(distances, ends)):
                 worst[i] = float(onp.max(d))
-        for (volume, name, _), distance in zip(found, worst):
+        for (volume, name, _, _), distance in zip(found, worst):
             assert distance is not None  # Each found above
             allowed = _allowed(volume, twist)
             if distance > allowed:

@@ -25,13 +25,13 @@ HEXAGON = asb.Airfoil(
 CHORD = 0.2
 
 
-def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0):
+def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0, tabs=None):
     """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
     surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
     span = 0.5
     cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
     structure = mfg.WingStructure(name="Wing structure", items=items if items is not None else [
-        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), cap, mfg.ShearWeb(THIN),
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5], tabs=tabs), cap, mfg.ShearWeb(THIN),
         mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
         mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
     ])  # fmt: skip
@@ -52,7 +52,7 @@ def _of(findings, name):
     return [f for f in findings if f.check == name]
 
 
-@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35"])
+@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35", "jig tabs"])
 def test_check_passes_a_clean_glider(shape):
     if shape == "hexagon":
         airplane = _glider()
@@ -60,6 +60,11 @@ def test_check_passes_a_clean_glider(shape):
         airplane = _glider(sweep_deg=float(shape.split()[1]))
     elif shape == "V-tail 35":
         airplane = _glider(dihedral_deg=35)
+    elif shape == "jig tabs":  # Tabs 12 to 20 mm down to the board, out of the surface as meant, aft of the D-box
+        items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA, tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))),
+                 mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.25)),
+                 mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE)]  # fmt: skip
+        airplane = _glider(items=items)  # Covered after the tabs come off, so no film here
     else:
         airplane = _glider(airfoil=asb.Airfoil("naca2412"), sweep_deg=3, twist_deg=-2, chords=(0.2, 0.14))
     findings = mfg.check(airplane)
@@ -119,6 +124,29 @@ def test_check_rib_moved_out_of_the_skin():
     found = _of(mfg.check(airplane), "inside the skin")
     assert [f.part for f in found] == ["rib 3 moved", "rib 3 moved (mirror)"]
     assert [f.amount for f in found] == pytest.approx([1.0, 1.0], rel=1e-9) and found[0].unit == "mm"
+
+
+def test_check_jig_tabs_only_are_out_of_the_skin():
+    """A rib's jig tabs stand down to the board, so their own outline is not checked; the rest of the rib is: a rib with
+    tabs moved 1 mm up out of its flat top is found by 1 mm."""
+    import types
+    from typing import Any, cast
+
+    from aerosandbox.manufacturing.checks import _off_tabs, _outside_of_sections, _planar_rings
+
+    tabs = mfg.JigTabs(datum_z=-0.02, x_over_c=(0.5, 0.65))  # On the tail, between the web and the hinge
+    airplane = _glider(tabs=tabs)
+    wing = airplane.wings[0]
+    rib = next(v for v in airplane.volumes if v.name == "rib 3 tail")
+    up = 1e-3 * onp.asarray(rib._axes)[:, 1]  # Up, in its plane
+    moved: Any = cast(Any, types.SimpleNamespace(shape=rib.shape, _xyz=onp.asarray(rib._xyz) + up, _axes=rib._axes))
+    rings = _planar_rings(rib)
+    moved_rings = _planar_rings(moved)
+    assert rings is not None and moved_rings is not None
+    assert (_outside_of_sections(wing, rings) or 0) > 0.01  # Its tab, 12 mm below the wing
+    assert (_outside_of_sections(wing, rings, _off_tabs(rib, wing, [tabs])) or 0) <= 1e-5
+    found = _outside_of_sections(wing, moved_rings, _off_tabs(moved, wing, [tabs]))
+    assert found == pytest.approx(1e-3 - FILM.thickness, rel=1e-6)  # Under the film
 
 
 def test_check_inside_only_a_wing_s_parts():
