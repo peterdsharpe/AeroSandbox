@@ -1,6 +1,8 @@
 """What JAX needs so that NumPy's calls work on its arrays: it does not take lists, except to join them."""
 
 import operator
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.core
@@ -112,7 +114,8 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     )
 
 
-def scan(f, init, xs, length: int | None):
+def scan(f: Callable, init: Any, xs: Any, length: int | None) -> tuple[Any, Any]:
+    """`_dispatch.scan()` with arrays of JAX: `jax.lax.scan()`, with `xs` stacked, and a carry of the kinds it keeps."""
     is_tuple = isinstance(xs, tuple)
     if xs is not None:
         like = (init, xs)
