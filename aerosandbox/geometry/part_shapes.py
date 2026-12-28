@@ -540,8 +540,10 @@ def _shape_from_brep_text(text: str) -> "cq.Shape":
 ##### A sheet cut flat and formed to a ruled surface (its own block: other lanes edit `Extrusion`)
 
 
-# The flat pattern of each formed sheet, while it lives: its id -> (a weak reference to it, its inputs, the pattern)
-_FLAT: dict[int, tuple] = {}
+# The flat patterns of formed sheets by their inputs (sections, thickness, overlap, grain), the newest last, so that the
+# copies that each placement makes unroll once
+_FLAT: dict[tuple, Extrusion] = {}
+_FLAT_SIZE = 1024
 
 
 class FormedSheet(AeroSandboxObject):
@@ -591,14 +593,13 @@ class FormedSheet(AeroSandboxObject):
         """The flat pattern to cut, with its overlap, as an `Extrusion`: made from the inputs, and kept while they stay."""
         sections = onp.asarray(self.sections, dtype=float)
         key = (sections.shape, sections.tobytes(), float(self.thickness), float(self.overlap), float(self.grain_deg))
-        entry = _FLAT.get(id(self))
-        if entry is not None and entry[0]() is self and entry[1] == key:
-            return entry[2]
-        g = onp.radians(self.grain_deg)
-        flat = Extrusion(self.flat_outline(self.overlap), self.thickness, grain=(onp.cos(g), onp.sin(g)))
-        number = id(self)
-        reference = weakref.ref(self, lambda r: _FLAT.pop(number, None) if _FLAT.get(number, (None,))[0] is r else None)
-        _FLAT[number] = (reference, key, flat)
+        flat = _FLAT.pop(key, None)
+        if flat is None:
+            g = onp.radians(self.grain_deg)
+            flat = Extrusion(self.flat_outline(self.overlap), self.thickness, grain=(onp.cos(g), onp.sin(g)))
+            if len(_FLAT) >= _FLAT_SIZE:
+                del _FLAT[next(iter(_FLAT))]  # The one used longest ago
+        _FLAT[key] = flat  # Last: the newest
         return flat
 
     def developable_error(self) -> float:

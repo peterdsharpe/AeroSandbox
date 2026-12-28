@@ -418,11 +418,36 @@ def test_formed_sheet_follows_its_inputs_and_measures_its_twist():
         assert (error < 1e-12) if developable else (error > 1e-6)
 
 
-def test_structure_replacing_the_wings_needs_their_structure():
-    a = _sized_airplane(0.2)
-    w = a.wings[0].copy()
-    with pytest.raises(ValueError, match="structure"):
-        a.wings = [w]
+def test_structure_goes_with_its_wing():
+    mass = _sized_airplane(0.2).mass_properties().mass
+    kept = _sized_airplane(0.2)
+    kept.wings = kept.wings  # The same placed wing again: it keeps its structure
+    assert kept.mass_properties().mass == mass
+    placed = _sized_airplane(0.2)._placed()
+    placed.wings = placed.wings
+    assert placed.mass_properties().mass == mass
+    replaced = _sized_airplane(0.2)
+    wing = replaced.wings[0].copy()
+    wing.xsecs[0].chord = 0.3
+    replaced.wings = [wing]  # A new wing, without a structure of its own: the old one goes with the old wing
+    assert len(replaced.volumes) == 0
+    # A new wing with its own structure has that structure's mass, as a fresh airplane does
+    fresh = _sized_airplane(0.3)
+    renewed = _sized_airplane(0.2)
+    renewed.wings = [fresh.parts[0]]
+    assert renewed.mass_properties().mass == pytest.approx(fresh.mass_properties().mass, rel=1e-12)
+
+
+def test_structure_aeroelastic_analysis_runs():
+    """It sets the airplane's wings to the deformed ones: the structure goes with the old wing, and the lift is that
+    of the same airplane without a structure."""
+    options = dict(op_point=asb.OperatingPoint(velocity=20, alpha_deg=4), EI=50.0, GJ=20.0, axis_x_over_c=0.3,
+                   mass_per_length=0.2, mass_x_over_c=0.4)  # fmt: skip
+    result = asb.AeroelasticAnalysis(airplane=_sized_airplane(0.2), **options).run()
+    plain = _sized_airplane(0.2)
+    plain.parts[0].parts = []
+    assert 0.1 < result["CL"] < 1
+    assert result["CL"] == asb.AeroelasticAnalysis(airplane=plain, **options).run()["CL"]
 
 
 def test_structure_double_count_on_a_placed_airplane():
@@ -438,3 +463,72 @@ def test_structure_sheet_round_a_nose_sharper_than_its_offset():
     airplane = asb.Airplane(parts=[wing])
     for volume in airplane.volumes[::2]:
         assert _worst_outside(airplane.wings[0], volume) < 1e-5, volume.name
+
+
+def test_structure_full_skin_ends_where_its_stations_covers_meet():
+    """On a tapered wing, each station's skin ends at that station's meeting point, not at the narrowest's."""
+    wing = _wing(asb.Airfoil("naca2412"), chords=(0.25, 0.12))
+    structure = mfg.WingStructure(items=[mfg.Skin(THIN)])
+    wing.parts = [structure]
+    skin = asb.Airplane(parts=[wing]).volumes[0]
+    build = _Build(structure, wing)
+    for k, f in enumerate((0.0, 1.0)):
+        station = build.station(f)
+        end = onp.max(station.to_plane(skin.shape.sections[k])[:, 0])
+        meet = build.inner_polygon(station).bounds[2]
+        assert abs(end - meet) < 1e-4  # The mid-surface, t / 2 off the covers' inside, ends within 0.1 mm of it
+
+
+def test_formed_sheets_unroll_once(monkeypatch):
+    from aerosandbox.geometry.part_shapes import FormedSheet
+
+    airplane = _sized_airplane(0.2)
+    airplane.mass_properties()
+    calls = []
+    unrolled = FormedSheet._unrolled
+    monkeypatch.setattr(FormedSheet, "_unrolled", lambda self: calls.append(1) or unrolled(self))
+    airplane.mass_properties()  # Its placed copies of the sheets unrolled already
+    assert calls == []
+
+
+def test_structure_offsets_vectorized_and_insets_once(monkeypatch):
+    from aerosandbox.manufacturing.wing_structure import _offset
+
+    points = onp.asarray(asb.Airfoil("naca2412").coordinates)[:-1] * 0.2
+    middle = (points[:, 0] + onp.roll(points[:, 0], -1)) / 2
+    distances = onp.where(middle < 0.06, 1.6e-3, 0.8e-3)  # A D-box over a film: two covers, then one
+    steps = distances != onp.roll(distances, 1)
+
+    def by_vertex(p, d, closed, steps):  # Each vertex where the offset lines of its two edges meet
+        n = len(p)
+        segments = (onp.roll(p, -1, axis=0) - p) if closed else onp.diff(p, axis=0)
+        normals = onp.stack([-segments[:, 1], segments[:, 0]], 1) / onp.linalg.norm(segments, axis=1)[:, None]
+        out = []
+        for i in range(n):
+            if not closed and i in (0, n - 1):
+                e = 0 if i == 0 else n - 2
+                out.append(p[i] + d[e] * normals[e])
+                continue
+            a, b = (i - 1) % n, i
+            if steps is not None and steps[i]:
+                out += [p[i] + d[a] * normals[a], p[i] + d[b] * normals[b]]
+            else:
+                out.append(p[i] + onp.linalg.solve(onp.stack([normals[a], normals[b]]), [d[a], d[b]]))
+        return onp.array(out)
+
+    for closed, step in ((True, steps), (True, None), (False, None)):
+        expected = by_vertex(points, distances, closed, step)
+        got = _offset(points, distances[: len(points) - (not closed)], closed, step)
+        assert got.shape == expected.shape and onp.max(onp.abs(got - expected)) < 1e-12  # Cramer vs LU: rounding
+    # The covers' inside at a station is found once, also for each point on it
+    structure = mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3))])
+    build = _Build(structure, _wing(asb.Airfoil("naca2412")))
+    station = build.station(0.5)
+    build.on_cover(station, "upper", 0.25)
+    calls = []
+    inset = _Build.inset
+    monkeypatch.setattr(_Build, "inset", lambda self, *a, **k: calls.append(1) or inset(self, *a, **k))
+    for x in (0.1, 0.25, 0.6):
+        build.on_cover(station, "lower", x)
+    build.inner_polygon(station)
+    assert calls == []

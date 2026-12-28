@@ -19,6 +19,7 @@ from aerosandbox.geometry.parts import (
     _of_kind,
     _builds_volumes,
     _as_placed,
+    _source,
     _walk,
 )
 from aerosandbox.common import _make, _ReadOnlyList
@@ -250,17 +251,19 @@ class Airplane(AeroSandboxObject):
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
         others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
-        if issubclass(Wing, kind):
-            for part in others:
-                if _builds_volumes(part, Volume):
-                    raise ValueError(
-                        f"The airplane has a structure, '{part.name}' (`mfg.WingStructure`), on a wing: replacing the "
-                        "wings would leave it on the old one. Change the wing in `airplane.parts` (its structure follows "
-                        "it), or give the new wing its structure in its `parts`, and the airplane `parts=[...]`."
-                    )
-        self.parts = _editable(
-            [part for part in others if not isinstance(part, kind) and not _builds_volumes(part, kind)] + list(parts)
-        )
+        parts = list(parts)
+
+        def goes(part) -> bool:
+            """Whether a placed part goes: one of this kind, or one whose volumes are of it, or a structure (which goes
+            with its wing) whose wing is replaced: no new wing is that wing, placed and unchanged."""
+            if isinstance(part, kind) or _builds_volumes(part, kind):
+                return True
+            if not (issubclass(Wing, kind) and _builds_volumes(part, Volume)):
+                return False
+            wing = part._hangs_from()
+            return wing is None or not any(_is_read_only(new) and _source(new) is wing for new in parts)
+
+        self.parts = _editable([part for part in others if not goes(part)] + parts)
 
     @property
     def wings(self) -> tuple[Wing, ...]:
@@ -268,7 +271,9 @@ class Airplane(AeroSandboxObject):
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
         To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes.
+        children any more: all of its parts are placed in airplane axes. A wing's structure (`mfg.WingStructure`) goes
+        with its wing: it stays where a wing of this tuple is set again unchanged, and goes where the wing is replaced,
+        such as by an edited copy (give that its own structure in its `parts`).
         """
         return self._parts_of_kind(Wing)
 

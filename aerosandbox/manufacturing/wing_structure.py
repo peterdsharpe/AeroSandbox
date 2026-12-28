@@ -329,24 +329,48 @@ def _offset(points, distances, closed: bool = True, steps=None) -> onp.ndarray:
     d = onp.asarray(distances, dtype=float)
     n = _left_normals(p, closed)
     count = len(p)
-    out = []
-    for i in range(count):
-        before, after = (i - 1) % count if closed else i - 1, i if closed or i < count - 1 else -1
-        if before < 0:
-            out.append(p[i] + d[after] * n[after])
-            continue
-        if after < 0:
-            out.append(p[i] + d[before] * n[before])
-            continue
-        a, b = n[before], n[after]
-        determinant = a[0] * b[1] - a[1] * b[0]
-        if steps is not None and steps[i]:
-            out += [p[i] + d[before] * a, p[i] + d[after] * b]
-        elif abs(determinant) < 1e-12:
-            out.append(p[i] + (d[before] * a + d[after] * b) / 2)
-        else:  # Where the two offset lines meet
-            out.append(p[i] + onp.linalg.solve(onp.stack([a, b]), [d[before], d[after]]))
-    return onp.array(out)
+    index = onp.arange(count)
+    before = (index - 1) % count if closed else onp.maximum(index - 1, 0)
+    after = index if closed else onp.minimum(index, count - 2)
+    a, b, d_a, d_b = n[before], n[after], d[before][:, None], d[after][:, None]
+    if not closed:  # The ends: square to their own edges
+        a[0], d_a[0] = b[0], d_b[0]
+        b[-1], d_b[-1] = a[-1], d_a[-1]
+    determinant = (a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])[:, None]
+    parallel = onp.abs(determinant) < 1e-12
+    safe = onp.where(parallel, 1.0, determinant)
+    # Where the two offset lines a . v = d_a and b . v = d_b meet (Cramer's rule)
+    meet = onp.concatenate([d_a * b[:, 1:] - a[:, 1:] * d_b, a[:, :1] * d_b - b[:, :1] * d_a], axis=1) / safe
+    moved = p + onp.where(parallel, (d_a * a + d_b * b) / 2, meet)
+    if not closed:
+        moved[0], moved[-1] = p[0] + d_b[0] * b[0], p[-1] + d_a[-1] * a[-1]
+    step = onp.zeros(count, dtype=bool) if steps is None else onp.asarray(steps, dtype=bool).copy()
+    if not closed:
+        step[[0, -1]] = False
+    if not onp.any(step):
+        return moved
+    out = onp.empty((count + int(onp.sum(step)), 2))
+    first = index + onp.cumsum(step) - step  # Where each point's (first) offset point goes
+    out[first] = onp.where(step[:, None], p + d_a * a, moved)
+    out[first[step] + 1] = (p + d_b * b)[step]
+    return out
+
+
+def _ended(chain: onp.ndarray, xc: onp.ndarray, close: float) -> onp.ndarray:
+    """
+    An open polyline (n, 2) whose last points, at x/c `xc` rising to its end, end at x/c `close`: those beyond it move
+    onto the polyline's last piece before it, evenly, up to its point at `close`, so it keeps its points.
+    """
+    beyond = xc > close
+    if not beyond[-1] or beyond.all():
+        return chain
+    m = len(chain) - 1 - int(onp.argmax(~beyond[::-1]))  # The last point before `close`
+    s = (close - xc[m]) / (xc[m + 1] - xc[m])
+    end = chain[m] + s * (chain[m + 1] - chain[m])
+    out = chain.copy()
+    share = onp.linspace(0, 1, len(chain) - m)[1:, None]
+    out[m + 1 :] = (1 - share) * chain[m] + share * end
+    return out
 
 
 def _without_loops(chain: onp.ndarray) -> onp.ndarray:
@@ -420,6 +444,7 @@ class _Station:
     """The wing's section at a station, in its plane (u, v), with the skin's rulings there and its covers."""
 
     inner: Any = None  # The outline inside the covers, once found (see `_Build.inner_polygon()`)
+    inset: Any = None  # Its inset by the covers, once found (see `_Build._inset_of()`)
 
     def __init__(self, wing: "Wing", span_fraction: float, plane, xc: onp.ndarray):
         self.span_fraction = span_fraction
@@ -629,12 +654,19 @@ class _Build:
         import shapely
 
         if st.inner is None:
-            st.inner = _largest(shapely.make_valid(shapely.Polygon(self.inset(st)[0])))
+            st.inner = _largest(shapely.make_valid(shapely.Polygon(self._inset_of(st)[0])))
         return st.inner
+
+    def _inset_of(self, st: _Station):
+        """`inset(st)` with the covers' cuts only, once for each station."""
+        if st.inset is None:
+            st.inset = self.inset(st)
+        return st.inset
 
     def on_cover(self, st: _Station, side: str, x_over_c: float):
         """The point on the covers' inside at x/c on a side, the direction there (aft), and the inward normal."""
-        _, points, xc, sides, distances, _, _ = self.inset(st, [(side, x_over_c)])
+        # On the station's inset (the edge that holds x/c lies on the same line, cut there or not)
+        _, points, xc, sides, distances, _, _ = self._inset_of(st)
         n = _left_normals(points, True)
         m = len(points)
         for e in range(m):
@@ -759,13 +791,7 @@ class _Build:
             c = next(i for i, other in enumerate(kind) if other is cover)  # Its number among its kind
             for j, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
                 found = self._split_at((a + b) / 2, strictly=True)
-                # A cover to the trailing edge ends where the covers' insides meet there (at a sharp one), in the bay
-                close = min(self.inner_polygon(self.station(f)).bounds[2] / self.station(f).chord for f in (a, b))
-                stretches = [
-                    (name, kind, x0, min(x1, close) if x1 >= 1 else x1, moves)
-                    for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b))
-                ]
-                for name, kind, x0, x1, moves in stretches:
+                for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b)):
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     sections = [self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)]
                     shape = FormedSheet(onp.array(sections), _size(cover.stock, "thickness"), grain_deg=cover.grain_deg)
@@ -805,7 +831,15 @@ class _Build:
         lower = [i for i in _Station.chain("lower", len(xc), i_le, st.closed) if within[i]]
         chain = upper + lower[1:] if kind == "wrap" else (upper if kind == "upper" else lower)
         # Ring edge chain[k] joins chain[k] to chain[k + 1]; the ends move square to their own edges
-        return st.to_3d(_without_loops(_offset(points[chain], distances[chain[:-1]], closed=False)))
+        middle = _offset(points[chain], distances[chain[:-1]], closed=False)
+        if x1 >= 1:  # To the trailing edge: it ends where the covers' insides meet there, at this station
+            close = self.inner_polygon(st).bounds[2] / st.chord
+            at = clipped[chain]
+            if kind != "lower":  # The upper side's end comes first
+                middle[::-1] = _ended(middle[::-1], at[::-1], close)
+            if kind != "upper":
+                middle = _ended(middle, at, close)
+        return st.to_3d(_without_loops(middle))  # After the ends, so that only a fold round the nose is a loop
 
     def _edge_fractions(self, forward: bool) -> onp.ndarray:
         return self._paths(1.0) if forward else self._bays()
@@ -1011,6 +1045,9 @@ class _Build:
 ##### The structure
 
 
+# The wing that each `WingStructure` was last placed under, while both live: its id -> (weak references to it, the wing)
+_HUNG_FROM: dict[int, tuple] = {}
+
 # The structure that each `WingStructure` built last, while it lives: its id -> (a weak reference to it, the wing, the
 # items, the groups)
 _BUILT: dict[int, tuple] = {}
@@ -1077,6 +1114,9 @@ class WingStructure(AeroSandboxObject):
         new = _copy_without_tree(self)
         if hasattr(parent, "section_at"):
             _put(new, "_wing", _copy_without_tree(parent))
+            key = id(self)
+            reference = weakref.ref(self, lambda r: _HUNG_FROM.pop(key, None) if _HUNG_FROM.get(key, (None,))[0] is r else None)
+            _HUNG_FROM[key] = (reference, weakref.ref(parent))
         if pose is not None:
             _put(new, "_xyz", pose.xyz + 0.0)  # Not the array of a frame, which the user may change
             if pose.axes is not None:
@@ -1092,6 +1132,16 @@ class WingStructure(AeroSandboxObject):
             out.extend(self._placed_volumes())
             return
         _place(self._parts_in(parent), kind, self, pose, mirror, out)
+
+    def _hangs_from(self):
+        """The wing (as given) that this placed structure hangs from, or None if it is not known (as after `load()`)."""
+        from aerosandbox.geometry.parts import _source
+
+        given = _source(self)
+        entry = _HUNG_FROM.get(id(given))
+        if entry is None or entry[0]() is not given:
+            return None
+        return entry[1]()
 
     def _placed_volumes(self) -> list:
         """The volumes of a placed structure, in airplane axes, built now (or kept from the last build)."""
