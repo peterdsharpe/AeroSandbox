@@ -2,6 +2,7 @@ from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
+    _to_tree,
     _unexpected_arguments_error,
     _user_stacklevel,
 )
@@ -1125,7 +1126,7 @@ class Wing(AeroSandboxObject):
             name=f"Wing '{self.name}'",
             volume_moments=_loft_integrals_by_moments(  # From moments of the airfoils, which are numbers
                 coordinates, frames, stack_attribute(self.xsecs, "chord"), center_line[0]
-            ) if np.is_number(coordinates) else None,
+            ) if np.is_number(coordinates) and not (np.is_number(density) and np.all(density == 0)) else None,
         )
 
         if self.symmetric:
@@ -3184,6 +3185,31 @@ def _cached(key, compute: Callable):
     return value
 
 
+def _numbers_key(obj: AeroSandboxObject, visiting: frozenset = frozenset()) -> tuple | None:
+    """What an object is, if all its numbers are real numbers of NumPy's double precision or integers (not unknowns of an
+    `Opti`, tensors or traced), so that `_cached()` keeps what it gives exactly: its fixed parts (see `_to_tree()`) and the
+    bytes of its numbers, of the objects in it alike; None otherwise, also where its fixed parts can't be hashed (a set)
+    or it contains itself (`visiting`: the ids of the objects it is in)."""
+    if id(obj) in visiting:
+        return None
+    numbers, fixed = _to_tree(obj)
+    try:
+        hash(fixed)
+    except TypeError:
+        return None
+    keys = []
+    for x in numbers:
+        key = None
+        if isinstance(x, AeroSandboxObject):
+            key = _numbers_key(x, visiting | {id(obj)})
+        elif np.is_number(x) and ((x := onp.asarray(x)).dtype == onp.float64 or x.dtype.kind in "iu"):
+            key = (x.dtype.str, x.shape, x.tobytes())
+        if key is None:
+            return None
+        keys.append(key)
+    return fixed, tuple(keys)
+
+
 def _airfoil_key(airfoil) -> tuple | None:
     """What an airfoil's points depend on, if they are numbers (an `Airfoil`'s points, a `KulfanAirfoil`'s
     parameters); None otherwise."""
@@ -3651,8 +3677,8 @@ def _joined_outlines(coordinates: list, xs: list) -> list:
     values = [x if np.is_number(x) else np.known_value(x) for x in xs]
     if any(v is None for v in values):  # Unknowns of an `Opti`, or traced by JAX
         les, plans = hold(_join_plan, *xs, message="which points of the wing's different airfoils correspond")
-    else:
-        les, plans = _join_plan(*values)
+    else:  # Numbers: kept for the next calls, by their bytes
+        les, plans = _join_plan_of_bytes(tuple(onp.asarray(v, dtype=float).tobytes() for v in values))
     joined: list[list] = [[], []]
     for side, (sources, rows) in enumerate(plans):
         parts = []
@@ -3674,6 +3700,12 @@ def _joined_outlines(coordinates: list, xs: list) -> list:
                 np.concatenate([z[own[mine]], z_lo + (z_hi - z_lo) / (x_hi - x_lo) * (x_at - x_lo)])[order],
             ], axis=1))
     return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _join_plan_of_bytes(keys: tuple[bytes, ...]) -> tuple:
+    """`_join_plan()` of x/c that are numbers, from their bytes."""
+    return _join_plan(*(onp.frombuffer(key) for key in keys))
 
 
 def _join_plan(*values) -> tuple:
