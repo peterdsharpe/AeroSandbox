@@ -665,7 +665,7 @@ def test_stability_derivatives_of_array_operating_points():
 
 
 @pytest.mark.parametrize("library", ["numbers", "Opti", "torch", "torch.vmap", "jax"])
-def test_exact_stability_derivatives(library):
+def test_exact_stability_derivatives(library, request):
     """
     The stability derivatives are exact, by automatic differentiation in the library of the inputs: they equal central
     differences of `run()`, within the error of these.
@@ -687,8 +687,7 @@ def test_exact_stability_derivatives(library):
             key: np.get_value(value) for key, value in aero.items() if key[0] == "C"
         }
     elif library == "jax":
-        jax = pytest.importorskip("jax")
-        jax.config.update("jax_enable_x64", True)
+        jax = request.getfixturevalue("jax_with_double_precision")
         aero = analyze(alpha_deg=jax.numpy.array(4.0)).run_with_stability_derivatives()
     else:
         torch = pytest.importorskip("torch")

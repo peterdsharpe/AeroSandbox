@@ -35,3 +35,16 @@ def close_figures():
     yield
     if "matplotlib.pyplot" in sys.modules:
         sys.modules["matplotlib.pyplot"].close("all")
+
+
+@pytest.fixture
+def jax_with_double_precision():
+    """
+    JAX, in double precision until the test ends: its setting is global, so a test that left it on would change others.
+    `with jax.enable_x64(True)` is not always enough: JAX runs an `Opti` solver in another thread, which does not see that.
+    """
+    jax = pytest.importorskip("jax")
+    before = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    yield jax
+    jax.config.update("jax_enable_x64", before)

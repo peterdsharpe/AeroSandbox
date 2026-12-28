@@ -95,16 +95,6 @@ def test_integrators(method):
     assert gradients[0] == pytest.approx(gradients[1], rel=1e-5, abs=1e-6)
 
 
-@pytest.fixture
-def jax_with_double_precision():
-    """`with jax.enable_x64(True)` is not enough: JAX runs the solver in another thread, which does not see that."""
-    jax = pytest.importorskip("jax")
-    before = jax.config.jax_enable_x64
-    jax.config.update("jax_enable_x64", True)
-    yield jax
-    jax.config.update("jax_enable_x64", before)
-
-
 @pytest.mark.parametrize("function", FUNCTIONS)
 def test_jax(function, jax_with_double_precision):
     jax = jax_with_double_precision

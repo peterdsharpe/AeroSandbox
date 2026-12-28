@@ -711,10 +711,9 @@ def test_volume_and_mass_of_a_smooth_loft_are_those_of_the_curved_surface():
     assert abs(fuselage.subdivide_sections(4).volume() / fuselage.volume() - 1) > 1e-3  # Not that of the pieces
 
 
-def test_smooth_loft_behind_a_flat_nose():
+def test_smooth_loft_behind_a_flat_nose(jax_with_double_precision):
     """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, the same in every library."""
-    jax = pytest.importorskip("jax")
-    jax.config.update("jax_enable_x64", True)
+    jax = jax_with_double_precision
 
     def body(cap, length=2.0):
         return asb.Fuselage(
