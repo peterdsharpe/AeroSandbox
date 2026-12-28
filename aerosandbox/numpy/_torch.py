@@ -10,6 +10,7 @@ import torch._functorch.pyfunctorch
 
 from aerosandbox.numpy._dispatch import (
     JOINS,
+    _libraries,
     factorize,
     invalidate,
     library_of,
@@ -30,6 +31,12 @@ class Array(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, func, types, args=(), kwargs=None):
+        # `torch.compile()` ignores the `__getitem__()` of a subclass of tensors (ours is below) and runs PyTorch's, whose
+        # rules differ from NumPy's, as for `x[0, :, i]`; it sends it here, though. It sends no `__setitem__()` here, so
+        # `x[...] = new` follows PyTorch's rules under it. (Only then: without it, a plain tensor indexed by an `Array`
+        # comes here too, and keeps PyTorch's rules.)
+        if func is torch.Tensor.__getitem__ and _compiling():
+            return _getitem(*args)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
             with torch._C.DisableTorchFunctionSubclass():
@@ -60,6 +67,11 @@ class Array(torch.Tensor):
         return _call(function, args, kwargs)
 
 
+# Now, as `_unsolved.py` does for its own: else `torch.compile()` adds them while it traces, and compiles again on the
+# next call
+_libraries[torch.Tensor] = _libraries[Array] = "torch"
+
+
 def _wrap(result, args):
     """Turn the tensors in the result of an operation into `Array`. Its arguments give the precision of masks and indices."""
     if isinstance(result, (list, tuple)):
@@ -71,11 +83,22 @@ def _wrap(result, args):
     return result
 
 
+# True while `torch.compile` traces (it folds the call), so that `_apply()` leaves out what it cannot trace. Of PyTorch's
+# checks, this one costs least in eager mode; older versions of PyTorch lack it.
+_compiling = (
+    getattr(torch.compiler, "is_dynamo_compiling", None)
+    or getattr(torch.compiler, "is_compiling", None)
+    or (lambda: False)
+)
+
+
 def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
     result = function(*args, **kwargs)
-    if type(result) is torch.Tensor and not kwargs and result.is_floating_point():
+    # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
+    compiling = _compiling()
+    if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
         if isinstance(first, torch.Tensor) and first.is_floating_point():
@@ -89,7 +112,7 @@ def _apply(function, args, kwargs=None):
             args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
             result = function(*args, **kwargs)
     args = [*args, *kwargs.values()]
-    if type(result) is torch.Tensor and id(result) not in map(id, args):
+    if type(result) is torch.Tensor and not compiling and id(result) not in map(id, args):
         # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
         result.__class__ = Array
     return _wrap(result, args)
@@ -300,7 +323,10 @@ def _without_derivatives(x):
 
 
 def is_symbolic(x) -> bool:
-    return torch._C._functorch.is_batchedtensor(_without_derivatives(x))
+    # Not while `torch.compile()` traces, which cannot trace the functions of functorch (a graph break, and no whole graph
+    # with an index of tensors). `get_value()` then breaks the graph and gives the values, as without it. So under
+    # `torch.compile(torch.vmap(f))`, this does not see the batch: what needs values there raises an error.
+    return not _compiling() and torch._C._functorch.is_batchedtensor(_without_derivatives(x))
 
 
 def get_value(x) -> np.ndarray:
@@ -817,11 +843,28 @@ def call(path: str, *args, **kwargs):
     return _call(_function_at(path), args, kwargs)
 
 
-@functools.cache
+_names: dict[object, str] = {}
+
+
 def _name_of(function) -> str:
     """Return the name in the tables. Several of NumPy's names can mean the same function, such as `np.concat()`."""
-    is_linalg = "linalg" in getattr(function, "__module__", "")
-    return "linalg." * is_linalg + function.__name__.lstrip("_")
+    # A plain dict, not `functools.cache`: `torch.compile` reads a dict, but it cannot trace `str.lstrip()`
+    name = _names.get(function)
+    if name is None:
+        is_linalg = "linalg" in getattr(function, "__module__", "")
+        name = _names[function] = "linalg." * is_linalg + function.__name__.lstrip("_")
+    return name
+
+
+# Those of the tables now, which `torch.compile()` cannot add while it traces (on its first call in a new process). A
+# name that this NumPy lacks, such as `unstack` before NumPy 2.1, stays out, as it would without this.
+for _function in COMPOSITES:
+    _name_of(_function)
+for _path in _FUNCTIONS:
+    try:
+        _name_of(_function_at(_path))
+    except AttributeError:
+        pass
 
 
 def _call(function, args, kwargs):
