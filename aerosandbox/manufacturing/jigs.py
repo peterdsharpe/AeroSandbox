@@ -624,13 +624,18 @@ def _gauge(wing, structure, rails, f, k, datum_z, thickness, stock, tolerance_de
     u0, u1 = float(lower[0, 0]), float(lower[-1, 0])
     if rings:
         u0, u1 = min(float(onp.min(r[:, 0])) for r in rings), max(float(onp.max(r[:, 0])) for r in rings)
-    # Above the lowest edge: the region above each edge
+    # Above the lowest edge: the region above each edge; and where no piece of the rib is (between a rib's nose and tail,
+    # at a shear web), the region above the wing's lower surface
     above = [
         shapely.Polygon([p, q, (q[0], _BIG), (p[0], _BIG)])
         for uv in rings
         for p, q in zip(uv, onp.roll(uv, -1, axis=0))
         if p[0] != q[0]
     ]
+    if rings:
+        pieces_along = shapely.union_all([shapely.box(r[:, 0].min(), -_BIG, r[:, 0].max(), _BIG) for r in rings])
+        over_surface = shapely.make_valid(shapely.Polygon([*lower, (lower[-1, 0], _BIG), (lower[0, 0], _BIG)]))
+        above.append(over_surface.difference(pieces_along))
     body = shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, _BIG), (u0, _BIG)])
     # Below the rib's lowest edge, where it reads a rib (inside the wing's surface); else below the surface
     body = body.difference(shapely.union_all(above)) if above else body.intersection(surface)

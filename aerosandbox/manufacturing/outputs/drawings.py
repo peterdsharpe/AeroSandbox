@@ -87,6 +87,31 @@ def _git_hash() -> str:
         return ""
 
 
+def _software() -> str:
+    """
+    The title block's SOFTWARE field: "AeroSandbox 5.0.0", or for a development version (such as 5.0.0.dev0)
+    "AeroSandbox 5.0 (development)". The version is `aerosandbox.__version__`; where that is not known (AeroSandbox run
+    from its source folder, not installed), the one in the source folder's pyproject.toml.
+    """
+    import re
+
+    import aerosandbox
+
+    version = str(aerosandbox.__version__)
+    if version == "unknown":
+        try:
+            import tomllib
+
+            with open(Path(aerosandbox.__file__).parents[1] / "pyproject.toml", "rb") as file:
+                version = str(tomllib.load(file)["project"]["version"])
+        except (OSError, KeyError, ValueError):
+            return "AeroSandbox (version unknown)"
+    found = re.match(r"(\d+)\.(\d+)", version)
+    if found is not None and "dev" in version:
+        return f"AeroSandbox {found[1]}.{found[2]} (development)"
+    return f"AeroSandbox {version}"
+
+
 def _numbers(value: Any, what: str, ndim: int) -> onp.ndarray:
     """
     `value` as a NumPy array of floats with `ndim` axes; the error of `numbers_only()` if it holds optimization
@@ -136,9 +161,7 @@ class TitleBlock:
 
     def __post_init__(self) -> None:
         if not self.software:
-            import aerosandbox
-
-            self.software = f"AeroSandbox {aerosandbox.__version__}"
+            self.software = _software()
 
     @property
     def size(self) -> tuple[float, float]:
@@ -836,7 +859,7 @@ class ThreeView:
             base = top([lo[0], 0, 0])[1] - 7.0 if front_wing else top([le[:, 0].min(), 0, 0])[1] - 6.0
             y_root = 0.0 if wing.symmetric else float(le[int(onp.argmin(onp.abs(le[:, 1]))), 1])
             sheet.dimension(top([mac_le[0], y_root, 0]), top([mac_le[0], mac_le[1], 0]), base,
-                            f"{abs(mac_le[1] - y_root) * 1000:.1f} {name} MAC", "x")
+                            f"{name} MAC at y = {abs(mac_le[1] - y_root) * 1000:.1f}", "x")
             top.dimensions.append(Dimension(f"{name}: MAC station", mm(abs(mac_le[1] - y_root)), "mm",
                                             f"Wing '{name}': y of the MAC from its root", "top"))
 
@@ -1107,8 +1130,9 @@ class _Tiles:
 
     def sheets(self, draw: Any) -> list[tuple[Sheet, list]]:
         """
-        Draw on the sheets: `draw(sheet, shift)` draws the whole drawing moved by `shift` (2,) [mm]; each window shows
-        its part. Returns each sheet with its windows: (shift, window (x0, x1, y0, y1)).
+        Draw on the sheets: `draw(sheet, shift, marks)` draws the whole drawing moved by `shift` (2,) [mm], its texts
+        clear of the boxes (x0, x1, y0, y1) [mm] `marks` of the registration marks; each window shows its part. Returns
+        each sheet with its windows: (shift, window (x0, x1, y0, y1)).
         """
         x0, y0, x1, y1 = self.extent
         probe = Sheet(self.paper or self.package.paper)
@@ -1123,9 +1147,11 @@ class _Tiles:
         ny = 1 if h_draw <= h_window else int(onp.ceil((h_draw - _OVERLAP) / (h_window - _OVERLAP)))
         w_window = min(w_draw, width)
         step = (w_window - _OVERLAP if nx > 1 else w_window, h_window - _OVERLAP if ny > 1 else h_window)
+        marks = self._marks(nx, ny, step, w_window, h_window)
         per_sheet = max(int((height + 4.0) // (h_window + name_room + 4.0)), 1)
         windows = [(i, j) for j in range(ny) for i in range(nx)]
         out = []
+        r = _REGISTRATION / 2 + 0.5
         for start in range(0, len(windows), per_sheet):
             sheet = Sheet(self.paper or self.package.paper, title=self.title, design_id=self.package.design_id)
             placed = []
@@ -1136,8 +1162,10 @@ class _Tiles:
                 # The drawing's point (x0 + i step, y1 - j step) at the window's upper left corner
                 shift = onp.array([wx0 - (x0 + i * step[0]), wy1 - (y1 - j * step[1])])
                 before = set(sheet.ax.get_children())
-                draw(sheet, shift)
-                self._registration(sheet, shift, step, nx, ny)
+                draw(sheet, shift, [(x - r, x + r, y - r, y + r) for x, y in marks + shift])
+                for c in marks + shift:
+                    sheet.line([c - [_REGISTRATION / 2, 0], c + [_REGISTRATION / 2, 0]], color=_INK, lw=_THIN, zorder=30)
+                    sheet.line([c - [0, _REGISTRATION / 2], c + [0, _REGISTRATION / 2]], color=_INK, lw=_THIN, zorder=30)
                 self._clip(sheet, before, window)
                 n = start + k + 1
                 name = f"TILE {n} OF {len(windows)}, COLUMN {i + 1}, ROW {j + 1}" if len(windows) > 1 else ""
@@ -1148,20 +1176,21 @@ class _Tiles:
             out.append((sheet, placed))
         return out
 
-    def _registration(self, sheet: Sheet, shift: onp.ndarray, step: tuple[float, float], nx: int, ny: int) -> None:
-        if nx == 1 and ny == 1:
-            return
+    def _marks(self, nx: int, ny: int, step: tuple[float, float], w_window: float, h_window: float) -> onp.ndarray:
+        """
+        The registration marks' centers in the drawing (n, 2) [mm]: two in the middle of each overlap of two windows,
+        `_OVERLAP / 2` from its ends, so that both windows show them whole.
+        """
         x0, _, _, y1 = self.extent
-        for i in range(nx + 1):
-            for j in range(ny + 1):
-                for di in (0.0, _OVERLAP):
-                    for dj in (0.0, _OVERLAP):
-                        c = onp.array([x0 + i * step[0] + di, y1 - j * step[1] - dj]) + shift
-                        if (di and i == nx) or (dj and j == ny):
-                            continue
-                        r = _REGISTRATION / 2
-                        sheet.line([c - [r, 0], c + [r, 0]], color=_INK, lw=_THIN, zorder=30)
-                        sheet.line([c - [0, r], c + [0, r]], color=_INK, lw=_THIN, zorder=30)
+        half = _OVERLAP / 2
+        points = []
+        for i in range(1, nx):  # Between columns i - 1 and i
+            for j in range(ny):
+                points += [(x0 + i * step[0] + half, y1 - j * step[1] - d) for d in (half, h_window - half)]
+        for j in range(1, ny):  # Between rows j - 1 and j
+            for i in range(nx):
+                points += [(x0 + i * step[0] + d, y1 - j * step[1] - half) for d in (half, w_window - half)]
+        return onp.array(sorted(set(points)), dtype=float).reshape(-1, 2)
 
     @staticmethod
     def _clip(sheet: Sheet, before: set, window: tuple[float, ...]) -> None:
@@ -1381,10 +1410,14 @@ class PartsAtScale:
                 title = f"{what}S AT {_scale_text(self.scale)}, {stock.name.upper()}"
                 tiles = _Tiles((0.0, 0.0, length, width), title, package, self.paper)
 
-                def draw(sheet: Sheet, shift: onp.ndarray, stock_sheet=stock_sheet, length=length, width=width) -> None:
-                    self._draw(sheet, shift, stock_sheet, length, width, k)
+                keyed: list[tuple[int, str]] = []
 
-                for sheet, windows in tiles.sheets(draw):
+                def draw(sheet: Sheet, shift: onp.ndarray, marks: list, stock_sheet=stock_sheet, length=length,
+                         width=width, keyed=keyed) -> None:
+                    keyed[:] = self._draw(sheet, shift, marks, stock_sheet, length, width, k)
+
+                tiled = tiles.sheets(draw)
+                for sheet, windows in tiled:
                     sheet.scale = sheet.title_block.scale = _scale_text(self.scale)
                     for shift, window in windows:
                         for part in stock_sheet.parts:
@@ -1393,9 +1426,12 @@ class PartsAtScale:
                                 self.drawn.append((len(out), part.name, ring, window))
                     grain = "" if stock.grain is None else f" GRAIN ALONG THE SHEET'S {stock.grain.upper()}, AS ARROWS."
                     left, bottom = sheet.content[0], sheet.content[1]
-                    sheet.text((left, bottom - 2.0), f"STOCK SHEET {s + 1} OF {len(nested)}, {length:.1f} x {width:.1f} mm AS SOLD; PARTS AS NESTED "
-                               f"BY mfg.nest() WITH A {self.gap * 1000:g} mm GAP.{grain}", size=_TABLE_FONT, va="top")
+                    sheet.text((left, bottom - 2.0), f"STOCK SHEET {s + 1} OF {len(nested)}, {length:.1f} x {width:.1f} "
+                               f"mm AS SOLD; PARTS AS NESTED BY mfg.nest() WITH A {self.gap * 1000:g} mm GAP.{grain}",
+                               size=_TABLE_FONT, va="top")
                     out.append(sheet)
+                if keyed:
+                    out += self._key(package, tiled[-1], keyed, title, s, len(nested))
                 for part in stock_sheet.parts:
                     shape = part.shape
                     size = onp.ptp(onp.asarray(shape.outline, dtype=float), axis=0) * 1000
@@ -1405,42 +1441,87 @@ class PartsAtScale:
                                                      f"the outline of '{part.name}' along its v", "parts"))
         return out
 
+    def _key(self, package: DrawingPackage, last: tuple[Sheet, list], keyed: list[tuple[int, str]], title: str,
+             s: int, n: int) -> list[Sheet]:
+        """The key of the parts numbered on a stock sheet's tiles: below the last tile's windows, or on a sheet of its own."""
+        size = _TABLE_FONT
+        rows = [f"{number:>3}  {name}" for number, name in keyed]
+        sheet, windows = last
+        left, bottom, right, _ = sheet.content
+        column = (max(len(r) for r in rows) + 4) * _CHAR * size / _FONT_SIZE
+        columns = max(int((right - left) // column), 1)
+        height = (int(onp.ceil(len(rows) / columns)) + 1) * _LINE * size / _FONT_SIZE
+        top = min(w[2] for _, w in windows) - 5.0
+        new = []
+        if top - height < bottom:
+            sheet = Sheet(self.paper or package.paper, title=title, design_id=package.design_id)
+            sheet.scale = sheet.title_block.scale = _scale_text(self.scale)
+            top = sheet.content[3]
+            new.append(sheet)
+        room = _Room(sheet)
+        per = int(onp.ceil(len(rows) / columns))
+        for c in range(columns):
+            chunk = rows[c * per : (c + 1) * per]
+            if chunk:
+                room.table((left + c * column, top), chunk,
+                           title=f"KEY OF STOCK SHEET {s + 1} OF {n} (PARTS TOO SMALL FOR THEIR NAMES)" if c == 0 else " ")
+        return new
+
     @staticmethod
-    def _draw(sheet: Sheet, shift: onp.ndarray, stock_sheet: Any, length: float, width: float, k: float) -> None:
+    def _draw(sheet: Sheet, shift: onp.ndarray, marks: list, stock_sheet: Any, length: float, width: float,
+              k: float) -> list[tuple[int, str]]:
+        """Draw a stock sheet's parts moved by `shift`, their texts clear of `marks`; returns the parts numbered."""
         import shapely
         from shapely.ops import polylabel
 
         sheet.rectangle(shift, shift + [length, width], color=_DIM)
         room = _Room(sheet, (-1e9, -1e9, 1e9, 1e9))
+        room.boxes += list(marks)
         for part in stock_sheet.parts:
             for ring in [part.outline, *part.holes]:
                 points = k * ring + shift
                 sheet.line(onp.concatenate([points, points[:1]]), lw=_THIN)
             for mark in part.marks:
                 sheet.line(k * mark + shift, color=_DIM, lw=_THIN)
-        for part in stock_sheet.parts:
+        keyed = []
+        for number, part in enumerate(stock_sheet.parts, start=1):
             polygon = shapely.Polygon(k * part.outline + shift, [k * h + shift for h in part.holes])
             inner = polygon.buffer(-0.6)
-            label = part.name
             spot = polygon.point_on_surface() if inner.is_empty else polylabel(inner, tolerance=0.2)
-            for size in (_TABLE_FONT, 4.5):
-                box = _box((spot.x, spot.y), label, size, "center", "center")
-                if inner.contains(shapely.box(box[0], box[2], box[1], box[3])):
-                    sheet.text((spot.x, spot.y), label, size=size, ha="center", va="center")
-                    room.boxes.append(box)
+            places = [(spot.x + dx, spot.y + dy) for dy in (0.0, -3.0, 3.0) for dx in (0.0, -6.0, 6.0, -12.0, 12.0)]
+            placed = None
+            for label, size in ((part.name, _TABLE_FONT), (part.name, 4.5), (str(number), 4.5)):
+                for xy in places:
+                    box = _box(xy, label, size, "center", "center")
+                    if inner.contains(shapely.box(box[0], box[2], box[1], box[3])) and room.free(box):
+                        sheet.text(xy, label, size=size, ha="center", va="center")
+                        room.boxes.append(box)
+                        placed = (label, xy)
+                        break
+                if placed is not None:
                     break
+            if placed is None or placed[0] != part.name:
+                keyed.append((number, part.name))
+            if placed is None:  # Not even its number fits inside: beside it, with a leader
+                c = onp.array([spot.x, spot.y])
+                room.text([c + [dx, dy] for dy in (4.0, -4.0, 8.0, -8.0) for dx in (0.0, 5.0, -5.0)], str(number),
+                          size=4.5, leader=lambda xy, c=c: onp.array([c, xy]))
+            center = onp.array(placed[1]) if placed is not None else onp.array([spot.x, spot.y])
             grain = onp.asarray(part.grain, dtype=float)
             if onp.linalg.norm(grain) > 0:
                 grain = grain / onp.linalg.norm(grain)
                 arrow = min(10.0, 0.6 * float(onp.sqrt(max(polygon.area, 0.0))))
-                for c in [onp.array([spot.x, spot.y]) - [0, s] for s in (2.5, -2.5, 4.0, -4.0)]:
+                for c in [center - [0, s] for s in (2.5, -2.5, 4.0, -4.0, 6.0, -6.0)]:
                     a, b = c - grain * arrow / 2, c + grain * arrow / 2
                     if arrow > 3 and inner.contains(shapely.LineString([a, b]).buffer(1.0)) and room.free(
                             (min(a[0], b[0]) - 1, max(a[0], b[0]) + 1, min(a[1], b[1]) - 1, max(a[1], b[1]) + 1)):
                         sheet.line([a, b], color=_DIM, lw=_THIN)
                         sheet._arrowhead(b, grain)
                         sheet._arrowhead(a, -grain)
+                        room.boxes.append((min(a[0], b[0]) - 1, max(a[0], b[0]) + 1, min(a[1], b[1]) - 1,
+                                           max(a[1], b[1]) + 1))
                         break
+        return keyed
 
 
 def _slice(points: onp.ndarray, faces: onp.ndarray, origin: onp.ndarray, axes: onp.ndarray) -> Any:
@@ -1788,10 +1869,20 @@ def _wrapped(lines: Sequence[str], width: int) -> list[str]:
     return [w for line in lines for w in (textwrap.wrap(line, width, subsequent_indent="    ") or [""])]
 
 
+def _kind(part: str) -> str:
+    """The kind of a finding's part: its name without numbers and " (mirror)", such as "rib tail" for "rib 3 tail"."""
+    import re
+
+    sides = part.replace(" (mirror)", "").split(" / ")
+    return " / ".join(re.sub(r"\s+", " ", re.sub(r"\b\d+(\.\d+)*\b", "", side)).strip() or side for side in sides)
+
+
 class Notes:
     """
-    The notes of a design: the `Finding`s of `mfg.check()` (each part, what failed and by how much, such as a thickened
-    trailing edge), the checks that did not run, and any notes of your own, on as many sheets as they take.
+    The notes of a design: any notes of your own; the `Finding`s of `mfg.check()` in groups, one line each (the check,
+    the kind of part, such as "rib tail" for the parts "rib 1 tail", "rib 2 tail (mirror)", ..., how many, and the worst
+    amount and where), then each finding in a table under its group (part, amount, what failed); and the checks that
+    did not run, on as many sheets as they take. The groups are kept as data in `groups`.
 
     Parameters
     ----------
@@ -1805,6 +1896,7 @@ class Notes:
         self.findings = findings
         self.notes = list(notes)
         self.paper = paper
+        self.groups: list[dict[str, Any]] = []
 
     def sheets(self, package: DrawingPackage) -> list[Sheet]:
         findings = self.findings
@@ -1815,17 +1907,42 @@ class Notes:
                 raise ValueError("Give `Notes` its findings, or the package an airplane to check.")
             findings = check(package.airplane)
         self.findings = findings
-        lines = [f"{i + 1}. {note}" for i, note in enumerate(self.notes)]
-        if findings:
-            lines.append(f"mfg.check() FOUND {len(findings)}:")
-            lines += [f"- {finding}" for finding in findings]
-        else:
-            lines.append("mfg.check() FOUND NO PROBLEMS.")
-        lines += [f"NOT CHECKED: {why}" for why in getattr(findings, "skipped", [])]
+        import textwrap
+
+        grouped: dict[tuple[str, str], list] = {}
+        for finding in findings:
+            grouped.setdefault((finding.check, _kind(finding.part)), []).append(finding)
+        self.groups = []
+        for (check, kind), members in grouped.items():
+            worst = max(members, key=lambda x: abs(x.amount))
+            self.groups.append({"check": check, "kind": kind, "count": len(members), "worst": worst.amount,
+                                "unit": worst.unit, "part": worst.part, "findings": members})
         probe = Sheet(self.paper or package.paper)
         width = int((probe.content[2] - probe.content[0]) / (_CHAR * _TABLE_FONT / _FONT_SIZE)) - 2
         probe.close()
-        return _paged(package, "NOTES", [""], [[line] for line in _wrapped(lines, width)], self.paper)
+        lines = [f"{i + 1}. {note}" for i, note in enumerate(self.notes)]
+        if self.notes:
+            lines.append("")
+        if not findings:
+            lines.append("mfg.check() FOUND NO PROBLEMS.")
+        else:
+            lines.append(f"mfg.check() FOUND {len(findings)}, IN {len(self.groups)} GROUPS (DETAILS BELOW):")
+            for k, g in enumerate(self.groups):
+                lines.append(f"{k + 1}. {g['check'].upper()}, {g['kind']}: {g['count']} "
+                             f"{'PART' if g['count'] == 1 else 'PARTS'}; WORST {g['worst']:.3f} {g['unit']}, {g['part']}")
+        lines += [f"NOT CHECKED: {why}" for why in getattr(findings, "skipped", [])]
+        lines = _wrapped(lines, width)
+        if findings:
+            name_width = max(len(x.part) for x in findings)
+            lines += ["", "DETAILS", f"{'PART'.ljust(name_width)}  {'AMOUNT':>10}  {'UNIT':<5}  WHAT"]
+            indent = name_width + 21
+            for k, g in enumerate(self.groups):
+                lines.append(f"{k + 1}. {g['check'].upper()}, {g['kind']}:")
+                for x in g["findings"]:
+                    head = f"{x.part.ljust(name_width)}  {x.amount:>10.3f}  {x.unit:<5}  "
+                    what = textwrap.wrap(x.what, max(width - indent, 20)) or [""]
+                    lines += [head + what[0], *[" " * indent + w for w in what[1:]]]
+        return _paged(package, "NOTES", [""], [[line] for line in lines], self.paper)
 
 
 class BoardPlan:
@@ -1872,9 +1989,10 @@ class BoardPlan:
                                              "mm", f"the outline of '{rail.name}': its longer extent", "board"))
         rails = [v for v in plates if v.group == "rail"]
 
-        def draw(sheet: Sheet, shift: onp.ndarray) -> None:
+        def draw(sheet: Sheet, shift: onp.ndarray, marks: list) -> None:
             moved = _plan_view(1, shift)
             room = _Room(sheet, (-1e9, -1e9, 1e9, 1e9))
+            room.boxes += list(marks)
             for volume in ribs:
                 face = moved(_faces(volume)[0])
                 sheet.line(face, color=_DIM, lw=_THIN, zorder=4)

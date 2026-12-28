@@ -218,7 +218,7 @@ def structured_glider() -> asb.Airplane:
 def glider_package(airplane: asb.Airplane | None = None) -> tuple[mfg.DrawingPackage, dict]:
     """The full package of the glider: every kind of sheet, as `DrawingPackage.add()` takes them."""
     airplane = structured_glider() if airplane is None else airplane
-    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[1 / 12, 0.75])
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[1 / 12, 0.75], gauges_at=[0, 1])
     sources = {
         "three-view": mfg.ThreeView(),
         "plan": mfg.WingPlan("Wing"),
@@ -393,7 +393,7 @@ def test_bill_of_materials_and_mass_tables(drawn):
     notes = sources["notes"]
     assert isinstance(notes.findings, mfg.Findings)
     for finding in notes.findings:
-        assert str(finding)[:40] in texts
+        assert finding.part in texts and finding.what[:30] in texts
 
 
 def test_notes_list_given_findings():
@@ -420,3 +420,59 @@ def test_draw_three_view_both_styles():
         airplane.draw_three_view(axs=axs, show=False)
     with pytest.raises(ValueError, match="style"):
         airplane.draw_three_view(style="pencil", show=False)  # ty: ignore[invalid-argument-type]
+
+
+def test_package_has_gauges_registration_marks_clear_of_texts_and_every_part_named_or_keyed(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    assert [g.name for g in drawn["jigs"].gauges] == ["incidence gauge 1", "incidence gauge 2"]
+    board = package.sheets[sum(list(counts.values())[:5]) : sum(list(counts.values())[:6])]
+    assert any(t.get_text().startswith("incidence gauge") for s in board for t in s.ax.texts if t.get_visible())
+    marks = 0
+    for i, sheet in enumerate(package.sheets):
+        crosses = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() == 30]
+        marks += len(crosses)
+        for text, box in _text_boxes(sheet):
+            for segment in crosses:
+                p = onp.linspace(segment[0], segment[-1], 50)
+                inside = (box[0, 0] < p[:, 0]) & (p[:, 0] < box[1, 0]) & (box[0, 1] < p[:, 1]) & (p[:, 1] < box[1, 1])
+                assert not inside.any(), (i + 1, text)
+    assert marks > 0
+    # Each rib on the 1:1 sheets: named on it, or numbered with its name in the key
+    ribs = package.sheets[sum(list(counts.values())[:4]) : sum(list(counts.values())[:5])]
+    texts = {t.get_text() for s in ribs for t in s.ax.texts if t.get_visible()}
+    keyed = {m[2] for t in texts if (m := re.fullmatch(r"\s*(\d+)  (.+)", t))}
+    for name in {name for _, name, _, _ in drawn["sources"]["ribs"].drawn}:
+        assert name in texts or name in keyed, name
+    # Sheet 1: what the MAC stations measure
+    assert sum("MAC at y = " in t.get_text() for t in package.sheets[0].ax.texts) == 2
+
+
+def test_notes_group_findings_by_check_and_kind_of_part():
+    findings = [mfg.Finding(f"rib {i} tail{m}", "inside the skin", f"it reaches {a:.3f} mm out", a, "mm")
+                for i, a in [(1, 21.1), (2, 26.8), (7, 55.4)] for m in ("", " (mirror)")]
+    findings.append(mfg.Finding("spar cap 1 upper layer 1.1 / skin 1.1 plank 1", "interference", "overlap", 221.2, "mm^3"))
+    package = mfg.DrawingPackage(name="Notes", design_id="")
+    sheets = package.add(source := mfg.Notes(findings=findings))
+    assert [(g["check"], g["kind"], g["count"], g["worst"], g["part"]) for g in source.groups] == [
+        ("inside the skin", "rib tail", 6, 55.4, "rib 7 tail"),
+        ("interference", "spar cap upper layer / skin plank", 1, 221.2, "spar cap 1 upper layer 1.1 / skin 1.1 plank 1"),
+    ]
+    texts = [t.get_text() for s in sheets for t in s.ax.texts]
+    assert any(t.startswith("1. INSIDE THE SKIN, rib tail: 6 PARTS; WORST 55.400 mm, rib 7 tail") for t in texts)
+    assert "DETAILS" in texts and sum("it reaches" in t for t in texts) == 6
+    package.close()
+
+
+@pytest.mark.parametrize("version, software", [
+    ("5.0.0.dev0", "AeroSandbox 5.0 (development)"), ("5.0.0", "AeroSandbox 5.0.0"), ("5.1.0rc1", "AeroSandbox 5.1.0rc1"),
+])  # fmt: skip
+def test_title_block_names_the_version(monkeypatch, version, software):
+    monkeypatch.setattr(asb, "__version__", version, raising=False)
+    assert mfg.TitleBlock().software == software
+
+
+def test_title_block_version_of_a_source_folder(monkeypatch):
+    """Run from its source folder (not installed), its version is pyproject.toml's, never "unknown"."""
+    monkeypatch.setattr(asb, "__version__", "unknown", raising=False)
+    software = mfg.TitleBlock().software
+    assert "unknown" not in software and software.startswith("AeroSandbox 5.")
