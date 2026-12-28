@@ -13,7 +13,8 @@ def _airplane() -> asb.Airplane:
     """A symmetric wing with two ribs and a spar cap of each side, a servo bought by mass, and a printed mount."""
     balsa, carbon = mfg.STOCKS["balsa sheet 1/16 in, medium"], mfg.STOCKS["carbon strip 0.3 x 3 mm"]
     foil = asb.Airfoil("naca2412")
-    outline = foil.coordinates * 0.2
+    outline = onp.asarray(foil.coordinates) * 0.2
+    assert balsa.thickness is not None and carbon.thickness is not None and carbon.width is not None
     ribs = [
         asb.Volume(name=f"rib_{i}", group="rib", stock=balsa, shape=asb.Extrusion(outline, thickness=balsa.thickness),
                    frame=asb.Frame(xyz=[0, y, 0], axis="x", angle_deg=90))
@@ -85,7 +86,9 @@ def test_export_step_round_trip(tmp_path):
     assert adaptive_volume(shape, 1e-7) > 0
     from matplotlib.colors import to_rgba
 
-    assert onp.allclose(color.toTuple(), to_rgba(mfg.STOCKS["balsa sheet 1/16 in, medium"].color), atol=1e-3)
+    balsa_color = mfg.STOCKS["balsa sheet 1/16 in, medium"].color
+    assert color is not None and isinstance(balsa_color, str)
+    assert onp.allclose(color.toTuple(), to_rgba(balsa_color), atol=1e-3)
     # The faceted wing is AeroSandbox's own loft
     assert adaptive_volume(names["Wing"][0], 1e-7) == pytest.approx(airplane.wings[0].volume() / 2 * 1e9, rel=1e-6)
 
@@ -95,7 +98,8 @@ def test_export_stl(tmp_path):
     trimesh = pytest.importorskip("trimesh")
     files = mfg.export_stl(_airplane(), tmp_path, group="rib", as_printed=True, tolerance_mm=0.01)
     assert sorted(f.name for f in files) == ["rib_0.stl", "rib_0_mirror.stl", "rib_1.stl", "rib_1_mirror.stl"]
-    mesh = trimesh.load(files[0])
+    mesh = trimesh.load_mesh(files[0])
+    assert isinstance(mesh, trimesh.Trimesh)
     assert mesh.is_watertight and mesh.volume > 0
     rib = _airplane().parts[0].parts[0]
     assert mesh.volume == pytest.approx(rib.volume() * 1e9, rel=1e-7)  # A prism, in an STL file's float32

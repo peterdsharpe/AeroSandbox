@@ -419,7 +419,7 @@ class BRep(AeroSandboxObject):
             self.shape.isSame(other.shape) or _brep_text(self.shape) == _brep_text(other.shape)
         )
 
-    __hash__ = None  # ty: ignore[invalid-assignment]
+    __hash__ = None
 
     def _properties(self):
         from OCP.BRepGProp import BRepGProp  # ty: ignore[missing-module-member]

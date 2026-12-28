@@ -100,6 +100,7 @@ def test_mirror_twins_and_stock():
     import aerosandbox.manufacturing as mfg
 
     balsa = mfg.STOCKS["balsa sheet 1/16 in, medium"]
+    assert balsa.thickness is not None
     rib = asb.Volume(name="rib", group="rib", stock=balsa, symmetric=True,
                      frame=asb.Frame(xyz=[0.1, 0.3, 0], axis="x", angle_deg=90),
                      shape=asb.Extrusion(OUTLINE, thickness=balsa.thickness, holes=[HOLE]))  # fmt: skip
