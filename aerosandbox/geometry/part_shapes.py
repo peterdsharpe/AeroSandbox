@@ -490,11 +490,30 @@ def _tessellation(shape: "cq.Shape", tolerance: float, angular_tolerance: float 
     triangles of each face, with the points that faces share (and those on a seam) joined, and the triangles of no area
     (at the poles of a sphere) left out.
     """
+    from OCP.BRep import BRep_Tool  # ty: ignore[missing-module-member]
     from OCP.BRepMesh import BRepMesh_IncrementalMesh  # ty: ignore[missing-module-member]
+    from OCP.TopAbs import TopAbs_REVERSED  # ty: ignore[missing-module-member]
+    from OCP.TopLoc import TopLoc_Location  # ty: ignore[missing-module-member]
 
-    BRepMesh_IncrementalMesh(shape.wrapped, tolerance, False, angular_tolerance)  # Absolute (`tessellate()`: relative)
-    vertices, triangles = shape.tessellate(tolerance, angular_tolerance)
-    points = onp.array([[v.x, v.y, v.z] for v in vertices])
+    # Meshed once, with an absolute deflection (`Shape.tessellate()` would mesh again, relative to the size). OpenCASCADE
+    # bounds the deflection at the triangles' edges and nodes; their middles lie up to 1.7 times as far (measured on a
+    # sphere's poles), so it is asked for half the tolerance.
+    BRepMesh_IncrementalMesh(shape.wrapped, tolerance / 2, False, angular_tolerance)
+    all_points, all_triangles = [], []
+    offset = 0
+    for face in shape.Faces():
+        location = TopLoc_Location()
+        triangulation = BRep_Tool.Triangulation_s(face.wrapped, location)
+        if triangulation is None:
+            continue
+        transformation = location.Transformation()
+        nodes = (triangulation.Node(i).Transformed(transformation) for i in range(1, triangulation.NbNodes() + 1))
+        all_points.append(onp.array([[p.X(), p.Y(), p.Z()] for p in nodes]))
+        order = (1, 3, 2) if face.wrapped.Orientation() == TopAbs_REVERSED else (1, 2, 3)
+        triangles = (triangulation.Triangle(i) for i in range(1, triangulation.NbTriangles() + 1))
+        all_triangles.append(onp.array([[t.Value(k) for k in order] for t in triangles]) - 1 + offset)
+        offset += len(all_points[-1])
+    points, triangles = onp.concatenate(all_points), onp.concatenate(all_triangles)
     size = onp.max(onp.ptp(points, axis=0))
     _, first, index = onp.unique(onp.round(points / size, 10), axis=0, return_index=True, return_inverse=True)
     faces = first[index.ravel()][onp.asarray(triangles, dtype=int)]

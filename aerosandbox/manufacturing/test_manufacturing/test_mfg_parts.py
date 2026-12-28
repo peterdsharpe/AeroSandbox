@@ -111,8 +111,7 @@ def test_export_stl(tmp_path):
     ball = asb.Airplane(parts=[asb.Volume(name="ball", shape=asb.Ellipsoid([0.03, 0.02, 0.01]))])
     mesh = trimesh.load_mesh(mfg.export_stl(ball, tmp_path / "ball", tolerance_mm=0.01)[0])
     assert isinstance(mesh, trimesh.Trimesh) and mesh.is_watertight
-    # (OpenCASCADE meshes the B-splines of a stretched sphere more coarsely than `tolerance_mm`: 0.7% less volume)
-    assert mesh.volume == pytest.approx(4 / 3 * onp.pi * 6e-6 * 1e9, rel=1e-2)
+    assert mesh.volume == pytest.approx(4 / 3 * onp.pi * 6e-6 * 1e9, rel=1e-3)
 
 
 def test_numbers_only(tmp_path):
@@ -154,3 +153,29 @@ def test_brep_of_every_shape():
         mass_properties = placed.mass_properties()
         center = asb.BRep(solid)._centroid() / 1000
         assert onp.allclose(center, [mass_properties.x_cg, mass_properties.y_cg, mass_properties.z_cg], atol=1e-9)
+
+
+def test_stl_tolerance_is_honored():
+    """The triangles of a curved solid lie within `tolerance_mm` of its B-rep, and enclose a little less volume."""
+    cq = pytest.importorskip("cadquery")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex  # ty: ignore[missing-module-member]
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape  # ty: ignore[missing-module-member]
+    from OCP.gp import gp_Pnt  # ty: ignore[missing-module-member]
+
+    from aerosandbox.geometry.part_shapes import _tessellation
+    from aerosandbox.manufacturing.outputs.cad import _volume_solid
+
+    tolerance = 0.01  # [mm]
+    sphere = cq.Solid.makeSphere(10.0, angleDegrees1=-90, angleDegrees2=90)
+    ellipsoid = _volume_solid(asb.Airplane(parts=[asb.Volume(shape=asb.Ellipsoid([0.03, 0.02, 0.01]))]).volumes[0])
+    for solid, volume in [(sphere, 4 / 3 * onp.pi * 1e3), (ellipsoid, 4 / 3 * onp.pi * 6e3)]:
+        points, faces = _tessellation(solid, tolerance)
+        centroids = points[faces].mean(axis=1)[:: max(1, len(faces) // 400)]
+        shell = solid.Shells()[0].wrapped
+        distances = []
+        for c in centroids:
+            extrema = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*c)).Vertex(), shell)
+            distances.append(extrema.Value())
+        assert max(distances) <= tolerance
+        deficit = 1 - asb.Mesh(points, faces).volume() / volume
+        assert 0 < deficit <= solid.Area() * tolerance / volume
