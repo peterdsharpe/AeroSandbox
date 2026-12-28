@@ -384,7 +384,75 @@ def _skin_nodes(power: float) -> tuple[onp.ndarray, ...]:
     )
 
 
-def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: Any) -> list:
+# For a shape that is an unknown, the same for all cross-sections (one formula, as one variable of an `Opti`), nodes
+# that serve every shape at once, 352 in place of the 1892 of `_skin_nodes()` for s up to inf. Near each axis, out to
+# theta* (sin theta* = `_EDGE_SIN`), the outline runs along a side whose length in theta shrinks as |sin theta|^p:
+# there, the variable is w in [0, 1], sin theta = sin theta* w^(8/q) (q = p), so that the outline's coordinate along
+# it is (sin theta*)^p w^8, smooth in w for every p, and the other (1 - (sin theta*)^2 w^(16/p))^(p/2) too; Gauss in
+# w. Between them, Gauss in the tanh-sinh variable, whose integrand is smooth there for every shape. Measured against
+# the converged limit, tilted and twisted, from a cross-section of zero size: within 1.1e-10 for 22 shapes from 0.7 to
+# 1e6, and 7e-13 for a box. (Between different shapes, no one change of variables serves both outlines near the axis:
+# 1e-4 between 2 and 1e4. So different unknown shapes take the nodes of `_skin_nodes()` for every shape, as do all under
+# `jax.jit`, where no two are known to be one.) The split sin theta* = 0.001 between the two rules is chosen: a larger
+# one puts more of the corner into the rule in w (there, the other coordinate changes by p (sin theta*)^2 / 2 within
+# w > 1 - p/16), a smaller one brings the bulk's ends nearer to the axis, where |cos|^p and |sin|^p are singular. With
+# 24 and 40 nodes, the largest errors measured over all s were 8e-9 for 0.01, 7e-10 for 0.003, 1.1e-10 for 0.001.
+# The exponent 8 is derived: the other coordinate's slope goes as w^(2k/p - 1) for sin theta = sin theta* w^(k/p),
+# which is singular for k = 1 (s < 1), and at k = 8 is w^4.6 at s = 0.7, which 24 Gauss nodes integrate to
+# 24^-11 ~ 4e-16; and the coordinate along the side, w^k, is a polynomial that they integrate exactly.
+_EDGE_SIN = 0.001
+_EDGE_NODES = 24
+_BULK_NODES = 40
+
+
+@functools.cache
+def _bulk_nodes() -> tuple[onp.ndarray, ...]:
+    """Of `_any_shape_nodes()`, the numbers of the middle of the first quadrant: log cos, log sin, and the weights."""
+    edge = math.asin(_EDGE_SIN)
+    last = math.asinh(math.log(math.pi / (2 * edge) - 1) / math.pi)  # Where phi = theta*
+    x, weights = onp.polynomial.legendre.leggauss(_BULK_NODES)
+    tau, weights = last * x, last * weights
+    z = math.pi / 2 * onp.sinh(tau)
+    log_phi = math.log(math.pi / 2) - onp.logaddexp(0, -2 * z)
+    log_rest = math.log(math.pi / 2) - onp.logaddexp(0, 2 * z)
+    phi, rest = onp.exp(log_phi), onp.exp(log_rest)
+    weight = weights * math.pi**2 / 2 * onp.cosh(tau) * onp.exp(-onp.logaddexp(0, 2 * z) - onp.logaddexp(0, -2 * z))
+    return onp.log(onp.cos(phi)), onp.log(onp.sin(phi)), weight * onp.tan(phi), weight / onp.tan(phi)
+
+
+def _any_shape_nodes(q: Any) -> tuple:
+    """As `_skin_nodes()`, for every shape at once, of the power q of the outlines (one row for all sections)."""
+    w, w_weights = onp.polynomial.legendre.leggauss(_EDGE_NODES)
+    w, w_weights = (w + 1) / 2, w_weights / 2
+    log_small = math.log(_EDGE_SIN) + (8 / q) * onp.log(w)  # log|sin theta| near the axis, (row, node)
+    small_squared = np.exp(2 * log_small)
+    log_large = 0.5 * np.log1p(-small_squared)  # log|cos theta|
+    over_small = (8 / q) * (w_weights / w)  # The weight times |cos theta / sin theta|
+    over_large = over_small * small_squared / (1 - small_squared)  # The weight times |sin theta / cos theta|
+    bulk_cos, bulk_sin, bulk_sin_over_cos, bulk_cos_over_sin = (0 * q + x for x in _bulk_nodes())
+    reverse = slice(None, None, -1)
+    first = [  # The first quadrant: near phi = 0, the middle, near phi = pi/2 (its nodes reversed, as w runs to it)
+        np.concatenate([log_large[:, reverse], bulk_cos, log_small], axis=1),
+        np.concatenate([log_small[:, reverse], bulk_sin, log_large], axis=1),
+        np.concatenate([over_large[:, reverse], bulk_sin_over_cos, over_small], axis=1),
+        np.concatenate([over_small[:, reverse], bulk_cos_over_sin, over_large], axis=1),
+    ]
+    n = 2 * _EDGE_NODES + _BULK_NODES
+    ones = onp.ones(n)
+    log_cos = np.concatenate([first[0], first[1]] * 2, axis=1)
+    log_sin = np.concatenate([first[1], first[0]] * 2, axis=1)
+    sin_over_cos = np.concatenate([first[2], first[3]] * 2, axis=1)
+    cos_over_sin = np.concatenate([first[3], first[2]] * 2, axis=1)
+    return (
+        log_cos, log_sin,
+        onp.concatenate([ones, -ones, -ones, ones]), onp.concatenate([ones, ones, -ones, -ones]),
+        sin_over_cos, cos_over_sin,
+    )
+
+
+def straight_loft_skin_moments(
+    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, _for_every_shape: bool = False
+) -> list:
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the skin of the straight loft between consecutive
     superellipses (as in `straight_loft_moments()`, without the flat ends), summed over the sections, by the quadrature
@@ -393,6 +461,10 @@ def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: A
     On the section between k and k + 1, X = (1 - t) P_k + t P_k+1, and the area element is |N| with N = X_t x X_theta =
     (1 - t) A + t B, A = X_t x Q_k', B = X_t x Q_k+1', so |N|^2 is quadratic in t. A and B are sums of 10 cross
     products of D, U and V times products of c, e and their derivatives, which are numbers where the shapes are.
+
+    Where the shapes are unknowns, the nodes serve every shape: fewer for one shape for all cross-sections, such as one
+    variable of an `Opti` (see `_any_shape_nodes()`), than for different ones. Under `jax.jit`, no shapes are known to
+    be one, so they take the nodes for different ones: as accurate, not as fast.
     """
     # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
     eps = float(onp.finfo(float).eps)
@@ -412,7 +484,11 @@ def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: A
                 p0 = p1 = np.reshape(powers[0], (1, 1))
         # The nodes that the values need (of PyTorch, or JAX outside of `jit`), or else those that every shape needs
         smallest = eps if np.is_symbolic(shapes) else float(onp.min(2 / onp.asarray(np.get_value(shapes), float))) + eps
-    log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = _skin_nodes(smallest)
+    if (_for_every_shape or np.is_symbolic(shapes)) and p0 is p1:  # Unknown, but one shape for all
+        nodes = _any_shape_nodes(p0)
+    else:
+        nodes = _skin_nodes(smallest)
+    log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = nodes
 
     def outline(p: Any) -> tuple:
         """c, e and their derivatives times the weights, at the nodes."""

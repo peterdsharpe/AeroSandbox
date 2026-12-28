@@ -55,10 +55,16 @@ dependencies = [
 
 [project.optional-dependencies]
 full = [
-    "cadquery>=2.6.0",
-    "manifold3d>=3.1.0",
+    "aerosandbox[cad]",
     "plotly>=5.20.0",
     "pyvista>=0.44.0",
+]
+# CAD of the outer surfaces, and the parts and drawings of `aerosandbox.manufacturing`. cadquery-ocp's Linux wheels are
+# manylinux_2_31, so on Linux this extra needs glibc 2.31 or newer (smf needs 2.27).
+cad = [
+    "cadquery>=2.6.0",
+    "ezdxf>=1.4.0",
+    "manifold3d>=3.1.0",
     "shapely>=2.0.4",
     "trimesh>=4.4.1",
 ]
@@ -73,6 +79,7 @@ test = [
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
+    "ezdxf>=1.4.0",
     "pyyaml>=6.0.2",
     "shapely>=2.1.2",
 ]

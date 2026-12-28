@@ -11,6 +11,7 @@ from aerosandbox.geometry.common import (
     square_root,
     stack_attribute,
 )
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 from aerosandbox.geometry._superellipse import (
@@ -407,8 +408,10 @@ class Fuselage(AeroSandboxObject):
         optimizer. The smooth one is exact when all are equal, as for a cylinder, and lies between the
         mean and the largest: within a few s of the largest, and closer the more it stands out.
         Each projection is the area times |sin| of the angle between the cross-section's normal and the
-        plane, which keeps its kink where the fuselage turns through the plane: a tilted cylinder looks
-        the same tilted either way, so that kink belongs to the quantity.
+        plane, which has a kink where the fuselage turns through the plane: a tilted cylinder looks the
+        same tilted either way. In an optimization, the sign of each sin is that of the initial guess,
+        held (the `Opti` warns if it differs at the solution), so that the projection is smooth there.
+        (Arrays that JAX traces have no values: for them, |sin|.)
 
         Parameters
         ----------
@@ -444,7 +447,13 @@ class Fuselage(AeroSandboxObject):
         side_area = np.sum(a + b)
         side_x_moment = np.sum(x[:-1] * (a + b) + steps[:, 0] * (a + 2 * b) / 3)
 
-        ends = np.fabs(xsecs.xsec_area() * xg[:, normal])
+        # Which way each cross-section faces the plane: held in an optimization, so that the projection has no kink
+        sides = hold(
+            lambda n: np.where(n < 0, -1.0, 1.0),
+            xg[:, normal],
+            message=f"which way the cross-sections of the fuselage '{self.name}' face the plane {type}",
+        )
+        ends = xsecs.xsec_area() * xg[:, normal] * sides
         mean = np.mean(ends)
         # The largest cancels out, also in the derivatives. It only keeps the exponentials in the range of floats.
         weights = np.exp((ends - np.max(ends)) / (0.01 * nonzero(mean)))

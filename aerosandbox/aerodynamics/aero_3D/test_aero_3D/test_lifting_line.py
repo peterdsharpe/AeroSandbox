@@ -12,6 +12,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
 )
@@ -620,6 +621,31 @@ def test_geometry_as_optimization_variable(make_airplane, value):
     h = 1e-3 * value
     difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
     assert gradient == pytest.approx(difference, rel=1e-3)
+
+
+def test_positions_along_a_wing_are_smooth_where_its_root_crosses_the_plane():
+    """
+    Where the root strip of a half crosses y = 0 in an optimization, its distance from the plane goes on through zero,
+    negative where the halves overlap: the order of the strips and the side of the tip are held. (By |y|, the slope of
+    the root's position jumped from -1 to 1.)
+    """
+    def root_position(p):
+        y = np.concatenate([np.reshape(p, (1,)), np.array([0.5, 1.0, 1.5])])
+        zeros = 0 * y
+        return _get_positions_along_wings(
+            {(0, "right"): (0, 4)},
+            {(0, "right"): np.array([0.5] * 4)},
+            np.stack([zeros + 1, zeros, zeros], axis=1),
+            np.stack([zeros, y, zeros], axis=1),
+            np.stack([zeros + 0.1, zeros + 0.5, zeros], axis=1),
+        )[0]
+
+    opti = asb.Opti()
+    p = opti.parameter(0)
+    position = root_position(p)
+    for value in (-1e-3, 1e-3):
+        opti.set_value(p, value)
+        assert opti.value(position) == pytest.approx(value, abs=1e-15)
 
 
 def test_sweep_that_the_strips_feel():

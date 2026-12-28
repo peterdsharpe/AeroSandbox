@@ -59,6 +59,7 @@ NOT_SHOWN = {
     "common.refuse_derivatives",
     "geometry.common.fraction_between",
     "geometry.common.nonzero",
+    "geometry.common.numbers_only",
     "geometry.common.square_root",
     "geometry.common.stack_attribute",
     "optimization.opti.get_opti",

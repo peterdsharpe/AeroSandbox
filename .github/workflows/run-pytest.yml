@@ -36,6 +36,8 @@ jobs:
             programs: true
             torch_and_jax: true
           - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
+          # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "package with all extras", here on Windows
+          - { python-version: '3.14', os: windows-latest, tests: { name: CAD, options: --no-dev --extra cad, arguments: aerosandbox/geometry } }
           # The jobs with `--extra smf` use smf-solver as IPOPT's linear solver, the others MUMPS.
           - { python-version: '3.14', os: windows-latest, tests: { name: optimization with smf-solver, options: --no-dev --extra smf, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
 
