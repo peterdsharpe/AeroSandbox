@@ -385,8 +385,8 @@ _NOT_OBJECTS = {
     "Array",
     "BillOfMaterials",  # A table of aerosandbox.manufacturing, made again from the airplane
     "BillOfMaterialsSheet",  # A sheet source of the drawings of `aerosandbox.manufacturing`, made again from the airplane
-    "BoardPlan",
     "BlackBox",
+    "BoardPlan",
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",

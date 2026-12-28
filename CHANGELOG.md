@@ -165,6 +165,8 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 | `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
 | `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
 
+**Indexing what `draw_three_view()` returns,** as `airplane.draw_three_view(show=False)[1, 1]`, raises `'Sheet' object is not subscriptable`: it returns the sheet of the dimensioned three-view now. Write `draw_three_view(style="3d", show=False)[1, 1]` for the axes of the 3D drawing.
+
 **Changes through `airplane.wings`:** `airplane.wings`, `.fuselages`, `.propulsors`, and the new `.volumes` are tuples of read-only copies of the parts, placed in airplane axes, also for airplanes without frames. They were the lists that you gave. So `airplane.wings.append(wing)`, `airplane.wings[0] = wing`, and `airplane.wings[0].xsecs[1].chord = 2` raise an error that says what to do: change the parts as given, in `airplane.parts` (in the order wings, fuselages, propulsors, then `parts=`) or through your own names for them, as in `airplane.parts.append(wing)` and `airplane.parts[0].xsecs[1].chord = 2`. Setting `airplane.wings = [...]` still replaces all wings. `asb.Airplane(wings=..., fuselages=..., propulsors=...)` works as before, and files of 4.x load into `airplane.parts`. `get_spanwise_loads(wing)` takes a wing as given, or any placed copy of it.
 
 **The shapes of arrays**

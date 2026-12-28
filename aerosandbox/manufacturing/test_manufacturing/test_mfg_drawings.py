@@ -300,7 +300,7 @@ def test_wing_plan_dimensions_are_the_wing_s(drawn):
         assert found[f"Wing: rib {r + 1} station"].value == pytest.approx(frame.xyz[1] * 1000, abs=0.05)
     texts = " | ".join(t.get_text() for t in drawn["package"].sheets[drawn["counts"]["three-view"]].ax.texts)
     for d in plan.dimensions:  # As written on the sheet
-        assert f"{d.value:.1f}" in texts, d
+        assert (f"{d.value:.1f}" if d.unit == "mm" else f"{d.value:.2f}") in texts, d
 
 
 def _in_window(ring, window) -> onp.ndarray:
@@ -426,7 +426,8 @@ def test_package_has_gauges_registration_marks_clear_of_texts_and_every_part_nam
     package, counts = drawn["package"], drawn["counts"]
     assert [g.name for g in drawn["jigs"].gauges] == ["incidence gauge 1", "incidence gauge 2"]
     board = package.sheets[sum(list(counts.values())[:5]) : sum(list(counts.values())[:6])]
-    assert any(t.get_text().startswith("incidence gauge") for s in board for t in s.ax.texts if t.get_visible())
+    named = {t.get_text() for s in board for t in s.ax.texts if t.get_visible()}
+    assert {"incidence gauge 1", "incidence gauge 2", "cradle 1", "cradle 2"} <= named  # Each named on a tile
     marks = 0
     for i, sheet in enumerate(package.sheets):
         crosses = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() == 30]
@@ -476,3 +477,111 @@ def test_title_block_version_of_a_source_folder(monkeypatch):
     monkeypatch.setattr(asb, "__version__", "unknown", raising=False)
     software = mfg.TitleBlock().software
     assert "unknown" not in software and software.startswith("AeroSandbox 5.")
+
+
+def _inside_border(sheet) -> list[str]:
+    """The texts of a sheet that reach past its border."""
+    m, (w, h) = sheet.margin, sheet.size
+    return [t for t, b in _text_boxes(sheet) if b.min() < m - 0.1 or b[1, 0] > w - m + 0.1 or b[1, 1] > h - m + 0.1]
+
+
+def test_three_view_of_a_wing_of_many_sections_keeps_its_scale():
+    """The front page's wing, 16 cross-sections: its lists wrap in the data table, which never sets the scale."""
+    y = onp.linspace(0, 1, 16)
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[-0.25 / 4, y[i], 0], chord=0.25, airfoil=asb.Airfoil("naca0012")) for i in range(16)
+    ])  # fmt: skip
+    sheet = wing.draw_three_view(show=False)
+    assert sheet.scale == "1:25" and _inside_border(sheet) == []
+    sheet.close()
+    huge = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=10, airfoil=asb.Airfoil("naca0012"))
+                                           for y in (0, 300)])  # fmt: skip
+    with pytest.raises(ValueError, match="does not fit on letter at any drafting scale"):
+        huge.draw_three_view(show=False)
+
+
+def test_draw_three_view_has_its_title_block_before_saving():
+    sheet = _v_tail_airplane().draw_three_view(show=False)
+    assert isinstance(sheet, mfg.Sheet)
+    texts = {t.get_text() for t in sheet.ax.texts}
+    assert {"V-tail glider", "THREE-VIEW", "SHEET 1 OF 1", "THIRD ANGLE"} <= texts
+    sheet.close()
+
+
+def test_wing_plan_table_and_ordinates_from_one_origin():
+    """A root 40 mm off the plane of symmetry: the table and the ordinates both give y from the root's leading edge."""
+    foil = asb.Airfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[
+        mfg.WingStructure(items=[mfg.Ribs(stations=[0, 0.5, 1], stock=BALSA)])], xsecs=[
+        asb.WingXSec(xyz_le=[0.01, 0.04, 0], chord=0.2, twist_deg=2, airfoil=foil),
+        asb.WingXSec(xyz_le=[0.05, 0.54, 0.05], chord=0.15, twist_deg=-1, airfoil=asb.Airfoil("naca0012")),
+    ])  # fmt: skip
+    package = mfg.DrawingPackage(asb.Airplane(name="Offset", parts=[wing]), design_id="")
+    (sheet,) = package.add(plan := mfg.WingPlan("Wing"))
+    found = {d.name: d.value for d in plan.dimensions}
+    rows = [t.get_text() for t in sheet.ax.texts if re.match(r"\s+\d+\s+\d\.\d{4}", t.get_text())]
+    assert len(rows) == 3
+    for r, f in enumerate((0, 0.5, 1)):
+        _, frame = wing.section_at(f)
+        y, x = (frame.xyz[1] - 0.04) * 1000, (frame.xyz[0] - 0.01) * 1000
+        assert found[f"Wing: rib {r + 1} station"] == pytest.approx(y, abs=0.05)
+        assert found[f"Wing: rib {r + 1} leading edge x"] == pytest.approx(x, abs=0.05)
+        cells = rows[r].split()
+        assert float(cells[3]) == found[f"Wing: rib {r + 1} station"] and float(cells[2]) == found[f"Wing: rib {r + 1} leading edge x"]
+        assert float(cells[5]) == found[f"Wing: rib {r + 1} incidence"]
+    assert found["Wing: rib 3 incidence"] == pytest.approx(-1.0, abs=0.005)  # At a cross-section, its twist
+
+    assert found["Wing: rib 1 incidence"] == pytest.approx(2.0, abs=0.005)  # Its own plane: off the plane of symmetry
+    assert rows[0].endswith("naca2412") and rows[1].endswith("naca2412 to naca0012") and rows[2].endswith("naca0012")
+    assert not any("540.0" in t.get_text() for t in sheet.ax.texts)  # The absolute y of the tip
+    package.close()
+
+
+def test_section_view_thickness_is_the_airfoil_s(drawn):
+    found = {d.name: d.value for d in drawn["sources"]["section"].dimensions}
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    polygon, _ = wing.section_at(0.25)
+    uv = onp.asarray(polygon.coordinates)
+    chord = onp.ptp(uv[:, 0])
+    assert found["Wing: thickness at 0.25"] == pytest.approx(asb.Airfoil("naca2412").max_thickness() * chord * 1000, abs=0.05)
+    assert found["Wing: depth at 0.25"] == pytest.approx(onp.ptp(uv[:, 1]) * 1000, abs=0.05)
+    assert found["Wing: depth at 0.25"] > found["Wing: thickness at 0.25"] + 0.1
+
+
+def test_notes_keep_each_finding_on_one_sheet_with_the_header():
+    findings = [mfg.Finding(f"part {i}", "interference", f"finding {i}: " + "overlap by a lot, " * 12 + f"end {i}.", i, "mm")
+                for i in range(80)]
+    package = mfg.DrawingPackage(name="Notes", design_id="")
+    sheets = package.add(mfg.Notes(findings=findings))
+    assert len(sheets) >= 3
+    where = {}
+    for k, sheet in enumerate(sheets):
+        texts = [t.get_text() for t in sheet.ax.texts]
+        if k:
+            assert texts[1].startswith("PART") and texts[1].endswith("WHAT"), texts[:3]  # After the title
+        for i in range(80):
+            for word in (f"part {i} ", f"end {i}."):
+                if any(word in t for t in texts):
+                    where.setdefault(i, set()).add(k)
+    assert all(len(sheets_of) == 1 for sheets_of in where.values()) and len(where) == 80
+    package.close()
+
+
+def test_tiles_have_a_check_scale_and_the_board_the_wing_s_outline(drawn):
+    package, counts = drawn["package"], drawn["counts"]
+    start = sum(list(counts.values())[:4])
+    tiles = package.sheets[start : start + counts["ribs"] + counts["board"]]
+    for sheet in tiles:
+        assert "50 x 50 mm" in {t.get_text() for t in sheet.ax.texts}
+        sizes = [tuple(onp.round(onp.ptp(line.get_xydata(), axis=0), 9)) for line in sheet.ax.lines]
+        assert (50.0, 50.0) in sizes and (100.0, 0.0) in sizes
+    board = drawn["sources"]["board"]
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    le, te = wing._compute_points(0.0), wing._compute_points(1.0)
+    assert onp.allclose(board.outline, onp.concatenate([le, te[::-1], le[:1]]))
+    first = package.sheets[start + counts["ribs"]]
+    dashed = [line for line in first.ax.lines if line.get_zorder() == 3 and len(line.get_xydata()) == len(board.outline)]
+    assert len(dashed) == 1  # The outline at 1:1
+    xy = dashed[0].get_xydata()
+    assert onp.allclose(onp.linalg.norm(onp.diff(xy, axis=0), axis=1),
+                        onp.linalg.norm(onp.diff(board.outline[:, [1, 0]], axis=0), axis=1) * 1000, atol=1e-6)

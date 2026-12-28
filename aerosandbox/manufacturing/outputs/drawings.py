@@ -693,6 +693,7 @@ class ThreeView:
         room_top = 10.0 + 7.0 * len(flat)  # For the spans, above the top view
         room_bottom = 9.0 + 2 * _LINE + 6.0  # For the length and the side view's name, below it
         table = self._table_rows(airplane, wings)
+        table = [table[0], *_wrapped(table[1:], _TABLE_WIDTH)]  # A list per cross-section wraps: it never sets the scale
         table_width = max(len(r) for r in table) * _CHAR + 4
         table_height = (len(table) + 1) * _LINE
 
@@ -703,7 +704,17 @@ class ThreeView:
             side_top = bottom + room_bottom + extent[2] * k + 8 + 14 * len(tall) + _LINE
             return width <= right - left and height <= top - bottom and top - side_top >= table_height + 4
 
-        n = self.scale if self.scale is not None else next((n for n in SCALES if fits(n)), SCALES[-1])
+        if self.scale is not None:
+            n = self.scale
+        else:
+            found = next((n for n in SCALES if fits(n)), None)
+            if found is None:
+                sheet.close()
+                raise ValueError(
+                    f"The three-view of '{airplane.name}' does not fit on {sheet.paper} at any drafting scale up to "
+                    f"1:{SCALES[-1]:g}: give a larger `paper`, or a `scale`."
+                )
+            n = found
         k = 1000 / n
         sheet.scale = sheet.title_block.scale = _scale_text(n)
         x_front = left + room_left + hi[1] * k  # Sheet x of y = 0 in the front and top views
@@ -741,6 +752,7 @@ class ThreeView:
         sheet.table((sheet.margin + 4, sheet.margin + 4 + 2 * _LINE), notes)
         sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * _LINE), n, 100.0 if sheet.size[0] > 300 else 50.0)
         sheet.dimensions = self.dimensions
+        sheet._draw_title_block()  # Drawn again, with the package's fields, when a package saves it
         return sheet
 
     ##### The parts of the drawing
@@ -928,8 +940,11 @@ class ThreeView:
 
 
 _TABLE_FONT = 6.0  # [pt] Of tables
+_TABLE_WIDTH = 58  # Characters of a line of the three-view's data table, which wraps longer ones
 _REGISTRATION = 5.0  # [mm] Half the size of a registration mark's cross
 _OVERLAP = 12.0  # [mm] Shared by two neighboring tiles of a drawing at 1:1, with the registration marks in it
+_CHECK_SQUARE = 50.0  # [mm] The square of the check of a print's scale, as on the cut files
+_CHECK_BAR = 100.0  # [mm] Its bar
 _GRAYS = ("0.55", "0.8", "0.35", "0.68", "0.9", "0.45", "0.25", "0.75")  # Fills of the groups of a section
 
 
@@ -994,6 +1009,29 @@ def _station(wing: "Wing", span_fraction: float) -> tuple[onp.ndarray, onp.ndarr
     axes = onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float)
     u = onp.asarray(polygon.coordinates, dtype=float)[:, 0]
     return onp.asarray(pose.xyz, dtype=float), axes[:, 0], float(u.max() - u.min())
+
+
+def _incidence(wing: "Wing", span_fraction: float) -> float:
+    """
+    The angle of the chord line of the section at a span fraction to the plane z = 0 of the wing's axes, measured in the
+    section's plane [degrees], positive with the leading edge up: what a builder measures there on a flat board (as an
+    `IncidenceGauge`'s `angle_deg`).
+    """
+    _, frame = wing.section_at(span_fraction)
+    pose = frame._pose(None)
+    axes = onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float)
+    return float(onp.degrees(onp.arctan2(-axes[2, 0], axes[2, 2]))) + 0.0
+
+
+def _airfoil_at(wing: "Wing", fractions: onp.ndarray, span_fraction: float) -> str:
+    """The airfoil of the section at a span fraction: a cross-section's, or "<a> to <b>" between two that differ."""
+    names = [x.airfoil.name if x.airfoil is not None else "" for x in wing.xsecs]
+    i = int(onp.clip(onp.searchsorted(fractions, span_fraction, side="right") - 1, 0, len(names) - 2))
+    if abs(span_fraction - fractions[i]) < 1e-12 or names[i] == names[i + 1]:
+        return names[i]
+    if abs(span_fraction - fractions[i + 1]) < 1e-12:
+        return names[i + 1]
+    return f"{names[i]} to {names[i + 1]}"
 
 
 def _xsec_fractions(wing: "Wing") -> onp.ndarray:
@@ -1127,6 +1165,7 @@ class _Tiles:
                  paper: str | None):
         self.extent = extent  # (x0, y0, x1, y1) [mm] of the drawing, on paper
         self.title, self.package, self.paper = title, package, paper
+        self.bottom = 0.0  # The windows' lowest edge on the sheets [mm], once drawn
 
     def sheets(self, draw: Any) -> list[tuple[Sheet, list]]:
         """
@@ -1139,6 +1178,7 @@ class _Tiles:
         left, bottom, right, top = probe.content
         probe.close()
         top -= 2 * _LINE  # For the windows' names
+        bottom = self.bottom = self._above_check_scale(probe)  # Above the check scale, and the note below the windows
         name_room = _LINE + 1.0
         width, height = right - left, top - bottom
         w_draw, h_draw = x1 - x0, y1 - y0
@@ -1173,8 +1213,31 @@ class _Tiles:
                     sheet.text((wx0, wy1 + 1.0), name, size=_TABLE_FONT, va="bottom", weight="bold")
                 sheet.rectangle((window[0], window[2]), (window[1], window[3]), color=_DIM)
                 placed.append((shift, window))
+            self._check_scale(sheet)
             out.append((sheet, placed))
         return out
+
+    @staticmethod
+    def _above_check_scale(sheet: Sheet) -> float:
+        """The lowest a window goes [mm]: above the check scale (`_check_scale()`) and a line of notes."""
+        return sheet.margin + 4.0 + _CHECK_SQUARE + 4.0 + _LINE + 1.0
+
+    @staticmethod
+    def _check_scale(sheet: Sheet) -> None:
+        """
+        A check of the print's scale at the sheet's lower left: a 50 mm square and a 100 mm bar, in mm on the paper,
+        so that a print scaled to fit the page shows it.
+        """
+        x, y = sheet.margin + 4.0, sheet.margin + 4.0
+        sheet.rectangle((x, y), (x + _CHECK_SQUARE, y + _CHECK_SQUARE), lw=_THIN)
+        sheet.text((x + _CHECK_SQUARE / 2, y + _CHECK_SQUARE / 2), f"{_CHECK_SQUARE:g} x {_CHECK_SQUARE:g} mm", size=_TABLE_FONT,
+                   ha="center", va="center")
+        x_bar, y_bar = x + _CHECK_SQUARE + 6.0, sheet.margin + 30.0
+        sheet.line([[x_bar, y_bar], [x_bar + _CHECK_BAR, y_bar]], lw=_THIN)
+        for tick in (0.0, _CHECK_BAR / 2, _CHECK_BAR):
+            sheet.line([[x_bar + tick, y_bar - 1.5], [x_bar + tick, y_bar + 1.5]], lw=_THIN)
+        sheet.text((x_bar, y_bar + 2.5), f"CHECK: {_CHECK_BAR:g} mm ON PAPER (PRINT AT 100%, NOT FIT TO PAGE)",
+                   size=_TABLE_FONT, va="bottom")
 
     def _marks(self, nx: int, ny: int, step: tuple[float, float], w_window: float, h_window: float) -> onp.ndarray:
         """
@@ -1252,8 +1315,14 @@ class WingPlan:
         ribs = [(f, item) for item in (structure.items if structure is not None else []) if hasattr(item, "stations")
                 for f in item.stations]
         stations = [(r + 1, f, *_station(wing, f)) for r, (f, item) in enumerate(ribs)]
-        table = _rows(["RIB", "SPAN FRACTION", "STATION y", "CHORD"],
-                      [[n, f"{f:.4f}", f"{p[1] * 1000:.1f}", f"{c * 1000:.1f}"] for n, f, p, _, c in stations])
+        root = int(onp.argmin(onp.abs(le[:, 1])))
+        fractions = _xsec_fractions(wing)
+        rows = []
+        for n, f, p, _, c in stations:
+            rows.append([n, f"{f:.4f}",
+                         f"{round((p[0] - le[root, 0]) * 1000, 1) + 0.0:.1f}", f"{abs(p[1] - le[root, 1]) * 1000:.1f}",
+                         f"{c * 1000:.1f}", f"{_incidence(wing, f):.2f}", _airfoil_at(wing, fractions, f)])
+        table = _rows(["RIB", "SPAN FRACTION", "LE x", "LE y", "CHORD", "INCIDENCE", "AIRFOIL"], rows)
         table_height = (len(table) + 2) * _LINE * _TABLE_FONT / _FONT_SIZE
         outline = onp.concatenate([le, te[::-1], le[:1]])
         lo, hi = outline.min(axis=0), outline.max(axis=0)
@@ -1324,6 +1393,10 @@ class WingPlan:
                       leader=lambda xy, t=trailing: onp.array([t - [0, _GAP], [t[0], xy[1] + 1.0]]))
             dims.append(Dimension(f"{name}: rib {number} station", round(y * 1000, 1), "mm",
                                   f"Wing '{name}'.section_at({f:g}): y of its leading edge from the root", "plan"))
+            dims.append(Dimension(f"{name}: rib {number} leading edge x", round((origin[0] - le[root, 0]) * 1000, 1) + 0.0, "mm",
+                                  f"Wing '{name}'.section_at({f:g}): x of its leading edge from the root's", "table"))
+            dims.append(Dimension(f"{name}: rib {number} incidence", round(_incidence(wing, f), 2), "deg",
+                                  f"Wing '{name}'.section_at({f:g}): its chord's angle to the board, in its plane", "table"))
 
         ### The control surfaces' hinge lines, their names where they fit (and in the notes)
         hinges = []
@@ -1343,12 +1416,13 @@ class WingPlan:
 
         ### The table of stations, and the notes
         y_table = bottom + table_height
-        room.table((left, y_table), table[1:], title=table[0] + "   (mm)")
+        room.table((left, y_table), table[1:], title=table[0] + "   (mm, deg)")
         notes = ["SEEN FROM ABOVE, LEADING EDGE UP" + (", ONE HALF." if wing.symmetric else "."),
-                 "STATIONS: y OF THE LEADING EDGE FROM THE ROOT.",
+                 "STATIONS: x AND y OF THE LEADING EDGE FROM THE",
+                 "ROOT'S LEADING EDGE (WING AXES).",
                  "RIBS AT BOTH FACES. CENTER LINES (DASH-DOT):",
                  "SPAR CAPS, SPARS, EDGE STOCK. HINGES DASHED.", *hinges]
-        width = max(len(r) for r in table + [table[0] + "   (mm)"]) * _CHAR * _TABLE_FONT / _FONT_SIZE
+        width = max(len(r) for r in table + [table[0] + "   (mm, deg)"]) * _CHAR * _TABLE_FONT / _FONT_SIZE
         room.table((left + width + 10.0, y_table), notes)
         sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * _LINE), n, 50.0)
         self.dimensions = sheet.dimensions = dims
@@ -1425,13 +1499,13 @@ class PartsAtScale:
                             if _shows(ring, window):
                                 self.drawn.append((len(out), part.name, ring, window))
                     grain = "" if stock.grain is None else f" GRAIN ALONG THE SHEET'S {stock.grain.upper()}, AS ARROWS."
-                    left, bottom = sheet.content[0], sheet.content[1]
+                    left, bottom = sheet.content[0], tiles.bottom + 1.0
                     sheet.text((left, bottom - 2.0), f"STOCK SHEET {s + 1} OF {len(nested)}, {length:.1f} x {width:.1f} "
                                f"mm AS SOLD; PARTS AS NESTED BY mfg.nest() WITH A {self.gap * 1000:g} mm GAP.{grain}",
                                size=_TABLE_FONT, va="top")
                     out.append(sheet)
                 if keyed:
-                    out += self._key(package, tiled[-1], keyed, title, s, len(nested))
+                    out += self._key(package, tiled[-1], keyed, title, s, len(nested), tiles.bottom)
                 for part in stock_sheet.parts:
                     shape = part.shape
                     size = onp.ptp(onp.asarray(shape.outline, dtype=float), axis=0) * 1000
@@ -1442,7 +1516,7 @@ class PartsAtScale:
         return out
 
     def _key(self, package: DrawingPackage, last: tuple[Sheet, list], keyed: list[tuple[int, str]], title: str,
-             s: int, n: int) -> list[Sheet]:
+             s: int, n: int, floor: float) -> list[Sheet]:
         """The key of the parts numbered on a stock sheet's tiles: below the last tile's windows, or on a sheet of its own."""
         size = _TABLE_FONT
         rows = [f"{number:>3}  {name}" for number, name in keyed]
@@ -1453,10 +1527,11 @@ class PartsAtScale:
         height = (int(onp.ceil(len(rows) / columns)) + 1) * _LINE * size / _FONT_SIZE
         top = min(w[2] for _, w in windows) - 5.0
         new = []
-        if top - height < bottom:
+        if top - height < floor + 1.0:
             sheet = Sheet(self.paper or package.paper, title=title, design_id=package.design_id)
             sheet.scale = sheet.title_block.scale = _scale_text(self.scale)
             top = sheet.content[3]
+            _Tiles._check_scale(sheet)
             new.append(sheet)
         room = _Room(sheet)
         per = int(onp.ceil(len(rows) / columns))
@@ -1600,11 +1675,17 @@ class SectionView:
         axes = onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float)
         uv = onp.asarray(polygon.coordinates, dtype=float)
         chord = float(onp.ptp(uv[:, 0]))
-        thickness = float(onp.ptp(uv[:, 1]))
+        depth = float(onp.ptp(uv[:, 1]))
+        from aerosandbox.geometry.airfoil import Airfoil
+
+        section = Airfoil(name="section", coordinates=(uv - [uv[:, 0].min(), 0]) / chord)
+        samples = onp.linspace(0, 1, 101)  # As `Airfoil.max_thickness()`
+        local = onp.asarray(section.local_thickness(samples), dtype=float)
+        thickness, x_thickest = float(local.max()) * chord, float(samples[int(onp.argmax(local))])
         sheet = Sheet(self.paper or package.paper, title=f"SECTION OF {name.upper()} AT {f:g} SPAN",
                       design_id=package.design_id)
         left, bottom, right, top = sheet.content
-        n = self.scale or _fit((chord * 1000, thickness * 1000), (right - left - 40.0, (top - bottom) / 2 - 30.0))
+        n = self.scale or _fit((chord * 1000, depth * 1000), (right - left - 40.0, (top - bottom) / 2 - 30.0))
         k = 1000 / n
         sheet.scale = sheet.title_block.scale = _scale_text(n)
         at = onp.array([left + 20.0 - uv[:, 0].min() * k, top - 25.0 - uv[:, 1].max() * k])
@@ -1644,9 +1725,14 @@ class SectionView:
         dims.append(Dimension(f"{name}: chord at {f:g}", round(chord * 1000, 1), "mm",
                               f"Wing '{name}'.section_at({f:g}): u extent", "section"))
         u_top, u_bottom = drawn[onp.argmax(drawn[:, 1])], drawn[onp.argmin(drawn[:, 1])]
-        sheet.dimension(u_bottom, u_top, hi[0] + 10.0, f"{thickness * 1000:.1f}", "y")
+        sheet.dimension(u_bottom, u_top, hi[0] + 10.0, f"{depth * 1000:.1f} depth", "y")
+        dims.append(Dimension(f"{name}: depth at {f:g}", round(depth * 1000, 1), "mm",
+                              f"Wing '{name}'.section_at({f:g}): v extent, normal to its chord line", "section"))
         dims.append(Dimension(f"{name}: thickness at {f:g}", round(thickness * 1000, 1), "mm",
-                              f"Wing '{name}'.section_at({f:g}): v extent", "section"))
+                              f"Airfoil of Wing '{name}'.section_at({f:g}): max_thickness() x chord", "section"))
+        sheet.text((left, lo[1] - 16.0), f"THICKNESS {thickness * 1000:.1f} mm ({thickness / chord:.1%} OF THE CHORD) AT "
+                   f"{x_thickest:.0%} OF THE CHORD, AS Airfoil.max_thickness(); DEPTH: ITS EXTENT NORMAL TO THE CHORD LINE.",
+                   size=_TABLE_FONT, va="top")
 
         ### The key and the layers' table, from the layout
         rows = []
@@ -1931,25 +2017,50 @@ class Notes:
                 lines.append(f"{k + 1}. {g['check'].upper()}, {g['kind']}: {g['count']} "
                              f"{'PART' if g['count'] == 1 else 'PARTS'}; WORST {g['worst']:.3f} {g['unit']}, {g['part']}")
         lines += [f"NOT CHECKED: {why}" for why in getattr(findings, "skipped", [])]
-        lines = _wrapped(lines, width)
+        blocks = [[line] for line in _wrapped(lines, width)]  # Each kept whole on one sheet
+        header, start = None, len(blocks)
         if findings:
             name_width = max(len(x.part) for x in findings)
-            lines += ["", "DETAILS", f"{'PART'.ljust(name_width)}  {'AMOUNT':>10}  {'UNIT':<5}  WHAT"]
+            header = f"{'PART'.ljust(name_width)}  {'AMOUNT':>10}  {'UNIT':<5}  WHAT"
+            blocks += [[""], ["DETAILS", header]]
+            start = len(blocks)
             indent = name_width + 21
             for k, g in enumerate(self.groups):
-                lines.append(f"{k + 1}. {g['check'].upper()}, {g['kind']}:")
-                for x in g["findings"]:
+                for j, x in enumerate(g["findings"]):
                     head = f"{x.part.ljust(name_width)}  {x.amount:>10.3f}  {x.unit:<5}  "
                     what = textwrap.wrap(x.what, max(width - indent, 20)) or [""]
-                    lines += [head + what[0], *[" " * indent + w for w in what[1:]]]
-        return _paged(package, "NOTES", [""], [[line] for line in lines], self.paper)
+                    block = [head + what[0], *[" " * indent + w for w in what[1:]]]
+                    blocks.append(([f"{k + 1}. {g['check'].upper()}, {g['kind']}:"] if j == 0 else []) + block)
+        return _paged_blocks(package, "NOTES", blocks, self.paper, header, start)
+
+
+def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], paper: str | None,
+                  header: str | None = None, header_from: int = 0) -> list[Sheet]:
+    """
+    Lines on as many sheets as they take, each block of lines whole on one sheet; each sheet that continues the blocks
+    from `header_from` on starts with `header`.
+    """
+    sheets: list[Sheet] = []
+    i = 0
+    while i < len(blocks) or not sheets:
+        sheet = Sheet(paper or package.paper, title=title, design_id=package.design_id)
+        left, bottom, right, top = sheet.content
+        n = max(int((top - bottom) / (_LINE * _TABLE_FONT / _FONT_SIZE)) - 2, 1)
+        rows = [header] if sheets and header is not None and i >= header_from else []
+        while i < len(blocks) and (len(rows) + len(blocks[i]) <= n or not rows):
+            rows += blocks[i]
+            i += 1
+        _Room(sheet).table((left, top), rows, title=title + (" (CONTINUED)" if sheets else ""))
+        sheets.append(sheet)
+    return sheets
 
 
 class BoardPlan:
     """
     The building board of a wing at 1:1 (`mfg.jigs.for_structure()`), seen from above, its leading edge up: the comb
     rails as they lie on the board, with their pockets for the ribs' tabs; the cradles and incidence gauges as they
-    stand on it (their footprints, both faces); and with `wing`, its ribs' stations, with their numbers. Tiled across
+    stand on it (their footprints, both faces); and with `wing`, its outline (gray, dashed) and its ribs' stations,
+    with their numbers. Tiled across
     sheets, with registration marks, where the board is larger than the paper. Each rail's outline as drawn is kept in
     `drawn` (as for `PartsAtScale`), its length in `dimensions`.
 
@@ -1968,6 +2079,7 @@ class BoardPlan:
         self.wing = wing
         self.paper = paper
         self.drawn: list[tuple[int, str, onp.ndarray, tuple[float, ...]]] = []
+        self.outline = onp.zeros((0, 3))  # The wing's plan outline, in its axes [m], once drawn
         self.dimensions: list[Dimension] = []
 
     def sheets(self, package: DrawingPackage) -> list[Sheet]:
@@ -1975,12 +2087,14 @@ class BoardPlan:
 
         jigs = self.jigs
         plates = _placed_parts([*jigs.cradles, *jigs.rails, *[g.volume for g in jigs.gauges]], Volume)
-        ribs = []
+        ribs: list = []
         if self.wing is not None:
             wing = _wing_of(package.airplane, self.wing)
             ribs = [v for v in _volumes_of(wing) if v.group == "rib"]
+            le, te = (onp.asarray(wing._compute_points(x), dtype=float) for x in (0.0, 1.0))
+            self.outline = onp.concatenate([le, te[::-1], le[:1]])
         view = _plan_view(1)
-        everything = onp.concatenate([view(face) for v in [*plates, *ribs] for face in _faces(v)])
+        everything = onp.concatenate([view(face) for v in [*plates, *ribs] for face in _faces(v)] + [view(self.outline)])
         lo, hi = everything.min(axis=0) - 15.0, everything.max(axis=0) + 15.0
         self.dimensions = []
         for rail in jigs.rails:
@@ -1993,6 +2107,9 @@ class BoardPlan:
             moved = _plan_view(1, shift)
             room = _Room(sheet, (-1e9, -1e9, 1e9, 1e9))
             room.boxes += list(marks)
+            if len(self.outline):  # The wing's outline at 1:1, gray, dashed: where the edge stock goes
+                sheet.line(moved(self.outline), color=_DIM, lw=_THIN, ls=(0, (6, 2)), zorder=3)
+                room.lines(moved(self.outline))
             for volume in ribs:
                 face = moved(_faces(volume)[0])
                 sheet.line(face, color=_DIM, lw=_THIN, zorder=4)
@@ -2015,8 +2132,10 @@ class BoardPlan:
                 c = faces.mean(axis=0)
                 room.points = onp.concatenate([room.points, faces])
                 if volume.group != "rail":
-                    room.text([[c[0] + 3.0, faces[:, 1].max() + 3.0], [c[0] + 3.0, faces[:, 1].min() - 3.0]],
-                              volume.name, size=_TABLE_FONT, ha="left")
+                    heights = [faces[:, 1].max() + 3.0, faces[:, 1].min() - 3.0,
+                               *[faces[:, 1].max() - d for d in (8.0, 16.0, 24.0, 32.0, 40.0, 48.0)]]
+                    if room.text([[c[0] + 3.0, y] for y in heights], volume.name, size=_TABLE_FONT, ha="left") is None:
+                        room.text([[c[0] - 3.0, y] for y in heights], volume.name, size=_TABLE_FONT, ha="right")
             for number, face in numbers.items():
                 room.text([[face[:, 0].mean(), face[:, 1].max() + 2.5 + 3.5 * r] for r in range(3)], f"rib {number}",
                           size=_TABLE_FONT, va="bottom")
@@ -2038,7 +2157,7 @@ class BoardPlan:
                     ring = _plan_view(1, shift)(_in_axes(volume, onp.column_stack([outline, onp.zeros(len(outline))])))
                     if _shows(ring, window):
                         self.drawn.append((len(out), volume.name, ring, window))
-            left, bottom = sheet.content[0], sheet.content[1]
+            left, bottom = sheet.content[0], tiles.bottom + 1.0
             sheet.text((left, bottom - 2.0), "BOARD SEEN FROM ABOVE, LEADING EDGE UP; THE OTHER HALF'S IS ITS MIRROR "
                        "IMAGE. RAILS LIE ON THE BOARD; CRADLES AND GAUGES STAND ON IT. JOIN TILES AT THE CROSSES.",
                        size=_TABLE_FONT, va="top")
