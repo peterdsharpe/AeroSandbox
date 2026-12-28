@@ -42,6 +42,7 @@ _GROW = 1e-3  # How far a notch or a cut reaches past what it cuts [m], so that 
 _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judged: 0.01 mm^2)
 _INSIDE = 1e-5  # How far its parts reach out of the wing's surface [m], as `WingStructure` states (`mfg.check()` reads it)
 _SAME_FRACTION = 1e-9  # Span fractions closer than this are one station (rounding, as linspace's 0.6000000000000001 and 0.6)
+_REPEATED = 1e-9  # Points of a rib's outline closer than this [m] are one (judged: far below any size of a part)
 _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a rib, which give the skin's rulings there
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
@@ -1259,8 +1260,11 @@ class _Build:
         return [("", p, False) for p in _pieces(fixed)] + [("", p, True) for p in _pieces(moving)]
 
     def _rib_volume(self, st, piece, item: Ribs, name: str):
+        import shapely
+
         from aerosandbox.geometry.part_shapes import Extrusion
 
+        piece = shapely.remove_repeated_points(piece, _REPEATED)  # The cuts' unions leave points on points
         outline = onp.asarray(piece.exterior.coords)[:-1]
         holes = [onp.asarray(ring.coords)[:-1] for ring in piece.interiors]
         shape = Extrusion(outline, _size(item.stock, "thickness"), holes=holes, grain=(1.0, 0.0))

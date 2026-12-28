@@ -171,6 +171,7 @@ def check(
             tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
             judged += [(v, n, wing, tabs) for v, n in zip(own, _names(own)) if n not in broken]
             _splits(structure, wing, out)
+            _tab_heights(structure, wing, out)
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
         tabbed = {n: (w, tabs) for v, n, w, tabs in judged if tabs and v.group == "rib"}
@@ -369,8 +370,9 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray], kept: onp.ndarr
 
 def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
     """
-    The outlines of a rib's jig tabs (`mfg.JigTabs`), as shapely polygons in its own axes' (x, y): each tab's strip of
-    the chord, from below the board up to the section's mean line, as `WingStructure` cuts it; [] for other shapes.
+    The outlines of a rib's jig tabs (`mfg.JigTabs`), as (its `JigTabs`, its x/c, a shapely polygon in the rib's own
+    axes' (x, y)): each tab's strip of the chord, from below the board up to the section's mean line, as
+    `WingStructure` cuts it; [] for other shapes.
     """
     import shapely
 
@@ -399,7 +401,7 @@ def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
             w = tab.width / 2 + _SAME
             corners = onp.array([(u - w, top - 1e3), (u + w, top - 1e3), (u + w, top), (u - w, top)])
             points = (origin + corners[:, :1] * frame_axes[:, 0] + corners[:, 1:] * frame_axes[:, 2]) * flip
-            out.append(shapely.Polygon(((points - xyz) @ axes)[:, :2]))
+            out.append((tab, x, shapely.Polygon(((points - xyz) @ axes)[:, :2])))
     return out
 
 
@@ -415,7 +417,7 @@ def _off_tabs(volume: "Volume", wing: "Wing", tabs: list) -> onp.ndarray | None:
     if not outlines:
         return None
     outline = onp.asarray(volume.shape.outline, dtype=float)
-    return ~shapely.covers(shapely.union_all(outlines), shapely.points(outline))
+    return ~shapely.covers(shapely.union_all([p for _, _, p in outlines]), shapely.points(outline))
 
 
 def _without_tabs(volume: "Volume", wing: "Wing", tabs: list) -> tuple | None:
@@ -428,13 +430,49 @@ def _without_tabs(volume: "Volume", wing: "Wing", tabs: list) -> tuple | None:
     if not outlines:
         return None
     shape = volume.shape
-    body = shapely.Polygon(shape.outline, list(shape.holes)).difference(shapely.union_all(outlines))
+    body = shapely.Polygon(shape.outline, list(shape.holes)).difference(shapely.union_all([p for _, _, p in outlines]))
     body = max(getattr(body, "geoms", [body]), key=lambda g: g.area)
     rib = Extrusion(onp.asarray(body.exterior.coords)[:-1], shape.thickness, holes=[onp.asarray(r.coords)[:-1] for r in body.interiors])
     points, faces = rib.mesh()
     xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
     axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
     return xyz + onp.asarray(points) @ axes.T, onp.asarray(faces)[:, ::-1] if onp.linalg.det(axes) < 0 else onp.asarray(faces)
+
+
+def _tab_heights(structure, wing: "Wing", out: list) -> None:
+    """
+    Each jig tab of a structure's ribs ends on its building board: the lowest point of the tab (`_tab_outlines()`) at
+    z = `datum_z` of its wing's axes, to `WingStructure`'s tolerance ("sizing model": its height against the board's).
+    """
+    import shapely
+
+    from aerosandbox.manufacturing.outputs.cad import _names
+    from aerosandbox.manufacturing.wing_structure import _INSIDE
+
+    tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
+    if not tabs:
+        return
+    xyz = onp.zeros(3) if structure._xyz is None else onp.asarray(structure._xyz, dtype=float)
+    axes = onp.eye(3) if structure._axes is None else onp.asarray(structure._axes, dtype=float)
+    own = list(structure._placed_volumes())
+    for volume, name in zip(own, _names(own)):
+        if volume.group != "rib":
+            continue
+        points = onp.asarray(volume.mesh()[0], dtype=float)
+        v_xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+        v_axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+        local = ((points - v_xyz) @ v_axes)[:, :2]
+        flip = onp.array([1.0, -1.0, 1.0]) if volume._mirrored else onp.ones(3)
+        z = ((points * flip - xyz) @ axes)[:, 2]  # In the wing's axes
+        for tab, x, outline in _tab_outlines(volume, wing, tabs):
+            on = shapely.covers(outline, shapely.points(local))
+            if not onp.any(on):
+                continue
+            off = float(onp.min(z[on])) - float(tab.datum_z)
+            if abs(off) > _INSIDE:
+                out.append(Finding(name, "sizing model",
+                                   f"its jig tab at x/c {x:g} ends {1e3 * abs(off):.3f} mm {'above' if off > 0 else 'below'} "
+                                   f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
 
 
 def _twist(wing: "Wing") -> float:
@@ -566,12 +604,21 @@ def _interference(parts: list, wings: list, out: list, tabbed: dict | None = Non
                 bare = _without_tabs(parts[i if k == 0 else j][0], *tabbed[rib])
                 if bare is not None:
                     mesh_a, mesh_b = (bare, mesh_b) if k == 0 else (mesh_a, bare)
-        ma, mb = _manifold(*mesh_a, shift), _manifold(*mesh_b, shift)
-        if ma.status() != manifold3d.Error.NoError or mb.status() != manifold3d.Error.NoError:
-            which = name_a if ma.status() != manifold3d.Error.NoError else name_b
-            out.append(Finding(which, "interference", f"its mesh is not closed, so its overlaps can't be measured "
-                                                      f"(manifold3d: {ma.status() if which == name_a else mb.status()})", 0.0, "mm^3"))  # fmt: skip
+        made: list[tuple[Any, str | None]] = []
+        for mesh in (mesh_a, mesh_b):
+            try:
+                manifold = _manifold(*mesh, shift)
+                status = manifold.status()
+                made.append((manifold, None if status == manifold3d.Error.NoError else str(status)))
+            except getattr(manifold3d, "ManifoldError", RuntimeError) as error:  # Raised for a mesh that is no manifold
+                made.append((None, f"{type(error).__name__}: {error}"))
+        bad = [(name, problem) for name, (_, problem) in zip((name_a, name_b), made) if problem is not None]
+        if bad:
+            out.append(Finding(bad[0][0], "interference", f"its mesh is not closed, so its overlaps can't be measured "
+                                                          f"(manifold3d: {bad[0][1]})", 0.0, "mm^3"))  # fmt: skip
             continue
+        ma, mb = made[0][0], made[1][0]
+        assert ma is not None and mb is not None
         overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
         depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
         allowed = 1e3 * (_THIN + reach[i] + reach[j])

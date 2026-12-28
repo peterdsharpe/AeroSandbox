@@ -152,6 +152,43 @@ def test_check_jig_tabs_only_are_out_of_the_skin():
     assert found == pytest.approx(1e-3 - FILM.thickness, rel=1e-6)  # Under the film
 
 
+@pytest.mark.parametrize("change, amount", [(-1e-3, -1.0), (5e-3, 5.0)])
+def test_check_jig_tabs_end_on_their_board(monkeypatch, change, amount):
+    """Tabs 1 mm too long (through the board) or 5 mm short (off it): each found by how much [mm]."""
+    from aerosandbox.manufacturing.wing_structure import JigTabs, _Build
+
+    tabs = mfg.JigTabs(datum_z=-0.02)
+    build = _Build._tabs
+
+    def wrong(self, st, given, body, thickness):
+        return build(self, st, JigTabs(given.datum_z + change, given.width, given.x_over_c), body, thickness)
+
+    monkeypatch.setattr(_Build, "_tabs", wrong)
+    found = [f for f in mfg.check(_glider(tabs=tabs)) if "jig tab" in f.what]
+    assert found and all(f.check == "sizing model" for f in found)
+    assert [f.amount for f in found] == pytest.approx([amount] * len(found), abs=1e-6)
+
+
+def test_check_reports_a_mesh_that_is_no_manifold(monkeypatch):
+    """A mesh that manifold3d can't take (it raises) is a finding that names the part, not an error."""
+    pytest.importorskip("manifold3d")
+    import manifold3d
+
+    from aerosandbox.manufacturing import checks
+
+    error = getattr(manifold3d, "ManifoldError", RuntimeError)
+    made = checks._manifold
+
+    def fails(points, faces, shift):
+        if len(points) == 8 and onp.ptp(points[:, 1]) > 0.4:  # A strip along the span: a cap, edge stock
+            raise error("Not manifold")
+        return made(points, faces, shift)
+
+    monkeypatch.setattr(checks, "_manifold", fails)
+    found = [f for f in mfg.check(_glider()) if "not closed" in f.what]
+    assert found and all(f.check == "interference" for f in found) and any("spar cap" in f.part for f in found)
+
+
 def test_check_inside_only_a_wing_s_parts():
     """A fuselage boom of group "spar", outside every wing, is no part of a wing's structure."""
     airplane = _glider()
@@ -327,3 +364,31 @@ def test_check_raise_if_any_and_numbers_only():
     airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)], chords=(opti.variable(init_guess=0.2), CHORD))
     with pytest.raises(TypeError, match="sol"):
         mfg.check(airplane)
+
+
+@pytest.mark.parametrize("sweep_deg", [0.0, 30.0])
+def test_check_rib_outlines_have_no_repeated_points(sweep_deg):
+    """The ribs' cuts (unions of the stock's hulls) left points on points, edges of no length, so manifold3d refused a
+    rib moved 1 mm out of place, and `mfg.check()` raised: none is left, and that move is a finding."""
+    for volume in _glider(sweep_deg=sweep_deg, tabs=mfg.JigTabs(datum_z=-0.02)).volumes:
+        if volume.group == "rib":
+            for ring in [volume.shape.outline, *volume.shape.holes]:
+                ring = onp.asarray(ring)
+                assert onp.min(onp.linalg.norm(onp.roll(ring, -1, axis=0) - ring, axis=1)) > 1e-9, volume.name
+
+
+def test_check_rib_moved_up_by_its_structure(monkeypatch):
+    """A structure's own rib 3 tail built 1 mm up (tabs and all): found out of the skin, no error of manifold3d."""
+    import shapely.affinity
+
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    build = _Build._rib_volume
+
+    def moved(self, st, piece, item, name):
+        return build(self, st, shapely.affinity.translate(piece, 0, 1e-3) if name == "rib 3 tail" else piece, item, name)
+
+    monkeypatch.setattr(_Build, "_rib_volume", moved)
+    found = [f for f in mfg.check(_glider(tabs=mfg.JigTabs(datum_z=-0.02))) if f.part.startswith("rib 3 tail")]
+    assert {f.check for f in found} >= {"inside the skin"}
+    assert not [f for f in found if "not closed" in f.what]
