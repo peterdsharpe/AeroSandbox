@@ -251,3 +251,14 @@ def test_structure_solids():
         solid = v.shape._solid()
         assert solid.isValid()
         assert asb.BRep(solid).volume() == pytest.approx(v.shape.volume() if v.group != "skin" else v.shape.surface_area() * v.shape.thickness, rel=2e-3)
+
+
+def test_structure_jig_tabs_stand_on_the_datum():
+    datum = -0.03
+    wing = _wing(asb.Airfoil("naca2412"), chords=(0.2, 0.14), twist_deg=-4, dihedral=0.05)
+    wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0.2, 0.9], BALSA, tabs=mfg.JigTabs(datum_z=datum))])]
+    for rib in asb.Airplane(parts=[wing]).volumes[::2]:
+        points = rib.mesh()[0]  # In airplane axes, which are the wing's here
+        assert onp.min(points[:, 2]) == pytest.approx(datum, abs=1e-12)
+        lowest = points[onp.isclose(points[:, 2], datum, atol=1e-12)]
+        assert len(lowest) == 4  # The two tabs' bottom edges, on the lower face (the rib leans with the dihedral)

@@ -50,7 +50,7 @@ TOUCHING = (
     ("rib", "spar_cap"), ("rib", "skin"), ("rib", "film"), ("rib", "shear_web"), ("rib", "leading_edge"),
     ("rib", "trailing_edge"), ("rib", "spar"), ("spar_cap", "shear_web"), ("spar_cap", "skin"), ("spar_cap", "film"),
     ("skin", "film"), ("skin", "leading_edge"), ("skin", "trailing_edge"), ("film", "leading_edge"),
-    ("film", "trailing_edge"), ("film", "rib"),
+    ("film", "trailing_edge"),
 )  # fmt: skip
 
 
@@ -88,7 +88,7 @@ class Layer(AeroSandboxObject):
 class JigTabs(AeroSandboxObject):
     """
     Tabs on each rib, from its lower edge down to a flat building board, the plane z = `datum_z` of the wing's axes, so
-    that a twisted wing builds on a flat board. Each is `width` wide along the chord, centered at each `x_over_c`, and
+    that a twisted wing builds on a flat board: the lower edge of each tab's lower face stands on it. Each is `width` wide along the chord, centered at each `x_over_c`, and
     reaches up into the rib to its mean line.
     """
 
@@ -488,7 +488,7 @@ class _Build:
 
         self.Group, self.Volume = Group, Volume
         self.wing = wing
-        items = structure.items
+        self.items = items = structure.items
         self.ribs = [i for i in items if isinstance(i, Ribs)]
         self.caps = [i for i in items if isinstance(i, SparCap)]
         self.spars = [i for i in items if isinstance(i, Spar)]
@@ -588,13 +588,9 @@ class _Build:
                 return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e]
         raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
 
-    def _cap_frame(self, st, cap, side):
-        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
-        return point, tangent, normal
-
     def _stack_inner(self, st, cap, side, span_fraction):
         """The point of the stack's inner face at the cap's center (u, v)."""
-        point, _, normal = self._cap_frame(st, cap, side)
+        point, _, normal = self.on_cover(st, side, cap.x_over_c)
         return point + normal * cap.thickness_at(span_fraction)
 
     def _sides(self, cap):
@@ -628,7 +624,7 @@ class _Build:
                     centers, normals = [], []
                     for f in self._paths(layer.ends_at):
                         st = self.station(f)
-                        point, tangent, normal = self._cap_frame(st, cap, side)
+                        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
                         if cap._rods():
                             d = _size(layer.stock, "diameter")
                             center = point + tangent * cap._slots()[k] * d + normal * d / 2
@@ -701,8 +697,10 @@ class _Build:
         from aerosandbox.geometry.part_shapes import FormedSheet
 
         bays = self._bays()
-        for c, cover in enumerate(self.covers):
+        for cover in self.covers:
             group = "films" if cover._group == "film" else "skins"
+            kind = [other for other in self.items if type(other) is type(cover)]
+            c = next(i for i, other in enumerate(kind) if other is cover)  # Its number among its kind
             for j, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
                 found = self._split_at((a + b) / 2, strictly=True)
                 stretches = self._stretches(cover, found, (a, b))
@@ -845,7 +843,7 @@ class _Build:
                         h = cap.thickness_at(f)
                         if h == 0:
                             continue
-                        point, tangent, normal = self._cap_frame(st, cap, side)
+                        point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
                         a, b = cap._extent(f)
                         notch = [point + tangent * s + normal * t for s, t in ((a, -_GROW), (b, -_GROW), (b, h), (a, h))]
                         body = body.difference(shapely.Polygon(notch))
@@ -860,7 +858,7 @@ class _Build:
                     a, b = bottom - along * _BIG / 10, top + along * _BIG / 10
                     body = body.difference(shapely.Polygon([a - across, a + across, b + across, b - across]))
                 if item.tabs is not None:
-                    body = body.union(self._tabs(st, item.tabs, body))
+                    body = body.union(self._tabs(st, item.tabs, body, _size(item.stock, "thickness")))
                 for x in item.lightening_holes:
                     u = x * st.chord
                     extent = _vertical_extent(body, u)
@@ -882,11 +880,12 @@ class _Build:
                     volume = self._rib_volume(st, piece, item, f"{(found[0].name + ' ') if moves else ''}rib {r + 1}{label}")
                     (moving[found[0].name] if moves else groups.setdefault("ribs", [])).append(volume)
 
-    def _tabs(self, st, tabs: JigTabs, body):
+    def _tabs(self, st, tabs: JigTabs, body, thickness: float):
         import shapely
 
         a20, a22 = st.axes[2, 0], st.axes[2, 2]
-        datum = lambda u: (tabs.datum_z - st.origin[2] - a20 * u) / a22
+        lift = thickness / 2 * abs(st.normal[2])  # So that the lower face's edge stands on the board, where it leans
+        datum = lambda u: (tabs.datum_z + lift - st.origin[2] - a20 * u) / a22
         out = []
         for x in tabs.x_over_c:
             u = x * st.chord
