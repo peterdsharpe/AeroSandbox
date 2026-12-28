@@ -265,8 +265,98 @@ def test_Cl_max_falls_with_mach_number(get_airfoil):
         mach=onp.array([0, 0.2, 0.5, 0.7]),
         method="datcom",
     )
-    assert Cl_max[1] == pytest.approx(Cl_max[0])
+    # NeuralFoil's gain at Mach 0.2 is held under +1%
+    assert Cl_max[0] < Cl_max[1] < 1.01 * Cl_max[0]
     assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
+
+
+def test_datcom_Cl_max_rises_with_Reynolds_number():
+    """
+    The chart's data rise with the Reynolds number for every nose (dy), so Cl_max does, too, from 3e6 to 1e9, for noses
+    across the chart (NACA 0004 to 0015: dy 1 to 4), at Mach 0. The cubic through the chart's points overshot them and
+    fell toward 25e6 for dy 1.5 to 2.5 (the NACA 0008 by 0.016 from 1.8e7), and its continuation fell on (by 0.128 to
+    1e9). Below 3e6, it falls no more than NeuralFoil's own Cl_max (a reference Reynolds number that fell below 3e6 made
+    the NACA 0007 fall by 0.10 near 1e6).
+    """
+    Re = onp.geomspace(1e5, 1e9, 300)
+
+    def largest_fall(x):
+        return onp.max(onp.maximum.accumulate(x) - x)
+
+    for thickness in range(4, 16):
+        airfoil = asb.KulfanAirfoil(f"naca00{thickness:02d}")
+        Cl_max = Cl_max_airfoil(airfoil, Re=Re, method="datcom")
+        assert onp.min(onp.diff(Cl_max[Re >= 3e6])) >= -1e-12, thickness
+        assert largest_fall(Cl_max) <= largest_fall(Cl_max_airfoil(airfoil, Re=Re)) + 1e-4, thickness
+
+
+@pytest.mark.parametrize("mach", [0, 0.3])
+def test_datcom_Cl_max_falls_only_where_NeuralFoils_ratio_falls(mach):
+    """
+    Cl_max by Datcom is the chart at a reference Reynolds number, both rising with Re, times a cap of NeuralFoil's ratio
+    of Cl_max at Re and at the reference, which rises with slope at most 1. So between neighbouring Reynolds numbers, it
+    falls by no more than the chart times the fall of the ratio, and not where the ratio does not fall. (A soft minimum
+    of the ratio and 1 turned back toward 1 as a gain grew, so that Cl_max fell just above 3e6 at Mach 0.3. A fall of
+    NeuralFoil's own ratio, as below 3e6, is allowed here: `test_datcom_Cl_max_rises_with_Reynolds_number` bounds it.)
+    """
+    from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts, _reference_Re
+
+    Re = onp.geomspace(1e5, 1e9, 120)
+    Re_reference = _reference_Re(Re)
+    names = [f"naca00{thickness:02d}" for thickness in range(4, 16)] + ["naca2412", "naca23012", "naca64a010"]
+    for name in names:
+        airfoil = asb.KulfanAirfoil(name)
+        Cl_max = Cl_max_airfoil(airfoil, Re=Re, mach=mach, method="datcom")
+        ratio = Cl_max_airfoil(airfoil, Re=Re, mach=mach) / Cl_max_airfoil(airfoil, Re=Re_reference)
+        chart = _Cl_max_from_charts(airfoil, Re_reference)
+        fall_of_ratio = onp.maximum(ratio[:-1] - ratio[1:], 0)
+        assert onp.all(onp.diff(Cl_max) >= -chart[:-1] * fall_of_ratio - 1e-12), name
+
+
+def test_cap_of_NeuralFoils_gain():
+    """It keeps a loss as it is, holds a gain under +1%, and rises with the ratio."""
+    from aerosandbox.library.aerodynamics.high_lift import _cap_gain
+
+    ratio = onp.linspace(0.5, 1.5, 100_001)
+    capped = _cap_gain(ratio)
+    assert onp.min(onp.diff(capped)) >= 0
+    assert onp.array_equal(capped[ratio <= 1], ratio[ratio <= 1])
+    assert _cap_gain(1.0) == 1
+    assert onp.max(capped) <= 1.01
+    step = 1e-6
+    assert (_cap_gain(1 + step) - 1) / step == pytest.approx(1, abs=1e-5)
+
+
+@pytest.mark.parametrize("library", ["opti", "torch"])
+def test_datcom_Cl_max_is_smooth_at_the_edges_of_the_charts(get_airfoil, library):
+    """
+    The charts span Reynolds numbers of 3e6 to 25e6. Above them, the chart is continued with its value and slope; the
+    reference Reynolds number at which the charts are taken is exactly 3e6 below 3e6, and joins Re itself at 6e6, the
+    chart's second point, with its value and slope. So Cl_max has no kink at 3e6, 6e6 or 25e6, where an optimizer would
+    meet it (Peter Sharpe's rule, 2026-12-27). For the NACA 2412, the slopes by ln(Re) were 0.1005 and 0.1849 at 3e6,
+    and 0.2095 and 0 at 25e6. The derivatives equal central differences. (JAX takes a minute to trace this; the change
+    is the same `where` in every library.)
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    airfoil = get_airfoil("naca2412")
+
+    def get_Cl_max(ln_Re):
+        return Cl_max_airfoil(airfoil, Re=np.exp(ln_Re), method="datcom")
+
+    # On both sides of each edge, in one run
+    ln_Re, h = onp.log([3e6, 3e6, 6e6, 6e6, 25e6, 25e6]) + [-1e-3, 1e-3] * 3, 1e-5
+    differences = (get_Cl_max(ln_Re + h) - get_Cl_max(ln_Re - h)) / (2 * h)
+    if library == "opti":
+        opti = asb.Opti()
+        x = opti.parameter(ln_Re)
+        slopes = onp.diag(opti.value(jacobian_of(get_Cl_max, x)))
+    else:
+        torch = pytest.importorskip("torch")
+        x = torch.tensor(ln_Re, dtype=torch.float64)
+        slopes = onp.diag(jacobian_of(get_Cl_max, x).numpy())
+    assert slopes == pytest.approx(differences, rel=1e-5)
+    assert slopes[[0, 2, 4]] == pytest.approx(slopes[[1, 3, 5]], rel=1e-2)
 
 
 @pytest.mark.parametrize(

@@ -371,6 +371,11 @@ class Fuselage(AeroSandboxObject):
         The cross-sections must run from one end to the other. If they fold back, as in a nacelle that
         is drawn with its inner duct, the inner part counts twice.
 
+        This is exact for straight cylinders of elliptical cross-section, in any direction. Otherwise,
+        the end that faces the plane is a smooth maximum of the projections of the cross-sections (see
+        `_projected_area_and_x_moment()`): the projected area has no kink where two of them tie, but
+        keeps the one where the fuselage turns through the plane.
+
         Parameters
         ----------
         type : Literal["XY", "XZ"]
@@ -395,7 +400,14 @@ class Fuselage(AeroSandboxObject):
 
         The area is that of the side plus that of the end that faces the plane. This is exact for
         straight cylinders of elliptical cross-section, in any direction. For other shapes, the end is
-        the largest projection of any cross-section.
+        a smooth maximum of the projections of the cross-sections: their mean, weighted by exp(a / s),
+        with s = 1% of their mean a. Seen along its axis, a body shows its largest cross-section, so a
+        maximum belongs to the quantity, but its kink where two cross-sections tie would meet an
+        optimizer. The smooth one is exact when all are equal, as for a cylinder, and lies between the
+        mean and the largest: within a few s of the largest, and closer the more it stands out.
+        Each projection is the area times |sin| of the angle between the cross-section's normal and the
+        plane, which keeps its kink where the fuselage turns through the plane: a tilted cylinder looks
+        the same tilted either way, so that kink belongs to the quantity.
 
         Parameters
         ----------
@@ -432,7 +444,10 @@ class Fuselage(AeroSandboxObject):
         side_x_moment = np.sum(x[:-1] * (a + b) + steps[:, 0] * (a + 2 * b) / 3)
 
         ends = np.fabs(xsecs.xsec_area() * xg[:, normal])
-        end_area = np.max(ends)
+        mean = np.mean(ends)
+        # The largest cancels out, also in the derivatives. It only keeps the exponentials in the range of floats.
+        weights = np.exp((ends - np.max(ends)) / (0.01 * nonzero(mean)))
+        end_area = np.sum(weights * ends) / np.sum(weights)
         end_x = np.sum(ends * x) / nonzero(np.sum(ends))
 
         return side_area + end_area, side_x_moment + end_area * end_x
