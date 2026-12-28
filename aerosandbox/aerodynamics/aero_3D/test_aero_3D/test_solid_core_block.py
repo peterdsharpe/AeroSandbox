@@ -123,3 +123,22 @@ def test_tail_in_the_cores(monkeypatch):
     assert max(n_in_cores) > 0
     use_formula(monkeypatch)
     assert solve() == pytest.approx(with_block, abs=1e-8)
+
+
+def test_memory(monkeypatch):
+    """A block with many points, such as one for all pairs of a vortex method, keeps its runs within the memory allowed."""
+    monkeypatch.setattr(_block, "MEMORY", 2e6)
+    _block.forget_runs()
+    opti = cas.Opti()
+    x = opti.variable(2)
+    q = onp.linspace(0, 2, 20_000)  # [point]: about a fifth of them inside a core of radius 1
+    factors = _get_solid_core_factor(np.adopt(x[0] * q), np.adopt(x[1]))
+    hessian, _ = cas.hessian(cas.sum1(cas.MX(factors)), x)
+    function = cas.Function("f", [x], [hessian])
+    for i in range(20):
+        function([0.2 + 0.01 * i, 1.0])
+    runs = _block.newest_runs
+    kept = sum(_block._nbytes(item) for cache in (runs.results, runs.tensors, runs.jets) for item in cache.items())
+    assert 0 < len(runs.results) < 20
+    assert kept <= _block.MEMORY
+    _block.forget_runs()

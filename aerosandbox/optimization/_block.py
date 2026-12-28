@@ -64,6 +64,18 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return _zero_rule(np.matmul, a, b)
 
 
+MEMORY = 5e8  # Bytes for the results that `newest_runs` keeps, with their inputs
+
+
+def _nbytes(x) -> int:
+    """The memory of a result that is kept, or of its key: its bytes, arrays (the bases of views) and sweeps."""
+    if isinstance(x, tuple):
+        return sum(map(_nbytes, x))
+    while isinstance(x, np.ndarray) and x.base is not None:  # (A view keeps its base.)
+        x = x.base
+    return len(x) if isinstance(x, bytes) else getattr(x, "nbytes", 0)
+
+
 class _NewestRuns(threading.local):
     """Results of `model.run()` (and `model.tensors()`) for their arguments, from the oldest to the newest. Each thread has its
     own."""
@@ -73,6 +85,7 @@ class _NewestRuns(threading.local):
         self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
         self.jets = {}  # Of `model.jets()`, for their arguments. Only the last few.
+        self.sizes = {}  # The memory of each result above, with its key, by ("results", "tensors" or "jets", key)
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
         """
@@ -82,18 +95,15 @@ class _NewestRuns(threading.local):
         """
         results, key = self.results, (X, n, model, active)
         if key not in results or (needs_sweep and results[key][1] is None):
-            self._free_memory()
-            results[key] = model.run(X, n, active)
+            self._keep("results", key, model.run(X, n, active))
         return results[key]
 
     def get_tensors(self, X, n, model, active) -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
         tensors, key = self.tensors, (X, n, model, active)
         if key not in tensors:
-            if len(tensors) >= 8:
-                del tensors[next(iter(tensors))]
             with np.errstate(all="ignore"):
-                tensors[key] = model.tensors(X, n, active)
+                self._keep("tensors", key, model.tensors(X, n, active))
             self.with_tensors.add(key[1:])
         return tensors[key]
 
@@ -101,22 +111,35 @@ class _NewestRuns(threading.local):
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
         jets, key = self.jets, (X, directions.tobytes(), n, model, active)
         if key not in jets:
-            while jets and (len(jets) >= 8 or sum(sweep.nbytes for _, sweep in jets.values()) > 5e8):
-                del jets[next(iter(jets))]
             with np.errstate(all="ignore"):
-                jets[key] = model.jets(X, n, active, directions)
+                self._keep("jets", key, model.jets(X, n, active, directions))
         return jets[key]
 
-    def _free_memory(self):
-        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
-        results = self.results
-        if len(results) >= 400:
-            del results[next(iter(results))]
-        nbytes = 0
-        for key, (outputs, sweep) in reversed(list(results.items())):
-            nbytes += sweep.nbytes if sweep else 0
-            if nbytes > 5e8:
-                results[key] = outputs, None
+    def _keep(self, name: str, key: tuple, result) -> None:
+        """
+        Keep a new result in `self.<name>`, and free memory: all results, with their inputs, up to `MEMORY`, and up to 400
+        runs and 8 each of tensors and jets. Beyond these, the oldest runs lose their sweeps first, then the oldest results
+        go: runs, then tensors, then jets. The new one stays.
+        """
+        sizes = self.sizes
+        getattr(self, name)[key] = result  # (A run repeated for its sweep keeps its place, so it loses the sweep first.)
+        sizes[name, key] = _nbytes((key, result))
+        excess = sum(sizes.values()) - MEMORY
+        for old, (outputs, sweep) in list(self.results.items()):
+            if excess <= 0:
+                break
+            if sweep is not None and (name, key) != ("results", old):
+                self.results[old] = outputs, None
+                sizes["results", old] -= _nbytes(sweep)
+                excess -= _nbytes(sweep)
+        for other, limit in (("results", 400), ("tensors", 8), ("jets", 8)):
+            cache = getattr(self, other)
+            for old in list(cache):
+                if excess <= 0 and len(cache) <= limit:
+                    break
+                if (other, old) != (name, key):
+                    del cache[old]
+                    excess -= sizes.pop((other, old), 0)
 
 
 newest_runs = _NewestRuns()
@@ -138,6 +161,7 @@ def forget_runs():
     newest_runs.tensors.clear()
     newest_runs.with_tensors.clear()
     newest_runs.jets.clear()
+    newest_runs.sizes.clear()
 
 
 def has_callbacks(expression: cas.MX) -> bool:
