@@ -197,6 +197,26 @@ def test_memory(monkeypatch):
     assert kept <= _block.MEMORY
 
 
+
+@pytest.mark.usefixtures("no_runs")
+def test_memory_budgets(monkeypatch):
+    """Runs and tensors share one budget, jets have their own, and beyond it the oldest results go first."""
+    monkeypatch.setattr(_block, "MEMORY", 1000)
+    runs, model = _block.newest_runs, module._SolidCore(1)
+
+    def keep(name, X, size):
+        """Keep a result whose sweep takes `size` bytes, with a key of 1 byte."""
+        key = (X, b"", 1, model, (0,), type(model)) if name == "jets" else (X, 1, model, (0,), type(model))
+        runs._keep(name, key, ((), SimpleNamespace(nbytes=size)))
+
+    keep("tensors", b"a", 200)
+    keep("results", b"b", 600)
+    keep("jets", b"b", 600)  # (Within its own budget)
+    keep("results", b"c", 300)
+    assert not runs.tensors  # The oldest went
+    assert [key[0] for key in runs.results] == [b"b", b"c"] and len(runs.jets) == 1
+
+
 def test_is_in_optimization():
     """Only inputs with symbols of an `Opti` become blocks: not numbers, nor the user's own graphs."""
     assert _block.is_in_optimization([cas.Opti().variable() * 2, 1.0])
