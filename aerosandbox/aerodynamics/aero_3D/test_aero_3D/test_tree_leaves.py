@@ -90,15 +90,6 @@ def assert_close(gradient, expected: list) -> None:
             kwargs,
             deflect,
             id=f"{cls.__name__}-{'deflected' if deflect else ''}",
-            marks=[
-                pytest.mark.xfail(
-                    strict=True,
-                    reason="The VLM's derivative of Cm by the hinge point of a flap on a KulfanAirfoil is NaN, "
-                    "also by plain autograd",
-                )
-            ]
-            if cls is asb.VortexLatticeMethod and deflect
-            else [],
         )
         for deflect in (False, True)
         for cls, kwargs in ANALYSES
