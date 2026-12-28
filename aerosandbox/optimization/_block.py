@@ -69,7 +69,7 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return _zero_rule(np.matmul, a, b)
 
 
-MEMORY = 5e8  # Bytes for the results that `newest_runs` keeps, with their inputs
+MEMORY = 5e8  # Bytes for the runs and tensors that `newest_runs` keeps, with their inputs, and as many for its jets
 
 
 def _nbytes(x) -> int:
@@ -122,15 +122,17 @@ class _NewestRuns(threading.local):
 
     def _keep(self, name: str, key: tuple, result) -> None:
         """
-        Keep a new result in `self.<name>`, and free memory: all results, with their inputs, up to `MEMORY`, and up to 400
-        runs and 8 each of tensors and jets. Beyond these, the oldest runs lose their sweeps first, then the oldest results
-        go: runs, then tensors, then jets. The new one stays.
+        Keep a new result in `self.<name>`, and free memory: the runs and tensors, with their inputs, up to `MEMORY`, the
+        jets up to as much, and up to 400 runs and 8 each of tensors and jets. Beyond these, the oldest runs lose their
+        sweeps first, then the oldest results go: runs, then tensors, then jets. The new one stays.
         """
         sizes = self.sizes
         getattr(self, name)[key] = result  # (A run repeated for its sweep keeps its place, so it loses the sweep first.)
         sizes[name, key] = _nbytes((key, result))
-        excess = sum(sizes.values()) - MEMORY
-        for old, (outputs, sweep) in list(self.results.items()):
+        kinds = ("jets",) if name == "jets" else ("results", "tensors")  # (Two budgets, so that the sweeps of a run and
+        # of its jets, of a large model, both stay)
+        excess = sum(size for (kind, _), size in sizes.items() if kind in kinds) - MEMORY
+        for old, (outputs, sweep) in list(self.results.items()) if name != "jets" else []:
             if excess <= 0:
                 break
             if sweep is not None and (name, key) != ("results", old):
@@ -138,6 +140,8 @@ class _NewestRuns(threading.local):
                 sizes["results", old] -= _nbytes(sweep)
                 excess -= _nbytes(sweep)
         for other, limit in (("results", 400), ("tensors", 8), ("jets", 8)):
+            if other not in kinds:
+                continue
             cache = getattr(self, other)
             for old in list(cache):
                 if excess <= 0 and len(cache) <= limit:
