@@ -291,6 +291,7 @@ class _DualSweep:
         self.steps: list = []
         self.nbytes = 0
         self.zero_rule = zero_rule  # As in `_Sweep`
+        self.only = slice(None)  # The directions that `_hessians()` carries back
 
     def _times(self, a, b):
         return _times(a, b) if self.zero_rule else a * b
@@ -336,7 +337,7 @@ class _DualSweep:
             t(x.slopes, dy[:, None]),
             t(x.change, dy),
             slope_changes,
-            lambda s, g, dg: [(i, s._times(g, dy), s._times(dg, dy) + s._times(g, ddy_dx))],
+            lambda s, g, dg: [(i, s._times(g, dy), s._times(dg, dy) + s._times(g, ddy_dx[s.only]))],
             curvatures,
         )
 
@@ -350,8 +351,8 @@ class _DualSweep:
             t(x.change, w) + t(v, y.change),
             slope_changes,
             lambda s, g, dg: [
-                (x.index, s._times(g, w), s._times(dg, w) + s._times(g, y.change)),
-                (y.index, s._times(g, v), s._times(dg, v) + s._times(g, x.change)),
+                (x.index, s._times(g, w), s._times(dg, w) + s._times(g, y.change[s.only])),
+                (y.index, s._times(g, v), s._times(dg, v) + s._times(g, x.change[s.only])),
             ],
             [
                 (1.0, 0.0, x.slopes, x.slope_changes, y.slopes, y.slope_changes),
@@ -369,24 +370,28 @@ class _DualSweep:
             lambda s, g, dg: [(i, g, dg) for i in indices],
         )
 
-    def hessians(self, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def hessians(self, weights: list) -> list[tuple[np.ndarray, np.ndarray]]:
         """
-        Return the Hessian [point, input, input] of the sum of g times the last variable, and its changes along the
-        directions, [direction, point, input, input].
+        For each pair (g, j) of weights g [point, output] and a direction j: the Hessian [point, input, input] of the sum of
+        g times the last variable, and its change along direction j. Each goes back through the steps once, with the
+        changes along that direction only.
         """
-        H = self._hessians(g)
+        return [self._hessian(g, j) for g, j in weights]
+
+    def _hessian(self, g: np.ndarray, j: int) -> tuple[np.ndarray, np.ndarray]:
+        H = self._hessians(g, j)
         if not self.zero_rule and not all(np.isfinite(h).all() for h in H):
             self.zero_rule = True
-            H = self._hessians(g)
+            H = self._hessians(g, j)
         return H
 
-    def _hessians(self, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        t = self._times
+    def _hessians(self, g: np.ndarray, j: int) -> tuple[np.ndarray, np.ndarray]:
+        t, only = self._times, slice(j, j + 1)
+        self.only = only
         outer = _outer_products
         if self.zero_rule:
             outer = lambda x, y: _block._matmul(x, np.swapaxes(y, 1, 2))  # noqa: E731
-        k = len(self.directions)
-        sensitivities: list[Any] = [(0.0, 0.0)] * (len(self.steps) - 1) + [(g, np.zeros((k, *g.shape)))]
+        sensitivities: list[Any] = [(0.0, 0.0)] * (len(self.steps) - 1) + [(g, np.zeros((1, *g.shape)))]
         H: Any = 0.0
         dH: Any = 0.0
         for pull_back, curvatures in reversed(self.steps):
@@ -394,15 +399,64 @@ class _DualSweep:
             for i, g_i, dg_i in pull_back(self, g, dg):
                 sensitivities[i] = (sensitivities[i][0] + g_i, sensitivities[i][1] + dg_i)
             for c, dc, dx, ddx, dy, ddy in curvatures:
-                w, dw = t(g, c), t(dg, c) + t(g, dc)  # [point, entry], [direction, point, entry]
+                dc, ddx, ddy = (x[only] if np.ndim(x) else x for x in (dc, ddx, ddy))
+                w, dw = t(g, c), t(dg, c) + t(g, dc)  # [point, entry], [1, point, entry]
                 w_dx = t(w[:, None], dx)
                 H = H + outer(w_dx, dy)
-                # The changes of w * dx * dy, as one product: [d(w * dx), w * dx] times [dy, ddy] for each direction
+                # The change of w * dx * dy, as one product: [d(w * dx), w * dx] times [dy, ddy]
                 n, a, e = dx.shape
-                left = np.concatenate([t(dw[:, :, None], dx) + t(w[:, None], ddx), np.broadcast_to(w_dx, ddx.shape)], axis=-1)
-                right = np.concatenate([np.broadcast_to(dy, ddx.shape), ddy], axis=-1)
-                dH = dH + outer(left.reshape(-1, a, 2 * e), right.reshape(-1, a, 2 * e)).reshape(k, n, a, a)
+                left = np.concatenate([t(dw[:, :, None], dx) + t(w[:, None], ddx), w_dx[None]], axis=-1)
+                right = np.concatenate([dy[None], ddy], axis=-1)
+                dH = dH + outer(left.reshape(n, a, 2 * e), right.reshape(n, a, 2 * e))
+        self.only = slice(None)
         return H, dH
+
+
+class _PartedSweep:
+    """
+    The jets of a block whose `_DualSweep` would keep more than `JETS_BYTES`, run in parts of points that keep no sweep:
+    `hessians()` runs each part again, the same steps for the same points, and frees it after its Hessians.
+    """
+
+    nbytes = 0
+
+    def __init__(self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int):
+        columns = np.frombuffer(X).reshape(N_COLUMNS, n)
+        self.parts = [slice(i, min(i + size, n)) for i in range(0, n, size)]
+        self.inputs = [np.ascontiguousarray(columns[:, part]).tobytes() for part in self.parts]
+        self.model_size, self.active, self.directions = model_size, active, directions
+        Y, J, dJ = zip(*(self._run(i)[0] for i in range(len(self.parts))))
+        self.outputs = np.concatenate(Y), np.concatenate(J), np.concatenate(dJ, axis=1)
+
+    def _run(self, i: int) -> tuple:
+        part = self.parts[i]
+        directions = np.ascontiguousarray(self.directions[:, part])
+        recorder = functools.partial(_DualSweep, directions)
+        outputs, sweep = _run(self.inputs[i], part.stop - part.start, self.model_size, self.active, recorder=recorder)
+        return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
+
+    def hessians(self, weights: list) -> list[tuple[np.ndarray, np.ndarray]]:
+        """As `_DualSweep.hessians()`."""
+        results: list[list] = [[] for _ in weights]
+        for i, part in enumerate(self.parts):
+            _, sweep = self._run(i)
+            for result, H in zip(results, sweep.hessians([(g[part], j) for g, j in weights])):
+                result.append(H)
+        return [(np.concatenate([H for H, _ in r]), np.concatenate([dH for _, dH in r])) for r in results]
+
+
+# The most memory that the sweep of one block's jets keeps, about a laptop's share: above it, `_PartedSweep`
+JETS_BYTES = 2**28
+
+
+@functools.cache
+def _slope_bytes(model_size: str) -> int:
+    """The memory of the slopes that a `_Sweep` keeps, for one point and one active input: from a run of one point."""
+    X = np.zeros((N_COLUMNS, 1))
+    X[16:23, 0] = [0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., the Reynolds number, ...)
+    with np.errstate(all="ignore"):
+        _, sweep = _run(X.tobytes(), 1, model_size, (18,))
+    return sweep.nbytes
 
 
 class _JetVariable(NamedTuple):
@@ -690,9 +744,9 @@ class _NeuralFoil(NamedTuple):
     model_size: str
     name = "neuralfoil"
     n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
-    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. Both
-    # only stand behind the jets (`jets()`, which take less time for any number of active inputs), for the derivatives
-    # that CasADi rarely asks for, see `aerosandbox.optimization._block._Contraction`.
+    # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. The
+    # jets (`jets()`) take less time than both, except for few active inputs and many directions: see
+    # `aerosandbox.optimization._block._uses_jets()`.
     max_active = 6
 
     @property
@@ -717,6 +771,10 @@ class _NeuralFoil(NamedTuple):
         The outputs [point, output], their slopes [point, input, output] and the changes of these along the `directions`
         [direction, point, active input], [direction, point, input, output], with the sweep for `hessians()`.
         """
+        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _slope_bytes(self.model_size))
+        if size < n:
+            sweep = _PartedSweep(X, n, self.model_size, active, directions, max(size, 1))
+            return sweep.outputs, sweep
         outputs, sweep = _run(X, n, self.model_size, active, recorder=functools.partial(_DualSweep, directions))
         return (outputs.value, outputs.slopes, outputs.slope_changes), sweep
 

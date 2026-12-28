@@ -15,14 +15,16 @@ A model is hashable, and has:
   [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
 - `jets(X: bytes, n: int, active: tuple, directions) -> ((Y, J, dJ), sweep)`, optionally, and used instead of the tensors:
   Y and J with the changes dJ [direction, point, active input, output] of J along `directions` [direction, point, active
-  input], and `sweep.hessians(g)`, the Hessian of the sum of g * Y with its changes along them [direction, point, active
-  input, active input]: the third derivatives along only the directions that CasADi asks for;
+  input], and `sweep.hessians(weights)`, for each pair (g, j) in `weights` the Hessian of the sum of g * Y and its change
+  along direction j, [point, active input, active input]: the third derivatives along only the directions that CasADi
+  asks for;
 - `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
   outputs as a graph of CasADi, from one column per input. It may raise an error instead.
 """
 
 import functools
 import itertools
+import math
 import threading
 import weakref
 
@@ -378,8 +380,7 @@ class _Contraction(cas.Callback):
     def __init__(self, name, reference: cas.Function, block: "_Block", kind: str):
         super().__init__()
         self.reference, self.block, self.kind = reference, block, kind
-        # The model's jets along the directions dX take less time than its tensors, already for one active input
-        self.uses_jets = hasattr(block.key[1], "jets")
+        self.uses_jets = _uses_jets(block)
         self.construct(name)
         _live[hash(self)] = self
 
@@ -470,9 +471,11 @@ class _Contraction(cas.Callback):
         fX, fdX, fg = read(8, m), read(10, m, k), read_weights(12, m, v, k)
         H = np.empty((n, v, k, len(active), len(active)))  # Of the weights g, and their changes along dX
         dH = np.zeros((n, v, len(active), len(active)))
-        for i, j in itertools.product(range(v), range(k)):
-            H[:, i, j], changes = sweep.hessians(np.ascontiguousarray(g[:, i, j]))
-            dH[:, i] += changes[j]
+        pairs = list(itertools.product(range(v), range(k)))
+        hessians = sweep.hessians([(np.ascontiguousarray(g[:, i, j]), j) for i, j in pairs])
+        for (i, j), (H_ij, dH_ij) in zip(pairs, hessians):
+            H[:, i, j] = H_ij
+            dH[:, i] += dH_ij
         faX = _einsum("nmvko,knao->nmva", fg, dJ) + _einsum("nvkab,nmkb->nmva", H, fdX)
         faX += _einsum("nvab,nmb->nmva", dH, fX)
         fadX = _against(fg, J) + _einsum("nvkab,nmb->nmvka", H, fX)
@@ -518,6 +521,22 @@ class _Contraction(cas.Callback):
             fadX += _matmul(g.reshape(n, 1, v * k, -1), np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
             results = [place(faX), None, place(fadX)]
         return results
+
+
+def _uses_jets(block: _Block) -> bool:
+    """
+    Whether the contractions of a block take the model's jets, rather than its tensors. For k directions, the jets cost
+    about k + 1 runs; the tensors one run with all C(a + 3, 3) derivatives up to the third of a active inputs. With
+    NeuralFoil (10 to 300 points, 1 to 6 active inputs, 1 to 5 directions), the jets took less time where
+    C(a + 3, 3) > 6 (k + 1), and the tensors elsewhere.
+    """
+    _, model, active = block.key
+    if not hasattr(model, "jets"):
+        return False
+    limit = getattr(model, "max_active", None)
+    if not hasattr(model, "tensors") or (limit is not None and len(active) > limit):
+        return True
+    return math.comb(len(active) + 3, 3) > 6 * (block.n_directions + 1)
 
 
 def _by(D: np.ndarray, x: np.ndarray) -> np.ndarray:
