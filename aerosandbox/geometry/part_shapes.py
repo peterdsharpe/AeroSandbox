@@ -232,6 +232,14 @@ class Sweep(AeroSandboxObject):
     same, but its centroid differs a little (6e-6 m on legs of 1 m at a right angle), and a round section's B-rep
     differs by about 1e-5 in volume. A repeated point of the path (a piece of zero length) is left out.
 
+    Its ends are square to the path, or cut by planes through the path's end points (`start_normal`, `end_normal`),
+    such as a wing's end plane or a kink's, where two pieces meet without a gap or an overlap. A cut end keeps the
+    volume (what it takes on one side of the path, it adds on the other), and moves the centroid and the inertia, in
+    closed form too; the mesh, the signed distance and the B-rep end on the planes.
+    The signed distance is exact, but outside near the rim of a round section's cut end, where it is the distance to
+    the side and the end's plane combined as for a square end: there it errs by up to about the slope of the cut times
+    the distance.
+
     Parameters
     ----------
     section : float | tuple[float, float]
@@ -244,11 +252,18 @@ class Sweep(AeroSandboxObject):
         default): "z", or "x" for a piece along z.
     inner_diameter : float
         The inner diameter of a tube [m]; 0 for a solid section.
+    start_normal, end_normal : array-like | None
+        The normal (3,) of the plane that cuts the path's start (end), through the path's first (last) point; its sign
+        does not matter (the piece keeps the side of its path). None (the default): square to the first (last) piece.
+        A plane that leaves an edge along the piece of no length (one nearly along the path) raises a ValueError.
     """
 
-    def __init__(self, section, path, up=None, inner_diameter: float = 0.0):
+    start_normal = None  # Square ends, also for a `Sweep` saved before they could be cut
+    end_normal = None
+
+    def __init__(self, section, path, up=None, inner_diameter: float = 0.0, start_normal=None, end_normal=None):
         what = "`asb.Sweep`"
-        numbers_only([section, path, up, inner_diameter], what)
+        numbers_only([section, path, up, inner_diameter, start_normal, end_normal], what)
         path = onp.asarray(path, dtype=float)
         if path.ndim != 2 or path.shape[1] != 3 or len(path) < 2:
             if path.ndim > 2:
@@ -267,7 +282,11 @@ class Sweep(AeroSandboxObject):
         self.path = path
         self.up = up
         self.inner_diameter = float(inner_diameter)
-        self._frames()  # Raises for a rectangle along `up`
+        if start_normal is not None:
+            self.start_normal = onp.asarray(start_normal, dtype=float)
+        if end_normal is not None:
+            self.end_normal = onp.asarray(end_normal, dtype=float)
+        self._pieces()  # Raises for a rectangle along `up`, or for a cut of no length
 
     def __repr__(self) -> str:
         return f"Sweep ({self.length() * 1e3:g} mm)"
@@ -313,17 +332,56 @@ class Sweep(AeroSandboxObject):
             frames.append((a, length, onp.stack([onp.cross(up, along), up, along])))
         return frames
 
+    def _reach(self, slope: onp.ndarray) -> float:
+        """The most that the linear function slope . (across, up) takes over the section [m]."""
+        if isinstance(self.section, tuple):
+            return float(abs(slope[0]) * self.section[0] / 2 + abs(slope[1]) * self.section[1] / 2)
+        return float(onp.linalg.norm(slope) * self.section / 2)
+
+    def _pieces(self):
+        """
+        For each piece: its start, its length, its axes (as `_frames()`), and the slopes (2, 2) of its start's and its
+        end's planes, each along the piece z = slope . (across, up) from its square end (0 for a square end).
+        """
+        frames = self._frames()
+        out = []
+        for i, (start, length, axes) in enumerate(frames):
+            slopes = onp.zeros((2, 2))
+            for k, normal in ((0, self.start_normal if i == 0 else None), (1, self.end_normal if i == len(frames) - 1 else None)):
+                if normal is not None:
+                    n = axes @ onp.asarray(normal, dtype=float)  # (across, up, along)
+                    slopes[k] = -n[:2] / n[2] if n[2] != 0 else onp.inf
+            if not self._reach(slopes[1] - slopes[0]) < length:
+                raise ValueError(
+                    f"The cut ends of this `Sweep` (normals {self.start_normal} and {self.end_normal}) leave an edge of "
+                    f"its piece {i} (from {start} to {start + axes[2] * length}) of no length: give normals nearer its path."
+                )
+            out.append((start, length, axes, slopes))
+        return out
+
     def volume(self):
-        return self._section_moments()[0] * self.length()
+        return self._section_moments()[0] * self.length()  # A cut through the path's end keeps it
 
     def _second(self):
         area, across, high = self._section_moments()
         first, second = onp.zeros(3), onp.zeros((3, 3))
-        for start, length, axes in self._frames():
+        for start, length, axes, slopes in self._pieces():
             middle = start + axes[2] * length / 2
             first += area * length * middle
             second += area * length * (onp.outer(middle, middle) + onp.outer(axes[2], axes[2]) * length**2 / 12)
             second += length * (across * onp.outer(axes[0], axes[0]) + high * onp.outer(axes[1], axes[1]))
+            if onp.any(slopes):
+                # What the cuts add, in the piece's own (across, up, along) from its start: the integrals of the
+                # wedges between the square ends and the planes, over the section (whose odd moments are zero)
+                (b0, c0), (b1, c1) = slopes
+                moment = onp.array([(b1 - b0) * across, (c1 - c0) * high, ((b1**2 - b0**2) * across + (c1**2 - c0**2) * high) / 2])
+                local = onp.zeros((3, 3))
+                local[0, 2] = local[2, 0] = length * b1 * across
+                local[1, 2] = local[2, 1] = length * c1 * high
+                local[2, 2] = length * (b1**2 * across + c1**2 * high)
+                moved = moment @ axes
+                first += moved
+                second += onp.outer(start, moved) + onp.outer(moved, start) + axes.T @ local @ axes
         return first, second
 
     def _centroid(self):
@@ -340,66 +398,114 @@ class Sweep(AeroSandboxObject):
         theta = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
         return self.section / 2 * onp.column_stack([onp.cos(theta), onp.sin(theta)])
 
-    def mesh(self):
-        """A closed mesh of each straight piece (of a tube: of its outer surface)."""
+    def _piece_mesh(self, start, length, axes, slopes) -> tuple[onp.ndarray, onp.ndarray]:
+        """A closed mesh of one straight piece (of a tube: of its outer surface), its ends on their planes."""
         outline = self._outline()
         k = len(outline)
-        points, faces = [], []
         i = onp.arange(k)
         j = (i + 1) % k
         fan = onp.arange(1, k - 1)
-        for start, length, axes in self._frames():
-            ring = outline[:, :1] * axes[0] + outline[:, 1:] * axes[1] + start
-            offset = sum(len(p) for p in points)
-            points.append(onp.concatenate([ring, ring + axes[2] * length]))
-            piece = onp.concatenate(
-                [
-                    onp.stack([i, j, j + k], 1),
-                    onp.stack([i, j + k, i + k], 1),
-                    onp.stack([0 * fan, fan + 1, fan], 1),
-                    onp.stack([0 * fan + k, fan + k, fan + 1 + k], 1),
-                ]
-            )
-            faces.append(piece + offset)
+        ring = outline[:, :1] * axes[0] + outline[:, 1:] * axes[1] + start
+        points = onp.concatenate(
+            [ring + axes[2] * (outline @ slopes[0])[:, None], ring + axes[2] * (length + outline @ slopes[1])[:, None]]
+        )
+        faces = onp.concatenate(
+            [
+                onp.stack([i, j, j + k], 1),
+                onp.stack([i, j + k, i + k], 1),
+                onp.stack([0 * fan, fan + 1, fan], 1),
+                onp.stack([0 * fan + k, fan + k, fan + 1 + k], 1),
+            ]
+        )
+        return points, faces
+
+    def mesh(self):
+        """A closed mesh of each straight piece (of a tube: of its outer surface), its cut ends on their planes."""
+        points, faces = [], []
+        for piece in self._pieces():
+            p, f = self._piece_mesh(*piece)
+            faces.append(f + sum(len(q) for q in points))
+            points.append(p)
         return _closed_mesh(onp.concatenate(points), onp.concatenate(faces))
 
     def signed_distance(self, points):
-        """The distance to the nearest straight piece, negative inside."""
+        """The distance to the nearest straight piece, negative inside (see the class for a round section's cut end)."""
+        from aerosandbox.geometry.parts import Mesh
+
         points = onp.asarray(points, dtype=float)
         distance = onp.full(points.shape[:-1], onp.inf)
-        for start, length, axes in self._frames():
+        for start, length, axes, slopes in self._pieces():
             local = (points - start) @ axes.T
+            if isinstance(self.section, tuple) and onp.any(slopes):  # A convex polyhedron, which its mesh is exactly
+                d = Mesh(*_closed_mesh(*self._piece_mesh(start, length, axes, slopes))).signed_distance(points)
+                distance = onp.minimum(distance, d)
+                continue
+            if onp.any(slopes):  # How far past each end's plane, along its normal
+                tilt = onp.sqrt(1 + onp.sum(slopes**2, axis=1))
+                along = onp.maximum(
+                    (local[..., :2] @ slopes[0] - local[..., 2]) / tilt[0],
+                    (local[..., 2] - length - local[..., :2] @ slopes[1]) / tilt[1],
+                )
+            else:
+                along = onp.abs(local[..., 2] - length / 2) - length / 2
             local[..., 2] -= length / 2
             if isinstance(self.section, tuple):
                 d = _box_distance(onp.abs(local) - onp.array([*self.section, length]) / 2)
             else:
                 radial = onp.linalg.norm(local[..., :2], axis=-1)
                 across = onp.maximum(radial - self.section / 2, self.inner_diameter / 2 - radial)
-                q = onp.stack([across, onp.abs(local[..., 2]) - length / 2], axis=-1)
+                q = onp.stack([across, along], axis=-1)
                 d = onp.linalg.norm(onp.maximum(q, 0), axis=-1) + onp.minimum(onp.max(q, axis=-1), 0)
             distance = onp.minimum(distance, d)
         return distance
 
     def _solid(self) -> "cq.Shape":
-        """The B-rep, the section swept along the path with mitered corners, in its own axes [m]."""
+        """
+        The B-rep, the section swept along the path with mitered corners, in its own axes [m]; a cut end swept past its
+        plane, then cut there.
+        """
         with optional_package("cad"):
             import cadquery as cq
 
-        start, _, axes = self._frames()[0]
+        pieces = self._pieces()
+        kept = onp.concatenate([[True], onp.any(onp.diff(self.path, axis=0) != 0, axis=1)])  # Without repeated points
+        ends = onp.array(self.path[kept][[0, -1]])
+        size = float(onp.max(onp.atleast_1d(onp.asarray(self.section, dtype=float)))) * 2  # More than the section's
+        cuts = []  # (its end point, the normal into the piece)
+        path = self.path[kept].copy()
+        for k, (normal, (_, _, axes, slopes)) in enumerate(((self.start_normal, pieces[0]), (self.end_normal, pieces[-1]))):
+            if normal is not None and onp.any(slopes[k]):
+                direction = axes[2] if k == 0 else -axes[2]  # Into the piece
+                path[-k] = path[-k] - direction * (self._reach(slopes[k]) + size)
+                n = onp.asarray(normal, dtype=float) / onp.linalg.norm(normal)
+                cuts.append((ends[k], n if n @ direction > 0 else -n))
+        _, _, axes, _ = pieces[0]
+        start = path[0]
         plane = cq.Plane(origin=cq.Vector(*start), xDir=cq.Vector(*axes[0]), normal=cq.Vector(*axes[2]))
 
         def wire(outline):
             return cq.Wire.makePolygon([plane.toWorldCoords((u, v)) for u, v in outline], close=True)
 
-        if isinstance(self.section, tuple):
-            outer, inner = wire(self._outline()), []
+        if not isinstance(self.section, tuple) and len(pieces) == 1:  # A straight rod or tube: exact cylinders
+            height = float(onp.linalg.norm(path[-1] - path[0]))
+            ray = cq.Vector(*path[0]), cq.Vector(*axes[2])
+            solid = cq.Solid.makeCylinder(self.section / 2, height, *ray)
+            if self.inner_diameter:
+                solid = solid.cut(cq.Solid.makeCylinder(self.inner_diameter / 2, height, *ray))
         else:
-            normal = cq.Vector(*axes[2])
-            outer = cq.Wire.makeCircle(self.section / 2, cq.Vector(*start), normal)
-            inner = [cq.Wire.makeCircle(self.inner_diameter / 2, cq.Vector(*start), normal)] if self.inner_diameter else []
-        kept = onp.concatenate([[True], onp.any(onp.diff(self.path, axis=0) != 0, axis=1)])  # Without repeated points
-        path = cq.Wire.makePolygon([cq.Vector(*p) for p in self.path[kept]])
-        return cq.Solid.sweep(outer, inner, path, transitionMode="right")
+            if isinstance(self.section, tuple):
+                outer, inner = wire(self._outline()), []
+            else:
+                normal = cq.Vector(*axes[2])
+                outer = cq.Wire.makeCircle(self.section / 2, cq.Vector(*start), normal)
+                inner = [cq.Wire.makeCircle(self.inner_diameter / 2, cq.Vector(*start), normal)] if self.inner_diameter else []
+            solid = cq.Solid.sweep(outer, inner, cq.Wire.makePolygon([cq.Vector(*p) for p in path]), transitionMode="right")
+        big = 4 * (self.length() + float(onp.sum(onp.ptp(path, axis=0))) + size)  # Larger than the piece
+        for point, inward in cuts:  # The half-space on the piece's side of each plane, as a box
+            face = cq.Face.makePlane(big, big, basePnt=cq.Vector(*point), dir=cq.Vector(*inward))  # Centered there
+            solid = solid.intersect(cq.Solid.extrudeLinear(face, cq.Vector(*(inward * big))))
+        solids = solid.Solids()
+        return solids[0] if len(solids) == 1 else solid
 
 
 # The mass properties of each shape of a `BRep`, while it lives: a shape is fixed, so they are integrated once
@@ -572,11 +678,17 @@ class FormedSheet(AeroSandboxObject):
     grain_deg : float
         The direction of the grain on the flat pattern [degrees] from the span (the direction from the first section to
         the second), toward the rulings' point n - 1: 0 along the span, 90 across it.
+    normals : array-like | None
+        The normal (k, 3) of the plane that each section lies in, where its faces' points lie too, so that the sheet
+        ends exactly on a given plane (a web's section is a line, which lies in many). None (the default): the plane
+        through each section's points, or for a straight one, the one across the span. The mass does not depend on it.
     """
 
-    def __init__(self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0):
+    normals = None  # The sections' own planes, also for a `FormedSheet` saved before they could be given
+
+    def __init__(self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None):
         what = "`asb.FormedSheet`"
-        numbers_only([sections, thickness, overlap, grain_deg], what)
+        numbers_only([sections, thickness, overlap, grain_deg, normals], what)
         sections = onp.asarray(sections, dtype=float)
         if sections.ndim != 3 or sections.shape[0] < 2 or sections.shape[1] < 2 or sections.shape[2] != 3:
             raise ValueError(f"A `FormedSheet` needs sections of shape (k, n, 3), k, n >= 2, not {sections.shape}.")
@@ -586,6 +698,10 @@ class FormedSheet(AeroSandboxObject):
             raise ValueError(f"A `FormedSheet` needs a positive thickness, not {thickness}.")
         self.overlap = float(overlap)
         self.grain_deg = float(grain_deg)
+        if normals is not None:
+            self.normals = onp.asarray(normals, dtype=float)
+            if self.normals.shape != (sections.shape[0], 3):
+                raise ValueError(f"A `FormedSheet` needs a normal (k, 3) for each section, not {self.normals.shape}.")
         self.flat  # It unrolls
 
     @property
@@ -723,9 +839,11 @@ class FormedSheet(AeroSandboxObject):
             edges = onp.diff(p, axis=0)
             along = edges / onp.linalg.norm(edges, axis=1, keepdims=True)
             span = onp.mean(rulings[j], axis=0)
-            # The section's plane: through its points, or, for a straight section, the one across the span
+            # The section's plane: as given, or through its points, or, for a straight section, the one across the span
             _, size, axes = onp.linalg.svd(p - onp.mean(p, axis=0))
             plane = axes[-1] if len(p) > 2 and size[1] > 1e-9 * size[0] else span - (span @ along[0]) * along[0]
+            if self.normals is not None:
+                plane = onp.asarray(self.normals[j], dtype=float)
             plane = plane / onp.linalg.norm(plane)
             surface = onp.cross(edges, (rulings[j][:-1] + rulings[j][1:]) / 2)
             surface /= onp.linalg.norm(surface, axis=1, keepdims=True)

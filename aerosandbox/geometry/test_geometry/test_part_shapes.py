@@ -82,6 +82,88 @@ def test_sweep_of_rods_and_strips_against_closed_form():
     assert asb.BRep(rod._solid()).volume() == pytest.approx(rod.volume(), rel=1e-7)
 
 
+def test_sweep_with_cut_ends_against_its_polyhedron_and_b_rep():
+    """
+    Ends cut by planes through the path's end points: the same volume, the centroid and inertia in closed form, against
+    the exact polyhedron (a strip's mesh) and the B-rep (a tube's); the mesh, signed distance and B-rep end on the planes.
+    """
+    path = onp.array([[0.01, 0.0, 0.02], [0.03, 0.12, 0.0]])
+    normals = onp.array([0.3, 1.0, -0.2]), onp.array([-0.4, -1.0, 0.1])  # Either sign
+    w, h = 6e-3, 3e-3
+    strip = asb.Sweep(section=(w, h), path=path, up=[0, 0.1, 1], start_normal=normals[0], end_normal=normals[1])
+    square = asb.Sweep(section=(w, h), path=path, up=[0, 0.1, 1])
+    assert strip.volume() == square.volume()  # What a cut takes on one side of the path, it adds on the other
+    exact = asb.Mesh(*strip.mesh())  # A convex polyhedron of 8 points, exactly
+    assert exact.volume() == pytest.approx(strip.volume(), rel=1e-12)
+    assert onp.allclose(strip._centroid(), exact._centroid(), rtol=0, atol=1e-14)
+    assert onp.max(onp.abs(strip._centroid() - square._centroid())) > 1e-8
+    inertia = strip._inertia_per_mass()
+    assert onp.allclose(inertia, exact._inertia_per_mass(), rtol=0, atol=1e-12 * onp.max(inertia))
+    points = strip.mesh()[0]
+    for ends, point, normal in ((points[:4], path[0], normals[0]), (points[4:], path[1], normals[1])):
+        assert onp.allclose((ends - point) @ normal, 0, atol=1e-16)
+    # The signed distance is the polyhedron's: 0 on its corners, and inside, how far to the nearest face
+    assert onp.allclose(strip.signed_distance(points), 0, atol=1e-15)
+    assert strip.signed_distance(path.mean(axis=0)) == pytest.approx(-h / 2, rel=1e-12)
+    # A cut square to the path is the square end, bit for bit
+    cut = asb.Sweep(section=(w, h), path=[[0, 0, 0], [0, 0.1, 0]], start_normal=[0, 1, 0], end_normal=[0, -2, 0])
+    plain = asb.Sweep(section=(w, h), path=[[0, 0, 0], [0, 0.1, 0]])
+    assert onp.array_equal(cut._centroid(), plain._centroid())
+    assert onp.array_equal(cut._inertia_per_mass(), plain._inertia_per_mass())
+    with pytest.raises(ValueError, match="of no length"):
+        asb.Sweep(section=(w, h), path=path, start_normal=onp.cross(path[1] - path[0], [0, 0, 1]))  # Along the path
+    # A tube: inside, the distance to its planes and walls, exactly
+    d, di = 8e-3, 5e-3
+    tube = asb.Sweep(section=d, inner_diameter=di, path=path, start_normal=normals[0], end_normal=normals[1])
+    along, n = path[1] - path[0], normals[0] / onp.linalg.norm(normals[0])
+    side = onp.cross(along, n) / onp.linalg.norm(onp.cross(along, n))  # Along the start plane
+    inside = path[0] + 0.004 * along + side * (d + di) / 4  # In its wall, nearest the start plane
+    assert tube.signed_distance(inside) == pytest.approx(-0.004 * abs(along @ n), rel=1e-9)
+    assert 0.004 * abs(along @ n) < (d - di) / 4
+    assert onp.allclose(tube.signed_distance(tube.mesh()[0]), 0, atol=1e-15)
+    # Its mass properties, against a fine reference: the polygonal tubes of 4096 sides, outer less inner
+    fine = []
+    for diameter in (d, di):
+        rod = asb.Sweep(section=diameter, path=path, start_normal=normals[0], end_normal=normals[1])
+        rod._outline = lambda n=24, rod=rod: asb.Sweep._outline(rod, 4096)
+        fine.append(asb.Mesh(*rod.mesh()))
+    volumes = [m.volume() for m in fine]
+    assert tube.volume() == pytest.approx(volumes[0] - volumes[1], rel=1e-6)
+    centroid = (volumes[0] * fine[0]._centroid() - volumes[1] * fine[1]._centroid()) / (volumes[0] - volumes[1])
+    assert onp.allclose(tube._centroid(), centroid, rtol=0, atol=1e-9)
+    second = [v * (m._inertia_per_mass() + onp.trace(onp.outer(c, c)) * onp.eye(3) - onp.outer(c, c))
+              for v, m, c in zip(volumes, fine, (fine[0]._centroid(), fine[1]._centroid()))]  # fmt: skip
+    c = centroid
+    inertia = (second[0] - second[1]) / (volumes[0] - volumes[1]) - (onp.trace(onp.outer(c, c)) * onp.eye(3) - onp.outer(c, c))
+    assert onp.allclose(tube._inertia_per_mass(), inertia, rtol=0, atol=1e-6 * onp.max(inertia))
+
+    pytest.importorskip("cadquery")
+    for sweep in (strip, tube):
+        brep = asb.BRep(sweep._solid())
+        # OpenCASCADE integrates a cylinder cut slanted (its edges' curves on the cylinder approximated) to about 2e-5
+        rel = 1e-9 if sweep is strip else 3e-5
+        assert brep.volume() == pytest.approx(sweep.volume(), rel=rel)
+        assert onp.allclose(brep._centroid(), sweep._centroid(), rtol=0, atol=rel * 0.1)
+        scale = onp.max(sweep._inertia_per_mass())
+        assert onp.allclose(brep._inertia_per_mass(), sweep._inertia_per_mass(), rtol=0, atol=10 * rel * scale)
+        corners = onp.array([v.toTuple() for v in brep.shape.Vertices()])
+        on_ends = [onp.abs((corners - p) @ (n / onp.linalg.norm(n))) < 1e-9 for p, n in zip(path, normals)]
+        assert onp.all(on_ends[0] | on_ends[1])  # Its vertices: on the planes (a strip's 8, a tube's seams)
+
+
+def test_formed_sheet_with_the_normals_of_its_sections():
+    """A web's sections are lines: given their planes, its faces end in them; its mass does not change."""
+    sections = [[[0.0, 0.0, 0.0], [0.0, 0.0, 0.01]], [[0.05, 0.3, 0.0], [0.05, 0.3, 0.008]]]
+    given = asb.FormedSheet(sections, 1e-3, normals=[[0, 1, 0], [0, 1, 0]])
+    guessed = asb.FormedSheet(sections, 1e-3)  # The planes across the span, here swept
+    points = given.mesh()[0]
+    assert onp.allclose(points[:4, 1], 0, atol=1e-17) and onp.allclose(points[4:, 1], 0.3, atol=1e-16)
+    assert onp.ptp(guessed.mesh()[0][:4, 1]) > 1e-4
+    assert given.volume() == guessed.volume()
+    with pytest.raises(ValueError, match="a normal"):
+        asb.FormedSheet(sections, 1e-3, normals=[[0, 1, 0]])
+
+
 def test_brep_cube_and_its_file(tmp_path):
     cq = pytest.importorskip("cadquery")
     a = 0.02

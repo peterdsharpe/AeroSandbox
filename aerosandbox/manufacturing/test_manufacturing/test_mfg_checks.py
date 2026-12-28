@@ -25,7 +25,7 @@ HEXAGON = asb.Airfoil(
 CHORD = 0.2
 
 
-def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD)):
+def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0):
     """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
     surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
     span = 0.5
@@ -37,7 +37,8 @@ def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.
     ])  # fmt: skip
     wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
         asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=airfoil, control_surfaces=surfaces),
-        asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, 0], chord=chords[1], twist_deg=twist_deg,
+        asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, span * onp.tan(onp.radians(dihedral_deg))],
+                     chord=chords[1], twist_deg=twist_deg,
                      airfoil=airfoil),
     ])  # fmt: skip
     stab = asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
@@ -155,6 +156,23 @@ def test_check_interference_of_parts_meant_to_touch():
     two = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA), mfg.SparCap(0.4, [mfg.Layer(CARBON)]), next_to])
     caps = [f for f in _of(mfg.check(two), "interference") if f.part.count("spar cap") == 2]
     assert len(caps) == 4 and all(f.amount > 100 for f in caps)  # Upper and lower, and their mirror images [mm^3]
+
+
+def test_check_finds_square_ends_across_the_plane_of_symmetry(monkeypatch):
+    """
+    Cut at their bays' end planes, a glider's caps, edge stock and spars, at 5 degrees of dihedral, pass; with square
+    ends put back, they reach across the plane of symmetry into their mirror images: found.
+    """
+    pytest.importorskip("manifold3d")
+    from aerosandbox.geometry.part_shapes import Sweep
+
+    assert list(mfg.check(_glider(dihedral_deg=5))) == []
+    cut = Sweep.__init__
+    monkeypatch.setattr(Sweep, "__init__", lambda self, *a, start_normal=None, end_normal=None, **k: cut(self, *a, **k))
+    found = _of(mfg.check(_glider(dihedral_deg=5)), "interference")
+    pairs = [f.part.split(" / ") for f in found]
+    across = {a for a, b in pairs if b == a + " (mirror)"}
+    assert {"leading edge 1", "trailing edge 1"} <= across
 
 
 def test_check_thickness_against_the_stock():

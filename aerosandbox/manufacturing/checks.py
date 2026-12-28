@@ -40,13 +40,12 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.parts import Volume
     from aerosandbox.geometry.wing import Wing
 
-_INSIDE = 1e-5  # How far a part may reach out of its wing's surface [m], as `WingStructure` states for its kinds
 _SAME = 1e-6  # Sizes closer than this [m] (0.001 mm) are the same (judged: rounding of the B-rep and the cuts)
 _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged: OCC's adaptive integration)
 _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contacts (judged: float32 rounding of the meshes)
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
-_SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay, with square ends
+_SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
@@ -300,45 +299,16 @@ def _pose_axes(frame) -> tuple[onp.ndarray, onp.ndarray]:
     return onp.asarray(pose.xyz, dtype=float), (onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float))
 
 
-def _end_planes(wing: "Wing") -> list[tuple[onp.ndarray, onp.ndarray]]:
-    """The planes of a wing's ends, (point, unit normal): its first and last sections', or y = 0 where its halves meet."""
-    planes = []
-    for f in (0.0, 1.0):
-        origin, axes = _pose_axes(wing.section_at(f)[1])
-        planes.append((origin, axes[:, 1]))
-    if wing.symmetric and abs(planes[0][0][1]) < 1e-9:
-        planes[0] = (planes[0][0], onp.array([0.0, 1.0, 0.0]))
-    return planes
-
-
-def _slope_at_end(point: onp.ndarray, direction: onp.ndarray, planes) -> float:
-    """tan(the angle between `direction` and the normal of the end plane nearest `point`)."""
-    origin, normal = min(planes, key=lambda p: abs(float((point - p[0]) @ p[1])))
-    d = direction / onp.linalg.norm(direction)
-    cosine = min(abs(float(d @ normal)), 1.0)
-    return float(onp.sqrt(max(1 - cosine**2, 0.0)) / max(cosine, 1e-3))
-
-
-def _allowed(volume: "Volume", wing: "Wing", planes, twist: float) -> float:
+def _allowed(volume: "Volume", twist: float) -> float:
     """How far a part of this kind may reach out of its wing's surface [m] (see `mfg.WingStructure`)."""
-    from aerosandbox.geometry.part_shapes import FormedSheet, Sweep
+    from aerosandbox.geometry.part_shapes import Sweep
+    from aerosandbox.manufacturing.wing_structure import _INSIDE, _slant
 
     shape = volume.shape
-    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
-    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
-    flip = onp.array([1.0, -1.0, 1.0]) if wing.symmetric and onp.linalg.det(axes) < 0 else onp.ones(3)
-    if volume.group in _SWEEPS and isinstance(shape, Sweep):
-        path = (xyz + onp.asarray(shape.path, dtype=float) @ axes.T) * flip
+    if volume.group in _SWEEPS and isinstance(shape, Sweep):  # Its cut ends' slant, and within a twisted bay, its twist
         section = onp.atleast_1d(onp.asarray(shape.section, dtype=float))
         half = float(onp.linalg.norm(section) / 2 if len(section) == 2 else section[0] / 2)
-        ends = [_slope_at_end(path[0], path[1] - path[0], planes), _slope_at_end(path[-1], path[-1] - path[-2], planes)]
-        return _INSIDE + half * (max(ends) + twist / 2)
-    if volume.group == "shear_web" and isinstance(shape, FormedSheet):
-        sections = xyz + onp.asarray(shape.sections, dtype=float) @ axes.T
-        sections = sections * flip
-        along = onp.mean(sections[-1] - sections[0], axis=0)
-        ends = [_slope_at_end(onp.mean(s, axis=0), along, planes) for s in (sections[0], sections[-1])]
-        return _INSIDE + shape.thickness / 2 * max(ends)
+        return _INSIDE + _slant(shape) + half * twist / 2
     return _INSIDE
 
 
@@ -389,12 +359,12 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None
     return worst
 
 
-def _wing_terms(wing: "Wing") -> tuple[list, float]:
-    """A wing's end planes and its largest twist from one cross-section to the next [rad], for `_allowed()`."""
+def _twist(wing: "Wing") -> float:
+    """A wing's largest twist from one cross-section to the next [rad], for `_allowed()`."""
     import aerosandbox.numpy as np
 
     twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
-    return _end_planes(wing), float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
+    return float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
 
 
 def _inside(judged: list, out: list) -> None:
@@ -407,7 +377,7 @@ def _inside(judged: list, out: list) -> None:
     for volume, name, wing in judged:
         by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float)))
     for wing, found in by_wing.values():
-        planes, twist = _wing_terms(wing)
+        twist = _twist(wing)
         worst: list[float | None] = []
         for volume, _, _ in found:
             rings = _planar_rings(volume)
@@ -420,7 +390,7 @@ def _inside(judged: list, out: list) -> None:
                 worst[i] = float(onp.max(d))
         for (volume, name, _), distance in zip(found, worst):
             assert distance is not None  # Each found above
-            allowed = _allowed(volume, wing, planes, twist)
+            allowed = _allowed(volume, twist)
             if distance > allowed:
                 out.append(Finding(name, "inside the skin",
                                    f"it reaches {1e3 * distance:.3f} mm out of the surface of the wing '{wing.name}' "
@@ -460,7 +430,7 @@ def _reaches(parts: list, points: list, wings: list) -> list[float]:
     for wing in wings:
         skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
         trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
-    terms: dict[int, tuple] = {}
+    terms: dict[int, float] = {}
     out = []
     for (volume, _), p in zip(parts, points):
         if volume.group not in _STRUCTURE:
@@ -468,8 +438,8 @@ def _reaches(parts: list, points: list, wings: list) -> list[float]:
             continue
         k = int(onp.argmin([tree.query(onp.mean(p, axis=0))[0] for tree in trees]))
         if k not in terms:
-            terms[k] = _wing_terms(wings[k])
-        out.append(_allowed(volume, wings[k], *terms[k]))
+            terms[k] = _twist(wings[k])
+        out.append(_allowed(volume, terms[k]))
     return out
 
 

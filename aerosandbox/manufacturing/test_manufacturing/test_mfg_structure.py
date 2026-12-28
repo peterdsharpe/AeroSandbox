@@ -110,7 +110,7 @@ def test_structure_notch_depth_and_layer_schedule():
         ray = shapely.LineString([point, point + normal * 0.01])
         hit = ray.intersection(polygon.exterior)
         depth = onp.min(onp.linalg.norm(shapely.get_coordinates(hit) - point, axis=1))
-        assert depth == pytest.approx(cap.thickness_at(f), rel=1e-9)
+        assert depth == pytest.approx(cap.thickness_at(f) * onp.linalg.norm(normal), rel=1e-9)  # Normal to the skin
 
 
 def test_structure_parts_lie_inside_the_wing():
@@ -366,8 +366,7 @@ def test_structure_splits_each_panel_at_its_own_hinge():
 def test_structure_parts_stay_inside_a_swept_wing():
     """
     At 30 degrees of sweep, with a sharp trailing edge: ribs (cut to both their faces) and skins (ending where the
-    covers close at the trailing edge) within 1e-5 m; a `Sweep`'s square end on a swept end plane sticks out by up to
-    half its width x tan(sweep), its stated tolerance.
+    covers close at the trailing edge), and the caps and edge stock (cut at the end planes) within 1e-5 m.
     """
     sweep = 30
     wing = _wing(asb.Airfoil("naca2412"), sweep_deg=sweep, chords=(0.2, 0.14), span=0.4)
@@ -377,13 +376,8 @@ def test_structure_parts_stay_inside_a_swept_wing():
     ])]  # fmt: skip
     airplane = asb.Airplane(parts=[wing])
     placed = airplane.wings[0]
-    swept = onp.tan(onp.radians(sweep))
     for volume in airplane.volumes[::2]:
-        if volume.group in ("rib", "skin"):
-            tolerance = 1e-5
-        else:
-            tolerance = max(volume.shape.section) / 2 * swept + 1e-5
-        assert _worst_outside(placed, volume) < tolerance, volume.name
+        assert _worst_outside(placed, volume) < 1e-5, volume.name
 
 
 def test_structure_flight_end_ribs_lie_inside():
@@ -620,3 +614,78 @@ def test_structure_ribs_and_skins_lie_inside_end_planes_and_kinks(case):
         assert onp.max(placed.signed_distance(volume.mesh()[0])) <= 1e-5, volume.name
     root, twin = [v for v in volumes if v.group == "rib"][:2]  # The root rib and its mirror image meet at y = 0
     assert root.mesh()[0][:, 1].min() >= -1e-12 and twin.mesh()[0][:, 1].max() <= 1e-12
+
+
+def _stock_ends_case(case: str) -> asb.Airplane:
+    """A symmetric wing with every kind of stock (caps, a web, edge stock, a spar), for the tests of their ends."""
+    stations, plane = onp.linspace(0, 1, 5), "section"
+    airfoil = asb.Airfoil("naca2412")
+    if case == "V-tail":
+        airfoil = asb.Airfoil("naca0010")
+        xsecs = [([0, 0, 0], 0.16), ([0.06, 0.3 * onp.cos(onp.radians(35)), 0.3 * onp.sin(onp.radians(35))], 0.12)]
+    elif case == "polyhedral":
+        xsecs = [([0, 0, 0], 0.2), ([0.01, 0.3, 0.3 * onp.tan(onp.radians(3))], 0.18), ([0.03, 0.5, 0.07], 0.14)]
+    elif case == "winglet":
+        xsecs = [([0, 0, 0], 0.2), ([0.03, 0.5, 0.02], 0.16), ([0.09, 0.52, 0.12], 0.12)]
+    else:  # Ribs at 5 degrees, on a swept wing with dihedral
+        xsecs = [([0, 0, 0], 0.2), ([0.4 * onp.tan(onp.radians(10)), 0.4, 0.03], 0.14)]
+        stations, plane = onp.linspace(0.05, 0.95, 7), [onp.sin(onp.radians(5)), onp.cos(onp.radians(5)), 0.0]
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(stations, BALSA, plane=plane), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+        mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+        mfg.TrailingEdge(SQUARE), mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.55),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=airfoil) for xyz, chord in xsecs
+    ])  # fmt: skip
+    return asb.Airplane(parts=[wing])
+
+
+STOCK_ENDS_CASES = ["V-tail", "polyhedral", "winglet", "ribs at 5 degrees"]
+
+
+@pytest.mark.parametrize("case", STOCK_ENDS_CASES)
+def test_structure_stock_ends_on_the_end_planes(case):
+    """
+    Caps, webs, edge stock and spars, cut at their bays' end planes, never cross the plane of symmetry into their mirror
+    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m; but where
+    a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink), by up to its slant (`_slant()`),
+    the known limit until its slanted slice is fitted.
+    """
+    from aerosandbox.manufacturing.wing_structure import _slant
+
+    airplane = _stock_ends_case(case)
+    placed = airplane.wings[0]
+    kinds = ("spar_cap", "shear_web", "leading_edge", "trailing_edge", "spar")
+    volumes = [v for v in airplane.volumes if v.group in kinds]
+    assert {v.group for v in volumes} == set(kinds)
+    slanted = []
+    for volume in volumes:
+        outside = _worst_outside(placed, volume)
+        if case in ("V-tail", "winglet") and volume.group != "shear_web":
+            assert outside <= 1e-5 + _slant(volume.shape), volume.name
+            slanted.append(outside)
+        else:
+            assert outside <= 1e-5, volume.name
+        y = volume.mesh()[0][:, 1]
+        assert (y.max() <= 1e-12) if volume._mirrored else (y.min() >= -1e-12), volume.name
+    assert not slanted or max(slanted) > 1e-4  # Today's limit (0.1 to 0.5 mm): a fit of the slanted slice shows here
+
+
+@pytest.mark.parametrize("case", STOCK_ENDS_CASES)
+def test_structure_web_joints_lie_in_their_ribs_mid_planes(case):
+    """
+    Each end of a web piece (both faces) lies in its rib's mid-plane, also for ribs at an angle (with the sections'
+    planes, 28 of 28 joints missed their ribs, by 3.6 mm in the median), or on an end plane, or where the stack changes.
+    """
+    airplane = _stock_ends_case(case)
+    planes = [(v._xyz, onp.asarray(v._axes)[:, 2]) for v in airplane.volumes if v.group == "rib" and not v._mirrored]
+    wing = airplane.parts[0]  # As given
+    build = _Build(wing.parts[0], wing)
+    for f in build._paths(1.0, build._stack_ends()):  # The end planes, kinks, and where the caps' layers end
+        planes.append((build.station(f).origin, build.station(f).normal))
+    webs = [v for v in airplane.volumes if v.group == "shear_web" and not v._mirrored]
+    for web in webs:
+        points = web.mesh()[0]
+        for ring in (points[:4], points[4:]):  # Each end's two faces, at its two points
+            assert min(onp.max(onp.abs((ring - p) @ n)) for p, n in planes) <= 1e-9, web.name

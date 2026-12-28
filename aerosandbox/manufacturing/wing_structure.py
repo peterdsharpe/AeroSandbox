@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 _GROW = 1e-3  # How far a notch or a cut reaches past what it cuts [m], so that it cuts clean (judged)
 _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judged: 0.01 mm^2)
+_INSIDE = 1e-5  # How far its parts reach out of the wing's surface [m], as `WingStructure` states (`mfg.check()` reads it)
 _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a rib, which give the skin's rulings there
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
@@ -154,8 +155,8 @@ class Ribs(AeroSandboxObject):
 class SparCap(AeroSandboxObject):
     """
     Spar caps at `x_over_c`, on the covers' inside, on the upper, the lower or both sides: a schedule of layers, each
-    ending at its own station, which staggers the ends. Each layer is a `Sweep` along the wing, one per bay (so a swept
-    cap's length and mass include 1 / cos(sweep); for its square ends, see `WingStructure`).
+    ending at its own station, which staggers the ends. Each layer is a `Sweep` along the wing, one per bay, its ends cut
+    by the bay's end planes (so a swept cap's length and mass include 1 / cos(sweep)), see `WingStructure`.
 
     Parameters
     ----------
@@ -232,7 +233,10 @@ class ShearWeb(AeroSandboxObject):
     A shear web between the first `SparCap`'s upper and lower stacks (their inner faces), of sheet `stock`, its grain at
     `grain_deg` from the span; it cuts each rib into a nose and a tail. A `FormedSheet` between each two stations where
     the wing or the stacks change, and between neighboring ribs: a piece per rib bay, as builders fit them, so that a web
-    with its grain across the span (the default) comes from a sheet as sold.
+    with its grain across the span (the default) comes from a sheet as sold. Each piece ends in its rib's own mid-plane
+    (the plane the rib is cut in, also for ribs at an angle), so that two pieces meet inside the rib's slot without a
+    gap; at the wing's ends, and where the stacks change, it ends in the section's plane (at the ends, the end plane,
+    which the end rib's outer face lies on).
     """
 
     def __init__(self, stock: "Stock", between: str = "caps", grain_deg: float = 90.0):
@@ -273,7 +277,7 @@ class Film(Skin):
 class LeadingEdge(AeroSandboxObject):
     """
     Leading-edge stock, as far forward as it fits inside the covers, centered between them; the ribs start at its aft
-    face. A `Sweep` in each bay, whose square ends stick out of a swept end plane by up to width / 2 x tan(sweep).
+    face. A `Sweep` in each bay, its ends cut by the bay's end planes.
 
     Parameters
     ----------
@@ -427,6 +431,17 @@ def _vertical_extent(polygon, u: float) -> tuple[float, float] | None:
         return None
     v = onp.asarray(cut.bounds)
     return float(v[1]), float(v[3])
+
+
+def _slant(sweep) -> float:
+    """
+    How far a `Sweep`'s cut ends lean out of its square section [m]: the most that a point of an end's plane lies along
+    the path from the square end, over the section (width / 2 x |slope across| + height / 2 x |slope up|, about half
+    its size x tan(the angle between the piece and its end plane)). Its place is fitted in each station's plane as if
+    the plane cut it square, so where that plane lies at an angle to it, it reaches out of the surface by up to this.
+    """
+    pieces = sweep._pieces()
+    return max(sweep._reach(pieces[0][3][0]), sweep._reach(pieces[-1][3][1]))
 
 
 def _rotation_frame(origin, axes):
@@ -720,9 +735,13 @@ class _Build:
         return st.inset
 
     def on_cover(self, st: _Station, side: str, x_over_c: float):
-        """The point on the covers' inside at x/c on a side, the direction there (aft), and the inward normal."""
+        """
+        The point on the covers' inside at x/c on a side, the direction there (aft), and the inward normal, as long as a
+        unit of thickness normal to the skin is in the plane (1 / cos(the angle between the plane and the skin), as the
+        covers' insets), so that what stacks on the covers lies on them also in a plane at an angle to the skin.
+        """
         # On the station's inset (the edge that holds x/c lies on the same line, cut there or not)
-        _, points, xc, sides, distances, _, _ = self._inset_of(st)
+        _, points, xc, sides, distances, edge_of, _ = self._inset_of(st)
         n = _left_normals(points, True)
         m = len(points)
         for e in range(m):
@@ -731,7 +750,7 @@ class _Build:
                 s = (x_over_c - xc[e]) / (xc[f] - xc[e])
                 tangent = points[f] - points[e]
                 tangent = tangent / onp.linalg.norm(tangent) * (1 if tangent[0] >= 0 else -1)
-                return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e]
+                return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e] * st.factor[edge_of[e]]
         raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
 
     def _stack_inner(self, st, cap, side, span_fraction):
@@ -781,30 +800,39 @@ class _Build:
                     else:
                         section = (cap.width if cap.width is not None else _size(layer.stock, "width"), _size(layer.stock, "thickness"))
                         below += _size(layer.stock, "thickness")
-                    for j, shape in enumerate(self._straight_pieces(section, centers, normals)):
+                    ends = [self.station(f).normal for f in self._paths(layer.ends_at)]
+                    for j, shape in enumerate(self._straight_pieces(section, centers, normals, ends)):
                         name = f"spar cap {c + 1} {side} layer {k + 1}.{j + 1}"
                         groups.setdefault("spar caps", []).append(self.Volume(name=name, shape=shape, stock=layer.stock, group="spar_cap"))
 
     @staticmethod
-    def _straight_pieces(section, centers, ups) -> list:
+    def _straight_pieces(section, centers, ups, ends) -> list:
         """A `Sweep` from each center to the next, its height along the mean of the two `ups` (a `Sweep` keeps one
-        direction of its height, so that a piece per bay follows the wing's dihedral and twist from bay to bay)."""
+        direction of its height, so that a piece per bay follows the wing's dihedral and twist from bay to bay), cut at
+        each end by the plane of the normal `ends` there (the bay's end planes, on which the centers lie)."""
         from aerosandbox.geometry.part_shapes import Sweep
 
         return [
-            Sweep(section=section, path=onp.array(centers[j : j + 2]), up=(ups[j] + ups[j + 1]) / 2)
+            Sweep(section=section, path=onp.array(centers[j : j + 2]), up=(ups[j] + ups[j + 1]) / 2, start_normal=ends[j], end_normal=ends[j + 1])
             for j in range(len(centers) - 1)
             if onp.any(centers[j + 1] != centers[j])
-        ]
+        ]  # fmt: skip
 
     def _spars(self, groups):
         from aerosandbox.geometry.part_shapes import Sweep
 
         for s, spar in enumerate(self.spars):
-            centers = [self.station(f).to_3d(self._spar_center(self.station(f), spar)) for f in self._paths(1.0)]
+            stations = [self.station(f) for f in self._paths(1.0)]
+            centers = [st.to_3d(self._spar_center(st, spar)) for st in stations]
             d = _size(spar.stock, "diameter")
             for j in range(len(centers) - 1):
-                shape = Sweep(section=d, path=onp.array(centers[j : j + 2]), inner_diameter=spar.stock.inner_diameter or 0.0)
+                shape = Sweep(
+                    section=d,
+                    path=onp.array(centers[j : j + 2]),
+                    inner_diameter=spar.stock.inner_diameter or 0.0,
+                    start_normal=stations[j].normal,
+                    end_normal=stations[j + 1].normal,
+                )
                 groups.setdefault("spars", []).append(self.Volume(name=f"spar {s + 1}.{j + 1}", shape=shape, stock=spar.stock, group="spar"))
 
     def _spar_center(self, st, spar):
@@ -818,17 +846,25 @@ class _Build:
     def _webs(self, groups):
         from aerosandbox.geometry.part_shapes import FormedSheet
 
+        # Each piece ends in the plane of the rib there (the plane the rib is cut in), or of the section, as at the wing's
+        # ends (on the end planes) and where the stacks change
+        planes = {}
+        for ribs in reversed(self.ribs):  # The first item's rib, where two are at one station
+            for f in ribs.stations:
+                if 0 < f < 1:
+                    planes[round(f, 12)] = self._rib_plane(ribs, f)[1]
         for w, web in enumerate(self.webs):
             cap = self.caps[0]
             fractions = self._paths(1.0, [*self._stack_ends(), *(f for ribs in self.ribs for f in ribs.stations)])
             for j, (a, b) in enumerate(zip(fractions[:-1], fractions[1:])):
-                sections = []
+                sections, normals = [], []
                 for f in (a, b):
-                    st = self.station(f)
+                    st = self.station(f, planes.get(round(f, 12)))
                     bottom = self._stack_inner(st, cap, "lower", b)
                     top = self._stack_inner(st, cap, "upper", b)
                     sections.append(st.to_3d(onp.stack([bottom, top])))
-                shape = FormedSheet(onp.array(sections), _size(web.stock, "thickness"), grain_deg=web.grain_deg)
+                    normals.append(st.normal)
+                shape = FormedSheet(onp.array(sections), _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=normals)
                 groups.setdefault("shear webs", []).append(
                     self.Volume(name=f"shear web {w + 1}.{j + 1}", shape=shape, stock=web.stock, group="shear_web")
                 )
@@ -920,10 +956,11 @@ class _Build:
                 fractions = self._edge_fractions(forward)
                 centers = self._edge_centers(item, forward)
                 ups = [self.station(f).direction_3d([0.0, 1.0]) for f in fractions]
+                ends = [self.station(f).normal for f in fractions]
                 section = (_size(item.stock, "width"), _size(item.stock, "thickness"))
                 for j, (a, b) in enumerate(zip(fractions[:-1], fractions[1:])):
                     found = None if forward else self._split_at((a + b) / 2, True)
-                    shape = self._straight_pieces(section, centers[j : j + 2], ups[j : j + 2])[0]
+                    shape = self._straight_pieces(section, centers[j : j + 2], ups[j : j + 2], ends[j : j + 2])[0]
                     volume = self.Volume(
                         name=(f"{found[0].name} " if found else "") + f"{name} {j + 1}", shape=shape, stock=item.stock, group=group
                     )
@@ -974,25 +1011,7 @@ class _Build:
 
         for item in self.ribs:
             for r, f in enumerate(item.stations):
-                plane = None
-                kind = item.plane
-                if isinstance(kind, str) and kind == "section" and (f <= 0 or f >= 1):
-                    # An end rib: parallel to the end plane, its face on it (at a root where the halves meet, the plane
-                    # of symmetry), so that it stays inside the wing, and off its mirror image, also with dihedral
-                    kind = self.station(min(max(f, 0.0), 1.0)).normal
-                if not (isinstance(kind, str) and kind == "section"):
-                    normal = onp.array([0.0, 1.0, 0.0]) if isinstance(kind, str) else onp.asarray(kind, dtype=float)
-                    if isinstance(kind, str) and kind != "flight":
-                        raise ValueError(f'`plane` must be "section", "flight" or a normal, not {kind!r}.')
-                    middle = self.station(f)
-                    normal = normal / onp.linalg.norm(normal)
-                    normal = normal if normal @ middle.normal >= 0 else -normal  # Toward the span
-                    # The end ribs lie inside the wing, their faces on its end planes
-                    inward = (f <= 0) - (f >= 1)
-                    plane = (middle.origin + inward * _size(item.stock, "thickness") / 2 * normal, normal)
-                if plane is None:  # The end ribs lie inside the wing, their faces on its end planes
-                    half = _size(item.stock, "thickness") / 2 / self.span_length
-                    f = min(max(f, half), 1 - half)
+                f, plane = self._rib_plane(item, f)
                 st = self.station(f, plane)
                 body = self.inner_polygon(st)
                 if body is None:
@@ -1048,6 +1067,29 @@ class _Build:
                         label = f" piece {k + 1}"
                     volume = self._rib_volume(st, piece, item, f"{(found[0].name + ' ') if moves else ''}rib {r + 1}{label}")
                     (moving[found[0].name] if moves else groups.setdefault("ribs", [])).append(volume)
+
+    def _rib_plane(self, item: Ribs, f: float):
+        """A rib's span fraction and its mid-plane (point, normal), or None for the section's plane there."""
+        plane = None
+        kind = item.plane
+        if isinstance(kind, str) and kind == "section" and (f <= 0 or f >= 1):
+            # An end rib: parallel to the end plane, its face on it (at a root where the halves meet, the plane of
+            # symmetry), so that it stays inside the wing, and off its mirror image, also with dihedral
+            kind = self.station(min(max(f, 0.0), 1.0)).normal
+        if not (isinstance(kind, str) and kind == "section"):
+            normal = onp.array([0.0, 1.0, 0.0]) if isinstance(kind, str) else onp.asarray(kind, dtype=float)
+            if isinstance(kind, str) and kind != "flight":
+                raise ValueError(f'`plane` must be "section", "flight" or a normal, not {kind!r}.')
+            middle = self.station(f)
+            normal = normal / onp.linalg.norm(normal)
+            normal = normal if normal @ middle.normal >= 0 else -normal  # Toward the span
+            # The end ribs lie inside the wing, their faces on its end planes
+            inward = (f <= 0) - (f >= 1)
+            plane = (middle.origin + inward * _size(item.stock, "thickness") / 2 * normal, normal)
+        if plane is None:  # The end ribs lie inside the wing, their faces on its end planes
+            half = _size(item.stock, "thickness") / 2 / self.span_length
+            f = min(max(f, half), 1 - half)
+        return f, plane
 
     def _face(self, st: _Station, span_fraction: float, distance: float):
         """The outline inside the covers in the plane `distance` along a rib's normal, seen in the rib's plane."""
@@ -1126,11 +1168,15 @@ class WingStructure(AeroSandboxObject):
 
     How far parts may reach out of the wing's surface (`wing.signed_distance()`): ribs (cut to the covers' insides at
     both their faces) and skins and films (offset in their sections' planes; their mid-surface ending where the covers'
-    insides meet at a sharp trailing edge, its square end's corners slope x t / 2 to each side of that; across a nose sharper than their offset) lie inside, to 1e-5 m. A `Sweep` (spar caps, edge
-    stock, spars) is straight in each bay with square ends, so an end sticks out of the wing's end plane by up to
-    width / 2 x tan(the angle between its path and that plane's normal) (0.87 mm for 3 mm stock at 30 degrees of sweep),
-    and within a twisted bay its section is off by up to half the bay's twist x width / 2; a shear web's end, whose
-    section is a line, by its thickness / 2 x tan(that angle).
+    insides meet at a sharp trailing edge, its square end's corners slope x t / 2 to each side of that; across a nose sharper than their offset) lie inside, to 1e-5 m. So do the shear webs,
+    whose ends lie in their ribs' mid-planes and the end planes (see `ShearWeb`). The spar caps, edge stock and spars
+    are each a `Sweep`, straight in each bay, its ends cut by the bay's end planes (the plane of symmetry at a root where
+    a symmetric wing's halves meet, the tip's, a kink's), so that none crosses the plane of symmetry. Their places,
+    though, are fitted in the stations' planes as if those cut them square: until the slanted slice is fitted, a piece
+    at an angle to its end plane (with dihedral at a symmetric root, at a kink, with sweep) reaches out of the surface
+    by up to how far its cut ends lean out of its square section (`_slant()`, about half its size x tan(that angle);
+    measured: 0.50 mm for 3 mm leading-edge stock at a V-tail's root at 35 degrees, whose slant is 1.6 mm). Within a
+    twisted bay, a `Sweep`'s section is also off by up to half the bay's twist x width / 2.
 
     Parameters
     ----------
