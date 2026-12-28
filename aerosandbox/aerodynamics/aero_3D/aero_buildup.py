@@ -1676,10 +1676,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         CL_max_factor = AR_3D_factor**0.2
         # These factors are those of sections of thin-airfoil theory's slope 2 pi, which the wake's lifting line assumes
         # when it takes the strips' loads back to incidences (`angle_like`). A section of slope kappa 2 pi loses more of
-        # its lift to its own downwash: the downwash of the loads equal on both sides takes the formula's ratio for kappa
-        # (DATCOM's eta), as it takes its change with the Mach number.
+        # its lift to its own downwash: the downwash takes the formula's ratio for kappa (DATCOM's eta), as it takes its
+        # change with the Mach number.
         lift_per_alpha_lift = AR_3D_factor * formula(strips.AR_equal, mach, kappa) / formula(strips.AR_equal, mach) / CL_max_factor
-        downwash_per_alpha_lift_opposite = 1 - AR_3D_factor_opposite / CL_max_factor
+        # The opposite loads take the lifting line's response K (`analyze_airfoils`: alpha_eff = (1 - this) K opposite /
+        # AR_3D_factor_opposite_0), so this scales K's rows by the same ratio, F(kappa) / F(1): with no solve, C-infinity
+        # in kappa.
+        downwash_per_alpha_lift_opposite = (
+            1 - formula(strips.AR_opposite, mach, kappa) * of_strips(strips.wake.F_ratio_opposite) / CL_max_factor
+        )
 
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
