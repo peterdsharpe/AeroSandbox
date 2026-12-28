@@ -3574,10 +3574,12 @@ def test_fins_on_one_tail_in_any_order(ys):
 
 def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
     """
-    Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: the fins share the tail's vertex at
-    their mean place on its right side (`trefftz_wake._tee_layouts`), so second differences in delta at 0, at h and
-    h / 2, have a ratio of 4. Before, the vertex went to the fin nearest the tail's root, which switched at
-    delta = 0 where both are at mirrored places: CL and Cl kinked there (a ratio of 2).
+    Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: at delta = 0 they share the tail's
+    vertex on its right side, and off it each has its own vertex (`trefftz_wake._tee_layouts`), the two blended by the
+    weight of the narrow panel between them, which is 0 below 1e-4 of a panel (delta about 1.3e-5) with all its
+    derivatives. So second differences at h and h / 2 have a ratio of 4, at delta = 0 (CY and Cl; CL is linear there to
+    the rounding) and inside the blend (delta = 2e-4). Before order21, the vertex went to the fin nearest the tail's
+    root, which switched at delta = 0 where both are at mirrored places: CL and Cl kinked there (a ratio of 2).
     """
     op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
     airfoil = asb.Airfoil("naca0010")
@@ -3588,10 +3590,35 @@ def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
         airplane.wings = [*airplane.wings, left]
         return asb.AeroBuildup(airplane, op).run()
 
-    results = {d: aero(d) for d in (-2.5e-4, -1.25e-4, 0.0, 1.25e-4, 2.5e-4)}
-    for key in ("CL", "Cl"):
-        second = [results[h][key] - 2 * results[0.0][key] + results[-h][key] for h in (2.5e-4, 1.25e-4)]
-        assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+    h = 2e-6
+    for center, keys in ((0.0, ("CY", "Cl")), (2e-4, ("CL", "CY", "Cl"))):
+        results = {m: aero(center + m * h / 2) for m in (-2, -1, 0, 1, 2)}
+        for key in keys:
+            second = [results[m][key] - 2 * results[0][key] + results[-m][key] for m in (2, 1)]
+            assert second[0] / second[1] == pytest.approx(4, abs=0.2)
+
+
+def test_twin_fins_off_the_mirror_take_the_trend_of_a_vortex_lattice():
+    """
+    Twin fins at -0.6 and 0.6 + delta on a tail: as the right fin moves out by 0.12 of the semi-span, a converged vortex
+    lattice (tail cross-sections at both fins' roots, 12 and 24 spanwise panels per section agree within 0.3%) gives CL
+    +5.2% and Cl 24% more negative: the fin nearer the tip is more of an end plate. Each fin has its own vertex of the
+    tail (`trefftz_wake._tee_layouts`): AeroBuildup gives +5.1% and 18% (+5.4 to 5.7% and 16% with 16 and 32 panels per
+    side). With one vertex between both fins' roots, CL fell by 11%. (CY, whose change is -2% in the vortex lattice, is
+    left out: AeroBuildup's is -1.2% at 8 panels per side and +0.1% at 16 and 32.)
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    airfoil = asb.Airfoil("naca0010")
+    left = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, -0.6, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, -0.6, 0.6], chord=0.35, airfoil=airfoil)])
+
+    def aero(delta):
+        airplane = _tail_and_fin(0.6 + delta)
+        airplane.wings = [*airplane.wings, left]
+        return asb.AeroBuildup(airplane, op).run()
+
+    near, far = aero(0.0), aero(0.12)
+    assert far["CL"] > near["CL"]
+    assert far["Cl"] < near["Cl"]
 
 
 def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():

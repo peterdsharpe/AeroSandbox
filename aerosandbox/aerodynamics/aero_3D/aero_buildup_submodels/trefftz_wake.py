@@ -274,8 +274,18 @@ class _WingPanels:
             u = u_0 = onp.linspace(0, 1, n + 1)
             middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
             if tee:  # Vertices at a T, at these angles u (`_tee_layouts`; formulas of the geometry, which may be variables)
-                halves_middle = [n // 2] if (not wing.symmetric and may_have_two_halves) else []
-                u = _stretched(u, dict(tee), [0, n] + halves_middle)
+                moves = {v: x for v, x in tee if not isinstance(v, tuple)}
+                # Extra vertices ("extra", v, side): one more next to vertex v, after it (side 1) or before it (-1), for
+                # the second of two T's close together. The indices then count them, and the angles start where v is.
+                extra = sorted((v, side, x) for (_, v, side), x in [entry for entry in tee if isinstance(entry[0], tuple)])
+                index = lambda i: i + sum(1 for v, side, _ in extra if v < i or (v == i and side < 0))
+                halves_middle = [index(n // 2)] if (not wing.symmetric and may_have_two_halves) else []
+                if extra:
+                    u = u_0 = onp.sort(onp.concatenate([u_0, [u_0[v] for v, _, _ in extra]]))
+                    middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
+                    moves = {index(v): x for v, x in moves.items()} | {index(v) + side: x for v, side, x in extra}
+                    n = n + len(extra)
+                u = _stretched(u, moves, [0, n] + halves_middle)
             middle_u = (u[1:] + u[:-1]) / 2
             fractions, middle_fractions = spacing(u), spacing(middle_u)
             k = n
@@ -1484,7 +1494,7 @@ def _joined_plain(
     )
 
 
-def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tuple], tuple[dict, tuple], Scalar]]:
+def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple, Array | Scalar]]]:
     """
     A vertex of a wing's panels at a T on it (an end of another wing between its ends: a fin on a tail), so that the
     other wing's trailing vortices there meet a vertex and none passes close by a collocation point (a near-singular load,
@@ -1519,7 +1529,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     `_junctions`), d = N u_f - (its own index) and D the number of panels between it and the nearer end: all the way
     wherever its layout has weight (|d| <= 1, or 5/6 next to an end) and the end is on the wing, and not at all from D
     panels away, where an optimizer may take the end, or where the end leaves the wing (as its vortices move by T,
-    `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width, and the
+    `_tees_at_vertices`): so no layout ever has a panel narrower than a sixth of its width (but the narrow panel between
+    two T's together, below), and the
     results are C-infinity where an end leaves the wing (T is C-infinity, and 0 with all its derivatives there). Whether
     there is a T is structure too, from T > 0 at the values: an optimization whose initial guess has an end off the wing
     (a fin above its tail) has no T layouts there, also where the optimizer then puts the end on it, which gives the
@@ -1535,8 +1546,13 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
     vortices of the others stayed near the collocation points, which gave the near-singular loads of a fin without a
     vertex: twin fins 0.62 and -0.58 off the middle of a tail moved Cn by 5.3% with the order, and CL turned negative at one
     place of one of them). Twin fins drawn as two wings on a symmetric tail are mirror images, at one place on its right side,
-    and share its vertex exactly, as before. The split panels of a wing that folds (a vertex at every cross-section) get
-    the same, in the section of the T, with the section's own spacing. Without values (a bare symbol of CasADi, or
+    and share its vertex exactly, as before. Two T's together (and no more) on today's panels also have a vertex each
+    (`pair` in `layouts_at`): one more vertex, so that the panel between them is narrow, by the weight of a narrow
+    panel's own equation, and the shared vertex by the rest. With only the shared vertex, between both roots, the tail's
+    jump there stayed next to each fin's lowest collocation points: twin fins at -0.6 and 0.6 + d lost 11% of CL from
+    d = 0 to 0.12, where a converged vortex lattice gains 5% (the fin nearer the tip is more of an end plate); now +5%.
+    Clusters of three or more, and split panels, keep the shared vertex. The split panels of a wing that folds (a vertex
+    at every cross-section) get the same, in the section of the T, with the section's own spacing. Without values (a bare symbol of CasADi, or
     JAX's tracing), an end off the plane of symmetry keeps today's layout.
     """
     panels = plain.panels
@@ -1601,16 +1617,25 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                     weight,
                     message="whether a T in AeroBuildup's wake has weight",
                 )
-                found.append(SimpleNamespace(end=(i, j, m), section=section, u=u_f, weight=weight, has_weight=has_weight))
+                # Of T's together (below): the place by its C-infinity |u| from the root of a symmetric wing (or the middle of
+                # one drawn from tip to tip), exact from a sixth of a panel on, where a T's own layouts start to move a
+                # vertex: u_f is |.| of the place there (mirrored onto the right side), and a T on the plane of symmetry
+                # (a central fin) within three panels of another kinked in its y as it crossed it
+                folded = _soft_abs(u_f, 1 / (6 * n)) if (symmetric or pn.two_halves) else u_f
+                found.append(SimpleNamespace(end=(i, j, m), section=section, u=u_f, folded=folded, weight=weight, has_weight=has_weight))
         if not found:
             continue
         # Every T with weight at the values (in an optimization: at its initial guess), else all (each at a root)
         found = [t for t in found if t.has_weight] or found
 
-        def layouts_at(u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple) -> list[tuple[tuple[dict, tuple], Scalar]]:
+        def layouts_at(
+            u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple, apart: Array | Scalar | None = None
+        ) -> list[tuple[tuple[dict, tuple], Array | Scalar]]:
             """The two layouts of one vertex at u_f (of a T, or of T's together: `own`, their ends), with their shares.
             The ends `ends` (of T's together) move their vortices onto the wing's vertices in both, `own` in the layout
-            without a moved vertex (next to an end of the wing)."""
+            without a moved vertex (next to an end of the wing). With `apart` (of two T's together: how many panels
+            apart they are, s), each layout with a moved vertex also has a version with two vertices, one at each T
+            (`pair`), by its weight sigma, and the one vertex by 1 - sigma."""
             k = hold(
                 lambda u, n=n: min(int(onp.floor(n * float(u))), n - 1),
                 u_f,
@@ -1626,15 +1651,55 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                     return {i: [((section, v), u)]}, ends
                 return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ends
 
+            def pair(v: int, apart: Array | Scalar) -> tuple[tuple[dict, tuple], Array]:
+                # Two T's s panels apart (option (a) of order21): vertex v moves to u - h and one more vertex, next to it,
+                # to u + h, with 2 n h = g s: at the two T's where the guard g, taken at the farther of the two, is 1
+                # (both then lie within 5/6 of the panels between v and the nearer end, and the guard shrinks their
+                # distance before either could pass it). The panel between them is narrow where s is small: it counts
+                # by the weight of a narrow panel's own equation (as of the split panels, `_Wake`), sigma = S((log10(g s)
+                # + 4) / 2), 0 below 1e-4 of a panel and 1 above 1e-2, and below, the two vertices are one (`move`), so
+                # that the results are C-infinity as the T's come together or mirror each other (s = 0, where |u_a - u_b|
+                # kinks, sigma is 0 with all its derivatives). Where sigma is 0 the layout keeps a distance of 1e-6 of a
+                # panel, only to stay finite (the guard's term is 0 wherever sigma is not).
+                u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) / min(v, n - v) - 5)) * (u_f - v / n)
+                # (|n u - v| as (|.|^2 + 1/36)^(1/2), C-infinity and an upper bound, rounded within a sixth of a panel as the
+                # moves' own guard: the step need not be flat where u passes v, next to an end with s above 5/3)
+                g = weight * (1 - _flat_step(6 * (((n * u_f - v) ** 2 + 1 / 36) ** 0.5 + apart / 2) / min(v, n - v) - 5))
+                gap = g * apart
+                sigma = _flat_step((np.log10(gap + 1e-300) + 4) / 2)
+                h = (gap + 1e-6 * (1 - _flat_step(gap / 1e-4))) / (2 * n)
+                if pn.two_halves:
+                    moves = [(n + v, (1 + u - h) / 2), (("extra", n + v, 1), (1 + u + h) / 2), (n - v, (1 - u + h) / 2), (("extra", n - v, -1), (1 - u - h) / 2)]
+                else:
+                    moves = [(v, u - h), (("extra", v, 1), u + h)]
+                return ({i: moves}, ends), sigma
+
             alone = ({}, ends or own)
             if k == 0:
-                A, B, w = alone, move(1), _flat_step(6 * x - 1)
+                A, B, w = None, 1, _flat_step(6 * x - 1)
             elif k == n - 1:
-                A, B, w = move(n - 1), alone, _flat_step(6 * x - 4)
+                A, B, w = n - 1, None, _flat_step(6 * x - 4)
             else:
                 # Over the whole interval, where neither vertex is next to an end (its guard holds it for a panel)
-                A, B, w = move(k), move(k + 1), _flat_step(x) if 2 <= k <= n - 3 else _flat_step(3 * x - 1)
-            return [(A, 1 - w), (B, w)]
+                A, B, w = k, k + 1, _flat_step(x) if 2 <= k <= n - 3 else _flat_step(3 * x - 1)
+            out: list[tuple[tuple[dict, tuple], Array | Scalar]] = []
+            for v, share in ((A, 1 - w), (B, w)):
+                if v is None:
+                    out.append((alone, share))
+                    continue
+                if apart is None or split:
+                    out.append((move(v), share))
+                    continue
+                two, sigma = pair(v, apart)
+                # (Structure: whether sigma is 0 or 1 at the values, held in an optimization: mirror-image twin fins, or
+                # two fins more than 1/100 of a panel apart, build only one of the two)
+                if _is_zero_here(sigma):
+                    out.append((move(v), share))
+                elif _is_zero_here(1 - sigma):
+                    out.append((two, share))
+                else:
+                    out += [(move(v), share * (1 - sigma)), (two, share * sigma)]
+            return out
 
         # The T's that lie within a panel or two of each other in the same part (today's panels, or one section of
         # split panels) share one vertex, at their mean: two moved vertices would leave a panel too narrow between them.
@@ -1652,7 +1717,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
             for g in range(f + 1, len(found)):
                 if found[f].section != found[g].section:
                     continue  # (Different sections of split panels: each section's ends are vertices)
-                s_ab = n * np.abs(found[f].u - found[g].u)
+                s_ab = n * np.abs(found[f].folded - found[g].folded)
                 kind = hold(
                     lambda s: 0.5 if np.library_of(s) is not None else (0.0 if float(s) <= 2 else 1.0 if float(s) >= 3 else 0.5),
                     s_ab,
@@ -1691,10 +1756,13 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
             combined = [({}, (), share)]
             for members in key:
                 ts = [found[a] for a in members]
+                apart_c = None
                 if len(ts) == 1:  # (One T: today's layout, exactly)
                     u_c, weight_c, ends = ts[0].u, ts[0].weight, ()
                 else:
-                    u_c = sum(t.u for t in ts) / len(ts)
+                    if len(ts) == 2:  # (Two: a vertex at each, `layouts_at`)
+                        apart_c = n * np.abs(ts[0].folded - ts[1].folded)
+                    u_c = sum(t.folded for t in ts) / len(ts)
                     rest = 1.0
                     for t in ts:
                         rest = rest * (1 - t.weight)
@@ -1703,7 +1771,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[tuple[tuple[dict, tupl
                 combined = [
                     ({**moves, **{w: moves.get(w, []) + v for w, v in layout[0].items()}}, vortices + layout[1], weight * part)
                     for moves, vortices, weight in combined
-                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends)
+                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, apart_c)
                     if not are_known_to_be_equal(part, 0.0)
                 ]
             alternatives += combined
