@@ -1770,8 +1770,10 @@ class Opti:
             `x >= 0.1`, `x[2:] <= 10` or a variable's `lower_bound`, as a bound of that
             variable instead of a constraint, which is faster. IPOPT then moves an initial
             guess on or beyond such a bound slightly inside it. Not equalities, limits that
-            depend on parameters, or elements whose bounds meet or cross. Duals are those of
-            the constraints as written, either way.
+            depend on parameters, or elements whose bounds meet or cross; and a constraint of
+            which any element is not such a multiple stays a constraint in all its elements.
+            Duals are those of the constraints as written, either way; where two constraints
+            bound the same element, their sum is, and how it is shared may differ.
         expand : bool
             Passed through to the CasADi solver interface as the `expand` option.
         options : dict | None
