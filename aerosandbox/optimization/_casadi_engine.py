@@ -1256,7 +1256,8 @@ def _without_moves(column: cas.MX) -> tuple[cas.MX, np.ndarray]:
             places = places.reshape(columns, rows).T.ravel()
         elif step.is_op(cas.OP_GETNONZEROS):
             numbers = step.info().get("nz")
-            if numbers is None or not np.array_equal(np.sort(numbers), places):  # Not each element once, or a slice
+            # Each element of the step before once: its places are 0 to n - 1, whatever moves came before it
+            if numbers is None or not np.array_equal(np.sort(numbers), np.arange(places.size)):
                 return steps[0], np.arange(steps[0].numel())
             places = places[numbers]
     return _vec(column), places

@@ -372,6 +372,30 @@ def test_constraints_whose_last_step_moves_their_elements():
     assert n_moved == n_warm
 
 
+def test_constraints_whose_moves_follow_a_transpose():
+    """
+    `(A @ X)[:, ::-1]` moves its elements twice, by the transpose of a product and by a reversal: it needs no copy either,
+    and each element keeps its dual, that of the same problem written without the reversal.
+    """
+    A = onp.array([[2.0, 1.0, 0.5], [1.0, 3.0, 2.0]])
+    limits = onp.arange(1.0, 9.0).reshape(2, 4)
+
+    def solve(moved):
+        opti = asb.Opti()
+        X = opti.variable(init_guess=onp.zeros((3, 4)))
+        product = A @ X
+        dual = opti.subject_to(product[:, ::-1] <= limits[:, ::-1] if moved else product <= limits)
+        opti.minimize(np.sum((X - onp.arange(12.0).reshape(3, 4) - 5) ** 2))
+        sol = opti.solve(verbose=False)
+        return opti, sol(dual)[:, ::-1] if moved else sol(dual)
+
+    (opti, moved), (_, plain) = solve(True), solve(False)
+    assert len(onp.unique(onp.round(plain, 8))) == plain.size  # All duals differ, so a wrong element would show
+    assert moved == pytest.approx(plain, rel=1e-10)
+    steps = opti._engine._solver.get_function("nlp_g")
+    assert cas.OP_GETNONZEROS not in [steps.instruction_id(k) for k in range(steps.n_instructions())]
+
+
 def test_constraint_scale():
     """
     `scale=` divides a constraint for the solver. Of 1e-9 * x**2 <= 1e-9, it sees violations as tiny: without a scale, it
