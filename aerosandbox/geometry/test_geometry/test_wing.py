@@ -569,6 +569,84 @@ def test_effective_aspect_ratio_is_smooth_where_the_root_crosses_the_plane(libra
     assert slopes[0] == pytest.approx(slopes[1], abs=1e-4)
 
 
+def draw_symmetric_wing(rows, side=1, order=1) -> Wing:
+    """A symmetric wing from (xyz_le, chord, twist, control surfaces) rows from the root, on the right (1) or the left
+    (-1) side, from its root (1) or its tip (-1). A section's control surfaces belong to the cross-section where it starts."""
+    surfaces = [row[3] for row in rows[::order]]
+    if order == -1:
+        surfaces = surfaces[1:] + [[]]
+    return Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(
+                xyz_le=np.array(xyz) * np.array([1, side, 1]), chord=chord, twist_deg=twist,
+                airfoil=Airfoil("naca4412"), control_surfaces=surfs,
+            )
+            for (xyz, chord, twist, _), surfs in zip(rows[::order], surfaces)
+        ],
+    )
+
+
+DRAWN_WING = [
+    ([0.0, 0.3, 0.05], 1.2, 3.0, []),
+    ([0.15, 2.0, 0.2], 1.0, 1.0, [ControlSurface(name="flap", hinge_point=0.75, deflection_deg=6)]),
+    ([0.5, 4.5, 0.6], 0.5, -2.0, []),
+]
+
+
+def test_symmetric_wing_drawn_any_way():
+    """
+    A symmetric wing has the same measures drawn on the right or the left, from its root or from its tip: its root is the
+    end nearer the plane of symmetry, and the distance to it counts outward. (Before, a wing drawn on the left from its
+    root took its tip for its root: a taper ratio of 2.4 for 0.42, and a span with the center of -0.52 m for 9.08 m.) A
+    vertical twin fin's root is its lower end, also where turning it to vertical left a rounding in y.
+    """
+    points = np.array([[0.3, 0, 0], [0.3, 0.2, 0], [0.3, 2.5, 0.2], [0.2, -3, 0.3], [0.6, 4.6, 0.6]])
+
+    def measures(wing):
+        mass = wing.mass_properties(density=1, areal_density=1, linear_density=1)
+        return [
+            wing.span(include_centerline_distance=True), wing.area(include_centerline_distance=True),
+            wing.taper_ratio(), wing.mean_aerodynamic_chord(), wing.mean_twist_angle_deg(),
+            wing.aspect_ratio("effective"), wing.mean_sweep_angle_deg(), wing.mean_dihedral_angle_deg(),
+            *wing.aerodynamic_center(), mass.mass, *mass.xyz_cg, *np.ravel(mass.inertia_tensor),
+            *wing.signed_distance(points),
+        ]  # fmt: skip
+
+    right = measures(draw_symmetric_wing(DRAWN_WING))
+    assert right[:3] == pytest.approx([9.080, 8.090, 0.4167], abs=1e-3)
+    for side, order in [(-1, 1), (1, -1), (-1, -1)]:
+        assert measures(draw_symmetric_wing(DRAWN_WING, side, order)) == pytest.approx(right, rel=1e-9, abs=1e-12)
+
+    for cant in (90.0, 90.0 + 1e-13):  # 1e-13 degrees moves the top by a rounding in y
+        rows = [([3, 0.8, 0], 0.6, 0.0, []), ([3.2, 0.8 + 1.5 * np.cosd(cant), 1.5 * np.sind(cant)], 0.4, 0.0, [])]
+        for side in (1, -1):
+            for order in (1, -1):
+                fin = draw_symmetric_wing(rows, side, order)
+                assert fin.taper_ratio() == pytest.approx(0.4 / 0.6), (cant, side, order)
+
+
+def test_optimization_where_the_root_crosses_the_plane():
+    """
+    Which end is the root comes from the initial guess, and holds: an optimizer moves the root through the plane of
+    symmetry smoothly. Where the initial guess changes so that the other end would be the root, the solve warns.
+    """
+
+    def span(root_y):
+        wing = make_simple_wing(([0, root_y, 0], 1), ([0.5, 4, 1], 0.5), symmetric=True)
+        return wing.span(include_centerline_distance=True)
+
+    opti = asb.Opti()
+    root_y = opti.variable(init_guess=0.5)
+    opti.minimize((span(root_y) - span(-0.2)) ** 2)
+    solution = opti.solve(verbose=False)
+    assert solution(root_y) == pytest.approx(-0.2, abs=1e-6)
+
+    opti.set_initial(root_y, 4.5)  # Farther than the tip
+    with pytest.warns(UserWarning, match="which end of the wing"):
+        opti.solve(verbose=False)
+
+
 def test_projected_spans_and_areas_are_positive():
     """
     Projected spans and areas do not depend on the direction in which a wing is given, and the

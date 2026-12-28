@@ -134,6 +134,93 @@ def test_mirrored_airplane():
             assert mirrored[key] == pytest.approx(expected, abs=tolerance), key
 
 
+def make_symmetric_wing(side=1, order=1, root_y=0.3, root_twist=3.0) -> asb.Wing:
+    """A symmetric wing with dihedral, twist, camber and a flap, on the right (1) or the left (-1), from its root (1) or
+    its tip (-1). A section's flap belongs to the cross-section where it starts."""
+    rows = [([0.0, root_y, 0.05], 1.2, root_twist), ([0.15, 2.0, 0.2], 1.0, 1.0), ([0.5, 4.5, 0.6], 0.5, -2.0)]
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=np.stack([x, side * y, z]), chord=chord, twist_deg=twist, airfoil=asb.Airfoil("naca4412")
+        )
+        for (x, y, z), chord, twist in rows
+    ]
+    xsecs[1].control_surfaces = [asb.ControlSurface(hinge_point=0.75, deflection_deg=6)]
+    xsecs = xsecs[::order]
+    if order == -1:
+        xsecs[0].control_surfaces, xsecs[1].control_surfaces = xsecs[1].control_surfaces, []
+    return asb.Wing(symmetric=True, xsecs=xsecs)
+
+
+@pytest.mark.parametrize(
+    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+def test_symmetric_wing_drawn_on_either_side_from_either_end(Analysis):
+    """
+    A symmetric wing gives the same results drawn on the right or the left, from its root or from its tip, also in
+    sideslip and roll: its root is the end nearer the plane of symmetry (`Wing._root_is_last()`), and the gap there
+    counts outward. (Before, a wing drawn on the left from its root took its tip for its root, and the airplane's
+    reference span was -0.52 m instead of 9.08 m: Cl was -17 times what it is.)
+    """
+    options = {} if Analysis is asb.AeroBuildup else {"spanwise_resolution": 3}
+    if Analysis is asb.VortexLatticeMethod:
+        options["chordwise_resolution"] = 3
+
+    def run(side, order):
+        analysis = Analysis(
+            asb.Airplane(wings=[make_symmetric_wing(side, order)], xyz_ref=[0.25, 0, 0]),
+            asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=3, p=0.05),
+            **options,
+        )
+        if Analysis is asb.NonlinearLiftingLine:  # Slow, and like `LiftingLine`
+            return analysis.run()
+        return analysis.run_with_stability_derivatives()
+
+    right = run(1, 1)
+    keys = [key for key, value in right.items() if key[0] == "C" and np.size(value) == 1]
+    assert len(keys) >= 6
+    for side, order in [(-1, 1), (1, -1), (-1, -1)]:
+        drawn = run(side, order)
+        for key in keys:
+            assert drawn[key] == pytest.approx(right[key], rel=1e-9, abs=1e-12), (side, order, key)
+
+
+@pytest.mark.parametrize("library", ["torch", "torch.func", "jax", "Opti"])
+def test_no_fold_where_the_root_crosses_the_plane(library, request):
+    """
+    Cm has one slope where the root of a symmetric wing crosses the plane of symmetry: the gap there is the root's y,
+    outward, and not the least |y| of the cross-sections (Peter Sharpe's rule, 2026-12-27). The derivative at the plane in
+    each library equals central differences on either side. (Before, these were -0.0225 and -0.0331.)
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    def Cm(root_y):  # Untwisted at the root, whose quarter chord then has the y of its leading edge
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[make_symmetric_wing(root_y=root_y, root_twist=0.0)], xyz_ref=[0.25, 0, 0]),
+            asb.OperatingPoint(velocity=20, alpha_deg=4),
+        ).run()["Cm"]
+
+    step = 1e-6
+    differences = [(Cm(y + step) - Cm(y - step)) / (2 * step) for y in (-1e-4, 1e-4)]
+    assert differences[0] == pytest.approx(differences[1], rel=1e-3)
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        root_y = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+        Cm(root_y).backward()
+        slope = root_y.grad
+    elif library == "torch.func":
+        torch = pytest.importorskip("torch")
+        slope = gradient_of(Cm, torch.tensor(0.0, dtype=torch.float64))
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        slope = gradient_of(Cm, jax.numpy.asarray(0.0))
+    else:
+        slope = np.get_value(gradient_of(Cm, asb.Opti().variable(init_guess=0.0)))
+    assert float(slope) == pytest.approx(sum(differences) / 2, rel=1e-4)
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [

@@ -533,11 +533,11 @@ class Wing(AeroSandboxObject):
               connecting the left and right root cross-sections is not included. This is the
               default behavior.
 
-            Note: The root WingXSec is the first one (i.e., index=0), or the last one (i.e.,
-            index=-1) for a symmetric wing whose cross-sections run toward -y (given from its
-            tip), as elsewhere for symmetric wings. It is not the one nearest the centerline
-            plane: that minimum would have a kink where the root crosses the plane in an
-            optimization.
+            Note: The root WingXSec is the end nearer the centerline plane: the first one (i.e.,
+            index=0), or the last one (i.e., index=-1) if that is nearer, on either side, as
+            elsewhere for symmetric wings. Its distance counts outward, toward the tip, and is not
+            the least |y| of the cross-sections: that minimum would have a kink where the root
+            crosses the plane in an optimization, where the end that is the root is held.
         _sectional : bool
             A boolean. If False, returns the total span. If True, returns an array of spans for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
@@ -883,7 +883,7 @@ class Wing(AeroSandboxObject):
         halves = self._get_roots_and_tips(self._compute_points(x_nondim))
         if len(halves) == 1:
             ((root, tip),) = halves
-            return np.arctan2d(tip[2] - root[2], tip[1] - root[1])
+            return np.arctan2d(tip[2] - root[2], self._side() * (tip[1] - root[1]))
         return sum(
             np.arctan2d(tip[2] - root[2], np.fabs(tip[1] - root[1]))
             for root, tip in halves
@@ -1168,7 +1168,7 @@ class Wing(AeroSandboxObject):
 
         if self._curve is not None:  # The pieces of a placed smooth wing: the distance to its curve
             return self._curve.signed_distance(points, split_ends)
-        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, which meets the mirror image
+        if np.get_value(self._root_is_last()) == 1:  # From the root, which meets the mirror image
             return self._reversed().signed_distance(points, split_ends)
         self._check_folds(
             "the sign of its signed distances is undefined inside the fold (the distances are those to its surface)",
@@ -1189,7 +1189,7 @@ class Wing(AeroSandboxObject):
         points = _as_points(points)
         if self.symmetric:  # The other half is the mirror image
             points = np.stack(
-                [points[..., 0], np.abs(points[..., 1]), points[..., 2]], axis=-1
+                [points[..., 0], self._side() * np.abs(points[..., 1]), points[..., 2]], axis=-1
             )
         chords = stack_attribute(self.xsecs, "chord")[:, None]
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
@@ -2177,7 +2177,7 @@ class Wing(AeroSandboxObject):
         A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
         largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
         """
-        if self.symmetric and self._is_turned_over():  # Given from the tip: from the root, the same wing
+        if np.get_value(self._root_is_last()) == 1:  # From the root, the same wing
             return self._reversed()._get_bodies()
         right, *left = self._with_deflected_shape()
         if not self.symmetric:
@@ -2348,7 +2348,7 @@ class Wing(AeroSandboxObject):
         if self._seam is not None:  # A body from tip to tip, whose right half starts at the seam
             root, section = self._seam, sections[sections >= self._seam][0]
             at_root = (index >= root) & (index <= section)
-        elif self._is_turned_over():
+        elif np.get_value(self._root_is_last()) == 1:
             root, section = n - 1, sections[-1]
             at_root = index > section
         else:
@@ -2604,13 +2604,17 @@ class Wing(AeroSandboxObject):
             A pair of values, at the root and at the tip, for each half of the wing. A wing with
             `symmetric=False` that runs from one side of the airplane to the other has two halves, which
             meet where it crosses the XZ plane. Any other wing has one, from its first to its last
-            cross-section, or from the last, for a symmetric wing given from the tip. (If this depends on
-            optimization variables, there are always two, which are equal in the second case.)
+            cross-section, or from the last, for a symmetric wing whose last one is nearer the plane of
+            symmetry (`_root_is_last()`). (If this depends on optimization variables, there are always two,
+            which are equal in the second case.)
         """
         first, last = values[0], values[-1]
         has_two_halves = self._has_two_halves()
         if has_two_halves is False:
-            return [(last, first)] if self.symmetric and self._is_turned_over() else [(first, last)]
+            is_last = self._root_is_last()
+            if np.library_of(is_last) is None:
+                return [(last, first)] if is_last else [(first, last)]
+            return [((1 - is_last) * first + is_last * last, is_last * first + (1 - is_last) * last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
@@ -2795,17 +2799,67 @@ class Wing(AeroSandboxObject):
         )
         return float(sign) if np.library_of(sign) is None else sign
 
+    def _root_is_last(self) -> Scalar:
+        """
+        1.0 if the root of a symmetric wing is its last cross-section, else 0.0 (also for a wing with `symmetric=False`).
+        The root is the end nearer the plane of symmetry, by the y of the leading edges, as given (those of the
+        quarter-chord points move with the twist, which would decide for a fin): so it is the same end of the same wing
+        drawn on either side, from either end. Where both are as near (to the rounding of the inputs), as for a vertical
+        fin, it is the lower end, else the first. Which way the cross-sections run is `_span_sign()`, another matter. In an
+        optimization, the answer comes from the initial guess, and holds while the optimizer moves the geometry (Peter
+        Sharpe's rule, 2026-12-27). Arrays that JAX traces have no values: for them, a formula. A float, unless JAX
+        traces the geometry.
+        """
+        if not self.symmetric or len(self.xsecs) < 2:
+            return 0.0
+
+        def decide(xyz_le):
+            nearer = np.abs(xyz_le[-1, 1]) - np.abs(xyz_le[0, 1])
+            # The rounding of the inputs, such as of a fin turned to vertical by an angle or a placement (each operation
+            # within an ulp of the largest coordinate), and not a tuned number
+            rounding = 8 * onp.finfo(float).eps * np.max(np.abs(xyz_le))
+            lower = xyz_le[-1, 2] - xyz_le[0, 2]
+            return np.where(np.abs(nearer) <= rounding, np.where(lower < 0, 1.0, 0.0), np.where(nearer < 0, 1.0, 0.0))
+
+        is_last = hold(
+            decide,
+            stack_attribute(self.xsecs, "xyz_le"),
+            message=f"which end of the wing '{self.name}' is its root, the one nearer the plane of symmetry",
+        )
+        return float(is_last) if np.library_of(is_last) is None else is_last
+
     def _root_y(self) -> Scalar:
         """
-        The y of the root's quarter-chord point: of the first cross-section, or of the last for a symmetric wing given
-        from its tip (`_span_sign()` < 0, as in `_get_roots_and_tips()`). The distance from the root of a symmetric
-        wing to the XZ plane, which `span()` and `area()` add with `include_centerline_distance=True`: negative where the
-        two halves overlap, and smooth where the root crosses y = 0 in an optimization (Peter Sharpe's rule,
-        2026-12-27: no minimum of |y| over the cross-sections, whose kink an optimizer would meet).
+        The distance from the root of a symmetric wing (`_root_is_last()`) to the XZ plane, outward: the y of the root's
+        quarter-chord point, times the side of the wing (`_side()`). `span()` and `area()` add it with
+        `include_centerline_distance=True`. Negative where the two halves overlap, and smooth where the root crosses
+        y = 0 in an optimization (Peter Sharpe's rule, 2026-12-27: no minimum of |y| over the cross-sections, whose kink
+        an optimizer would meet). The same for the wing drawn on either side, from either end.
+
+        The root is the end nearer the plane of symmetry. So a twin fin canted inward has its root at its top, and the
+        choice flips as its cant passes vertical (held within an optimization). A vertical fin's root is its lower end,
+        so that of a ventral fin, which hangs below, is its tip.
         """
         y = self._compute_points(0.25)[:, 1]
-        sign = self._span_sign()  # Exactly 1 or -1, so this is y[0] or y[-1] to the last bit
-        return (1 + sign) / 2 * y[0] + (1 - sign) / 2 * y[-1]
+        is_last = self._root_is_last()  # Exactly 0 or 1, so this is y[0] or y[-1] to the last bit
+        return self._side() * ((1 - is_last) * y[0] + is_last * y[-1])
+
+    def _side(self) -> Scalar:
+        """
+        The side of the plane of symmetry that a symmetric wing is given on: -1.0 if the y of its tip's leading edge
+        (the end that is not its root, `_root_is_last()`) is negative, else 1.0 (also for a wing with
+        `symmetric=False`). Decided and held as `_root_is_last()`. A float, unless JAX traces the geometry.
+        """
+        if not self.symmetric or len(self.xsecs) < 2:
+            return 1.0
+        y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
+        is_last = self._root_is_last()
+        side = hold(
+            lambda tip: np.where(tip < 0, -1.0, 1.0),
+            is_last * y[0] + (1 - is_last) * y[-1],
+            message=f"on which side of the plane of symmetry the wing '{self.name}' lies",
+        )
+        return float(side) if np.library_of(side) is None else side
 
     def _is_turned_over(self) -> bool:
         """Whether the y-axis of the frames runs against the order of the cross-sections, for what needs a decision now,
