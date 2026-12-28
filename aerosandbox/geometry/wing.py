@@ -524,10 +524,12 @@ class Wing(AeroSandboxObject):
             is not coincident with the centerline plane (i.e., XZ plane). Has no effect if the
             wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we compute the y of the root WingXSec's quarter-chord point, i.e., its
+            * If True, we compute the y of the root WingXSec's leading edge, i.e., its
               distance to the centerline plane (along Y), and add it to the span calculation. In
               other words, the fictitious span connecting the left and right root cross-sections
-              is included (negative where the two halves overlap).
+              is included (negative where the two halves overlap). A root drawn on the plane adds
+              exactly nothing, whatever its twist and dihedral, which swing its quarter chord off
+              the plane. (The span itself runs along the quarter chords.)
 
             * If False, this distance is ignored. In other words, the fictitious span
               connecting the left and right root cross-sections is not included. This is the
@@ -626,7 +628,8 @@ class Wing(AeroSandboxObject):
             wing is not coincident with the centerline plane (i.e., XZ plane). Has no effect if
             the wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we take the root WingXSec (as in `span()`). Then, we imagine that this
+            * If True, we take the root WingXSec, and its leading edge's distance to the
+              centerline plane (as in `span()`). Then, we imagine that this
               WingXSec is extruded along the Y
               axis to the centerline plane (assuming a straight extrusion to produce a
               rectangular mid-camber surface). In doing so, we use the wing geometric chord as
@@ -2802,8 +2805,9 @@ class Wing(AeroSandboxObject):
     def _root_is_last(self) -> Scalar:
         """
         1.0 if the root of a symmetric wing is its last cross-section, else 0.0 (also for a wing with `symmetric=False`).
-        The root is the end nearer the plane of symmetry, by the y of the leading edges, as given (those of the
-        quarter-chord points move with the twist, which would decide for a fin): so it is the same end of the same wing
+        The root is the end nearer the plane of symmetry, by the y of the leading edges (`_compute_points(0)`, which
+        twist turns about, so that a root drawn on the plane stays on it; the quarter chords swing off it where twist and
+        dihedral meet): so it is the same end of the same wing
         drawn on either side, from either end. Where both are as near (to the rounding of the inputs), as for a vertical
         fin, it is the lower end, else the first. Which way the cross-sections run is `_span_sign()`, another matter. In an
         optimization, the answer comes from the initial guess, and holds while the optimizer moves the geometry (Peter
@@ -2823,7 +2827,7 @@ class Wing(AeroSandboxObject):
 
         is_last = hold(
             decide,
-            stack_attribute(self.xsecs, "xyz_le"),
+            self._compute_points(0),
             message=f"which end of the wing '{self.name}' is its root, the one nearer the plane of symmetry",
         )
         return float(is_last) if np.library_of(is_last) is None else is_last
@@ -2831,7 +2835,8 @@ class Wing(AeroSandboxObject):
     def _root_y(self) -> Scalar:
         """
         The distance from the root of a symmetric wing (`_root_is_last()`) to the XZ plane, outward: the y of the root's
-        quarter-chord point, times the side of the wing (`_side()`). `span()` and `area()` add it with
+        leading edge, times the side of the wing (`_side()`); so exactly 0 for a root drawn on the plane, whatever its
+        twist and dihedral. `span()` and `area()` add it with
         `include_centerline_distance=True`. Negative where the two halves overlap, and smooth where the root crosses
         y = 0 in an optimization (Peter Sharpe's rule, 2026-12-27: no minimum of |y| over the cross-sections, whose kink
         an optimizer would meet). The same for the wing drawn on either side, from either end.
@@ -2840,7 +2845,7 @@ class Wing(AeroSandboxObject):
         choice flips as its cant passes vertical (held within an optimization). A vertical fin's root is its lower end,
         so that of a ventral fin, which hangs below, is its tip.
         """
-        y = self._compute_points(0.25)[:, 1]
+        y = self._compute_points(0)[:, 1]
         is_last = self._root_is_last()  # Exactly 0 or 1, so this is y[0] or y[-1] to the last bit
         return self._side() * ((1 - is_last) * y[0] + is_last * y[-1])
 
@@ -2852,7 +2857,7 @@ class Wing(AeroSandboxObject):
         """
         if not self.symmetric or len(self.xsecs) < 2:
             return 1.0
-        y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
+        y = self._compute_points(0)[:, 1]
         is_last = self._root_is_last()
         side = hold(
             lambda tip: np.where(tip < 0, -1.0, 1.0),
