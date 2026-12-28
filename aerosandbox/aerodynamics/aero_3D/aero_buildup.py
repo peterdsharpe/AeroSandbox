@@ -515,9 +515,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates.
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane of a wake that
       carries the loads of the strips, so twist, taper and control surfaces change it.
-    - The flow that wings induce on each other, such as the downwash of the wing on the tail.
+    - The flow that wings induce on each other, such as the downwash of the wing on the tail. A tailplane acts as an end
+      plate for a fin on it.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
-      fuselage also acts as an end plate for a fin that starts or ends on its surface.
+      fuselage also acts as an end plate for a fin that starts or ends on its surface, and in sideslip, its crossflow
+      changes the flow at the wings.
 
     What it leaves out:
 
@@ -527,24 +529,30 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       near those of strip theory, though the span efficiency is right. To choose such chords, use `LiftingLine` or
       `VortexLatticeMethod`.
     - The pitch damping (`Cmq`) of swept wings is too large, by up to 16% (aspect ratio 4, 40 degrees of sweep).
-    - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
-      swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
-      0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
-    - The influence of fuselages on wings on both sides of the airplane, of wings on fuselages, and of the tailplane as an end plate for the
-      fin. For airplanes with a fuselage, `Cnb` is therefore too low, by 38% to 73% for the four airplanes that we
-      checked.
-    - A good estimate for wings that leave a gap at the fuselage. Their static margins can be off by 10% of the chord or
-      more. Draw wings through the fuselage, to the plane of symmetry.
-    - A good estimate for wings that fold back over themselves, such as a C-wing or a box wing, if they are drawn as one
-      `Wing`. Their lift is 20% to 35% too high, and a ring gets 30% too little induced drag. It is better to draw the
-      part that folds back as a separate `Wing`.
-    - The lift due to pitch rate of a wing alone.
+    - An accurate pitching moment of flaps and elevons on swept wings: on a flying wing with 30 degrees of sweep,
+      elevons on the inner half of the span change `Cm` 26% more than in AVL. To trim flying wings, use
+      `VortexLatticeMethod(include_profile_drag=True)`.
+    - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
+      53% too low to 27% too high.
+    - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
+      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
+      Check them with `LiftingLine`.
+    - A symmetric `Wing` whose root leaves a gap is analyzed as if a fuselage carried lift across the gap. With that
+      fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
+      gap of 10% to 40% of the chord, the neutral point comes out 12% to 20% of the chord too far forward; draw each
+      side as its own `Wing`.
+    - A wing that folds back almost onto itself loses lift if drawn as one `Wing`: a diamond whose two parts meet at 14
+      degrees gets 10% too little, and at 4 degrees, 61%. Draw each part as its own `Wing`. C-wings, box wings and
+      rings are within 5% of a vortex lattice.
     - Surfaces within a few percent of a chord of each other (two fins side by side, a fin whose root lifts off a tail)
       act as one plate when they touch, and as separate surfaces coupled by their wakes beyond about 2% of a chord. In
       between, the results change steeply: a fin whose root lifts from 1.2% to 1.8% of the tail's chord off the tail
-      loses 13% of its side force. A V drawn as two `Wing`s whose tips are 1% to 2% of a chord apart can give wrong
-      results, NaN included; draw it as one symmetric `Wing`. Surfaces farther apart, such as a biplane or a slotted
-      flap drawn as its own `Wing`, are within a few percent of a vortex lattice.
+      loses 13% of its side force. A converged vortex lattice shows the same fall closer to contact: 14% within 0.5% of
+      a chord. A biplane, or a slotted flap drawn as its own `Wing`, is within a few percent of a vortex
+      lattice. A winglet drawn as its own `Wing` and set 2% to 50% of its chord off the wing's tip gives the wing 41% to
+      67% too little rolling moment in sideslip; draw it touching the tip.
+    - A single fin away from the middle of a tailplane gets 15% to 20% too little side force, compared with a vortex
+      lattice.
     - Propulsors, ground effect, and interference drag. Slipstreams and gusts can be given as `added_velocity`. The
       slipstreams of two inboard propellers add too much lift: 43% where a vortex lattice gives 31%.
     - In an optimization, some facts of the drawing (a step in a wing's chord or in a fuselage, which end of a fin is
