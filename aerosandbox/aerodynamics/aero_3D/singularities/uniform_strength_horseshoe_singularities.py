@@ -276,14 +276,19 @@ def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
 def _to_casadi(*inputs):
     """
     The factors as one block, in an optimization. Other graphs of CasADi get the formula, so that users can still expand
-    their own functions to SX (as `_neuralfoil_block.is_in_optimization()` says).
+    their own functions to SX, generate C code from them, and save them.
     """
     import casadi as cas
 
     from aerosandbox.optimization import _block
 
-    expressions = [x for x in inputs if type(x) is cas.MX]
-    if not any(re.match(r"opti\d*_", s.name()) for s in cas.symvar(cas.veccat(*expressions))):
+    # The rule of `_neuralfoil_block.is_in_optimization()`, which a vortex method can't import: that module needs
+    # NeuralFoil's private steps. (The function is to move to `_block`.)
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    is_in_optimization = bool(expressions) and any(
+        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
+    )
+    if not is_in_optimization:
         return cas.MX(_get_factor_formula(*map(np.adopt, inputs)))
     return _block.apply(_SolidCore(len(inputs) - 1), list(inputs))
 
