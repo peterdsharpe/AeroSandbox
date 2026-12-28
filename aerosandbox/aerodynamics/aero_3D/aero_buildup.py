@@ -1704,6 +1704,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # The opposite loads take the lifting line's response K (`analyze_airfoils`), by the same rule
         lift_per_alpha_lift_opposite, downwash_per_load_opposite = toward(AR_3D_factor_opposite / CL_max_factor_2pi)
         lift_ratio_opposite = lift_per_alpha_lift_opposite * CL_max_factor / AR_3D_factor_opposite
+        # The load per incidence sigma = kappa F / F_2pi of each response, 1 at kappa = 1, and the weight of its spread
+        # (`analyze_airfoils`)
+        load_per_incidence, load_per_incidence_opposite = kappa * lift_ratio, kappa * lift_ratio_opposite
+        spread_weight = 2 * lift_ratio / (1 + load_per_incidence**2)
+        spread_weight_opposite = 2 * lift_ratio_opposite / (1 + load_per_incidence_opposite**2)
 
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
@@ -1774,10 +1779,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The part of the ruled surface (the strip's incidence to the x axis and its Cl(0), to first order in the
             # load) has a load c alpha that is linear along a section, and is interpolated by its load (`trefftz_wake`).
             # So the lifting line spreads the same load however many cross-sections draw the same surface.
-            # The downwash of a load l is w = G l + L (F / F_2pi) (l - Lambda l), with G = (1 - L) / kappa: the effective
-            # incidence is L (a + sigma (Lambda a - a)) of an incidence a = l / kappa, where the spread's departure from
-            # strip theory scales as the load per incidence, sigma = kappa F / F_2pi (the linear lifting line's, to first
-            # order at kappa = 1), and fades with it. The wake takes the part l - Lambda l by the same sigma.
+            # The downwash of a load l is w = G l + L u, with G = (1 - L) / kappa and
+            # u = (F / F_2pi) n (d + (sigma - 1) Lambda d), d = l - Lambda l, n = 2 / (1 + sigma^2), where
+            # sigma = kappa F / F_2pi is the load per incidence. So the effective load is L P l, with
+            # P = I - (2 sigma / (1 + sigma^2)) (I - Lambda) (I + (sigma - 1) Lambda): I where kappa = 0 (a section
+            # without a lift slope sheds no wake), Lambda at kappa = 1, and a uniform load keeps L. In a mode of Lambda
+            # of eigenvalue mu, P = 1 - (2 sigma / (1 + sigma^2)) (1 - mu) (1 + (sigma - 1) mu), which is never
+            # negative; its narrow limit (1 - sigma)^2 / (1 + sigma^2) touches 0 at kappa = 1. Its slope at kappa = 1
+            # is that of the linear lifting line, (I + kappa D)^-1, for narrow loads (orders mu^0 and mu^1); the rest,
+            # of order mu^2, is the uniform load's difference between Helmbold's law and the elementary lifting line.
+            # The wake takes the part u.
             equal = (load + on_other_side(load)) / 2
             equal_spread = equal if cross_wash_g is None else (load_spread + on_other_side(load_spread)) / 2
             ruled = cos_spread * (kappa * incidence_of_strips + np.degrees(lift_at_zero))
@@ -1786,7 +1797,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             spread_equal = spread_equal + influence(strips.wake.spread_ruled, ruled)
             if cross_wash_g is not None:  # The cross load's own part keeps each strip's own 3D factor
                 spread_equal = spread_equal + (equal - equal_spread)
-            unspread_equal = lift_ratio * (equal - spread_equal)
+            unspread_equal = equal - spread_equal
+            unspread_equal = spread_weight * (
+                unspread_equal + (load_per_incidence - 1) * influence(strips.wake.spread_equal, unspread_equal)
+            )
             downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
@@ -1796,8 +1810,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
             # in place of Lambda
             opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
-            unspread_opposite = -lift_ratio_opposite * (
-                influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0 - opposite
+            unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
+            unspread_opposite = spread_weight_opposite * (
+                unspread_opposite
+                + (load_per_incidence_opposite - 1)
+                * influence(strips.wake.response_opposite, unspread_opposite)
+                / AR_3D_factor_opposite_0
             )
             downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
             alpha = alpha - downwash_equal - downwash_opposite
