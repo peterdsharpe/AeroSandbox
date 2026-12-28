@@ -138,6 +138,13 @@ def test_no_point_in_a_core(monkeypatch):
         onp.testing.assert_array_equal(result, expected)
     assert not onp.any(results[1])
 
+
+def test_sparse_has_no_jets(monkeypatch):
+    """The jets of a model are at all points, so a sparse one may have none."""
+    monkeypatch.setattr(module._SolidCore, "jets", lambda *args: None, raising=False)
+    with pytest.raises(TypeError, match="sparse"):
+        _block._Block("f", False, 0, 3, module._SolidCore(1), (0,))
+
 def test_tail_in_the_cores(monkeypatch):
     """A tail whose control points lie in the cores of the wing's trailing legs: the optimum of the formula."""
 

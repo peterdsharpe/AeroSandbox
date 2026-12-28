@@ -20,10 +20,10 @@ A model is hashable, and has:
   asks for;
 - `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
   outputs as a graph of CasADi, from one column per input. It may raise an error instead;
-- `sparse = True`, optionally (and then no `jets`), if its derivatives are 0 at all points but some `rows` [row], which
-  depend on X: then `run` returns ((Y, J, rows), sweep) and `tensors` (Y, D1, D2, D3, rows), with J and D1 to D3 at
-  the rows only, [row, ...], and `sweep.hessian(g)` takes g [row, output] and gives [row, active input, active input].
-  The derivatives of the block are computed at the rows only.
+- `sparse = True`, optionally, if its derivatives are 0 at all points but some `rows`, distinct indices of points [row],
+  which depend on X: then `run` returns ((Y, J, rows), sweep) and `tensors` (Y, D1, D2, D3, rows), with J and D1 to D3
+  at the rows only, [row, ...], and `sweep.hessian(g)` takes g [row, output] and gives [row, active input, active input].
+  The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
 """
 
 import functools
@@ -264,6 +264,8 @@ class _Block(cas.Callback):
         super().__init__()
         self.is_gradient, self.n_directions = is_gradient, n_directions
         self.key = n, model, active
+        if getattr(model, "sparse", False) and hasattr(model, "jets"):
+            raise TypeError(f"{model.name} is sparse and has jets, which `_block` does not take at its rows only.")
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
         X = cas.Sparsity.dense(n, model.n_inputs)
