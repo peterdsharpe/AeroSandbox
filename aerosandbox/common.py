@@ -370,6 +370,18 @@ def _get_fixed_attributes(cls: type) -> frozenset[str]:
     )
 
 
+def _get_derived_attributes(cls: type) -> frozenset[str]:
+    """
+    Return the names of `_derived_in_old_versions` of each base of a class: values that its objects stored in earlier
+    versions, and now compute where they are used. Files and pickles of those versions have them; loading drops them.
+    """
+    return frozenset(
+        name
+        for c in cls.__mro__
+        for name in vars(c).get("_derived_in_old_versions", ())
+    )
+
+
 def _floats(x):
     """
     Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
@@ -876,9 +888,15 @@ class AeroSandboxObject(ABC):
             )
 
     def __setstate__(self, state: dict) -> None:
-        """Restore an object from a pickle or a copy, also one of AeroSandbox 4, whose angles in degrees had other names."""
+        """
+        Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
+        AeroSandbox 4, and values that are now computed where they are used are dropped.
+        """
         renamed = _get_renamed(type(self))
-        self.__dict__.update({renamed.get(k, k): v for k, v in state.items()})
+        derived = _get_derived_attributes(type(self))
+        self.__dict__.update(
+            {renamed.get(k, k): v for k, v in state.items() if k not in derived}
+        )
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.
@@ -921,8 +939,15 @@ class AeroSandboxObject(ABC):
                 return False
 
         def get_attributes(obj) -> dict[str, Any]:
-            # The metadata is about the file that an object was saved to, not about the object.
-            return {k: v for k, v in obj.__dict__.items() if k != "_asb_metadata"}
+            # The metadata is about the file that an object was saved to, not about the object. An input that was not
+            # given counts as the value that it follows.
+            return {
+                k: getattr(obj, k)
+                if type(inspect.getattr_static(type(obj), k, None)) is _Default
+                else v
+                for k, v in obj.__dict__.items()
+                if k != "_asb_metadata"
+            }
 
         return are_equal(get_attributes(self), get_attributes(other))
 

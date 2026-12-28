@@ -1,6 +1,7 @@
 import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject, _Default
@@ -252,6 +253,8 @@ class _Section(AeroSandboxObject):
 
     These follow the dimensions and materials: they are computed from them where they are read, and can't be set.
     """
+
+    _derived_in_old_versions = ("area", "mass_per_length", "EI", "EI_chordwise", "GJ")
 
     def _get_properties(self) -> dict[str, Vectorizable]:
         """Compute the area, the mass per length and the stiffnesses, and what the stresses need, from the inputs."""
@@ -809,6 +812,14 @@ class SkinSection(_Section):
     >>> )
     """
 
+    _derived_in_old_versions = (
+        "enclosed_area",
+        "_z_distances",
+        "_x_distances",
+        "_z_max",
+        "_x_max",
+    )
+
     def __init__(
         self,
         airfoil: Airfoil,
@@ -862,6 +873,16 @@ class SkinSection(_Section):
     panel_width = _Default(
         lambda self: (self.x_over_c_end - self.x_over_c_start) * self.chord
     )
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("x_over_c_start", "x_over_c_end"):
+            raise AttributeError(
+                "This SkinSection is from a file or pickle of AeroSandbox before 5.0, which did not keep "
+                "`x_over_c_start` and `x_over_c_end`. Make the section again.",
+                name=name,
+                obj=self,
+            )
+        return super().__getattr__(name)
 
     @property
     def enclosed_area(self) -> Vectorizable:

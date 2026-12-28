@@ -198,6 +198,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         "wing",
     )
 
+    _derived_in_old_versions = ("_beam", "_undeformed_vlm", "_rotations")
+
     # For analyses that were saved before AeroSandbox 5.0, which do not have these
     n_crit = 9.0
     xtr_upper = 1.0
@@ -702,6 +704,56 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         _, moments = self._compute_internal_loads(beam, shape, vlm)
         return rotations - self._compute_rotations(beam, shape, moments)
 
+    def _compute(self, beam: _Beam, rotations: np.ndarray) -> tuple:
+        """Compute the shape, the aerodynamics analysis, its results, and the forces and moments inside the wing."""
+        shape = self._compute_shape(beam, rotations)
+        vlm = self._make_vlm(beam, shape)
+        aero = vlm.run()
+        forces, moments = self._compute_internal_loads(beam, shape, vlm)
+        return shape, vlm, aero, forces, moments
+
+    def _solve(self, beam: _Beam) -> tuple[np.ndarray, tuple]:
+        """Find the `rotations` with numbers, and return them with `_compute()` of them."""
+        n_unknowns = beam.n * len(beam.flexibilities)
+        twists, rotations_by_twist = self._compute_feedback(
+            beam, self._make_undeformed_vlm(beam), self.op_point.mach()
+        )
+        gain = self.op_point.dynamic_pressure() * rotations_by_twist @ twists
+        eigenvalues = np.linalg.eigvals(gain)
+        if np.any((np.abs(eigenvalues.imag) < 1e-9) & (eigenvalues.real >= 1)):
+            raise RuntimeError(
+                f"The wing diverges: the airspeed, {self.op_point.velocity:.4g} m/s, is above its "
+                f"divergence speed of {self.get_divergence_speed():.4g} m/s."
+            )
+
+        # Broyden's method. It starts from the linearized feedback, which is close for wings that do
+        # not bend much, and so needs few steps.
+        inverse_jacobian = np.linalg.inv(np.eye(n_unknowns) - gain)
+        rotations = np.zeros(n_unknowns)
+        residuals, step = None, None
+        for _ in range(50):
+            computed = self._compute(beam, rotations)
+            shape, _, _, _, moments = computed
+            new_residuals = rotations - self._compute_rotations(beam, shape, moments)
+            if residuals is not None:
+                change = inverse_jacobian @ (new_residuals - residuals)
+                inverse_jacobian = inverse_jacobian + np.outer(
+                    step - change, step @ inverse_jacobian
+                ) / np.dot(step, change)
+            residuals = new_residuals
+            if not np.max(np.abs(residuals)) > 1e-10:
+                break
+            step = -inverse_jacobian @ residuals
+            step = step * np.minimum(1, 0.5 / np.sum(np.abs(step)))
+            rotations = rotations + step
+        if not np.max(np.abs(residuals)) <= 1e-10:  # Also if it is NaN
+            raise RuntimeError(
+                "Found no shape of the wing that is in balance with the loads. The wing is probably "
+                "too soft for them. Compare the airspeed with `get_divergence_speed()`, and check "
+                "the units of `EI` and `GJ` [N m^2]."
+            )
+        return rotations, computed
+
     def run(self) -> dict[str, Any]:
         """
         Find the shape of the wing in flight, and the air loads on it.
@@ -736,73 +788,29 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
         beam = self._make_beam()
 
-        def compute(rotations):
-            shape = self._compute_shape(beam, rotations)
-            vlm = self._make_vlm(beam, shape)
-            aero = vlm.run()
-            forces, moments = self._compute_internal_loads(beam, shape, vlm)
-            return shape, vlm, aero, forces, moments
-
-        n_unknowns = beam.n * len(beam.flexibilities)
-
         if self.opti_provided:
+            n_unknowns = beam.n * len(beam.flexibilities)
             rotations = self.opti.variable(
                 init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n
             )
-            shape, vlm, aero, forces, moments = compute(rotations)
+            shape, vlm, aero, forces, moments = self._compute(beam, rotations)
             self.opti.subject_to(
                 (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
         elif find_in(self, np.library_of) in ("torch", "jax", "dual"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian
             numbers = get_numbers(self)
-            numbers.run()
             numbers_beam = numbers._make_beam()
+            root, _ = numbers._solve(numbers_beam)
             jacobian = jacobian_of(
-                lambda r: numbers._compute_residuals(numbers_beam, r), numbers._rotations
+                lambda r: numbers._compute_residuals(numbers_beam, r), root
             )
             rotations = np.differentiate_root(
-                lambda r: self._compute_residuals(beam, r), numbers._rotations, jacobian
+                lambda r: self._compute_residuals(beam, r), root, jacobian
             )
-            shape, vlm, aero, forces, moments = compute(rotations)
+            shape, vlm, aero, forces, moments = self._compute(beam, rotations)
         else:
-            twists, rotations_by_twist = self._compute_feedback(
-                beam, self._make_undeformed_vlm(beam), self.op_point.mach()
-            )
-            gain = self.op_point.dynamic_pressure() * rotations_by_twist @ twists
-            eigenvalues = np.linalg.eigvals(gain)
-            if np.any((np.abs(eigenvalues.imag) < 1e-9) & (eigenvalues.real >= 1)):
-                raise RuntimeError(
-                    f"The wing diverges: the airspeed, {self.op_point.velocity:.4g} m/s, is above its "
-                    f"divergence speed of {self.get_divergence_speed():.4g} m/s."
-                )
-
-            # Broyden's method. It starts from the linearized feedback, which is close for wings that do
-            # not bend much, and so needs few steps.
-            inverse_jacobian = np.linalg.inv(np.eye(n_unknowns) - gain)
-            rotations = np.zeros(n_unknowns)
-            residuals, step = None, None
-            for _ in range(50):
-                shape, vlm, aero, forces, moments = compute(rotations)
-                new_residuals = rotations - self._compute_rotations(beam, shape, moments)
-                if residuals is not None:
-                    change = inverse_jacobian @ (new_residuals - residuals)
-                    inverse_jacobian = inverse_jacobian + np.outer(
-                        step - change, step @ inverse_jacobian
-                    ) / np.dot(step, change)
-                residuals = new_residuals
-                if not np.max(np.abs(residuals)) > 1e-10:
-                    break
-                step = -inverse_jacobian @ residuals
-                step = step * np.minimum(1, 0.5 / np.sum(np.abs(step)))
-                rotations = rotations + step
-            if not np.max(np.abs(residuals)) <= 1e-10:  # Also if it is NaN
-                raise RuntimeError(
-                    "Found no shape of the wing that is in balance with the loads. The wing is probably "
-                    "too soft for them. Compare the airspeed with `get_divergence_speed()`, and check "
-                    "the units of `EI` and `GJ` [N m^2]."
-                )
-            self._rotations = rotations
+            _, (shape, vlm, aero, forces, moments) = self._solve(beam)
 
         def get_local(vectors, j):
             """Get a component of vectors at the stations, along the axes of the deformed beam."""

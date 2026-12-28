@@ -109,6 +109,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
   - `VortexLatticeMethod`, `AeroBuildup`, `LiftingLine`, `NonlinearLiftingLine`, `AVL` and `AeroelasticAnalysis` without `xyz_ref` use `analysis.airplane.xyz_ref`, also when you replace `analysis.airplane`.
   - `AeroelasticAnalysis` makes its beam from its inputs as they are in `run()`, `get_divergence_speed()` and `get_flutter_speed()`, so that a change of `EI`, `mass_per_length`, or the airplane reaches them.
   - `InterpolatedModel.x_data`, `y_data` and `x_data_coordinates_values` follow `x_data_coordinates` and `y_data_structured`, and can't be set.
+  - Files and pickles of earlier versions load without these values. A `SkinSection` of before 5.0 did not keep `x_over_c_start` and `x_over_c_end`, so one from such a file raises an error when used: make it again.
 - **Several local optima:** the solver may end at another one, sometimes much better or much worse, since it sees its variables in another order, and rounds differently. This often happens with the shape of an airfoil. Compare the results from several first guesses, for example with `opti.solve_multistart()`.
 - **The dual variable of `opti.bounded(a, x, b)`** is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
 - **`NonlinearLiftingLine.run()` with `opti=`** adds its equations to that problem. It used to solve the problem.

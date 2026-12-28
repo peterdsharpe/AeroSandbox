@@ -39,6 +39,8 @@ class InterpolatedModel(SurrogateModel):
     `__call__` method, you can basically still just think of it like a function.
     """
 
+    _derived_in_old_versions = ("x_data", "y_data", "x_data_coordinates_values")
+
     def __init__(
         self,
         x_data_coordinates: np.ndarray | dict[str, np.ndarray],
