@@ -69,3 +69,6 @@ __all__ += [
     "TrailingEdge",
     "WingStructure",
 ]
+from aerosandbox.manufacturing.outputs.cut_files import NestedPart, StockSheet, nest, write_dxf, write_svg
+
+__all__ += ["NestedPart", "StockSheet", "nest", "write_dxf", "write_svg"]
