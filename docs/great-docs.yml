@@ -590,7 +590,8 @@ reference:
     - title: Manufacturing
       desc: >-
         Drawings of an airplane, in mm: sheets with a title block, views at drafting scales, a multi-page PDF, and the
-        dimensioned three-view in third-angle projection. Use `import aerosandbox.manufacturing as mfg`.
+        dimensioned three-view in third-angle projection; hot-wire foam cutting (kerfed templates, a synchronized
+        four-axis path, CSV and G-code files, block sizes). Use `import aerosandbox.manufacturing as mfg`.
       contents:
         - manufacturing.ThreeView
         - manufacturing.DrawingPackage
@@ -600,6 +601,9 @@ reference:
         - manufacturing.Dimension
         - manufacturing.PAPER_SIZES
         - manufacturing.SCALES
+        - manufacturing.HotWireCut
+        - manufacturing.HotWireMachine
+        - manufacturing.HotWireTemplate
 
     - title: aerosandbox.numpy
       desc: >-
