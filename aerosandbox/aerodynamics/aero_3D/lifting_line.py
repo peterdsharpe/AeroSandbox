@@ -636,6 +636,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         def get_section_CLs(alphas):
             return get_section_aerodynamics(alphas)["CL"]
 
+        # With numbers, the lift and its slopes come from one run, unless some airfoils have their own method
+        lift_with_slopes = getattr(
+            _get_swept_section_aerodynamics, "lift_with_slopes", lambda *_, **__: None
+        )
+        has_one_run = [True]
         # An airfoil's own method may need numbers. Then the slopes come from differences, as they only guide the steps.
         has_exact_slopes = [True]
 
@@ -645,6 +650,27 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             derivatives of the angles of attack by the vortex strengths.
             """
             alphas, alpha_influences = get_alphas(vortex_strengths)
+            if has_one_run[0] and not (is_symbolic or has_tensors):
+                lift = lift_with_slopes(
+                    airfoil_stack,
+                    alphas=alphas,
+                    cos_sweeps=cos_sweeps,
+                    control_surfaces=stacked_control_surfaces,
+                    Re=Res,
+                    mach=machs,
+                    model_size=self.model_size,
+                    n_crit=self.n_crit,
+                    xtr_upper=self.xtr_upper,
+                    xtr_lower=self.xtr_lower,
+                )
+                if lift is not None:
+                    CLs, CLas = lift
+                    return (
+                        CL_per_vortex_strength * vortex_strengths - CLs,
+                        CLas,
+                        alpha_influences,
+                    )
+                has_one_run[0] = False
             CLs = get_section_CLs(alphas)
             if np.library_of(CLs) in ("torch", "jax"):
                 CLas = np.stop_derivatives(
