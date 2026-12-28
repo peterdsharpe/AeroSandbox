@@ -11,6 +11,10 @@ if TYPE_CHECKING:
     import casadi as cas
 
 
+# Within this distance of an end of the core, `_smooth_step()` is that end's value
+_EDGE = 1 / 750
+
+
 def _smooth_step(q: Vectorizable) -> Vectorizable:
     """
     Return the smooth step S(q) = 1 / (1 + exp(1 / q - 1 / (1 - q))): 0 up to q = 0, 1 from q = 1 on, and in between, a
@@ -20,8 +24,7 @@ def _smooth_step(q: Vectorizable) -> Vectorizable:
     """
     # Within 1/750 of an end, S is that end's value exactly, in double precision: exp(-750) is 0. Taking that for it keeps
     # 1 / q^2 in the derivatives finite, which overflowed where q was tiny but not 0, and gave NaN.
-    edge = 1 / 750
-    inside = (q > edge) & (q < 1 - edge)
+    inside = (q > _EDGE) & (q < 1 - _EDGE)
     q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
     # In a form whose exponentials can underflow, but not overflow
     lower = np.exp(-1 / q_inside)
@@ -65,9 +68,9 @@ def _get_solid_core_factor(
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
     q = onp.multiply(distance_squared, largest)
-    if onp.min(q, initial=onp.inf) >= 1 - 1 / 750:  # Also False if some q is NaN
+    if onp.min(q, initial=onp.inf) >= 1 - _EDGE:  # Also False if some q is NaN
         return _NO_CORE
-    inside = ~(q >= 1 - 1 / 750)
+    inside = ~(q >= 1 - _EDGE)
     # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
     factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
     if onp.any(inside):
@@ -104,9 +107,6 @@ def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectori
 
     factor = _solid_core_factor(entries(distance_squared), *map(entries, scales))
     return np.reshape(factor, shape)
-
-
-_EDGE = 1 / 750  # Within this distance of an end of the core, `_smooth_step()` is that end's value
 
 
 def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
