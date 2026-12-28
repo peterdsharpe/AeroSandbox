@@ -559,7 +559,7 @@ def _reference_Re(Re: Vectorizable) -> Vectorizable:
     smooth maximum of `Re` and 3e6, where the charts begin. It is 3e6 up to 3e6, `Re` itself from 6e6, the chart's second
     point, and in between its logarithm is the cubic in ln(Re) with the values and slopes of both: with t = ln(Re / 3e6)
     / ln(2), ln(3e6) + ln(2) (2 t^2 - t^3). So it is C1, rises with Re (slopes 0 and 1 at the ends: Fritsch & Carlson's
-    alpha = 0, beta = 1), and is never above `Re`.
+    alpha = 0, beta = 1), and is never above the larger of `Re` and 3e6.
     """
     t = (np.log(Re) - onp.log(_LOWEST_RE)) / onp.log(2)
     t_inside = np.where((t > 0) & (t < 1), t, 0)
@@ -1156,8 +1156,10 @@ def Cl_max_airfoil(
           (see `_reference_Re()`): 3e6 up to 3e6, Re from 6e6, the chart's second point, and a C1
           blend between. So below 3e6, the chart at 3e6 is scaled by NeuralFoil's loss from 3e6, and
           Cl_max falls with Re no more than NeuralFoil's own does (up to 0.001 for thin airfoils).
-          From 6e6 up at Mach 0, it is the chart. A gain from NeuralFoil, as at Mach 0.1 to 0.3, is
-          held under +1% by a cap that rises with it (see `_cap_gain()`); a loss is kept as it is.
+          From 6e6 up at Mach 0, it is the chart. A gain from NeuralFoil, as at Mach 0.1 to 0.3, and
+          between 3e6 and 6e6 also at Mach 0, where the reference is below Re (up to +0.9% for the
+          NACA 64A010), is held under +1% by a cap that rises with it (see `_cap_gain()`); a loss is
+          kept as it is.
           So Cl_max falls with Re only where NeuralFoil's ratio falls, by at most the chart times
           that fall. Against a hard minimum of the ratio and 1, values are up to 0.019 higher (NACA
           2412 at Mach 0.3 and Re 1e9), and where the ratio falls from a gain to about 1, Cl_max
