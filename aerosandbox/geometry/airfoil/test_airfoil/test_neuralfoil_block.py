@@ -496,15 +496,15 @@ def judge_again():
 
 
 def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again):
-    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5 (AeroSandbox needs 0.4.8): an older one
+    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5 (AeroSandbox needs 0.4.9): an older one
     fails clearly."""
     monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
     monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.8"):
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):
         importlib.import_module(_neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.8"):  # Analyses, too
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # Analyses, too
         asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.8"):  # A copy without its version: by its steps
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # A copy without its version: by its steps
         kulfan_airfoil._judge_neuralfoil("unknown")
 
 
