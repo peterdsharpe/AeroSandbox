@@ -174,7 +174,7 @@ def export_step(
         add(fuselage_surface(fuselage).solids[0], fuselage.name or "fuselage", getattr(fuselage, "color", None))
     for volume, name in zip(volumes, _names(volumes)):
         add(volume_solid(volume), name, volume.color)
-    assembly.save(str(path), exportType="STEP")
+    assembly.export(str(path), exportType="STEP")
     return assembly
 
 

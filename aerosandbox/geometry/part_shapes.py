@@ -386,10 +386,11 @@ class BRep(AeroSandboxObject):
     Any solid of CadQuery (a `cq.Shape`, or a `cq.Workplane` with a solid), in its own axes [m]: a printed mount, a
     molded part, a part from another CAD program (`cq.importers.importStep()`, then scaled from mm with `.scale(1e-3)`).
 
-    Its volume, centroid and inertia come from OpenCASCADE's adaptive integration (`BRepGProp`) to a relative tolerance
-    of 1e-7. Its mesh is a tessellation, and its signed distance that of its mesh. The shape is fixed, as the counts of
-    other objects are: a copy shares it, and it is no number to take derivatives by. `save()` writes it as OpenCASCADE's
-    BREP text, exactly, and `asb.load()` reads it back.
+    Its volume, centroid and inertia come from OpenCASCADE's adaptive integration (`BRepGProp`), asked for a relative
+    tolerance of 1e-9 (asked for 1e-7, it is 3e-6 off on a spline ellipsoid). Its mesh is a tessellation, and its signed
+    distance that of its mesh. The shape is fixed, as the counts of other objects are: a copy shares it, and it is no
+    number to take derivatives by. `save()` writes it as OpenCASCADE's BREP text, exactly, and `asb.load()` reads it
+    back.
 
     Parameters
     ----------
@@ -425,7 +426,7 @@ class BRep(AeroSandboxObject):
         from OCP.GProp import GProp_GProps  # ty: ignore[missing-module-member]
 
         properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.shape.wrapped, properties, 1e-7)
+        BRepGProp.VolumeProperties_s(self.shape.wrapped, properties, 1e-9)
         return properties
 
     def volume(self):

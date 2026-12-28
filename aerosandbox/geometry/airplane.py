@@ -1219,7 +1219,8 @@ class Airplane(AeroSandboxObject):
         This is the sum of `mass_properties()` of all wings and fuselages, with the same densities
         for each, and of all volumes, with their own masses. Where they overlap (e.g., a wing that
         passes through a fuselage, or a fuel tank in a wing), all count. Propulsors are not included.
-        If the parts have different densities, add them up instead, as in the example.
+        If the parts have different densities, add them up instead, as in the example. Without densities,
+        an airplane with volumes is the sum of these, such as the parts of its structure.
 
         Parameters
         ----------
@@ -1253,6 +1254,11 @@ class Airplane(AeroSandboxObject):
             raise ValueError(
                 f"Airplane '{self.name}' has no wings, fuselages or volumes to compute the mass of."
             )
+        if airplane.volumes and all(
+            isinstance(d, (int, float)) and d == 0
+            for d in (density, areal_density, linear_density)
+        ):
+            components = []  # Without densities, wings and fuselages have no mass: the airplane is its volumes
         return sum(
             [
                 component.mass_properties(
