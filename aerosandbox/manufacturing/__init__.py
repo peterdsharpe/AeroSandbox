@@ -81,3 +81,16 @@ __all__ += ["CHECKS", "Finding", "Findings", "check"]
 from aerosandbox.manufacturing.outputs.cut_files import NestedPart, StockSheet, nest, write_dxf, write_svg
 
 __all__ += ["NestedPart", "StockSheet", "nest", "write_dxf", "write_svg"]
+
+from aerosandbox.manufacturing.outputs.drawings import (
+    BillOfMaterialsSheet,
+    BoardPlan,
+    MassTable,
+    Notes,
+    PartsAtScale,
+    SectionView,
+    SparSchedule,
+    WingPlan,
+)
+
+__all__ += ["BillOfMaterialsSheet", "BoardPlan", "MassTable", "Notes", "PartsAtScale", "SectionView", "SparSchedule", "WingPlan"]

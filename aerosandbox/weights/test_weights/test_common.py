@@ -384,6 +384,8 @@ _NOT_OBJECTS = {
     "AeroSandboxFutureWarning",
     "Array",
     "BillOfMaterials",  # A table of aerosandbox.manufacturing, made again from the airplane
+    "BillOfMaterialsSheet",  # A sheet source of the drawings of `aerosandbox.manufacturing`, made again from the airplane
+    "BoardPlan",
     "BlackBox",
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
@@ -403,17 +405,22 @@ _NOT_OBJECTS = {
     "IncidenceGauge",  # The building jigs of `aerosandbox.manufacturing`, made again from the airplane
     "Jigs",
     "LogAutoMinorLocator",
+    "MassTable",
     "NaturalUnivariateSpline",
     "NestedPart",  # A part on a sheet of `mfg.nest()`, made again from the airplane
     "NoValueYet",
     "Node",
+    "Notes",
     "Operation",
     "Opti",
     "OptiSol",
     "OptimizationState",
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
+    "PartsAtScale",
     "Problem",
+    "SectionView",
     "Sheet",
+    "SparSchedule",
     "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
     "ThickenedEdge",  # In an OuterSurface
     "ThreeView",
@@ -422,6 +429,7 @@ _NOT_OBJECTS = {
     "Trim.TrimError",
     "Unsolved",
     "View",
+    "WingPlan",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
