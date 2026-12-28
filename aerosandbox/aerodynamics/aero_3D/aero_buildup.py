@@ -136,11 +136,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - The effect of the spanwise lift distribution on a wing's own induced drag, which follows from the wing's total
       lift and the span efficiency of a wing with straight edges and no twist, of the same aspect ratio, taper ratio
       (tip chord over root chord) and sweep (`e_theo` of Nita and Scholz). So it misses twist, and the shape of the
-      chords between root and tip. In truth, 8 degrees of washout add about 20% at a lift coefficient of 0.4. An
-      elliptical wing of aspect ratio 11, with a tip chord of 3% of the root chord, has a span efficiency of 1.00 in
-      `VortexLatticeMethod`, where `AeroBuildup` gives 0.84. An optimized glider wing whose chords narrow from 32 cm at
-      the root to under 2 cm near the tip and widen again, with 6.6 degrees of washout, has 0.62, where `AeroBuildup`
-      gives 0.94. To choose the twist or the chords along the span, use `LiftingLine` or `VortexLatticeMethod`.
+      chords between root and tip. Eight degrees of washout add about 20% to the induced drag at a lift coefficient of
+      0.4. An elliptical wing of aspect ratio 11, with a tip chord of 3% of the root chord, has a span efficiency of
+      1.00 in `VortexLatticeMethod`, where `AeroBuildup` gives 0.84. An optimized glider wing whose chords narrow from
+      32 cm at the root to under 2 cm near the tip and widen again, with 6.6 degrees of washout, has 0.62, where
+      `AeroBuildup` gives 0.94. To choose the twist or the chords along the span, use `LiftingLine` or
+      `VortexLatticeMethod`.
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
