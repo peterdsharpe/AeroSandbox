@@ -169,6 +169,92 @@ def test_control_surface_deflection_is_differentiable():
     assert sol(aero["CL"]) == pytest.approx(0.5, abs=1e-6)
 
 
+def test_hinge_moves_without_a_kink():
+    """
+    A chordwise node of the lattice is on each hinge line, so the lift changes smoothly as the hinge moves: on either side
+    of a node of the cosine spacing, its slope by the hinge's x/c was -0.48 and -0.71, where the panel that the hinge
+    crossed was deflected in part. Its derivatives are exact in an optimization, in PyTorch and in JAX. A hinge on a node
+    leaves the lattice as it is.
+    """
+    torch = pytest.importorskip("torch")
+    jax = pytest.importorskip("jax")
+
+    def analyze(hinge):
+        surface = asb.ControlSurface(hinge_point=hinge, deflection_deg=5)
+        return asb.VortexLatticeMethod(
+            _control_surface_airplane([surface] if hinge is not None else []),
+            asb.OperatingPoint(velocity=10, alpha_deg=2),
+            spanwise_resolution=2,
+            chordwise_resolution=10,
+        )
+
+    def get_CL(hinge):
+        return analyze(hinge).run()["CL"]
+
+    node = float(np.cosspace(0, 1, 11)[7])
+    step = 1e-6
+    slopes = []
+    for h0 in (node - 1e-3, node, node + 1e-3):
+        expected = (get_CL(h0 + step) - get_CL(h0 - step)) / (2 * step)
+        slopes.append(expected)
+        opti = asb.Opti()
+        h = opti.variable(init_guess=h0)
+        assert opti.debug.value(np.gradient_of(get_CL, h)) == pytest.approx(expected, rel=1e-5)
+        h = torch.tensor(h0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(h), h)
+        assert float(slope) == pytest.approx(expected, rel=1e-5)
+        with jax.enable_x64(True):
+            slope = jax.jit(jax.grad(get_CL))(h0)
+        assert float(slope) == pytest.approx(expected, rel=1e-5)
+    assert slopes[0] == pytest.approx(slopes[2], rel=0.02)
+
+    with_hinge, without = analyze(node), analyze(None)
+    with_hinge.run()
+    without.run()
+    for name in ("collocation_points", "vortex_centers", "areas"):
+        assert np.array_equal(getattr(with_hinge, name), getattr(without, name))
+
+
+def test_two_hinges_close_together():
+    """
+    Two flaps, whose hinges come closer: the panel between them shrinks, and the solid core of the bound vortex in
+    front of it ends before the next one. Its radius came from the spacing as it was before the nodes moved, so the next
+    bound vortex fell inside: CL fell and rose with the distance, and jumped by 4.6% from 0.025 to 0.02, where the second
+    hinge has the same nearest node as the first and deflects part of a panel.
+    """
+
+    def get_CL(distance):
+        flaps = [asb.ControlSurface(hinge_point=h, deflection_deg=5) for h in (0.7, 0.7 + distance)]
+        return asb.VortexLatticeMethod(
+            _control_surface_airplane(flaps),
+            asb.OperatingPoint(velocity=10, alpha_deg=2),
+            spanwise_resolution=2,
+            chordwise_resolution=10,
+        ).run()["CL"]
+
+    lifts = [get_CL(d) for d in (0.03, 0.025, 0.02)]
+    assert lifts == sorted(lifts)
+    assert lifts[2] == pytest.approx(lifts[1], rel=0.002)
+
+
+def test_lift_does_not_depend_on_the_size_of_the_wing():
+    """
+    The bound vortices have a core of `vortex_core_radius`. It was about 7e-5 m whatever this was, as it smoothed an
+    area by a length, so that short panels lost part of their own influence: with a chord of 2 cm and 30 panels along it,
+    CL was 1.4% too high.
+    """
+
+    def get_CL(chord):
+        airfoil = asb.Airfoil("naca0012")
+        xsecs = [asb.WingXSec([0, y, 0], chord, airfoil=airfoil) for y in (0, 4 * chord)]
+        airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)], s_ref=8 * chord**2)
+        return asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=10, alpha_deg=5), spanwise_resolution=4, chordwise_resolution=30
+        ).run()["CL"]
+
+    assert get_CL(0.02) == pytest.approx(get_CL(1), rel=1e-6)
+
+
 @pytest.mark.parametrize("symmetric", [False, True])
 def test_flat_plate(symmetric):
     """
