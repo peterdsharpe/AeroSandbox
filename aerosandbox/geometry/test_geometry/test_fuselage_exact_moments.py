@@ -109,6 +109,30 @@ def test_straight_loft_is_exact(shapes):
     assert mass.mass == pytest.approx(fuselage.volume(), rel=1e-14)
 
 
+@pytest.mark.parametrize(
+    "shapes, rel",
+    [([s, s, s], 1e-8) for s in SHAPES] + [([2, 3, 2], 1e-8), ([1, 3, 3], 5e-8), ([0.7, 100, 10], 5e-8)],
+)
+def test_skin_converges(shapes, rel, monkeypatch):
+    """
+    The moments of the skin of tilted straight lofts, from a cross-section of zero size, are within the stated accuracy
+    of the quadrature's limit (step 1/16 and 40 nodes in t), of the outlines' size times their largest.
+    """
+    import aerosandbox.geometry._superellipse as superellipse
+
+    fuselage = _fuselage(shapes)
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    found = onp.array([float(m) for m in superellipse.straight_loft_skin_moments(*fuselage._loft_axes())])
+    monkeypatch.setattr(superellipse, "_SKIN_STEP", 1 / 16)
+    monkeypatch.setattr(superellipse, "_SKIN_T_NODES", 40)
+    superellipse._skin_nodes.cache_clear()
+    try:
+        reference = onp.array([float(m) for m in superellipse.straight_loft_skin_moments(*fuselage._loft_axes())])
+    finally:
+        superellipse._skin_nodes.cache_clear()
+    assert onp.abs(found - reference).max() < rel * onp.abs(reference).max()
+
+
 def test_cylinders_and_cones():
     """Closed forms of a circular cylinder and of a cone of square cross-sections, to rounding."""
     cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (1, 3)])

@@ -340,9 +340,9 @@ def _moments_of_points(out: Any, points: list) -> list:
 # the quadrants, which it integrates with an error exponential in 1/h for every p. Its nodes cluster at the ends
 # doubly exponentially, beyond the smallest double (an edge of a box-like shape, s = 100, is at theta < 1e-15 where it
 # is half done), so they are kept as logarithms. Its step h = 1/6 is the largest of 1/4, 1/5, 1/6 whose error is below
-# 1e-8 times the area for shapes from 0.7 to 100 (2e-9 at s = 100, below 4e-11 for s up to 10); it halves the digits'
-# exponent with each halving of h. In t, along the straight lines, Gauss-Legendre: where the two outlines have equal
-# shapes, the area element is close to linear in t and the error is at most 1e-9 with 8 nodes; between different
+# 1e-8 times the area for shapes from 0.7 to 100 (2e-9 at s = 100, below 4e-11 for s up to 10); each halving of h
+# squares the error. In t, along the straight lines, Gauss-Legendre: where the two outlines have equal shapes, the area
+# element is close to linear in t, and the error is below 1e-15 with 8 nodes; between different
 # shapes, it decreases only as a power of the nodes, as at the ends of the quadrants one outline's tangent is much
 # longer than the other's, so these take 16 (2e-9 from 10 to 2, 1e-8 from 1 to 3, 4e-8 from 0.7 to 100; with 8: 2e-9,
 # 4e-7, 3e-6).
