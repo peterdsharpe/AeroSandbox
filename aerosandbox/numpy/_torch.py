@@ -856,9 +856,15 @@ def _name_of(function) -> str:
     return name
 
 
-# Those of the tables now, which `torch.compile()` cannot add while it traces (on its first call in a new process)
-for _function in [*COMPOSITES, *map(_function_at, _FUNCTIONS)]:
+# Those of the tables now, which `torch.compile()` cannot add while it traces (on its first call in a new process). A
+# name that this NumPy lacks, such as `unstack` before NumPy 2.1, stays out, as it would without this.
+for _function in COMPOSITES:
     _name_of(_function)
+for _path in _FUNCTIONS:
+    try:
+        _name_of(_function_at(_path))
+    except AttributeError:
+        pass
 
 
 def _call(function, args, kwargs):
