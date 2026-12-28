@@ -749,7 +749,9 @@ def test_tree_leaves_of_user_classes_and_loaded_objects(tmp_path):
         def run(self):
             self.result = 2 * self.x
 
-    class Generic(WithABC, typing.Generic[typing.TypeVar("T")]):
+    T = typing.TypeVar("T")
+
+    class Generic(WithABC, typing.Generic[T]):
         pass
 
     @dataclasses.dataclass

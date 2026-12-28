@@ -4,7 +4,7 @@ from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -544,7 +544,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.is_trailing_edge = is_trailing_edge
         if np.library_of(normal_directions) in ("torch", "jax"):
             # Zeros of NumPy where nothing deflects: in the library of the geometry, as the other results
-            control_surface_deflections = np.convert_like(
+            control_surface_deflections = convert_like(
                 control_surface_deflections, normal_directions
             )
         self.control_surface_deflections = control_surface_deflections

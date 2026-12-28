@@ -1173,7 +1173,7 @@ class AeroSandboxObject(metaclass=_Made):
         self.__dict__ = solved.__dict__
 
 
-_INPUTS = AeroSandboxObject._asb_inputs  # ty: ignore[unresolved-attribute]
+_INPUTS = AeroSandboxObject._asb_inputs
 _INPUTS_IN_STATE = "<inputs>"  # Not the name of an attribute
 
 

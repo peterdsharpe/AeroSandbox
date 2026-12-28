@@ -37,13 +37,14 @@ def make_op_point() -> asb.OperatingPoint:
     return asb.OperatingPoint(velocity=20, alpha_deg=5)
 
 
-def reference_gradients(cls, kwargs, deflect: bool) -> tuple[list, list]:
+def reference_gradients(cls, kwargs, deflect: bool) -> list[list]:
     """
     The gradients of Cm by the numbers of the airplane and of the operating point, by plain autograd: tensors that
     require gradients build the analysis, which runs. (`xyz_ref` follows that of the airplane.)
     """
     torch = pytest.importorskip("torch")
-    tree = torch.utils._pytree
+    from torch.utils import _pytree as tree
+
     tensors, inputs = [], []
     for make in (lambda: make_airplane(deflect), make_op_point):
         made = []  # The tensors themselves: objects store views of them, which get no `grad`
@@ -68,8 +69,9 @@ def reference_gradients(cls, kwargs, deflect: bool) -> tuple[list, list]:
 def assert_close(gradient, expected: list) -> None:
     """The gradients of an airplane or an operating point equal those of plain autograd."""
     import torch
+    from torch.utils import _pytree as tree
 
-    leaves = torch.utils._pytree.tree_leaves(gradient)
+    leaves = tree.tree_leaves(gradient)
     assert len(leaves) == len(expected)
     for x, value in zip(leaves, expected):
         assert torch.as_tensor(x).numpy() == pytest.approx(
@@ -81,7 +83,8 @@ def assert_close(gradient, expected: list) -> None:
 @pytest.mark.parametrize("cls, kwargs", ANALYSES, ids=IDS)
 def test_torch_func_over_analysis_objects(cls, kwargs, deflect):
     torch = pytest.importorskip("torch")
-    tree = torch.utils._pytree
+    from torch.utils import _pytree as tree
+
     airplane, op_point = reference_gradients(cls, kwargs, deflect)
 
     def Cm(analysis):
