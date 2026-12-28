@@ -10,7 +10,6 @@ the inputs of a blend, and the pressures.
 """
 
 import functools
-import re
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -797,18 +796,7 @@ def is_in_graph(expression: cas.MX) -> bool:
     return any("neuralfoil" in function.name() for function in f.find_functions())
 
 
-def is_in_optimization(inputs: list) -> bool:
-    """
-    Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`.
-
-    Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
-    them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
-    """
-    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
-    return bool(expressions) and any(
-        re.match(r"opti\d*_", symbol.name())
-        for symbol in cas.symvar(cas.veccat(*expressions))
-    )
+is_in_optimization = _block.is_in_optimization  # The rule for when models become blocks
 
 
 def _blend(columns: list) -> list:
