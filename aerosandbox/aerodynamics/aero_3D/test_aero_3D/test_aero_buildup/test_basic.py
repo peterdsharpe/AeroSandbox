@@ -4149,6 +4149,24 @@ def test_fins_side_by_side_through_zero_gap():
     assert abs(Y0) < 0.6 * abs(float(apart["Y"]))
 
 
+def test_biplane_against_a_converged_vortex_lattice():
+    """
+    Two stacked rectangles (aspect ratio 8, chord 1) a quarter chord apart: each sees the other's bound vorticity as a
+    continuous flat plate (`trefftz_wake._plate_wash`). Reference: the vortex lattice at 12 x 6, 24 x 12 and 48 x 24
+    panels, CL 0.19794, 0.19860, 0.19874 (converged within 0.1%). The 3 point vortices with their 0.02-chord core gave
+    0.2017 (+1.5%), and 0.41 at a gap of 0, above a lone wing's 0.316; the plate's limit is one plate's.
+    """
+    af = asb.Airfoil("naca0010")
+    wing = lambda z, name: asb.Wing(
+        name=name, symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, z], chord=1, airfoil=af), asb.WingXSec(xyz_le=[0, 4, z], chord=1, airfoil=af)]
+    )
+    op = asb.OperatingPoint(velocity=25, alpha_deg=4)
+    CL = lambda gap: float(asb.AeroBuildup(asb.Airplane(wings=[wing(0, "lower"), wing(gap, "upper")], s_ref=16, c_ref=1, b_ref=8), op, model_size="xsmall").run()["CL"])
+    assert CL(0.25) == pytest.approx(0.19874, rel=0.02)
+    lone = float(asb.AeroBuildup(asb.Airplane(wings=[wing(0, "lone")], s_ref=8, c_ref=1, b_ref=8), op, model_size="xsmall").run()["CL"])
+    assert CL(0.0) == pytest.approx(lone / 2, rel=0.02)  # One plate
+
+
 def test_vee_through_90_degrees_of_dihedral():
     """
     The halves of a V near 90 degrees of dihedral lie on each other: smooth through 90 degrees, scanned one-sidedly

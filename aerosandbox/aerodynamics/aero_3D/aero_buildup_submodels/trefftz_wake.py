@@ -688,7 +688,7 @@ def _mirrors(panels: list["_WingPanels"], strips_list: list[dict]) -> SimpleName
     `sheet` (among the sheets' pieces, `_WingPanels.pieces`) and `panel` of all (the bridge is its own). A symmetric wing's
     left side is its right side times (1, -1, 1), vertex by vertex (`_WingPanels`) and strip by strip (`WingStrips`), with
     each panel's ends swapped and its sheets in the same order. So the kernels that depend only on distances in the y-z plane (`_mean_ln_between_sheets`), and the bound vortices' wash
-    along the strips' normals (`_bound_wash`: a and b swap, a x b . n stays), are the same, bit for bit, for a pair of
+    along the strips' normals (`_plate_wash`: the plate's 2D coordinates and end factors stay), are the same, bit for bit, for a pair of
     these and for its mirror image: they are computed for one of both.
     """
     vertex, vertex_all, sheet, panel, strip = [], [], [], [], []
@@ -832,19 +832,107 @@ def _bound_velocity(
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
-def _bound_wash(points: list[Array], left: list[Array], right: list[Array], core: Scalar, normals: list[Array]) -> Array:
+# The flat plate's chordwise load (Birnbaum's, (2 / pi) sqrt((1 - x) / x), x from the leading edge in chords) on the
+# Gauss-Chebyshev points theta_k = (k - 1/2) pi / n: x_k, and the coefficients of the Lagrange polynomials through
+# them, l_k(x) = sum_m _LAGRANGE[k, m] x^m
+_PLATE_X = (1 - onp.cos((onp.arange(N_CHORD) + 0.5) * onp.pi / N_CHORD)) / 2
+_LAGRANGE = onp.linalg.inv(onp.vander(_PLATE_X, N_CHORD, increasing=True).T)
+
+
+def _plate_kernels(X: Array, Y: Array) -> list[tuple[Array, Array, Array]]:
     """
-    4 pi times `_bound_velocity()` for pairs of a point and a bound leg, at the point and along its normal: of the points,
-    the legs' left and right ends and the normals, the x, y and z components for all pairs.
+    The 2D field of a flat plate from 0 to 1 (in chords) along the real axis, with Birnbaum's load g(x) =
+    (2 / pi) sqrt((1 - x) / x) times x^m, at zeta = X + i Y: I_m = int g x^m / (zeta - x) dx for m = 0, 1, 2, in closed
+    form, each as (re, u, v), its imaginary part Y u + Q v (below). A unit circulation along the plate's span with the
+    load g l(x) gives the velocity u - i v = -i K / (2 pi c) (u along the chord, v normal to it), K = int g l / (zeta - x).
+
+    With S = sqrt((zeta - 1) / zeta) (the branch that is 1 at infinity, with its cut on the plate): I_0 = 2 / (zeta (1 + S)),
+    I_1 = 1 / (zeta (1 + S)^2), I_2 = (3 + S) / (4 zeta (1 + S)^3) (from I_m = zeta I_(m-1) - mu_(m-1), mu_0 = 1, mu_1 = 1/4,
+    and (1 - S)(1 + S) = 1 / zeta), in these forms free of cancellation far away, where I_m ~ mu_m / zeta. S is P + i Q,
+    from |zeta| = r1, |zeta - 1| = r2, N = r1 r2 + X (X - 1) + Y^2 and M = r1 r2 - X (X - 1) - Y^2 (both >= 0, N M = Y^2):
+    P = sqrt(N / 2) / r1, Q = Y / (r1 sqrt(2 N)), so Q^2 = M / (2 r1^2) and Q Y = M P. Real parts are even in (Y, Q)
+    together and imaginary parts odd, so products are reduced by those identities: the normal velocity (the real part)
+    is then exact on the plate too, where it is the plate's own 2D wash (Re I_0 = 2: -1 / (pi c) per unit circulation),
+    and only the chordwise velocity (Q, which jumps by the sheet's strength there) takes the mean of both sides on it.
+    Finite and C-infinity off the plate. On it, the normal velocity is continuous, and its slope across the plate
+    jumps, as for any vortex sheet (its chordwise velocity jumps): a sheet that passes through another has a kink there.
     """
-    a, b = [p - e for p, e in zip(points, left)], [p - e for p, e in zip(points, right)]
-    axb = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-    numerator = axb[0] * normals[0] + axb[1] * normals[1] + axb[2] * normals[2]
-    adb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    na = (a[0] ** 2 + a[1] ** 2 + a[2] ** 2) ** 0.5
-    nb = (b[0] ** 2 + b[1] ** 2 + b[2] ** 2) ** 0.5
-    s, p = na + nb, na * nb
-    return numerator * s / (p * (p + adb) + core**2 * s**2 + 1e-300)
+    r1 = (X**2 + Y**2 + 1e-30) ** 0.5  # (1e-30: finite at the leading edge itself, where the field is singular)
+    r2 = ((X - 1) ** 2 + Y**2) ** 0.5
+    N = r1 * r2 + X * (X - 1) + Y**2
+    M = r1 * r2 - X * (X - 1) - Y**2
+    # sqrt(N), with finite derivatives where N is 0 (on the plate, also in float32): there the normal wash is even across
+    # the plate, and its derivative across it is taken as the mean of both sides', 0
+    off = N > 0
+    root = np.where(off, np.where(off, N, 1.0) ** 0.5, 0.0)
+    P = root / (2**0.5 * r1)
+    Q = Y / np.where(off, 2**0.5 * r1 * root, 1.0)  # (On the plate, Y = 0: 0, the mean of both sides)
+    q2, yq = M / (2 * r1**2), M * P
+    # 1 / (1 + S) = (c, 0, -k), with k = 1 / |1 + S|^2 and c = (1 + P) k; 1 / zeta = (X, -1, 0) / r1^2
+    k = 1 / ((1 + P) ** 2 + q2)
+    c = (1 + P) * k
+    inv_r2 = 1 / r1**2
+    # 1 / (zeta (1 + S)): (X, -1, 0) / r1^2 times (c, 0, -k)
+    a = ((X * c - yq * k) * inv_r2, -c * inv_r2, -X * k * inv_r2)
+    # 1 / (zeta (1 + S)^2): a times (c, 0, -k)
+    b = (a[0] * c + (yq * a[1] + q2 * a[2]) * k, a[1] * c, a[2] * c - a[0] * k)
+    # (3 + S) / (4 zeta (1 + S)^3) = b (1 + 2 / (1 + S)) / 4: b times (1 + 2 c, 0, -2 k) / 4
+    e, f = (1 + 2 * c) / 4, k / 2
+    d = (b[0] * e + (yq * b[1] + q2 * b[2]) * f, b[1] * e, b[2] * e - b[0] * f)
+    return [(2 * a[0], 2 * a[1], 2 * a[2]), b, d], Q
+
+
+def _plate_frames(left: Array, right: Array, chord: Array) -> list[Array]:
+    """
+    Of each flat plate (its leg from `left` to `right`, at its quarter chord; its chord along +x), for `_plate_wash`: the
+    leg's vector d and its direction s, the chord's direction normal to the leg (e1), the normal of the plane of both (e2
+    = s x e1), each as 3 components, and the chord's length in that plane: 13 arrays, one value per plate.
+    """
+    d = [right[:, c] - left[:, c] for c in range(3)]
+    length = (d[0] ** 2 + d[1] ** 2 + d[2] ** 2 + 1e-30) ** 0.5  # (A bridge has no length: its F is 0)
+    s = [c / length for c in d]
+    e = [1 - s[0] * s[0], -s[0] * s[1], -s[0] * s[2]]
+    size = (e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + 1e-30) ** 0.5
+    e1 = [c / size for c in e]
+    e2 = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]]
+    c_n = ((chord * size) ** 2 + 1e-30) ** 0.5  # (A bridge, of no chord: finite, and its F is 0)
+    return d + s + e1 + e2 + [c_n]
+
+
+def _plate_wash(points: list[Array], left: list[Array], chord: Array, frames: list[Array], normals: list[Array]) -> Array:
+    """
+    Velocity along the normals at the points of the bound vorticity of flat plates (unit circulation from left to right,
+    the legs at the quarter chord, the chords along +x), for pairs of a point and a plate (x, y and z components for all
+    pairs, with the plates' left ends, chords and `_plate_frames`): the product rule int g(x) L(x) F(x) dx, with g Birnbaum's load, L the 2D field of a line in the plane normal
+    to the leg (exact, `_plate_kernels`), and F the end factor (cos a - cos b) / 2 of the finite leg (whose velocity is
+    the infinite line's times F), interpolated through its values F_k at the nodes `_PLATE_X`: sum over m of
+    (sum_k F_k _LAGRANGE[k, m]) times the field of g x^m. Where F is 1 (a point within the span, near the plate) this is
+    the continuous plate exactly, with no core: a plate that lies on another sees the other's 2D wash, -1 / (pi c) per
+    unit circulation, as its own; far away it is the n point vortices' field up to terms of order (c / r)^(n + 2).
+    """
+    d, s, e1, e2, c_n = frames[0:3], frames[3:6], frames[6:9], frames[9:12], frames[12]  # (`_plate_frames`, per pair)
+    r = [p - l for p, l in zip(points, left)]  # From the leg's left end
+    r_le = r[0] + 0.25 * chord  # (And along x from the leading edge)
+    X = (r_le * e1[0] + r[1] * e1[1] + r[2] * e1[2]) / c_n
+    Y = (r_le * e2[0] + r[1] * e2[1] + r[2] * e2[2]) / c_n
+    n1 = normals[0] * e1[0] + normals[1] * e1[1] + normals[2] * e1[2]
+    n2 = normals[0] * e2[0] + normals[1] * e2[1] + normals[2] * e2[2]
+    # The end factors at the nodes: of a = point - the leg's left end there, b = point - its right end; only their x
+    # differ from node to node
+    a_yz = r[1] ** 2 + r[2] ** 2
+    b_yz = (r[1] - d[1]) ** 2 + (r[2] - d[2]) ** 2
+    as_yz = r[1] * s[1] + r[2] * s[2]
+    bs_yz = (r[1] - d[1]) * s[1] + (r[2] - d[2]) * s[2]
+    G = [0.0] * N_CHORD  # sum_k F_k _LAGRANGE[k, m]
+    for k_ in range(N_CHORD):
+        a0 = r[0] - chord * (_PLATE_X[k_] - 0.25)
+        b0 = a0 - d[0]
+        F = ((a0 * s[0] + as_yz) / (a0**2 + a_yz + 1e-30) ** 0.5 - (b0 * s[0] + bs_yz) / (b0**2 + b_yz + 1e-30) ** 0.5) / 2
+        G = [G[m] + F * _LAGRANGE[k_, m] for m in range(N_CHORD)]
+    moments, Q = _plate_kernels(X, Y)
+    # u - i v = -i K / (2 pi c): u = Im K / (2 pi c), v = Re K / (2 pi c)
+    wash = sum(G[m] * (n2 * I[0] + n1 * (Y * I[1] + Q * I[2])) for m, I in enumerate(moments))
+    return wash / (2 * onp.pi * c_n)
 
 
 def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Array, Array, Array], apart: onp.ndarray) -> Array:
@@ -1356,7 +1444,7 @@ def _joined_plain(
     - the induced drag of the panels of the wings in the plain groups that hold the segment: the pieces' by 1 - sum W,
       J's by W (more rows); of the panels of the other wings, the part from the segment's panels (from `T`);
     - of the strips of those wings: the 3D factors, the spreads and the cross loads (rows), and of all strips the wash
-      that they induce (its bound vortices' core is 2% of the mean chord of all panels);
+      that they induce (of continuous flat plates, `_plate_wash`);
     - the spread over the wing of all (`WingStrips._pair_wake`) is J's.
     The weights of the segments that hold a wing add up to at most 1 (`_add_chains`), so a wing in one segment of weight 1
     has the terms of that segment's J exactly. Returns None without a segment.
@@ -2144,7 +2232,7 @@ class _Wake:
             pn.n_real + sum(w for w, _ in pn.junction_bridges) - c for pn, c in zip(panels, dead)
         )
         mean_chord = sum(np.sum(pn.width * pn.chord) for pn in panels) / sum(np.sum(pn.width) for pn in panels)
-        core = 0.02 * mean_chord  # Of the vortices of other groups at a wing's strips (section 3)
+        spread = 0.02 * mean_chord  # Over which the strips' ends spread, against the trailing sheets of other groups (section 3)
         floor2 = (1e-6 * mean_width) ** 2
 
         def joined(key, members):
@@ -2208,10 +2296,10 @@ class _Wake:
         rows, columns, place = _pairs(~is_one[wing_of_end[:, None], wing_of_piece[None, :]], (end_mirror, mirror.sheet))
         # The same of the sheets against the sheets (vertices x vertices): symmetric, and the same for mirror images
         rows_2, columns_2, place_2 = _symmetric_pairs(~is_one[wing_of_piece[:, None], wing_of_piece[None, :]], mirror.sheet)
-        # Of the strips' ends, each spread over a sheet as wide as the core of the bound vortices of other groups
-        # (section 3), centered on it, against the sheets; and of the sheets against the sheets, in the same call
+        # Of the strips' ends, each spread over a sheet of width `spread` (section 3), centered on it, against the sheets;
+        # and of the sheets against the sheets, in the same call
         n_e = 2 * n_r
-        ramp = 0.5 * core * direction
+        ramp = 0.5 * spread * direction
         of_pairs = _mean_ln_between_sheets(
             np.concatenate([q2 - ramp, q1 - ramp, ap.sheet_a]),
             np.concatenate([q2 + ramp, q1 + ramp, ap.sheet_b]),
@@ -2801,36 +2889,33 @@ class _Wake:
         else:
             self.TR = self.T @ self.R
 
-        ### 3. Velocities on the strips of other groups. Bound legs: spread along the chord as on a flat plate, and the
+        ### 3. Velocities on the strips of other groups. Bound legs: a continuous flat plate's (`_plate_wash`), and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).
-        # Trailing legs: the 2D wash averaged over the strip's width (as in the Trefftz plane), its ends spread over the
-        # bound vortices' core, times the fraction (1 + cos theta) / 2 of a semi-infinite vortex that a point at the
+        # Trailing legs: the 2D wash averaged over the strip's width (as in the Trefftz plane), its ends spread over
+        # `spread`, times the fraction (1 + cos theta) / 2 of a semi-infinite vortex that a point at the
         # strip's 3/4 chord sees.
         n_c = N_CHORD
         theta = (onp.arange(n_c) + 0.5) * onp.pi / n_c
-        xi = (1 - onp.cos(theta)) / 2  # Along the chord, from the leading edge
-        bound_share = (1 + onp.cos(theta)) / onp.sum(1 + onp.cos(theta))  # Of the bound vorticity
+        xi = (1 - onp.cos(theta)) / 2  # Of the points of the wash along the chord, from the leading edge (= _PLATE_X)
         wash_weight = (1 - onp.cos(theta)) / onp.sum(1 - onp.cos(theta))  # Of the normal wash
         chord_vector = tall(st["chord"]) * st["xg"]
         leading_edge = st["aerodynamic_center"] - 0.25 * chord_vector
         q = np.repeat(leading_edge, n_c, axis=0) + np.repeat(chord_vector, n_c, axis=0) * tall(onp.tile(xi, n_r))
-        shift = tall(np.repeat(ap.chord, n_c) * onp.tile(xi - 0.25, ap.n)) * x_hat
-        ends = [np.repeat(ap.left, n_c, axis=0) + shift, np.repeat(ap.right, n_c, axis=0) + shift]
-        # The bound vortices' wash on the strips, only for the pairs of a strip and a panel of wings that are not known to
-        # be joined (whose mask below is not known to be 0), each with its n_c x n_c pairs of points and bound vortices
+        # The bound vorticity's wash on the strips, as continuous flat plates (`_plate_wash`: exact in the plate's 2D near
+        # field, so it needs no core, and two plates that lie on each other see each other's own 2D wash), only for the
+        # pairs of a strip and a panel of wings that are not known to be joined (whose mask below is not known to be 0),
+        # each with its n_c points
         strips_of, panels_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]], (mirror.strip, mirror.panel))
-        on_chord, on_panel = onp.divmod(onp.arange(n_c * n_c), n_c)  # Of each pair: the point, and the bound vortex
-        rows, columns = (n_c * strips_of[:, None] + on_chord).ravel(), (n_c * panels_of[:, None] + on_panel).ravel()
+        rows = (n_c * strips_of[:, None] + onp.arange(n_c)).ravel()
+        columns = onp.repeat(panels_of, n_c)
         if len(strips_of):
-            per_pair = _bound_wash(
-                *[[x[i, c] for c in range(3)] for x, i in ((q, rows), (ends[0], columns), (ends[1], columns))],
-                core,
-                [st["zg"][rows // n_c, c] for c in range(3)],
+            per_point = _plate_wash(
+                [q[rows, c] for c in range(3)], [ap.left[columns, c] for c in range(3)], ap.chord[columns],
+                [x[columns] for x in _plate_frames(ap.left, ap.right, ap.chord)], [st["zg"][rows // n_c, c] for c in range(3)],
             )
-            # Thin-airfoil weights of the points and shares of the bound vortices, summed per pair of strip and panel, and
-            # put in place (or 0, the last element, for the others)
-            weights = wash_weight[on_chord] * bound_share[on_panel] / (4 * onp.pi)
-            of_pairs = np.concatenate([np.reshape(per_pair, (-1, n_c * n_c)) @ weights, onp.zeros(1)])
+            # Thin-airfoil weights of the points, summed per pair of strip and panel, and put in place (or 0, the last
+            # element, for the others)
+            of_pairs = np.concatenate([np.reshape(per_point, (-1, n_c)) @ wash_weight, onp.zeros(1)])
             bound_wash = np.reshape(of_pairs[place.ravel()], (n_r, ap.n))
         else:
             bound_wash = onp.zeros((n_r, ap.n))
