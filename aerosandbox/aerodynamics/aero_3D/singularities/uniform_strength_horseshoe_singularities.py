@@ -1,11 +1,18 @@
 import functools
 import re
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
 import numpy as onp
 from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:
+    import casadi as cas
+
+
+# Within this distance of an end of the core, `_smooth_step()` is that end's value
+_EDGE = 1 / 750
 
 
 def _smooth_step(q: Vectorizable) -> Vectorizable:
@@ -17,8 +24,7 @@ def _smooth_step(q: Vectorizable) -> Vectorizable:
     """
     # Within 1/750 of an end, S is that end's value exactly, in double precision: exp(-750) is 0. Taking that for it keeps
     # 1 / q^2 in the derivatives finite, which overflowed where q was tiny but not 0, and gave NaN.
-    edge = 1 / 750
-    inside = (q > edge) & (q < 1 - edge)
+    inside = (q > _EDGE) & (q < 1 - _EDGE)
     q_inside = np.where(inside, q, 0.5)  # So that the derivatives of the other sides are finite, too
     # In a form whose exponentials can underflow, but not overflow
     lower = np.exp(-1 / q_inside)
@@ -62,9 +68,9 @@ def _get_solid_core_factor(
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
     q = onp.multiply(distance_squared, largest)
-    if onp.min(q, initial=onp.inf) >= 1 - 1 / 750:  # Also False if some q is NaN
+    if onp.min(q, initial=onp.inf) >= 1 - _EDGE:  # Also False if some q is NaN
         return _NO_CORE
-    inside = ~(q >= 1 - 1 / 750)
+    inside = ~(q >= 1 - _EDGE)
     # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
     factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
     if onp.any(inside):
@@ -88,12 +94,12 @@ def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -
     return 1 - product
 
 
-def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list) -> Vectorizable:
+def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
     """The factor of `_get_solid_core_factor()` for unknowns: one step for all entries, each with inputs of its own."""
     distance_squared, scales = np.adopt(distance_squared), [np.adopt(c) for c in scales]  # (Matrices of CasADi, too)
     shape = onp.broadcast_shapes(*map(np.shape, [distance_squared, *scales]))
 
-    def entries(x):
+    def entries(x: Vectorizable) -> Vectorizable:
         """One input for each entry, in NumPy's order. A single number stays one."""
         if np.ndim(x) == 0:
             return x
@@ -101,9 +107,6 @@ def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list) -> Vec
 
     factor = _solid_core_factor(entries(distance_squared), *map(entries, scales))
     return np.reshape(factor, shape)
-
-
-_EDGE = 1 / 750  # Within this distance of an end of the core, `_smooth_step()` is that end's value
 
 
 def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
@@ -121,6 +124,9 @@ def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
     q = distance_squared * scales  # [radius, point]
     inside = (q > _EDGE) & (q < 1 - _EDGE)
     is_beyond = (q >= 1 - _EDGE).any(axis=0)
+    no_slopes = [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)]
+    if is_beyond.all():  # (As most often: each point is beyond some core.) Ones that take no memory
+        return onp.broadcast_to(1.0, (n, 1)), no_slopes, onp.arange(0)
     is_within = inside.any(axis=0)
     rows = onp.flatnonzero(is_within & ~is_beyond)
     Y = onp.where(is_beyond | is_within, 1.0, 0.0)
@@ -130,8 +136,8 @@ def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
     for factor in factors:
         product = product * factor
     Y[rows] = 1 - product
-    if order == 0 or len(rows) == 0:  # (As most often: no point in a core)
-        return Y[:, None], [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)], rows
+    if order == 0 or len(rows) == 0:
+        return Y[:, None], no_slopes, rows
 
     ### The derivatives of each 1 - S(q_i) by q_i, where q_i is inside the core: with S = 1 / (1 + exp(-u)),
     # u = 1 / (1 - q) - 1 / q, those of S by u are S(1 - S), S(1 - S)(1 - 2S) and S(1 - S)(1 - 6S(1 - S)).
@@ -239,7 +245,7 @@ class _SolidCore(NamedTuple):
         Y, derivatives, rows = _get_jets(X, n, active, order=3)
         return Y, *derivatives, rows
 
-    def formulas(self, columns: list):
+    def formulas(self, columns: list["cas.MX"]) -> "cas.MX":
         import casadi as cas
 
         return cas.MX(_get_factor_formula(*map(np.adopt, columns)))
@@ -248,20 +254,25 @@ class _SolidCore(NamedTuple):
 def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
     """The factors for numbers: one input for each entry (see `_get_factor_of_unknowns()`)."""
     X = onp.stack(onp.broadcast_arrays(*map(onp.ravel, inputs))).astype(float)
-    return _get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0]
+    return onp.array(_get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0])  # (Its own memory, writable)
 
 
-def _to_casadi(*inputs):
+def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float") -> "cas.MX":
     """
     The factors as one block, in an optimization. Other graphs of CasADi get the formula, so that users can still expand
-    their own functions to SX (as `_neuralfoil_block.is_in_optimization()` says).
+    their own functions to SX, generate C code from them, and save them.
     """
     import casadi as cas
 
     from aerosandbox.optimization import _block
 
-    expressions = [x for x in inputs if type(x) is cas.MX]
-    if not any(re.match(r"opti\d*_", s.name()) for s in cas.symvar(cas.veccat(*expressions))):
+    # The rule of `_neuralfoil_block.is_in_optimization()`, which a vortex method can't import: that module needs
+    # NeuralFoil's private steps. (The function is to move to `_block`.)
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    is_in_optimization = bool(expressions) and any(
+        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
+    )
+    if not is_in_optimization:
         return cas.MX(_get_factor_formula(*map(np.adopt, inputs)))
     return _block.apply(_SolidCore(len(inputs) - 1), list(inputs))
 
