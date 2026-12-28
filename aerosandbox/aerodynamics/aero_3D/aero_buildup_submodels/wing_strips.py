@@ -445,9 +445,11 @@ class WingStrips:
             return 1 - (1 - values[0]) * (1 - values[-1]) if len(values) > 1 else values[0]
 
         def on_plane(i: int, end: int):
+            # By the signed gap of the end (`_root_gap`), so halves that overlap at the plane are on it; g |g| has its kink
+            # at 0, where the step is flat to all orders
             p = wing_properties[i]
-            y, c = p["quarter_chords"][end][1], p["chords"][end]
-            return _smooth_step((4 - y**2 / (0.01 * c) ** 2) / 3)
+            g, c = _root_gap(p["leading_edges"][:, 1], end), p["chords"][end]
+            return _smooth_step((4 - g * np.abs(g) / (0.01 * c) ** 2) / 3)
 
         mean_y = [np.mean(s["aerodynamic_center"][:, 1]) for s in strips]
         sizes = [sl.stop - sl.start for sl in self.slices]
@@ -511,8 +513,8 @@ class WingStrips:
             if not (chains_possible and rooted_off[j]):
                 continue
             pj = wing_properties[j]
-            y, c = pj["quarter_chords"][0][1], pj["chords"][0]
-            gap = _smooth_step((y**2 / (0.01 * c) ** 2 - 1) / 3)
+            g, c = pj["root_gap"], pj["chords"][0]
+            gap = _smooth_step((g * np.abs(g) / (0.01 * c) ** 2 - 1) / 3)
             for i in range(n):
                 if i == j or not wings[i].symmetric:
                     continue
@@ -815,6 +817,7 @@ class WingStrips:
             "chords": chords,
             "quarter_chords": quarter_chords,
             "leading_edges": leading_edges,
+            "root_gap": span_inboard_to_YZ_plane,
             "frames": frames,
             # The indices of the sections that have a span
             "sections": np.array(
@@ -884,7 +887,7 @@ def _two_halves(wing: Wing) -> bool | Array:
     return weight
 
 
-def _root_gap(y: Array) -> Scalar:
+def _root_gap(y: Array, end: int | None = None) -> Scalar:
     """
     The gap at the root of a symmetric wing (or of a half given apart), from the y of its cross-sections' leading edges:
     the root's distance from the plane of symmetry, outward, so negative where the two halves overlap (Peter Sharpe's
@@ -893,6 +896,8 @@ def _root_gap(y: Array) -> Scalar:
     initial guess), held, so that a wing drawn from its tip or on the left side has the same gap. The leading edge is
     where the root is placed, and where the wake decides whether the halves join (`trefftz_wake._junctions`); the
     quarter chord of a twisted root swings sideways off the plane where dihedral tilts the axis of the twist.
+
+    With `end` (0 or -1), the same signed distance of that end: the root's gap, or the tip's |y|.
     """
     first, last = y[0], y[-1]
     root_is_first = hold(
@@ -908,7 +913,7 @@ def _root_gap(y: Array) -> Scalar:
         tip,
         message="on which side of the plane of symmetry a wing lies",
     )
-    return side * root
+    return side * (root if end is None else y[end])
 
 
 def _tolerance(chords):

@@ -216,6 +216,34 @@ def test_symmetric_wing_drawn_any_way():
     assert np.sign(CY[1] - CY[0]) == np.sign(CY[2] - CY[1])
 
 
+def test_symmetric_wing_whose_halves_overlap_at_the_root():
+    """
+    A V whose halves overlap at the root by d = 3% of the chord acts as one wing, as halves that overlap are no gap
+    (Peter Sharpe's rule, 2026-12-27: by the root's y, signed). So its CL and Clp are those of the same halves with their
+    root on the plane, within the overlap's own geometric effect: the overlap shortens the span b by 2 d, so CL moves
+    by less than 2 d / b, and the arms of the roll damping shrink by d' = d cos(dihedral), so strip theory's Clp falls
+    by 1 - ((L - d')^3 + d'^3) / L^3 (L the length of a half), within 2 d / b. With the junction weights of the wake by
+    y^2, the overlap was a gap, which fades the bridge between a V's roots: CL +1.9%.
+    """
+    airfoil, dihedral, L, d = asb.Airfoil("naca0012"), 40, 4.0, 0.03
+
+    def run(root_y, side=1, order=1):
+        points = [[0, root_y, 0], [0, root_y + L * np.cosd(dihedral), L * np.sind(dihedral)]]
+        xsecs = [asb.WingXSec(xyz_le=[x, side * y, z], chord=1, airfoil=airfoil) for x, y, z in points]
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs[::order])], s_ref=2 * L, c_ref=1, b_ref=2 * L),
+            asb.OperatingPoint(velocity=30, alpha_deg=4),
+        ).run_with_stability_derivatives(alpha=False, beta=False, p=True, q=False, r=False)
+
+    on_plane = run(0)
+    share = 2 * d / (2 * L * np.cosd(dihedral))
+    arm = d * np.cosd(dihedral)
+    for side, order in [(1, 1), (-1, -1)]:
+        overlap = run(-d, side, order)
+        assert overlap["CL"] == pytest.approx(on_plane["CL"], rel=share)
+        assert overlap["Clp"] == pytest.approx(on_plane["Clp"] * ((L - arm) ** 3 + arm**3) / L**3, rel=share)
+
+
 @pytest.mark.parametrize(
     "Analysis",
     [
