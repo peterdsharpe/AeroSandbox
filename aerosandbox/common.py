@@ -798,8 +798,10 @@ class _Made(ABCMeta):
     readable on the object, but is not data: a function of JAX or PyTorch flattens the same tree before and after a call
     that runs the object.
 
-    Copies, objects that JAX or PyTorch make from a tree, and pickles keep these names; `load()` doesn't, so all
-    attributes of a loaded object are its inputs.
+    Copies, objects that JAX or PyTorch make from a tree, and pickles keep these names; for an object that `load()` makes,
+    they are those in its file. An object made otherwise, without its constructor, has all its attributes as inputs.
+
+    A subclass can bring its own metaclass if that derives from this one, or is `ABCMeta` or `type`, as for `abc.ABC`.
     """
 
     def __call__(cls, *args, **kwargs):

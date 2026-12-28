@@ -733,6 +733,48 @@ def test_tree_leaves_are_the_inputs(name):
         assert [type(a) for a in new] == [type(a) for a in leaves]
 
 
+def test_tree_leaves_of_user_classes_and_loaded_objects(tmp_path):
+    """
+    The same holds for subclasses with metaclasses of their own, such as that of `abc.ABC`, for dataclasses, and for
+    objects that `load()` makes: their leaves are what was in the file.
+    """
+    import abc
+    import dataclasses
+    import typing
+
+    class WithABC(asb.AeroSandboxObject, abc.ABC):
+        def __init__(self, x: float):
+            self.x = x
+
+        def run(self):
+            self.result = 2 * self.x
+
+    class Generic(WithABC, typing.Generic[typing.TypeVar("T")]):
+        pass
+
+    @dataclasses.dataclass
+    class Data(asb.AeroSandboxObject):
+        x: float
+        run = WithABC.run
+
+    vlm = asb.VortexLatticeMethod(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=12, alpha_deg=4),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    vlm.save(tmp_path / "vlm.asb", verbose=False)
+    loaded = asb.load(tmp_path / "vlm.asb", verbose=False)
+    for x in (WithABC(1.0), Generic(1.0), Data(1.0), loaded):
+        leaves, fixed = common._to_tree(x)
+        x.run()
+        new, new_fixed = common._to_tree(x)
+        assert new_fixed == fixed and len(new) == len(leaves)
+        # (A loaded analysis gets its airplane placed in airplane axes when it runs: an equal one.)
+        assert all(a is b or a == b for a, b in zip(new, leaves))
+    assert Data(1.0) == Data(1.0) and vars(Data(1.0)) == {"x": 1.0}
+
+
 def _implicit_analyses(x) -> list:
     """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
     if not isinstance(x, asb.AeroSandboxObject):
