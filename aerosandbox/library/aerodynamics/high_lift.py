@@ -116,8 +116,8 @@ def _reynolds_chart_slopes() -> tuple[onp.ndarray, onp.ndarray]:
     """
     The slopes by ln(Re) of the monotone cubic through each row of the chart of the Reynolds number, at its points: those
     of Fritsch & Carlson, "Monotone Piecewise Cubic Interpolation", SIAM J. Numer. Anal. 17 (1980) 238-246, as in SciPy's
-    PCHIP, inside. At the two ends, the slope is the secant of the end interval, so that the continuations beyond the
-    chart follow the data's trend; PCHIP's three-point rule there gives 0 at 3e6 for dy near 1.5 and at 25e6 for dy 2 to
+    PCHIP, inside. At the two ends, the slope is the secant of the end interval, so that the continuation above the
+    chart follows the data's trend; PCHIP's three-point rule there gives 0 at 3e6 for dy near 1.5 and at 25e6 for dy 2 to
     2.5. With PCHIP's slope at the other end of the interval, at most 3 times the secant, the end piece stays monotone
     (Fritsch & Carlson's region contains [0, 3]^2). (The cubic through all four points overshoots: for dy = 2, it peaks
     at 0.083 near 1.95e7, where the data end at 0.07, and falls at 25e6.) And the slopes by dy of the monotone cubic
@@ -157,10 +157,10 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     cubic in Hermite form between its points, with the slopes of the monotone cubic through each row
     (`_reynolds_chart_slopes()`). Across dy, the values at these points are a cubic spline, as in the other charts, and
     the slopes a monotone cubic, so that they are not below zero where the rows' are not. So the chart rises with Re at
-    every dy, as its data do (checked at 3001 values of dy). Beyond the chart, it continues with its value and slope by
-    ln(Re) at the edge: below 3e6, linearly in Re; above 25e6, as a quadratic in 1 / Re that levels off, by half of that
-    slope, as Re goes to infinity. From 25e6 to 1e8, this adds +0.005 (dy = 2.5, where the data level off) to +0.092
-    (dy = 4).
+    every dy, as its data do (checked at 3001 values of dy). It is for Reynolds numbers from 3e6, where the chart begins
+    (`Cl_max_airfoil()` takes it at 3e6 below). Above 25e6, it continues with its value and slope by ln(Re) at the edge,
+    as a quadratic in 1 / Re that levels off, by half of that slope, as Re goes to infinity. From 25e6 to 1e8, this adds
+    +0.005 (dy = 2.5, where the data level off) to +0.092 (dy = 4).
     """
     dy_points, ln_Re_points = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
     slopes, slopes_by_dy = _reynolds_chart_slopes()
@@ -175,8 +175,7 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     ]
     ln_Re = np.log(Re)
     result = values[-1] + derivatives[-1] / 2 * (1 - (_HIGHEST_RE / Re) ** 2)
-    result = np.where(ln_Re <= ln_Re_points[-1], _hermite(ln_Re, ln_Re_points, values, derivatives), result)
-    return np.where(Re < _LOWEST_RE, values[0] + derivatives[0] * (Re / _LOWEST_RE - 1), result)
+    return np.where(ln_Re <= ln_Re_points[-1], _hermite(ln_Re, ln_Re_points, values, derivatives), result)
 
 
 ##### Charts for the lift of flaps and slats
@@ -556,12 +555,16 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
 
 def _reference_Re(Re: Vectorizable) -> Vectorizable:
     """
-    The Reynolds number at which `Cl_max_airfoil(method="datcom")` compares NeuralFoil with the charts: `Re` itself
-    from 3e6 on, where the charts begin, and below, 3e6 * exp(Re / 3e6 - 1), which has the value and the slope of `Re`
-    at 3e6, and levels off at 3e6 / e as Re goes to 0.
+    The Reynolds number at which `Cl_max_airfoil(method="datcom")` takes the charts and compares NeuralFoil with them: a
+    smooth maximum of `Re` and 3e6, where the charts begin. It is 3e6 up to 3e6, `Re` itself from 6e6, the chart's second
+    point, and in between its logarithm is the cubic in ln(Re) with the values and slopes of both: with t = ln(Re / 3e6)
+    / ln(2), ln(3e6) + ln(2) (2 t^2 - t^3). So it is C1, rises with Re (slopes 0 and 1 at the ends: Fritsch & Carlson's
+    alpha = 0, beta = 1), and is never above `Re`.
     """
-    below = Re < _LOWEST_RE
-    return np.where(below, _LOWEST_RE * np.exp(np.where(below, Re, _LOWEST_RE) / _LOWEST_RE - 1), Re)
+    t = (np.log(Re) - onp.log(_LOWEST_RE)) / onp.log(2)
+    t_inside = np.where((t > 0) & (t < 1), t, 0)
+    inside = _LOWEST_RE * np.exp(onp.log(2) * t_inside**2 * (2 - t_inside))
+    return np.where(t <= 0, _LOWEST_RE, np.where(t >= 1, Re, inside))
 
 
 def _at_most_one(ratio: Vectorizable) -> Vectorizable:
@@ -569,7 +572,8 @@ def _at_most_one(ratio: Vectorizable) -> Vectorizable:
     A smooth minimum of `ratio` and 1: their mean, weighted by exp(-x / s), with s = 1% of their mean. It is 1 where
     `ratio` is 1, within 4e-4 of the minimum where `ratio` is 5% off, and within 1e-5 where it is 10% off. It is
     furthest above it, by 0.27%, where `ratio` is about 1% off 1, as NeuralFoil's often is at low Mach numbers (the
-    NACA 2412 gets +0.003 at Mach 0.1).
+    NACA 2412 gets +0.003 at Mach 0.1). It is not monotone: where `ratio` is 1.3% to 10% above 1, it falls back toward 1
+    (by a slope of -0.098 at most).
     """
     weight = np.exp((1 - ratio) / (0.005 * (ratio + 1)))
     return ratio + (1 - ratio) / (1 + weight)
@@ -1148,15 +1152,13 @@ def Cl_max_airfoil(
           So that it has no kink at the edges of the charts, the chart of the Reynolds number, a
           monotone cubic, is continued beyond 25e6 by a quadratic in 1 / Re that levels off (from
           25e6 to 1e8, it adds +0.005 to +0.092, depending on the airfoil's nose; the NACA 2412
-          +0.064); below 3e6, the loss is that from a reference Reynolds number that falls smoothly
-          from 3e6 to 3e6 / e, where the continued chart applies (against a loss from 3e6 and the
-          chart held there, the NACA 2412: -0.0005 at 2e6, +0.032 at 1e5; the NACA 0006 +0.11 at
-          1e6). From 3e6 up, at Mach 0, Cl_max rises with Re, as the chart's data do. Below 3e6, it
-          need not: where NeuralFoil's Cl_max is flat at Re and rises steeply at the reference Re,
-          their ratio dips, and thin airfoils fall with Re by up to 0.10 (the NACA 0007 near 1e6; the
-          NACA 0006 by 0.026 near 2e6), where NeuralFoil alone falls by 0.001 at most. At Mach 0.3,
-          NeuralFoil's ratio of Mach numbers also adds small falls above 3e6 (3e-4 between Reynolds
-          numbers 3% apart). And a gain from
+          +0.064). The charts and NeuralFoil's reference are taken at a smooth maximum of Re and 3e6
+          (see `_reference_Re()`): 3e6 up to 3e6, Re from 6e6, the chart's second point, and a C1
+          blend between. So below 3e6, the chart at 3e6 is scaled by NeuralFoil's loss from 3e6, and
+          Cl_max falls with Re no more than NeuralFoil's own does (up to 0.001 for thin airfoils).
+          From 6e6 up at Mach 0, it is the chart. At Mach 0.3, it falls by up to 0.0035 just above
+          3e6, where NeuralFoil's ratio is a gain of 1 to 10%, over which the soft
+          cap below falls back to 1. And a gain from
           NeuralFoil, as at Mach 0.2 to 0.3, is cut off by a smooth minimum (see `_at_most_one()`):
           +0.27% where NeuralFoil's ratio is about 1% off 1 (the NACA 2412 +0.003 at Mach 0.1).
 

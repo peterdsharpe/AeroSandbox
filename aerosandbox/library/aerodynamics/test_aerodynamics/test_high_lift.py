@@ -273,14 +273,21 @@ def test_Cl_max_falls_with_mach_number(get_airfoil):
 def test_datcom_Cl_max_rises_with_Reynolds_number():
     """
     The chart's data rise with the Reynolds number for every nose (dy), so Cl_max does, too, from 3e6 to 1e9, for noses
-    across the chart (NACA 0004 to 0015: dy 1 to 4). The cubic through the chart's points overshot them and fell toward
-    25e6 for dy 1.5 to 2.5 (the NACA 0008 by 0.016 from 1.8e7), and its continuation fell on (by 0.128 to 1e9).
+    across the chart (NACA 0004 to 0015: dy 1 to 4), at Mach 0. The cubic through the chart's points overshot them and
+    fell toward 25e6 for dy 1.5 to 2.5 (the NACA 0008 by 0.016 from 1.8e7), and its continuation fell on (by 0.128 to
+    1e9). Below 3e6, it falls no more than NeuralFoil's own Cl_max (a reference Reynolds number that fell below 3e6 made
+    the NACA 0007 fall by 0.10 near 1e6).
     """
-    Re = onp.geomspace(3e6, 1e9, 200)
+    Re = onp.geomspace(1e5, 1e9, 300)
+
+    def largest_fall(x):
+        return onp.max(onp.maximum.accumulate(x) - x)
+
     for thickness in range(4, 16):
         airfoil = asb.KulfanAirfoil(f"naca00{thickness:02d}")
         Cl_max = Cl_max_airfoil(airfoil, Re=Re, method="datcom")
-        assert onp.min(onp.diff(Cl_max)) >= -1e-12, thickness
+        assert onp.min(onp.diff(Cl_max[Re >= 3e6])) >= -1e-12, thickness
+        assert largest_fall(Cl_max) <= largest_fall(Cl_max_airfoil(airfoil, Re=Re)) + 1e-4, thickness
 
 
 @pytest.mark.parametrize("library", ["opti", "torch"])
