@@ -52,7 +52,7 @@ def add_spar(opti, diameter, span=34, point_forces=None):
     return beam, 2 * beam.volume() * 1600  # kg, with 1600 kg/m³
 ```
 
-`TubeSparBendingStructure` adds the equations of the bent beam to your problem. You add the limits. `beam.stress_axial` is the stress along the span at the outside of the tube, where it is highest.
+`TubeSparBendingStructure` adds the equations of the bent beam to your problem. You add the limits. `scale=380e6` tells the optimizer the size of the stress, so that a limit in Pa weighs as much as the others (see [Scaling](scaling.qmd)). `beam.stress_axial` is the stress along the span at the outside of the tube, where it is highest.
 
 ```{python}
 opti = asb.Opti()
@@ -187,7 +187,7 @@ def size_spar(span=34, diameter=None, point_forces=None):
         opti.subject_to(tip <= root)
         diameter = lambda y: root + (tip - root) * 2 * y / span
     beam, spar_mass = add_spar(opti, diameter, span, point_forces)
-    opti.subject_to(beam.stress_axial <= crippling_stress(beam))
+    opti.subject_to(beam.stress_axial <= crippling_stress(beam), scale=380e6)
     opti.subject_to(beam.u[-1] <= 0.1 * span / 2)  # The new limit
     opti.minimize(spar_mass)
     sol = opti.solve(verbose=False)
