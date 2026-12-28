@@ -307,7 +307,8 @@ def test_symmetric_wing_drawn_any_way_with_a_tail_and_a_fin():
     A symmetric wing with dihedral, twist, camber and a flap, behind which are a tail and a fin, gives the same six
     coefficients drawn from its root or from its tip, on the right side or on the left, in sideslip and in roll and yaw
     rates: the wake joins the same halves, and the tail and the fin see the same downwash and sidewash. The reference
-    lengths are given, so that the test is of the analysis alone.
+    lengths are the defaults, the wing's own (`Wing.area()`, `mean_aerodynamic_chord()`, `span()`), so that they are
+    checked to be the same for every drawing too.
     """
     wing_airfoil, tail_airfoil = asb.Airfoil("naca2412"), asb.Airfoil("naca0010")
 
@@ -325,9 +326,6 @@ def test_symmetric_wing_drawn_any_way_with_a_tail_and_a_fin():
             asb.Airplane(
                 wings=[asb.Wing(symmetric=True, xsecs=xsecs[::order]), asb.Wing(symmetric=True, xsecs=tail), asb.Wing(xsecs=fin)],
                 xyz_ref=[0.3, 0, 0],
-                s_ref=3.0,
-                c_ref=0.8,
-                b_ref=8.2,
             ),
             asb.OperatingPoint(velocity=25, alpha_deg=4, beta_deg=3, p=0.2, r=0.1),
         ).run()  # fmt: skip
