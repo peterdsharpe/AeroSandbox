@@ -64,13 +64,16 @@ def _hinge(x: ArrayLike, width: ArrayLike) -> Array:
     """
     max(x, 0), rounded within +-width as x * step((x + width) / (2 width)) (`_flat_step`): C-infinity, exactly 0 at
     x = 0 and up to -width, exactly x from width on, and hinge(x) - hinge(-x) = x.
+
+    The width must be > 0: at 0, the value is right, but automatic differentiation gives 0/0 (NaN in PyTorch and JAX).
+    Callers skip by structure what has no width, such as a section without span (`wing_strips._get_widths`).
     """
     return x * _flat_step((x + width) / (2 * width))
 
 
 def _soft_abs(x: ArrayLike, width: ArrayLike) -> Array:
     """|x| times step(|x| / width) (`_flat_step`): C-infinity, exactly 0 at 0 (with all its derivatives), and exactly
-    |x| from width on."""
+    |x| from width on. The width must be > 0, as in `_hinge`."""
     if np.is_number(x) and np.all(np.asarray(x) == 0):
         return 0 * width  # Exactly 0 for any width, with its derivatives (a root on the plane of symmetry)
     magnitude = np.abs(x)
@@ -410,8 +413,8 @@ class _WingPanels:
                     if number is None:
                         W.append(onp.zeros((1, n_strips)))
                         continue
-                    columns = [(number * 2 + outer) * len(sides) + sides.index(side) for outer in (0, 1)]
-                    W.append(_hat_weights(middle_positions[r : r + 1], strip_positions[columns]) @ _placement(onp.array(columns), n_strips).T)
+                    columns = onp.array([(number * 2 + outer) * len(sides) + sides.index(side) for outer in (0, 1)])
+                    W.append(_hat_weights(middle_positions[r : r + 1], strip_positions[columns]) @ _placement(columns, n_strips).T)
                 return np.concatenate(W, axis=0)
 
         if not self.n_splits:  # Today's weights: each side (or half) apart, over all its strips

@@ -1515,7 +1515,7 @@ def test_sizes_that_are_vectors_raise(name, shape, analysis):
         analysis(airplane, asb.OperatingPoint(velocity=10)).run()
 
 
-def test_stack_attribute_joins_in_one_call_with_the_same_result():
+def test_stack_attribute_joins_in_one_call_with_the_same_result(request):
     """
     `stack_attribute()` joins the values of all cross-sections in one call where it can. Its result, or its error, is
     that of checking each cross-section on its own, bit for bit: for numbers, lists of 3-vectors, batches whose
@@ -1612,7 +1612,9 @@ def test_stack_attribute_joins_in_one_call_with_the_same_result():
     assert torch.equal(batch[0], batch[1]) and torch.equal(batch[2], batch[3])
 
     jax = pytest.importorskip("jax")
+    before = jax.config.jax_enable_x64
     jax.config.update("jax_enable_x64", True)
+    request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
     jnp = jax.numpy
 
     def jax_equal(a, b):
