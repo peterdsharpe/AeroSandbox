@@ -392,7 +392,7 @@ _ASPECT_RATIO = np.array([
 # Beyond an edge e, a chart is a * v + b * s + c * V, from its value v and slope s (outward) at the edge and a physical
 # value V, with weights of the distance u >= 0 beyond the edge; h is the chart's interval at that edge. All have a = 1,
 # b = 0, c = 0 and slope db/du = 1 at u = 0, and da/du = dc/du = 0, so the chart is C1 across its edge.
-Continuation = Callable[[Vectorizable, float, float], tuple]
+_Continuation = Callable[[Vectorizable, float, float], tuple]
 
 
 def _linear(u: Vectorizable, e: float, h: float) -> tuple:
@@ -413,18 +413,18 @@ def _level_in_Re(u: Vectorizable, e: float, h: float) -> tuple:
     return 1, (1 - 10 ** (-2 * u)) / (2 * onp.log(10)), 0, 0
 
 
-def _to(value: float, at: float) -> Continuation:
-    """The cubic in Hermite form from the edge's value and slope to `value` with slope 0 at `at`, then `value`."""
+def _to(value: float) -> _Continuation:
+    """The cubic in Hermite form from the edge's value and slope to `value` with slope 0 one interval h of the chart
+    beyond the edge, then `value`."""
 
     def weights(u: Vectorizable, e: float, h: float) -> tuple:
-        length = abs(at - e)
-        t = np.fmin(u / length, 1)
-        return (1 + 2 * t) * (1 - t) ** 2, length * t * (1 - t) ** 2, t**2 * (3 - 2 * t), value
+        t = np.fmin(u / h, 1)
+        return (1 + 2 * t) * (1 - t) ** 2, h * t * (1 - t) ** 2, t**2 * (3 - 2 * t), value
 
     return weights
 
 
-def _toward(value: float) -> Continuation:
+def _toward(value: float) -> _Continuation:
     """For an upper edge e > 0: the quadratic in 1 / x with the edge's value and slope that reaches `value` as x goes to
     infinity."""
 
@@ -472,7 +472,7 @@ def _look_up(
     constant: Vectorizable = 0
     at_edges = []
     for i, (x_i, axis, (lower, upper)) in enumerate(zip(x, points, beyond)):
-        x_i = x_i * np.ones(n)
+        x_i = np.asarray(x_i) * np.ones(n)
         low, high = float(axis[0]), float(axis[-1])
         # At an edge too, so that its slope comes from b, not from the spline through a clip that splits it
         is_low, is_high = x_i <= low, x_i >= high
@@ -515,45 +515,54 @@ def _look_up_curve(
     return _look_up((xp,), fp, x, beyond=(beyond,))
 
 
-# Each chart's continuations, for each axis (lower edge, upper edge), where they are not `_level`; then the largest change
-# against holding the edge, at some distance beyond it, over the chart's other coordinates
+# Each chart's continuations, for each axis (lower edge, upper edge), where they are not `_level`. The comments give what
+# changes against holding the edge, over the chart's other coordinates (probe `v5-chartedges/p4_numbers.py`). With
+# `_level`, the change is at most half the edge's slope times the end interval, reached one interval beyond the edge.
 _BEYOND = {
-    # Thin airfoils: down to dy = 0.5, -0.025 (a flat plate's Cl_max, 0.75, at dy = 0). Thick: +0.051 at dy >= 5.5.
-    # Forward of x_t = 0.30: +0.048 at x_t <= 0.25. Aft of 0.45: -0.063 at x_t >= 0.5.
+    # Below dy = 1 (airfoils thinner than about 4%), on as on the chart: -0.005 per 0.1, toward a flat plate's 0.75 at
+    # dy = 0. Above dy = 5: -0.002 to +0.051. Forward of x_t = 0.30: -0.026 to +0.048; aft of 0.45: -0.067 to +0.051.
     "base": ((_linear, _level), (_level, _level)),
-    # Negative camber gives a negative increment (-0.12 at -0.5% camber; NACA 4-digit-like rows: -0.02 to -0.06). Above
-    # 6% camber, +0.08 at >= 7%; beyond dy 1 and 5: up to -0.15 and -0.10 (falls below 0 at dy > 5 for some x_c).
+    # Negative camber: on as on the chart, -0.13 to +0.06 at -0.5% camber; positive (the wrong sign) where the spline
+    # itself falls between 0 and 2% camber (dy 1 to 1.5, x_c from 0.30), as it does inside. Above 6%: -0.07 to +0.36.
+    # Below dy = 1: -0.20 to +0.07; above 5: down to -0.10 (some increments then below zero, -0.065 at most).
+    # x_c below 0.15: -0.43 to +0.18; above 0.5: -0.10 to +0.08.
     "camber": ((_level, _level), (_linear, _level), (_level, _level)),
-    # The correction is zero at x_t = 0.30, and forward of it: from there the cubic returns to zero at x_t = 0.25, down to
-    # -0.05 at x_t = 0.283 (dy 1.75, where the spline leaves 0.30 at slope 7.3).
-    "thickness position": ((_level, _level), (_to(0, 0.25), _level)),
-    # Below Re = 1e6, the ratio falls on as on the chart (small airplanes and UAVs fly there): -0.07 to -0.12 at 1e5,
-    # positive down to Re of 10. Above 1e8, it levels off: at most +0.0034 (-0.0004 to +0.0034).
+    # The correction is zero for x_t = 0.30, and so it is forward of it, from one interval on (x_t = 0.25); between, the
+    # cubic from the edge's slope gives -0.053 (dy 1.75) to +0.017 (dy 4.5) at x_t = 0.2875. Aft of 0.45: +0.012 to
+    # +0.044. Below dy = 1: down to -0.036; above 4.5: down to -0.047.
+    "thickness position": ((_level, _level), (_to(0), _level)),
+    # Below Re = 1e6, the ratio falls on as on the chart (small airplanes and UAVs fly there): -0.035 to -0.064 at 3e5,
+    # -0.067 to -0.12 at 1e5; it would reach zero near Re = 2. Above 1e8, it levels off, as a quadratic in 1 / Re: -0.0003
+    # to +0.0034.
     "lift slope": ((_linear, _level_in_Re), (_level, _level)),
-    # Flap chords below 0.1: at 0.05, +0.003 to +0.025 (larger at large deflections). Above 0.5: at 0.6, -0.12 at 18 deg.
-    # Above 60 deg, falls on by 0.0016 to 0.0042 per degree. Below 0 deg, -0.06 at -10 deg (the spline's 0.011 per degree).
+    # Flap chords below 0.1, on as on the chart: -0.005 to +0.030 at 0.05; above 0.5: -0.12 to +0.08 at 0.6, so on (at most
+    # -0.49 to +0.32 at 0.9, where values stay within 0.25 to 1.32). Above 60 deg, on: -0.016 to -0.042 per 10 deg.
+    # Below 0 deg (flaps up): -0.074 to +0.088.
     "plain flap large": ((_linear, _linear), (_level, _linear)),
-    # A split flap's lift per degree vanishes with its chord: the cubic to 0 at a chord of 0, positive between (it is if
-    # 3 v + 0.1 s >= 0, which holds). Above 0.4: at 0.5, -0.08 to +0.04. Below 5 deg, on as on the chart, to 0.42-0.70 at
-    # 0 deg (thin-airfoil theory: 0.40-0.75); the lift itself vanishes with the deflection.
-    "split flap": ((_to(0, 0), _linear), (_linear, _level)),
-    # Below 0.1 (the vane of a double-slotted flap), on as on the chart: -0.024 at 0.05. Above 0.4 the chart does not
-    # change, but its spline ends at slope -0.23: -0.017 at >= 0.7. Below 15 deg: -0.02 at 0 deg. Above 70 deg: <= 0.002.
+    # A split flap's lift per degree vanishes with its chord: the cubic from 0.1 to 0 at a chord of 0, one interval on,
+    # positive between (it is where 3 v >= 0.1 s, at least 0.39 >= 0.07). Above 0.4: -0.078 to +0.044 at 0.5, on as on the
+    # chart. Below 5 deg, on as on the chart, to 0.42-0.70 at 0 deg (thin-airfoil theory: 0.40-0.75); the lift itself
+    # vanishes with the deflection. Above 75 deg, down to -0.008.
+    "split flap": ((_to(0), _linear), (_linear, _level)),
+    # Below 0.1 (the vane of a double-slotted flap), on as on the chart: -0.036 to +0.002 at 0.025. Above 0.55 (the chart
+    # does not change from 0.4, but its spline ends at slope -0.23): -0.021 to -0.007. Below 15 deg, on as on the chart:
+    # -0.0015 to -0.0076 per 5 deg. Above 70 deg: -0.028 to +0.015.
     "slotted flap": ((_linear, _level), (_linear, _level)),
-    # The drag is zero at zero deflection, and even in it: the cubic returns to zero at -10 deg, down to -0.002 (0.42).
-    # Above 75 deg and the largest chord, rising on, as on the chart: +0.016 and +0.023 per 10 deg and 0.01 chord.
-    "plain flap drag": ((_to(0, -10), _linear), (_level, _linear)),
-    "slotted flap drag": ((_to(0, -10), _linear), (_level, _linear)),
-    # The factor goes to 1 as the aspect ratio grows, as a quadratic in 1 / AR: 1.00 to 1.23 at AR 16, against 1.007 to
-    # 1.245 held (at most -0.02). For flaps of more than half the chord, it dips to 0.983 near AR 19.
+    # The drag is zero at zero deflection: the cubic from 0 deg back to zero at minus one interval (-10 deg), between
+    # -0.0033 and +0.0006 (the spline's slope at 0 deg). Above the largest deflection (75 and 50 deg) and chord (0.42
+    # and 0.4), rising on as on the chart: up to +0.011 per degree and +0.023 per 0.01 chord.
+    "plain flap drag": ((_to(0), _linear), (_level, _linear)),
+    "slotted flap drag": ((_to(0), _linear), (_level, _linear)),
+    # The factor goes to 1 as the aspect ratio grows, as a quadratic in 1 / AR: -0.069 to +0.013 at AR 12, -0.11 to +0.014
+    # at AR 16. Where the chart reaches AR 8 near 1 with a falling slope (flaps from about 40% of the chord), it dips
+    # below 1, to 0.982 at AR 19.
     "aspect ratio": ((_level, _level), (_level, _toward(1))),
-    # Above a flap chord of 0.3, rising on as on the chart: 1.15 at 0.4, 1.25 at 0.5 (held: 1.06).
-    "flap chord": (_level, _linear),
-    # Leading-edge flaps gain nothing on blunt noses (a NACA 4-digit airfoil passes 0.2 at 18% thickness): from 0.2,
-    # where the curve ends at 0 with slope -9.9, the cubic returns to 0 at 0.24.
-    "nose leading-edge flap": (_level, _to(0, 0.24)),
-    # Nor at large deflections: the cubic from 47.5 deg to 0 at 55 deg, positive between.
-    "nose deflection leading-edge flap": (_level, _to(0, 55)),
+    # Leading-edge flaps gain nothing on blunt noses (NACA 4-digit airfoils pass 0.2 near 20% thickness): from 0.2, the
+    # cubic returns to 0 one interval on (0.24). The curve ends at 0 with slope -9.9, so between it is below zero: down to
+    # -0.056 near 0.21, a small loss.
+    "nose leading-edge flap": (_level, _to(0)),
+    # Nor at large deflections: the cubic from 0.15 at 47.5 deg to 0 at 55 deg, one interval on, positive between.
+    "nose deflection leading-edge flap": (_level, _to(0)),
 }
 
 
@@ -682,7 +691,9 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     Compute the maximum lift coefficient of an airfoil by Datcom Section 4.1.1.4.
 
     It holds for smooth airfoils at low speed and Reynolds numbers of 3e6 to 25e6. Beyond these, the chart of the
-    Reynolds number is continued smoothly (see `_reynolds_correction()`).
+    Reynolds number is continued smoothly (see `_reynolds_correction()`), and beyond the other charts' edges (in
+    thickness, the positions of maximum thickness and camber, and camber), each chart continues with its value and slope
+    there (see `_BEYOND`), so that the result is C1 everywhere.
     """
     shape = _nose_and_tail(airfoil)
     return (
@@ -1558,7 +1569,7 @@ def high_lift_airfoil(
         effect_of_chord = chord_fraction / 0.25
     else:
         effect_of_chord = _look_up_curve(
-            chord_fraction, _FLAP_CHORD_POINTS, _FLAP_CHORD, _BEYOND["flap chord"]
+            chord_fraction, _FLAP_CHORD_POINTS, _FLAP_CHORD
         )
 
     base = {"split": "plain", "double-slotted": "fowler"}.get(device, device)

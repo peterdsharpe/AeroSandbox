@@ -11,6 +11,8 @@ import aerosandbox.library.aerodynamics.high_lift as hl
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
 
+AIRFOIL = asb.Airfoil("naca23012").to_kulfan_airfoil()
+
 NACA2412 = {  # As `_nose_and_tail()` gives them
     "max_thickness": 0.12,
     "x_thickness": 0.298,
@@ -32,7 +34,7 @@ def Cl_max_of_shape(monkeypatch, Re: float, **shape):
 
     def f(x):
         monkeypatch.setattr(hl, "_nose_and_tail", lambda airfoil: {**NACA2412, **shape, name: x})
-        return hl._Cl_max_from_charts(None, Re)
+        return hl._Cl_max_from_charts(AIRFOIL, Re)  # Its shape is the one given
 
     return f
 
@@ -61,10 +63,7 @@ def test_camber_factor():
     assert hl._smooth_step(t) == pytest.approx([0, 0, 0.15625, 0.5, 1, 1], abs=1e-15)
 
 
-AIRFOIL = asb.Airfoil("naca23012").normalize().to_kulfan_airfoil()
-
-
-def increments(device: str, deflection_deg, chord_fraction, Re=6e6):
+def increments(device: hl.HighLiftDevice, deflection_deg, chord_fraction, Re=6e6):
     """The increments of `high_lift_airfoil()` stacked: maximum lift, lift, drag (NaN for slats: 0), moment."""
     result = hl.high_lift_airfoil(
         AIRFOIL, device, deflection_deg=deflection_deg, chord_fraction=chord_fraction, Re=Re
@@ -125,7 +124,7 @@ def test_charts_are_unchanged_inside():
         (hl._PLAIN_FLAP_DRAG_POINTS, hl._PLAIN_FLAP_DRAG, "plain flap drag"),
         (hl._SLOTTED_FLAP_DRAG_POINTS, hl._SLOTTED_FLAP_DRAG, "slotted flap drag"),
         (hl._ASPECT_RATIO_POINTS, hl._ASPECT_RATIO, "aspect ratio"),
-        ((hl._FLAP_CHORD_POINTS,), hl._FLAP_CHORD, "flap chord"),
+        ((hl._FLAP_CHORD_POINTS,), hl._FLAP_CHORD, None),
         ((hl._NOSE_POINTS["leading-edge flap"],), hl._NOSE["leading-edge flap"], "nose leading-edge flap"),
     ]
     for points, values, name in charts:
