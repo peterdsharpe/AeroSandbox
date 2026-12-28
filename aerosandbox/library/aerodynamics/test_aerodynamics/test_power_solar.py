@@ -556,7 +556,7 @@ def test_flux_is_smooth_where_the_sun_passes_behind_the_panel(library, request):
 
     from aerosandbox.numpy._dispatch import gradient_of
 
-    place = dict(latitude_deg=40, day_of_year=172, panel_tilt_angle_deg=90, panel_azimuth_angle_deg=120)
+    place: dict[str, Any] = dict(latitude_deg=40, day_of_year=172, panel_tilt_angle_deg=90, panel_azimuth_angle_deg=120)
     cosine = lambda t: float(power_solar._flux_parts(time=t, altitude=0.0, air_quality="typical", albedo=0.2, **place)[1])
     t = brentq(cosine, 0, 20000, xtol=1e-9)
     flux = lambda time: solar_flux(time=time, **place)
