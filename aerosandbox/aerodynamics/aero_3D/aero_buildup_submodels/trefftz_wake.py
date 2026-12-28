@@ -2207,7 +2207,9 @@ class _Wake:
             # how both are drawn). Loads the same on both sheets (s_ij Gamma_i = Gamma_j) see no change, so their sum
             # is Weissinger's, that of one plate where they coincide; loads opposite on both see their own 2D term in
             # full, so the matrix stays regular however close they are.
-            sides = onp.concatenate([_panel_sides(panels[i]) for i in members])
+            # (A bridge, of no width, has no pairs: a symmetric wing's has side 0, and so do the bridges of a half drawn
+            # as its own wing, `junction_bridges`, which would otherwise divide by their width of 0 in `_stacked`)
+            sides = onp.concatenate([_panel_sides(panels[i]) * (onp.asarray(panels[i].is_bridge) == 0) for i in members])
             apart = (columns_of[:, None] != columns_of[None, :]) | (sides[:, None] != sides[None, :])
             apart = apart * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
             if onp.any(apart):
