@@ -31,6 +31,11 @@ class Array(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, func, types, args=(), kwargs=None):
+        # `torch.compile()` ignores the `__getitem__()` of a subclass of tensors (ours is below) and runs PyTorch's, whose
+        # rules differ from NumPy's, as for `x[0, :, i]`; it sends it here, though. It sends no `__setitem__()` here, so
+        # `x[...] = new` follows PyTorch's rules under it.
+        if func is torch.Tensor.__getitem__:
+            return _getitem(*args)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
             with torch._C.DisableTorchFunctionSubclass():

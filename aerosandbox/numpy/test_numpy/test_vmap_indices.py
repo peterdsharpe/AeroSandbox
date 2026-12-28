@@ -120,6 +120,15 @@ def test_setitem(index):
     assert onp.array_equal(torch.stack([gradient(i, new) for i in INDICES]).numpy(), want)
 
 
+def test_indices_under_torch_compile():
+    """As NumPy also under `torch.compile()`, which would run PyTorch's indexing alone, whose axes differ here."""
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    i = INDICES[0]
+    got = torch.compile(lambda x: np.adopt(x)[0, :, i], backend="eager")(torch.tensor(X))
+    assert onp.array_equal(got.numpy(), X[0, :, i.numpy()])
+
+
 def test_mask():
     with pytest.raises(ValueError, match="mask"):
         torch.vmap(lambda x: np.adopt(x)[x > 0])(torch.tensor([[1.0, -1.0], [2.0, 3.0]]))
