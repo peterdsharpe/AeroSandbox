@@ -1,6 +1,6 @@
 """Compute mass properties of simple geometric shapes."""
 
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar, Vectorizable
@@ -295,6 +295,55 @@ def _mass_properties_of_loft(
     nodes = [0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5]
     weights = np.array([5, 8, 5]) / 18
 
+    def moments(xyz):
+        """The polynomials to integrate, to get the mass, the center of gravity and the inertia."""
+        x, y, z = xyz
+        return [1, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
+
+    has_skin = not (np.is_number(areal_density) and np.all(areal_density == 0))
+    if volume_moments is not None and not has_skin:  # Nothing of the points
+        volume_integrals, volume_scale = volume_moments
+        skin_moments = [0.0] * 10
+    else:
+        volume_integrals, volume_scale, skin_moments = _loft_integrals_of_points(outlines, origin, moments, volume_moments)
+
+    line_moments = [0.0] * 10
+    for a, b in zip(center_line[:-1], center_line[1:]):
+        length = (np.dot(b - a, b - a) + 1e-30) ** 0.5
+        for s, weight in zip(nodes, weights):
+            position = [(1 - s) * a[i] + s * b[i] - origin[i] for i in range(3)]
+            for i, moment in enumerate(moments(position)):
+                line_moments[i] += weight * length * moment
+
+    # The volume is positive, no matter in which direction the outlines and cross-sections run.
+    sign = np.where(volume_integrals[0] < 0, -1, 1)
+
+    mass, *first_moments, xx, yy, zz, xy, yz, xz = [
+        density * sign * v + areal_density * a + linear_density * l
+        for v, a, l in zip(volume_integrals, skin_moments, line_moments)
+    ]
+    # What the mass would be if no parts of the volume integral canceled, as they do for a flat plate
+    mass_scale = (
+        density * volume_scale
+        + areal_density * skin_moments[0]
+        + linear_density * line_moments[0]
+    )
+    if not np.is_symbolic(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(mass_scale)):
+        raise ValueError(
+            f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
+            "(if it has a volume), `areal_density`, or `linear_density`."
+        )
+    return _mass_properties_from_moments([mass, *first_moments, xx, yy, zz, xy, yz, xz], origin)
+
+
+def _loft_integrals_of_points(outlines: Sequence, origin, moments: Callable, volume_moments: tuple | None) -> tuple:
+    """
+    For `_mass_properties_of_loft()`, from the points of the outlines: the volume integrals and their scale (or those
+    of `volume_moments`), and the integrals over the skin.
+    """
+    nodes = [0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5]
+    weights = np.array([5, 8, 5]) / 18
+
     # The position r at the quadrature points of all patches, and its derivatives along the edges of
     # the outlines (r_t) and from one cross-section to the next (r_s).
     r, r_t, r_s = [], [], []
@@ -334,11 +383,6 @@ def _mass_properties_of_loft(
     # The small number keeps the derivatives finite where a patch has no area.
     area = skin_weights * (np.dot(normal, normal, manual=True) + 1e-30) ** 0.5
 
-    def moments(xyz):
-        """The polynomials to integrate, to get the mass, the center of gravity and the inertia."""
-        x, y, z = xyz
-        return [1, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
-
     if volume_moments is None:
         volume = volume_weights * np.dot(r, normal, manual=True)
         volume_scale = np.sum(np.abs(volume))
@@ -349,34 +393,7 @@ def _mass_properties_of_loft(
     else:
         volume_integrals, volume_scale = volume_moments
     skin_moments = [np.sum(area * moment) for moment in moments(r)]
-
-    line_moments = [0.0] * 10
-    for a, b in zip(center_line[:-1], center_line[1:]):
-        length = (np.dot(b - a, b - a) + 1e-30) ** 0.5
-        for s, weight in zip(nodes, weights):
-            position = [(1 - s) * a[i] + s * b[i] - origin[i] for i in range(3)]
-            for i, moment in enumerate(moments(position)):
-                line_moments[i] += weight * length * moment
-
-    # The volume is positive, no matter in which direction the outlines and cross-sections run.
-    sign = np.where(volume_integrals[0] < 0, -1, 1)
-
-    mass, *first_moments, xx, yy, zz, xy, yz, xz = [
-        density * sign * v + areal_density * a + linear_density * l
-        for v, a, l in zip(volume_integrals, skin_moments, line_moments)
-    ]
-    # What the mass would be if no parts of the volume integral canceled, as they do for a flat plate
-    mass_scale = (
-        density * volume_scale
-        + areal_density * skin_moments[0]
-        + linear_density * line_moments[0]
-    )
-    if not np.is_symbolic(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(mass_scale)):
-        raise ValueError(
-            f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
-            "(if it has a volume), `areal_density`, or `linear_density`."
-        )
-    return _mass_properties_from_moments([mass, *first_moments, xx, yy, zz, xy, yz, xz], origin)
+    return volume_integrals, volume_scale, skin_moments
 
 
 def _mass_properties_from_moments(moments: Sequence, origin) -> MassProperties:

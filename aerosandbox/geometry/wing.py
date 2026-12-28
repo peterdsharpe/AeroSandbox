@@ -1062,7 +1062,7 @@ class Wing(AeroSandboxObject):
         >>> # A core of foam, covered with glass and epoxy, with a carbon tube as the spar
         >>> wing.mass_properties(density=30, areal_density=0.1, linear_density=0.05)
         """
-        points, _ = self._skin_outlines()
+        points, frames = self._skin_outlines()
         from aerosandbox.weights.mass_properties_of_shapes import (
             _mass_properties_from_moments,
             _mass_properties_of_loft,
@@ -1105,13 +1105,18 @@ class Wing(AeroSandboxObject):
                 ))
             return sum(parts[1:], parts[0])
 
+        center_line = self._compute_points(0.25)
+        coordinates = self._outline_coordinates()
         mass_props = _mass_properties_of_loft(
             outlines=[points[:, i] for i in range(len(self.xsecs))],
-            center_line=self._compute_points(0.25),
+            center_line=center_line,
             density=density,
             areal_density=areal_density,
             linear_density=linear_density,
             name=f"Wing '{self.name}'",
+            volume_moments=_loft_integrals_by_moments(  # From moments of the airfoils, which are numbers
+                coordinates, frames, stack_attribute(self.xsecs, "chord"), center_line[0]
+            ) if np.is_number(coordinates) else None,
         )
 
         if self.symmetric:
@@ -2952,6 +2957,90 @@ def _loft_volumes_by_moments(coordinates: list, frames: tuple, chords) -> np.nda
     mixed = _cross(np.stack([ua, va], axis=1), np.stack([f14 * ub + f15 * vb, f24 * ub + f25 * vb], axis=1))
     terms = (f12 * do + f124 * ub + f125 * vb) * ends[:-1] + (f45 * do + f145 * ua + f245 * va) * ends[1:]
     return np.abs(np.sum(terms + do * np.sum(mixed, axis=1), axis=1)) / 3
+
+
+# The 10 triples k < l < m of the 5 vectors of a section, relative to its start's origin: the start's chord and normal
+# vectors, the change of the origin, and the end's chord and normal vectors
+_SOLID_TRIPLES = [(k, l, m) for k in range(5) for l in range(k + 1, 5) for m in range(l + 1, 5)]
+
+
+def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    For a section between corresponding airfoil points a and b (point, 2), numbers: the factors of the integrals of 1,
+    X_j and X_j X_k over its ruled solid in the determinants of its 5 vectors e (`_SOLID_TRIPLES`), as arrays (10,),
+    (5, 10) and (5, 5, 10), the factors of det_t, e_a[j] det_t and e_a[j] e_b[k] det_t. A point of the solid, relative
+    to the start's origin, is X = sum_k c_k e_k, with c bilinear on each patch of the skin (along the outline and from
+    the start to the end) and c = (x_a, z_a, 0, 0, 0) at the start, (0, 0, 1, x_b, z_b) at the end. By the divergence
+    theorem, the integral of a homogeneous polynomial f of degree d over the solid is that of f det(X, X_t, X_s) / (3 +
+    d) over its surface (as in `_mass_properties_of_loft()`): over the patches, and the end's flat face, taken as
+    patches from the end's outline to its first point. The start's face adds nothing, as it lies in a plane through the
+    origin. Each integrand is a polynomial of at most degree 4 in each direction, exact by 3 Gauss points, and a sum
+    of products of c times det(e_k, e_l, e_m). Kept for the arrays of `_cached()`.
+    """
+    from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS
+
+    def patches(start: onp.ndarray, end: onp.ndarray) -> list:
+        """The sums of w c_k X_t_l X_s_m (times 1, c_a, c_a c_b) over rulings from `start` to `end` (point, 5)."""
+        s, t = EDGE_NODES[:, None, None], EDGE_NODES[None, :, None]  # Along the outline, and along the rulings
+        p, q, r_, u = (x[:, None, None, :] for x in (start, onp.roll(start, -1, axis=0), end, onp.roll(end, -1, axis=0)))
+        c = (1 - s) * (1 - t) * p + s * (1 - t) * q + (1 - s) * t * r_ + s * t * u
+        c_t = (1 - s) * (r_ - p) + s * (u - q) + 0 * t
+        c_s = (1 - t) * (q - p) + t * (u - r_) + 0 * s
+        c, c_t, c_s = (x.reshape(-1, 5) for x in (c, c_t, c_s))
+        w = onp.tile(onp.outer(EDGE_WEIGHTS, EDGE_WEIGHTS).ravel(), len(start))
+        g = (w[:, None, None, None] * c[:, :, None, None] * c_t[:, None, :, None] * c_s[:, None, None, :]).reshape(-1, 125)
+        return [g.sum(axis=0), c.T @ g, (c[:, :, None] * c[:, None, :]).reshape(-1, 25).T @ g]
+
+    def compute():
+        start, end = onp.zeros((len(a), 5)), onp.zeros((len(b), 5))
+        start[:, :2], end[:, 2], end[:, 3:] = a, 1.0, b
+        sums = [x + y for x, y in zip(patches(start, end), patches(end, onp.tile(end[:1], (len(end), 1))))]
+        factors = []
+        for total, degree in zip(sums, (0, 1, 2)):
+            total = total.reshape(-1, 5, 5, 5)
+            factor = onp.stack([
+                sum(sign * total[(slice(None), *(triple[i] for i in permutation))] for permutation, sign in _PERMUTATIONS)
+                for triple in _SOLID_TRIPLES
+            ], axis=-1) / (3 + degree)
+            factors.append(factor.reshape((5,) * degree + (len(_SOLID_TRIPLES),)))
+        return tuple(factors)
+
+    key = ("solid", id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, as `_section_moments()`
+    kept = _MOMENTS.get(key)
+    if kept is not None and kept[0] is a and kept[1] is b:
+        return kept[2]
+    value = compute()
+    if not a.flags.writeable and not b.flags.writeable:
+        _keep(key, (a, b, value))
+    return value
+
+
+def _loft_integrals_by_moments(coordinates: list, frames: tuple, chords, origin) -> tuple[list, Any]:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the loft of these airfoil points (numbers, one array
+    (point, 2) for each cross-section) in these frames, with (x, y, z) relative to `origin`, of either sign, and the sum of
+    the absolute values of its sections' volumes: `volume_moments` of `_mass_properties_of_loft()`, the same numbers,
+    from factors of the points (`_solid_moments()`), with as many terms as sections whatever the number of points.
+    """
+    xyz_le, xg, _, zg = frames
+    u, v = chords[:, None] * xg, chords[:, None] * zg
+    e = [u[:-1], v[:-1], xyz_le[1:] - xyz_le[:-1], u[1:], v[1:]]  # (section, xyz) each
+    f0, f1, f2 = (onp.stack(f) for f in zip(*(_solid_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:]))))
+    dets = [np.sum(e[k] * _cross(e[l], e[m]), axis=-1) for k, l, m in _SOLID_TRIPLES]
+
+    def by_dets(f):  # f: (section, ..., triple)
+        return sum(f[..., t] * np.reshape(det, (-1,) + (1,) * (f.ndim - 2)) for t, det in enumerate(dets))
+
+    volume, g1, g2 = by_dets(f0), by_dets(f1), by_dets(f2)  # (section,), (section, 5), (section, 5, 5)
+    first = sum(np.reshape(g1[:, k], (-1, 1)) * e[k] for k in range(5))  # (section, xyz), relative to each section's start
+    shift = xyz_le[:-1] - origin
+    integrals = [np.sum(volume)] + [np.sum(first[:, j] + shift[:, j] * volume) for j in range(3)]
+    for j, k in ((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)):
+        second = sum(g2[:, m, n] * e[m][:, j] * e[n][:, k] for m in range(5) for n in range(5))
+        integrals.append(np.sum(
+            second + shift[:, j] * first[:, k] + shift[:, k] * first[:, j] + shift[:, j] * shift[:, k] * volume
+        ))
+    return integrals, np.sum(np.abs(volume))
 
 
 def _next(points):
