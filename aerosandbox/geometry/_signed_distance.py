@@ -29,7 +29,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.geometry.common import nonzero, square_root
-from aerosandbox.numpy._dispatch import convert_like
+from aerosandbox.numpy._dispatch import _precision, convert_like
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples
 _SAMPLES = 24
@@ -1191,25 +1191,6 @@ def _check_end_planes(loft, sections):
                 f"some of it is {beyond:.3g} m beyond it (as where a wing turns back by more than 90 degrees). Then the "
                 f"three distances do not give the distance inside: use `signed_distance(points)` instead."
             )
-
-
-def _precision(*arrays):
-    """The machine epsilon of the least precise floating-point array of these (of float64 for numbers)."""
-    eps = float(onp.finfo(float).eps)
-    for x in arrays:
-        dtype = getattr(x, "dtype", None)
-        if dtype is None:
-            continue  # A number, or a variable of an `Opti`, which is float64
-        try:
-            eps = max(eps, float(onp.finfo(onp.dtype(dtype)).eps))
-        except TypeError:  # Of PyTorch
-            import torch
-
-            if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
-                eps = max(eps, float(torch.finfo(dtype).eps))
-        except ValueError:  # Integers, which count as float64
-            pass
-    return eps
 
 
 def _with_values(f, shape, inputs):

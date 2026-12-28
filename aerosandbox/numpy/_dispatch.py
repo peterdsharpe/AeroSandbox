@@ -180,6 +180,25 @@ def is_number(x) -> bool:
     return library_of(x) is None
 
 
+def _precision(*arrays):
+    """The machine epsilon of the least precise floating-point array of these (of float64 for numbers)."""
+    eps = float(_numpy.finfo(float).eps)
+    for x in arrays:
+        dtype = getattr(x, "dtype", None)
+        if dtype is None:
+            continue  # A number, or a variable of an `Opti`, which is float64
+        try:
+            eps = max(eps, float(_numpy.finfo(_numpy.dtype(dtype)).eps))
+        except TypeError:  # Of PyTorch
+            import torch
+
+            if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
+                eps = max(eps, float(torch.finfo(dtype).eps))
+        except ValueError:  # Integers, which count as float64
+            pass
+    return eps
+
+
 def is_symbolic(x) -> bool:
     """
     Return whether `x` is, or contains, an array without values yet, so that Python can't branch on it.
