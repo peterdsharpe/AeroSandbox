@@ -1,6 +1,8 @@
 """What JAX needs so that NumPy's calls work on its arrays: it does not take lists, except to join them."""
 
 import operator
+from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.core
@@ -110,6 +112,29 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
         *map(jax.lax.stop_gradient, inputs),
         vmap_method="sequential",
     )
+
+
+def scan(f: Callable, init: Any, xs: Any, length: int | None) -> tuple[Any, Any]:
+    """`_dispatch.scan()` with arrays of JAX: `jax.lax.scan()`, with `xs` stacked, and a carry of the kinds it keeps."""
+    is_tuple = isinstance(xs, tuple)
+    if xs is not None:
+        like = (init, xs)
+        xs = tuple(
+            (jnp.stack(x) if isinstance(x, list) else x) if library_of(x) else convert_like(np.asarray(x), like)
+            for x in (xs if is_tuple else (xs,))
+        )
+        if not is_tuple:
+            xs = xs[0]
+    first = None if xs is None else jax.tree.map(operator.itemgetter(0), xs)
+    def kinds(tree):
+        return jax.tree.map(lambda x: (getattr(x, "shape", ()), getattr(x, "dtype", None) or jnp.result_type(x)), tree)
+
+    for _ in range(8):  # Until the carry keeps its shapes and types, as after `b = [0, 2]` and two steps
+        shapes = jax.eval_shape(f, init, first)[0]
+        if kinds(init) == kinds(shapes):
+            break
+        init = jax.tree.map(lambda x, s: jnp.broadcast_to(jnp.asarray(x, s.dtype), s.shape), init, shapes)
+    return jax.lax.scan(f, init, xs, length)
 
 
 def _array(x):

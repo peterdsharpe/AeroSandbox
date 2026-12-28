@@ -438,6 +438,26 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
     assert np.asarray(by_tree.results["thrust_per_length"]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
 
 
+def test_jax_compiles_each_recurrence_once():
+    """
+    JAX traces one step of each of the slipstream's recurrences and sums (see `np._dispatch.scan()`), so the gradient's
+    program, and its compile time, hardly grow with the number of terms (5.5 times from 4 to 48 terms when they were
+    unrolled, then compiling in 100 s).
+    """
+    jax = pytest.importorskip("jax")
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
+    propeller = asb.Propeller.from_diameter_and_pitch(diameter=0.25, pitch=0.13, xyz_c=[0.1, 0.4, -0.05])
+    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=6000).run()
+
+    def size(n_terms):
+        slipstream = asb.PropellerSlipstream(propeller, op_point, results, n_terms=n_terms)
+        program = jax.make_jaxpr(jax.grad(lambda p: jax.numpy.sum(slipstream(p))))(POINTS[:1])
+        return len(str(program).splitlines())
+
+    with jax.enable_x64(True):
+        assert size(48) < 1.5 * size(4)
+
+
 def test_values_and_derivatives_in_opti(propeller):
     """Through `BladeElementMomentum` in an `Opti`, by the rpm, against central differences."""
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
