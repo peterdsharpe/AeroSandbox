@@ -205,8 +205,7 @@ def test_no_fold_where_the_root_crosses_the_plane(library, request):
     if library == "torch":
         torch = pytest.importorskip("torch")
         root_y = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
-        Cm(root_y).backward()
-        slope = root_y.grad
+        (slope,) = torch.autograd.grad(Cm(root_y), root_y)
     elif library == "torch.func":
         torch = pytest.importorskip("torch")
         slope = gradient_of(Cm, torch.tensor(0.0, dtype=torch.float64))
