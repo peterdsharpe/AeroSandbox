@@ -383,13 +383,14 @@ def test_camber_lift_for_any_number_of_chordwise_panels(chordwise_resolution):
     [
         (0, 0, {"CL": 0.3484, "Cm": -0.0999}),
         (30, 0, {"CL": 0.3081, "Cm": -0.4315}),
-        (30, 5, {"CL": 0.4945, "Cm": -0.6783}),
+        (30, 5, {"CL": 0.5068, "Cm": -0.6931}),
     ],
 )
 def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
     """
     A rectangular wing with an aspect ratio of 8, a NACA 4412 airfoil and a full-span flap with its
-    hinge line inside a panel.
+    hinge line inside a panel of AVL. With the flap deflected, AVL has 48 panels along the chord: with 8, its
+    increment of lift was 6% smaller (CL 0.4945, Cm -0.6783).
     """
     wing = make_wing(
         ([0, 0, 0], 1, 0),
