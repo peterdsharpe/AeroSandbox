@@ -1430,7 +1430,8 @@ def test_subdivided_tensors_keep_an_airfoil_that_two_cross_sections_share(loft):
         xsec.airfoil = wing.xsecs[0].airfoil
     tensors = tree.tree_map(lambda x: torch.tensor(x, dtype=torch.float64, requires_grad=True), wing)
     for numbers, airfoil in zip(wing.subdivide_sections(3).xsecs, tensors.subdivide_sections(3).xsecs):
-        assert np.array_equal(airfoil.airfoil.coordinates.detach().numpy(), numbers.airfoil.coordinates)
+        expected = numbers.airfoil.coordinates
+        assert expected is not None and np.array_equal(airfoil.airfoil.coordinates.detach().numpy(), expected)
 
 
 def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():

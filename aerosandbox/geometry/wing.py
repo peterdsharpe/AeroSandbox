@@ -3321,9 +3321,11 @@ def _have_the_same_points(airfoils: list[Airfoil]) -> bool:
     one object. Decided on their values and held (`np.hold()`). Where JAX or PyTorch trace them, they have none: False,
     so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace (`Airfoil.LE_index` raises).
     """
-    if any(isinstance(airfoil, KulfanAirfoil) for airfoil in airfoils):
-        return False
-    coordinates = [airfoil.coordinates for airfoil in airfoils]
+    coordinates = []
+    for airfoil in airfoils:
+        if isinstance(airfoil, KulfanAirfoil) or airfoil.coordinates is None:
+            return False
+        coordinates.append(airfoil.coordinates)
     if np.is_number(coordinates) or any(
         np.shape(c) != np.shape(coordinates[0]) for c in coordinates
     ):
@@ -3348,10 +3350,9 @@ def _blend_of_loft(
     are repaneled (`Airfoil.blend_with_another_airfoil()`).
     """
     if same_points:
-        coordinates = airfoil_a.coordinates + fraction * (
-            airfoil_b.coordinates - airfoil_a.coordinates
-        )
-        return _AirfoilOfLoft(airfoil_a.name, coordinates, airfoil_a, airfoil_b, fraction)
+        a, b = airfoil_a.coordinates, airfoil_b.coordinates
+        assert a is not None and b is not None
+        return _AirfoilOfLoft(airfoil_a.name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
     blend = airfoil_a.blend_with_another_airfoil(
         airfoil=airfoil_b, blend_fraction=fraction
     )
