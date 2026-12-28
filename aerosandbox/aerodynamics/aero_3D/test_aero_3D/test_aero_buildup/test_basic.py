@@ -3924,6 +3924,42 @@ def test_wing_in_a_slipstream():
     assert lift[y < -0.6] == pytest.approx(lift_without[y < -0.6], rel=0.01)
 
 
+def test_swirl_of_counter_rotating_propellers_lowers_the_drag():
+    """
+    Behind two counter-rotating propellers inboard, the wing recovers part of their swirl, so the swirl lowers the drag
+    (VortexLatticeMethod: CD -0.0147, LiftingLine -0.0079; here -0.0061). The swirl's loads are narrow, and a narrow
+    load keeps a positive weight in the lifting line's response at every lift slope. (Before, that weight was
+    1 - kappa F / F_2pi, negative above a lift slope of 2 pi, and the swirl raised the drag by 0.0049.)
+    """
+    airfoil = asb.Airfoil("naca0012")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0.05 * y, y, 0], chord=0.3 - 0.1 * y, airfoil=airfoil)
+            for y in np.linspace(0, 1, 11)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=8, alpha_deg=4)
+
+    def slipstreams(senses: tuple[str, str]) -> list:
+        propellers = [
+            asb.Propeller.from_diameter_and_pitch(diameter=0.3, pitch=0.2, xyz_c=[-0.15, y, 0], rotation=sense)
+            for y, sense in zip([0.3, -0.3], senses)
+        ]
+        results = asb.BladeElementMomentum(propeller=propellers[0], op_point=op_point, rpm=6000).run()
+        return [asb.PropellerSlipstream(propeller, op_point, results) for propeller in propellers]
+
+    turning, reversed_ = slipstreams(("right", "left")), slipstreams(("left", "right"))
+    with_swirl = lambda points: sum(slipstream(points) for slipstream in turning)
+    # The two senses of rotation have the same axial and radial velocities and opposite swirl
+    without_swirl = lambda points: sum(slipstream(points) for slipstream in turning + reversed_) / 2
+    CD_with, CD_without = [
+        asb.AeroBuildup(airplane, op_point, added_velocity=field).run()["CD"] for field in (with_swirl, without_swirl)
+    ]
+    assert CD_with < CD_without
+
+
 def test_symmetric_wing_drawn_on_either_side_with_a_tail():
     """
     With a tail and a fin, whose strips meet the wing's wake, a symmetric wing still gives the same results drawn on the
