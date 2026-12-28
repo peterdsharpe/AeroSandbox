@@ -35,7 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import 
     _chord_axis,
     _two_halves,
 )
-from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _soft_abs
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _soft_abs, _touching
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
@@ -50,6 +50,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from collections.abc import Callable, Sequence
 from typing import Literal, cast
 
@@ -194,6 +195,22 @@ def _wings_on_both_sides(wings: list[Wing]) -> tuple[Array, Scalar | Array]:
     if all(wing.symmetric for wing in wings):
         return roots, 1.0
     return roots, np.stack([_is_wing_on_both_sides(wing) * np.ones(()) for wing in wings])
+
+
+def _quarter_chord_line(wing: Wing) -> SimpleNamespace:
+    """
+    The quarter-chord line of a wing, between its cross-sections along its untwisted chord, and its mirror image if it is
+    symmetric, as the segments that `trefftz_wake._touching` reads (`left`, `right`, `chord` of each segment).
+    """
+    offset = _chord_axis(wing)
+    points = np.stack([np.array(xsec.xyz_le) + offset * (0.25 * xsec.chord) for xsec in wing.xsecs])
+    chords = np.stack([xsec.chord * np.ones(()) for xsec in wing.xsecs])
+    left, right, chord = points[:-1], points[1:], (chords[:-1] + chords[1:]) / 2
+    if wing.symmetric:
+        mirror = np.array([1.0, -1.0, 1.0])
+        left, right = np.concatenate([left, left * mirror], axis=0), np.concatenate([right, right * mirror], axis=0)
+        chord = np.concatenate([chord, chord])
+    return SimpleNamespace(left=left, right=right, chord=chord, is_bridge=0.0, bridge_row=None)
 
 
 def _smoothstep(t: ArrayLike) -> Array:
@@ -928,6 +945,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         tail_centers, tail_present = _wings_on_both_sides(tails) if tails else (np.zeros((1, 3)), 0.0)
         tail_present = tail_present * np.ones(max(len(tails), 1))
         tail_areas = np.stack([_area_in_yz(w) for w in tails] or [np.zeros(())])
+        # How far each end of the fin lies on each tail's quarter-chord line, as `AirplaneWake` joins them (`_junctions`):
+        # there the wake's lifting line has the tail's end plate already, and keeps it where the junction is outside of
+        # the fuselages. Of each tail, its direction in the y-z plane, from the root of its first half to the tip.
+        end_points = [le + chord_axis * (0.25 * c) for le, c in zip(end_le, end_chords)]
+        touches, tail_directions = [], []
+        for tail in tails if fuselage_xsecs else []:
+            line = _quarter_chord_line(tail)
+            touches.append([_touching(p, c, line) for p, c in zip(end_points, end_chords)])
+            span_yz = line.right[len(tail.xsecs) - 2, 1:] - line.left[0, 1:]
+            tail_directions.append(span_yz / nonzero(square_root(np.sum(span_yz**2))))
 
         end_plate_factor = 1.0
         carried_over = []
@@ -1012,13 +1039,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # How deep each end of the fin lies inside of the fuselage: smoothstep(1 - d / r) of its distance d from the
             # axis and the fuselage's extent r there, 0 on the surface and beyond, and fading ahead of the nose and behind
             # the tail as the attachment does (`AirplaneWake`: a junction with another wing there is the fuselage's)
+            inside_here = []
             for e, (m, a) in enumerate(zip(mid, at_end)):
                 off_ends = np.maximum(x[0] - m[0], 0) ** 2 + np.maximum(m[0] - x[-1], 0) ** 2
                 along = (1 - np.minimum(off_ends / nonzero(radius_max) ** 2, 1)) ** 2
                 # (r - d) / r, without dividing the distance by a radius of 0 (a pointed tail): then it is -d, outside
                 extent = radius_at(a)
                 depth = (extent - square_root(distances[e])) / nonzero(extent)
-                ends_outside[e] = ends_outside[e] * (1 - along * _smoothstep(depth))
+                inside_here.append(along * _smoothstep(depth))
+                ends_outside[e] = ends_outside[e] * (1 - inside_here[e])
 
             # The panel extended to the axis, with the chord extrapolated linearly
             exposed_span = nonzero(tip_distance - root_distance)
@@ -1049,7 +1078,21 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 tail_height,
                 tail_station,
             )
-            tail_effect = np.sum(on_fin * K_H * (gain_tail - 1))
+            # The wake's lifting line has the end plate of every tail on the fin, joined to it or not, except where it leaves
+            # out a junction inside of a fuselage, by inside (n_fin . t_tail)^2 J (`AirplaneWake`: such a junction is the
+            # fuselage's), J the junction's weight and inside how far the fin has an end inside of this fuselage that joins a
+            # tail. DATCOM's tail term counts for that part only, or the end plate of a T-tail on a fin on a body counts twice
+            # (Riley, NACA TN 2907: R 1.65 against the measured 1.21).
+            if tails:
+                fin_y, fin_z = dy / nonzero(tip_distance), dz / nonzero(tip_distance)
+                joins = [1 - np.prod(1 - np.stack(of_end)) for of_end in zip(*touches)]  # Of each end, on any tail
+                inside_junctions = 1 - (1 - inside_here[0] * joins[0]) * (1 - inside_here[1] * joins[1])
+                junction = np.stack([1 - (1 - t[0]) * (1 - t[1]) for t in touches])
+                share = 1 - np.stack([(fin_y * d[0] + fin_z * d[1]) ** 2 for d in tail_directions])
+                left_out_of_wake = junction * inside_junctions * share
+            else:
+                left_out_of_wake = 0.0
+            tail_effect = np.sum(on_fin * K_H * (gain_tail - 1) * left_out_of_wake)
             aspect_ratio_effective = gain_body * aspect_ratio * (1 + tail_effect)
             exposed_aspect_ratio = exposed_span**2 / exposed_area
             # On a body much larger than the fin (b_v / 2 r_1 -> 1/2), the panel measured to the axis, and with it the fin's
