@@ -335,8 +335,9 @@ def CL_over_Cl(
     ### Formulation from Raymer, Sect. 12.4.1; citing DATCOM.
     # Comparison to experiment suggests this is the most accurate.
     # Symbolically simplified to remove the PG singularity. Written without a division by eta, which makes it the same
-    # function for eta > 0, and the lifting line's for any eta: strip theory (1) at eta = 0, as a section without a lift
-    # slope sheds no wake, and more than 1 below that.
+    # function for eta > 0, and finite for any eta: at eta = 0 a factor of sweep and Mach number alone, 1 / sqrt(beta^2 +
+    # tan^2(sweep)), times beta with `Cl_is_compressible` (1 unswept at Mach 0), as a section without a lift slope sheds
+    # no wake.
     CL_ratio = aspect_ratio / (
         2 * eta
         + (

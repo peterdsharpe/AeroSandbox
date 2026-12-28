@@ -241,6 +241,17 @@ def _smoothstep(t: ArrayLike) -> Array:
     return t**2 * (3 - 2 * t)
 
 
+def _helmbold(kappa: Array, a: Array) -> tuple[Array, Array]:
+    """
+    Helmbold's equation for a section of lift slope kappa 2 pi: the 3D factor h = sqrt(1 + (a kappa)^2) - a kappa, with
+    a = 2 / (aspect ratio), and g = (1 - h) / kappa, the downwash per unit of the section's load, written without the
+    division: a (1 - a kappa / (1 + sqrt(1 + (a kappa)^2))). For any real kappa and a, h > 0 and g is finite, bounded by
+    0 and 2 a, and C-infinity: at kappa = 0, h = 1 (a section without a lift slope sheds no wake) and g = a.
+    """
+    root = np.sqrt(1 + (a * kappa) ** 2)
+    return root - a * kappa, a * (1 - a * kappa / (1 + root))
+
+
 def _ramp(x: ArrayLike, width: Scalar) -> Array:
     """max(x, 0), rounded within +-width by a quadratic, so that it is C1. ramp(x) - ramp(-x) = x."""
     t = np.clip(x, -width, width)
@@ -1523,15 +1534,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 / of_points(op_point.atmosphere.dynamic_viscosity())
             )
 
-        ##### The lift slope of each strip's section, as a fraction kappa of thin-airfoil theory's 2 pi, and its zero-lift
-        # angle of attack, by extrapolation from alpha = 0 with that slope. In one call of NeuralFoil, at Mach 0: the lift at
-        # alpha = 0 of each group of strips with the same airfoil and flaps, and of each with the same clean airfoil at
-        # +-5 degrees, whose secant is kappa.
-        # The lifting line (below) is an equation for the whole load of a section, Cl = 2 pi kappa (alpha - alpha_0 - w), so
-        # kappa is the slope of the section's linear range, a secant across it, and not the tangent at one angle: at low
-        # Reynolds numbers, laminar separation bends the lift curve within a degree or two of zero lift, where the tangent
-        # can be 2 to 3 times the secant, or negative (S1223 at Re 2e4). +-5 degrees spans these features while staying
-        # in attached flow, the range that the linear lifting line describes.
+        ##### The lift slope of each strip's section, as a fraction kappa of thin-airfoil theory's 2 pi, and its lift at
+        # alpha = 0. In one call of NeuralFoil, at Mach 0: the lift at alpha = 0 of each group of strips with the same airfoil
+        # and flaps, and of each with the same clean airfoil at +-5 degrees, whose secant is kappa.
+        # The lifting line (below) is an equation for the whole load of a section, Cl / (2 pi) = kappa (alpha - w) + Cl(0) /
+        # (2 pi), so kappa is the slope of the section's linear range, a secant across it, and not the tangent at one angle:
+        # at low Reynolds numbers, laminar separation bends the lift curve within a degree or two of zero lift, where the
+        # tangent can be 2 to 3 times the secant, or negative (S1223 at Re 2e4). +-5 degrees spans these features while
+        # staying in attached flow, the range that the linear lifting line describes.
         Re = Re_per_length
         # One point is enough if the Reynolds number and the deflections are the same at all points.
         n_zero_lift = (
@@ -1595,10 +1605,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         kappa = ((CL_above - CL_below) / (2 * np.pi * np.radians(2 * secant_deg)))[
             strips.slope_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift
         ]
-        alpha_zero_lift = -np.degrees(
-            CL_at_zero[strips.zero_lift_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift]
-            / (2 * np.pi * kappa)
+        # Thick or cambered sections at Reynolds numbers of 1e5 or less can have kappa <= 0, where laminar separation
+        # reverses the lift near zero angle. So the lifting line below takes the sections' loads, and never divides by kappa.
+        lift_at_zero = (
+            CL_at_zero[strips.zero_lift_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift] / (2 * np.pi)
         )
+        # The angle of zero load of the sections' lift below (an output only)
+        alpha_zero_lift = -np.arctan2d(2 * lift_at_zero, kappa) / 2
 
         ##### Compute the velocity that each strip sees, without the influence of the wings.
         xg, yg, zg = map(of_strips, (strips.xg, strips.yg, strips.zg))
@@ -1661,25 +1674,36 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 eta=eta,
             )
 
+        formula_equal, formula_opposite = formula(strips.AR_equal, mach), formula(strips.AR_opposite, mach)
         AR_3D_factor = (
             of_strips(strips.wake.F_lifting_line * strips.wake.F_ratio_equal)
-            * formula(strips.AR_equal, mach)
+            * formula_equal
             / formula(strips.AR_equal / strips.end_plate_used, 0.0)
         )
-        AR_3D_factor_opposite = formula(strips.AR_opposite, mach) * of_strips(strips.wake.F_ratio_opposite)
+        AR_3D_factor_opposite = formula_opposite * of_strips(strips.wake.F_ratio_opposite)
         AR_3D_factor_opposite_0 = formula(strips.AR_opposite, 0.0) * of_strips(strips.wake.F_ratio_opposite)
-        CL_max_factor = AR_3D_factor**0.2
         # These factors are those of sections of thin-airfoil theory's slope 2 pi, which the wake's lifting line assumes
-        # when it takes the strips' loads back to incidences (`angle_like`). A section of slope kappa 2 pi loses more of
-        # its lift to its own downwash: the downwash takes the formula's ratio for kappa (DATCOM's eta), as it takes its
-        # change with the Mach number.
-        lift_per_alpha_lift = AR_3D_factor * formula(strips.AR_equal, mach, kappa) / formula(strips.AR_equal, mach) / CL_max_factor
-        # The opposite loads take the lifting line's response K (`analyze_airfoils`: alpha_eff = (1 - this) K opposite /
-        # AR_3D_factor_opposite_0), so this scales K's rows by the same ratio, F(kappa) / F(1): with no solve, C-infinity
-        # in kappa.
-        downwash_per_alpha_lift_opposite = (
-            1 - formula(strips.AR_opposite, mach, kappa) * of_strips(strips.wake.F_ratio_opposite) / CL_max_factor
-        )
+        # when it takes the strips' loads back to incidences (`angle_like`). A strip takes its 3D factor F as L = F / Q on
+        # its incidence and Q on its airfoil's lift; at 2 pi, Q is the factor of CL_max. For a section of slope kappa 2 pi,
+        # the lift of the loads equal on both sides is F = F_2pi H(kappa) / H(1): the formula's change with kappa (DATCOM's
+        # eta, at the aspect ratio that includes sweep and Mach number), which is Helmbold's equation. A
+        # section without a slope sheds no wake, so its incidence is the geometric one: each L goes from its value at 2 pi
+        # to 1 at kappa = 0 by Helmbold's equation, and Q = F / L carries the rest of F, all of it at kappa = 0. So the
+        # downwash per unit of load, (1 - L) / kappa, is finite and smooth for any kappa, also where kappa <= 0, and the
+        # linear range keeps the formula's change with kappa.
+        lift_ratio = formula(strips.AR_equal, mach, kappa) / formula_equal
+        CL_max_factor_2pi = AR_3D_factor**0.2
+
+        def toward(value_at_one: Array) -> tuple[Array, Array]:
+            """A factor that is 1 at kappa = 0 and the given value at kappa = 1, by Helmbold's equation, and (1 - it) /
+            kappa."""
+            return _helmbold(kappa, (1 / value_at_one - value_at_one) / 2)
+
+        lift_per_alpha_lift, downwash_per_load = toward(AR_3D_factor / CL_max_factor_2pi)
+        CL_max_factor = AR_3D_factor * lift_ratio / lift_per_alpha_lift
+        # The opposite loads take the lifting line's response K (`analyze_airfoils`), by the same rule
+        lift_per_alpha_lift_opposite, downwash_per_load_opposite = toward(AR_3D_factor_opposite / CL_max_factor_2pi)
+        lift_ratio_opposite = lift_per_alpha_lift_opposite * CL_max_factor / AR_3D_factor_opposite
 
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
@@ -1722,48 +1746,60 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
             alpha = np.where(alpha < -90, alpha + 360, alpha)
 
-            # The lift of the airfoil, as the angle of attack with the same lift in thin-airfoil theory. The sine makes
-            # this valid at any angle of attack.
-            twice_alpha_of_zero_lift = 2 * (alpha - alpha_zero_lift)
-            alpha_lift = np.degrees(np.sind(twice_alpha_of_zero_lift) / 2)
-            # The incidence that the lifting line spreads (below) leaves the cross load out
-            twice_alpha_spread, alpha_lift_spread = twice_alpha_of_zero_lift, alpha_lift
+            # The lift of the airfoil as a load, Cl / (2 pi) of its linear range, kappa alpha + Cl(0) / (2 pi), made valid
+            # at any angle of attack with a period of 180 degrees: kappa sin(2 alpha) / 2 + Cl(0) / (2 pi) cos(2 alpha)
+            # [deg]. At alpha = 0 it is the section's own Cl(0), with the slope kappa. No zero-lift angle enters it, which
+            # would be infinite where kappa = 0.
+            def load_at(alpha: Array) -> tuple[Array, Array]:
+                """The load, and cos(2 alpha)"""
+                cos = np.cosd(2 * alpha)
+                return np.degrees(kappa * np.sind(2 * alpha) / 2 + lift_at_zero * cos), cos
+
+            load, cos_spread = load_at(alpha)
+            # The load that the lifting line spreads (below) leaves the cross load out
+            load_spread = load
             if cross_wash_g is not None:
                 alpha_vel_spread = alpha_vel_g - cross_wash_g
                 alpha_spread = np.arctan2d(
                     dot(alpha_vel_spread, zg), dot(alpha_vel_spread, xg) + 1e-30 / length(alpha_vel_spread)
                 )
                 alpha_spread = np.where(alpha_spread < -90, alpha_spread + 360, alpha_spread)
-                twice_alpha_spread = 2 * (alpha_spread - alpha_zero_lift)
-                alpha_lift_spread = np.degrees(np.sind(twice_alpha_spread) / 2)
+                load_spread, cos_spread = load_at(alpha_spread)
 
-            # An incidence that varies along the span, equal on both sides (twist, camber, flaps, pitch rate, other
-            # wings' wash) is spread by the lifting line's load shape; a uniform one keeps each strip's own 3D factor
+            # A load that varies along the span, equal on both sides (twist, camber, flaps, pitch rate, other wings'
+            # wash) is spread by the lifting line's load shape Lambda; a uniform one keeps each strip's own 3D factor
             # (`trefftz_wake._spread`). The opposite loads get the lifting line's response, below.
-            # The lifting line takes the incidence at its own panels. The part of the operating point (freestream, rates,
+            # The lifting line takes the load at its own panels. The part of the operating point (freestream, rates,
             # other wings' wash) is linear along a straight section, and is interpolated linearly between the strips.
-            # The part of the ruled surface (the strip's incidence to the x axis less its zero-lift angle, to first
-            # order in alpha_lift) has a load c alpha that is linear along a section, and is interpolated by its load
-            # (`trefftz_wake`). So the lifting line spreads the same incidence however many cross-sections draw the
-            # same surface.
-            equal = (alpha_lift + on_other_side(alpha_lift)) / 2
-            equal_spread = equal if cross_wash_g is None else (alpha_lift_spread + on_other_side(alpha_lift_spread)) / 2
-            ruled = np.cosd(twice_alpha_spread) * (incidence_of_strips - alpha_zero_lift)
+            # The part of the ruled surface (the strip's incidence to the x axis and its Cl(0), to first order in the
+            # load) has a load c alpha that is linear along a section, and is interpolated by its load (`trefftz_wake`).
+            # So the lifting line spreads the same load however many cross-sections draw the same surface.
+            # The downwash of a load l is w = G l + L (F / F_2pi) (l - Lambda l), with G = (1 - L) / kappa: the effective
+            # incidence is L (a + sigma (Lambda a - a)) of an incidence a = l / kappa, where the spread's departure from
+            # strip theory scales as the load per incidence, sigma = kappa F / F_2pi (the linear lifting line's, to first
+            # order at kappa = 1), and fades with it. The wake takes the part l - Lambda l by the same sigma.
+            equal = (load + on_other_side(load)) / 2
+            equal_spread = equal if cross_wash_g is None else (load_spread + on_other_side(load_spread)) / 2
+            ruled = cos_spread * (kappa * incidence_of_strips + np.degrees(lift_at_zero))
             ruled = (ruled + on_other_side(ruled)) / 2
             spread_equal = influence(strips.wake.spread_equal, equal_spread)
             spread_equal = spread_equal + influence(strips.wake.spread_ruled, ruled)
             if cross_wash_g is not None:  # The cross load's own part keeps each strip's own 3D factor
                 spread_equal = spread_equal + (equal - equal_spread)
-            downwash_equal = equal - lift_per_alpha_lift * spread_equal
+            unspread_equal = lift_ratio * (equal - spread_equal)
+            downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
             speed_in_plane = speed * velocity_in_plane
-            circulation = speed_in_plane * (alpha_lift - downwash_equal)
+            circulation = speed_in_plane * (load - kappa * downwash_equal)
             # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
-            # the strips' circulation per unit of their speed: alpha_eff = (F / F_0) K opposite / CL_max_factor
+            # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
+            # in place of Lambda
             opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
-            spread_opposite = influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0 - opposite
-            downwash_opposite = downwash_per_alpha_lift_opposite * opposite - (1 - downwash_per_alpha_lift_opposite) * spread_opposite
+            unspread_opposite = -lift_ratio_opposite * (
+                influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0 - opposite
+            )
+            downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
             alpha = alpha - downwash_equal - downwash_opposite
 
             cases = np.flatnonzero(analyze)
@@ -1801,7 +1837,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The wake takes the strips' loads before the spread (`angle_like`), since its own lifting-line solve
             # spreads them: this is the difference of the circulation / F, in thin-airfoil theory (`get_circulation`).
             # Zero where the airfoils are not analyzed.
-            airfoil_aero["circulation_unspread"] = (equal - spread_equal - spread_opposite) * speed_in_plane * (
+            airfoil_aero["circulation_unspread"] = (unspread_equal + unspread_opposite) * speed_in_plane * (
                 of_strips(np.pi**2 / 180 * strips.area / strips.span * strips.lift_gain)
                 * (analyze | analyze[mirrored_cases])
             )
@@ -1870,9 +1906,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 # other wings; it is no estimate of a strip's own load: behind a wing in a roll, it had the tail's
                 # antisymmetric load reversed.)
                 flow = vel_vector_g + velocity_from_wings_g + velocity_of_rate_at_three_quarter_chord
-                # With the strip's own incidence (toe, twist, camber, flaps: `AirplaneWake`): u = |v| sin(alpha - alpha_0)
-                # in thin-airfoil theory, which is v . z cos(alpha_0) - v . x sin(alpha_0) in the strip's axes
-                normal_velocity = dot(flow, zg) * np.cosd(alpha_zero_lift) - dot(flow, xg) * np.sind(alpha_zero_lift)
+                # With the strip's own incidence (toe, twist: `AirplaneWake`) and the load of its camber and flaps: the
+                # normal velocity v . z of thin-airfoil theory, and Cl(0) / (2 pi) of the velocity along the chord, v . x
+                normal_velocity = dot(flow, zg) + lift_at_zero * dot(flow, xg)
                 induced = (
                     influence(wake.cross[0], flow[:, 1])
                     + influence(wake.cross[1], flow[:, 2])
