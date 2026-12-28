@@ -1,9 +1,9 @@
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 
 
 @contextlib.contextmanager
-def optional_package(extra: str = "full") -> Iterator[None]:
+def optional_package(extra: str = "full") -> Generator[None]:
     """
     Say how to install AeroSandbox's optional packages if an import in this context fails.
 

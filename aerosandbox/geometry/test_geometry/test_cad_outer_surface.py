@@ -58,7 +58,7 @@ def test_faceted_is_the_straight_loft():
 def test_spline_reports_its_tolerance_and_thickening():
     wing = make_airplane().parts[0]
     surface = wing_surface(wing, "spline")
-    assert 0 < surface.tolerance_mm < 0.05  # The splines' largest distance from the polygons [mm]
+    assert surface.tolerance_mm is not None and 0 < surface.tolerance_mm < 0.05  # The splines' largest distance from the polygons [mm]
     assert surface.thickened == [] and surface.volume_change_mm3 == 0
     wing.xsecs[2].airfoil = wing.xsecs[2].airfoil.set_TE_thickness(0)
     surface = wing_surface(wing, "spline")
@@ -72,7 +72,7 @@ def test_spline_reports_its_tolerance_and_thickening():
 def test_generate_cadquery_geometry_unchanged():
     """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a)."""
     assembly = make_airplane().generate_cadquery_geometry()
-    volumes = {child.name: adaptive_volume(child.obj) for child in assembly.children}
+    volumes = {child.name: adaptive_volume(child.obj) for child in assembly.children}  # ty: ignore[missing-attribute]
     assert volumes == pytest.approx(
         {
             "Main": 126991157.88082287,

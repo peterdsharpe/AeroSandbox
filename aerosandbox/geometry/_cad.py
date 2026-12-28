@@ -70,8 +70,8 @@ def adaptive_volume(shape: "cq.Shape", tolerance: float = 1e-9) -> float:
     """The volume of a B-rep by OpenCASCADE's adaptive integration to this relative tolerance (`Shape.Volume()` is not
     accurate enough for lofts)."""
     with optional_package("cad"):
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
+        from OCP.BRepGProp import BRepGProp  # ty: ignore[missing-module-member]
+        from OCP.GProp import GProp_GProps  # ty: ignore[missing-module-member]
 
     properties = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape.wrapped, properties, tolerance)
@@ -220,7 +220,7 @@ def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface) -> No
         xsec = wing.xsecs[j]
         middle = onp.asarray(xsec.xyz_le, dtype=float) + float(xsec.chord) * xg[j]
         added = float(1000 * xsec.chord * (airfoils[j].TE_thickness - xsec.airfoil.TE_thickness))
-        result.thickened.append(ThickenedEdge(j, added, tuple(float(c) for c in 1000 * middle)))
+        result.thickened.append(ThickenedEdge(j, added, (float(1000 * middle[0]), float(1000 * middle[1]), float(1000 * middle[2]))))
     thick = wing.copy()
     for xsec, af in zip(thick.xsecs, airfoils):
         xsec.airfoil = af
@@ -259,10 +259,10 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
 
     xsec_wires = []
     for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
-        if xsec.height < fuselage_tol or xsec.width < fuselage_tol:  # Effectively a point: big enough to loft
+        height, width = float(xsec.height), float(xsec.width)  # ty: ignore[invalid-argument-type]
+        if height < fuselage_tol or width < fuselage_tol:  # Effectively a point: big enough to loft
             xsec = copy.deepcopy(xsec)
-            xsec.height = np.maximum(xsec.height, fuselage_tol)
-            xsec.width = np.maximum(xsec.width, fuselage_tol)
+            xsec.height, xsec.width = max(height, fuselage_tol), max(width, fuselage_tol)
 
         # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
         # `get_3D_coordinates()`, almost all would be at the corners of a box.)
