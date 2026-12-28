@@ -26,14 +26,15 @@ _DEGREES = {"linear": 1, "bspline": 3}
 
 
 @_lru_cache(maxsize=16)
-def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int):
-    """Return SciPy's spline through a table in Fortran's order."""
+def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: int = 1):
+    """Return SciPy's spline through a table in Fortran's order, with `outputs` values at each point (along a last axis, if
+    more than one)."""
     import scipy as _scipy  # Slow to load, so only when used
     grid = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
-        [len(axis) for axis in grid], order="F"
+        [len(axis) for axis in grid] + ([outputs] if outputs > 1 else []), order="F"
     )
-    if degree == 3 and min(coefficients.shape) < 4:
+    if degree == 3 and min(coefficients.shape[: len(grid)]) < 4:
         raise ValueError("A B-spline needs at least 4 points along each axis.")
     knots = []
     for i, axis in enumerate(grid):
@@ -54,7 +55,9 @@ def _evaluate_formula(xi, *table):
     import scipy as _scipy  # Slow to load, so only when used
     spline = _get_spline(*table)
     knots, result = spline.t, spline.c
-    degree = table[-1]
+    degree = table[2]
+    if result.ndim > len(knots):  # Several values at each point: their axis first, so that it follows that of the points
+        result = _onp.moveaxis(result, -1, 0)
     for axis in reversed(range(len(knots))):
         t = knots[axis]
         n = len(t) - degree - 1
@@ -210,7 +213,8 @@ def interpn(
         The points defining the regular grid in n dimensions. Tuple of coordinates
         of each axis. Shapes (m1,), ..., (mn,).
     values : ConcreteArray
-        The data on the regular grid in n dimensions. Shape (m1, ..., mn).
+        The data on the regular grid in n dimensions. Shape (m1, ..., mn), or (m1, ..., mn, ...) for several values at
+        each point, as in SciPy: then the result has these trailing axes too, and one evaluation of the basis serves all.
     xi : Vectorizable
         The coordinates to sample the gridded data at. Shape (..., ndim).
     method : {"linear", "bspline", "nearest"}, optional
@@ -256,10 +260,12 @@ def interpn(
             "`points` must consist of a tuple of 1D ndarrays defining the coordinates of each axis."
         )
     values = _onp.asarray(values, dtype=float)
-    if values.shape != tuple(len(axis) for axis in points):
+    if values.shape[: len(points)] != tuple(len(axis) for axis in points):
         raise ValueError(
             f"The shape of `values` should be {tuple(len(axis) for axis in points)}."
         )
+    trailing = values.shape[len(points) :]
+    outputs = math.prod(trailing)
 
     ### Find the points in `xi`, whose shape should be (..., n_dimensions)
     n_dimensions = len(points)
@@ -280,7 +286,7 @@ def interpn(
         result = _scipy.interpolate.interpn(
             points, values, xi, method, bounds_error, fill_value
         )
-        return _onp.reshape(result, shape)
+        return _onp.reshape(result, shape + trailing)
 
     ### Look for points outside of the table
     lower = _onp.array([_onp.min(axis) for axis in points])
@@ -295,12 +301,12 @@ def interpn(
             raise ValueError("One of the requested xi is out of bounds")
 
     ### Do the interpolation. Splines hold their value outside of the table, but linear interpolation extrapolates.
-    result = _interpolate(
-        _onp.clip(xi, lower, upper) if method == "bspline" else xi,
+    table = (
         tuple(axis.tobytes() for axis in points),
-        values.tobytes(order="F"),
+        _onp.reshape(values, values.shape[: len(points)] + (outputs,)).tobytes(order="F"),
         _DEGREES[method],
-    )
+    ) + ((outputs,) if outputs > 1 else ())
+    result = _interpolate(_onp.clip(xi, lower, upper) if method == "bspline" else xi, *table)
     if fill_value is not None:
-        result = _onp.where(is_outside, fill_value, result)
-    return _onp.reshape(result, shape)[()]
+        result = _onp.where(_onp.reshape(is_outside, (-1,) + (1,) * (outputs > 1)), fill_value, result)
+    return _onp.reshape(result, shape + trailing)[()]

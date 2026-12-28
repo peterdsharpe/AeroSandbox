@@ -166,9 +166,10 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     dy_points, ln_Re_points = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
     slopes, slopes_by_dy = _reynolds_chart_slopes()
     low, high = dy_points[0], dy_points[-1]
-    dy_in_chart = np.where(dy <= low, low, np.where(dy >= high, high, dy))
-    _, below, _, _ = _level(np.where(dy < low, low - dy, 0), low, dy_points[1] - low)
-    _, above, _, _ = _level(np.where(dy > high, dy - high, 0), high, high - dy_points[-2])
+    is_low, is_high = dy <= low, dy >= high
+    dy_in_chart = np.where(is_low, low, np.where(is_high, high, dy))
+    _, below, _, _ = _level(np.where(is_low, low - dy, 0), low, dy_points[1] - low)
+    _, above, _, _ = _level(np.where(is_high, dy - high, 0), high, high - dy_points[-2])
     columns = range(len(ln_Re_points))
     # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
     at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, dy * onp.ones(len(columns)), ln_Re_points)
@@ -435,19 +436,36 @@ def _toward(value: float) -> _Continuation:
     return weights
 
 
+def _times(p: Vectorizable, q: Vectorizable) -> Vectorizable:
+    """p q, leaving out factors that are the number 1 or 0, so that an optimization gets no steps for them."""
+    if isinstance(p, int) or isinstance(q, int):
+        return 0 if (isinstance(p, int) and p == 0) or (isinstance(q, int) and q == 0) else q if isinstance(p, int) else p
+    return p * q
+
+
+def _plus(p: Vectorizable, q: Vectorizable) -> Vectorizable:
+    """p + q, leaving out terms that are the number 0."""
+    return q if isinstance(p, int) and p == 0 else p if isinstance(q, int) and q == 0 else p + q
+
+
 @functools.cache
-def _derivative_table(axes: tuple[bytes, ...], values: bytes, derivative_axes: tuple[int, ...]) -> onp.ndarray:
+def _tables(axes: tuple[bytes, ...], values: bytes, terms: tuple[tuple[int, ...], ...]) -> onp.ndarray:
     """
-    The derivatives of a chart's spline (in SciPy's order) at its points, along these axes. The spline through them is
-    its derivative where these coordinates are at points, such as at the edges.
+    A chart's values and the derivatives of its spline at its points along the axes of each term, stacked along a last
+    axis, to look them up at once. The spline through the derivatives is the spline's derivative where these coordinates
+    are at points, such as at the edges.
     """
     from scipy.interpolate import make_interp_spline
 
     grid = [onp.frombuffer(axis) for axis in axes]
-    table = onp.frombuffer(values).reshape([len(axis) for axis in grid])
-    for i in derivative_axes:
-        table = make_interp_spline(grid[i], table, k=3, axis=i).derivative()(grid[i])
-    return table
+    values_table = onp.frombuffer(values).reshape([len(axis) for axis in grid])
+    tables = []
+    for derivative_axes in terms:
+        table = values_table
+        for i in derivative_axes:
+            table = make_interp_spline(grid[i], table, k=3, axis=i).derivative()(grid[i])
+        tables.append(table)
+    return onp.stack(tables, axis=-1)
 
 
 def _look_up(
@@ -472,39 +490,44 @@ def _look_up(
     constant: Vectorizable = 0
     at_edges = []
     for i, (x_i, axis, (lower, upper)) in enumerate(zip(x, points, beyond)):
-        x_i = np.asarray(x_i) * np.ones(n)
         low, high = float(axis[0]), float(axis[-1])
-        # At an edge too, so that its slope comes from b, not from the spline through a clip that splits it
+        # At an edge too, so that its slope comes from b, not from the spline through a clip that splits it (PyTorch's
+        # clip gives half the derivative there)
         is_low, is_high = x_i <= low, x_i >= high
-        at_edges.append(np.where(is_low, low, np.where(is_high, high, x_i)))
-        (a0, b0, c0, v0), (a1, b1, c1, v1) = (
-            continuation(np.where(is_beyond, distance, 0), edge, interval)
-            for continuation, is_beyond, distance, edge, interval in (
-                (lower, is_low, low - x_i, low, axis[1] - axis[0]),
-                (upper, is_high, x_i - high, high, axis[-1] - axis[-2]),
-            )
-        )
-        a = np.where(is_low, a0, np.where(is_high, a1, 1))
-        b = np.where(is_low, -b0, np.where(is_high, b1, 0))
-        c = np.where(is_low, c0 * v0, np.where(is_high, c1 * v1, 0))
+        at_edge = np.where(is_low, low, np.where(is_high, high, x_i))  # Inside, x_i itself
+        at_edges.append(at_edge if np.length(x_i) == n else at_edge * np.ones(n))
         if np.is_number(x_i) and not onp.any(is_low | is_high):
             continue
-        constant = constant * a + c
+        # The distance beyond each edge, 0 on the other side and inside, where every continuation has a = 1, b = c = 0. So
+        # the two sides' weights combine without a switch.
+        if lower is _linear and upper is _linear:
+            a, b, c = 1, x_i - at_edge, 0
+        else:
+            (a0, b0, c0, v0), (a1, b1, c1, v1) = (
+                continuation(u, edge, interval)
+                for continuation, u, edge, interval in (
+                    (lower, np.where(is_low, low - x_i, 0), low, axis[1] - axis[0]),
+                    (upper, np.where(is_high, x_i - high, 0), high, axis[-1] - axis[-2]),
+                )
+            )
+            a = _times(a0, a1)
+            b = b1 - b0
+            c = _plus(_times(c0, v0), _times(c1, v1))
+        constant = _plus(_times(constant, a), c)
         terms = {
-            **{axes: coefficient * a for axes, coefficient in terms.items()},
-            **{(*axes, i): coefficient * b for axes, coefficient in terms.items()},
+            **{axes: _times(coefficient, a) for axes, coefficient in terms.items()},
+            **{(*axes, i): _times(coefficient, b) for axes, coefficient in terms.items()},
         }
 
     xi = np.concatenate([np.reshape(x_i, (-1, 1)) for x_i in at_edges], axis=1)
-    result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
-    if len(terms) > 1:  # Some coordinate is beyond an edge; inside, a = 1, b = c = 0 leave the values as they are
-        result = constant + terms.pop(()) * result
-        axes_bytes = tuple(axis.tobytes() for axis in points)
-        for axes, coefficient in terms.items():
-            table = _derivative_table(axes_bytes, values.tobytes(), axes)
-            result = result + coefficient * np.interpn(
-                points, table, xi, method="bspline", bounds_error=False, fill_value=None
-            )
+    if len(terms) == 1:  # Inside, with numbers: a = 1, b = c = 0 leave the values as they are
+        result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
+    else:  # The values and the derivatives that the terms need, in one look-up: one evaluation of the basis for all
+        tables = _tables(tuple(axis.tobytes() for axis in points), values.tobytes(), tuple(terms))
+        looked_up = np.interpn(points, tables, xi, method="bspline", bounds_error=False, fill_value=None)
+        result = constant
+        for k, coefficient in enumerate(terms.values()):
+            result = _plus(result, _times(coefficient, looked_up[:, k]))
     return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
 
 
@@ -554,8 +577,8 @@ _BEYOND = {
     "plain flap drag": ((_to(0), _linear), (_level, _linear)),
     "slotted flap drag": ((_to(0), _linear), (_level, _linear)),
     # The factor goes to 1 as the aspect ratio grows, as a quadratic in 1 / AR: -0.069 to +0.013 at AR 12, -0.11 to +0.014
-    # at AR 16. Where the chart reaches AR 8 near 1 with a falling slope (flaps from about 40% of the chord), it dips
-    # below 1, to 0.982 at AR 19.
+    # at AR 16. The limit 1 is the physics, and a C1 continuation that leaves AR 8 near 1 with a falling slope must dip
+    # below it on the way: by at most 1.8%, near AR 19, for flaps of about 40% of the chord.
     "aspect ratio": ((_level, _level), (_level, _toward(1))),
     # Leading-edge flaps gain nothing on blunt noses (NACA 4-digit airfoils pass 0.2 near 20% thickness): from 0.2, the
     # cubic returns to 0 one interval on (0.24). The curve ends at 0 with slope -9.9, so between it is below zero: down to
