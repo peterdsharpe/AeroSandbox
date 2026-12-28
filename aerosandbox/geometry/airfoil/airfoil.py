@@ -1546,9 +1546,12 @@ class Airfoil(Polygon):
         x_te = (self.x()[0] + self.x()[-1]) / 2
         y_te = (self.y()[0] + self.y()[-1]) / 2
 
-        distance_to_te = ((self.x() - x_te) ** 2 + (self.y() - y_te) ** 2) ** 0.5
+        # The farthest point from the trailing edge, by the square of the distance: its square root, at the trailing
+        # edge's own points 0, would have an infinite slope there, and the zeros by which they reach the result times
+        # it would be NaN in PyTorch and JAX.
+        squared_distance_to_te = (self.x() - x_te) ** 2 + (self.y() - y_te) ** 2
 
-        le_index = np.argmax(distance_to_te)
+        le_index = np.argmax(squared_distance_to_te)
 
         x_translation = -self.x()[le_index]
         y_translation = -self.y()[le_index]
@@ -1559,7 +1562,7 @@ class Airfoil(Polygon):
         )
 
         ### Step 2: Scale so that the chord length is 1.
-        scale_factor = 1 / distance_to_te[le_index]
+        scale_factor = 1 / squared_distance_to_te[le_index] ** 0.5
 
         newfoil = newfoil.scale(
             scale_x=scale_factor,
