@@ -8,7 +8,9 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.aerodynamics.aero_3D.singularities import uniform_strength_horseshoe_singularities as module
+from aerosandbox.aerodynamics.aero_3D.singularities import (
+    uniform_strength_horseshoe_singularities as module,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_factor_formula,
     _get_solid_core_factor,
@@ -114,7 +116,10 @@ def test_rows_only(monkeypatch, get_factors):
 
     def dense_run(self, X, n, active):
         (Y, D1, rows), sweep = run(self, X, n, active)
-        hessian = lambda g: at_points(sweep.hessian(g[rows]), rows, n)  # noqa: E731
+
+        def hessian(g):
+            return at_points(sweep.hessian(g[rows]), rows, n)
+
         return (Y, at_points(D1, rows, n)), SimpleNamespace(nbytes=0, hessian=hessian)
 
     def dense_tensors(self, X, n, active):
@@ -144,6 +149,7 @@ def test_sparse_has_no_jets(monkeypatch):
     monkeypatch.setattr(module._SolidCore, "jets", lambda *args: None, raising=False)
     with pytest.raises(TypeError, match="sparse"):
         _block._Block("f", False, 0, 3, module._SolidCore(1), (0,))
+
 
 def test_tail_in_the_cores(monkeypatch):
     """A tail whose control points lie in the cores of the wing's trailing legs: the optimum of the formula."""
