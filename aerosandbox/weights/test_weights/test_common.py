@@ -404,8 +404,8 @@ _NOT_OBJECTS = {
     "OptimizationState",
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "Problem",
-    "ThickenedEdge",  # In an OuterSurface
     "Sheet",
+    "ThickenedEdge",  # In an OuterSurface
     "ThreeView",
     "Timer",
     "TitleBlock",

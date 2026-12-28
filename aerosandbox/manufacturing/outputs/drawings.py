@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Sequence
 
 import numpy as onp
 
+from aerosandbox.geometry.common import numbers_only
+
 if TYPE_CHECKING:
     from matplotlib.artist import Artist
     from matplotlib.axes import Axes
@@ -86,21 +88,15 @@ def _git_hash() -> str:
 
 def _numbers(value: Any, what: str, ndim: int) -> onp.ndarray:
     """
-    `value` as a NumPy array of floats with `ndim` axes; a clear error if it holds optimization variables, tensors, or
-    a batch of airplanes. (Local to the drawings until the shared check of the manufacturing lanes lands.)
+    `value` as a NumPy array of floats with `ndim` axes; the error of `numbers_only()` if it holds optimization
+    variables, tensors, or a batch of airplanes.
     """
-    if not isinstance(value, (onp.ndarray, float, int, onp.floating, onp.integer)) or (
-        isinstance(value, onp.ndarray) and value.dtype.kind not in "fiu"
-    ):
-        raise TypeError(
-            f"Drawings take numbers, but {what} is a {type(value).__name__}. After a solve, draw `sol(airplane)`."
-        )
+    numbers_only(value, f"A drawing of {what}")
     array = onp.asarray(value, dtype=float)
+    if array.ndim > ndim:
+        numbers_only(value, f"A drawing of {what}", batch_shape=array.shape[: array.ndim - ndim])
     if array.ndim != ndim:
-        raise TypeError(
-            f"Drawings take one airplane, but {what} has the shape {array.shape} (a batch?). Index one airplane of "
-            f"the batch."
-        )
+        raise ValueError(f"A drawing of {what} needs {ndim} axes, not the shape {array.shape}.")
     return array
 
 
