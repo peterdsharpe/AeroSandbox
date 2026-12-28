@@ -393,6 +393,8 @@ _NOT_OBJECTS = {
     "Dual",
     "Engine",
     "Figure3D",
+    "Finding",  # A result of `mfg.check()`, made again from the airplane
+    "Findings",
     "GFG",
     "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
     "HotWireMachine",

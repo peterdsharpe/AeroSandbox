@@ -632,6 +632,10 @@ reference:
         - manufacturing.bill_of_materials
         - manufacturing.BillOfMaterials
         - manufacturing.compare_mass
+        - manufacturing.check
+        - manufacturing.Finding
+        - manufacturing.Findings
+        - manufacturing.CHECKS
         - manufacturing.Stock
         - manufacturing.STOCKS
 

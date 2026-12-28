@@ -73,3 +73,7 @@ from aerosandbox.manufacturing import jigs
 from aerosandbox.manufacturing.jigs import IncidenceGauge, Jigs
 
 __all__ += ["jigs", "IncidenceGauge", "Jigs"]
+
+from aerosandbox.manufacturing.checks import CHECKS, Finding, Findings, check
+
+__all__ += ["CHECKS", "Finding", "Findings", "check"]
