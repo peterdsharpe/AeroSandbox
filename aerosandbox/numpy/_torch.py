@@ -75,7 +75,9 @@ def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
     result = function(*args, **kwargs)
-    if type(result) is torch.Tensor and not kwargs and result.is_floating_point():
+    # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
+    compiling = torch.compiler.is_compiling()
+    if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
         if isinstance(first, torch.Tensor) and first.is_floating_point():
@@ -89,7 +91,7 @@ def _apply(function, args, kwargs=None):
             args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
             result = function(*args, **kwargs)
     args = [*args, *kwargs.values()]
-    if type(result) is torch.Tensor and id(result) not in map(id, args):
+    if type(result) is torch.Tensor and not compiling and id(result) not in map(id, args):
         # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
         result.__class__ = Array
     return _wrap(result, args)
