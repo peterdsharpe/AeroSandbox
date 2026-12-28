@@ -37,6 +37,9 @@ from aerosandbox.geometry import (
     Ellipsoid,
     Mesh,
     SparBox,
+    Extrusion,
+    Sweep,
+    BRep,
     Polygon,
 )
 from aerosandbox.atmosphere import Atmosphere, UniformFluid

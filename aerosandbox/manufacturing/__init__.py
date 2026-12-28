@@ -5,6 +5,9 @@ Used as ``import aerosandbox.manufacturing as mfg``. Everything here takes numbe
 solve, and one airplane of a batch. Inputs are in SI units, as in the rest of AeroSandbox; drawings are in mm.
 """
 
+from aerosandbox.manufacturing.bill_of_materials import BillOfMaterials, bill_of_materials, compare_mass
+from aerosandbox.manufacturing.materials import STOCKS, Stock
+from aerosandbox.manufacturing.outputs.cad import export_step, export_stl
 from aerosandbox.manufacturing.outputs.drawings import (
     PAPER_SIZES,
     SCALES,
@@ -17,6 +20,13 @@ from aerosandbox.manufacturing.outputs.drawings import (
 )
 
 __all__ = [
+    "BillOfMaterials",
+    "STOCKS",
+    "Stock",
+    "bill_of_materials",
+    "compare_mass",
+    "export_step",
+    "export_stl",
     "PAPER_SIZES",
     "SCALES",
     "Dimension",

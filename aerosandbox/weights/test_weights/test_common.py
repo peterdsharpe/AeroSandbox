@@ -383,6 +383,7 @@ def test_load_in_new_session(tmp_path):
 _NOT_OBJECTS = {
     "AeroSandboxFutureWarning",
     "Array",
+    "BillOfMaterials",  # A table of aerosandbox.manufacturing, made again from the airplane
     "BlackBox",
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane

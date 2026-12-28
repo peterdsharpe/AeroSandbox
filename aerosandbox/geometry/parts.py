@@ -454,10 +454,11 @@ class Volume(AeroSandboxObject):
     ----------
     name : str
         A name.
-    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox
+    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox | Extrusion | Sweep | BRep
         Its shape, in its own axes.
     mass : float | None
-        Its mass [kg]. Give this or `density`, or neither for a volume without mass (a space kept free).
+        Its mass [kg]. Give this or `density`, or neither for a volume without mass (a space kept free). It overrides
+        the density of `stock`, as for a bought part, or a printed one at partial infill.
     density : float | None
         Its mass per volume [kg/m^3].
     frame : Frame | None
@@ -467,7 +468,11 @@ class Volume(AeroSandboxObject):
     symmetric : bool | None
         Whether it also has a mirror image about the airplane's XZ plane. None (the default): as its parent.
     color : str | tuple | None
-        Its color in drawings.
+        Its color in drawings. Default: that of `stock`.
+    stock : aerosandbox.manufacturing.Stock | None
+        What it is made from, which gives its density and color: give this or `density`.
+    group : str | None
+        What the part is, such as "rib" or "spar_cap", for the bill of materials and the mass check.
     """
 
     def __init__(
@@ -480,6 +485,8 @@ class Volume(AeroSandboxObject):
         parts: Sequence | None = None,
         symmetric: bool | None = None,
         color: str | tuple | None = None,
+        stock=None,
+        group: str | None = None,
     ):
         if shape is None:
             raise ValueError(
@@ -487,6 +494,8 @@ class Volume(AeroSandboxObject):
             )
         if mass is not None and density is not None:
             raise ValueError("Give a `Volume` a `mass` or a `density`, not both.")
+        if stock is not None and density is not None:
+            raise ValueError("Give a `Volume` a `stock` or a `density`, not both.")
         self.name = name
         self.shape = shape
         self.mass = mass
@@ -494,7 +503,9 @@ class Volume(AeroSandboxObject):
         self.frame = frame
         self.parts = list(parts or [])
         self.symmetric = symmetric
-        self.color = color
+        self.color = color if color is not None or stock is None else stock.color
+        self.stock = stock
+        self.group = group
 
     # Objects as placed have no frame and no children
     frame = None
@@ -502,6 +513,8 @@ class Volume(AeroSandboxObject):
     # Where its own axes are in airplane axes, once placed; at first, airplane axes
     _xyz = None
     _axes = None
+    stock = None
+    group = None
     _mirrored = False  # Whether its axes are a mirror image, which turns the faces of its mesh inside out
 
     def __repr__(self) -> str:
@@ -533,6 +546,8 @@ class Volume(AeroSandboxObject):
             mass = self.mass
         elif self.density is not None:
             mass = self.density * shape.volume()
+        elif self.stock is not None:
+            mass = self.stock.density * shape.volume()
         else:
             mass = 0.0
         center = shape._centroid()
