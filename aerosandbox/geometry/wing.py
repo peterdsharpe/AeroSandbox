@@ -1284,7 +1284,7 @@ class Wing(AeroSandboxObject):
         tuple[Polygon, Frame]
             The section, as a `Polygon` of its points [m] in its own plane, and that plane as a `Frame` (in geometry
             axes): a point (u, v) of the polygon is at `xyz + R @ [u, 0, v]`, with R the frame's turn. Its origin is
-            the leading edge of the section, its x-axis along the chord line there, its y-axis normal to the plane,
+            the leading edge of the section (the point of the airfoils with the least x/c), its x-axis along the chord line there, its y-axis normal to the plane,
             toward the wing's span (as the cross-sections' own frames), and its z-axis up from the chord.
 
         Raises
