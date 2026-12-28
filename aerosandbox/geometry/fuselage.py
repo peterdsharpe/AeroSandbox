@@ -584,9 +584,9 @@ class Fuselage(AeroSandboxObject):
         skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
         shape has straight lines between the points of the cross-sections at the same angle, as `mesh_body()` draws
         them. The inside is exact, in closed form (the volume that of `volume()`), and so is the line. The skin is a
-        quadrature of its area element (see `_superellipse.straight_loft_skin_moments()`): within 3e-9 of the exact
-        values for equal shapes from 0.7 to 100 and for boxes, and 5e-8 between very different shapes, such as 0.7
-        and 100. All are smooth in every parameter. For a smooth loft, the inside is that of its curved surface where
+        quadrature of its area element (see `_superellipse.straight_loft_skin_moments()`): within 1e-8 of the exact
+        values for equal shapes from 0.7 to inf (a box), and 5e-8 between very different shapes, such as 0.7 and 100
+        (the largest errors measured: 5.8e-9 at shape 15, and 4.7e-8). All are smooth in every parameter. For a smooth loft, the inside is that of its curved surface where
         it curves (to rounding), and the skin and the line are those of its straight pieces (4 per section, as
         `mesh_body()` draws them).
 

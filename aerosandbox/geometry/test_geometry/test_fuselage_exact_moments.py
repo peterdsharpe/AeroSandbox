@@ -133,6 +133,37 @@ def test_skin_converges(shapes, rel, monkeypatch):
     assert onp.abs(found - reference).max() < rel * onp.abs(reference).max()
 
 
+def test_skin_of_tilted_twisted_ellipses():
+    """
+    The skin of tilted and twisted straight lofts between ellipses, from a cross-section of zero size, matches an
+    independent quadrature of |X_t x X_theta| from the points themselves (exponentially convergent, as the integrand
+    is periodic and smooth in theta: the trapezoidal rule there, Gauss in t), within 1e-8 of the largest moment.
+    """
+    from aerosandbox.geometry._superellipse import straight_loft_skin_moments
+
+    fuselage = _fuselage([2, 2, 2, 2])
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    C, U, V, _ = fuselage._loft_axes()
+    theta = onp.linspace(0, 2 * onp.pi, 512, endpoint=False)
+    t, t_weights = onp.polynomial.legendre.leggauss(40)
+    t, t_weights = (t + 1) / 2, t_weights / 2
+    reference = onp.zeros(10)
+    for k in range(len(fuselage.xsecs) - 1):
+        def point(j: int) -> onp.ndarray:
+            return C[j] + onp.outer(onp.cos(theta), U[j]) + onp.outer(onp.sin(theta), V[j])
+
+        def tangent(j: int) -> onp.ndarray:
+            return -onp.outer(onp.sin(theta), U[j]) + onp.outer(onp.cos(theta), V[j])
+
+        for tt, wt in zip(t, t_weights):
+            x, y, z = ((1 - tt) * point(k) + tt * point(k + 1)).T
+            normal = onp.cross(point(k + 1) - point(k), (1 - tt) * tangent(k) + tt * tangent(k + 1))
+            area = wt * 2 * onp.pi / len(theta) * onp.linalg.norm(normal, axis=1)
+            reference += [onp.sum(area * f) for f in (1 + 0 * x, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z)]
+    found = onp.array([float(m) for m in straight_loft_skin_moments(C, U, V, onp.array([2.0] * 4))])
+    assert onp.abs(found - reference).max() < 1e-8 * onp.abs(reference).max()
+
+
 def test_cylinders_and_cones():
     """Closed forms of a circular cylinder and of a cone of square cross-sections, to rounding."""
     cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (1, 3)])

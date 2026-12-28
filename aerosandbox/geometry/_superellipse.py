@@ -339,18 +339,17 @@ def _moments_of_points(out: Any, points: list) -> list:
 # integration", Publ. RIMS 9 (1974) 721-741), as the outlines have powers |cos|^p and |sin|^p (p = 2/s) at the ends of
 # the quadrants, which it integrates with an error exponential in 1/h for every p. Its nodes cluster at the ends
 # doubly exponentially, beyond the smallest double (an edge of a box-like shape, s = 100, is at theta < 1e-15 where it
-# is half done), so they are kept as logarithms. Its step h = 1/6 is the largest of 1/4, 1/5, 1/6 whose error is below
-# 1e-8 times the area for shapes from 0.7 to 100 (2e-9 at s = 100, below 4e-11 for s up to 10); each halving of h
-# squares the error. In t, along the straight lines, Gauss-Legendre: where the two outlines have equal shapes, the area
-# element is close to linear in t, and the error is below 1e-15 with 8 nodes; between different
-# shapes, it decreases only as a power of the nodes, as at the ends of the quadrants one outline's tangent is much
-# longer than the other's, so these take 16 (2e-9 from 10 to 2, 1e-8 from 1 to 3, 4e-8 from 0.7 to 100; with 8: 2e-9,
-# 4e-7, 3e-6).
+# is half done), so they are kept as logarithms. They reach as far as the sharpest shape needs: as the terms near the
+# ends are functions of tau - log(1 / p), the same h holds for every s. Its step h = 1/6 is the largest of 1/4, 1/5,
+# 1/6 whose error is below 1e-8 times the area for equal shapes from 0.7 to inf; each halving of h squares the error.
+# In t, along the straight lines, Gauss-Legendre with 16 nodes: where the two outlines have equal shapes, the area
+# element is close to linear in t, and the error is below 1e-15; between different shapes, it decreases only as a
+# power of the nodes, as at the ends of the quadrants one outline's tangent is much longer than the other's (16 nodes:
+# 2e-9 from 10 to 2, 1e-8 from 1 to 3, 4e-8 from 0.7 to 100; 8 nodes: 2e-9, 4e-7, 3e-6). So the skin is within 1e-8
+# of the exact values by design for equal shapes, and 5e-8 between very different ones. The largest errors measured
+# (tilted and twisted sections): 5.8e-9 at s = 15, 2e-9 at s = 100, and 4.7e-8 between 0.7 and 100.
 _SKIN_STEP = 1 / 6
-_SKIN_T_NODES = 8  # Twice this where the shapes may differ
-# Where the shapes are numbers, the nodes reach as far as the sharpest one needs: as the terms near the ends are
-# functions of tau - log(1 / p), the same h holds for every s. Where they are unknowns, as far as s = 100 needs.
-_SHARPEST_POWER = 2 / 100
+_SKIN_T_NODES = 16
 
 
 @functools.cache
@@ -389,27 +388,30 @@ def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: A
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the skin of the straight loft between consecutive
     superellipses (as in `straight_loft_moments()`, without the flat ends), summed over the sections, by the quadrature
-    above: within 1e-8 of the exact values for equal shapes from 0.7 to 100 (see there for different ones).
+    above: within 1e-8 of the exact values for equal shapes from 0.7 to inf, and 5e-8 between very different ones.
 
     On the section between k and k + 1, X = (1 - t) P_k + t P_k+1, and the area element is |N| with N = X_t x X_theta =
     (1 - t) A + t B, A = X_t x Q_k', B = X_t x Q_k+1', so |N|^2 is quadratic in t. A and B are sums of 10 cross
     products of D, U and V times products of c, e and their derivatives, which are numbers where the shapes are.
     """
-    same = False
+    # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
+    eps = float(onp.finfo(float).eps)
     if np.is_number(shapes):
-        # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite
-        powers = onp.maximum(2 / onp.asarray(shapes, dtype=float), onp.finfo(float).eps)
-        same = bool(onp.all(powers == powers[0]))
+        powers = 2 / onp.asarray(shapes, dtype=float) + eps
         smallest = float(onp.min(powers))
-        if same:  # One row for all sections
-            powers = powers[:1]
-            p0 = p1 = powers[:, None]
+        if bool(onp.all(powers == powers[0])):  # One row for all sections
+            p0 = p1 = powers[:1, None]
         else:
             p0, p1 = powers[:-1, None], powers[1:, None]
     else:
-        powers = 2 / shapes
+        powers = 2 / shapes + eps
         p0, p1 = np.reshape(powers[:-1], (-1, 1)), np.reshape(powers[1:], (-1, 1))
-        smallest = _SHARPEST_POWER
+        if np.library_of(powers) == "unsolved":  # One row for all sections, if it is one formula (one unknown)
+            difference = np.known_value(powers - powers[0])
+            if difference is not None and not onp.any(difference):
+                p0 = p1 = np.reshape(powers[0], (1, 1))
+        # The nodes that the values need (of PyTorch, or JAX outside of `jit`), or else those that every shape needs
+        smallest = eps if np.is_symbolic(shapes) else float(onp.min(2 / onp.asarray(np.get_value(shapes), float))) + eps
     log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = _skin_nodes(smallest)
 
     def outline(p: Any) -> tuple:
@@ -440,20 +442,44 @@ def straight_loft_skin_moments(centers: Any, u_axes: Any, v_axes: Any, shapes: A
     aa = sum(x * x for x in a)
     ab = sum(x * y for x, y in zip(a, b))
     bb = sum(y * y for y in b)
-    # The area at the nodes, and the coefficients of the points C_k, C_k+1, U_k, V_k, U_k+1, V_k+1 in X there
-    areas, coefficients = [], []
-    t_nodes, t_weights = onp.polynomial.legendre.leggauss(_SKIN_T_NODES if same else 2 * _SKIN_T_NODES)
+    # X = (1 - t) (C_k + U_k c_k + V_k e_k) + t (C_k+1 + U_k+1 c_k+1 + V_k+1 e_k+1): the coefficient of each point is a
+    # function of t (of its end) times one of theta, so the sums over t come first: of the area times (1 - t)^2,
+    # t (1 - t) and t^2, at each theta
+    t_nodes, t_weights = onp.polynomial.legendre.leggauss(_SKIN_T_NODES)
+    by_t: dict = {}
     for t, weight in zip((t_nodes + 1) / 2, t_weights / 2):
         # The small number keeps the derivatives finite where the skin has no area (as in `_mass_properties_of_loft()`)
-        areas.append(weight * (aa * (1 - t) ** 2 + ab * (2 * t * (1 - t)) + bb * t**2 + 1e-30) ** 0.5)
-        coefficients.append([1 - t + 0 * c0, t + 0 * c0, (1 - t) * c0, (1 - t) * e0, t * c1, t * e1])
-    area = np.concatenate(areas, axis=1)  # (section, node)
-    coefficients = [np.concatenate(x, axis=1) for x in zip(*coefficients)]
-    columns = [0 * coefficients[0] + 1, *coefficients] + [
-        coefficients[i] * coefficients[j] for i in range(6) for j in range(6)
-    ]
-    if all(np.is_number(x) and x.shape[0] == 1 for x in columns):
-        out = area @ onp.concatenate(columns, axis=0).T  # (section, output)
-    else:
-        out = np.stack([np.sum(area * x, axis=1) for x in columns], axis=1)
+        area = weight * (aa * (1 - t) ** 2 + ab * (2 * t * (1 - t)) + bb * t**2 + 1e-30) ** 0.5
+        for ends, f in (((0, 0), (1 - t) ** 2), ((0, 1), t * (1 - t)), ((1, 1), t**2)):
+            by_t[ends] = by_t[ends] + f * area if ends in by_t else f * area
+    ends = [0, 1, 0, 0, 1, 1]  # Of the points C_k, C_k+1, U_k, V_k, U_k+1, V_k+1
+    factors = [None, None, c0, e0, c1, e1]  # Their functions of theta (None: 1)
+    # The sums over theta to make, of each function of t: {ends: [(output, factor), ...]}
+    sums: dict = {key: [] for key in by_t}
+    sums[0, 0].append((0, None))  # The mass, the integral of ((1 - t) + t)^2 times the area
+    sums[0, 1].append((0, 2.0))
+    sums[1, 1].append((0, None))
+    for i in range(6):
+        for other in (0, 1):  # Of x_i, (1 - t + t) times its coefficient
+            sums[tuple(sorted((ends[i], other)))].append((1 + i, factors[i]))
+        for j in range(6):
+            fi, fj = factors[i], factors[j]
+            sums[tuple(sorted((ends[i], ends[j])))].append(
+                (7 + 6 * i + j, fj if fi is None else fi if fj is None else fi * fj)
+            )
+    columns: list = [[] for _ in range(_N_OUT)]
+    for key, items in sums.items():
+        known = [f for _, f in items if f is not None and not isinstance(f, float)]
+        if all(f.shape[0] == 1 for f in known):  # One product for all of them
+            ones = onp.ones((1, by_t[key].shape[1]))
+            rows = [ones * (1.0 if f is None else f) if f is None or isinstance(f, float) else f for _, f in items]
+            table = onp.concatenate(rows) if all(np.is_number(r) for r in rows) else np.concatenate(rows, axis=0)
+            values = by_t[key] @ np.transpose(table)  # (section, item)
+            for n, (output, _) in enumerate(items):
+                columns[output].append(values[:, n])
+        else:
+            for output, f in items:
+                columns[output].append(np.sum(by_t[key] if f is None or isinstance(f, float) else by_t[key] * f, axis=1)
+                                       * (f if isinstance(f, float) else 1.0))
+    out = np.stack([sum(c) for c in columns], axis=1)
     return _moments_of_points(out, [centers[:-1], centers[1:], u0, v0, u1, v1])
