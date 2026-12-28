@@ -57,12 +57,13 @@ def _get_solid_core_factor(
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
     inside = ~(onp.multiply(distance_squared, largest) >= 1 - 1 / 750)
-    factor = onp.ones(inside.shape)
+    # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
+    factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
     if onp.any(inside):
         d2 = onp.broadcast_to(distance_squared, inside.shape)[inside]
         product = 1
         for c in scales:
-            q = onp.multiply(d2, onp.broadcast_to(c, inside.shape)[inside])
+            q = onp.multiply(d2, c if onp.ndim(c) == 0 else onp.broadcast_to(c, inside.shape)[inside])
             product = product * (1 - _smooth_step(q))
         factor[inside] = 1 - product
     return factor

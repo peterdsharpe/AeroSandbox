@@ -1146,15 +1146,16 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         Each hinge line moves the node of `chordwise_spacing_function` that is nearest to it onto it, deflected or not,
         but not the leading or the trailing edge; the nodes between it and these (or the node of another hinge) move in
-        proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink
-        as a hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves
-        is decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by
-        the same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
-        where the nearest node changes, halfway between two nodes (CL by about 0.2% with 10 panels). The camber of an `Airfoil` given by coordinates is piecewise linear
-        between them, so the results have small kinks where a node passes one (about 2% of the slope by the hinge's x on
-        a NACA 4412 of 399 points); a `KulfanAirfoil` has none. A hinge nearer to the leading or the trailing edge, or
-        to another hinge, than about `vortex_core_radius` (1e-8 m) makes a panel shorter than the vortex cores, and the
-        results wrong.
+        proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink as a
+        hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves is
+        decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by the
+        same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
+        where the nearest node changes, halfway between two nodes: with 10 panels, by up to about 0.7% in CL and 2% in
+        Cm near the trailing edge, within the mesh's own error (80 panels differ from 10 by 3 to 5% in CL, up to 11% in
+        Cm). The camber of an `Airfoil` given by coordinates is piecewise linear between them, so the results have small
+        kinks where a node passes one (about 2% of the slope by the hinge's x on a NACA 4412 of 399 points); a
+        `KulfanAirfoil` has none. A hinge nearer to the leading or the trailing edge, or to another hinge, than about
+        `vortex_core_radius` (1e-8 m) makes a panel shorter than the vortex cores, and the results wrong.
 
         A hinge deflects the fraction of each panel behind it instead, as in AVL, with one panel per strip, at 0 or 1
         (or beyond), and where a hinge before it in `control_surfaces` has the same nearest node; unless that is at the
