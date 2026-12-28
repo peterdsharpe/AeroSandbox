@@ -133,6 +133,22 @@ def test_skin_converges(shapes, rel, monkeypatch):
     assert onp.abs(found - reference).max() < rel * onp.abs(reference).max()
 
 
+@pytest.mark.parametrize("shape", [0.7, 2, 15, 100, 1e4, math.inf])
+def test_skin_for_an_unknown_shape(shape):
+    """
+    The nodes for a shape that is an unknown (one for all cross-sections), which serve every shape at once, give the
+    skin within 1e-8 of those for the shape as a number, tilted and twisted, from a cross-section of zero size.
+    """
+    from aerosandbox.geometry._superellipse import straight_loft_skin_moments
+
+    fuselage = _fuselage([shape] * 3)
+    fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+    axes = fuselage._loft_axes()
+    known = onp.array([float(m) for m in straight_loft_skin_moments(*axes)])
+    unknown = onp.array([float(m) for m in straight_loft_skin_moments(*axes, _for_every_shape=True)])
+    assert onp.abs(unknown - known).max() < 1e-8 * onp.abs(known).max()
+
+
 def test_skin_of_tilted_twisted_ellipses():
     """
     The skin of tilted and twisted straight lofts between ellipses, from a cross-section of zero size, matches an
