@@ -621,7 +621,10 @@ def tube_section(x):
         diameter=x[0], wall_thickness=x[1], material=sections.laminate(0.5, 0.3, 0.004)
     )
     indices = tube.get_failure_indices(bending_moment=x[2], shear=x[3])
-    return [tube.EI, tube.GJ, tube.mass_per_length, *indices.values()]
+    # The worst case: a load of NumPy gives one case, by its magnitude, and one of PyTorch two, the
+    # load and its negative. No two cases are equal here, so the worst one is smooth.
+    worst = [np.max(index, axis=-1) for index in indices.values()]
+    return [tube.EI, tube.GJ, tube.mass_per_length, *worst]
 
 
 @case([2e4, 1e4, 100, 50])
