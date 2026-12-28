@@ -134,6 +134,34 @@ def test_what_a_KulfanAirfoil_cannot_do():
         five_weights.get_aero_from_neuralfoil(alpha_deg=0, Re=1e6)
 
 
+def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():
+    """
+    With `local_thickness() > 0` only, the least drag at a lift coefficient of 1.25 and a thickness of 12% crosses the
+    sides at x/c = 0.995, between the last two stations.
+    """
+
+    def least_drag(keep_apart):
+        opti = asb.Opti()
+        start = asb.KulfanAirfoil("naca0012")
+        airfoil = asb.KulfanAirfoil(
+            upper_weights=opti.variable(start.upper_weights, lower_bound=-0.5, upper_bound=0.5),
+            lower_weights=opti.variable(start.lower_weights, lower_bound=-0.5, upper_bound=0.5),
+            leading_edge_weight=opti.variable(0, lower_bound=-1, upper_bound=1),
+        )
+        aero = airfoil.get_aero_from_neuralfoil(
+            alpha_deg=opti.variable(10, lower_bound=-5, upper_bound=18), Re=500e3
+        )
+        opti.subject_to([aero["CL"] == 1.25, airfoil.max_thickness() >= 0.12])
+        opti.subject_to(keep_apart(airfoil) > 0)
+        opti.minimize(aero["CD"])
+        sol = opti.solve(verbose=False, options={"ipopt.mu_strategy": "monotone"})
+        x_fine = (1 - np.cos(np.linspace(0, np.pi, 1001))) / 2
+        return np.min(sol(airfoil).local_thickness(x_fine)[1:-1])
+
+    assert least_drag(lambda airfoil: airfoil.local_thickness()) < -1e-4
+    assert least_drag(lambda airfoil: airfoil.sides_apart()) > 0
+
+
 @pytest.mark.parametrize(
     "name, LE_radius",
     [
