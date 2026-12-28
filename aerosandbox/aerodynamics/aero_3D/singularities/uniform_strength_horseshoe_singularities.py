@@ -255,15 +255,33 @@ def calculate_induced_velocity_horseshoe(
     # Where a and b point opposite ways, as on the leg, |a||b| + a.b cancels; there, it is computed as the same function
     # |a x b|^2 / (|a||b| - a.b), whose terms don't.
     norm_a_norm_b = norm_a * norm_b
-    opposite = a_dot_b < 0
-    bound = np.where(
-        opposite,
-        (a_cross_b_x**2 + a_cross_b_y**2 + a_cross_b_z**2)
-        / np.where(opposite, norm_a_norm_b - a_dot_b, 1),
-        norm_a_norm_b + a_dot_b,
-    )
+    if np.is_number(norm_a_norm_b):
+        # For numbers, only where the sum has lost more than one bit (the switch point moves only rounding)
+        bound = onp.asarray(norm_a_norm_b + a_dot_b)
+        lost = 2 * bound < norm_a_norm_b
+        if onp.any(lost):
+            bound = bound.copy()
+            bound[lost] = (
+                onp.asarray(a_cross_b_x)[lost] ** 2
+                + onp.asarray(a_cross_b_y)[lost] ** 2
+                + onp.asarray(a_cross_b_z)[lost] ** 2
+            ) / (onp.asarray(norm_a_norm_b)[lost] - onp.asarray(a_dot_b)[lost])
+    else:
+        opposite = a_dot_b < 0
+        bound = np.where(
+            opposite,
+            (a_cross_b_x**2 + a_cross_b_y**2 + a_cross_b_z**2)
+            / np.where(opposite, norm_a_norm_b - a_dot_b, 1),
+            norm_a_norm_b + a_dot_b,
+        )
     core = vortex_core_radius**2
-    if not np.is_number(core) or np.any(core != 0):
+    if np.is_number(core) and np.all(core == 0):
+        bound_inv = 1 / bound
+    elif str(getattr(bound, "dtype", "float64")).removeprefix("torch.") in (
+        "float32",
+        "float16",
+        "bfloat16",
+    ):
         # smoothed_inv(bound, core), in two forms of the same function, so that in single precision, no step overflows
         # or underflows, nor do its first and second derivatives, the core being tiny: near the leg, in t = bound / core;
         # farther, where bound > vortex_core_radius (1e8 cores, if 1e-8 m), as 1 / (bound + core^2 / bound). Each gets
@@ -275,7 +293,9 @@ def calculate_induced_velocity_horseshoe(
             inside, t / (1 + t**2) / core, 1 / (outside + core * (core / outside))
         )
     else:
-        bound_inv = 1 / bound
+        # In double precision (CasADi always), the one form of smoothed_inv() keeps its steps within range. It is the
+        # same function as the two above.
+        bound_inv = bound / (bound**2 + core**2)
     term1 = (norm_a_inv + norm_b_inv) * bound_inv
     term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
     term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
