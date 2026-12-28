@@ -70,7 +70,10 @@ def _monospace_font() -> str:
 
 
 def _git_hash() -> str:
-    """The short hash of the git commit of the working directory, with "-dirty" if it has changes, or "none"."""
+    """
+    The short hash of the git commit of the working directory (the folder the script runs in), with "-dirty" if its
+    tracked files have changes; "" if that folder is not in a git repository.
+    """
     try:
         run = lambda *args: subprocess.run(  # noqa: E731
             ["git", *args], capture_output=True, text=True, check=True, timeout=10
@@ -78,7 +81,7 @@ def _git_hash() -> str:
         dirty = run("status", "--porcelain", "--untracked-files=no")
         return run("rev-parse", "--short", "HEAD") + ("-dirty" if dirty else "")
     except (OSError, subprocess.SubprocessError):
-        return "none"
+        return ""
 
 
 def _numbers(value: Any, what: str, ndim: int) -> onp.ndarray:
@@ -119,7 +122,10 @@ class Dimension:
 
 @dataclass
 class TitleBlock:
-    """The fields of a sheet's title block."""
+    """
+    The fields of a sheet's title block. `design_id` is by default the git hash of the folder the script runs in (see
+    `_git_hash()`), shown only when that folder is in a git repository.
+    """
 
     name: str = "Airplane"
     title: str = ""
@@ -148,7 +154,7 @@ class TitleBlock:
             (self.name, f"SHEET {self.sheet} OF {self.of}"),
             (self.title, f"SCALE {self.scale}"),
             (f"UNITS {self.units}", self.date),
-            (f"DESIGN {self.design_id}", self.software),
+            (f"DESIGN {self.design_id}" if self.design_id else "", self.software),
         ]
 
 
@@ -190,6 +196,9 @@ class Sheet:
     """
     One sheet of paper with a title block. Its axes `ax` span the figure, in mm on the paper, origin at the lower left
     corner, so that what a view draws at 1:1 prints at its size.
+
+    `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
+    only when that folder is in a git repository.
     """
 
     def __init__(
@@ -199,6 +208,7 @@ class Sheet:
         margin: float = 10.0,
         title: str = "",
         scale: str = "as noted",
+        design_id: str | None = None,
     ):
         import matplotlib.pyplot as plt
 
@@ -218,6 +228,8 @@ class Sheet:
         self.ax.set_aspect("equal")
         self.ax.axis("off")
         self.title_block = TitleBlock(title=title, scale=scale)
+        if design_id is not None:
+            self.title_block.design_id = design_id
         self._title_block_artists: list[Artist] = []
         self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=_OUTLINE)
 
@@ -309,8 +321,14 @@ class Sheet:
         else:  # Level, beside the line's middle, on its far side
             self.text(middle + offset * 1.5, label, ha="left" if away > 0 else "right", va="center", color=_INK)
 
-    def angle(self, vertex: _Point, radius: float, from_deg: float, to_deg: float, label: str) -> None:
-        """An angular dimension: a reference line and an arc of `radius` [mm] about `vertex`, between two directions."""
+    def angle(
+        self, vertex: _Point, radius: float, from_deg: float, to_deg: float, label: str,
+        taken: list[tuple[float, float, float, float]] | None = None,
+    ) -> None:
+        """
+        An angular dimension: a reference line and an arc of `radius` [mm] about `vertex`, between two directions.
+        The label moves away from the boxes (x0, x1, y0, y1) [mm] in `taken`, and adds its own to them.
+        """
         vertex = onp.asarray(vertex, dtype=float)
         theta = onp.radians(onp.linspace(from_deg, to_deg, 41))
         points = vertex + radius * onp.stack([onp.cos(theta), onp.sin(theta)], axis=-1)
@@ -321,6 +339,16 @@ class Sheet:
         reference = onp.array([onp.cos(theta[0]), onp.sin(theta[0])])
         away = 1.0 if onp.sin(theta[-1]) > onp.sin(theta[0]) else -1.0  # 1 if the arc rises from the reference
         q = vertex + (radius + 4) * reference + onp.array([0, -away * 2.5])
+        width = len(label) * _CHAR
+        while True:  # The box of the label, moved one line further away while it meets another's
+            x0 = q[0] if reference[0] > 0 else q[0] - width
+            y0 = q[1] - _LINE if away > 0 else q[1]
+            box = (x0, x0 + width, y0, y0 + _LINE)
+            if not any(b[0] < box[1] and box[0] < b[1] and b[2] < box[3] and box[2] < b[3] for b in taken or []):
+                break
+            q = q - onp.array([0, away * _LINE])
+        if taken is not None:
+            taken.append(box)
         self.text(q, label, ha="left" if reference[0] > 0 else "right", va="top" if away > 0 else "bottom")
 
     def table(self, xy: _Point, rows: Sequence[str], title: str = "") -> float:
@@ -378,13 +406,21 @@ class Sheet:
         """Save this sheet alone (sheet 1 of 1), as PDF or by the suffix of `path`."""
         self._draw_title_block()
         path = Path(path)
-        self.fig.savefig(path, dpi=dpi)
+        with _rc():
+            self.fig.savefig(path, dpi=dpi)
         return path
 
     def close(self) -> None:
         import matplotlib.pyplot as plt
 
         plt.close(self.fig)
+
+
+def _rc() -> Any:
+    """Matplotlib's settings for saving sheets: fonts embedded as TrueType, as print shops and PDF/A prefer."""
+    import matplotlib
+
+    return matplotlib.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42})
 
 
 class _SheetSource(Protocol):
@@ -396,6 +432,9 @@ class _SheetSource(Protocol):
 class DrawingPackage:
     """
     A drawing package: sheets in order, saved as one multi-page PDF, each with its title block (sheet n of N).
+
+    `design_id` is every title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
+    only when that folder is in a git repository.
 
     >>> pkg = mfg.DrawingPackage(airplane, name="Feather", paper="tabloid")
     >>> pkg.add(mfg.ThreeView())
@@ -427,7 +466,7 @@ class DrawingPackage:
 
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with PdfPages(path, metadata={"Title": self.name, "Creator": TitleBlock(name=self.name).software}) as pdf:
+        with _rc(), PdfPages(path, metadata={"Title": self.name, "Creator": TitleBlock(name=self.name).software}) as pdf:
             for i, sheet in enumerate(self.sheets):
                 block = sheet.title_block
                 block.name, block.design_id, block.sheet, block.of = self.name, self.design_id, i + 1, len(self.sheets)
@@ -443,13 +482,21 @@ class DrawingPackage:
 ##### Outlines from AeroSandbox's own geometry, in airplane axes [m]
 
 
-def _wing_skins(wing: "Wing") -> list[onp.ndarray]:
-    """The polygon loft of a wing at zero deflection: (point, xsec, xyz) for each half [m]."""
+_Skin = tuple[onp.ndarray, tuple[bool, bool]]  # A loft (point, xsec, xyz) [m], and whether each end is an outline
+
+
+def _wing_skins(wing: "Wing") -> list[_Skin]:
+    """
+    The polygon loft of a wing at zero deflection, for each half. A symmetric wing's halves that meet on the plane of
+    symmetry are open there: their root section is no outline.
+    """
     points, _ = wing._skin_outlines()
     points = _numbers(points, f"the skin of the wing '{wing.name}'", 3)
-    if wing.symmetric:
-        return [points, points * onp.array([1.0, -1.0, 1.0])]
-    return [points]
+    if not wing.symmetric:
+        return [(points, (True, True))]
+    size = float(onp.ptp(points.reshape(-1, 3), axis=0).max())
+    ends = (bool(onp.abs(points[:, 0, 1]).max() > 1e-9 * size), bool(onp.abs(points[:, -1, 1]).max() > 1e-9 * size))
+    return [(points, ends), (points * onp.array([1.0, -1.0, 1.0]), ends)]
 
 
 def _fuselage_skin(fuselage: "Fuselage", n: int = 72) -> onp.ndarray:
@@ -459,11 +506,13 @@ def _fuselage_skin(fuselage: "Fuselage", n: int = 72) -> onp.ndarray:
     return onp.stack(outlines, axis=1)
 
 
-def _outline(points: onp.ndarray, view: View) -> tuple[list[onp.ndarray], list[onp.ndarray]]:
+def _outline(
+    points: onp.ndarray, view: View, ends: tuple[bool, bool] = (True, True)
+) -> tuple[list[onp.ndarray], list[onp.ndarray]]:
     """
     The faces and the visible outline of a loft between closed sections, (point, xsec, xyz), in a view: the quads
     and end caps as sheet polygons [mm], and as segments the silhouette, where the projected quads turn over, and the
-    end sections.
+    end sections (those of `ends`).
     """
     p = view(points)  # (point, xsec, 2)
     a, b = p, onp.roll(p, -1, axis=0)  # Each point and the next around the section
@@ -480,29 +529,34 @@ def _outline(points: onp.ndarray, view: View) -> tuple[list[onp.ndarray], list[o
         turns = side[:, 1:] != side[:, :-1]  # Across an inner section
         for j, i in zip(*onp.nonzero(turns)):
             segments.append(onp.stack([a[j, i + 1], b[j, i + 1]]))
-    for i in (0, -1):
-        segments.append(onp.concatenate([p[:, i], p[:1, i]]))
+    for i, end in zip((0, -1), ends):
+        if end:
+            segments.append(onp.concatenate([p[:, i], p[:1, i]]))
     faces = list(quads.reshape(-1, 4, 2)) + [p[:, 0], p[:, -1]]
     return faces, segments
 
 
-def _draw_parts(sheet: Sheet, view: View, skins: list[onp.ndarray]) -> None:
+def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> None:
     """Draw lofts in a view, the nearer over the farther: white faces, black outlines."""
     from matplotlib.collections import LineCollection, PolyCollection
 
-    order = sorted(range(len(skins)), key=lambda k: float(onp.mean(skins[k] @ view.toward)))
+    order = sorted(range(len(skins)), key=lambda k: float(onp.mean(skins[k][0] @ view.toward)))
     for rank, k in enumerate(order):
-        faces, segments = _outline(skins[k], view)
+        faces, segments = _outline(skins[k][0], view, skins[k][1])
         z = 1 + rank * 0.01
         sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3, zorder=z))
         sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
                                                capstyle="round", joinstyle="round"))
 
 
-def _is_vertical(wing: "Wing") -> bool:
-    """Whether a wing spans more in z than in y (a fin): its chords are dimensioned in the side view."""
+def _is_fin(wing: "Wing") -> bool:
+    """
+    Whether a wing is a fin: not symmetric, and spanning more in z than in y. Its span (height) and chords are
+    dimensioned in the side view, and its cant is not. Every other wing (a V-tail too) is dimensioned in the top
+    view, its dihedral in the front view.
+    """
     le = wing._compute_points(0.0)
-    return bool(abs(le[-1, 2] - le[0, 2]) > abs(le[-1, 1] - le[0, 1]))
+    return not wing.symmetric and bool(abs(le[-1, 2] - le[0, 2]) > abs(le[-1, 1] - le[0, 1]))
 
 
 def _drawn(dihedral_deg: float) -> bool:
@@ -528,9 +582,12 @@ class ThreeView:
     dimensions as data (`View.dimensions`; all of them in `dimensions`), in the units written on the sheet.
 
     Dimensioned: the span of each wing, its root and tip chords (true lengths, along the chord lines), its mean
-    aerodynamic chord and where it is, the dihedral of each of its panels and the incidence of its first and last
-    cross-sections; the airplane's length, span and height; and with `mass_props`, the center of gravity, and with
+    aerodynamic chord and where it is, the dihedral of each of its panels (but a fin's) and the incidence of each
+    cross-section; the airplane's length and height; and with `mass_props`, the center of gravity, and with
     `op_point` too, the static margin (from `AeroBuildup`, about the center of gravity, in % of the first wing's MAC).
+
+    `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
+    only when that folder is in a git repository (a `DrawingPackage` sets its own).
     """
 
     def __init__(
@@ -540,8 +597,10 @@ class ThreeView:
         op_point: "OperatingPoint | None" = None,
         paper: str | None = None,
         scale: float | None = None,
+        design_id: str | None = None,
     ):
         self.airplane = airplane
+        self.design_id = design_id
         self.mass_props = mass_props
         self.op_point = op_point
         self.paper = paper
@@ -562,26 +621,27 @@ class ThreeView:
         airplane = self.airplane if airplane is None else airplane
         if airplane is None:
             raise ValueError("Give `ThreeView` the airplane to draw.")
-        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW")
+        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=self.design_id)
         sheet.title_block.name = airplane.name or "Airplane"
         wings = list(airplane.wings)
         skins = [skin for wing in wings for skin in _wing_skins(wing)]
-        skins += [_fuselage_skin(fuselage) for fuselage in airplane.fuselages]
+        skins += [(_fuselage_skin(fuselage), (True, True)) for fuselage in airplane.fuselages]
         if not skins:
             raise ValueError("The airplane has no wings or fuselages to draw.")
         self._skins = skins
-        everything = onp.concatenate([s.reshape(-1, 3) for s in skins])
+        everything = onp.concatenate([s.reshape(-1, 3) for s, _ in skins])
         lo, hi = everything.min(axis=0), everything.max(axis=0)
         extent = hi - lo
-        flat = [w for w in wings if not _is_vertical(w)]
-        tall = [w for w in wings if _is_vertical(w)]
+        flat = [w for w in wings if not _is_fin(w)]
+        tall = [w for w in wings if _is_fin(w)]
 
         ### The scale, and where the views go
         left, bottom, right, top = sheet.content
         gap = 22.0  # Between the front and side views, for dimensions [mm]
-        below_top = 6.0 + 7.0 * len(flat) + _LINE  # The MAC stations, below the top view
+        below_top = 13.0 + _LINE  # The front wing's MAC station, below the top view
         gap_top = below_top + 14.0  # Between the top and front views, also for the top view's name
-        room_left = 2 * _CHAR * len("0000.0 root") + 16.0  # For the chords, left of the top view
+        room_left = _CHAR * len("0000.0 tip") + 10.0  # For the tip chords, left of the top view
+        room_right = _CHAR * len("0000.0 root") + 10.0  # For the root chords, right of it
         room_top = 10.0 + 7.0 * len(flat)  # For the spans, above the top view
         room_bottom = 9.0 + 2 * _LINE + 6.0  # For the length and the side view's name, below it
         table = self._table_rows(airplane, wings)
@@ -590,7 +650,7 @@ class ThreeView:
 
         def fits(n: float) -> bool:
             k = 1000 / n
-            width = room_left + extent[1] * k + gap + max(extent[0] * k + 18, table_width)
+            width = room_left + extent[1] * k + room_right + gap + max(extent[0] * k + 18, table_width)
             height = room_bottom + extent[2] * k + gap_top + extent[0] * k + room_top
             side_top = bottom + room_bottom + extent[2] * k + 8 + 14 * len(tall) + _LINE
             return width <= right - left and height <= top - bottom and top - side_top >= table_height + 4
@@ -601,7 +661,7 @@ class ThreeView:
         x_front = left + room_left + hi[1] * k  # Sheet x of y = 0 in the front and top views
         y_front = bottom + room_bottom - lo[2] * k  # Sheet y of z = 0 in the front and side views
         y_top = y_front + hi[2] * k + gap_top - lo[0] * k  # Sheet y of x = 0 in the top view
-        x_side = x_front - lo[1] * k + gap - lo[0] * k  # Sheet x of x = 0 in the side view
+        x_side = x_front - lo[1] * k + room_right + gap - lo[0] * k  # Sheet x of x = 0 in the side view
         front = View("front", (0, -1, 0), (0, 0, 1), n, (x_front, y_front))
         top_view = View("top", (0, -1, 0), (1, 0, 0), n, (x_front, y_top))
         side = View("side", (1, 0, 0), (0, 0, 1), n, (x_side, y_front))
@@ -610,7 +670,7 @@ class ThreeView:
             _draw_parts(sheet, view, skins)
 
         ### The views' names
-        for view, name in [(front, "FRONT VIEW"), (top_view, "TOP VIEW"), (side, "RIGHT SIDE VIEW")]:
+        for view, name in [(front, "FRONT VIEW"), (top_view, "TOP VIEW"), (side, "RIGHT SIDE VIEW (AIRPLANE'S LEFT)")]:
             corners = view(onp.array([lo, hi, [lo[0], hi[1], lo[2]], [hi[0], lo[1], hi[2]]]))
             x_mid = (corners[:, 0].min() + corners[:, 0].max()) / 2
             below = {"top": below_top, "front": 0.0, "side": 9.0 + _LINE}[view.name]  # Dimensions under it
@@ -620,7 +680,7 @@ class ThreeView:
         self._draw_cg(sheet, airplane, wings)
 
         ### The data table, right of the top view; notes and the scale bar in the title block's band
-        x_table = top_view([0, lo[1], 0])[0] + gap
+        x_table = top_view([0, lo[1], 0])[0] + room_right + gap
         sheet.table((x_table, top - _LINE), table[1:], title=table[0])
         notes = [
             "DIMENSIONS IN mm, ANGLES IN DEGREES. THIRD-ANGLE PROJECTION.",
@@ -637,11 +697,11 @@ class ThreeView:
         """The data table's rows (the first is its title); adds the dimensions that only it shows."""
         rows = ["DATA (mm, deg)"]
         self._table = []
-        everything = onp.concatenate([s.reshape(-1, 3) for s in self._skins])
+        everything = onp.concatenate([s.reshape(-1, 3) for s, _ in self._skins])
         extent = everything.max(axis=0) - everything.min(axis=0)
-        self._table.append(Dimension("span", round(float(extent[1]) * 1000, 1), "mm", "y extent of all outlines",
-                                     "table"))
-        rows.append(f"Outlines: length {extent[0] * 1000:.1f}, span {extent[1] * 1000:.1f}, "
+        self._table.append(Dimension("overall width", round(float(extent[1]) * 1000, 1), "mm",
+                                     "y extent of all outlines", "table"))
+        rows.append(f"Overall length {extent[0] * 1000:.1f}, width {extent[1] * 1000:.1f}, "
                     f"height {extent[2] * 1000:.1f}")
 
         def add(name: str, value: float, unit: str, measures: str, text: str) -> None:
@@ -656,19 +716,19 @@ class ThreeView:
             add(f"{name}: MAC", round(mac * 1000, 1), "mm", f"Wing '{name}'.mean_aerodynamic_chord()",
                 f"  MAC {mac * 1000:.1f}")
             for axis, value in zip("xyz", le):
-                self._table.append(Dimension(f"{name}: MAC leading edge {axis}", round(value * 1000, 1), "mm",
+                self._table.append(Dimension(f"{name}: MAC leading edge {axis}", round(float(value) * 1000, 1), "mm",
                                              f"Wing '{name}': leading edge of the MAC on the right half", "table"))
             rows.append(f"  MAC LE at x {le[0] * 1000:.1f}, y {le[1] * 1000:.1f}, z {le[2] * 1000:.1f}")
-            add(f"{name}: incidence root", round(twists[0], 2), "deg", f"Wing '{name}'.xsecs[0].twist_deg",
-                f"  incidence root {twists[0]:.2f}, tip {twists[-1]:.2f}")
-            self._table.append(Dimension(f"{name}: incidence tip", round(twists[-1], 2), "deg",
-                                         f"Wing '{name}'.xsecs[-1].twist_deg", "table"))
+            for i, twist in enumerate(twists):
+                self._table.append(Dimension(f"{name}: incidence {i}", round(twist, 2), "deg",
+                                             f"Wing '{name}'.xsecs[{i}].twist_deg", "table"))
+            rows.append("  incidence " + ", ".join(f"{t:.2f}" for t in twists) + " (xsecs in order)")
             le_points = wing._compute_points(0.0)
             dihedrals = [
                 float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1]))))
                 for p, q in zip(le_points[:-1], le_points[1:])
             ]
-            if _is_vertical(wing):
+            if _is_fin(wing):
                 rows.append("  (a fin: dihedral not dimensioned)")
             else:
                 for i, d in enumerate(dihedrals):
@@ -725,14 +785,15 @@ class ThreeView:
             sheet.dimension(ends[0], ends[1], at, f"{span * 1000:.1f}", "x")
             top.dimensions.append(Dimension(f"{name}: span", mm(span), "mm",
                                             f"Wing '{name}': y extent of the leading edges", "top"))
-            # Chords at the tip on the +y side (the sheet's left), the root's further out
+            # The tip chord beyond the tip on the +y side (the sheet's left), the root chord beyond the other side's
             side_sign = 1.0 if le[tip, 1] >= 0 else -1.0
-            x_line = top([0, side_sign * y_tip, 0])[0] - side_sign * 6.0
-            extra_root = _CHAR * len(f"{float(wing.xsecs[tip].chord) * 1000:.1f} tip") + 5.0
-            for j, which, extra in [(tip, "tip", 0.0), (int(onp.argmin(onp.abs(le[:, 1]))), "root", extra_root)]:
+            y_far = -y_tip if wing.symmetric else y_other
+            for j, which, y_line in [(tip, "tip", side_sign * y_tip), (int(onp.argmin(onp.abs(le[:, 1]))), "root",
+                                                                       side_sign * y_far)]:
                 chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
                 a, b = top(le[j] * onp.array([1, side_sign, 1])), top(te[j] * onp.array([1, side_sign, 1]))
-                sheet.dimension(a, b, x_line - side_sign * extra, f"{chord * 1000:.1f} {which}", "y")
+                x_line = top([0, y_line, 0])[0] + (6.0 if which == "root" else -6.0) * side_sign
+                sheet.dimension(a, b, x_line, f"{chord * 1000:.1f} {which}", "y")
                 top.dimensions.append(Dimension(f"{name}: {which} chord", mm(chord), "mm",
                                                 f"Wing '{name}'.xsecs[{j}].chord", "top"))
             # The MAC: drawn at its station, its station dimensioned from the plane of symmetry
@@ -741,14 +802,17 @@ class ThreeView:
             ends_mac = top(onp.array([mac_le, mac_le + mac * onp.array([1.0, 0, 0])]))
             sheet.line(ends_mac, color=_INK, lw=_THIN, zorder=16, ls=(0, (8, 2, 1, 2)))
             sheet.text(ends_mac[1] + onp.array([0, 1.5]), f"MAC {mac * 1000:.1f}", ha="center", va="bottom", size=6)
-            base = top([lo[0], 0, 0])[1] - 6.0 - 7.0 * i
+            # Just ahead of the wing, but for the front wing, below the whole view (ahead of the nose)
+            front_wing = all(le[:, 0].min() <= w._compute_points(0.0)[:, 0].min() for w in flat)
+            base = top([lo[0], 0, 0])[1] - 7.0 if front_wing else top([le[:, 0].min(), 0, 0])[1] - 6.0
             y_root = 0.0 if wing.symmetric else float(le[int(onp.argmin(onp.abs(le[:, 1]))), 1])
             sheet.dimension(top([mac_le[0], y_root, 0]), top([mac_le[0], mac_le[1], 0]), base,
-                            f"{abs(mac_le[1] - y_root) * 1000:.1f} MAC", "x")
+                            f"{abs(mac_le[1] - y_root) * 1000:.1f} {name} MAC", "x")
             top.dimensions.append(Dimension(f"{name}: MAC station", mm(abs(mac_le[1] - y_root)), "mm",
                                             f"Wing '{name}': y of the MAC from its root", "top"))
 
         ### Front view: dihedral of each panel, at its inboard leading edge, on the right wing (the sheet's left)
+        taken: list[tuple[float, float, float, float]] = []
         for wing in flat:
             name = wing.name or "Wing"
             le = wing._compute_points(0.0)
@@ -764,7 +828,7 @@ class ThreeView:
                 to = float(onp.degrees(onp.arctan2(direction[1], direction[0])))
                 start = 180.0 if direction[0] < 0 else 0.0
                 radius = min(18.0, 0.6 * float(onp.linalg.norm(direction)))
-                sheet.angle(vertex, radius, start, to, f"{d:.2f}°")
+                sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken)
                 front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                   f"Wing '{name}': xsecs {i} to {i + 1}, leading edges", "front"))
 
@@ -779,6 +843,12 @@ class ThreeView:
             name = wing.name or "Wing"
             le, te = wing._compute_points(0.0), wing._compute_points(1.0)
             z_top = side(hi)[1]
+            root, tip = int(onp.argmin(le[:, 2])), int(onp.argmax(le[:, 2]))
+            height = float(le[tip, 2] - le[root, 2])
+            x_line = side([le[:, 0].min(), 0, 0])[0] - 6.0
+            sheet.dimension(side(le[root]), side(le[tip]), x_line, f"{height * 1000:.1f} span", "y")
+            side.dimensions.append(Dimension(f"{name}: span", mm(height), "mm",
+                                             f"Wing '{name}': z extent of the leading edges", "side"))
             for j, which, extra in [(int(onp.argmax(le[:, 2])), "tip", 0.0), (int(onp.argmin(le[:, 2])), "root", 7.0)]:
                 chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
                 sheet.dimension(side(le[j]), side(te[j]), z_top + 6.0 + extra + 14.0 * i,

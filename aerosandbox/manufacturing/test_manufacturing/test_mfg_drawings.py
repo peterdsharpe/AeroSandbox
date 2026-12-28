@@ -66,9 +66,13 @@ def test_one_to_one_is_exact(tmp_path):
 def test_dimensions_equal_the_geometry(make):
     airplane = make()
     view = mfg.ThreeView(airplane)
-    view.draw().close()
+    sheet = view.draw()
+    texts = " | ".join(t.get_text() for t in sheet.ax.texts)
+    sheet.close()
     found = {d.name: d for d in view.dimensions}
     assert len(found) == len(view.dimensions), "Each dimension once"
+    for d in view.dimensions:  # As written on the sheet
+        assert (f"{d.value:.1f}" if d.unit == "mm" else f"{d.value:.2f}") in texts, d
     for wing in airplane.wings:
         name = wing.name
         le = onp.array([x.xyz_le for x in wing.xsecs])
@@ -77,10 +81,13 @@ def test_dimensions_equal_the_geometry(make):
         assert found[f"{name}: MAC"].value == pytest.approx(wing.mean_aerodynamic_chord() * 1000, abs=0.05)
         assert found[f"{name}: MAC leading edge x"].value == pytest.approx(
             wing.aerodynamic_center(chord_fraction=0)[0] * 1000, abs=0.05)
-        assert found[f"{name}: incidence root"].value == pytest.approx(wing.xsecs[0].twist_deg, abs=0.005)
-        assert found[f"{name}: incidence tip"].value == pytest.approx(wing.xsecs[-1].twist_deg, abs=0.005)
+        for i, xsec in enumerate(wing.xsecs):
+            assert found[f"{name}: incidence {i}"].value == pytest.approx(xsec.twist_deg, abs=0.005)
         if name == "Fin":
             assert found["Fin: root chord"].view == "side"
+            assert found["Fin: span"].view == "side"
+            assert found["Fin: span"].value == pytest.approx((le[-1, 2] - le[0, 2]) * 1000, abs=0.05)
+            assert "Fin: dihedral 0" not in found
             continue
         assert found[f"{name}: span"].value == pytest.approx(2 * onp.abs(le[:, 1]).max() * 1000, abs=0.05)
         if all(x.twist_deg == 0 for x in wing.xsecs):  # Else the quarter-chord points' y differ from the edges'
@@ -93,6 +100,22 @@ def test_dimensions_equal_the_geometry(make):
     if make is _v_tail_airplane:
         assert found["V-tail: dihedral 0"].value == pytest.approx(onp.degrees(onp.arctan2(0.17, 0.2)), abs=0.005)
         assert found["Wing: dihedral 1"].unit == "deg"
+        assert found["V-tail: span"].view == "top"
+
+
+def test_steep_v_tail_has_span_and_dihedral():
+    """A symmetric tail at 50 degrees is no fin: its span is in the top view, its dihedral in the front view."""
+    airplane = _v_tail_airplane()
+    tail = airplane.wings[1]
+    airplane.wings = [airplane.wings[0], asb.Wing(name="V-tail", symmetric=True, xsecs=[
+        tail.xsecs[0], asb.WingXSec(xyz_le=[1.0, 0.15, 0.02 + 0.15 * onp.tan(onp.radians(50))], chord=0.08,
+                                    airfoil=tail.xsecs[0].airfoil)])]
+    view = mfg.ThreeView(airplane)
+    view.draw().close()
+    found = {d.name: d for d in view.dimensions}
+    assert found["V-tail: span"].value == pytest.approx(300.0) and found["V-tail: span"].view == "top"
+    assert found["V-tail: dihedral 0"].value == pytest.approx(50.0, abs=0.005)
+    assert found["V-tail: dihedral 0"].view == "front"
 
 
 def test_cg_and_static_margin():
@@ -137,6 +160,10 @@ def test_package_pages_and_title_block(tmp_path):
     assert block.software.startswith("AeroSandbox ") and re.fullmatch(r"\d{4}-\d\d-\d\d", block.date)
     texts = {t.get_text() for t in sheets[0].ax.texts}
     assert {"Test glider", "SHEET 1 OF 2", "DESIGN abc123", f"SCALE {block.scale}"} <= texts
+    sheet = mfg.Sheet(design_id="")  # Outside a git repository: no DESIGN field
+    sheet._draw_title_block()
+    assert not any(t.get_text().startswith("DESIGN") for t in sheet.ax.texts)
+    sheet.close()
     assert package.sheets[1].title_block.sheet == 2
     assert sheets[0].size == (431.8, 279.4) and package.sheets[1].size == (297.0, 210.0)
     package.close()
