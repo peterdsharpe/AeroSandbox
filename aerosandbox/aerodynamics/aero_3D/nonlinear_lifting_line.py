@@ -590,11 +590,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                     "rounded wing tips that curve back. `LiftingLine` finds a solution more often. `VortexLatticeMethod`\n"
                     "always has a solution, but does not include stall or profile drag."
                 ) from e
-            self.vortex_strengths = self.sol(vortex_strengths)
-            self.CLs = self.sol(CLs)
-            self.CDs = self.sol(CDs)
-            self.CMs = self.sol(CMs)
-            self.alphas_deg = self.sol(alphas)
+            (self.vortex_strengths, self.CLs, self.CDs, self.CMs, self.alphas_deg, V_perpendicular, residuals) = self.sol(
+                [vortex_strengths, CLs, CDs, CMs, alphas, V_perpendicular, residuals]
+            )  # One evaluation for all of them
+            CDs, CMs = self.CDs, self.CMs
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -645,12 +644,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         # Calculate total forces and moments
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)
         moment_inviscid_geometry = np.sum(moments_inviscid_geometry, axis=0)
-
-        if self.solve:
-            CDs = self.sol(CDs)
-            CMs = self.sol(CMs)
-            V_perpendicular = self.sol(V_perpendicular)
-            residuals = self.sol(residuals)
 
         if self.verbose:
             print("Calculating profile forces and moments...")
