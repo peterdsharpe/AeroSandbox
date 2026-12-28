@@ -19,6 +19,7 @@ from aerosandbox.numpy._dispatch import hold, varies_in_batch
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 from aerosandbox.geometry._signed_distance import _cross
 import copy
+import functools
 import threading
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 
@@ -2484,26 +2485,40 @@ class Wing(AeroSandboxObject):
         """
         The points (x/c, z/c) of the airfoils that the skin joins, an array (point, 2) for each cross-section, which
         correspond from one cross-section to the next, as the straight loft joins them: those of the airfoils, or if
-        these differ, the airfoils resampled. Kept while they are numbers (see `_cached()`).
+        their x/c differ, the airfoils at the same x/c (see `_joined_outlines()`), by one formula in every library.
+        Kept while they are numbers (see `_cached()`).
         """
 
-        def points_of(airfoil: Airfoil, resample: bool) -> np.ndarray:
+        def points_of(airfoil: Airfoil) -> np.ndarray:
             def compute():
-                coordinates = (_resample_airfoil(airfoil) if resample else airfoil).coordinates
+                coordinates = airfoil.coordinates
                 if coordinates is None:
                     raise ValueError(f"The airfoil '{airfoil.name}' of the wing '{self.name}' has no coordinates.")
                 return coordinates
 
             key = _airfoil_key(airfoil)
-            return _cached(None if key is None else ("points", key, resample), compute)
+            return _cached(None if key is None else ("points", key), compute)
 
         airfoils = [xsec.airfoil for xsec in self.xsecs]
-        if all(airfoil is airfoils[0] for airfoil in airfoils):  # (Its points once)
-            return [points_of(airfoils[0], False)] * len(airfoils)
-        coordinates = [points_of(airfoil, False) for airfoil in airfoils]
-        if np.is_number(coordinates) and all(np.array_equal(c, coordinates[0]) for c in coordinates):
-            return coordinates
-        return [points_of(airfoil, True) for airfoil in airfoils]  # The points of different airfoils must correspond
+        keys = [_airfoil_key(airfoil) for airfoil in airfoils]
+        if all(airfoil is airfoils[0] for airfoil in airfoils) or (keys[0] is not None and keys.count(keys[0]) == len(keys)):
+            return [points_of(airfoils[0])] * len(airfoils)  # (Its points once)
+        coordinates = [points_of(airfoil) for airfoil in airfoils]
+        xs = [  # A Kulfan airfoil's x/c are a fixed sampling: numbers in every library
+            _cached(("Kulfan x/c",), lambda: KulfanAirfoil("naca0012").coordinates[:, 0]) if isinstance(airfoil, KulfanAirfoil)
+            else c[:, 0]
+            for airfoil, c in zip(airfoils, coordinates)
+        ]
+        if any(key is None for key in keys):
+            return _joined_outlines(coordinates, xs)
+        joined: list = []  # Kept, each, so that the moments of their blends are kept too (see `_blended_moments()`)
+
+        def outline(k: int):
+            if not joined:
+                joined.extend(_joined_outlines(coordinates, xs))
+            return joined[k]
+
+        return [_cached(("joined", tuple(keys), k), functools.partial(outline, k)) for k in range(len(airfoils))]
 
     def _skin_outlines(self, cut: bool = True) -> tuple[np.ndarray, tuple]:
         """
@@ -3169,43 +3184,44 @@ class _AirfoilOfLoft(Airfoil):
         )
 
 
-def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:
+def _joined_outlines(coordinates: list, xs: list) -> list:
     """
-    Return an airfoil with a given number of points, cosine-spaced along each side.
-
-    Unlike `Airfoil.repanel()`, which fits splines to smooth airfoils, this always keeps the edges
-    between the points straight.
-
-    Parameters
-    ----------
-    airfoil : Airfoil
-        The airfoil to resample.
-    n_points_per_side : int
-        Number of points on each of the upper and lower surfaces.
-
-    Returns
-    -------
-    Airfoil
-        The resampled airfoil.
+    The points (point, 2) of airfoils, so that they correspond: on each side (upper and lower, from the point of the
+    smallest x/c), each airfoil at the x/c of the airfoil with the most points on that side (the first if tied), by
+    linear interpolation, constant beyond its ends. An airfoil whose x/c on a side are those keeps its own points there,
+    to the bit, which interpolation at its own points would give as well: so airfoils of the same sampling (NACA, Kulfan)
+    are joined point by point, and others never by their indices alone. `xs`: the x/c of each airfoil (numbers where
+    known).
     """
-    if isinstance(airfoil, KulfanAirfoil):  # Has no points, and may be symbolic
-        return airfoil.repanel(n_points_per_side=n_points_per_side)
-
-    sides = []
-    for side in [airfoil.upper_coordinates(), airfoil.lower_coordinates()]:
-        lengths = np.linalg.norm(np.diff(side, axis=0), axis=1)
-        distances = np.concatenate([[0], np.cumsum(lengths)])
-        new_distances = np.cosspace(0, distances[-1], n_points_per_side)
-        sides.append(
-            np.stack(
-                [np.interp(new_distances, distances, side[:, i]) for i in range(2)],
-                axis=1,
-            )
-        )
-    # Both sides contain the leading edge
-    return Airfoil(
-        name=airfoil.name, coordinates=np.concatenate([sides[0], sides[1][1:]])
-    )
+    sides: list[list] = [[], []]  # Of each airfoil: (x, z) of its upper side, from the leading edge, and of its lower
+    for c, x in zip(coordinates, xs):
+        if np.is_number(x):
+            le = int(onp.argmin(x))
+        else:
+            le = np.known_value(np.argmin(x))
+            if le is None:
+                raise NotImplementedError(
+                    "The leading edges of different airfoils whose x/c are unknowns or traced (as by `jax.jit()`) must be "
+                    "known, to join their points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one "
+                    "airfoil for all cross-sections."
+                )
+            le = int(le)
+        sides[0].append((np.flip(x[: le + 1], axis=0), np.flip(c[: le + 1, 1], axis=0)))
+        sides[1].append((x[le:], c[le:, 1]))
+    joined: list[list] = [[], []]
+    for side, parts in enumerate(sides):
+        counts = [onp.shape(x)[0] for x, _ in parts]
+        x_at, _ = parts[counts.index(max(counts))]
+        for x, z in parts:
+            if x is x_at or (
+                np.is_number(x) and np.is_number(x_at) and onp.shape(x) == onp.shape(x_at) and onp.array_equal(x, x_at)
+            ):
+                joined[side].append(np.stack([x, z], axis=1))
+            else:
+                if np.is_number(x):  # Steps back in x (as near some noses) are held at their highest x
+                    x = onp.maximum.accumulate(x)
+                joined[side].append(np.stack([x_at, np.interp(x_at, x, z)], axis=1))
+    return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
 
 
 class WingXSec(AeroSandboxObject):
