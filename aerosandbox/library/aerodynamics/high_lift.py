@@ -175,7 +175,8 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
         _, above, _, _ = _level(np.where(is_high, dy - high, 0), high, high - dy_points[-2])
     columns = range(len(ln_Re_points))
     # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
-    at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, dy * onp.ones(len(columns)), ln_Re_points)
+    # (`np.asarray()` makes a tensor of PyTorch an array of this library, which NumPy's arrays multiply)
+    at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, np.asarray(dy) * onp.ones(len(columns)), ln_Re_points)
     values = [at_points[k] for k in columns]
     derivatives = [
         _plus(
@@ -592,10 +593,13 @@ _BEYOND = {
     # Below 0 deg (flaps up): -0.074 to +0.088.
     "plain flap large": ((_linear, _linear), (_level, _linear)),
     # A split flap's lift per degree vanishes with its chord: the cubic from 0.1 to 0 at a chord of 0, one interval on,
-    # positive between (it is where 3 v >= 0.1 s, at least 0.39 >= 0.07). Above 0.4: -0.078 to +0.044 at 0.5, on as on the
-    # chart. Below 5 deg, on as on the chart, to 0.42-0.70 at 0 deg (thin-airfoil theory: 0.40-0.75); the lift itself
-    # vanishes with the deflection. Above 75 deg, down to -0.008.
-    "split flap": ((_to(0), _linear), (_linear, _level)),
+    # positive between (it is where 3 v >= 0.1 s, at least 0.39 >= 0.07). Above 0.4 it levels off: the data rise with the
+    # chord at every deflection, but the spline's slope at 0.4 is below zero from 70 deg (-0.15 at 70, -0.39 at 75: it
+    # overshoots between 0.3 and 0.4, so the lift falls with the chord there inside the chart already), and straight on,
+    # a bigger flap would lose lift (0.26 at 0.4 to 0.10 at 0.8, 75 deg). Levelling, any fall stops at 0.5: against the
+    # held edge, -0.039 (5 deg, where the slope is -0.78) to +0.022, and -0.020 at 75 deg. Below 5 deg, on as on the chart, to 0.42-0.70 at 0 deg (thin-airfoil theory:
+    # 0.40-0.75); the lift itself vanishes with the deflection. Above 75 deg, down to -0.008.
+    "split flap": ((_to(0), _level), (_linear, _level)),
     # Below 0.1 (the vane of a double-slotted flap), on as on the chart: -0.036 to +0.002 at 0.025. Above 0.55 (the chart
     # does not change from 0.4, but its spline ends at slope -0.23): -0.021 to -0.007. Below 15 deg, on as on the chart:
     # -0.0015 to -0.0076 per 5 deg. Above 70 deg: -0.028 to +0.015.

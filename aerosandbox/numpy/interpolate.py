@@ -265,7 +265,6 @@ def interpn(
             f"The shape of `values` should be {tuple(len(axis) for axis in points)}."
         )
     trailing = values.shape[len(points) :]
-    outputs = math.prod(trailing)
 
     ### Find the points in `xi`, whose shape should be (..., n_dimensions)
     n_dimensions = len(points)
@@ -301,12 +300,16 @@ def interpn(
             raise ValueError("One of the requested xi is out of bounds")
 
     ### Do the interpolation. Splines hold their value outside of the table, but linear interpolation extrapolates.
-    table = (
-        tuple(axis.tobytes() for axis in points),
-        _onp.reshape(values, values.shape[: len(points)] + (outputs,)).tobytes(order="F"),
-        _DEGREES[method],
-    ) + ((outputs,) if outputs > 1 else ())
-    result = _interpolate(_onp.clip(xi, lower, upper) if method == "bspline" else xi, *table)
+    axes = tuple(axis.tobytes() for axis in points)
+    xi = _onp.clip(xi, lower, upper) if method == "bspline" else xi
+    if not trailing:  # One value at each point: the table's bytes and steps as they always were
+        result = _interpolate(xi, axes, values.tobytes(order="F"), _DEGREES[method])
+        if fill_value is not None:
+            result = _onp.where(is_outside, fill_value, result)
+        return _onp.reshape(result, shape)[()]
+    outputs = math.prod(trailing)
+    table = values.reshape(values.shape[: len(points)] + (outputs,)).tobytes(order="F")
+    result = _interpolate(xi, axes, table, _DEGREES[method], *((outputs,) if outputs > 1 else ()))
     if fill_value is not None:
         result = _onp.where(_onp.reshape(is_outside, (-1,) + (1,) * (outputs > 1)), fill_value, result)
     return _onp.reshape(result, shape + trailing)[()]

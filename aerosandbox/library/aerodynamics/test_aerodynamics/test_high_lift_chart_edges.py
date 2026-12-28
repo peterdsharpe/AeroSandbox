@@ -97,6 +97,19 @@ def test_slotted_flap_is_C1_at_15_degrees():
     assert below == pytest.approx(above, rel=1e-3, abs=1e-4)
 
 
+def test_reynolds_correction_takes_a_tensor_of_pytorch():
+    """A scalar tensor with derivatives (before, NumPy's ones asked it for its values)."""
+    torch = pytest.importorskip("torch")
+    for dy in (2.7, 4.5):  # Not at a knot of dy, where the curvature jumps
+        x = torch.tensor(dy, dtype=torch.float64, requires_grad=True)
+        result = hl._reynolds_correction(x, 1e7)
+        (slope,) = torch.autograd.grad(result, x)
+        h = 1e-6
+        assert float(result) == pytest.approx(float(hl._reynolds_correction(dy, 1e7)), rel=1e-14)
+        difference = (hl._reynolds_correction(dy + h, 1e7) - hl._reynolds_correction(dy - h, 1e7)) / (2 * h)
+        assert float(slope) == pytest.approx(float(difference), rel=1e-6, abs=1e-8)
+
+
 def test_aspect_ratio_factor_is_C1_at_8_and_goes_to_1():
     alphas = -hl._lift_of_thin_airfoil(onp.array([0.1, 0.2, 0.3, 0.4])) / (2 * onp.pi)
 
@@ -111,7 +124,21 @@ def test_aspect_ratio_factor_is_C1_at_8_and_goes_to_1():
 
 
 def test_charts_are_unchanged_inside():
-    """On a grid inside each chart, the same values to the last bit as the spline without continuations."""
+    """
+    On a grid inside each chart, the values of SciPy's not-a-knot cubic spline through it (7b33f6f5's look-up, which held
+    the edges), to the last bit; and to rounding where a point beyond an edge in the same vector sends all of them
+    through the stacked look-up of the continuations.
+    """
+    from scipy.interpolate import NdBSpline, make_interp_spline
+
+    def scipy_spline(points, values):
+        knots, coefficients = [], onp.asarray(values, float)
+        for i, axis in enumerate(points):
+            spline = make_interp_spline(onp.asarray(axis, float), coefficients, k=3, axis=i)
+            knots.append(spline.t)
+            coefficients = onp.moveaxis(spline.c, 0, i)
+        return NdBSpline(tuple(knots), coefficients, 3)
+
     charts = [
         (hl._BASE_POINTS, hl._BASE, "base"),
         (hl._CAMBER_POINTS, hl._CAMBER, "camber"),
@@ -131,8 +158,12 @@ def test_charts_are_unchanged_inside():
         grid = [m.ravel() for m in onp.meshgrid(*[onp.linspace(p[0], p[-1], 9) for p in points], indexing="ij")]
         beyond = hl._BEYOND[name] if name and len(points) > 1 else (hl._BEYOND[name],) if name else None
         looked_up = hl._look_up(points, values, *grid, beyond=beyond)
-        spline = np.interpn(points, values, onp.stack(grid, axis=1), method="bspline")
-        assert onp.array_equal(looked_up, spline), name
+        reference = scipy_spline(points, values)(onp.stack(grid, axis=1))
+        assert onp.array_equal(looked_up, reference), name
+        with_one_beyond = hl._look_up(
+            points, values, *[onp.append(g, p[-1] + 1) for g, p in zip(grid, points)], beyond=beyond
+        )
+        assert with_one_beyond[:-1] == pytest.approx(reference, rel=1e-13, abs=1e-14), name
 
 
 @pytest.mark.parametrize("library", ["opti", "torch"])
