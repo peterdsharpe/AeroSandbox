@@ -932,6 +932,53 @@ def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
     assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
 
 
+@pytest.mark.parametrize(
+    "washout, alpha_deg, vlm",
+    [(True, 4, 0.5181), (True, 6, 0.5766), (False, 4, 0.7055)],
+)
+def test_span_efficiency_of_a_wing_with_a_narrow_waist_and_washout(washout, alpha_deg, vlm):
+    """
+    Compares e = CL^2 / (pi AR CDi) with a converged vortex lattice, on the planform of an optimized glider wing
+    (Feather, 2026-12-27): its chords narrow from 32 cm at the root to 2 cm at 80% of the half span, then widen to 4 cm at
+    the tip, with 6.6 deg of washout. The sections' lift is exactly 2 pi (alpha - alpha_0), alpha_0 by thin-airfoil theory
+    of the camber line that the vortex lattice takes, so both have the same section. A span efficiency of aspect ratio,
+    taper and sweep alone (Nita and Scholz) gives 0.86 for both wings, as AeroBuildup did before its loads took their
+    spanwise shape. The vortex lattice's e moves by under 0.05% from 24 x 12 to 40 x 16 panels per section (the
+    values here); AeroBuildup is within 4% of it here, at lifts of 0.38 to 0.55. At alpha = 2 deg (CL 0.21), where the
+    washout's own drag is most of the induced drag, it is 6.5% above (0.4168 against 0.3914).
+    """
+
+    class LinearAirfoil(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            theta = np.linspace(0, np.pi, 4001)
+            z = self.local_camber(x_over_c=(1 - np.cos(theta)) / 2)
+            slope = np.gradient(z, theta)[1:-1] / (np.sin(theta[1:-1]) / 2)  # dz/dx
+            alpha_0 = -np.trapezoid(slope * (np.cos(theta[1:-1]) - 1), theta[1:-1]) / np.pi
+            CL = 2 * np.pi * (np.radians(alpha_deg) - alpha_0)
+            return {"CL": CL, "CD": 0 * CL, "CM": 0 * CL}
+
+    # Half-span position along the 10 deg dihedral [m], chord [m] and twist [deg] at the planform's breaks
+    stations = [(0, 0.321, 0), (0.301, 0.229, -1.3), (0.573, 0.113, -3.07), (0.788, 0.021, -5.33), (0.926, 0.018, -6.57), (0.974, 0.038, -6.29)]
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0.25 * (0.321 - chord), s * np.cosd(10), s * np.sind(10)],
+                chord=chord,
+                twist_deg=twist if washout else 0,
+                airfoil=LinearAirfoil("naca2412"),
+            )
+            for s, chord, twist in stations
+        ],
+    )  # fmt: skip
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=alpha_deg)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
+    e = aero["CL"] ** 2 / (np.pi * wing.aspect_ratio() * CDi)
+    assert e == pytest.approx(vlm, rel=0.05)
+
+
 def test_optimal_taper():
     """
     Finds the chords with the least drag at the same lift, span and area, from equal chords. Hoerner gives a taper ratio
