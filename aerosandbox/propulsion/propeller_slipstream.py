@@ -501,10 +501,6 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: ArrayLi
     q_far = [np.arctan2(1 + 0 * far, far)]
     q_far.extend(scan(from_ratios, q_far[0], (gs, list(range(1, order + 1))))[1])
     weight = _step((lam - lam_lower) / (lam_upper - lam_lower))  # Of Miller's
-
-    def blend(q_near_n, q_far_n):
-        return q_near_n + weight * (q_far_n - q_near_n)
-
     by_one_plus = 1 / (1 + lam**2)
 
     ##### The P_n(mu), upwards, which is stable for |mu| <= 1, and the slopes of the even ones, P_2k' = P_(2k-2)' + (4 k - 1)
@@ -524,13 +520,14 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: ArrayLi
 
     ##### The sums over the even orders 2k, with dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2), and dq_0 /
     # dlambda = -1 / (1 + lambda^2)
-    def add_order(sums, step):
+    def add_order(sums, step):  # With q_n blended from both, by Miller's weight
         A, P_2k, dP_k, q_near_odd, q_far_odd, q_near_even, q_far_even, k = step
-        q_2k = blend(q_near_even, q_far_even)
-        dq_2k = (2 * k * by_one_plus) * (lam * q_2k - blend(q_near_odd, q_far_odd))
+        q_2k = q_near_even + weight * (q_far_even - q_near_even)
+        dq_2k = (2 * k * by_one_plus) * (lam * q_2k - (q_near_odd + weight * (q_far_odd - q_near_odd)))
         return (sums[0] + A * P_2k * dq_2k, sums[1] + A * dP_k * q_2k), None
 
-    first = (coefficients[0] * P[0] * -by_one_plus, coefficients[0] * dP[0] * blend(q_near[0], q_far[0]))
+    q_0 = q_near[0] + weight * (q_far[0] - q_near[0])
+    first = (coefficients[0] * P[0] * -by_one_plus, coefficients[0] * dP[0] * q_0)
     orders = (q_near[1::2], q_far[1::2], q_near[2::2], q_far[2::2], list(range(1, order // 2 + 1)))
     by_lambda, by_mu = scan(add_order, first, (list(coefficients[1:]), P[2::2], dP[1:], *orders))[0]
     d = lam**2 + mu**2  # Positive, as s is
