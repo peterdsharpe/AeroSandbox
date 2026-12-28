@@ -25,19 +25,20 @@ HEXAGON = asb.Airfoil(
 CHORD = 0.2
 
 
-def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD)):
+def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0, tabs=None):
     """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
     surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
     span = 0.5
     cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
     structure = mfg.WingStructure(name="Wing structure", items=items if items is not None else [
-        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), cap, mfg.ShearWeb(THIN),
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5], tabs=tabs), cap, mfg.ShearWeb(THIN),
         mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
         mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
     ])  # fmt: skip
     wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
         asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=airfoil, control_surfaces=surfaces),
-        asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, 0], chord=chords[1], twist_deg=twist_deg,
+        asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, span * onp.tan(onp.radians(dihedral_deg))],
+                     chord=chords[1], twist_deg=twist_deg,
                      airfoil=airfoil),
     ])  # fmt: skip
     stab = asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
@@ -51,10 +52,22 @@ def _of(findings, name):
     return [f for f in findings if f.check == name]
 
 
-@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted"])
+@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35", "jig tabs", "cap at the D-box's end"])
 def test_check_passes_a_clean_glider(shape):
     if shape == "hexagon":
         airplane = _glider()
+    elif shape.startswith("swept"):  # Its webs, caps, edge stock and spars meet the ribs at an angle
+        airplane = _glider(sweep_deg=float(shape.split()[1]))
+    elif shape == "V-tail 35":
+        airplane = _glider(dihedral_deg=35)
+    elif shape == "jig tabs":  # Tabs 12 to 20 mm down to the board, through the D-box and the film, which come later
+        airplane = _glider(tabs=mfg.JigTabs(datum_z=-0.02))
+    elif shape == "cap at the D-box's end":  # It sits on the D-box, a gap of its thickness aft (the drawings' glider)
+        items = [mfg.Ribs(onp.linspace(0, 1, 7), BALSA, tabs=mfg.JigTabs(-0.02, x_over_c=(0.4, 0.8))),
+                 mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]), mfg.ShearWeb(THIN),
+                 mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+                 mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30)]  # fmt: skip
+        airplane = _glider(items=items)
     else:
         airplane = _glider(airfoil=asb.Airfoil("naca2412"), sweep_deg=3, twist_deg=-2, chords=(0.2, 0.14))
     findings = mfg.check(airplane)
@@ -116,6 +129,66 @@ def test_check_rib_moved_out_of_the_skin():
     assert [f.amount for f in found] == pytest.approx([1.0, 1.0], rel=1e-9) and found[0].unit == "mm"
 
 
+def test_check_jig_tabs_only_are_out_of_the_skin():
+    """A rib's jig tabs stand down to the board, so their own outline is not checked; the rest of the rib is: a rib with
+    tabs moved 1 mm up out of its flat top is found by 1 mm."""
+    import types
+    from typing import Any, cast
+
+    from aerosandbox.manufacturing.checks import _off_tabs, _outside_of_sections, _planar_rings
+
+    tabs = mfg.JigTabs(datum_z=-0.02, x_over_c=(0.5, 0.65))  # On the tail, between the web and the hinge
+    airplane = _glider(tabs=tabs)
+    wing = airplane.wings[0]
+    rib = next(v for v in airplane.volumes if v.name == "rib 3 tail")
+    up = 1e-3 * onp.asarray(rib._axes)[:, 1]  # Up, in its plane
+    moved: Any = cast(Any, types.SimpleNamespace(shape=rib.shape, _xyz=onp.asarray(rib._xyz) + up, _axes=rib._axes))
+    rings = _planar_rings(rib)
+    moved_rings = _planar_rings(moved)
+    assert rings is not None and moved_rings is not None
+    assert (_outside_of_sections(wing, rings) or 0) > 0.01  # Its tab, 12 mm below the wing
+    assert (_outside_of_sections(wing, rings, _off_tabs(rib, wing, [tabs])) or 0) <= 1e-5
+    found = _outside_of_sections(wing, moved_rings, _off_tabs(moved, wing, [tabs]))
+    assert found == pytest.approx(1e-3 - FILM.thickness, rel=1e-6)  # Under the film
+
+
+@pytest.mark.parametrize("change, amount", [(-1e-3, -1.0), (5e-3, 5.0)])
+def test_check_jig_tabs_end_on_their_board(monkeypatch, change, amount):
+    """Tabs 1 mm too long (through the board) or 5 mm short (off it): each found by how much [mm]."""
+    from aerosandbox.manufacturing.wing_structure import JigTabs, _Build
+
+    tabs = mfg.JigTabs(datum_z=-0.02)
+    build = _Build._tabs
+
+    def wrong(self, st, given, body, thickness):
+        return build(self, st, JigTabs(given.datum_z + change, given.width, given.x_over_c), body, thickness)
+
+    monkeypatch.setattr(_Build, "_tabs", wrong)
+    found = [f for f in mfg.check(_glider(tabs=tabs)) if "jig tab" in f.what]
+    assert found and all(f.check == "sizing model" for f in found)
+    assert [f.amount for f in found] == pytest.approx([amount] * len(found), abs=1e-6)
+
+
+def test_check_reports_a_mesh_that_is_no_manifold(monkeypatch):
+    """A mesh that manifold3d can't take (it raises) is a finding that names the part, not an error."""
+    pytest.importorskip("manifold3d")
+    import manifold3d
+
+    from aerosandbox.manufacturing import checks
+
+    error = getattr(manifold3d, "ManifoldError", RuntimeError)
+    made = checks._manifold
+
+    def fails(points, faces, shift):
+        if len(points) == 8 and onp.ptp(points[:, 1]) > 0.4:  # A strip along the span: a cap, edge stock
+            raise error("Not manifold")
+        return made(points, faces, shift)
+
+    monkeypatch.setattr(checks, "_manifold", fails)
+    found = [f for f in mfg.check(_glider()) if "not closed" in f.what]
+    assert found and all(f.check == "interference" for f in found) and any("spar cap" in f.part for f in found)
+
+
 def test_check_inside_only_a_wing_s_parts():
     """A fuselage boom of group "spar", outside every wing, is no part of a wing's structure."""
     airplane = _glider()
@@ -155,6 +228,36 @@ def test_check_interference_of_parts_meant_to_touch():
     two = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA), mfg.SparCap(0.4, [mfg.Layer(CARBON)]), next_to])
     caps = [f for f in _of(mfg.check(two), "interference") if f.part.count("spar cap") == 2]
     assert len(caps) == 4 and all(f.amount > 100 for f in caps)  # Upper and lower, and their mirror images [mm^3]
+
+
+def test_check_finds_square_ends_across_the_plane_of_symmetry(monkeypatch):
+    """
+    Cut at their bays' end planes, a glider's caps, edge stock and spars, at 5 degrees of dihedral, pass; with square
+    ends put back, they reach across the plane of symmetry into their mirror images: found.
+    """
+    pytest.importorskip("manifold3d")
+    from aerosandbox.geometry.part_shapes import Sweep
+
+    assert list(mfg.check(_glider(dihedral_deg=5))) == []
+    cut = Sweep.__init__
+    monkeypatch.setattr(Sweep, "__init__", lambda self, *a, start_normal=None, end_normal=None, **k: cut(self, *a, **k))
+    found = _of(mfg.check(_glider(dihedral_deg=5)), "interference")
+    pairs = [f.part.split(" / ") for f in found]
+    across = {a for a, b in pairs if b == a + " (mirror)"}
+    assert {"leading edge 1", "Aileron trailing edge 1", "spar 1.1"} <= across
+
+
+def test_check_finds_a_cap_moved_out_of_a_swept_skin():
+    """At 30 degrees of sweep, the caps' allowance counts only what of their slanted ends points out of the skin: a cap
+    moved 0.5 mm out is found (the allowance of half its size x tan(sweep), 0.87 mm here, hid it)."""
+    airplane = _glider(sweep_deg=30)
+    cap = next(v for v in airplane.volumes if v.name == "spar cap 1 upper layer 1.1")  # Under the film only
+    up = [0, 0, FILM.thickness + 0.5e-3]
+    airplane.parts[0].parts.append(asb.Volume(name="cap moved", shape=cap.shape, stock=CARBON, group="spar_cap",
+                                              frame=_rotation_frame(up, onp.eye(3))))  # fmt: skip
+    found = _of(mfg.check(airplane), "inside the skin")
+    assert [f.part for f in found] == ["cap moved", "cap moved (mirror)"]
+    assert [f.amount for f in found] == pytest.approx([0.5, 0.5], abs=0.01)
 
 
 def test_check_thickness_against_the_stock():
@@ -261,3 +364,31 @@ def test_check_raise_if_any_and_numbers_only():
     airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)], chords=(opti.variable(init_guess=0.2), CHORD))
     with pytest.raises(TypeError, match="sol"):
         mfg.check(airplane)
+
+
+@pytest.mark.parametrize("sweep_deg", [0.0, 30.0])
+def test_check_rib_outlines_have_no_repeated_points(sweep_deg):
+    """The ribs' cuts (unions of the stock's hulls) left points on points, edges of no length, so manifold3d refused a
+    rib moved 1 mm out of place, and `mfg.check()` raised: none is left, and that move is a finding."""
+    for volume in _glider(sweep_deg=sweep_deg, tabs=mfg.JigTabs(datum_z=-0.02)).volumes:
+        if volume.group == "rib":
+            for ring in [volume.shape.outline, *volume.shape.holes]:
+                ring = onp.asarray(ring)
+                assert onp.min(onp.linalg.norm(onp.roll(ring, -1, axis=0) - ring, axis=1)) > 1e-9, volume.name
+
+
+def test_check_rib_moved_up_by_its_structure(monkeypatch):
+    """A structure's own rib 3 tail built 1 mm up (tabs and all): found out of the skin, no error of manifold3d."""
+    import shapely.affinity
+
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    build = _Build._rib_volume
+
+    def moved(self, st, piece, item, name):
+        return build(self, st, shapely.affinity.translate(piece, 0, 1e-3) if name == "rib 3 tail" else piece, item, name)
+
+    monkeypatch.setattr(_Build, "_rib_volume", moved)
+    found = [f for f in mfg.check(_glider(tabs=mfg.JigTabs(datum_z=-0.02))) if f.part.startswith("rib 3 tail")]
+    assert {f.check for f in found} >= {"inside the skin"}
+    assert not [f for f in found if "not closed" in f.what]

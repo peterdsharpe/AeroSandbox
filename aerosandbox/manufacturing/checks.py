@@ -11,6 +11,9 @@ The checks, each a `Finding.check`:
   spline surface thickens, with its size, place and change of volume.
 - "inside the skin": every part of a wing's structure (a `mfg.WingStructure`'s parts, and parts of its kinds hung in a
   wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind.
+  A rib's jig tabs (`mfg.JigTabs`) exist only while it stands on the building board, and come off before covering:
+  they are checked against what is there during the build (the board, the jigs of `mfg.jigs`, other ribs, caps),
+  never against the surface, covers, films or skins.
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
   kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
@@ -40,13 +43,13 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.parts import Volume
     from aerosandbox.geometry.wing import Wing
 
-_INSIDE = 1e-5  # How far a part may reach out of its wing's surface [m], as `WingStructure` states for its kinds
 _SAME = 1e-6  # Sizes closer than this [m] (0.001 mm) are the same (judged: rounding of the B-rep and the cuts)
 _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged: OCC's adaptive integration)
 _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contacts (judged: float32 rounding of the meshes)
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
-_SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay, with square ends
+_SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay
+_COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
@@ -160,16 +163,19 @@ def check(
     _tolerances(wings, surface, tolerance_mm, has_cad, out)
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
     broken = {names[i] for i in invalid}
-    judged = []  # (part, name, its wing) for the check of the skin
+    judged = []  # (part, name, its wing, its structure's jig tabs) for the check of the skin
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
             own = list(structure._placed_volumes())
-            judged += [(v, n, wing) for v, n in zip(own, _names(own)) if n not in broken]
+            tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
+            judged += [(v, n, wing, tabs) for v, n in zip(own, _names(own)) if n not in broken]
             _splits(structure, wing, out)
-    _inside(judged + _in_wings(airplane, good, wings), out)
+            _tab_heights(structure, wing, out)
+    _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
-        _interference(good, wings, out)
+        tabbed = {n: (w, tabs) for v, n, w, tabs in judged if tabs and v.group == "rib"}
+        _interference(good, wings, out, tabbed)
     _stock_sizes(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
@@ -300,45 +306,16 @@ def _pose_axes(frame) -> tuple[onp.ndarray, onp.ndarray]:
     return onp.asarray(pose.xyz, dtype=float), (onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float))
 
 
-def _end_planes(wing: "Wing") -> list[tuple[onp.ndarray, onp.ndarray]]:
-    """The planes of a wing's ends, (point, unit normal): its first and last sections', or y = 0 where its halves meet."""
-    planes = []
-    for f in (0.0, 1.0):
-        origin, axes = _pose_axes(wing.section_at(f)[1])
-        planes.append((origin, axes[:, 1]))
-    if wing.symmetric and abs(planes[0][0][1]) < 1e-9:
-        planes[0] = (planes[0][0], onp.array([0.0, 1.0, 0.0]))
-    return planes
-
-
-def _slope_at_end(point: onp.ndarray, direction: onp.ndarray, planes) -> float:
-    """tan(the angle between `direction` and the normal of the end plane nearest `point`)."""
-    origin, normal = min(planes, key=lambda p: abs(float((point - p[0]) @ p[1])))
-    d = direction / onp.linalg.norm(direction)
-    cosine = min(abs(float(d @ normal)), 1.0)
-    return float(onp.sqrt(max(1 - cosine**2, 0.0)) / max(cosine, 1e-3))
-
-
-def _allowed(volume: "Volume", wing: "Wing", planes, twist: float) -> float:
+def _allowed(volume: "Volume", twist: float) -> float:
     """How far a part of this kind may reach out of its wing's surface [m] (see `mfg.WingStructure`)."""
-    from aerosandbox.geometry.part_shapes import FormedSheet, Sweep
+    from aerosandbox.geometry.part_shapes import Sweep
+    from aerosandbox.manufacturing.wing_structure import _INSIDE, _slant
 
     shape = volume.shape
-    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
-    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
-    flip = onp.array([1.0, -1.0, 1.0]) if wing.symmetric and onp.linalg.det(axes) < 0 else onp.ones(3)
-    if volume.group in _SWEEPS and isinstance(shape, Sweep):
-        path = (xyz + onp.asarray(shape.path, dtype=float) @ axes.T) * flip
+    if volume.group in _SWEEPS and isinstance(shape, Sweep):  # Its cut ends' slant, and within a twisted bay, its twist
         section = onp.atleast_1d(onp.asarray(shape.section, dtype=float))
         half = float(onp.linalg.norm(section) / 2 if len(section) == 2 else section[0] / 2)
-        ends = [_slope_at_end(path[0], path[1] - path[0], planes), _slope_at_end(path[-1], path[-1] - path[-2], planes)]
-        return _INSIDE + half * (max(ends) + twist / 2)
-    if volume.group == "shear_web" and isinstance(shape, FormedSheet):
-        sections = xyz + onp.asarray(shape.sections, dtype=float) @ axes.T
-        sections = sections * flip
-        along = onp.mean(sections[-1] - sections[0], axis=0)
-        ends = [_slope_at_end(onp.mean(s, axis=0), along, planes) for s in (sections[0], sections[-1])]
-        return _INSIDE + shape.thickness / 2 * max(ends)
+        return _INSIDE + _slant(shape, volume.group) + half * twist / 2
     return _INSIDE
 
 
@@ -360,10 +337,11 @@ def _planar_rings(volume: "Volume") -> list[onp.ndarray] | None:
     return [xyz + ring @ axes.T for ring in rings]
 
 
-def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None:
+def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray], kept: onp.ndarray | None = None) -> float | None:
     """
     How far the points of rings, each in one plane, lie outside the wing's exact sections in those planes
-    (`section_at(plane=...)`), measured in the planes [m]; None where a ring is not planar or a plane misses the wing.
+    (`section_at(plane=...)`), measured in the planes [m], of the points that `kept` (one per point of each ring) keeps;
+    None where a ring is not planar or a plane misses the wing.
     """
     import shapely
 
@@ -385,16 +363,124 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None
         section = shapely.Polygon(onp.asarray(polygon.coordinates, dtype=float))
         apart = shapely.distance(shapely.points(uv), section.exterior)
         inside = shapely.contains_xy(section, uv[:, 0], uv[:, 1])
-        worst = max(worst, float(onp.max(onp.where(inside, -apart, apart))))
+        signed = onp.where(inside, -apart, apart)
+        worst = max(worst, float(onp.max(signed if kept is None else onp.where(kept, signed, -onp.inf))))
     return worst
 
 
-def _wing_terms(wing: "Wing") -> tuple[list, float]:
-    """A wing's end planes and its largest twist from one cross-section to the next [rad], for `_allowed()`."""
+def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
+    """
+    The outlines of a rib's jig tabs (`mfg.JigTabs`), as (its `JigTabs`, its x/c, a shapely polygon in the rib's own
+    axes' (x, y)): each tab's strip of the chord, from below the board up to the section's mean line, as
+    `WingStructure` cuts it; [] for other shapes.
+    """
+    import shapely
+
+    from aerosandbox.geometry.part_shapes import Extrusion
+
+    if not isinstance(volume.shape, Extrusion):
+        return []
+    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+    flip = onp.array([1.0, -1.0, 1.0]) if wing.symmetric and xyz[1] * wing._side() < 0 else onp.ones(3)  # A mirror image
+    try:
+        polygon, frame = wing.section_at(plane=(xyz * flip, axes[:, 2] * flip))
+    except ValueError:
+        return []
+    origin, frame_axes = _pose_axes(frame)
+    section = onp.asarray(polygon.coordinates, dtype=float)
+    chord = float(onp.ptp(section[:, 0]))
+    out = []
+    for tab in tabs:
+        for x in tab.x_over_c:
+            u = x * chord
+            cut = shapely.Polygon(section).intersection(shapely.LineString([(u, -1e3), (u, 1e3)]))
+            if cut.is_empty:
+                continue
+            top = (cut.bounds[1] + cut.bounds[3]) / 2
+            w = tab.width / 2 + _SAME
+            corners = onp.array([(u - w, top - 1e3), (u + w, top - 1e3), (u + w, top), (u - w, top)])
+            points = (origin + corners[:, :1] * frame_axes[:, 0] + corners[:, 1:] * frame_axes[:, 2]) * flip
+            out.append((tab, x, shapely.Polygon(((points - xyz) @ axes)[:, :2])))
+    return out
+
+
+def _off_tabs(volume: "Volume", wing: "Wing", tabs: list) -> onp.ndarray | None:
+    """
+    For a rib of a structure with jig tabs, which points of its outline (as in each face's ring of `_planar_rings()`)
+    lie off its tabs (`_tab_outlines()`): a tab stands from the rib down to the building board, out of the surface as
+    it is meant to, so its own outline is not checked; the rest of the rib is. None for other shapes.
+    """
+    import shapely
+
+    outlines = _tab_outlines(volume, wing, tabs)
+    if not outlines:
+        return None
+    outline = onp.asarray(volume.shape.outline, dtype=float)
+    return ~shapely.covers(shapely.union_all([p for _, _, p in outlines]), shapely.points(outline))
+
+
+def _without_tabs(volume: "Volume", wing: "Wing", tabs: list) -> tuple | None:
+    """A rib's mesh without its jig tabs (`_tab_outlines()`), placed as it is; None if it has none."""
+    import shapely
+
+    from aerosandbox.geometry.part_shapes import Extrusion
+
+    outlines = _tab_outlines(volume, wing, tabs)
+    if not outlines:
+        return None
+    shape = volume.shape
+    body = shapely.Polygon(shape.outline, list(shape.holes)).difference(shapely.union_all([p for _, _, p in outlines]))
+    body = max(getattr(body, "geoms", [body]), key=lambda g: g.area)
+    rib = Extrusion(onp.asarray(body.exterior.coords)[:-1], shape.thickness, holes=[onp.asarray(r.coords)[:-1] for r in body.interiors])
+    points, faces = rib.mesh()
+    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+    return xyz + onp.asarray(points) @ axes.T, onp.asarray(faces)[:, ::-1] if onp.linalg.det(axes) < 0 else onp.asarray(faces)
+
+
+def _tab_heights(structure, wing: "Wing", out: list) -> None:
+    """
+    Each jig tab of a structure's ribs ends on its building board: the lowest point of the tab (`_tab_outlines()`) at
+    z = `datum_z` of its wing's axes, to `WingStructure`'s tolerance ("sizing model": its height against the board's).
+    """
+    import shapely
+
+    from aerosandbox.manufacturing.outputs.cad import _names
+    from aerosandbox.manufacturing.wing_structure import _INSIDE
+
+    tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
+    if not tabs:
+        return
+    xyz = onp.zeros(3) if structure._xyz is None else onp.asarray(structure._xyz, dtype=float)
+    axes = onp.eye(3) if structure._axes is None else onp.asarray(structure._axes, dtype=float)
+    own = list(structure._placed_volumes())
+    for volume, name in zip(own, _names(own)):
+        if volume.group != "rib":
+            continue
+        points = onp.asarray(volume.mesh()[0], dtype=float)
+        v_xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+        v_axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+        local = ((points - v_xyz) @ v_axes)[:, :2]
+        flip = onp.array([1.0, -1.0, 1.0]) if volume._mirrored else onp.ones(3)
+        z = ((points * flip - xyz) @ axes)[:, 2]  # In the wing's axes
+        for tab, x, outline in _tab_outlines(volume, wing, tabs):
+            on = shapely.covers(outline, shapely.points(local))
+            if not onp.any(on):
+                continue
+            off = float(onp.min(z[on])) - float(tab.datum_z)
+            if abs(off) > _INSIDE:
+                out.append(Finding(name, "sizing model",
+                                   f"its jig tab at x/c {x:g} ends {1e3 * abs(off):.3f} mm {'above' if off > 0 else 'below'} "
+                                   f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
+
+
+def _twist(wing: "Wing") -> float:
+    """A wing's largest twist from one cross-section to the next [rad], for `_allowed()`."""
     import aerosandbox.numpy as np
 
     twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
-    return _end_planes(wing), float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
+    return float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
 
 
 def _inside(judged: list, out: list) -> None:
@@ -404,23 +490,24 @@ def _inside(judged: list, out: list) -> None:
     stations; other shapes by the wing's signed distance at the points of their meshes.
     """
     by_wing: dict[int, tuple] = {}
-    for volume, name, wing in judged:
-        by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float)))
+    for volume, name, wing, tabs in judged:
+        by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float), tabs))
     for wing, found in by_wing.values():
-        planes, twist = _wing_terms(wing)
+        twist = _twist(wing)
         worst: list[float | None] = []
-        for volume, _, _ in found:
+        for volume, _, _, tabs in found:
             rings = _planar_rings(volume)
-            worst.append(None if rings is None else _outside_of_sections(wing, rings))
+            kept = _off_tabs(volume, wing, tabs) if tabs and volume.group == "rib" else None
+            worst.append(None if rings is None else _outside_of_sections(wing, rings, kept))
         rest = [i for i, w in enumerate(worst) if w is None]  # By the signed distance, in one call
         if rest:
             distances = _distances(wing, onp.concatenate([found[i][2] for i in rest]))
             ends = onp.cumsum([len(found[i][2]) for i in rest])[:-1]
             for i, d in zip(rest, onp.split(distances, ends)):
                 worst[i] = float(onp.max(d))
-        for (volume, name, _), distance in zip(found, worst):
+        for (volume, name, _, _), distance in zip(found, worst):
             assert distance is not None  # Each found above
-            allowed = _allowed(volume, wing, planes, twist)
+            allowed = _allowed(volume, twist)
             if distance > allowed:
                 out.append(Finding(name, "inside the skin",
                                    f"it reaches {1e3 * distance:.3f} mm out of the surface of the wing '{wing.name}' "
@@ -460,7 +547,7 @@ def _reaches(parts: list, points: list, wings: list) -> list[float]:
     for wing in wings:
         skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
         trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
-    terms: dict[int, tuple] = {}
+    terms: dict[int, float] = {}
     out = []
     for (volume, _), p in zip(parts, points):
         if volume.group not in _STRUCTURE:
@@ -468,8 +555,8 @@ def _reaches(parts: list, points: list, wings: list) -> list[float]:
             continue
         k = int(onp.argmin([tree.query(onp.mean(p, axis=0))[0] for tree in trees]))
         if k not in terms:
-            terms[k] = _wing_terms(wings[k])
-        out.append(_allowed(volume, wings[k], *terms[k]))
+            terms[k] = _twist(wings[k])
+        out.append(_allowed(volume, terms[k]))
     return out
 
 
@@ -490,12 +577,14 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
-def _interference(parts: list, wings: list, out: list) -> None:
+def _interference(parts: list, wings: list, out: list, tabbed: dict | None = None) -> None:
     """
     Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
     surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
-    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts.
+    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts. A rib's jig
+    tabs (`tabbed`: its name -> (its wing, the tabs)) come off before it is covered, so against a cover they are not
+    measured (`_without_tabs()`).
     """
     import manifold3d
 
@@ -509,12 +598,27 @@ def _interference(parts: list, wings: list, out: list) -> None:
     for i, j in zip(*onp.nonzero(onp.triu(overlaps, 1))):
         (a, name_a), (b, name_b) = parts[i], parts[j]
         shift = (onp.maximum(low[i], low[j]) + onp.minimum(high[i], high[j])) / 2  # Small numbers for float32
-        ma, mb = _manifold(*meshes[i], shift), _manifold(*meshes[j], shift)
-        if ma.status() != manifold3d.Error.NoError or mb.status() != manifold3d.Error.NoError:
-            which = name_a if ma.status() != manifold3d.Error.NoError else name_b
-            out.append(Finding(which, "interference", f"its mesh is not closed, so its overlaps can't be measured "
-                                                      f"(manifold3d: {ma.status() if which == name_a else mb.status()})", 0.0, "mm^3"))  # fmt: skip
+        mesh_a, mesh_b = meshes[i], meshes[j]
+        for k, (rib, other) in enumerate(((name_a, b), (name_b, a))):
+            if tabbed and rib in tabbed and other.group in _COVERS:
+                bare = _without_tabs(parts[i if k == 0 else j][0], *tabbed[rib])
+                if bare is not None:
+                    mesh_a, mesh_b = (bare, mesh_b) if k == 0 else (mesh_a, bare)
+        made: list[tuple[Any, str | None]] = []
+        for mesh in (mesh_a, mesh_b):
+            try:
+                manifold = _manifold(*mesh, shift)
+                status = manifold.status()
+                made.append((manifold, None if status == manifold3d.Error.NoError else str(status)))
+            except getattr(manifold3d, "ManifoldError", RuntimeError) as error:  # Raised for a mesh that is no manifold
+                made.append((None, f"{type(error).__name__}: {error}"))
+        bad = [(name, problem) for name, (_, problem) in zip((name_a, name_b), made) if problem is not None]
+        if bad:
+            out.append(Finding(bad[0][0], "interference", f"its mesh is not closed, so its overlaps can't be measured "
+                                                          f"(manifold3d: {bad[0][1]})", 0.0, "mm^3"))  # fmt: skip
             continue
+        ma, mb = made[0][0], made[1][0]
+        assert ma is not None and mb is not None
         overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
         depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
         allowed = 1e3 * (_THIN + reach[i] + reach[j])
