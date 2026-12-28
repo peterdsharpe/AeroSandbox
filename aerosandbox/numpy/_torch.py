@@ -817,11 +817,17 @@ def call(path: str, *args, **kwargs):
     return _call(_function_at(path), args, kwargs)
 
 
-@functools.cache
+_names: dict[object, str] = {}
+
+
 def _name_of(function) -> str:
     """Return the name in the tables. Several of NumPy's names can mean the same function, such as `np.concat()`."""
-    is_linalg = "linalg" in getattr(function, "__module__", "")
-    return "linalg." * is_linalg + function.__name__.lstrip("_")
+    # A plain dict, not `functools.cache`: `torch.compile` reads a dict, but it cannot trace `str.lstrip()`
+    name = _names.get(function)
+    if name is None:
+        is_linalg = "linalg" in getattr(function, "__module__", "")
+        name = _names[function] = "linalg." * is_linalg + function.__name__.lstrip("_")
+    return name
 
 
 def _call(function, args, kwargs):
