@@ -1262,12 +1262,11 @@ def _is_linear(column: cas.MX, variables: set[int], n_steps: int = 100) -> bool:
                 kinds[key] = 0
             elif e.is_symbolic():
                 kinds[key] = 1 if key in variables else None
-            elif len(kinds) >= n_steps:
+            elif len(kinds) >= n_steps or not (e.op() in LINEAR or e.op() in (cas.OP_MUL, cas.OP_DIV)):
                 kinds[key] = None
             else:
                 parts = [kind(e.dep(i)) for i in range(e.n_dep())]
-                op = e.op()
-                if None in parts or not (op in LINEAR or (op in (cas.OP_MUL, cas.OP_DIV) and parts[1] == 0) or (op == cas.OP_MUL and parts[0] == 0)):  # fmt: skip
+                if None in parts or (e.op() == cas.OP_MUL and 0 not in parts) or (e.op() == cas.OP_DIV and parts[1] != 0):
                     kinds[key] = None
                 else:
                     kinds[key] = max(parts, default=0)
