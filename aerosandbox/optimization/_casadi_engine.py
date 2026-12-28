@@ -324,7 +324,7 @@ def _known_zeros(x):
 
 def _has_known_zeros(node) -> bool:
     """Return whether the result of a step can have zeros from those of constants: from its arrays, or from numbers."""
-    if any(n in _zeros for n in u.nodes_of(node.args)):
+    if any(n in _zeros for n in (u.nodes_of(node.args) if node.kwargs else node.inputs)):
         return True
     name, args = node.fn.__name__, node.args
     numbers = args[0] if name in u._dispatch.JOINS else args[2:] if node.fn is u.put else args
@@ -836,7 +836,7 @@ def _translate(node, sparse=False):
         if name == "multiply":
             return _product(f, *zip(args, columns), keep=sparse)
         return f(*columns)
-    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
+    if all(0 in _shape(n) for n in (u.nodes_of(args) if kwargs else node.inputs)):  # Such as the sum of no elements
         return None if sparse else _broadcast(node.value)
     if name == "broadcast_to":
         return _broadcast(args[0], shape, sparse)
@@ -926,7 +926,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
         node = queue.popleft()
         if node not in steps and _is_simple(node):
             steps.add(node)
-            queue.extend(u.nodes_of([node.args, node.kwargs]))
+            queue.extend(node.inputs)
 
     depth = cas.SX.get_max_depth()
     cas.SX.set_max_depth(5)  # Also if the same formula was written twice
