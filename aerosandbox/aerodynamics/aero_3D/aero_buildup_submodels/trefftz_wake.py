@@ -130,15 +130,14 @@ def _hat_means(lower: Array, upper: Array, at: Array, nodes: Array) -> Array:
     width = upper - lower
     middle = (lower + upper) / 2
     M = wide(eye[0]) + (tall(middle) - nodes[0]) @ steps[:1]
+    k = np.length(upper)
     if m > 2:
-        widths = wide(_node_widths(nodes)[1:-1])
-
-        def antiderivative(x):
-            return x * _hinge(x, widths) / 2
-
-        means = (antiderivative(tall(upper) - wide(nodes[1:-1])) - antiderivative(tall(lower) - wide(nodes[1:-1]))) / tall(width)
+        x = tall(np.concatenate([upper, lower])) - wide(nodes[1:-1])
+        antiderivative = x * _hinge(x, wide(_node_widths(nodes)[1:-1])) / 2
+        means = (antiderivative[:k] - antiderivative[k:]) / tall(width)
         M = M + means @ (steps[1:] - steps[:-1])
-    slope = (_hat_weights(upper, nodes) - _hat_weights(lower, nodes)) / tall(width)
+    at_ends = _hat_weights(np.concatenate([upper, lower]), nodes)
+    slope = (at_ends[:k] - at_ends[k:]) / tall(width)
     return M + tall(at - middle) * slope
 
 
@@ -182,7 +181,10 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     """
     if are_known_to_be_equal(weight, 0.0):
         return True
-    if np.library_of(weight) == "unsolved":
+    library = np.library_of(weight)
+    if library is None:  # Numbers: what `hold()` decides from them
+        return bool(onp.all(onp.asarray(weight, dtype=float) == 0.0))
+    if library == "unsolved":
         from aerosandbox.numpy import _unsolved
 
         # Only from values that its inputs have: a bare symbol of CasADi has none (NaN), which a step may turn into 0
@@ -511,8 +513,9 @@ class _WingPanels:
             widths = wide(_node_widths(edge_positions)[1:-1])
             beyond, moment = [], []
             for x, sign in ((tall(end), 1), (tall(start), -1)):
-                R = np.concatenate([x - edge_positions[0], _hinge(x - inner, widths), 0 * x], axis=1)
-                Q = np.concatenate([(x - edge_positions[0]) ** 2 / 2, (x - inner) * _hinge(x - inner, widths) / 2, 0 * x], axis=1)
+                hinge = _hinge(x - inner, widths)
+                R = np.concatenate([x - edge_positions[0], hinge, 0 * x], axis=1)
+                Q = np.concatenate([(x - edge_positions[0]) ** 2 / 2, (x - inner) * hinge / 2, 0 * x], axis=1)
                 beyond.append(sign * R)
                 moment.append(sign * Q)
             beyond, moment = beyond[0] + beyond[1], moment[0] + moment[1] + (wide(edge_positions) - section_middle) * (beyond[0] + beyond[1])
@@ -549,10 +552,12 @@ class _WingPanels:
         # (A bridge between two halves joins its vertices' sheets by its weight only, in `_Wake`: here, it is no neighbour.)
         real = D * (onp.arange(n_p) < self.n_real)
         vertex_of, panel_of = onp.nonzero(onp.where(onp.any(real, axis=1, keepdims=True), real, D))  # By vertex, then panel
-        adjacent = onp.split(panel_of, onp.cumsum(onp.bincount(vertex_of, minlength=n_v))[:-1])
-        self.sheet_a = middles[onp.array([a[0] for a in adjacent])]
+        counts = onp.bincount(vertex_of, minlength=n_v)
+        first = onp.cumsum(counts) - counts
+        self.sheet_a = middles[panel_of[first]]
         # The middle of the second panel, or the vertex itself (after the panels' middles)
-        self.sheet_b = np.concatenate([middles, self.vertices])[onp.array([a[1] if len(a) > 1 else n_p + v for v, a in enumerate(adjacent)])]
+        second = onp.where(counts > 1, panel_of[onp.minimum(first + 1, len(panel_of) - 1)], n_p + onp.arange(n_v))
+        self.sheet_b = np.concatenate([middles, self.vertices])[second]
         # The sheet of the middle vertex of a wing that may have two halves follows the wing through that vertex, in two
         # pieces with the vorticity evenly along both, as the sheets of both roots of a symmetric wing do: in a V, a
         # straight sheet would cut across. `pieces` (pieces x vertices) puts the pieces' kernels together (None: one each).
