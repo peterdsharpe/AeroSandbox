@@ -840,9 +840,10 @@ def _translate(node, sparse=False):
             return None
         x, y = (*args, None)[:2]
         if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].nnz() == 0:
-            # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN
+            # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN. (Not where
+            # its value is NaN: that of an unsolved array is unknown, or holds only at the initial guess.)
             stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
-            stored = np.broadcast_to(stored, math.prod(shape)) & ~np.isnan(np.broadcast_to(y.value, shape).ravel())
+            stored = np.broadcast_to(stored, math.prod(shape))
             return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
         columns = [_spread(x, shape, sparse) for x in args]
         f = ELEMENTWISE[name]

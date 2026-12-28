@@ -9,7 +9,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.test_numpy.test_matches_numpy import _make_input as make_input
 from aerosandbox.numpy.test_numpy.test_matches_numpy import test_matches_numpy as check
-from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
+from aerosandbox.optimization._casadi_engine import adopt, from_casadi, to_casadi
 
 T, M, V, S = (2, 3, 4), (3, 4), (4,), ()
 STACK, SQ, POINTS = (2, 5, 3, 3), (3, 3), (5, 3)
@@ -219,6 +219,24 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
     ).fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+
+
+def test_known_zeros_over_unknowns():
+    """
+    A known zero over an array whose value is NaN is zero: that value is unknown (a symbol of CasADi) or holds only at the
+    initial guess. Over a known zero, it is NaN.
+    """
+    s = cas.MX.sym("s", 2)
+    v = adopt(s)
+    zero = np.where(v > 0, 0.0, 0.0)
+    f = cas.Function("f", [s], [to_casadi(zero / (v + 1), flat=True), to_casadi(zero / zero, flat=True)])
+    over_v, over_zero = (onp.ravel(r.full()) for r in f([1, 2]))
+    assert over_v.tolist() == [0, 0] and onp.isnan(over_zero).all()
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1.0, lower_bound=1)
+    opti.minimize((x - 2) ** 2)
+    assert opti.solve(verbose=False)(np.where(x > 0, 0.0, 0.0) / np.sqrt(x)) == 0
 
 
 SPECIAL = onp.array([0, -0.0, 1, -1, onp.inf, -onp.inf, onp.nan])
