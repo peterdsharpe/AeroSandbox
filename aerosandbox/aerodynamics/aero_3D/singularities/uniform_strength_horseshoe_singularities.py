@@ -121,6 +121,9 @@ def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
     q = distance_squared * scales  # [radius, point]
     inside = (q > _EDGE) & (q < 1 - _EDGE)
     is_beyond = (q >= 1 - _EDGE).any(axis=0)
+    no_slopes = [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)]
+    if is_beyond.all():  # (As most often: each point is beyond some core.) Ones that take no memory, see `_by_point()`
+        return onp.broadcast_to(1.0, (n, 1)), no_slopes, onp.arange(0)
     is_within = inside.any(axis=0)
     rows = onp.flatnonzero(is_within & ~is_beyond)
     Y = onp.where(is_beyond | is_within, 1.0, 0.0)
@@ -130,8 +133,8 @@ def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
     for factor in factors:
         product = product * factor
     Y[rows] = 1 - product
-    if order == 0 or len(rows) == 0:  # (As most often: no point in a core)
-        return Y[:, None], [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)], rows
+    if order == 0 or len(rows) == 0:
+        return Y[:, None], no_slopes, rows
 
     ### The derivatives of each 1 - S(q_i) by q_i, where q_i is inside the core: with S = 1 / (1 + exp(-u)),
     # u = 1 / (1 - q) - 1 / q, those of S by u are S(1 - S), S(1 - S)(1 - 2S) and S(1 - S)(1 - 6S(1 - S)).
@@ -192,12 +195,24 @@ def _times(x: tuple, y: tuple) -> tuple:
     return v * w, x1 * w[:, None] + v[:, None] * y1, d2, d3
 
 
-def _by_point(n: int, shape: tuple) -> onp.ndarray:
+def _by_point(n: int, rows: onp.ndarray, D: onp.ndarray, points_last: bool = True) -> onp.ndarray:
     """
-    Zeros [point, *shape], stored with the points last. `aerosandbox.optimization._block` multiplies these with the
-    changes of the inputs [..., point], whose points are last, too: then `np.einsum()` takes 8 times less time.
+    D [row, ...] at `rows` of n points, as [point, ...], with zeros at the others.
+
+    If no point is in a core, this is a view of a single zero, which takes no memory: `aerosandbox.optimization._block`
+    keeps the slopes of up to 400 runs, and a vortex method has a point for each pair of a control point and a vortex.
+    Else, with `points_last`, it is stored with the points last. `_block` multiplies the slopes with the changes of the
+    inputs [..., point], whose points are last, too: then `np.einsum()` takes 8 times less time.
     """
-    return onp.zeros((*shape, n)).transpose(len(shape), *range(len(shape)))
+    shape = D.shape[1:]
+    if len(rows) == 0:
+        return onp.broadcast_to(0.0, (n, *shape))
+    if not points_last:
+        result = onp.zeros((n, *shape))
+    else:
+        result = onp.zeros((*shape, n)).transpose(len(shape), *range(len(shape)))
+    result[rows] = D
+    return result
 
 
 class _Curvatures(NamedTuple):
@@ -213,9 +228,7 @@ class _Curvatures(NamedTuple):
 
     def hessian(self, g: onp.ndarray) -> onp.ndarray:
         """The Hessian [point, active input, active input] of the sum of g [point, 1] times the factors."""
-        H = _by_point(self.n, self.D2.shape[1:3])
-        H[self.rows] = self.D2[..., 0] * g[self.rows, 0, None, None]
-        return H
+        return _by_point(self.n, self.rows, self.D2[..., 0] * g[self.rows, 0, None, None])
 
 
 class _SolidCore(NamedTuple):
@@ -240,18 +253,13 @@ class _SolidCore(NamedTuple):
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple:
         Y, (D1, D2), rows = _get_jets(X, n, active, order=2)
-        J = _by_point(n, (len(active), 1))
-        J[rows] = D1
-        return (Y, J), _Curvatures(n, rows, D2)
+        return (Y, _by_point(n, rows, D1)), _Curvatures(n, rows, D2)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
         """The factors [point, 1], and their derivatives [point, active input, ..., active input, 1] of order 1 to 3."""
         Y, derivatives, rows = _get_jets(X, n, active, order=3)
-        results = [Y]
-        for D in derivatives:
-            results.append(onp.zeros((n, *D.shape[1:])))
-            results[-1][rows] = D
-        return tuple(results)
+        # (`_block` reshapes these, which would copy them if the points were last)
+        return Y, *(_by_point(n, rows, D, points_last=False) for D in derivatives)
 
     def formulas(self, columns: list):
         import casadi as cas
@@ -262,7 +270,7 @@ class _SolidCore(NamedTuple):
 def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
     """The factors for numbers: one input for each entry (see `_get_factor_of_unknowns()`)."""
     X = onp.stack(onp.broadcast_arrays(*map(onp.ravel, inputs))).astype(float)
-    return _get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0]
+    return onp.array(_get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0])  # (Its own memory, writable)
 
 
 def _to_casadi(*inputs):
