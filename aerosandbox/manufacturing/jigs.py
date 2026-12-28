@@ -1,14 +1,14 @@
 """
-Building jigs for a wing: combs that hold it on a flat building board, cut to its lower surface, and incidence gauges
-that check the angle of each station on that board. `for_structure()` makes them; the ribs' own tabs down to the same
-board are those of the structure (`mfg.JigTabs`).
+Building jigs for a wing on a flat building board: cradles cut to its lower surface, comb rails that hold the ribs by
+their tabs, and incidence gauges that check the angle of each station. `for_structure()` makes them; the ribs' own
+tabs down to the same board are those of the structure (`mfg.JigTabs`).
 
 The board is the plane z = `datum_z` of the wing's own axes, as for `mfg.JigTabs`, so that a twisted wing with dihedral
-builds on a flat board, one half at a time. Every jig is a flat part in a section's plane (`Wing.section_at()`, the
-wing's exact surface), leaning with the dihedral as the ribs do, the lower edge of its lower face on the board. The
-jigs are parts of an airplane of their own, `Jigs.airplane`, placed where the wing is (a symmetric wing's jigs have
-mirror images), so that `mfg.bill_of_materials()`, the cut files and `mfg.export_step()` see them, and the airplane's
-mass does not.
+builds on a flat board, one half at a time. Cradles and gauges are flat parts parallel to a section's plane
+(`Wing.section_at()`, the wing's exact surface), leaning with the dihedral as the ribs do, the lower edge of the lower
+face on the board; rails lie flat on the board. The jigs are parts of an airplane of their own, `Jigs.airplane`, placed
+where the wing is (a symmetric wing's jigs have mirror images), so that `mfg.bill_of_materials()`, the cut files and
+`mfg.export_step()` see them, and the airplane's mass does not.
 
 Inputs are in SI units (m); the files are in mm. It takes numbers only: give it `sol(airplane)` after a solve.
 """
@@ -16,7 +16,7 @@ Inputs are in SI units (m); the files are in mm. It takes numbers only: give it 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as onp
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from aerosandbox.manufacturing.materials import Stock
 
 _MARGIN = 10e-3
-"""How far [m] a comb reaches ahead of the leading edge and behind the trailing edge, at their heights (judged)."""
+"""How far [m] a cradle reaches ahead of the leading edge and behind the trailing edge, at their heights (judged)."""
 
 _TOLERANCE_DEG = 0.25
 """The default tolerance of an incidence gauge [degrees] (Peter, for Feather: 1-2 degrees of build twist is
@@ -38,23 +38,45 @@ unacceptable, aim at 0.25)."""
 _STOCK = "plywood, poplar, 3 mm"
 """The default stock of the jigs, of `mfg.STOCKS`: laser-cut sheet (judged)."""
 
+_FIT = 0.1e-3
+"""The default fit allowance of a rail's pocket [m], over the tab's size each way (Feather's, for printed rails)."""
+
+_RELIEF = 1e-3
+"""How far [m] a gauge stays clear of the spar caps, edge strips and rails it would meet (Feather's `CLEAR`)."""
+
+_RAIL_WALL = 3e-3
+"""The wall [m] of a rail round each pocket (Feather's `RAIL_WALL`)."""
+
+_PARALLEL = 1e-3
+"""The largest angle [rad] between a rib's plane and a gauge's for the gauge to read the rib's edge (judged: the
+edge seen in the gauge's plane is then off by under 1e-7 m on a 0.2 m chord)."""
+
+_BIG = 1e3  # [m], larger than any wing, for half-planes
+
 
 @dataclass
 class IncidenceGauge:
     """
-    An incidence gauge: a plate that stands on the board beside a station, its top edge the lower surface of the wing's
-    section there, from the leading to the trailing edge. Set against the rib (or the built wing) at that station, any
-    error in its angle opens a wedge of light between them: `edge_tolerance` at the gauge's end is `tolerance_deg`.
+    An incidence gauge: a plate that stands on the board beside a station, parallel to its section, whose top edge is
+    the lower edge of the structure's rib there (`reads` "rib") or else the wing's lower surface (`reads` "surface"),
+    notched clear of the spar caps, the edge strips and the rails. Set against the rib (or the wing) at that station,
+    any error in its angle opens a wedge of light between them: `edge_tolerance` at the gauge's end is
+    `tolerance_deg`.
     """
 
     name: str
     span_fraction: float
     """The station (see `Wing.section_at()`)."""
+    reads: str
+    """What its top edge is: "rib" (the lower edge of the structure's rib at the station, without its tabs) or
+    "surface" (the wing's lower surface, where no rib stands parallel to it)."""
     angle_deg: float
-    """The angle of the section's chord line to the board, in the section's plane [degrees], positive with the leading
-    edge up: the wing's twist there. At a cross-section, its `twist_deg`; between two, the angle of the chord of the
-    wing's ruled surface, which differs from the twist interpolated linearly (-0.76 degrees for -0.84, 42% of the way
-    along a panel from 0 to -2 degrees whose chord tapers from 200 to 170 mm)."""
+    """The angle of the section's chord line to the board, measured in the gauge's plane (the section's) [degrees],
+    positive with the leading edge up: what a builder measures there. At a cross-section this is its `twist_deg`, but
+    at the root of a symmetric wing with dihedral, whose section is in the plane of symmetry: there it is
+    atan(tan(twist) / cos(dihedral)) (3.09 degrees for 3 at a dihedral of 14). Between cross-sections it is the angle
+    of the chord of the wing's ruled surface, which differs from the twist interpolated linearly (-0.76 degrees for
+    -0.84, 42% of the way along a panel from 0 to -2 degrees whose chord tapers from 200 to 170 mm)."""
     length: float
     """The length of its top edge along the chord [m]."""
     tolerance_deg: float
@@ -69,8 +91,8 @@ class IncidenceGauge:
     def label(self) -> str:
         """What the gauge says, for its drawing."""
         return (
-            f"{self.name}: {self.angle_deg:+.2f} deg; a gap of {self.edge_tolerance * 1e3:.2f} mm over "
-            f"{self.length * 1e3:.0f} mm is {self.tolerance_deg:g} deg"
+            f"{self.name} (reads the {self.reads}): {self.angle_deg:+.2f} deg; a gap of "
+            f"{self.edge_tolerance * 1e3:.2f} mm over {self.length * 1e3:.0f} mm is {self.tolerance_deg:g} deg"
         )
 
 
@@ -81,8 +103,10 @@ class Jigs:
     airplane: "Airplane"
     """An airplane of the jigs only, placed where the wing is: its `volumes` are the jigs in airplane axes, with the
     mirror images of a symmetric wing's, for `mfg.bill_of_materials()`, the cut files and `mfg.export_step()`."""
-    combs: list = field(default_factory=list)
-    """The combs, as `Volume`s in the wing's axes (as given)."""
+    cradles: list["Volume"] = field(default_factory=list)
+    """The cradles, as `Volume`s in the wing's axes (as given)."""
+    rails: list["Volume"] = field(default_factory=list)
+    """The comb rails, front to rear, as `Volume`s in the wing's axes (as given)."""
     gauges: list[IncidenceGauge] = field(default_factory=list)
     """The incidence gauges."""
 
@@ -91,31 +115,39 @@ def for_structure(
     airplane: "Airplane",
     wing: str,
     datum_z: float,
-    combs_at: Sequence[float] = (),
+    cradles_at: Sequence[float] = (),
     gauges_at: Sequence[float] = (),
     stock: "Stock | None" = None,
     tolerance_deg: float = _TOLERANCE_DEG,
     clearance: float = 0.0,
+    fit: float = _FIT,
 ) -> Jigs:
     """
-    The building jigs of a wing of an airplane: combs at stations, which hold the wing on a flat board, and incidence
-    gauges, which check its angle there.
+    The building jigs of a wing of an airplane on a flat board: cradles at stations, which hold the wing; comb rails
+    under the tabs of its structure's ribs, which hold each rib; and incidence gauges, which check its angle.
 
-    - A comb (or cradle) at a span fraction is a plate in the plane of the section there (`Wing.section_at()`), cut to
-      the section's lower surface (moved down by `clearance`, mitered), 10 mm longer than the chord at each end, at the
-      leading and trailing edges' heights, and down to the board. A comb at 0 or 1 moves in by half its thickness, as a
-      rib does, so that its face lies on the wing's end plane. Its faces, half its thickness from that plane, are cut
-      to the same line: where the wing tapers or twists, its surface there differs from the section by the slope of
-      the surface along the span times half the thickness.
+    - A cradle at a span fraction is a plate in the plane of the section there (`Wing.section_at()`), cut to the
+      section's lower surface (moved down by `clearance`, mitered), 10 mm longer than the chord at each end, at the
+      leading and trailing edges' heights, and down to the board. A cradle at 0 or 1 lies in the plane half its
+      thickness inside the end's, so that its face is on the end plane. Its faces, half its thickness from that plane,
+      are cut to the same line: where the wing tapers or twists, its surface there differs from the section by the
+      slope of the surface along the span times half the thickness. Cradles go between ribs: one whose plate meets a
+      rib or a gauge is an error.
+    - A comb rail (one under each tab of the ribs of `mfg.JigTabs`, front to rear) is a strip of the sheet lying on the
+      board along the span, with a pocket through it for each rib's tab: the outline of the tab's sections at the
+      rail's bottom and top faces (the tab leans with the rib's dihedral and twist), grown by `fit / 2` each way, so
+      that each rib stands at its station, its place along the chord, and its lean. Its wall round the pockets is 3 mm.
     - An incidence gauge at a span fraction is a plate parallel to the section there, beside it: on the root's side
-      for a station below 0.5, else on the tip's (so at 0 and 1 outside the wing), its near face on the station's
-      plane, or on the face of the structure's rib there (`mfg.Ribs` in the section's plane, at that station). Its top
-      edge is the section's lower surface, from the leading to the trailing edge, and its foot is on the board. See
-      `IncidenceGauge`. A symmetric wing's gauge at 0 stands where the other half's root rib goes: check each half's
-      root before the halves are joined.
+      for a station below 0.5, else on the tip's (so at 0 and 1 outside the wing), its near face against whatever rib
+      of the structure stands at the station (whatever its plane), or on the station's plane. Its top edge is that
+      rib's lower edge (without its tabs), where a rib stands parallel to the section, else the section's lower
+      surface (see `IncidenceGauge.reads`), from the rib's (or the section's) front to its end; notched 1 mm clear of
+      the lower spar caps, the leading- and trailing-edge stock and the rails; its foot on the board. A symmetric
+      wing's gauge at 0 stands where the other half's root rib goes: check each half's root before the halves are
+      joined.
 
-    Each jig leans with the section's plane (with the dihedral), as the ribs do: the lower edge of its lower face stands
-    on the board, as the tabs of `mfg.JigTabs` do.
+    Each plate leans with the section's plane (with the dihedral), as the ribs do: the lower edge of its lower face
+    stands on the board, as the tabs of `mfg.JigTabs` do.
 
     Parameters
     ----------
@@ -126,8 +158,8 @@ def for_structure(
     datum_z : float
         The board's height [m], the plane z = `datum_z` of the wing's axes (as for `mfg.JigTabs`): below the wing's
         lower surface at every station.
-    combs_at : sequence of float
-        The span fractions of the combs (see `Wing.section_at()`).
+    cradles_at : sequence of float
+        The span fractions of the cradles (see `Wing.section_at()`).
     gauges_at : sequence of float
         The span fractions of the incidence gauges.
     stock : Stock | None
@@ -135,17 +167,21 @@ def for_structure(
     tolerance_deg : float
         The angle that a gauge checks to [degrees]: each states the gap at its end that this is.
     clearance : float
-        How far below the wing's lower surface a comb's cut lies [m], normal to it (for a covering to come, or a fit).
+        How far below the wing's lower surface a cradle's cut lies [m], normal to it (for a covering to come, or a fit).
+    fit : float
+        A rail's pocket over the tab's size, each way [m] (0.1 mm by default, for printed rails, as Feather's; cut a
+        test piece to choose it for your printer or cutter and sheet).
 
     Returns
     -------
     Jigs
-        `airplane`, the jigs as an airplane of their own (groups "combs" and "incidence gauges"; the parts' groups
-        "comb" and "incidence_gauge"), placed where the wing is; `combs` and `gauges` as given, in the wing's axes.
+        `airplane`, the jigs as an airplane of their own (groups "cradles", "rails" and "incidence gauges"; the parts'
+        groups "cradle", "rail" and "incidence_gauge"), placed where the wing is; `cradles`, `rails` and `gauges` as
+        given, in the wing's axes.
 
     Examples
     --------
-    >>> jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=-0.01, combs_at=[0.1, 0.5, 0.9], gauges_at=[0, 1])
+    >>> jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=-0.01, cradles_at=[0.1, 0.5], gauges_at=[0, 1])
     >>> mfg.bill_of_materials(jigs.airplane)
     >>> [gauge.label for gauge in jigs.gauges]
     """
@@ -154,61 +190,66 @@ def for_structure(
     from aerosandbox.manufacturing.wing_structure import _rotation_frame, _size
 
     what = "`mfg.jigs.for_structure()`"
-    numbers_only([airplane, datum_z, list(combs_at), list(gauges_at), tolerance_deg, clearance], what)
+    numbers_only([airplane, datum_z, list(cradles_at), list(gauges_at), tolerance_deg, clearance, fit], what)
     given, pose, mirror = _find(airplane.parts, wing)
     numbers_only(given, what, given._batch_shape())
     stock = STOCKS[_STOCK] if stock is None else stock
     thickness = _size(stock, "thickness")
-    if not clearance >= 0:
-        raise ValueError(f"`clearance` must be zero or positive, not {clearance}.")
+    if not clearance >= 0 or not fit >= 0:
+        raise ValueError(f"`clearance` and `fit` must be zero or positive, not {clearance} and {fit}.")
+    structure = _Ribs(given)
+    ribs = structure.plates
+    rails = _rails(structure, datum_z, thickness, fit, stock)
 
-    combs = []
-    for k, f in enumerate(combs_at):
+    gauges = []
+    for k, f in enumerate(gauges_at):
+        gauges.append(_gauge(given, structure, rails, float(f), k, datum_z, thickness, stock, tolerance_deg))
+
+    cradles = []
+    for k, f in enumerate(cradles_at):
         f = float(f)
         # At an end, in the plane half its thickness inside the end's, so that its face is on the end plane (as a rib's)
         origin, axes, lower = _section(given, f, ((f <= 0) - (f >= 1)) * thickness / 2)
+        name = f"cradle {k + 1}"
+        for other in [*ribs, *[g.volume for g in gauges]]:
+            low, high = _across(other, origin, axes[:, 1])
+            if low < thickness / 2 - 1e-12 and high > -thickness / 2 + 1e-12:
+                kind = "a rib" if isinstance(other, _Plate) else f"the {other.name}"
+                raise ValueError(
+                    f"The {name}, at the span fraction {f:g}, meets {kind} there: put cradles between ribs."
+                )
         cut = lower
         if clearance > 0:
             from aerosandbox.manufacturing.wing_structure import _offset
 
             cut = _offset(lower, onp.full(len(lower) - 1, -clearance), closed=False)
-        name = f"comb {k + 1}"
         datum = _datum_line(origin, axes, datum_z, thickness, name)
         u0, u1 = float(onp.min(cut[:, 0])) - _MARGIN, float(onp.max(cut[:, 0])) + _MARGIN
         outline = [(u0, datum(u0)), (u1, datum(u1)), (u1, cut[-1, 1]), *cut[::-1], (u0, cut[0, 1])]
-        _above(cut, datum, name, f)
-        combs.append(_plate(name, "comb", outline, origin, axes, stock))
+        if any(v <= datum(u) for u, v in cut):
+            raise ValueError(_too_high(name, f))
+        if rails:  # Notched over them
+            import shapely
 
-    gauges = []
-    for k, f in enumerate(gauges_at):
-        f = float(f)
-        origin, axes, lower = _section(given, f)
-        side = -1.0 if f < 0.5 else 1.0
-        offset = side * (thickness / 2 + _rib_half_thickness(given, f))
-        origin = origin + offset * axes[:, 1]  # Parallel to the section: its (u, v) are the section's
-        name = f"incidence gauge {k + 1}"
-        datum = _datum_line(origin, axes, datum_z, thickness, name)
-        u0, u1 = float(lower[0, 0]), float(lower[-1, 0])
-        outline = [(u0, datum(u0)), (u1, datum(u1)), *lower[::-1]]
-        _above(lower, datum, name, f)
-        length = u1 - u0
-        gauges.append(IncidenceGauge(
-            name=name,
-            span_fraction=f,
-            angle_deg=float(onp.degrees(onp.arctan2(-axes[2, 0], axes[2, 2]))) + 0.0,  # Not -0.0
-            length=length,
-            tolerance_deg=float(tolerance_deg),
-            edge_tolerance=float(length * onp.tan(onp.radians(tolerance_deg))),
-            volume=_plate(name, "incidence_gauge", outline, origin, axes, stock),
-        ))  # fmt: skip
+            notched = _clear_of(shapely.Polygon(outline), [], rails, origin, axes, datum_z)
+            outline = _rings(max(getattr(notched, "geoms", [notched]), key=lambda p: p.area))[0]
+        cradles.append(_plate(name, "cradle", outline, origin, axes, stock))
 
     frame = None if pose is None else _rotation_frame(pose.xyz, onp.eye(3) if pose.axes is None else pose.axes)
     groups = [
         asb.Group(name=name, frame=frame, symmetric=mirror, parts=parts)
-        for name, parts in (("combs", combs), ("incidence gauges", [g.volume for g in gauges]))
+        for name, parts in (("cradles", cradles), ("rails", rails), ("incidence gauges", [g.volume for g in gauges]))
         if parts
     ]
-    return Jigs(airplane=asb.Airplane(name=f"{airplane.name} jigs", parts=groups), combs=combs, gauges=gauges)
+    airplane_of_jigs = asb.Airplane(name=f"{airplane.name} jigs", parts=groups)
+    return Jigs(airplane=airplane_of_jigs, cradles=cradles, rails=rails, gauges=gauges)
+
+
+def _too_high(name: str, span_fraction: float) -> str:
+    return (
+        f"The board (`datum_z`) reaches the wing's lower surface at the {name}, at the span fraction "
+        f"{span_fraction:g}: give a lower `datum_z`."
+    )
 
 
 def _find(parts, name: str) -> tuple:
@@ -261,38 +302,297 @@ def _datum_line(origin, axes, datum_z: float, thickness: float, name: str):
     return lambda u: float((datum_z + lift - origin[2] - a20 * u) / a22)
 
 
-def _above(cut, datum, name: str, span_fraction: float) -> None:
-    """Raise an error unless the cut lies above the board everywhere."""
-    if any(v <= datum(u) for u, v in cut):
-        raise ValueError(
-            f"The board (`datum_z`) reaches the wing's lower surface at the {name}, at the span fraction "
-            f"{span_fraction:g}: give a lower `datum_z`."
-        )
-
-
-def _plate(name: str, group: str, outline, origin, axes, stock) -> "Volume":
+def _plate(name: str, group: str, outline, origin, axes, stock, holes=()) -> "Volume":
     """A flat part of this outline in a section's plane (u, v), centered on it, as a `Volume` in the wing's axes."""
     import aerosandbox as asb
     from aerosandbox.manufacturing.wing_structure import _rotation_frame
 
-    shape = asb.Extrusion(onp.asarray(outline, dtype=float), float(stock.thickness), grain=(1.0, 0.0))
+    shape = asb.Extrusion(onp.asarray(outline, dtype=float), float(stock.thickness), holes=holes, grain=(1.0, 0.0))
     # The extrusion's (x, y, z) are the section's (u, v, -normal), as a rib's
     turn = onp.stack([axes[:, 0], axes[:, 2], -axes[:, 1]], axis=1)
     return asb.Volume(name=name, shape=shape, stock=stock, group=group, frame=_rotation_frame(origin, turn))
 
 
-def _rib_half_thickness(wing: "Wing", span_fraction: float) -> float:
-    """Half the thickness of the rib of the wing's structures in the section's plane at this station, inside the wing
-    (0 at 0 and 1, where a rib's face is the end plane), or 0 if there is none."""
-    from aerosandbox.geometry.parts import _walk
-    from aerosandbox.manufacturing.wing_structure import Ribs, WingStructure, _size
+def _rings(polygon) -> list:
+    """The outlines (n, 2) of a shapely polygon's pieces, without their holes."""
+    pieces = getattr(polygon, "geoms", [polygon])
+    return [onp.asarray(p.exterior.coords)[:-1] for p in pieces if p.geom_type == "Polygon" and not p.is_empty]
 
-    if not 0 < span_fraction < 1:
-        return 0.0
-    for part in _walk(wing.parts):
-        if isinstance(part, WingStructure):
-            for item in part.items:
-                if isinstance(item, Ribs) and isinstance(item.plane, str) and item.plane == "section":
-                    if any(abs(s - span_fraction) < 1e-9 for s in item.stations):
-                        return _size(item.stock, "thickness") / 2
-    return 0.0
+
+##### The structure's ribs, as plates in the wing's axes
+
+
+class _Plate:
+    """A rib of the structure (its pieces together): its plane's origin and axes (columns: u, normal, v), its thickness,
+    its outline without tabs and its tabs (shapely, in its plane (u, v)), front first, with each tab's two corners on
+    the board (`feet`, (2, 2) in (u, v))."""
+
+    def __init__(self, origin, axes, thickness: float, body, tabs: list, feet: list):
+        self.origin, self.axes, self.thickness = origin, axes, thickness
+        self.body, self.tabs, self.feet = body, tabs, feet
+
+    def corners(self) -> onp.ndarray:
+        """Its outline's points (and its tabs'), on both faces, in the wing's axes (n, 3)."""
+        uv = onp.concatenate([r for p in [self.body, *self.tabs] for r in _rings(p)])
+        middle = self.origin + uv[:, :1] * self.axes[:, 0] + uv[:, 1:] * self.axes[:, 2]
+        half = self.thickness / 2 * self.axes[:, 1]
+        return onp.concatenate([middle - half, middle + half])
+
+
+def _across(part, origin, normal) -> tuple[float, float]:
+    """How far a rib (`_Plate`) or a placed-in-the-wing `Volume` reaches along `normal` from the plane at `origin`."""
+    if isinstance(part, _Plate):
+        points = part.corners()
+    else:
+        pose = part.frame._pose(None)
+        turn = onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float)
+        outline = part.shape.outline
+        half = part.shape.thickness / 2
+        local = onp.concatenate([onp.c_[outline, onp.full(len(outline), s)] for s in (-half, half)])
+        points = onp.asarray(pose.xyz, dtype=float) + local @ turn.T
+    w = (points - origin) @ normal
+    return float(onp.min(w)), float(onp.max(w))
+
+
+def _filled(geometry):
+    """A shapely polygon or multi-polygon without its holes."""
+    import shapely
+
+    return shapely.union_all([shapely.Polygon(r) for r in _rings(geometry)])
+
+
+class _Ribs:
+    """The ribs of a wing's structures, built with and without their tabs, and the caps and edge strips at a station."""
+
+    def __init__(self, wing: "Wing"):
+        import shapely
+
+        from aerosandbox.geometry.parts import _walk
+        from aerosandbox.manufacturing.wing_structure import Ribs, WingStructure, _Build
+
+        self.builds: list[Any] = []
+        self.plates: list[_Plate] = []
+        for part in _walk(wing.parts):
+            if not isinstance(part, WingStructure):
+                continue
+            bare = [
+                Ribs(i.stations, i.stock, i.plane, None, i.lightening_holes, i.lightening_hole_size)
+                if isinstance(i, Ribs)
+                else i
+                for i in part.items
+            ]
+            build = _Build(WingStructure(items=bare), wing)
+            self.builds.append(build)
+            plain, tabbed = (self._by_plane(b.build()) for b in (build, _Build(part, wing)))
+            for key, (origin, axes, thickness, body) in plain.items():
+                found = []
+                if key in tabbed:
+                    extra = tabbed[key][3].difference(_filled(body))  # Lightening holes move with the tabs
+                    pieces = [p for p in getattr(extra, "geoms", [extra]) if p.geom_type == "Polygon" and p.area > 0]
+                    rings = [onp.asarray(p.exterior.coords)[:-1] for p in pieces]
+                    height = lambda uv: origin[2] + uv[:, 0] * axes[2, 0] + uv[:, 1] * axes[2, 2]
+                    lowest = min([float(onp.min(height(r))) for r in rings], default=0.0)
+                    for piece, ring in zip(pieces, rings):  # A tab has two corners on the board; slivers have none
+                        feet = ring[onp.abs(height(ring) - lowest) < 1e-9]
+                        if len(feet) >= 2:
+                            feet = feet[onp.argsort(feet[:, 0])]
+                            found.append((piece, feet[[0, -1]]))
+                    found.sort(key=lambda x: float(x[1][0, 0]))
+                self.plates.append(_Plate(origin, axes, thickness, body, [p for p, _ in found], [f for _, f in found]))
+
+    @staticmethod
+    def _by_plane(groups) -> dict:
+        """The rib pieces of built groups, joined by their plane: {key: (origin, axes, thickness, shapely polygon)}."""
+        import shapely
+
+        from aerosandbox.geometry.parts import Volume, _walk
+
+        out: dict = {}
+        for volume in _walk(groups):
+            if not isinstance(volume, Volume) or volume.group != "rib":
+                continue
+            pose = volume.frame._pose(None)
+            turn = onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float)
+            axes = onp.stack([turn[:, 0], -turn[:, 2], turn[:, 1]], axis=1)  # (u, normal, v), as a section's
+            origin = onp.asarray(pose.xyz, dtype=float)
+            key = tuple(onp.round(onp.concatenate([origin, axes[:, 1]]), 9))
+            piece = shapely.Polygon(volume.shape.outline, volume.shape.holes)
+            if key in out:
+                piece = out[key][3].union(piece)
+            out[key] = (origin, axes, volume.shape.thickness, piece)
+        return out
+
+    def obstacles(self, span_fraction: float) -> list:
+        """The lower spar caps' and the edge strips' sections (shapely, in the section's (u, v)) at this station."""
+        import shapely
+
+        from aerosandbox.manufacturing.wing_structure import _size
+
+        out = []
+        for build in self.builds:
+            st = build.station(span_fraction)
+            for cap in build.caps:
+                h = cap.thickness_at(span_fraction)
+                if "lower" not in build._sides(cap) or h == 0:
+                    continue
+                point, tangent, normal = build.on_cover(st, "lower", cap.x_over_c)
+                a, b = cap._extent(span_fraction)
+                corners = ((a, 0), (b, 0), (b, h), (a, h))
+                out.append(shapely.Polygon([point + tangent * s + normal * t for s, t in corners]))
+            for items, forward in ((build.leading, True), (build.trailing, False)):
+                for item in items:
+                    u, v = build._edge_center(st, item, forward)
+                    w, h = _size(item.stock, "width"), _size(item.stock, "thickness")
+                    out.append(shapely.box(u - w / 2, v - h / 2, u + w / 2, v + h / 2))
+        return out
+
+
+##### Comb rails
+
+
+def _rails(structure: _Ribs, datum_z: float, thickness: float, fit: float, stock) -> list:
+    """The comb rails under the ribs' tabs, front (first tab of each rib) to rear, in the wing's axes."""
+    import shapely
+
+    import aerosandbox as asb
+
+    count = max((len(p.tabs) for p in structure.plates), default=0)
+    out = []
+    for k in range(count):
+        pockets = []
+        for plate in sorted(structure.plates, key=lambda p: float(p.origin[1])):
+            if len(plate.tabs) > k:
+                pockets.append(_pocket(plate, plate.feet[k], datum_z, thickness).buffer(fit / 2, join_style="mitre"))
+        if not pockets:
+            continue
+        pieces = [shapely.convex_hull(shapely.union(a, b)) for a, b in zip(pockets[:-1], pockets[1:])] or pockets
+        outline = shapely.union_all(pieces).buffer(_RAIL_WALL, join_style="mitre")
+        shape = asb.Extrusion(
+            onp.asarray(outline.exterior.coords)[:-1],
+            thickness,
+            holes=[onp.asarray(p.exterior.coords)[:-1] for p in pockets],
+            grain=(0.0, 1.0),
+        )
+        frame = asb.Frame(xyz=(0.0, 0.0, datum_z + thickness / 2))
+        out.append(asb.Volume(name=f"rail {k + 1}", shape=shape, stock=stock, group="rail", frame=frame))
+    return out
+
+
+def _pocket(plate: _Plate, feet, datum_z: float, height: float):
+    """The outline (shapely, in the board's (x, y)) of a tab's sections at the rail's bottom (the board) and top faces:
+    where its side edges (up from its `feet`, on both faces of the rib) cross them."""
+    import shapely
+
+    from aerosandbox.manufacturing.wing_structure import _vertical_extent
+
+    o, a = plate.origin, plate.axes
+    points = []
+    for u, bottom in feet:
+        extent = _vertical_extent(plate.body, u)  # The rib's lower edge, where the tab's side meets it
+        top = bottom if extent is None else extent[0]
+        for face in (-0.5, 0.5):
+            base = o + u * a[:, 0] + face * plate.thickness * a[:, 1]
+            for z in (datum_z, datum_z + height):
+                v = (z - base[2]) / a[2, 2]
+                if v < bottom - 1e-9:
+                    continue  # This face's edge stands above the board
+                if v > top + 1e-12:
+                    raise ValueError(
+                        f"A rib's tab at {plate.origin.round(4).tolist()} is shorter than the rail is high "
+                        f"({height * 1e3:g} mm): give a lower `datum_z`."
+                    )
+                points.append((base + v * a[:, 2])[:2])
+    return shapely.convex_hull(shapely.MultiPoint(points))
+
+
+##### Incidence gauges
+
+
+def _gauge(wing, structure, rails, f, k, datum_z, thickness, stock, tolerance_deg) -> IncidenceGauge:
+    import shapely
+
+    origin, axes, lower = _section(wing, f)
+    normal = axes[:, 1]
+    side = -1.0 if f < 0.5 else 1.0
+    name = f"incidence gauge {k + 1}"
+    # Against the ribs that stand at the station, whatever their plane, and clear of any other
+    spans = [(*_across(p, origin, side * normal), p) for p in structure.plates]
+    near = [p for low, high, p in spans if low <= 1e-9 and high >= -1e-9]
+    face = max([0.0, *[high for low, high, p in spans if p in near]])
+    while True:
+        hit = [high for low, high, _ in spans if low < face + thickness - 1e-12 and high > face + 1e-12]
+        if not hit:
+            break
+        face = max(hit)
+    origin = origin + side * (face + thickness / 2) * normal  # Parallel to the section: its (u, v) are the section's
+    datum = _datum_line(origin, axes, datum_z, thickness, name)
+
+    # Its top edge: below the wing's lower surface, and below the rib's lower edge where a rib stands parallel
+    surface = shapely.Polygon([*lower, (lower[-1, 0], -_BIG), (lower[0, 0], -_BIG)])
+    rings = [  # The rib's outline in the gauge's (u, v)
+        (((p.origin + ring[:, :1] * p.axes[:, 0] + ring[:, 1:] * p.axes[:, 2]) - origin) @ axes)[:, [0, 2]]
+        for p in near
+        if abs(p.axes[:, 1] @ normal) > onp.cos(_PARALLEL)
+        for ring in _rings(p.body)
+    ]
+    reads = "rib" if rings else "surface"
+    u0, u1 = float(lower[0, 0]), float(lower[-1, 0])
+    if rings:
+        u0, u1 = min(float(onp.min(r[:, 0])) for r in rings), max(float(onp.max(r[:, 0])) for r in rings)
+    # Above the lowest edge: the region above each edge
+    above = [
+        shapely.Polygon([p, q, (q[0], _BIG), (p[0], _BIG)])
+        for uv in rings
+        for p, q in zip(uv, onp.roll(uv, -1, axis=0))
+        if p[0] != q[0]
+    ]
+    body = shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, _BIG), (u0, _BIG)])
+    # Below the rib's lowest edge, where it reads a rib (inside the wing's surface); else below the surface
+    body = body.difference(shapely.union_all(above)) if above else body.intersection(surface)
+    body = _clear_of(body, structure.obstacles(f), rails, origin, axes, datum_z)
+    pieces = [p for p in getattr(body, "geoms", [body]) if p.geom_type == "Polygon" and p.area > 0]
+    if not pieces or any(v <= datum(u) for u, v in lower):
+        raise ValueError(_too_high(name, f))
+    body = max(pieces, key=lambda p: p.area)
+    holes = [onp.asarray(r.coords)[:-1] for r in body.interiors]
+    length = float(body.bounds[2] - body.bounds[0])
+    return IncidenceGauge(
+        name=name,
+        span_fraction=f,
+        reads=reads,
+        angle_deg=float(onp.degrees(onp.arctan2(-axes[2, 0], axes[2, 2]))) + 0.0,  # Not -0.0
+        length=length,
+        tolerance_deg=float(tolerance_deg),
+        edge_tolerance=float(length * onp.tan(onp.radians(tolerance_deg))),
+        volume=_plate(name, "incidence_gauge", onp.asarray(body.exterior.coords)[:-1], origin, axes, stock, holes),
+    )
+
+
+def _clear_of(body, obstacles: list, rails: list, origin, axes, datum_z: float):
+    """A plate's outline (shapely, in its plane's (u, v)) notched `_RELIEF` clear of the obstacles and the rails."""
+    import shapely
+
+    keep_clear = [g for g in [*obstacles, *[_rail_section(r, origin, axes, datum_z) for r in rails]] if g is not None]
+    if not keep_clear:
+        return body
+    return body.difference(shapely.union_all(keep_clear).buffer(_RELIEF, join_style="mitre"))
+
+
+def _rail_section(rail, origin, axes, datum_z: float):
+    """A rail's section by a gauge's mid-plane, in its (u, v): between where the plane's lines at the rail's bottom and
+    top faces cross the rail's outline."""
+    import shapely
+
+    outline = shapely.Polygon(rail.shape.outline)
+    corners = []
+    for z in (datum_z, datum_z + rail.shape.thickness):
+        # The line of the plane at height z: v(u), as points of the board
+        u = onp.array([-1.0, 1.0])
+        v = (z - origin[2] - axes[2, 0] * u) / axes[2, 2]
+        xyz = origin + u[:, None] * axes[:, 0] + v[:, None] * axes[:, 2]
+        cut = outline.intersection(shapely.LineString(xyz[:, :2]))
+        for x, y in shapely.get_coordinates(cut):
+            s = (onp.array([x, y]) - xyz[0, :2]) @ (xyz[1, :2] - xyz[0, :2]) / onp.sum((xyz[1, :2] - xyz[0, :2]) ** 2)
+            uu = u[0] + s * (u[1] - u[0])
+            corners.append((uu, (z - origin[2] - axes[2, 0] * uu) / axes[2, 2]))
+    return shapely.convex_hull(shapely.MultiPoint(corners)) if len(corners) >= 3 else None
