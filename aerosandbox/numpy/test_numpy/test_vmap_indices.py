@@ -130,6 +130,8 @@ def test_indices_under_torch_compile():
     for f in [lambda x: np.adopt(x)[i], lambda x: np.adopt(x)[np.adopt(x) > 10]]:  # Also as one graph
         torch._dynamo.reset()
         assert torch.equal(torch.compile(f, backend="eager", fullgraph=True)(torch.tensor(X)), f(torch.tensor(X)))
+    # Without compiling, a plain tensor indexed by an `Array` keeps PyTorch's rules
+    assert torch.equal(torch.tensor(X)[0, :, np.adopt(i)], torch.tensor(X)[0, :, i])
 
 
 def test_mask():
