@@ -1,21 +1,30 @@
 import contextlib
+from collections.abc import Iterator
 
 
 @contextlib.contextmanager
-def optional_package():
+def optional_package(extra: str = "full") -> Iterator[None]:
     """
     Say how to install AeroSandbox's optional packages if an import in this context fails.
+
+    Parameters
+    ----------
+    extra : str
+        The extra of AeroSandbox that installs the package, which the message names: "full" (the default, which
+        includes "cad") or "cad", for CAD and manufacturing.
 
     Examples
     --------
     >>> with optional_package():
     ...     import plotly
+    >>> with optional_package("cad"):
+    ...     import cadquery
     """
     try:
         yield
     except ModuleNotFoundError as error:
         raise ModuleNotFoundError(
             f"{error}. This function needs this package, which a basic installation of AeroSandbox "
-            'does not include. To install it, run: pip install "aerosandbox[full]"',
+            f'does not include. To install it, run: pip install "aerosandbox[{extra}]"',
             name=error.name,
         ) from error
