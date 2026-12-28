@@ -98,23 +98,23 @@ class _NewestRuns(threading.local):
 
         A run that is repeated for its sweep keeps its place among the older ones, so it goes first.
         """
-        results, key = self.results, (X, n, model, active)
+        results, key = self.results, (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
         if key not in results or (needs_sweep and results[key][1] is None):
             self._keep("results", key, model.run(X, n, active))
         return results[key]
 
     def get_tensors(self, X, n, model, active) -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
-        tensors, key = self.tensors, (X, n, model, active)
+        tensors, key = self.tensors, (X, n, model, active, type(model))
         if key not in tensors:
             with np.errstate(all="ignore"):
                 self._keep("tensors", key, model.tensors(X, n, active))
-            self.with_tensors.add(key[1:])
+            self.with_tensors.add(key[1:4])
         return tensors[key]
 
     def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
-        jets, key = self.jets, (X, directions.tobytes(), n, model, active)
+        jets, key = self.jets, (X, directions.tobytes(), n, model, active, type(model))
         if key not in jets:
             with np.errstate(all="ignore"):
                 self._keep("jets", key, model.jets(X, n, active, directions))
@@ -369,7 +369,7 @@ class _Block(cas.Callback):
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
             # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
             X = bytes(arg[0])
-            tensors = newest_runs.tensors.get((X, *self.key)) if newest_runs.tensors else None
+            tensors = newest_runs.tensors.get((X, *self.key, type(model))) if newest_runs.tensors else None
             if tensors is None and self.key in newest_runs.with_tensors:
                 tensors = newest_runs.get_tensors(X, *self.key)
             if tensors is not None:
