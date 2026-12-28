@@ -1,5 +1,4 @@
 import functools
-import re
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
@@ -266,13 +265,7 @@ def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float") -> "cas.MX":
 
     from aerosandbox.optimization import _block
 
-    # The rule of `_neuralfoil_block.is_in_optimization()`, which a vortex method can't import: that module needs
-    # NeuralFoil's private steps. (The function is to move to `_block`.)
-    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
-    is_in_optimization = bool(expressions) and any(
-        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
-    )
-    if not is_in_optimization:
+    if not _block.is_in_optimization(list(inputs)):
         return cas.MX(_get_factor_formula(*map(np.adopt, inputs)))
     return _block.apply(_SolidCore(len(inputs) - 1), list(inputs))
 
