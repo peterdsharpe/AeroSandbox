@@ -167,7 +167,13 @@ def test_save_and_load(tmp_path):
     copy_of_wing = wing.copy()
     wing.save(tmp_path / "wing.asb", verbose=False)
     assert wing == copy_of_wing
-    assert asb.load(tmp_path / "wing.asb", verbose=False) == wing
+    loaded = asb.load(tmp_path / "wing.asb", verbose=False)
+    assert loaded == wing
+    # Its metadata are not in its tree
+    from aerosandbox import common
+
+    (leaves, (_, layout)), (fresh_leaves, (_, fresh_layout)) = map(common._to_tree, (loaded, copy_of_wing))
+    assert layout.keys == fresh_layout.keys and len(leaves) == len(fresh_leaves)
 
     with open(tmp_path / "old.asb", "wb") as f:
         dill.dump(copy_of_wing, f)
@@ -807,7 +813,7 @@ def test_methods_keep_only_declared_results(name):
 def test_warnings_of_constructors_name_the_users_line():
     """
     A warning of a constructor names the first line outside AeroSandbox, however many of its frames lie between: those
-    of the classes' metaclass, of a function of AeroSandbox that makes the object, or of a subclass's constructor.
+    of a function of AeroSandbox that makes the object, or of a subclass's constructor.
     """
     import inspect
 

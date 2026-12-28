@@ -120,6 +120,8 @@ class Airfoil(Polygon):
     >>> CL, CD, CM = aero["CL"], aero["CD"], aero["CM"]
     """
 
+    _results = ("xfoil_data",)  # The raw data of `generate_polars()`; its functions are the model's
+
     def __init__(
         self,
         name: str = "Untitled",

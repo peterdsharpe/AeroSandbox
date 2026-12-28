@@ -837,7 +837,8 @@ class AeroSandboxObject(ABC):
     # Attributes whose contents are fixed, also numbers; see above. Those of the base classes count, too.
     _decides_the_model: tuple[str, ...] = ("analysis_specific_options",)
     # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
-    _results: tuple[str, ...] = ()
+    # `_asb_metadata` is what `save()` and `load()` keep, so that a loaded object has the tree of a fresh one.
+    _results: tuple[str, ...] = ("_asb_metadata",)
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
