@@ -9,14 +9,14 @@ The checks, each a `Finding.check`:
 - "tolerance": the wings' outer surfaces against AeroSandbox's own (the polygon loft): a spline surface's measured
   distance, a smooth loft's straight pieces' distance from its curves, against the limit; and each trailing edge that a
   spline surface thickens, with its size, place and change of volume.
-- "inside the skin": every part of a wing's structure (the groups of `mfg.WingStructure`) lies inside its wing's
-  surface (`wing.signed_distance()`), within the tolerance that `WingStructure` states for its kind.
-- "interference": no two parts overlap, by their bounding boxes, then the volume of the overlap (by manifold3d).
-  Groups meant to touch (`mfg.TOUCHING`), and parts of a group that runs along the span (the pieces of a spar cap, a
-  skin, ...: their ends and layers meet), may.
-- "sizing model": each wing's faceted B-rep (CadQuery) cut at its stations against `wing.section_at()`, and its volume
-  against `wing.volume()`; and each rib's split at a control surface's hinge against the airplane's wing's
-  `ControlSurface` there.
+- "inside the skin": every part of a wing's structure (a `mfg.WingStructure`'s parts, and parts of its kinds hung in a
+  wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind.
+- "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
+  manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
+  kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
+- "sizing model": each wing's faceted B-rep (CadQuery) at its cross-sections against `wing.section_at()`, and its
+  volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's; and each
+  rib's split at a control surface's hinge against the airplane's wing's `ControlSurface` there, on both sides.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
   placed, also after `airplane.wings = [...]`; where the airplane's wing at its place differs, by how much.
 
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import dataclass
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as onp
@@ -46,7 +47,6 @@ _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contac
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
 _SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay, with square ends
-_ALONG = ("spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")  # Pieces meet end to end
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
@@ -81,7 +81,7 @@ class Finding:
         return f"{self.part}: {self.what} ({self.check})"
 
 
-class Findings(list):
+class Findings(list[Finding]):
     """
     The findings of `mfg.check()`, a list of `Finding`s.
 
@@ -91,7 +91,7 @@ class Findings(list):
         The checks that did not run, and why (an optional package that is not installed).
     """
 
-    def __init__(self, findings=(), skipped=()):
+    def __init__(self, findings: Iterable[Finding] = (), skipped: Iterable[str] = ()):
         super().__init__(findings)
         self.skipped: list[str] = list(skipped)
 
@@ -159,15 +159,20 @@ def check(
     invalid = _valid_geometry(volumes, names, has_cad, out)
     _tolerances(wings, surface, tolerance_mm, has_cad, out)
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
-    _inside(good, wings, out)
-    if has_manifold:
-        _interference(good, out)
-    if has_cad:
-        _sections_and_volumes(wings, out)
+    broken = {names[i] for i in invalid}
+    judged = []  # (part, name, its wing) for the check of the skin
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
+            own = list(structure._placed_volumes())
+            judged += [(v, n, wing) for v, n in zip(own, _names(own)) if n not in broken]
             _splits(structure, wing, out)
+    _inside(judged + _in_wings(airplane, good, wings), out)
+    if has_manifold:
+        _interference(good, wings, out)
+    _stock_sizes(good, out)
+    if has_cad:
+        _sections_and_volumes(wings, out)
     return Findings(out, skipped)
 
 
@@ -208,6 +213,7 @@ def _valid_geometry(volumes, names, has_cad: bool, out: list) -> set[int]:
     from aerosandbox.geometry.part_shapes import Extrusion, FormedSheet
 
     broken = set()
+    given = set(names)
     for i, (volume, name) in enumerate(zip(volumes, names)):
         shape = volume.shape
         add = lambda what, amount, unit: out.append(Finding(name, "valid geometry", what, amount, unit))  # noqa: E731
@@ -229,7 +235,8 @@ def _valid_geometry(volumes, names, has_cad: bool, out: list) -> set[int]:
         if bad or not size > 0:
             broken.add(i)
             continue
-        if has_cad:
+        twin = volume._axes is not None and onp.linalg.det(onp.asarray(volume._axes, dtype=float)) < 0
+        if has_cad and not (twin and name.removesuffix(" (mirror)") in given):  # A twin's B-rep is a mirror image
             from aerosandbox.geometry._cad import adaptive_volume
             from aerosandbox.manufacturing.outputs.cad import _volume_solid
 
@@ -382,31 +389,25 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray]) -> float | None
     return worst
 
 
-def _inside(parts: list, wings: list, out: list) -> None:
+def _wing_terms(wing: "Wing") -> tuple[list, float]:
+    """A wing's end planes and its largest twist from one cross-section to the next [rad], for `_allowed()`."""
+    import aerosandbox.numpy as np
+
+    twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
+    return _end_planes(wing), float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
+
+
+def _inside(judged: list, out: list) -> None:
     """
-    Each part of a wing's structure, against the surface of the wing that it lies in (the one with the nearest point of
-    its skin): flat parts and formed sheets against the wing's exact sections in the planes of their faces and
+    Each part of a wing's structure (a structure's parts, and parts of its kinds hung in a wing's `parts`), against the
+    surface of its wing: flat parts and formed sheets against the wing's exact sections in the planes of their faces and
     stations; other shapes by the wing's signed distance at the points of their meshes.
     """
-    import aerosandbox.numpy as np
-    from scipy.spatial import KDTree
-
-    parts = [(v, n) for v, n in parts if v.group in _STRUCTURE]
-    if not parts or not wings:
-        return
-    trees = []
-    for wing in wings:
-        skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
-        trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
-    by_wing: dict[int, list] = {}
-    for volume, name in parts:
-        points = onp.asarray(volume.mesh()[0], dtype=float)
-        k = int(onp.argmin([tree.query(onp.mean(points, axis=0))[0] for tree in trees]))
-        by_wing.setdefault(k, []).append((volume, name, points))
-    for k, found in by_wing.items():
-        wing = wings[k]
-        twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
-        planes, twist = _end_planes(wing), float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
+    by_wing: dict[int, tuple] = {}
+    for volume, name, wing in judged:
+        by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, onp.asarray(volume.mesh()[0], dtype=float)))
+    for wing, found in by_wing.values():
+        planes, twist = _wing_terms(wing)
         worst: list[float | None] = []
         for volume, _, _ in found:
             rings = _planar_rings(volume)
@@ -426,15 +427,50 @@ def _inside(parts: list, wings: list, out: list) -> None:
                                    f"(its kind, {volume.group}, may reach {1e3 * allowed:.3f} mm)", 1e3 * distance, "mm"))  # fmt: skip
 
 
+def _in_wings(airplane: "Airplane", parts: list, wings: list) -> list:
+    """The parts of a structure's kinds hung in a wing's `parts` (not by a structure), with their wing as placed."""
+    from aerosandbox.geometry.parts import _source, _walk
+    from aerosandbox.geometry.wing import Wing
+
+    owner = {}
+    for part in _walk(airplane.parts):  # As given; a wing's own parts last, so a wing in a wing owns its own
+        if isinstance(part, Wing):
+            for child in _walk(part.parts):
+                owner[id(child)] = part
+    placed = {id(_source(wing)): wing for wing in wings}
+    found = []
+    for volume, name in parts:
+        wing = owner.get(id(_source(volume)))
+        if volume.group in _STRUCTURE and wing is not None and id(wing) in placed:
+            found.append((volume, name, placed[id(wing)]))
+    return found
+
+
 ##### Interference
 
 
-def _touching() -> set[tuple[str, str]]:
-    from aerosandbox.manufacturing.wing_structure import TOUCHING
+def _reaches(parts: list, points: list, wings: list) -> list[float]:
+    """How far each part's kind may reach out of its place [m] (`_allowed()`, in the wing with the nearest point of its
+    skin), for the parts of a structure's kinds; 0 for others."""
+    from scipy.spatial import KDTree
 
-    pairs = {tuple(p) for p in TOUCHING}
-    pairs |= {(b, a) for a, b in pairs} | {(g, g) for g in _ALONG}
-    return pairs
+    if not wings:
+        return [0.0] * len(parts)
+    trees = []
+    for wing in wings:
+        skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
+        trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
+    terms: dict[int, tuple] = {}
+    out = []
+    for (volume, _), p in zip(parts, points):
+        if volume.group not in _STRUCTURE:
+            out.append(0.0)
+            continue
+        k = int(onp.argmin([tree.query(onp.mean(p, axis=0))[0] for tree in trees]))
+        if k not in terms:
+            terms[k] = _wing_terms(wings[k])
+        out.append(_allowed(volume, wings[k], *terms[k]))
+    return out
 
 
 def _manifold(points: onp.ndarray, faces: onp.ndarray, shift: onp.ndarray) -> Any:
@@ -454,24 +490,24 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
-def _interference(parts: list, out: list) -> None:
+def _interference(parts: list, wings: list, out: list) -> None:
     """
-    Overlaps of parts not meant to touch: bounding boxes first, then the volume of the overlap. An overlap thinner than
-    0.001 mm (2 x its volume / its surface, the thickness of a thin one) is a contact.
+    Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
+    surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
+    overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
+    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts.
     """
     import manifold3d
 
-    touching = _touching()
     meshes = [tuple(onp.asarray(x) for x in volume.mesh()) for volume, _ in parts]
     if len(meshes) < 2:
         return
+    reach = _reaches(parts, [m[0] for m in meshes], wings)
     low = onp.array([m[0].min(axis=0) for m in meshes])
     high = onp.array([m[0].max(axis=0) for m in meshes])
     overlaps = onp.all((low[:, None] < high[None, :]) & (low[None, :] < high[:, None]), axis=-1)
     for i, j in zip(*onp.nonzero(onp.triu(overlaps, 1))):
         (a, name_a), (b, name_b) = parts[i], parts[j]
-        if (a.group, b.group) in touching:
-            continue
         shift = (onp.maximum(low[i], low[j]) + onp.minimum(high[i], high[j])) / 2  # Small numbers for float32
         ma, mb = _manifold(*meshes[i], shift), _manifold(*meshes[j], shift)
         if ma.status() != manifold3d.Error.NoError or mb.status() != manifold3d.Error.NoError:
@@ -481,10 +517,11 @@ def _interference(parts: list, out: list) -> None:
             continue
         overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
         depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
-        if depth > 1e3 * _THIN:
+        allowed = 1e3 * (_THIN + reach[i] + reach[j])
+        if depth > allowed:
             out.append(Finding(f"{name_a} / {name_b}", "interference",
                                f"'{name_a}' and '{name_b}' overlap by {overlap:.3f} mm^3, {depth:.3f} mm deep (2 x "
-                               "volume / surface)", overlap, "mm^3"))  # fmt: skip
+                               f"volume / surface; a contact of their kinds within {allowed:.3f} mm)", overlap, "mm^3"))  # fmt: skip
 
 
 ##### The sizing model
@@ -533,33 +570,70 @@ def _sections_and_volumes(wings: list, out: list) -> None:
                                f"its cross-sections (at span fraction {f:.3f})", 1e3 * worst, "mm"))  # fmt: skip
 
 
-def _hinge_u(polygon_uv: onp.ndarray, xc: onp.ndarray, hinge: float, side: str) -> float:
-    """u of the hinge point (x/c `hinge`) on a side of a section's outline (from the trailing edge over the upper side)."""
+def _stock_sizes(parts: list, out: list) -> None:
+    """Each part's thickness against its stock's: a flat part's and a formed sheet's, a strip's height (no wider than
+    the strip), a rod's or tube's diameters."""
+    from aerosandbox.geometry.part_shapes import Extrusion, FormedSheet, Sweep
+
+    for volume, name in parts:
+        stock, shape = volume.stock, volume.shape
+        if stock is None:
+            continue
+        pairs = []  # (which size, the part's, the stock's)
+        if isinstance(shape, (Extrusion, FormedSheet)) and stock.thickness is not None:
+            pairs.append(("thickness", shape.thickness, stock.thickness))
+        elif isinstance(shape, Sweep) and isinstance(shape.section, tuple):
+            width, height = shape.section
+            if stock.thickness is not None:
+                pairs.append(("height", height, stock.thickness))
+            if stock.width is not None and width > float(stock.width) + _SAME:
+                out.append(Finding(name, "sizing model", f"it is {1e3 * width:.3f} mm wide, wider than its stock "
+                                                         f"'{stock.name}', {1e3 * float(stock.width):.3f} mm",
+                                   1e3 * (width - float(stock.width)), "mm"))  # fmt: skip
+        elif isinstance(shape, Sweep) and stock.diameter is not None:
+            pairs.append(("diameter", shape.section, stock.diameter))
+            pairs.append(("inner diameter", shape.inner_diameter, stock.inner_diameter or 0.0))
+        for which, size, given in pairs:
+            if abs(float(size) - float(given)) > _SAME:
+                out.append(Finding(name, "sizing model", f"its {which} is {1e3 * float(size):.3f} mm, where its stock "
+                                                         f"'{stock.name}' has {1e3 * float(given):.3f} mm",
+                                   1e3 * (float(size) - float(given)), "mm"))  # fmt: skip
+
+
+def _hinge_point(polygon_uv: onp.ndarray, xc: onp.ndarray, hinge: float, side: str) -> tuple[float, float]:
+    """(u, v) of the hinge point (x/c `hinge`) on a side of a section's outline (from the trailing edge over the upper
+    side)."""
     i_le = int(onp.argmin(xc))
     order = onp.arange(i_le + 1)[::-1] if side == "upper" else onp.arange(i_le, len(xc))
-    return float(onp.interp(hinge, xc[order], polygon_uv[order, 0]))
+    return float(onp.interp(hinge, xc[order], polygon_uv[order, 0])), float(onp.interp(hinge, xc[order], polygon_uv[order, 1]))
 
 
 def _splits(structure, wing: "Wing", out: list) -> None:
-    """Each rib's split at a control surface's hinge, against that `ControlSurface` of the wing at the structure's place."""
+    """
+    Each rib's split at a control surface's hinge, against that `ControlSurface` of the wing at the structure's place,
+    on both sides: the aftmost fixed piece of the rib ends at the hinge point, and each moving piece starts `gap` aft
+    of it, on its front face, which leans aft by `bevel_deg` from the hinge's side (see `mfg.ControlSurfaceSplit`).
+    """
     import aerosandbox.numpy as np
     from aerosandbox.geometry.part_shapes import Extrusion
+    from aerosandbox.manufacturing.outputs.cad import _names
     from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
 
     splits = [item for item in structure.items if isinstance(item, ControlSurfaceSplit)]
     if not splits:
         return
-    from aerosandbox.manufacturing.outputs.cad import _names
-
     volumes = list(structure._placed_volumes())
-    names = _names(volumes)
     xyz_le = onp.array([onp.asarray(np.asarray(x.xyz_le), dtype=float) for x in wing.xsecs])
     airfoil_xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]
-    for volume, name in zip(volumes, names):
+    ribs: dict[tuple, list] = {}  # The pieces of each rib, by its plane
+    for volume, name in zip(volumes, _names(volumes)):
         axes = onp.asarray(volume._axes, dtype=float)
-        if volume.group != "rib" or not isinstance(volume.shape, Extrusion) or onp.linalg.det(axes) < 0:
-            continue
-        origin = onp.asarray(volume._xyz, dtype=float)
+        if volume.group == "rib" and isinstance(volume.shape, Extrusion) and onp.linalg.det(axes) > 0:
+            key = tuple(onp.round(onp.concatenate([onp.asarray(volume._xyz, dtype=float), axes.ravel()]), 9))
+            ribs.setdefault(key, []).append((volume, name))
+    for pieces in ribs.values():
+        first = pieces[0][0]
+        origin, axes = onp.asarray(first._xyz, dtype=float), onp.asarray(first._axes, dtype=float)
         normal = -axes[:, 2]  # The rib's axes are its section's (u, v, -normal)
         height = (xyz_le - origin) @ normal
         k = int(onp.clip(onp.max(onp.flatnonzero(height <= 1e-12), initial=0), 0, len(wing.xsecs) - 2))
@@ -572,28 +646,34 @@ def _splits(structure, wing: "Wing", out: list) -> None:
         uv = ((f_origin + points[:, :1] * f_axes[:, 0] + points[:, 1:] * f_axes[:, 2] - origin) @ axes)[:, :2]
         chord = float(onp.ptp(points[:, 0]))
         xc = airfoil_xc if len(airfoil_xc) == len(points) else (points[:, 0] - points[:, 0].min()) / chord
-        outline = onp.asarray(volume.shape.outline, dtype=float)
         for split in splits:
             hinge = next((float(cs.hinge_point) for cs in wing.xsecs[k].control_surfaces if cs.name == split.name), None)
-            moves = name.startswith(f"{split.name} rib")
+            moving = [(v, n) for v, n in pieces if n.startswith(f"{split.name} rib")]
+            fixed = [(v, n) for v, n in pieces if not n.startswith(f"{split.name} rib")]
             if hinge is None:
-                if moves:
+                for _, name in moving:
                     out.append(Finding(name, "sizing model", f"it moves with '{split.name}', which the wing "
                                                              f"'{wing.name}' has not here", 0.0, "mm"))  # fmt: skip
                 continue
-            u_h = _hinge_u(uv, xc, hinge, split.hinge)
-            if moves:
-                ahead = u_h + split.gap - float(outline[:, 0].min())
-                if ahead > _SAME:
+            u_h, v_h = _hinge_point(uv, xc, hinge, split.hinge)
+            where = f"the hinge of '{split.name}' at x/c = {hinge:.4f}"
+            if fixed:
+                ends = [float(onp.max(onp.asarray(v.shape.outline, dtype=float)[:, 0])) for v, _ in fixed]
+                aft = max(ends) - u_h
+                if abs(aft) > _SAME:
+                    out.append(Finding(fixed[int(onp.argmax(ends))][1], "sizing model",
+                                       f"it ends {1e3 * abs(aft):.3f} mm {'aft' if aft > 0 else 'ahead'} of {where}",
+                                       1e3 * aft, "mm"))  # fmt: skip
+            lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1)
+            for volume, name in moving:
+                outline = onp.asarray(volume.shape.outline, dtype=float)
+                start = float(onp.min(outline[:, 0] - onp.maximum(lean * (outline[:, 1] - v_h), 0)))
+                ahead = u_h + split.gap - start
+                if abs(ahead) > _SAME:
                     out.append(Finding(name, "sizing model",
-                                       f"it moves with '{split.name}', but starts {1e3 * ahead:.3f} mm ahead of its hinge "
-                                       f"at x/c = {hinge:.4f} and gap {1e3 * split.gap:.3f} mm", 1e3 * ahead, "mm"))  # fmt: skip
-            else:
-                aft = float(outline[:, 0].max()) - u_h
-                if aft > _SAME:
-                    out.append(Finding(name, "sizing model",
-                                       f"it reaches {1e3 * aft:.3f} mm aft of the hinge of '{split.name}' at x/c = "
-                                       f"{hinge:.4f}", 1e3 * aft, "mm"))  # fmt: skip
+                                       f"it moves with '{split.name}', and starts {1e3 * abs(ahead):.3f} mm "
+                                       f"{'ahead' if ahead > 0 else 'aft'} of {where} and its gap of "
+                                       f"{1e3 * split.gap:.3f} mm", 1e3 * ahead, "mm"))  # fmt: skip
 
 
 ##### A structure built for a wing the airplane no longer has
@@ -622,6 +702,9 @@ def _structure_wing(structure, wings: list, out: list) -> "Wing | None":
     def points(wing) -> onp.ndarray:
         return onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
 
+    for wing in wings:  # The same by value: no need to measure
+        if wing == own:
+            return wing
     mine = points(own)
     differences = [
         max(float(onp.max(onp.abs(_distances(w, mine)))), float(onp.max(onp.abs(_distances(own, points(w))))))

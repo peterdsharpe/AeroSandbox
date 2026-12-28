@@ -105,16 +105,83 @@ def test_check_tolerance_of_spline_surface():
 def test_check_rib_moved_out_of_the_skin():
     """A rib moved 1 mm up out of an uncovered wing, whose top is flat there: 1 mm."""
     airplane = _glider(items=[mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA)])
-    volumes = list(airplane.volumes)
-    k = next(i for i, v in enumerate(volumes) if v.name == "rib 3")
-    rib = volumes[k]
+    rib = next(v for v in airplane.volumes if v.name == "rib 3")
     axes = onp.asarray(rib._axes)
-    volumes[k] = asb.Volume(name="rib 3 moved", shape=rib.shape, stock=BALSA, group="rib",
-                            frame=_rotation_frame(onp.asarray(rib._xyz) + 1e-3 * axes[:, 1], axes))  # fmt: skip
-    airplane.volumes = volumes
+    airplane.parts[0].parts.append(asb.Volume(  # A rib of the user's, in the wing (axes as the airplane's)
+        name="rib 3 moved", shape=rib.shape, stock=BALSA, group="rib",
+        frame=_rotation_frame(onp.asarray(rib._xyz) + 1e-3 * axes[:, 1], axes),
+    ))  # fmt: skip
     found = _of(mfg.check(airplane), "inside the skin")
-    assert [f.part for f in found] == ["rib 3 moved"]
-    assert found[0].amount == pytest.approx(1.0, rel=1e-9) and found[0].unit == "mm"
+    assert [f.part for f in found] == ["rib 3 moved", "rib 3 moved (mirror)"]
+    assert [f.amount for f in found] == pytest.approx([1.0, 1.0], rel=1e-9) and found[0].unit == "mm"
+
+
+def test_check_inside_only_a_wing_s_parts():
+    """A fuselage boom of group "spar", outside every wing, is no part of a wing's structure."""
+    airplane = _glider()
+    airplane.parts.append(asb.Volume(name="boom", shape=asb.Box([0.5, 0.01, 0.01]), mass=0.02, group="spar",
+                                     frame=asb.Frame(xyz=[0.4, 0, -0.05])))  # fmt: skip
+    assert list(mfg.check(airplane)) == []
+
+
+def _replaced(airplane, pick, make):
+    """The airplane with the placed volumes that `pick` chooses made again by `make`."""
+    volumes = list(airplane.volumes)
+    airplane.volumes = [make(v) if pick(v) else v for v in volumes]
+    return airplane
+
+
+def _moved(volume, offset, shape=None):
+    xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
+    axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+    return asb.Volume(name=volume.name, shape=volume.shape if shape is None else shape, stock=volume.stock,
+                      group=volume.group, frame=_rotation_frame(xyz + offset, axes))  # fmt: skip
+
+
+def _right(volume) -> bool:
+    return volume._axes is None or onp.linalg.det(onp.asarray(volume._axes, dtype=float)) > 0
+
+
+def test_check_interference_of_parts_meant_to_touch():
+    """Pairs meant to touch are measured too: spar caps moved 5 mm aft, off their notches, through the ribs; and two
+    spar caps 1 mm apart, 3 mm wide."""
+    pytest.importorskip("manifold3d")
+    moved = _replaced(_glider(), lambda v: v.group == "spar_cap" and _right(v), lambda v: _moved(v, [5e-3, 0, 0]))
+    found = _of(mfg.check(moved), "interference")
+    assert found and all("rib" in f.part and "spar cap" in f.part for f in found)
+    ribs = {name for f in found for name in f.part.split(" / ") if name.startswith("rib")}
+    assert ribs == {f"rib {k} tail" for k in range(1, 6)}
+    next_to = mfg.SparCap(x_over_c=0.41, layers=[mfg.Layer(CARBON, ends_at=1.0)])
+    two = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA), mfg.SparCap(0.4, [mfg.Layer(CARBON)]), next_to])
+    caps = [f for f in _of(mfg.check(two), "interference") if f.part.count("spar cap") == 2]
+    assert len(caps) == 4 and all(f.amount > 100 for f in caps)  # Upper and lower, and their mirror images [mm^3]
+
+
+def test_check_thickness_against_the_stock():
+    """Skin pieces half as thick as their stock: by half its thickness."""
+    import copy
+
+    def thin(volume):
+        shape = copy.copy(volume.shape)
+        shape.thickness = volume.shape.thickness / 2
+        return _moved(volume, 0.0, shape)
+
+    airplane = _replaced(_glider(), lambda v: v.group == "skin" and _right(v), thin)
+    found = _of(mfg.check(airplane), "sizing model")
+    assert found and {f.part for f in found} == {v.name for v in airplane.volumes if v.group == "skin" and _right(v)}
+    assert [f.amount for f in found] == pytest.approx([-1e3 * THIN.thickness / 2] * len(found), rel=1e-9)
+
+
+def test_check_b_reps_of_mirror_twins_not_built_again(monkeypatch):
+    pytest.importorskip("cadquery")
+    from aerosandbox.manufacturing.outputs import cad
+
+    built = []
+    build = cad._volume_solid
+    monkeypatch.setattr(cad, "_volume_solid", lambda volume, *a, **k: built.append(volume.name) or build(volume, *a, **k))
+    airplane = _glider()
+    assert list(mfg.check(airplane)) == []
+    assert sorted(built) == sorted(v.name for v in airplane.volumes if _right(v))
 
 
 def test_check_interference_by_overlap_volume():
@@ -132,17 +199,24 @@ def test_check_interference_by_overlap_volume():
 
 
 def test_check_wrong_split():
-    """The aileron's hinge moved from 75% to 70% of the chord after the structure was built: each rib's tail reaches
-    5% of the chord (10 mm) aft of the hinge, on the straight lower side."""
-    airplane = _glider()
-    wing = airplane.wings[0].copy()
-    wing.xsecs[0].control_surfaces[0].hinge_point = 0.7
-    airplane.wings = [wing, airplane.wings[1]]
-    findings = mfg.check(airplane)
-    found = _of(findings, "sizing model")
-    assert sorted(f.part for f in found) == [f"rib {k} tail" for k in range(1, 6)]
-    assert [f.amount for f in found] == pytest.approx([10.0] * 5, abs=1e-9)
-    assert _of(findings, "structure's wing") == []  # The same shape
+    """The aileron's hinge moved after the structure was built, on the straight lower side: from 75% to 70% of the
+    chord, each rib's tail ends 10 mm aft of the hinge, and its moving piece's beveled face lies aft of where it should;
+    to 77.5%, 5 mm ahead, and the face ahead (each measured along the chord at the hinge's height)."""
+    for hinge, amount in ((0.7, 10.0), (0.775, -5.0)):
+        airplane = _glider()
+        wing = airplane.wings[0].copy()
+        wing.xsecs[0].control_surfaces[0].hinge_point = hinge
+        airplane.wings = [wing, airplane.wings[1]]
+        findings = mfg.check(airplane)
+        found = sorted(_of(findings, "sizing model"), key=lambda f: f.part)
+        assert [f.part for f in found] == [f"Aileron rib {k}" for k in range(1, 6)] + [f"rib {k} tail" for k in range(1, 6)]
+        tails, moving = [f.amount for f in found[5:]], [f.amount for f in found[:5]]
+        assert tails == pytest.approx([amount] * 5, abs=1e-9)
+        if hinge == 0.7:  # Its face, leaning aft 30 degrees, measured at the new hinge, which is 1 mm lower
+            assert moving == pytest.approx([-amount + onp.tan(onp.radians(30)) * 1.0] * 5, abs=1e-9)
+        else:  # The face, at the hinge's height or the rib's inset edge below it
+            assert all(4.5 < x <= 5.0 for x in moving)
+        assert _of(findings, "structure's wing") == []  # The same shape
 
 
 def test_check_faceted_brep_against_the_model(monkeypatch):
