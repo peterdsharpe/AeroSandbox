@@ -1125,7 +1125,7 @@ class Wing(AeroSandboxObject):
             name=f"Wing '{self.name}'",
             volume_moments=_loft_integrals_by_moments(  # From moments of the airfoils, which are numbers
                 coordinates, frames, stack_attribute(self.xsecs, "chord"), center_line[0]
-            ) if np.is_number(coordinates) else None,
+            ) if np.is_number(coordinates) and not (np.is_number(density) and np.all(density == 0)) else None,
         )
 
         if self.symmetric:
