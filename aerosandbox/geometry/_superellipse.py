@@ -392,7 +392,14 @@ def _skin_nodes(power: float) -> tuple[onp.ndarray, ...]:
 # w. Between them, Gauss in the tanh-sinh variable, whose integrand is smooth there for every shape. Measured against
 # the converged limit, tilted and twisted, from a cross-section of zero size: within 1.1e-10 for 22 shapes from 0.7 to
 # 1e6, and 7e-13 for a box. (Between different shapes, no one change of variables serves both outlines near the axis:
-# 1e-4 between 2 and 1e4. So different unknown shapes take the nodes of `_skin_nodes()` for every shape.)
+# 1e-4 between 2 and 1e4. So different unknown shapes take the nodes of `_skin_nodes()` for every shape, as do all under
+# `jax.jit`, where no two are known to be one.) The split sin theta* = 0.001 between the two rules is chosen: a larger
+# one puts more of the corner into the rule in w (there, the other coordinate changes by p (sin theta*)^2 / 2 within
+# w > 1 - p/16), a smaller one brings the bulk's ends nearer to the axis, where |cos|^p and |sin|^p are singular. With
+# 24 and 40 nodes, the largest errors measured over all s were 8e-9 for 0.01, 7e-10 for 0.003, 1.1e-10 for 0.001.
+# The exponent 8 is derived: the other coordinate's slope goes as w^(2k/p - 1) for sin theta = sin theta* w^(k/p),
+# which is singular for k = 1 (s < 1), and at k = 8 is w^4.6 at s = 0.7, which 24 Gauss nodes integrate to
+# 24^-11 ~ 4e-16; and the coordinate along the side, w^k, is a polynomial that they integrate exactly.
 _EDGE_SIN = 0.001
 _EDGE_NODES = 24
 _BULK_NODES = 40
@@ -454,6 +461,10 @@ def straight_loft_skin_moments(
     On the section between k and k + 1, X = (1 - t) P_k + t P_k+1, and the area element is |N| with N = X_t x X_theta =
     (1 - t) A + t B, A = X_t x Q_k', B = X_t x Q_k+1', so |N|^2 is quadratic in t. A and B are sums of 10 cross
     products of D, U and V times products of c, e and their derivatives, which are numbers where the shapes are.
+
+    Where the shapes are unknowns, the nodes serve every shape: fewer for one shape for all cross-sections, such as one
+    variable of an `Opti` (see `_any_shape_nodes()`), than for different ones. Under `jax.jit`, no shapes are known to
+    be one, so they take the nodes for different ones: as accurate, not as fast.
     """
     # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
     eps = float(onp.finfo(float).eps)

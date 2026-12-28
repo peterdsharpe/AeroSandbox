@@ -149,6 +149,36 @@ def test_skin_for_an_unknown_shape(shape):
     assert onp.abs(unknown - known).max() < 1e-8 * onp.abs(known).max()
 
 
+@pytest.mark.parametrize("shape", [3.0, 100.0])
+def test_skin_with_the_shape_a_variable(shape, monkeypatch):
+    """
+    With the shape a variable of an `Opti`, one for all cross-sections, the skin's mass and inertia are within 1e-8 of
+    the quadrature's limit for the shape as a number (step 1/16 and 40 nodes in t).
+    """
+    import aerosandbox.geometry._superellipse as superellipse
+
+    def skin(s):
+        fuselage = _fuselage([s] * 3)
+        fuselage.xsecs[0].width = fuselage.xsecs[0].height = 0
+        mass = fuselage.mass_properties(areal_density=1.0)
+        return [mass.mass, mass.x_cg, mass.Ixx, mass.Iyy, mass.Izz, mass.Ixz]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=shape)
+    opti.minimize((x - shape) ** 2)
+    solution = opti.solve(verbose=False)
+    found = onp.array([float(solution(v)) for v in skin(x)])
+    monkeypatch.setattr(superellipse, "_SKIN_STEP", 1 / 16)
+    monkeypatch.setattr(superellipse, "_SKIN_T_NODES", 40)
+    superellipse._skin_nodes.cache_clear()
+    try:
+        reference = onp.array([float(v) for v in skin(shape)])
+    finally:
+        superellipse._skin_nodes.cache_clear()
+    scale = onp.array([reference[0], 1, *[onp.abs(reference[2:5]).max()] * 4])  # Mass, length, inertia
+    assert onp.all(onp.abs(found - reference) < 1e-8 * scale)
+
+
 def test_skin_of_tilted_twisted_ellipses():
     """
     The skin of tilted and twisted straight lofts between ellipses, from a cross-section of zero size, matches an
