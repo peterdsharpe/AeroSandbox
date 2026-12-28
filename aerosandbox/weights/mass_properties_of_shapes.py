@@ -300,6 +300,8 @@ def _mass_properties_of_loft(
         x, y, z = xyz
         return [1, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
 
+    if np.is_number(density) and np.all(density == 0):  # No volume to integrate
+        volume_moments = ([0.0] * 10, 0.0)
     has_skin = not (np.is_number(areal_density) and np.all(areal_density == 0))
     if volume_moments is not None and not has_skin:  # Nothing of the points
         volume_integrals, volume_scale = volume_moments
@@ -353,10 +355,9 @@ def _loft_integrals_of_points(outlines: Sequence, origin, moments: Callable, vol
             for outline in outlines
         ]
         # At both ends, an extra section shrinks to a point; these are the flat ends that close
-        # the volume.
-        first_end = 0 * columns[0] + columns[0][0]
-        last_end = 0 * columns[-1] + columns[-1][0]
-        points = np.stack([first_end, *columns, last_end], axis=1)
+        # the volume. Of the skin alone, not.
+        ends = [] if volume_moments is not None else [0 * columns[0] + columns[0][0], 0 * columns[-1] + columns[-1][0]]
+        points = np.stack([*ends[:1], *columns, *ends[1:]], axis=1)
 
         a, b = points[:-1, :], points[1:, :]
         edges = np.concatenate([(1 - t) * a + t * b for t in nodes], axis=0)
@@ -371,11 +372,12 @@ def _loft_integrals_of_points(outlines: Sequence, origin, moments: Callable, vol
         r_t.append(between_sections(edges_t))
         r_s.append(np.concatenate([edges[:, 1:] - edges[:, :-1]] * 3, axis=1))
 
-    is_skin = np.ones(len(outlines) + 1)
-    is_skin[[0, -1]] = 0  # The flat ends
+    is_skin = np.ones(len(outlines) - 1 + len(ends))
+    if ends:
+        is_skin[[0, -1]] = 0  # The flat ends
     volume_weights = np.outer(
         np.repeat(weights, np.length(columns[0]) - 1),
-        np.repeat(weights, len(outlines) + 1),
+        np.repeat(weights, len(is_skin)),
     )
     skin_weights = volume_weights * np.tile(is_skin, 3)
 
