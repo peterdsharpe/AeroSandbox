@@ -508,6 +508,7 @@ def test_wave_drag_against_slices():
     """
     pytest.importorskip("trimesh")
     pytest.importorskip("shapely")
+    pytest.importorskip("networkx")  # trimesh's `section_multiplane()` needs it
     import trimesh
     from numpy.polynomial import chebyshev
 
