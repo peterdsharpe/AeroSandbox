@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from aerosandbox.performance.operating_point import OperatingPoint
     from aerosandbox.weights.mass_properties import MassProperties
 
-MM_PER_INCH = 25.4
+_MM_PER_INCH = 25.4
 PAPER_SIZES: dict[str, tuple[float, float]] = {  # (long side, short side) [mm]
     "letter": (279.4, 215.9),
     "tabloid": (431.8, 279.4),
@@ -41,18 +41,19 @@ PAPER_SIZES: dict[str, tuple[float, float]] = {  # (long side, short side) [mm]
     "a3": (420.0, 297.0),
 }
 SCALES: tuple[float, ...] = (1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)  # Drafting scales 1:n
-FONT_SIZE = 7.0  # [pt]
-LINE = FONT_SIZE * 1.35 / 72 * MM_PER_INCH  # Height of a line of text [mm]
-CHAR = FONT_SIZE * 0.6 / 72 * MM_PER_INCH  # Width of a character of a monospaced font [mm]
-INK = "black"
-DIM = "0.45"  # Dimensions, extension lines and other context: gray
-OUTLINE = 0.35 * 72 / MM_PER_INCH  # Line widths [pt] for widths [mm]
-THIN = 0.18 * 72 / MM_PER_INCH
-ARROW = (2.5, 0.45)  # Arrowhead length and half-width [mm]
-GAP = 1.0  # Between an outline and its extension line [mm]
+_FONT_SIZE = 7.0  # [pt]
+_LINE = _FONT_SIZE * 1.35 / 72 * _MM_PER_INCH  # Height of a line of text [mm]
+_CHAR = _FONT_SIZE * 0.6 / 72 * _MM_PER_INCH  # Width of a character of a monospaced font [mm]
+_INK = "black"
+_DIM = "0.45"  # Dimensions, extension lines and other context: gray
+_OUTLINE = 0.35 * 72 / _MM_PER_INCH  # Line widths [pt] for widths [mm]
+_THIN = 0.18 * 72 / _MM_PER_INCH
+_ARROW = (2.5, 0.45)  # Arrowhead length and half-width [mm]
+_GAP = 1.0  # Between an outline and its extension line [mm]
+_Point = Sequence[float] | onp.ndarray  # A sheet point [mm]
 
 
-def scale_text(n: float) -> str:
+def _scale_text(n: float) -> str:
     """The name of the drafting scale 1:n, as "1:2.5"."""
     return f"1:{n:g}"
 
@@ -210,7 +211,7 @@ class Sheet:
         self.title = title
         self.scale = scale
         self.font = _monospace_font()
-        self.fig: Figure = plt.figure(figsize=(self.size[0] / MM_PER_INCH, self.size[1] / MM_PER_INCH))
+        self.fig: Figure = plt.figure(figsize=(self.size[0] / _MM_PER_INCH, self.size[1] / _MM_PER_INCH))
         self.ax: Axes = self.fig.add_axes((0, 0, 1, 1))
         self.ax.set_xlim(0, self.size[0])
         self.ax.set_ylim(0, self.size[1])
@@ -218,7 +219,7 @@ class Sheet:
         self.ax.axis("off")
         self.title_block = TitleBlock(title=title, scale=scale)
         self._title_block_artists: list[Artist] = []
-        self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=OUTLINE)
+        self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=_OUTLINE)
 
     @property
     def content(self) -> tuple[float, float, float, float]:
@@ -228,15 +229,15 @@ class Sheet:
 
     ##### Drafting primitives, in sheet mm
 
-    def text(self, xy: Sequence[float], s: str, size: float = FONT_SIZE, **kwargs: Any) -> Artist:
-        kwargs = {"ha": "left", "va": "baseline", "color": INK, "family": self.font, "zorder": 20, **kwargs}
+    def text(self, xy: _Point, s: str, size: float = _FONT_SIZE, **kwargs: Any) -> Artist:
+        kwargs = {"ha": "left", "va": "baseline", "color": _INK, "family": self.font, "zorder": 20, **kwargs}
         return self.ax.text(xy[0], xy[1], s, size=size, **kwargs)
 
-    def line(self, points: Any, color: str = INK, lw: float = OUTLINE, zorder: float = 10, **kwargs: Any) -> None:
+    def line(self, points: Any, color: str = _INK, lw: float = _OUTLINE, zorder: float = 10, **kwargs: Any) -> None:
         points = onp.asarray(points, dtype=float)
         self.ax.plot(points[:, 0], points[:, 1], color=color, lw=lw, zorder=zorder, solid_capstyle="round", **kwargs)
 
-    def rectangle(self, a: Sequence[float], b: Sequence[float], lw: float = THIN, **kwargs: Any) -> None:
+    def rectangle(self, a: _Point, b: _Point, lw: float = _THIN, **kwargs: Any) -> None:
         (x0, y0), (x1, y1) = a, b
         self.line([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], lw=lw, **kwargs)
 
@@ -245,16 +246,16 @@ class Sheet:
         import matplotlib.patches as mpatches
 
         normal = onp.array([-direction[1], direction[0]])
-        base = tip - ARROW[0] * direction
+        base = tip - _ARROW[0] * direction
         self.ax.add_patch(
             mpatches.Polygon(
-                onp.array([tip, base + ARROW[1] * normal, base - ARROW[1] * normal]), closed=True, fc=DIM, ec="none",
+                onp.array([tip, base + _ARROW[1] * normal, base - _ARROW[1] * normal]), closed=True, fc=_DIM, ec="none",
                 zorder=15,
             )
         )
 
     def dimension(
-        self, a: Sequence[float], b: Sequence[float], at: float, label: str, along: Literal["x", "y"],
+        self, a: _Point, b: _Point, at: float, label: str, along: Literal["x", "y"],
         outside: Literal["start", "end"] = "end",
     ) -> None:
         """
@@ -275,74 +276,74 @@ class Sheet:
             ends.append(end)
             side = onp.sign(at - q[1 - k]) or 1.0
             start = q.copy()
-            start[1 - k] += side * GAP
+            start[1 - k] += side * _GAP
             stop = end.copy()
             stop[1 - k] += side * 1.5
-            if abs(at - q[1 - k]) > GAP:
-                self.line([start, stop], color=DIM, lw=THIN, zorder=14)
+            if abs(at - q[1 - k]) > _GAP:
+                self.line([start, stop], color=_DIM, lw=_THIN, zorder=14)
         length = ends[1][k] - ends[0][k]
         t = onp.eye(2)[k]
-        inside = length > 2 * ARROW[0] + 1.0
+        inside = length > 2 * _ARROW[0] + 1.0
         if inside:
-            self.line(ends, color=DIM, lw=THIN, zorder=14)
+            self.line(ends, color=_DIM, lw=_THIN, zorder=14)
             self._arrowhead(ends[0], -t)
             self._arrowhead(ends[1], t)
         else:
-            self.line([ends[0] - (ARROW[0] + 2) * t, ends[1] + (ARROW[0] + 2) * t], color=DIM, lw=THIN, zorder=14)
+            self.line([ends[0] - (_ARROW[0] + 2) * t, ends[1] + (_ARROW[0] + 2) * t], color=_DIM, lw=_THIN, zorder=14)
             self._arrowhead(ends[0], t)
             self._arrowhead(ends[1], -t)
         # The label: centered over the line if it fits, otherwise beyond its right (upper) end
         middle = (ends[0] + ends[1]) / 2
-        width = len(label) * CHAR
+        width = len(label) * _CHAR
         away = onp.sign(at - a[1 - k]) or 1.0  # Away from the points
         offset = onp.eye(2)[1 - k] * away * 0.8
         fits = width + 2 < length
         end = 1 if outside == "end" else 0
-        anchor = middle + offset if fits else ends[end] + (2 * end - 1) * t * (ARROW[0] + 3)
+        anchor = middle + offset if fits else ends[end] + (2 * end - 1) * t * (_ARROW[0] + 3)
         ha = "center" if fits else ("left" if end else "right")
         if along == "x":
-            self.text(anchor, label, ha=ha, va=("bottom" if away > 0 else "top") if fits else "center", color=INK)
+            self.text(anchor, label, ha=ha, va=("bottom" if away > 0 else "top") if fits else "center", color=_INK)
         elif fits:
-            self.text(anchor, label, rotation=90, ha=ha, va="top" if away > 0 else "bottom", color=INK,
+            self.text(anchor, label, rotation=90, ha=ha, va="top" if away > 0 else "bottom", color=_INK,
                       rotation_mode="anchor")
         else:  # Level, beside the line's middle, on its far side
-            self.text(middle + offset * 1.5, label, ha="left" if away > 0 else "right", va="center", color=INK)
+            self.text(middle + offset * 1.5, label, ha="left" if away > 0 else "right", va="center", color=_INK)
 
-    def angle(self, vertex: Sequence[float], radius: float, from_deg: float, to_deg: float, label: str) -> None:
+    def angle(self, vertex: _Point, radius: float, from_deg: float, to_deg: float, label: str) -> None:
         """An angular dimension: a reference line and an arc of `radius` [mm] about `vertex`, between two directions."""
         vertex = onp.asarray(vertex, dtype=float)
         theta = onp.radians(onp.linspace(from_deg, to_deg, 41))
         points = vertex + radius * onp.stack([onp.cos(theta), onp.sin(theta)], axis=-1)
-        self.line([vertex, vertex + (radius + 3) * onp.array([onp.cos(theta[0]), onp.sin(theta[0])])], color=DIM,
-                  lw=THIN, zorder=14)
-        self.line(points, color=DIM, lw=THIN, zorder=14)
+        self.line([vertex, vertex + (radius + 3) * onp.array([onp.cos(theta[0]), onp.sin(theta[0])])], color=_DIM,
+                  lw=_THIN, zorder=14)
+        self.line(points, color=_DIM, lw=_THIN, zorder=14)
         # The label at the reference line's end, on its side away from the arc, clear of a thick outline
         reference = onp.array([onp.cos(theta[0]), onp.sin(theta[0])])
         away = 1.0 if onp.sin(theta[-1]) > onp.sin(theta[0]) else -1.0  # 1 if the arc rises from the reference
         q = vertex + (radius + 4) * reference + onp.array([0, -away * 2.5])
         self.text(q, label, ha="left" if reference[0] > 0 else "right", va="top" if away > 0 else "bottom")
 
-    def table(self, xy: Sequence[float], rows: Sequence[str], title: str = "") -> float:
+    def table(self, xy: _Point, rows: Sequence[str], title: str = "") -> float:
         """Lines of monospaced text below the sheet point `xy` [mm], after a bold `title`; returns their bottom [mm]."""
         x, y = xy
         if title:
             self.text((x, y), title, weight="bold")
-            y -= LINE
+            y -= _LINE
         for row in rows:
             self.text((x, y), row)
-            y -= LINE
+            y -= _LINE
         return y
 
-    def scale_bar(self, xy: Sequence[float], scale: float, length: float = 100.0) -> None:
+    def scale_bar(self, xy: _Point, scale: float, length: float = 100.0) -> None:
         """A bar `length` [mm on paper] long, in five steps, labeled with the length it stands for at 1:`scale`."""
         x, y = xy
         for i in range(5):
             self.ax.add_patch(__import__("matplotlib.patches", fromlist=["Rectangle"]).Rectangle(
-                (x + i * length / 5, y), length / 5, 1.5, fc=INK if i % 2 == 0 else "white", ec=INK, lw=THIN,
+                (x + i * length / 5, y), length / 5, 1.5, fc=_INK if i % 2 == 0 else "white", ec=_INK, lw=_THIN,
                 zorder=12))
         for i in (0, 5):
             self.text((x + i * length / 5, y + 2.5), f"{i * length / 5 * scale:g}", ha="center", va="bottom")
-        self.text((x + length + 3, y), f"mm AT {scale_text(scale)}", va="bottom")
+        self.text((x + length + 3, y), f"mm AT {_scale_text(scale)}", va="bottom")
 
     def _draw_title_block(self) -> None:
         for artist in self._title_block_artists:
@@ -351,26 +352,26 @@ class Sheet:
         block = self.title_block
         w, h = block.size
         x0, y0 = self.size[0] - self.margin - w, self.margin
-        self.rectangle((x0, y0), (x0 + w, y0 + h), lw=OUTLINE)
+        self.rectangle((x0, y0), (x0 + w, y0 + h), lw=_OUTLINE)
         rows = block.rows()
         row_h = h / len(rows)
         for i, (left, right) in enumerate(rows):
             y = y0 + h - (i + 1) * row_h
             if i:
-                self.line([[x0, y + row_h], [x0 + w, y + row_h]], lw=THIN)
-            size = 9.0 if i == 0 else FONT_SIZE
+                self.line([[x0, y + row_h], [x0 + w, y + row_h]], lw=_THIN)
+            size = 9.0 if i == 0 else _FONT_SIZE
             self.text((x0 + 2, y + 2), left, size=size, weight="bold" if i < 2 else "normal")
-            self.text((x0 + w - 2, y + 2), right, size=FONT_SIZE, ha="right")
+            self.text((x0 + w - 2, y + 2), right, size=_FONT_SIZE, ha="right")
         self._third_angle_symbol((x0 - 20, y0 + 6))
         self._title_block_artists = [a for a in self.ax.get_children() if a not in before]
 
-    def _third_angle_symbol(self, xy: Sequence[float]) -> None:
+    def _third_angle_symbol(self, xy: _Point) -> None:
         """The symbol of third-angle projection: a truncated cone's side view, its end view to the left."""
         x, y = xy
-        self.line([[x + 6, y + 2], [x + 16, y], [x + 16, y + 10], [x + 6, y + 8], [x + 6, y + 2]], lw=THIN)
+        self.line([[x + 6, y + 2], [x + 16, y], [x + 16, y + 10], [x + 6, y + 8], [x + 6, y + 2]], lw=_THIN)
         theta = onp.linspace(0, 2 * onp.pi, 61)
         for r in (5.0, 3.0):
-            self.line(onp.stack([x + 0.5 + r * onp.cos(theta) - 3, y + 5 + r * onp.sin(theta)], axis=-1), lw=THIN)
+            self.line(onp.stack([x + 0.5 + r * onp.cos(theta) - 3, y + 5 + r * onp.sin(theta)], axis=-1), lw=_THIN)
         self.text((x - 8, y - 4), "THIRD ANGLE", size=5.5)
 
     def save(self, path: str | Path, dpi: float | None = None) -> Path:
@@ -386,7 +387,7 @@ class Sheet:
         plt.close(self.fig)
 
 
-class SheetSource(Protocol):
+class _SheetSource(Protocol):
     """What a drawing package can add: anything that draws its sheets for the package's airplane."""
 
     def sheets(self, package: "DrawingPackage") -> list[Sheet]: ...
@@ -414,7 +415,7 @@ class DrawingPackage:
         self.design_id = design_id if design_id is not None else _git_hash()
         self.sheets: list[Sheet] = []
 
-    def add(self, item: "Sheet | SheetSource") -> list[Sheet]:
+    def add(self, item: "Sheet | _SheetSource") -> list[Sheet]:
         """Add a sheet, or the sheets that `item` draws for this package's airplane; returns those added."""
         new = [item] if isinstance(item, Sheet) else item.sheets(self)
         self.sheets.extend(new)
@@ -494,7 +495,7 @@ def _draw_parts(sheet: Sheet, view: View, skins: list[onp.ndarray]) -> None:
         faces, segments = _outline(skins[k], view)
         z = 1 + rank * 0.01
         sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3, zorder=z))
-        sheet.ax.add_collection(LineCollection(segments, colors=INK, linewidths=OUTLINE, zorder=z + 0.005,
+        sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
                                                capstyle="round", joinstyle="round"))
 
 
@@ -502,6 +503,11 @@ def _is_vertical(wing: "Wing") -> bool:
     """Whether a wing spans more in z than in y (a fin): its chords are dimensioned in the side view."""
     le = wing._compute_points(0.0)
     return bool(abs(le[-1, 2] - le[0, 2]) > abs(le[-1, 1] - le[0, 1]))
+
+
+def _drawn(dihedral_deg: float) -> bool:
+    """Whether a panel's dihedral is drawn as an angle in the front view (else it is only in the data table)."""
+    return abs(dihedral_deg) >= 0.05
 
 
 def _mac(wing: "Wing") -> tuple[float, onp.ndarray]:
@@ -573,25 +579,25 @@ class ThreeView:
         ### The scale, and where the views go
         left, bottom, right, top = sheet.content
         gap = 22.0  # Between the front and side views, for dimensions [mm]
-        below_top = 6.0 + 7.0 * len(flat) + LINE  # The MAC stations, below the top view
+        below_top = 6.0 + 7.0 * len(flat) + _LINE  # The MAC stations, below the top view
         gap_top = below_top + 14.0  # Between the top and front views, also for the top view's name
-        room_left = 2 * CHAR * len("0000.0 root") + 16.0  # For the chords, left of the top view
+        room_left = 2 * _CHAR * len("0000.0 root") + 16.0  # For the chords, left of the top view
         room_top = 10.0 + 7.0 * len(flat)  # For the spans, above the top view
-        room_bottom = 9.0 + 2 * LINE + 6.0  # For the length and the side view's name, below it
+        room_bottom = 9.0 + 2 * _LINE + 6.0  # For the length and the side view's name, below it
         table = self._table_rows(airplane, wings)
-        table_width = max(len(r) for r in table) * CHAR + 4
-        table_height = (len(table) + 1) * LINE
+        table_width = max(len(r) for r in table) * _CHAR + 4
+        table_height = (len(table) + 1) * _LINE
 
         def fits(n: float) -> bool:
             k = 1000 / n
             width = room_left + extent[1] * k + gap + max(extent[0] * k + 18, table_width)
             height = room_bottom + extent[2] * k + gap_top + extent[0] * k + room_top
-            side_top = bottom + room_bottom + extent[2] * k + 8 + 14 * len(tall) + LINE
+            side_top = bottom + room_bottom + extent[2] * k + 8 + 14 * len(tall) + _LINE
             return width <= right - left and height <= top - bottom and top - side_top >= table_height + 4
 
         n = self.scale if self.scale is not None else next((n for n in SCALES if fits(n)), SCALES[-1])
         k = 1000 / n
-        sheet.scale = sheet.title_block.scale = scale_text(n)
+        sheet.scale = sheet.title_block.scale = _scale_text(n)
         x_front = left + room_left + hi[1] * k  # Sheet x of y = 0 in the front and top views
         y_front = bottom + room_bottom - lo[2] * k  # Sheet y of z = 0 in the front and side views
         y_top = y_front + hi[2] * k + gap_top - lo[0] * k  # Sheet y of x = 0 in the top view
@@ -607,7 +613,7 @@ class ThreeView:
         for view, name in [(front, "FRONT VIEW"), (top_view, "TOP VIEW"), (side, "RIGHT SIDE VIEW")]:
             corners = view(onp.array([lo, hi, [lo[0], hi[1], lo[2]], [hi[0], lo[1], hi[2]]]))
             x_mid = (corners[:, 0].min() + corners[:, 0].max()) / 2
-            below = {"top": below_top, "front": 0.0, "side": 9.0 + LINE}[view.name]  # Dimensions under it
+            below = {"top": below_top, "front": 0.0, "side": 9.0 + _LINE}[view.name]  # Dimensions under it
             sheet.text((x_mid, corners[:, 1].min() - below - 5.0), name, weight="bold", ha="center", va="top")
 
         self._dimension(sheet, airplane, flat, tall, lo, hi)
@@ -615,14 +621,14 @@ class ThreeView:
 
         ### The data table, right of the top view; notes and the scale bar in the title block's band
         x_table = top_view([0, lo[1], 0])[0] + gap
-        sheet.table((x_table, top - LINE), table[1:], title=table[0])
+        sheet.table((x_table, top - _LINE), table[1:], title=table[0])
         notes = [
             "DIMENSIONS IN mm, ANGLES IN DEGREES. THIRD-ANGLE PROJECTION.",
             "CHORDS ARE TRUE LENGTHS. OUTLINES AT ZERO CONTROL DEFLECTION.",
             "AIRPLANE AXES: x AFT, y RIGHT, z UP, FROM THE AIRPLANE'S ORIGIN.",
         ]
-        sheet.table((sheet.margin + 4, sheet.margin + 4 + 2 * LINE), notes)
-        sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * LINE), n, 100.0 if sheet.size[0] > 300 else 50.0)
+        sheet.table((sheet.margin + 4, sheet.margin + 4 + 2 * _LINE), notes)
+        sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * _LINE), n, 100.0 if sheet.size[0] > 300 else 50.0)
         return sheet
 
     ##### The parts of the drawing
@@ -666,6 +672,8 @@ class ThreeView:
                 rows.append("  (a fin: dihedral not dimensioned)")
             else:
                 for i, d in enumerate(dihedrals):
+                    if _drawn(d):  # In the front view
+                        continue
                     self._table.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                  f"Wing '{name}': xsecs {i} to {i + 1}, leading edges in front view",
                                                  "table"))
@@ -720,7 +728,7 @@ class ThreeView:
             # Chords at the tip on the +y side (the sheet's left), the root's further out
             side_sign = 1.0 if le[tip, 1] >= 0 else -1.0
             x_line = top([0, side_sign * y_tip, 0])[0] - side_sign * 6.0
-            extra_root = CHAR * len(f"{float(wing.xsecs[tip].chord) * 1000:.1f} tip") + 5.0
+            extra_root = _CHAR * len(f"{float(wing.xsecs[tip].chord) * 1000:.1f} tip") + 5.0
             for j, which, extra in [(tip, "tip", 0.0), (int(onp.argmin(onp.abs(le[:, 1]))), "root", extra_root)]:
                 chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
                 a, b = top(le[j] * onp.array([1, side_sign, 1])), top(te[j] * onp.array([1, side_sign, 1]))
@@ -731,7 +739,7 @@ class ThreeView:
             mac, mac_le = _mac(wing)
             mac_le = mac_le * onp.array([1, side_sign, 1])
             ends_mac = top(onp.array([mac_le, mac_le + mac * onp.array([1.0, 0, 0])]))
-            sheet.line(ends_mac, color=INK, lw=THIN, zorder=16, ls=(0, (8, 2, 1, 2)))
+            sheet.line(ends_mac, color=_INK, lw=_THIN, zorder=16, ls=(0, (8, 2, 1, 2)))
             sheet.text(ends_mac[1] + onp.array([0, 1.5]), f"MAC {mac * 1000:.1f}", ha="center", va="bottom", size=6)
             base = top([lo[0], 0, 0])[1] - 6.0 - 7.0 * i
             y_root = 0.0 if wing.symmetric else float(le[int(onp.argmin(onp.abs(le[:, 1]))), 1])
@@ -749,15 +757,15 @@ class ThreeView:
             for i in range(len(le) - 1):
                 p, q = le[i], le[i + 1]
                 d = float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1]))))
-                if abs(d) < 0.05 or abs(q[1] - p[1]) < 1e-9:
+                if not _drawn(d):
                     continue
                 vertex = front(p)
                 direction = front(q) - vertex
                 to = float(onp.degrees(onp.arctan2(direction[1], direction[0])))
                 start = 180.0 if direction[0] < 0 else 0.0
                 radius = min(18.0, 0.6 * float(onp.linalg.norm(direction)))
-                sheet.angle(vertex, radius, start, to, f"{d:.1f}°")
-                front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 1), "deg",
+                sheet.angle(vertex, radius, start, to, f"{d:.2f}°")
+                front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                   f"Wing '{name}': xsecs {i} to {i + 1}, leading edges", "front"))
 
         ### Side view: length below, height right, the fins' chords above
@@ -788,6 +796,6 @@ class ThreeView:
         for view in (self.views["top"], self.views["side"]):
             xy = view(cg)
             for i in range(4):
-                sheet.ax.add_patch(mpatches.Wedge(tuple(xy), 2.0, 90 * i, 90 * (i + 1), fc=INK if i % 2 else "white",
-                                                  ec=INK, lw=THIN, zorder=18))
+                sheet.ax.add_patch(mpatches.Wedge(tuple(xy), 2.0, 90 * i, 90 * (i + 1), fc=_INK if i % 2 else "white",
+                                                  ec=_INK, lw=_THIN, zorder=18))
             sheet.text(xy + onp.array([2.8, -2.0]), "CG", size=6, va="top", zorder=18)

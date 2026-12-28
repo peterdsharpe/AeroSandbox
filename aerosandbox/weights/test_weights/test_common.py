@@ -387,6 +387,8 @@ _NOT_OBJECTS = {
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
+    "Dimension",  # The drawings of `aerosandbox.manufacturing`, made again from the airplane
+    "DrawingPackage",
     "Dual",
     "Engine",
     "Figure3D",
@@ -401,9 +403,13 @@ _NOT_OBJECTS = {
     "OptiSol",
     "OptimizationState",
     "Problem",
+    "Sheet",
+    "ThreeView",
     "Timer",
+    "TitleBlock",
     "Trim.TrimError",
     "Unsolved",
+    "View",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
