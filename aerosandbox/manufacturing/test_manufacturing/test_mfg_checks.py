@@ -29,17 +29,17 @@ def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.
     """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
     surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
     span = 0.5
-    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+    cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
+    structure = mfg.WingStructure(name="Wing structure", items=items if items is not None else [
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), cap, mfg.ShearWeb(THIN),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+        mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
         asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=airfoil, control_surfaces=surfaces),
         asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, 0], chord=chords[1], twist_deg=twist_deg,
                      airfoil=airfoil),
     ])  # fmt: skip
-    cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
-    wing.parts = [mfg.WingStructure(name="Wing structure", items=items if items is not None else [
-        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), cap, mfg.ShearWeb(THIN),
-        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
-        mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
-    ])]  # fmt: skip
     stab = asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
         asb.WingXSec(xyz_le=[0.6, 0, 0], chord=0.08, airfoil=asb.Airfoil("naca0008")),
         asb.WingXSec(xyz_le=[0.62, 0.15, 0], chord=0.06, airfoil=asb.Airfoil("naca0008")),

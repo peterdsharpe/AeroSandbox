@@ -389,7 +389,7 @@ def _inside(parts: list, wings: list, out: list) -> None:
     stations; other shapes by the wing's signed distance at the points of their meshes.
     """
     import aerosandbox.numpy as np
-    from scipy.spatial import cKDTree
+    from scipy.spatial import KDTree
 
     parts = [(v, n) for v, n in parts if v.group in _STRUCTURE]
     if not parts or not wings:
@@ -397,7 +397,7 @@ def _inside(parts: list, wings: list, out: list) -> None:
     trees = []
     for wing in wings:
         skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
-        trees.append(cKDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
+        trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
     by_wing: dict[int, list] = {}
     for volume, name in parts:
         points = onp.asarray(volume.mesh()[0], dtype=float)
@@ -407,7 +407,7 @@ def _inside(parts: list, wings: list, out: list) -> None:
         wing = wings[k]
         twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
         planes, twist = _end_planes(wing), float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
-        worst = []
+        worst: list[float | None] = []
         for volume, _, _ in found:
             rings = _planar_rings(volume)
             worst.append(None if rings is None else _outside_of_sections(wing, rings))
@@ -418,6 +418,7 @@ def _inside(parts: list, wings: list, out: list) -> None:
             for i, d in zip(rest, onp.split(distances, ends)):
                 worst[i] = float(onp.max(d))
         for (volume, name, _), distance in zip(found, worst):
+            assert distance is not None  # Each found above
             allowed = _allowed(volume, wing, planes, twist)
             if distance > allowed:
                 out.append(Finding(name, "inside the skin",
@@ -494,7 +495,7 @@ def _sections_and_volumes(wings: list, out: list) -> None:
     Each straight wing's faceted B-rep against the model: its corners against `wing.section_at()` at each
     cross-section (its faces are the rulings between them), and its volume against `wing.volume()`.
     """
-    from scipy.spatial import cKDTree
+    from scipy.spatial import KDTree
 
     from aerosandbox.geometry import _cad
 
@@ -521,8 +522,8 @@ def _sections_and_volumes(wings: list, out: list) -> None:
         corners = onp.array([v.toTuple() for v in surface.solids[0].Vertices()], dtype=float).reshape(-1, 3) / 1e3
         if len(corners) == 0:
             continue
-        from_model, where = cKDTree(corners).query(model)
-        from_brep = cKDTree(model).query(corners)[0]
+        from_model, where = KDTree(corners).query(model)
+        from_brep = KDTree(model).query(corners)[0]
         worst = float(max(onp.max(from_model), onp.max(from_brep)))
         if worst > _SAME:
             k = int(onp.argmax(from_model))
