@@ -2485,7 +2485,8 @@ class Wing(AeroSandboxObject):
         """
         The points (x/c, z/c) of the airfoils that the skin joins, an array (point, 2) for each cross-section, which
         correspond from one cross-section to the next, as the straight loft joins them: those of the airfoils, or if
-        their x/c differ, the airfoils at the same x/c (see `_joined_outlines()`), by one formula in every library.
+        their x/c differ, the airfoils at the union of their x/c (see `_joined_outlines()`, also for its limit under
+        `jax.jit()`), by one formula in every library.
         Kept while they are numbers (see `_cached()`).
         """
 
@@ -3187,40 +3188,46 @@ class _AirfoilOfLoft(Airfoil):
 def _joined_outlines(coordinates: list, xs: list) -> list:
     """
     The points (point, 2) of airfoils, so that they correspond: on each side (upper and lower, from the point of the
-    smallest x/c), each airfoil at the x/c of the airfoil with the most points on that side (the first if tied), by
-    linear interpolation, constant beyond its ends. An airfoil whose x/c on a side are those keeps its own points there,
-    to the bit, which interpolation at its own points would give as well: so airfoils of the same sampling (NACA, Kulfan)
-    are joined point by point, and others never by their indices alone. `xs`: the x/c of each airfoil (numbers where
-    known).
+    smallest x/c), each airfoil at the union of all their x/c on that side, by linear interpolation (beyond its ends, its
+    end point). An airfoil of points is piecewise linear in x/c on each side, so each keeps its own shape (and area) exactly;
+    where its x/c on a side are the union, it keeps its own points, to the bit: so airfoils of the same sampling (NACA,
+    Kulfan) are joined point by point, and others never by their indices alone. `xs`: the x/c of each airfoil (numbers
+    where known). The union is of their values, so it needs them: not for coordinate airfoils whose x/c are traced by
+    `jax.jit()` or unknowns of an `Opti`, where not even the leading edge can be found (a `NotImplementedError`).
     """
-    sides: list[list] = [[], []]  # Of each airfoil: (x, z) of its upper side, from the leading edge, and of its lower
+
+    def value_of(x):
+        value = x if np.is_number(x) else np.known_value(x)
+        if value is None:
+            raise NotImplementedError(
+                "The x/c of different airfoils whose points are unknowns or traced (as by `jax.jit()`) must be known, "
+                "to join their points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one airfoil for "
+                "all cross-sections."
+            )
+        return onp.asarray(value, dtype=float)
+
+    sides: list[list] = [[], []]  # Of each airfoil: (x, z, x's values) of its upper side, from the leading edge, and its lower
     for c, x in zip(coordinates, xs):
-        if np.is_number(x):
-            le = int(onp.argmin(x))
-        else:
-            le = np.known_value(np.argmin(x))
-            if le is None:
-                raise NotImplementedError(
-                    "The leading edges of different airfoils whose x/c are unknowns or traced (as by `jax.jit()`) must be "
-                    "known, to join their points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one "
-                    "airfoil for all cross-sections."
-                )
-            le = int(le)
-        sides[0].append((np.flip(x[: le + 1], axis=0), np.flip(c[: le + 1, 1], axis=0)))
-        sides[1].append((x[le:], c[le:, 1]))
+        values = value_of(x)
+        le = int(onp.argmin(values))
+        for side, part in enumerate((onp.arange(le, -1, -1), onp.arange(le, len(values)))):
+            sides[side].append((x[part], c[part, 1], values[part]))
     joined: list[list] = [[], []]
     for side, parts in enumerate(sides):
-        counts = [onp.shape(x)[0] for x, _ in parts]
-        x_at, _ = parts[counts.index(max(counts))]
-        for x, z in parts:
-            if x is x_at or (
-                np.is_number(x) and np.is_number(x_at) and onp.shape(x) == onp.shape(x_at) and onp.array_equal(x, x_at)
-            ):
+        values = onp.concatenate([v for _, _, v in parts])
+        order = onp.argsort(values, kind="stable")
+        union = order[onp.concatenate([[True], onp.diff(values[order]) > 0])]  # Of each value, the first
+        at = values[union]
+        if not all(np.is_number(x) for x, _, _ in parts):  # With the derivatives of the x/c that it takes
+            at = np.concatenate([x for x, _, _ in parts])[union]
+        for x, z, v in parts:
+            if onp.shape(v) == onp.shape(union) and onp.array_equal(v, values[union]):
                 joined[side].append(np.stack([x, z], axis=1))
-            else:
-                if np.is_number(x):  # Steps back in x (as near some noses) are held at their highest x
-                    x = onp.maximum.accumulate(x)
-                joined[side].append(np.stack([x_at, np.interp(x_at, x, z)], axis=1))
+            else:  # Steps back in x (as near some noses) are held at their highest x
+                x = onp.maximum.accumulate(x) if np.is_number(x) else x
+                ends = values[union] < v[0], values[union] > onp.max(v)  # Beyond them: its end point, with no area
+                points = np.where(ends[0], x[0], np.where(ends[1], x[-1], at))
+                joined[side].append(np.stack([points, np.interp(at, x, z)], axis=1))
     return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
 
 

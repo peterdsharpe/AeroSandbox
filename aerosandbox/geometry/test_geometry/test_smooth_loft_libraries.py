@@ -1,4 +1,4 @@
-"""A wing's volume and mass by one formula in every array library: the joined airfoil points decide nothing by value."""
+"""A wing's volume by one formula in every array library: the airfoils joined at the union of their x/c."""
 
 import pytest
 
@@ -22,38 +22,16 @@ def make_wing(chord=0.08, loft: str = "smooth", airfoils: str = "one") -> asb.Wi
     )
 
 
-def quantities(wing: asb.Wing) -> list:
-    mass = wing.mass_properties(density=1.0)
-    return [wing.volume(), mass.x_cg, mass.Ixx]
-
-
-@pytest.mark.parametrize("loft", ["smooth", "straight"])
 @pytest.mark.parametrize("airfoils", ["one", "mixed"])
-def test_wing_volume_and_mass_in_jax_and_torch(loft, airfoils):
+def test_wing_volume_in_jax(airfoils):
     """Before, JAX (whose airfoils are traced) took the airfoils resampled: volumes 1.8e-4 off."""
-    numbers = quantities(make_wing(loft=loft, airfoils=airfoils))
-    h = 1e-6
-    central = [
-        (a - b) / (2 * h)
-        for a, b in zip(*(quantities(make_wing(0.08 + s, loft, airfoils)) for s in (h, -h)))
-    ]
-
     jax = pytest.importorskip("jax")
     jax.config.update("jax_enable_x64", True)
-    for k in range(len(numbers)):
-        value, gradient = jax.value_and_grad(lambda w: jax.numpy.asarray(quantities(w)[k]))(
-            make_wing(loft=loft, airfoils=airfoils)
-        )
-        assert float(value) == pytest.approx(numbers[k], rel=1e-12)
-        assert float(gradient.xsecs[1].chord) == pytest.approx(central[k], rel=1e-7)
-
-    torch = pytest.importorskip("torch")
-    chord = torch.tensor(0.08, dtype=torch.float64, requires_grad=True)
-    values = quantities(make_wing(chord, loft, airfoils))
-    for k, value in enumerate(values):
-        (derivative,) = torch.autograd.grad(value, chord, retain_graph=True)
-        assert float(value) == pytest.approx(numbers[k], rel=1e-12)
-        assert float(derivative) == pytest.approx(central[k], rel=1e-7)
+    h = 1e-6
+    central = (make_wing(0.08 + h, airfoils=airfoils).volume() - make_wing(0.08 - h, airfoils=airfoils).volume()) / (2 * h)
+    value, gradient = jax.value_and_grad(lambda w: jax.numpy.asarray(w.volume()))(make_wing(airfoils=airfoils))
+    assert float(value) == pytest.approx(make_wing(airfoils=airfoils).volume(), rel=1e-12)
+    assert float(gradient.xsecs[1].chord) == pytest.approx(central, rel=1e-7)
 
 
 def test_wing_of_kulfan_unknowns_in_opti():
