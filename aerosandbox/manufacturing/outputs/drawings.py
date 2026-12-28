@@ -442,6 +442,7 @@ class DrawingPackage:
     `design_id` is every title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
     only when that folder is in a git repository.
 
+    >>> import aerosandbox.manufacturing as mfg
     >>> pkg = mfg.DrawingPackage(airplane, name="Feather", paper="tabloid")
     >>> pkg.add(mfg.ThreeView())
     >>> pkg.save("drawings/feather.pdf")
