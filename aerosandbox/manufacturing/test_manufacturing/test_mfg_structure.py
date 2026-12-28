@@ -596,3 +596,27 @@ def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():
         assert y.max() == pytest.approx(_size(BALSA, "thickness"), abs=1e-12)  # In the plane of symmetry
         mirror = next(v for v in volumes if v.group == "rib" and v is not root)
         assert mirror.mesh()[0][:, 1].max() <= 1e-12
+
+
+@pytest.mark.parametrize("case", ["V-tail", "winglet"])
+def test_structure_ribs_and_skins_lie_inside_end_planes_and_kinks(case):
+    """Each rib's and skin's faces lie inside the surface to 1e-5 m: the end ribs parallel to the end planes (a V-tail's
+    root at 35 degrees of dihedral, its tip), and the skins where two panels meet at a kink (a winglet canted 76 deg)."""
+    items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN),
+             mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)]  # fmt: skip
+    naca = asb.Airfoil("naca0010" if case == "V-tail" else "naca2412")
+    if case == "V-tail":
+        tips = [([0.06, 0.2 * onp.cos(onp.radians(35)), 0.2 * onp.sin(onp.radians(35))], 0.08)]
+    else:
+        tips = [([0.03, 0.5, 0.02], 0.14), ([0.09, 0.52, 0.1], 0.07)]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[mfg.WingStructure(items=items)], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=naca) for xyz, chord in [([0, 0, 0], 0.12 if case == "V-tail" else 0.2), *tips]
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    placed = airplane.wings[0]
+    volumes = [v for v in airplane.volumes if v.group in ("rib", "skin", "film")]
+    assert {v.group for v in volumes} == {"rib", "skin", "film"}
+    for volume in volumes:
+        assert onp.max(placed.signed_distance(volume.mesh()[0])) <= 1e-5, volume.name
+    root, twin = [v for v in volumes if v.group == "rib"][:2]  # The root rib and its mirror image meet at y = 0
+    assert root.mesh()[0][:, 1].min() >= -1e-12 and twin.mesh()[0][:, 1].max() <= 1e-12

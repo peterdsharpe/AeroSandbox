@@ -117,8 +117,8 @@ class Ribs(AeroSandboxObject):
     ----------
     stations : array-like
         The span fractions (see `Wing.section_at()`). A rib at 0 or 1 (in the section's plane) moves in by half its
-        thickness, so that its face lies on the wing's end plane. At the root of a symmetric wing whose halves meet
-        there, that plane is the plane of symmetry: the root rib lies parallel to it, its face on it, also with dihedral.
+        thickness, so that its face lies on the wing's end plane. An end rib lies parallel to the end plane, also
+        with dihedral; at a root where a symmetric wing's halves meet, that plane is the plane of symmetry.
     stock : Stock
         A sheet.
     plane : str | array-like
@@ -485,13 +485,17 @@ class _Station:
         self.normal = self.axes[:, 1]  # Of the section's plane
         # The rulings at each point, and the factor 1 / cos(angle between the plane and the skin) of each edge
         a, b = (self._3d(onp.asarray(p.coordinates, dtype=float)[self._kept], f) for p, f in beside)
-        rulings = b - a
         here = self.to_3d(self.points)
         edges = onp.roll(here, -1, axis=0) - here
-        skin = onp.cross(edges, (rulings + onp.roll(rulings, -1, axis=0)) / 2)
-        size = onp.linalg.norm(skin, axis=1)
-        cosine = onp.sqrt(onp.clip(1 - (skin @ self.normal / onp.where(size == 0, 1, size)) ** 2, 1e-12, 1))
-        self.factor = onp.where(size == 0, 1.0, 1 / cosine)
+
+        def factor(rulings):
+            skin = onp.cross(edges, (rulings + onp.roll(rulings, -1, axis=0)) / 2)
+            size = onp.linalg.norm(skin, axis=1)
+            cosine = onp.sqrt(onp.clip(1 - (skin @ self.normal / onp.where(size == 0, 1, size)) ** 2, 1e-12, 1))
+            return onp.where(size == 0, 1.0, 1 / cosine)
+
+        # Of the skin on each side: they differ at a kink between two panels, where each panel's skin ends
+        self.factor = onp.maximum(factor(here - a), factor(b - here))
 
     def side(self, side: str) -> tuple[onp.ndarray, onp.ndarray]:
         """The points (n, 2) of a side of the outline and their x/c, from the leading to the trailing edge."""
@@ -641,9 +645,6 @@ class _Build:
         self._stations: dict = {}
         self._centers: dict = {}
         self.hinges = [self._hinge_of(split) for split in self.splits]
-        # The span fraction of a symmetric wing's root where its halves meet on the plane of symmetry, else None
-        root_cut = wing._root_cut()
-        self.root_fraction = None if root_cut is None or not bool(root_cut[2]) else float(wing._root_is_last())
 
     def station(self, span_fraction: float, plane=None) -> _Station:
         key = (round(span_fraction, 12), None if plane is None else tuple(onp.round(onp.concatenate(plane), 12)))
@@ -975,8 +976,10 @@ class _Build:
             for r, f in enumerate(item.stations):
                 plane = None
                 kind = item.plane
-                if isinstance(kind, str) and kind == "section" and f == self.root_fraction:
-                    kind = "flight"  # Where the halves meet: in the plane of symmetry, its face on it, off its mirror image
+                if isinstance(kind, str) and kind == "section" and (f <= 0 or f >= 1):
+                    # An end rib: parallel to the end plane, its face on it (at a root where the halves meet, the plane
+                    # of symmetry), so that it stays inside the wing, and off its mirror image, also with dihedral
+                    kind = self.station(min(max(f, 0.0), 1.0)).normal
                 if not (isinstance(kind, str) and kind == "section"):
                     normal = onp.array([0.0, 1.0, 0.0]) if isinstance(kind, str) else onp.asarray(kind, dtype=float)
                     if isinstance(kind, str) and kind != "flight":
