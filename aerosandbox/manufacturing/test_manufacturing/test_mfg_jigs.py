@@ -172,7 +172,7 @@ def test_jigs_gauge_reads_the_rib_under_a_skin_notched_clear_of_cap_and_strips()
     assert _top(gauge_polygon, center[0] - 2.4e-3) < center[1] - CAP.thickness / 2 - 0.9e-3
     # Its foot on the board, notched over the rails there
     placed = jigs.airplane.volumes
-    assert [v.name for v in placed] == ["rail 1", "rail 2", "incidence gauge 1"]
+    assert [v.name for v in placed] == ["rail 1.1", "rail 2.1", "incidence gauge 1"]
     assert onp.min(placed[2].mesh()[0][:, 2]) == pytest.approx(DATUM, abs=1e-9)
     for rail in jigs.rails:  # Nothing of the gauge within 1 mm of a rail, at the board
         points = _in_airplane_axes(placed[2], gauge.volume.shape.outline)
@@ -198,7 +198,7 @@ def test_jigs_cradles_go_between_ribs():
     with pytest.raises(ValueError, match="meets the incidence gauge 1"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6], gauges_at=[0.6])
     jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6])
-    assert [v.name for v in jigs.airplane.volumes[::2]] == ["cradle 1", "rail 1", "rail 2"]
+    assert [v.name for v in jigs.airplane.volumes[::2]] == ["cradle 1", "rail 1.1", "rail 2.1"]
 
 
 def test_jigs_rail_pockets_meet_the_tabs():
@@ -206,7 +206,7 @@ def test_jigs_rail_pockets_meet_the_tabs():
     airplane = asb.Airplane(parts=[_ribbed()])
     jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, fit=fit, cradles_at=[0.4], gauges_at=[0.6])
     rails = [v for v in jigs.airplane.volumes[::2] if v.group == "rail"]
-    assert [r.name for r in rails] == ["rail 1", "rail 2"] and len(jigs.rails) == 2
+    assert [r.name for r in rails] == ["rail 1.1", "rail 2.1"] and len(jigs.rails) == 2
     height = PLY.thickness
     ribs = [v for v in airplane.volumes[::2] if v.group == "rib"]
     assert len(ribs) == 5
@@ -244,6 +244,42 @@ def test_jigs_rail_pockets_meet_the_tabs():
             corners = onp.asarray(hull.exterior.coords)
             beyond = onp.sum(outward * ring[:-1], axis=1) - onp.max(outward @ corners.T, axis=1)
             assert onp.allclose(beyond, fit / 2, rtol=0, atol=1e-9)
+
+
+def test_jigs_stand_on_the_tabs_board():
+    airplane = asb.Airplane(parts=[_ribbed()])  # Tabs on DATUM
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.6])  # Their board, by default
+    assert onp.min(jigs.airplane.volumes[0].mesh()[0][:, 2]) == pytest.approx(DATUM, abs=1e-9)
+    for board in (DATUM - 0.01, DATUM + 0.005):
+        message = rf"`datum_z` = {board * 1e3:g} mm, is not that of the ribs' tabs .*, -40 mm"
+        with pytest.raises(ValueError, match=message):
+            mfg.jigs.for_structure(airplane, "Wing", datum_z=board, cradles_at=[0.6])
+    with pytest.raises(ValueError, match="has no tabs"):
+        mfg.jigs.for_structure(asb.Airplane(parts=[_wing()]), "Wing", cradles_at=[0.6])
+
+
+def test_jigs_rails_split_to_fit_their_sheet():
+    airplane = asb.Airplane(parts=[_ribbed(stations=onp.linspace(0, 1, 9))])
+    whole = mfg.jigs.for_structure(airplane, "Wing").rails  # 3 mm poplar plywood, sold as 0.3 x 0.6 m
+    assert [r.name for r in whole] == ["rail 1.1", "rail 2.1"]
+    small = mfg.Stock("plywood, 3 mm, small sheets", "sheet", 450, thickness=3e-3, sold_as=(0.2, 0.1))
+    split = mfg.jigs.for_structure(airplane, "Wing", stock=small).rails
+    for k, rail in enumerate(whole):
+        pieces = [r for r in split if r.name.startswith(f"rail {k + 1}.")]
+        assert len(pieces) >= 3
+        outlines = [shapely.Polygon(p.shape.outline) for p in pieces]
+        for p, outline in zip(pieces, outlines):  # Each fits the sheet, its pockets whole inside it
+            corners = onp.asarray(shapely.minimum_rotated_rectangle(outline).exterior.coords)
+            sides = sorted(onp.linalg.norm(corners[1:3] - corners[:2], axis=1))
+            assert sides[1] <= 0.2 + 1e-12 and sides[0] <= 0.1 + 1e-12
+            assert all(outline.contains(shapely.Polygon(h)) for h in p.shape.holes)
+        # End to end: together they are the whole rail, every pocket in one of them, each butting the next
+        assert sum(o.area for o in outlines) == pytest.approx(shapely.Polygon(rail.shape.outline).area, rel=1e-12)
+        assert sum(len(p.shape.holes) for p in pieces) == len(rail.shape.holes) == 9
+        assert sum(p.shape.area() for p in pieces) == pytest.approx(rail.shape.area(), rel=1e-12)
+        for a, b in zip(outlines[:-1], outlines[1:]):
+            joint = a.intersection(b)
+            assert joint.area < 1e-15 and joint.length > 5e-3
 
 
 def test_jigs_are_mirrored_for_a_symmetric_wing_and_follow_its_frame():

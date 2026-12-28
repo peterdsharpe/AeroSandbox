@@ -114,7 +114,7 @@ class Jigs:
 def for_structure(
     airplane: "Airplane",
     wing: str,
-    datum_z: float,
+    datum_z: float | None = None,
     cradles_at: Sequence[float] = (),
     gauges_at: Sequence[float] = (),
     stock: "Stock | None" = None,
@@ -137,6 +137,8 @@ def for_structure(
       board along the span, with a pocket through it for each rib's tab: the outline of the tab's sections at the
       rail's bottom and top faces (the tab leans with the rib's dihedral and twist), grown by `fit / 2` each way, so
       that each rib stands at its station, its place along the chord, and its lean. Its wall round the pockets is 3 mm.
+      It comes in pieces that fit the stock's sheet (`sold_as`), butting end to end: each break square to the line
+      between two pockets, halfway between them; their names "rail k.j".
     - An incidence gauge at a span fraction is a plate parallel to the section there, beside it: on the root's side
       for a station below 0.5, else on the tip's (so at 0 and 1 outside the wing), its near face against whatever rib
       of the structure stands at the station (whatever its plane), or on the station's plane. Its top edge is that
@@ -155,9 +157,10 @@ def for_structure(
         The airplane, numbers of one airplane (after a solve, `sol(airplane)`).
     wing : str
         The name of the wing, one of the airplane's.
-    datum_z : float
+    datum_z : float | None
         The board's height [m], the plane z = `datum_z` of the wing's axes (as for `mfg.JigTabs`): below the wing's
-        lower surface at every station.
+        lower surface at every station. Default: that of the structure's tabs, which it must equal if given (one
+        board for all); needed for a wing without tabs.
     cradles_at : sequence of float
         The span fractions of the cradles (see `Wing.section_at()`).
     gauges_at : sequence of float
@@ -193,6 +196,7 @@ def for_structure(
     numbers_only([airplane, datum_z, list(cradles_at), list(gauges_at), tolerance_deg, clearance, fit], what)
     given, pose, mirror = _find(airplane.parts, wing)
     numbers_only(given, what, given._batch_shape())
+    datum_z = _board(given, datum_z)
     stock = STOCKS[_STOCK] if stock is None else stock
     thickness = _size(stock, "thickness")
     if not clearance >= 0 or not fit >= 0:
@@ -467,15 +471,91 @@ def _rails(structure: _Ribs, datum_z: float, thickness: float, fit: float, stock
             continue
         pieces = [shapely.convex_hull(shapely.union(a, b)) for a, b in zip(pockets[:-1], pockets[1:])] or pockets
         outline = shapely.union_all(pieces).buffer(_RAIL_WALL, join_style="mitre")
-        shape = asb.Extrusion(
-            onp.asarray(outline.exterior.coords)[:-1],
-            thickness,
-            holes=[onp.asarray(p.exterior.coords)[:-1] for p in pockets],
-            grain=(0.0, 1.0),
-        )
         frame = asb.Frame(xyz=(0.0, 0.0, datum_z + thickness / 2))
-        out.append(asb.Volume(name=f"rail {k + 1}", shape=shape, stock=stock, group="rail", frame=frame))
+        for j, piece in enumerate(_split(outline, pockets, stock, k)):
+            shape = asb.Extrusion(
+                onp.asarray(piece.exterior.coords)[:-1],
+                thickness,
+                holes=[onp.asarray(p.exterior.coords)[:-1] for p in pockets if piece.contains(p)],
+                grain=(0.0, 1.0),
+            )
+            out.append(asb.Volume(name=f"rail {k + 1}.{j + 1}", shape=shape, stock=stock, group="rail", frame=frame))
     return out
+
+
+def _fits(piece, sheet) -> bool:
+    """Whether a piece (shapely) fits a sheet (length, width) [m], turned as it best fits (its least rectangle)."""
+    import shapely
+
+    corners = onp.asarray(shapely.minimum_rotated_rectangle(piece).exterior.coords)
+    sides = sorted(float(onp.linalg.norm(corners[i + 1] - corners[i])) for i in (0, 1))
+    return sides[1] <= max(sheet) + 1e-12 and sides[0] <= min(sheet) + 1e-12
+
+
+def _split(outline, pockets: list, stock, k: int) -> list:
+    """A rail's outline (shapely) split into pieces that fit the stock's sheet (`sold_as`), butting end to end: each
+    break square to the line between two pockets' centers, halfway between them, never through a pocket."""
+    import shapely
+
+    sheet = stock.sold_as
+    if not isinstance(sheet, (tuple, list)) or len(sheet) != 2 or _fits(outline, sheet):
+        return [outline]
+    # The half-plane before each break
+    before = []
+    for a, b in zip(pockets[:-1], pockets[1:]):
+        p, q = (onp.asarray(g.centroid.coords[0]) for g in (a, b))
+        d = (q - p) / onp.linalg.norm(q - p)
+        m, n = (p + q) / 2, onp.array([-d[1], d[0]])
+        before.append(shapely.Polygon([m + _BIG * n, m - _BIG * n, m - _BIG * n - _BIG * d, m + _BIG * n - _BIG * d]))
+
+    def piece(i: int, j: int):  # From the break before pocket i to the one after pocket j
+        out = outline
+        if i > 0:
+            out = out.difference(before[i - 1])
+        if j < len(pockets) - 1:
+            out = out.intersection(before[j])
+        return max(getattr(out, "geoms", [out]), key=lambda g: g.area)
+
+    out, start = [], 0
+    while start < len(pockets):
+        end = start
+        while end + 1 < len(pockets) and _fits(piece(start, end + 1), sheet):
+            end += 1
+        if not _fits(piece(start, end), sheet):
+            raise ValueError(
+                f"A piece of rail {k + 1} round one pocket does not fit a sheet of '{stock.name}' "
+                f"({sheet[0] * 1e3:g} x {sheet[1] * 1e3:g} mm): give a stock of larger sheets."
+            )
+        out.append(piece(start, end))
+        start = end + 1
+    return out
+
+
+def _board(wing: "Wing", datum_z: float | None) -> float:
+    """The board's height: that of the structure's tabs (`mfg.JigTabs`), which a given one must equal."""
+    from aerosandbox.geometry.parts import _walk
+    from aerosandbox.manufacturing.wing_structure import Ribs, WingStructure
+
+    tabs = sorted({
+        float(i.tabs.datum_z)
+        for part in _walk(wing.parts)
+        if isinstance(part, WingStructure)
+        for i in part.items
+        if isinstance(i, Ribs) and i.tabs is not None
+    })  # fmt: skip
+    if len(tabs) > 1 and tabs[-1] - tabs[0] > 1e-12:
+        boards = ", ".join(f"{z * 1e3:g}" for z in tabs)
+        raise ValueError(f"The ribs' tabs (`mfg.JigTabs`) stand on different boards, at {boards} mm: give them one.")
+    if datum_z is None:
+        if not tabs:
+            raise ValueError("Give the board's height, `datum_z`: the wing's structure has no tabs (`mfg.JigTabs`).")
+        return tabs[0]
+    if tabs and abs(float(datum_z) - tabs[0]) > 1e-12:
+        raise ValueError(
+            f"The board, `datum_z` = {float(datum_z) * 1e3:g} mm, is not that of the ribs' tabs (`mfg.JigTabs`), "
+            f"{tabs[0] * 1e3:g} mm: give the same board, or leave out `datum_z`."
+        )
+    return float(datum_z)
 
 
 def _pocket(plate: _Plate, feet, datum_z: float, height: float):
