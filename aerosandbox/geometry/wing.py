@@ -3651,8 +3651,8 @@ def _joined_outlines(coordinates: list, xs: list) -> list:
     values = [x if np.is_number(x) else np.known_value(x) for x in xs]
     if any(v is None for v in values):  # Unknowns of an `Opti`, or traced by JAX
         les, plans = hold(_join_plan, *xs, message="which points of the wing's different airfoils correspond")
-    else:
-        les, plans = _join_plan(*values)
+    else:  # Numbers: kept for the next calls, by their bytes
+        les, plans = _join_plan_of_bytes(tuple(onp.asarray(v, dtype=float).tobytes() for v in values))
     joined: list[list] = [[], []]
     for side, (sources, rows) in enumerate(plans):
         parts = []
@@ -3674,6 +3674,12 @@ def _joined_outlines(coordinates: list, xs: list) -> list:
                 np.concatenate([z[own[mine]], z_lo + (z_hi - z_lo) / (x_hi - x_lo) * (x_at - x_lo)])[order],
             ], axis=1))
     return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
+
+
+@functools.lru_cache(maxsize=_CACHE_SIZE)
+def _join_plan_of_bytes(keys: tuple[bytes, ...]) -> tuple:
+    """`_join_plan()` of x/c that are numbers, from their bytes."""
+    return _join_plan(*(onp.frombuffer(key) for key in keys))
 
 
 def _join_plan(*values) -> tuple:
