@@ -1701,7 +1701,7 @@ class Opti:
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
-        detect_simple_bounds: bool = False,
+        detect_simple_bounds: bool = True,
         expand: bool = False,  # TODO document
         options: dict | None = None,  # TODO document
         behavior_on_failure: Literal["raise", "return_last"] = "raise",
@@ -1765,8 +1765,13 @@ class Opti:
             compiled to C++. (For the same reason, such a problem fails with a compiler error if
             you pass `options={"jit": True}` instead.)
         detect_simple_bounds : bool
-            Passed through to the CasADi solver interface as the `detect_simple_bounds`
-            option.
+            [Optional] If True, IPOPT gets each element of a constraint that is a positive
+            multiple of one element of a variable, with limits that are numbers, such as
+            `x >= 0.1`, `x[2:] <= 10` or a variable's `lower_bound`, as a bound of that
+            variable instead of a constraint, which is faster. IPOPT then moves an initial
+            guess on or beyond such a bound slightly inside it. Not equalities, limits that
+            depend on parameters, or elements whose bounds meet or cross. Duals are those of
+            the constraints as written, either way.
         expand : bool
             Passed through to the CasADi solver interface as the `expand` option.
         options : dict | None
