@@ -39,9 +39,11 @@ from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _Cl_max_from_charts,
+    _at_most_one,
     _by_elements,
     _find_maximum_from_derivatives,
     _find_maximum_of_lift,
+    _reference_Re,
 )
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -1255,14 +1257,14 @@ class _SpanwiseLoads:
         if method == "neuralfoil":
             return CL_max.T, stall_alpha.T
 
-        Re_charts = np.maximum(Re, 3e6)
-        CL_max_at_Re_charts, _, _ = get_CL_max_from_neuralfoil(Re_charts, 0 * mach)
+        Re_reference = _reference_Re(Re)
+        CL_max_at_Re_reference, _, _ = get_CL_max_from_neuralfoil(Re_reference, 0 * mach)
         airfoils, _, _ = self._describe_sections()
         Cl_max_from_charts = np.concatenate(
             [
                 np.reshape(
                     _Cl_max_from_charts(
-                        airfoils[strip_index], np.reshape(Re_charts[:, i], -1)
+                        airfoils[strip_index], np.reshape(Re_reference[:, i], -1)
                     ),
                     (-1, 1),
                 )
@@ -1272,7 +1274,7 @@ class _SpanwiseLoads:
         )
         CL_max = np.multiply(
             np.multiply(Cl_max_from_charts, cos_sweeps),
-            np.minimum(CL_max / CL_max_at_Re_charts, 1),
+            _at_most_one(CL_max / CL_max_at_Re_reference),
         )
         return CL_max.T, stall_alpha.T
 

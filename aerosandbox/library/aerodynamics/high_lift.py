@@ -107,6 +107,13 @@ _REYNOLDS = np.array([
     [0, 0, 0, 0, 0, 0, 0],
     [0.12, 0.14, 0.07, 0.01, 0.11, 0.18, 0.20],
 ]).T  # fmt: skip
+# The slopes of this chart's spline by ln(Re) at its lowest and highest Reynolds numbers, for each dy. Along ln(Re),
+# the spline through 4 points is their cubic.
+_REYNOLDS_EDGE_SLOPES = onp.array([
+    [onp.polyval(onp.polyder(onp.polyfit(_REYNOLDS_POINTS[1], row, 3)), edge) for row in _REYNOLDS]
+    for edge in (_REYNOLDS_POINTS[1][0], _REYNOLDS_POINTS[1][-1])
+])  # fmt: skip
+_LOWEST_RE, _HIGHEST_RE = 3e6, 25e6
 
 ##### Charts for the lift of flaps and slats
 
@@ -462,9 +469,24 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
     """
     Compute the maximum lift coefficient of an airfoil by Datcom Section 4.1.1.4.
 
-    It holds for smooth airfoils at low speed and Reynolds numbers of 3e6 to 25e6.
+    It holds for smooth airfoils at low speed and Reynolds numbers of 3e6 to 25e6. Beyond these, the chart of the
+    Reynolds number is continued with its value and slope by ln(Re) at its edge: linearly in Re below 3e6, and in 1 / Re
+    above 25e6, so that it changes by at most that slope as Re goes to 0 or to infinity (by 0.185 and 0.209 for the NACA
+    2412). It was held at the edges, which kinked there.
     """
     shape = _nose_and_tail(airfoil)
+    beyond_charts = [
+        np.where(
+            outside,
+            _look_up_curve(shape["dy"], _REYNOLDS_POINTS[0], slopes) * distance,
+            0,
+        )
+        for outside, distance, slopes in zip(
+            (Re < _LOWEST_RE, Re > _HIGHEST_RE),
+            (Re / _LOWEST_RE - 1, 1 - _HIGHEST_RE / Re),
+            _REYNOLDS_EDGE_SLOPES,
+        )
+    ]
     return (
         _look_up(_BASE_POINTS, _BASE, shape["dy"], shape["x_thickness"])
         + _look_up(
@@ -479,7 +501,28 @@ def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
         # This is a correction to the effect of camber, so it must vanish without camber
         * np.clip(shape["max_camber"] / 0.01, 0, 1)
         + _look_up(_REYNOLDS_POINTS, _REYNOLDS, shape["dy"], np.log(Re))
+        + beyond_charts[0]
+        + beyond_charts[1]
     )
+
+
+def _reference_Re(Re: Vectorizable) -> Vectorizable:
+    """
+    The Reynolds number at which `Cl_max_airfoil(method="datcom")` compares NeuralFoil with the charts: `Re` itself
+    from 3e6 on, where the charts begin, and below, 3e6 * exp(Re / 3e6 - 1), which has the value and the slope of `Re`
+    at 3e6, and levels off at 3e6 / e as Re goes to 0.
+    """
+    below = Re < _LOWEST_RE
+    return np.where(below, _LOWEST_RE * np.exp(np.where(below, Re, _LOWEST_RE) / _LOWEST_RE - 1), Re)
+
+
+def _at_most_one(ratio: Vectorizable) -> Vectorizable:
+    """
+    A smooth minimum of `ratio` and 1: their mean, weighted by exp(-x / s), with s = 1% of their mean. It is 1 where
+    `ratio` is 1, within 4e-4 of the minimum where `ratio` is 5% off, and within 1e-5 where it is 10% off.
+    """
+    weight = np.exp((1 - ratio) / (0.005 * (ratio + 1)))
+    return ratio + (1 - ratio) / (1 + weight)
 
 
 # The angles of attack [degrees] at which NeuralFoil's lift is sampled, to find its maximum
@@ -1052,6 +1095,13 @@ def Cl_max_airfoil(
           Reynolds numbers of 3e6 to 25e6 (USAF Datcom, Section 4.1.1.4; Finck, 1978). For the same
           airfoils, the RMS error is 4.5%. NeuralFoil adds the loss of lift at lower Reynolds numbers
           and at high Mach numbers. Do not use this for modern airfoils: it is up to 30% too low.
+          So that it has no kink at the edges of the charts, above 25e6 the chart is continued with
+          its slope there, linearly in 1 / Re (NACA 2412: +0.035 at 3e7, at most +0.21); below 3e6,
+          the loss is that from a reference Reynolds number that falls smoothly from 3e6 to 3e6 / e,
+          where the continued chart applies (NACA 2412: -0.013 at 2e6, -0.009 at 1e6, +0.009 at 1e5,
+          against a loss from 3e6 and the chart held there); and a gain from NeuralFoil, as at Mach
+          0.2 to 0.3, is cut off by a smooth minimum, exact where there is no gain or loss, and within
+          4e-4 where the gain or loss is 5% or more.
 
     Returns
     -------
@@ -1110,9 +1160,9 @@ def Cl_max_airfoil(
 
     Cl_max = get_Cl_max_from_neuralfoil(Re, mach)
     if method == "datcom":
-        Re_charts = np.maximum(Re, 3e6)
-        ratio = Cl_max / get_Cl_max_from_neuralfoil(Re_charts, 0)
-        Cl_max = _Cl_max_from_charts(airfoil, Re_charts) * np.minimum(ratio, 1)
+        Re_reference = _reference_Re(Re)
+        ratio = Cl_max / get_Cl_max_from_neuralfoil(Re_reference, 0)
+        Cl_max = _Cl_max_from_charts(airfoil, Re_reference) * _at_most_one(ratio)
     return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
 
 

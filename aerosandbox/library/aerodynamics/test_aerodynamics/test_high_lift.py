@@ -265,8 +265,40 @@ def test_Cl_max_falls_with_mach_number(get_airfoil):
         mach=onp.array([0, 0.2, 0.5, 0.7]),
         method="datcom",
     )
-    assert Cl_max[1] == pytest.approx(Cl_max[0])
+    # NeuralFoil's gain at Mach 0.2 is cut off by a smooth minimum
+    assert Cl_max[1] == pytest.approx(Cl_max[0], rel=3e-3)
     assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
+
+
+@pytest.mark.parametrize("library", ["opti", "torch"])
+def test_datcom_Cl_max_is_smooth_at_the_edges_of_the_charts(get_airfoil, library):
+    """
+    The charts span Reynolds numbers of 3e6 to 25e6. Beyond them, the chart is continued with its value and slope, and
+    below 3e6, NeuralFoil's loss is taken from a reference Reynolds number that continues smoothly, so that Cl_max has no
+    kink at the edges, where an optimizer would meet it (Peter Sharpe's rule, 2026-12-27). For the NACA 2412, the slopes
+    by ln(Re) were 0.1005 and 0.1849 at 3e6, and 0.2095 and 0 at 25e6. The derivatives equal central differences. (JAX
+    takes a minute to trace this; the change is the same `where` in every library.)
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    airfoil = get_airfoil("naca2412")
+
+    def get_Cl_max(ln_Re):
+        return Cl_max_airfoil(airfoil, Re=np.exp(ln_Re), method="datcom")
+
+    # On both sides of each edge, in one run
+    ln_Re, h = onp.log([3e6, 3e6, 25e6, 25e6]) + [-1e-3, 1e-3, -1e-3, 1e-3], 1e-5
+    differences = (get_Cl_max(ln_Re + h) - get_Cl_max(ln_Re - h)) / (2 * h)
+    if library == "opti":
+        opti = asb.Opti()
+        x = opti.parameter(ln_Re)
+        slopes = onp.diag(opti.value(jacobian_of(get_Cl_max, x)))
+    else:
+        torch = pytest.importorskip("torch")
+        x = torch.tensor(ln_Re, dtype=torch.float64)
+        slopes = onp.diag(jacobian_of(get_Cl_max, x).numpy())
+    assert slopes == pytest.approx(differences, rel=1e-5)
+    assert slopes[[0, 2]] == pytest.approx(slopes[[1, 3]], rel=1e-2)
 
 
 @pytest.mark.parametrize(
