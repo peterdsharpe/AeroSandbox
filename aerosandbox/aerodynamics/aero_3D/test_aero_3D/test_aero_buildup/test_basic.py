@@ -2951,3 +2951,34 @@ def test_symmetric_wing_drawn_on_either_side_with_a_tail():
         drawn = run(side, order)
         for key in keys:
             assert drawn[key] == pytest.approx(right[key], rel=1e-9, abs=1e-12), (side, order, key)
+
+
+@pytest.mark.parametrize("library", ["torch", "jax"])
+def test_wing_from_tip_to_tip_in_every_library(library, request):
+    """A wing that crosses the plane of symmetry, of one airfoil: arrays of PyTorch and JAX, which a tree gives each
+    cross-section its own copy of, give NumPy's results (before, they left one strip on both halves: CD +2.4%)."""
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=[0.2, -3, 0], chord=0.5, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0, 3, 0], chord=1.0, airfoil=airfoil, twist_deg=2.0),
+        ]
+    )
+    analysis = asb.AeroBuildup(
+        asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20.0, alpha_deg=4.0, beta_deg=3.0)
+    )
+    expected = analysis.run()
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        from torch.utils import _pytree as tree
+
+        results = tree.tree_map(lambda x: torch.tensor(x, dtype=torch.float64), analysis).run()
+    else:
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        leaves, structure = jax.tree.flatten(analysis)
+        results = jax.tree.unflatten(structure, [jax.numpy.asarray(x) for x in leaves]).run()
+    for k in ("CL", "CY", "Cl", "Cm", "Cn", "CD"):
+        assert float(results[k]) == pytest.approx(float(expected[k]), rel=1e-12, abs=1e-15), k
