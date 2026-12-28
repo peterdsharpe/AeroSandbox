@@ -324,3 +324,117 @@ def test_structure_with_unknowns_lets_analyses_run(tmp_path):
     mass = solved.mass_properties()
     assert mass.mass == _sized_airplane(float(sol(chord))).mass_properties().mass
     assert mfg.bill_of_materials(solved).total_mass() == pytest.approx(mass.mass, rel=1e-12)
+
+
+def _worst_outside(wing_placed, volume) -> float:
+    points = volume.mesh()[0]
+    return max(onp.max(wing_placed.signed_distance(c)) for c in onp.array_split(points, max(1, len(points) // 2000)))
+
+
+def test_structure_covers_reach_a_nose_below_zero():
+    """NACA 4-digit airfoils have x/c below 0 at a cambered nose: a cover from 0 covers it too."""
+    t = _size(THIN, "thickness")
+    wing = _wing(asb.Airfoil("naca2412"))
+    assert onp.min(onp.asarray(asb.Airfoil("naca2412").coordinates)[:, 0]) < 0
+    wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0.5], BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
+    airplane = asb.Airplane(parts=[wing])
+    rib = next(v for v in airplane.volumes if v.group == "rib")
+    points = rib.mesh()[0]
+    under = points[points[:, 0] < 0.29 * 0.2]  # Under the D-box
+    assert onp.max(airplane.wings[0].signed_distance(under)) <= -t + 1e-9
+
+
+def test_structure_splits_each_panel_at_its_own_hinge():
+    hinges = (0.6, 0.8)
+    structure = mfg.WingStructure(items=[mfg.Ribs([0.5, 0.8], BALSA), mfg.Skin(THIN), mfg.ControlSurfaceSplit("Aileron")])
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=HEXAGON),
+        asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.2, airfoil=HEXAGON,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinges[0])]),
+        asb.WingXSec(xyz_le=[0, 0.6, 0], chord=0.2, airfoil=HEXAGON,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinges[1])]),
+        asb.WingXSec(xyz_le=[0, 0.9, 0], chord=0.2, airfoil=HEXAGON),
+    ])  # fmt: skip
+    ribs = {v.name: v for v in asb.Airplane(parts=[wing]).volumes[::2]}
+    for r, hinge in enumerate(hinges):
+        u_h = hinge * 0.2  # The hexagon's lower side is straight from 0.6 to 1
+        assert onp.max(ribs[f"rib {r + 1}"].shape.outline[:, 0]) == pytest.approx(u_h, abs=1e-12)
+    skins = [v for v in asb.Airplane(parts=[wing]).volumes[::2] if v.name.startswith("Aileron skin")]
+    assert len(skins) == 4
+
+
+def test_structure_parts_stay_inside_a_swept_wing():
+    """
+    At 30 degrees of sweep, with a sharp trailing edge: ribs (cut to both their faces) and skins (ending where the
+    covers close at the trailing edge) within 1e-5 m; a `Sweep`'s square end on a swept end plane sticks out by up to
+    half its width x tan(sweep), its stated tolerance.
+    """
+    sweep = 30
+    wing = _wing(asb.Airfoil("naca2412"), sweep_deg=sweep, chords=(0.2, 0.14), span=0.4)
+    wing.parts = [mfg.WingStructure(items=[
+        mfg.Ribs(stations=[0, 0.5, 1], stock=BALSA), mfg.Ribs(stations=[0.25, 0.75], stock=BALSA, plane="flight"),
+        mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.Skin(THIN), mfg.TrailingEdge(SQUARE),
+    ])]  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    placed = airplane.wings[0]
+    swept = onp.tan(onp.radians(sweep))
+    for volume in airplane.volumes[::2]:
+        if volume.group in ("rib", "skin"):
+            tolerance = 1e-5
+        else:
+            tolerance = max(volume.shape.section) / 2 * swept + 1e-5
+        assert _worst_outside(placed, volume) < tolerance, volume.name
+
+
+def test_structure_flight_end_ribs_lie_inside():
+    wing = _wing(asb.Airfoil("naca2412"))
+    wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0, 1], BALSA, plane="flight")])]
+    root, _, tip, _ = asb.Airplane(parts=[wing]).volumes
+    t = _size(BALSA, "thickness")
+    assert onp.min(root.mesh()[0][:, 1]) == pytest.approx(0, abs=1e-12)
+    assert onp.max(tip.mesh()[0][:, 1]) == pytest.approx(0.5, abs=1e-12)
+    assert onp.ptp(root.mesh()[0][:, 1]) == pytest.approx(t, rel=1e-9)
+
+
+def test_formed_sheet_follows_its_inputs_and_measures_its_twist():
+    flat = [[[0, 0, 0], [0.1, 0, 0]], [[0, 0.5, 0], [0.1, 0.5, 0]]]
+    sheet = asb.FormedSheet(flat, thickness=1e-3)
+    assert sheet.area() == pytest.approx(0.05, rel=1e-12) and sheet.developable_error() == 0
+    sheet.overlap = 0.01
+    assert sheet.area() == pytest.approx(asb.FormedSheet(flat, 1e-3, overlap=0.01).area(), rel=1e-12)
+    sheet.overlap = 0.0
+    sheet.sections = sheet.sections * 2
+    assert sheet.area() == pytest.approx(sheet.surface_area(), rel=1e-12) == pytest.approx(0.2, rel=1e-12)
+    # A twisted quad is not developable: its diagonals are this far apart
+    twisted = asb.FormedSheet([[[0, 0, 0], [0.1, 0, 0]], [[0, 0.5, 0], [0.1, 0.5, 0.01]]], thickness=1e-3)
+    gap = 0.0005 / onp.sqrt(0.005**2 + 0.001**2 + 0.1**2)  # By hand: |w . (u x v)| / |u x v| of the diagonals u, v
+    assert twisted.developable_error() > 1e-3
+    assert twisted.developable_error() == pytest.approx(gap, rel=1e-12)
+    # The structure's D-box on an untwisted tapered wing is developable; on a twisted one, it says how far it is not
+    for twist, developable in ((0, True), (-6, False)):
+        wing = _wing(asb.Airfoil("naca2412"), chords=(0.25, 0.12), twist_deg=twist)
+        wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3))])]
+        error = asb.Airplane(parts=[wing]).volumes[0].shape.developable_error()
+        assert (error < 1e-12) if developable else (error > 1e-6)
+
+
+def test_structure_replacing_the_wings_needs_their_structure():
+    a = _sized_airplane(0.2)
+    w = a.wings[0].copy()
+    with pytest.raises(ValueError, match="structure"):
+        a.wings = [w]
+
+
+def test_structure_double_count_on_a_placed_airplane():
+    airplane = _sized_airplane(0.2)
+    for a in (airplane, airplane._placed()):
+        assert mfg.compare_mass(a, model={"Wing": 0.05})[0]["note"].startswith("double count")
+
+
+def test_structure_sheet_round_a_nose_sharper_than_its_offset():
+    """naca0004's nose radius (0.35 mm at 0.2 m) is less than a 1/32 in D-box's mid-surface offset: no fold."""
+    wing = _wing(asb.Airfoil("naca0004"), chords=(0.2, 0.15))
+    wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)])]
+    airplane = asb.Airplane(parts=[wing])
+    for volume in airplane.volumes[::2]:
+        assert _worst_outside(airplane.wings[0], volume) < 1e-5, volume.name

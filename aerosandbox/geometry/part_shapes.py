@@ -540,6 +540,10 @@ def _shape_from_brep_text(text: str) -> "cq.Shape":
 ##### A sheet cut flat and formed to a ruled surface (its own block: other lanes edit `Extrusion`)
 
 
+# The flat pattern of each formed sheet, while it lives: its id -> (a weak reference to it, its inputs, the pattern)
+_FLAT: dict[int, tuple] = {}
+
+
 class FormedSheet(AeroSandboxObject):
     """
     A sheet cut flat and formed to a ruled surface: a D-box, a skin, a film, a shear web.
@@ -549,8 +553,8 @@ class FormedSheet(AeroSandboxObject):
     quad of the rulings is two triangles, split along its diagonal from point i + 1 of a station to point i of the next.
 
     The flat pattern (`flat_outline()`) unrolls the triangles strip by strip between the rulings, each keeping its three
-    sides: exact for a developable panel, where the flat area equals the 3D area (a quad that is not planar opens or
-    overlaps the pattern by its twist). Its mass is the flat pattern's area (`flat`, the `Extrusion` to cut) times the
+    sides: exact for a developable panel, where the flat area equals the 3D area; `developable_error()` says how far a
+    twisted one is from that. Its mass is the flat pattern's area (`flat`, the `Extrusion` to cut) times the
     thickness; its centroid and inertia are the mid-surface's (a thin shell), and its mesh and B-rep are the mid-surface
     moved by thickness / 2 to each side.
 
@@ -580,8 +584,37 @@ class FormedSheet(AeroSandboxObject):
             raise ValueError(f"A `FormedSheet` needs a positive thickness, not {thickness}.")
         self.overlap = float(overlap)
         self.grain_deg = float(grain_deg)
+        self.flat  # It unrolls
+
+    @property
+    def flat(self) -> Extrusion:
+        """The flat pattern to cut, with its overlap, as an `Extrusion`: made from the inputs, and kept while they stay."""
+        sections = onp.asarray(self.sections, dtype=float)
+        key = (sections.shape, sections.tobytes(), float(self.thickness), float(self.overlap), float(self.grain_deg))
+        entry = _FLAT.get(id(self))
+        if entry is not None and entry[0]() is self and entry[1] == key:
+            return entry[2]
         g = onp.radians(self.grain_deg)
-        self.flat = Extrusion(self.flat_outline(self.overlap), self.thickness, grain=(onp.cos(g), onp.sin(g)))
+        flat = Extrusion(self.flat_outline(self.overlap), self.thickness, grain=(onp.cos(g), onp.sin(g)))
+        number = id(self)
+        reference = weakref.ref(self, lambda r: _FLAT.pop(number, None) if _FLAT.get(number, (None,))[0] is r else None)
+        _FLAT[number] = (reference, key, flat)
+        return flat
+
+    def developable_error(self) -> float:
+        """
+        How far the panel is from developable [m]: the largest distance between the two diagonals of a quad of its
+        rulings, 0 where every quad is planar (as on a wing without twist). A sheet stretches or shears by about this
+        much to lie on a twisted quad. The flat pattern keeps the sides of its triangles, so its area is theirs: exactly
+        for two stations, as `mfg.WingStructure` makes them; with more, a twisted panel's pattern also opens between
+        its strips.
+        """
+        s = onp.asarray(self.sections, dtype=float)
+        a, b, c, d = s[:-1, :-1], s[1:, 1:], s[1:, :-1], s[:-1, 1:]
+        normal = onp.cross(b - a, d - c)
+        size = onp.linalg.norm(normal, axis=-1)
+        gap = onp.abs(onp.sum((c - a) * normal, axis=-1)) / onp.where(size == 0, 1.0, size)
+        return float(onp.max(onp.where(size == 0, 0.0, gap)))
 
     def __repr__(self) -> str:
         k, n, _ = self.sections.shape
@@ -676,16 +709,42 @@ class FormedSheet(AeroSandboxObject):
         return _inertia_from_second(second, self._centroid(), float(onp.sum(areas)))
 
     def _sides(self) -> onp.ndarray:
-        """The two faces' points (2, k, n, 3): each section moved by -thickness / 2 and +thickness / 2 across it,
-        mitered at its corners (each edge's normal is its cross product with the station's mean ruling)."""
-        s = self.sections
-        span = onp.mean(onp.gradient(s, axis=0), axis=1, keepdims=True)
-        normals = onp.cross(onp.diff(s, axis=1), span)
-        normals /= onp.linalg.norm(normals, axis=-1, keepdims=True)
-        a = onp.concatenate([normals[:, :1], normals], axis=1)
-        b = onp.concatenate([normals, normals[:, -1:]], axis=1)
-        miter = (a + b) / onp.maximum(1 + onp.sum(a * b, axis=-1, keepdims=True), 1 / 8)  # At most 4 times as far at a cusp
-        return onp.stack([s - miter * self.thickness / 2, s + miter * self.thickness / 2])
+        """
+        The two faces' points (2, k, n, 3): each section moved in its own plane by -thickness / 2 and +thickness / 2 from
+        the mid-surface, measured along the surface's normal (so by (thickness / 2) / cos across a plane at an angle to
+        the surface, such as the end of a swept panel), mitered at its corners (at most 4 times as far at a cusp).
+        """
+        s, half = self.sections, self.thickness / 2
+        rulings = onp.gradient(s, axis=0)
+        faces = []
+        for j in range(len(s)):
+            p = s[j]
+            edges = onp.diff(p, axis=0)
+            along = edges / onp.linalg.norm(edges, axis=1, keepdims=True)
+            span = onp.mean(rulings[j], axis=0)
+            # The section's plane: through its points, or, for a straight section, the one across the span
+            _, size, axes = onp.linalg.svd(p - onp.mean(p, axis=0))
+            plane = axes[-1] if len(p) > 2 and size[1] > 1e-9 * size[0] else span - (span @ along[0]) * along[0]
+            plane = plane / onp.linalg.norm(plane)
+            surface = onp.cross(edges, (rulings[j][:-1] + rulings[j][1:]) / 2)
+            surface /= onp.linalg.norm(surface, axis=1, keepdims=True)
+            across = onp.cross(plane, along)
+            across *= onp.sign(onp.sum(across * surface, axis=1, keepdims=True))
+            distance = half / onp.maximum(onp.sum(across * surface, axis=1), 1e-3)
+            # Each point where the offset lines of its two edges meet in the plane
+            m_a, m_b = onp.concatenate([across[:1], across]), onp.concatenate([across, across[-1:]])
+            d_a, d_b = onp.concatenate([distance[:1], distance]), onp.concatenate([distance, distance[-1:]])
+            c = onp.sum(m_a * m_b, axis=1)
+            parallel = 1 - c**2 < 1e-12
+            denominator = onp.where(parallel, 1.0, 1 - c**2)
+            alpha = onp.where(parallel, d_a / 2, (d_a - c * d_b) / denominator)
+            beta = onp.where(parallel, d_b / 2, (d_b - c * d_a) / denominator)
+            move = alpha[:, None] * m_a + beta[:, None] * m_b
+            length = onp.linalg.norm(move, axis=1, keepdims=True)
+            limit = 4 * onp.maximum(d_a, d_b)[:, None]
+            faces.append(move * onp.minimum(1, limit / onp.maximum(length, 1e-300)))
+        move = onp.array(faces)
+        return onp.stack([s - move, s + move])
 
     def _rings(self) -> onp.ndarray:
         """At each station, the closed ring (k, 2 n, 3) round the sheet's section: one face, then the other back."""

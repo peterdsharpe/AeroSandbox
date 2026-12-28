@@ -88,8 +88,17 @@ class Layer(AeroSandboxObject):
 class JigTabs(AeroSandboxObject):
     """
     Tabs on each rib, from its lower edge down to a flat building board, the plane z = `datum_z` of the wing's axes, so
-    that a twisted wing builds on a flat board: the lower edge of each tab's lower face stands on it. Each is `width` wide along the chord, centered at each `x_over_c`, and
-    reaches up into the rib to its mean line.
+    that a twisted wing builds on a flat board: the lower edge of each tab's lower face stands on it. Each reaches up
+    into the rib to its mean line.
+
+    Parameters
+    ----------
+    datum_z : float
+        The board's height [m], in the wing's axes.
+    width : float
+        Each tab's width along the chord [m] (judged default: 4 mm, stiff enough to stand on).
+    x_over_c : sequence of float
+        Where the tabs are centered, as fractions of the chord.
     """
 
     def __init__(self, datum_z: float, width: float = 4e-3, x_over_c: Sequence[float] = (0.15, 0.75)):
@@ -142,8 +151,8 @@ class Ribs(AeroSandboxObject):
 class SparCap(AeroSandboxObject):
     """
     Spar caps at `x_over_c`, on the covers' inside, on the upper, the lower or both sides: a schedule of layers, each
-    ending at its own station, which staggers the ends. Each layer is a `Sweep` along the wing (so a swept cap's length
-    and mass include 1 / cos(sweep)).
+    ending at its own station, which staggers the ends. Each layer is a `Sweep` along the wing, one per bay (so a swept
+    cap's length and mass include 1 / cos(sweep); for its square ends, see `WingStructure`).
 
     Parameters
     ----------
@@ -199,7 +208,16 @@ class SparCap(AeroSandboxObject):
 
 
 class Spar(AeroSandboxObject):
-    """A rod or tube along the wing at `x_over_c`, centered between the outline's surfaces, through holes in the ribs."""
+    """
+    A rod or tube along the wing, centered between the covers' insides, through round holes in the ribs.
+
+    Parameters
+    ----------
+    stock : Stock
+        A rod or tube (its `diameter`, and a tube's `inner_diameter`).
+    x_over_c : float
+        Where along the chord its center lies.
+    """
 
     def __init__(self, stock: "Stock", x_over_c: float):
         self.stock = stock
@@ -246,15 +264,22 @@ class Film(Skin):
 
 
 class LeadingEdge(AeroSandboxObject):
-    """Leading-edge stock (a strip: `width` along the chord, `thickness` across), as far forward as it fits inside the
-    covers, centered between them; the ribs start at its aft face."""
+    """
+    Leading-edge stock, as far forward as it fits inside the covers, centered between them; the ribs start at its aft
+    face. A `Sweep` in each bay, whose square ends stick out of a swept end plane by up to width / 2 x tan(sweep).
+
+    Parameters
+    ----------
+    stock : Stock
+        A strip: its `width` lies along the chord, its `thickness` across.
+    """
 
     def __init__(self, stock: "Stock"):
         self.stock = stock
 
 
 class TrailingEdge(LeadingEdge):
-    """Trailing-edge stock, as far aft as it fits inside the covers; the ribs end at its front face."""
+    """Trailing-edge stock, as far aft as it fits inside the covers; the ribs end at its front face. As `LeadingEdge`."""
 
 
 class ControlSurfaceSplit(AeroSandboxObject):
@@ -322,6 +347,34 @@ def _offset(points, distances, closed: bool = True, steps=None) -> onp.ndarray:
         else:  # Where the two offset lines meet
             out.append(p[i] + onp.linalg.solve(onp.stack([a, b]), [d[before], d[after]]))
     return onp.array(out)
+
+
+def _without_loops(chain: onp.ndarray) -> onp.ndarray:
+    """
+    An open polyline (n, 2) without the loop that an offset makes where it moves in further than the outline's radius
+    of curvature (a sheet thicker than a sharp nose's radius): the points of the widest loop move onto the straight
+    line between the points before and after it, so the polyline keeps its points, which match from station to
+    station.
+    """
+    a, b = chain[:-1], chain[1:]
+    d = b - a
+    # Segments i and j cross where a_i + s d_i = a_j + r d_j, 0 <= s, r <= 1
+    cross = d[:, None, 0] * d[None, :, 1] - d[:, None, 1] * d[None, :, 0]
+    w = a[None, :, :] - a[:, None, :]
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        s = (w[..., 0] * d[None, :, 1] - w[..., 1] * d[None, :, 0]) / cross
+        r = (w[..., 0] * d[:, None, 1] - w[..., 1] * d[:, None, 0]) / cross
+    i, j = onp.nonzero((cross != 0) & (s >= 0) & (s <= 1) & (r >= 0) & (r <= 1))
+    keep = j >= i + 2
+    if not onp.any(keep):
+        return chain
+    i, j = i[keep], j[keep]
+    widest = int(onp.argmax(j - i))
+    first, last = int(i[widest]), int(j[widest]) + 1  # Points first + 1 to last - 1 are in the loop
+    out = chain.copy()
+    share = onp.linspace(0, 1, last - first + 1)[1:-1, None]
+    out[first + 1 : last] = (1 - share) * chain[first] + share * chain[last]
+    return out
 
 
 def _largest(geometry):
@@ -477,7 +530,9 @@ def _signed_area(points: onp.ndarray) -> float:
 
 
 def _covers_edge(cover: Skin, side: str, x: float) -> bool:
-    return cover.side in ("both", side) and cover.chord[0] <= x <= cover.chord[1]
+    """Whether a cover covers an edge with this x/c in its middle, on this side; x/c clipped to [0, 1], so a cover from
+    0 (or to 1) reaches the outline's own nose (or end), whatever its x/c there (below 0 at a cambered NACA nose)."""
+    return cover.side in ("both", side) and cover.chord[0] <= min(max(x, 0.0), 1.0) <= cover.chord[1]
 
 
 class _Build:
@@ -516,29 +571,32 @@ class _Build:
             self._stations[key] = _Station(self.wing, span_fraction, plane, self.xc)
         return self._stations[key]
 
-    def _hinge_of(self, split: ControlSurfaceSplit) -> tuple[float, list[tuple[float, float]]]:
-        """The control surface's hinge point (x/c) and its spans (from, to) in span fractions."""
-        hinge, spans = None, []
+    def _hinge_of(self, split: ControlSurfaceSplit) -> list[tuple[float, float, float]]:
+        """The panels of the control surface: (from, to) in span fractions, and the hinge point (x/c) of each, as its
+        cross-section's `ControlSurface` gives it for that panel."""
+        panels = []
         for i, xsec in enumerate(self.wing.xsecs[:-1]):
             for surface in xsec.control_surfaces:
                 if surface.name == split.name:
                     if not surface.trailing_edge:
                         raise ValueError(f"The control surface '{split.name}' is on the leading edge; only trailing-edge ones split.")
-                    hinge = float(surface.hinge_point)
-                    a, b = self.xsec_fractions[i], self.xsec_fractions[i + 1]
-                    if spans and spans[-1][1] == a:
-                        spans[-1] = (spans[-1][0], b)
-                    else:
-                        spans.append((a, b))
-        if hinge is None:
+                    panels.append((float(self.xsec_fractions[i]), float(self.xsec_fractions[i + 1]), float(surface.hinge_point)))
+        if not panels:
             raise ValueError(f"The wing '{self.wing.name}' has no control surface named '{split.name}'.")
-        return hinge, spans
+        return panels
 
     def _split_at(self, span_fraction: float, strictly: bool = False):
-        """The split (and its hinge x/c) whose span holds this span fraction, or None."""
-        for split, (hinge, spans) in zip(self.splits, self.hinges):
-            for a, b in spans:
-                if (a < span_fraction < b) if strictly else (a - 1e-12 <= span_fraction <= b + 1e-12):
+        """
+        The split whose panels hold this span fraction, and the hinge x/c of that panel, or None. Where two panels meet,
+        the outer one's (as `Wing.section_at()` takes the outer side of a step).
+        """
+        f = span_fraction
+        for split, panels in zip(self.splits, self.hinges):
+            for a, b, hinge in panels:
+                if (a < f < b) if strictly else (a - 1e-12 <= f < b - 1e-12):
+                    return split, hinge
+            for a, b, hinge in panels:
+                if not strictly and abs(f - b) <= 1e-12:  # The outer end of its last panel
                     return split, hinge
         return None
 
@@ -576,7 +634,7 @@ class _Build:
 
     def on_cover(self, st: _Station, side: str, x_over_c: float):
         """The point on the covers' inside at x/c on a side, the direction there (aft), and the inward normal."""
-        inset, points, xc, sides, distances, _, _ = self.inset(st, [(side, x_over_c)])
+        _, points, xc, sides, distances, _, _ = self.inset(st, [(side, x_over_c)])
         n = _left_normals(points, True)
         m = len(points)
         for e in range(m):
@@ -615,8 +673,6 @@ class _Build:
         return onp.array(sorted(fractions))
 
     def _caps(self, groups):
-        from aerosandbox.geometry.part_shapes import Sweep
-
         for c, cap in enumerate(self.caps):
             for side in self._sides(cap):
                 below = 0.0
@@ -690,7 +746,7 @@ class _Build:
                 )
 
     def _bays(self) -> onp.ndarray:
-        ends = [f for _, spans in self.hinges for span in spans for f in span]
+        ends = [f for panels in self.hinges for a, b, _ in panels for f in (a, b)]
         return self._paths(1.0, ends)
 
     def _sheets(self, groups, moving):
@@ -703,7 +759,12 @@ class _Build:
             c = next(i for i, other in enumerate(kind) if other is cover)  # Its number among its kind
             for j, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
                 found = self._split_at((a + b) / 2, strictly=True)
-                stretches = self._stretches(cover, found, (a, b))
+                # A cover to the trailing edge ends where the covers' insides meet there (at a sharp one), in the bay
+                close = min(self.inner_polygon(self.station(f)).bounds[2] / self.station(f).chord for f in (a, b))
+                stretches = [
+                    (name, kind, x0, min(x1, close) if x1 >= 1 else x1, moves)
+                    for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b))
+                ]
                 for name, kind, x0, x1, moves in stretches:
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     sections = [self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)]
@@ -738,12 +799,13 @@ class _Build:
         outline's."""
         _, points, xc, _, distances, _, _ = self.inset(st, cuts, outside_of=cover)
         i_le = int(onp.argmin(xc))
-        within = (xc >= x0 - 1e-12) & (xc <= x1 + 1e-12)
+        clipped = onp.clip(xc, 0.0, 1.0)  # As `_covers_edge()`
+        within = (clipped >= x0 - 1e-12) & (clipped <= x1 + 1e-12)
         upper = [i for i in _Station.chain("upper", len(xc), i_le, st.closed) if within[i]]
         lower = [i for i in _Station.chain("lower", len(xc), i_le, st.closed) if within[i]]
         chain = upper + lower[1:] if kind == "wrap" else (upper if kind == "upper" else lower)
         # Ring edge chain[k] joins chain[k] to chain[k + 1]; the ends move square to their own edges
-        return st.to_3d(_offset(points[chain], distances[chain[:-1]], closed=False))
+        return st.to_3d(_without_loops(_offset(points[chain], distances[chain[:-1]], closed=False)))
 
     def _edge_fractions(self, forward: bool) -> onp.ndarray:
         return self._paths(1.0) if forward else self._bays()
@@ -824,7 +886,12 @@ class _Build:
                     normal = onp.array([0.0, 1.0, 0.0]) if isinstance(item.plane, str) else onp.asarray(item.plane, dtype=float)
                     if isinstance(item.plane, str) and item.plane != "flight":
                         raise ValueError(f'`plane` must be "section", "flight" or a normal, not {item.plane!r}.')
-                    plane = (self.station(f).origin, normal / onp.linalg.norm(normal))
+                    middle = self.station(f)
+                    normal = normal / onp.linalg.norm(normal)
+                    normal = normal if normal @ middle.normal >= 0 else -normal  # Toward the span
+                    # The end ribs lie inside the wing, their faces on its end planes
+                    inward = (f <= 0) - (f >= 1)
+                    plane = (middle.origin + inward * _size(item.stock, "thickness") / 2 * normal, normal)
                 if plane is None:  # The end ribs lie inside the wing, their faces on its end planes
                     half = _size(item.stock, "thickness") / 2 / self.span_length
                     f = min(max(f, half), 1 - half)
@@ -832,6 +899,10 @@ class _Build:
                 body = self.inner_polygon(st)
                 if body is None:
                     continue
+                for side in (-1, 1):  # Inside the covers at both its faces too, where the wing tapers or is swept
+                    face = self._face(st, f, side * _size(item.stock, "thickness") / 2)
+                    if face is not None:
+                        body = body.intersection(face)
                 for edge in self.leading:
                     u = self._edge_center(st, edge, True)[0] + _size(edge.stock, "width") / 2
                     body = body.intersection(shapely.box(u, -_BIG, _BIG, _BIG))
@@ -879,6 +950,19 @@ class _Build:
                         label = f" piece {k + 1}"
                     volume = self._rib_volume(st, piece, item, f"{(found[0].name + ' ') if moves else ''}rib {r + 1}{label}")
                     (moving[found[0].name] if moves else groups.setdefault("ribs", [])).append(volume)
+
+    def _face(self, st: _Station, span_fraction: float, distance: float):
+        """The outline inside the covers in the plane `distance` along a rib's normal, seen in the rib's plane."""
+        import shapely
+
+        try:
+            face = self.station(span_fraction, (st.origin + distance * st.normal, st.normal))
+        except ValueError:  # The plane is past the wing's end
+            return None
+        inner = self.inner_polygon(face)
+        if inner is None:
+            return None
+        return shapely.Polygon(st.to_plane(face.to_3d(onp.asarray(inner.exterior.coords))))
 
     def _tabs(self, st, tabs: JigTabs, body, thickness: float):
         import shapely
@@ -941,6 +1025,14 @@ class WingStructure(AeroSandboxObject):
     `mfg.compare_mass()` and the CAD see them. A symmetric wing's structure has mirror images, as its other parts.
 
     Mass comes from the parts' geometry only. Groups meant to touch (glue lines) are listed in `TOUCHING`.
+
+    How far parts may reach out of the wing's surface (`wing.signed_distance()`): ribs (cut to the covers' insides at
+    both their faces) and skins and films (offset in their sections' planes; ending where the covers' insides meet at a
+    sharp trailing edge; across a nose sharper than their offset) lie inside, to 1e-5 m. A `Sweep` (spar caps, edge
+    stock, spars) is straight in each bay with square ends, so an end sticks out of the wing's end plane by up to
+    width / 2 x tan(the angle between its path and that plane's normal) (0.87 mm for 3 mm stock at 30 degrees of sweep),
+    and within a twisted bay its section is off by up to half the bay's twist x width / 2; a shear web's end, whose
+    section is a line, by its thickness / 2 x tan(that angle).
 
     Parameters
     ----------

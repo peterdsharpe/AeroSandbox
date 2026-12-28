@@ -250,6 +250,14 @@ class Airplane(AeroSandboxObject):
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
         others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
+        if issubclass(Wing, kind):
+            for part in others:
+                if _builds_volumes(part, Volume):
+                    raise ValueError(
+                        f"The airplane has a structure, '{part.name}' (`mfg.WingStructure`), on a wing: replacing the "
+                        "wings would leave it on the old one. Change the wing in `airplane.parts` (its structure follows "
+                        "it), or give the new wing its structure in its `parts`, and the airplane `parts=[...]`."
+                    )
         self.parts = _editable(
             [part for part in others if not isinstance(part, kind) and not _builds_volumes(part, kind)] + list(parts)
         )
