@@ -9,6 +9,7 @@ concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 
 import ast
 import contextlib
+from copy import copy as shallow_copy
 import functools
 import inspect
 import json
@@ -713,6 +714,23 @@ def test_save_every_class(name, tmp_path):
             analysis.__dict__.pop(key, None)
     if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
         assert x == y
+
+
+@pytest.mark.parametrize("name", _EXAMPLES)
+def test_tree_leaves_are_the_inputs(name):
+    """
+    The leaves of an object's tree for JAX and PyTorch are its inputs: what its methods store later, such as the results
+    of `run()`, is not among them. A copy and a pickle keep that.
+    """
+    x = _EXAMPLES[name]()
+    leaves, (_, layout) = common._to_tree(x)
+    if hasattr(x, "run"):
+        x.run()
+    x.__dict__["stored_later"] = np.ones(3)  # Also in a read-only part
+    for y in (x, x.copy(), shallow_copy(x)):  # The last through `__getstate__()`, as pickles
+        new, (_, new_layout) = common._to_tree(y)
+        assert new_layout.keys == layout.keys
+        assert [type(a) for a in new] == [type(a) for a in leaves]
 
 
 def _implicit_analyses(x) -> list:

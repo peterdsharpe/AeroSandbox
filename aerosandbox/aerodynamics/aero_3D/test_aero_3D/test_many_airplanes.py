@@ -135,8 +135,14 @@ def test_torch_gradients_of_many_airplanes():
         lambda p: asb.NonlinearLiftingLine(
             make_airplane(p), get_op_point(p), verbose=False
         ).run()["CL"],
+        lambda p: asb.BladeElementMomentum(
+            asb.Propeller.from_diameter_and_pitch(0.25, 0.12),
+            get_op_point(p),
+            rpm=6000,
+            model_size="xsmall",
+        ).run()["thrust"],
     ],
-    ids=["Trim", "NonlinearLiftingLine"],
+    ids=["Trim", "NonlinearLiftingLine", "BladeElementMomentum"],
 )
 def test_torch_vmap_refuses_solvers(f):
     torch = pytest.importorskip("torch")

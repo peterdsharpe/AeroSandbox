@@ -237,20 +237,21 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller = self.propeller
         xsecs = propeller.xsecs
         n_blades = propeller.n_blades
-        is_symbolic = np.is_symbolic(
-            [
-                self.rpm,
-                self.n_crit,
-                self.xtr_upper,
-                self.xtr_lower,
-                *self.op_point.state.values(),
-                *self.op_point.atmosphere.__dict__.values(),
-                *propeller.xyz_normal,
-                *[value for xsec in xsecs for value in xsec.__dict__.values()],
-                *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
-            ]
-        )
-        if is_symbolic and not self.opti_provided:
+        inputs = [
+            self.rpm,
+            self.n_crit,
+            self.xtr_upper,
+            self.xtr_lower,
+            *self.op_point.state.values(),
+            *self.op_point.atmosphere.__dict__.values(),
+            *propeller.xyz_normal,
+            *[value for xsec in xsecs for value in xsec.__dict__.values()],
+            *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
+        ]
+        is_symbolic = np.is_symbolic(inputs)
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `get_numbers()`
+        has_unknowns = np.library_of(inputs) == "unsolved"
+        if has_unknowns and not self.opti_provided:
             raise ValueError(
                 "Some inputs are optimization variables, so `BladeElementMomentum` needs to know the "
                 "optimization problem that they belong to. Pass `opti=opti` as well."
@@ -415,7 +416,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             }
 
         ##### Solve for the inflow angles
-        if is_symbolic:
+        if has_unknowns:
             # Start from the numeric solution at the initial guesses, but with an rpm that is at least high
             # enough to give the station at 75% radius a typical angle of attack (6 degrees, without
             # induced velocities). Otherwise, a guess for the rpm that is too low makes the propeller

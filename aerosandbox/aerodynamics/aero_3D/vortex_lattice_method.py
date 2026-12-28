@@ -542,6 +542,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.back_right_vertices = back_right_vertices
         self.front_right_vertices = front_right_vertices
         self.is_trailing_edge = is_trailing_edge
+        if np.library_of(normal_directions) is not None:
+            # Zeros of NumPy where nothing deflects: in the library of the geometry, as the other results
+            control_surface_deflections = np.convert_like(
+                control_surface_deflections, normal_directions
+            )
         self.control_surface_deflections = control_surface_deflections
         self.normal_directions = normal_directions
         self.areas = areas
