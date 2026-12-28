@@ -108,6 +108,16 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "_halves", "_joints", "_left_wake_vertices", "_panels_per_strip", "_right_wake_vertices", "_strip_centers",
+        "_strip_nodes", "_strips", "_turned_over", "_wing_indices", "areas", "back_left_vertices", "back_right_vertices",
+        "collocation_points", "control_surface_deflections", "force_body", "force_geometry", "force_wind",
+        "forces_geometry", "freestream_velocities", "front_left_vertices", "front_right_vertices", "is_trailing_edge",
+        "left_vortex_vertices", "moment_body", "moment_geometry", "moment_wind", "moments_geometry",
+        "normal_directions", "right_vortex_vertices", "steady_freestream_direction", "steady_freestream_velocity",
+        "streamlines", "vortex_bound_leg", "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False

@@ -101,6 +101,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> outputs = analysis.run()
     """
 
+    # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    _results = (
+        "CD", "CDs", "CL", "CL_over_CD", "CLs", "CMs", "CY", "Cl", "Cm", "Cn", "_halves", "_joints", "_strip_centers",
+        "_strips", "_turned_over", "airfoils", "alphas_deg", "areas", "back_left_vertices", "back_right_vertices",
+        "chord_vectors", "chords", "control_surfaces", "forces_geometry", "freestream_velocities",
+        "front_left_vertices", "front_right_vertices", "left_vortex_vertices", "local_forward_direction",
+        "moments_geometry", "n_panels", "normal_directions", "right_vortex_vertices", "sol", "solve",
+        "steady_freestream_direction", "steady_freestream_velocity", "streamlines", "vortex_bound_leg",
+        "vortex_centers", "vortex_strengths",
+    )  # fmt: skip
+
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 

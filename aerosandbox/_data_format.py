@@ -380,7 +380,6 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         _get_derived_attributes,
         _get_renamed,
         _make,
-        _set_inputs,
         _to_store,
     )
 
@@ -490,7 +489,6 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
                 if _is_place_for_analysis(k, cls)
                 else decode_named(k, v),
             )
-        _set_inputs(obj, frozenset(vars(obj)))  # Its leaves (see `common._Made`)
         return obj
 
     def decode(x):

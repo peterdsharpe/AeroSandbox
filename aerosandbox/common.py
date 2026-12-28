@@ -9,7 +9,7 @@ these objects.
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
-from abc import abstractmethod, ABCMeta
+from abc import abstractmethod, ABC
 import copy
 import functools
 import inspect
@@ -402,6 +402,12 @@ def _get_derived_attributes(cls: type) -> frozenset[str]:
     )
 
 
+@functools.cache
+def _get_result_attributes(cls: type) -> frozenset[str]:
+    """Return the names of `_results` of each base of a class: what its methods keep on an object for later queries."""
+    return frozenset(name for c in cls.__mro__ for name in vars(c).get("_results", ()))
+
+
 def _floats(x):
     """
     Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
@@ -557,31 +563,18 @@ class _ReadOnlyDict(dict):
         return dict, (dict(self),)
 
 
-def _get_inputs(obj: "AeroSandboxObject") -> frozenset[str] | None:
-    """The names of the inputs of an object (see `_Made`); None if it was not made by its constructor, nor from one that was."""
-    try:
-        return _INPUTS.__get__(obj)
-    except AttributeError:
-        return None
-
-
-def _set_inputs(obj: "AeroSandboxObject", names: frozenset[str] | None) -> None:
-    if names is not None:
-        _INPUTS.__set__(obj, names)
-
-
 def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
     """
-    Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch: those of its inputs (see
-    `_Made`), so that the tree stays the same when its methods store results on it.
+    Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch: those of all its attributes but
+    the results that its methods keep (see `_results`), so that the tree stays the same when a method runs.
     """
     attributes = dict(vars(obj))
     layout = attributes.pop(_LAYOUT, None)
     numbers = []
     if layout is None:
-        inputs = _get_inputs(obj)
-        if inputs is not None:
-            attributes = {k: v for k, v in attributes.items() if k in inputs}
+        results = _get_result_attributes(type(obj))
+        if results:
+            attributes = {k: v for k, v in attributes.items() if k not in results}
         fixed = _get_fixed_attributes(type(obj))
         parts = [_split(v, numbers, k in fixed) for k, v in attributes.items()]
         layout = _Branch(dict, tuple(attributes), tuple(parts))
@@ -598,7 +591,6 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     for name, value in _join(layout, iter(numbers)).items():
         # As given, also integers, such as the axes that `vmap` takes for each number; tensors as `__setattr__()` does
         object.__setattr__(obj, name, np.adopt(value))
-    _set_inputs(obj, frozenset(layout.keys))
     if not all(isinstance(x, AeroSandboxObject) or _is_number(x) for x in numbers):
         # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where. Then,
         # the object keeps its layout, so that it is the same tree.
@@ -667,7 +659,6 @@ def _copy(
     # Made first, for an object that contains itself
     new = copies[id(obj)] = object.__new__(type(obj))
     new.__dict__.update({name: copy_of(value) for name, value in vars(obj).items()})
-    _set_inputs(new, _get_inputs(obj))
     if freeze:
         _add_read_only(new)
     return new
@@ -712,7 +703,6 @@ def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject"
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     new.__dict__[_LAYOUT] = attributes
-    _set_inputs(new, frozenset(attributes.keys))
     return new
 
 
@@ -809,28 +799,7 @@ class AeroSandboxFutureWarning(FutureWarning):
     """
 
 
-class _Made(ABCMeta):
-    """
-    The class of the classes of AeroSandbox objects, which notes the attributes that an object has when its constructor
-    returns: its inputs, as given (an input that follows another value, None too; see `_Default`), and what the
-    constructor makes of them, as the solution of an implicit analysis. Only these are in its tree for JAX and PyTorch (see
-    `_to_tree()`). What its methods store later, such as the results that an analysis's `run()` keeps for `draw()`, stays
-    readable on the object, but is not data: a function of JAX or PyTorch flattens the same tree before and after a call
-    that runs the object.
-
-    Copies, objects that JAX or PyTorch make from a tree, and pickles keep these names; for an object that `load()` makes,
-    they are those in its file. An object made otherwise, without its constructor, has all its attributes as inputs.
-
-    A subclass can bring its own metaclass if that derives from this one, or is `ABCMeta` or `type`, as for `abc.ABC`.
-    """
-
-    def __call__(cls, *args, **kwargs):
-        obj = super().__call__(*args, **kwargs)
-        _set_inputs(obj, frozenset(vars(obj)))
-        return obj
-
-
-class AeroSandboxObject(metaclass=_Made):
+class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 
     This class provides common functionality for AeroSandbox objects, including:
@@ -846,7 +815,10 @@ class AeroSandboxObject(metaclass=_Made):
     fixed: it decides what a model is. So is all that is in the attributes that a
     class names in ``_decides_the_model``, such as counts, indices, options, and
     the exponents of the shapes of a ``KulfanAirfoil``, which its formulas can only
-    use as plain numbers.
+    use as plain numbers. The results that its methods keep on an object for later
+    queries, which a class names in ``_results`` (such as those of an analysis's
+    ``run()``), are not in its tree, so that a function of JAX or PyTorch flattens
+    the same tree before and after a call that runs the object.
 
     AeroSandbox imports neither JAX nor PyTorch. It registers its classes with each
     when it is loaded, and an object is a tree for a library only if the library
@@ -861,12 +833,11 @@ class AeroSandboxObject(metaclass=_Made):
     must implement the ``__init__`` method.
     """
 
-    # The names of the inputs (see `_Made`), out of `__dict__`, so that `vars()`, `==` and files don't show them
-    __slots__ = ("__dict__", "__weakref__", "_asb_inputs")
-
     _asb_metadata: dict[str, str] | None = None
     # Attributes whose contents are fixed, also numbers; see above. Those of the base classes count, too.
     _decides_the_model: tuple[str, ...] = ("analysis_specific_options",)
+    # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
+    _results: tuple[str, ...] = ()
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
@@ -953,19 +924,11 @@ class AeroSandboxObject(metaclass=_Made):
                 obj=self,
             )
 
-    def __getstate__(self) -> dict:
-        """The attributes, for a pickle or a copy, with the names of the inputs (see `_Made`)."""
-        inputs = _get_inputs(self)
-        state = dict(vars(self))
-        return state if inputs is None else {**state, _INPUTS_IN_STATE: inputs}
-
     def __setstate__(self, state: dict) -> None:
         """
         Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
         AeroSandbox 4, and values that are now computed where they are used are dropped.
         """
-        state = dict(state)
-        _set_inputs(self, state.pop(_INPUTS_IN_STATE, None))
         renamed = _get_renamed(type(self))
         derived = _get_derived_attributes(type(self))
         self.__dict__.update(
@@ -1191,10 +1154,6 @@ class AeroSandboxObject(metaclass=_Made):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
-
-
-_INPUTS = AeroSandboxObject._asb_inputs
-_INPUTS_IN_STATE = "<inputs>"  # Not the name of an attribute
 
 
 def load(

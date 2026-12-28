@@ -20,9 +20,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     AeroSandboxObject,
     _copy,
-    _get_inputs,
     _make,
-    _set_inputs,
     _add_read_only,
     _is_read_only,
     _ReadOnlyDict,
@@ -300,7 +298,6 @@ def _copy_without_tree(part):
     shallow.__dict__.update(
         {k: v for k, v in vars(part).items() if k not in ("frame", "parts")}
     )
-    _set_inputs(shallow, _get_inputs(part))
     return _made_copy(shallow)
 
 

@@ -9,7 +9,6 @@ concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 
 import ast
 import contextlib
-from copy import copy as shallow_copy
 import functools
 import inspect
 import json
@@ -510,13 +509,20 @@ def _make_slipstream():
     return asb.PropellerSlipstream(propeller, op_point, dict(results), n_terms=2)
 
 
+def _made(analysis_class, op_point=None, **kwargs):
+    """
+    Return an analysis of the airplane of `_make_airplane()`, not run.
+    """
+    if op_point is None:
+        op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
+    return analysis_class(_make_airplane(), op_point, **kwargs)
+
+
 def _run(analysis_class, op_point=None, **kwargs):
     """
     Return an analysis that has its own results as an attribute.
     """
-    if op_point is None:
-        op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
-    analysis = analysis_class(_make_airplane(), op_point, **kwargs)
+    analysis = _made(analysis_class, op_point, **kwargs)
     analysis.results = analysis.run()
     return analysis
 
@@ -716,65 +722,86 @@ def test_save_every_class(name, tmp_path):
         assert x == y
 
 
-@pytest.mark.parametrize("name", _EXAMPLES)
-def test_tree_leaves_are_the_inputs(name):
-    """
-    The leaves of an object's tree for JAX and PyTorch are its inputs: what its methods store later, such as the results
-    of `run()`, is not among them. A copy and a pickle keep that.
-    """
-    x = _EXAMPLES[name]()
-    leaves, (_, layout) = common._to_tree(x)
-    if hasattr(x, "run"):
-        x.run()
-    x.__dict__["stored_later"] = np.ones(3)  # Also in a read-only part
-    for y in (x, x.copy(), shallow_copy(x)):  # The last through `__getstate__()`, as pickles
-        new, (_, new_layout) = common._to_tree(y)
-        assert new_layout.keys == layout.keys
-        assert [type(a) for a in new] == [type(a) for a in leaves]
-
-
-def test_tree_leaves_of_user_classes_and_loaded_objects(tmp_path):
-    """
-    The same holds for subclasses with metaclasses of their own, such as that of `abc.ABC`, for dataclasses, and for
-    objects that `load()` makes: their leaves are what was in the file.
-    """
-    import abc
-    import dataclasses
-    import typing
-
-    class WithABC(asb.AeroSandboxObject, abc.ABC):
-        def __init__(self, x: float):
-            self.x = x
-
-        def run(self):
-            self.result = 2 * self.x
-
-    T = typing.TypeVar("T")
-
-    class Generic(WithABC, typing.Generic[T]):
-        pass
-
-    @dataclasses.dataclass
-    class Data(asb.AeroSandboxObject):
-        x: float
-        run = WithABC.run
-
-    vlm = asb.VortexLatticeMethod(
-        _make_airplane(),
-        asb.OperatingPoint(velocity=12, alpha_deg=4),
+# Analyses of `_EXAMPLES` as their constructors make them, before any method runs
+_NOT_RUN = {
+    "AeroBuildup": lambda: _made(asb.AeroBuildup),
+    "AeroelasticAnalysis": lambda: _made(
+        asb.AeroelasticAnalysis,
+        EI=1e3,
+        GJ=1e3,
+        axis_x_over_c=0.35,
         spanwise_resolution=2,
-        chordwise_resolution=2,
-    )
-    vlm.save(tmp_path / "vlm.asb", verbose=False)
-    loaded = asb.load(tmp_path / "vlm.asb", verbose=False)
-    for x in (WithABC(1.0), Generic(1.0), Data(1.0), loaded):
-        leaves, fixed = common._to_tree(x)
-        x.run()
-        new, new_fixed = common._to_tree(x)
-        assert new_fixed == fixed and len(new) == len(leaves)
-        # (A loaded analysis gets its airplane placed in airplane axes when it runs: an equal one.)
-        assert all(a is b or a == b for a, b in zip(new, leaves))
-    assert Data(1.0) == Data(1.0) and vars(Data(1.0)) == {"x": 1.0}
+        chordwise_resolution=1,
+    ),
+    "BladeElementMomentum": lambda: asb.BladeElementMomentum(
+        _make_propeller(),
+        asb.OperatingPoint(velocity=np.linspace(0, 12, 3)),
+        rpm=6000,
+        radial_resolution=5,
+    ),
+    "LiftingLine": lambda: _made(asb.LiftingLine),
+    "NonlinearLiftingLine": lambda: _made(
+        asb.NonlinearLiftingLine, spanwise_resolution=2
+    ),
+    "RotorNoise": lambda: asb.RotorNoise(
+        _run_propeller(),
+        observer_positions=np.array([[1.0, 0, 1], [0, 0.5, 2]]),
+        n_harmonics=3,
+    ),
+    "VortexLatticeMethod": lambda: _made(
+        asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=2
+    ),
+}
+
+# Methods that the test below doesn't call: they draw, write files, make new objects, or run another program
+_NOT_CALLED = (
+    "draw",
+    "plot",
+    "export",
+    "save",
+    "write",
+    "show",
+    "render",
+    "copy",
+    "generate_polars",
+)
+
+
+@pytest.mark.parametrize("name", _EXAMPLES)
+def test_methods_keep_only_declared_results(name):
+    """
+    What the methods of an object keep on it for later queries, such as the results of `run()`, is named in the
+    `_results` of its class, so that it is not in the object's tree for JAX and PyTorch: the tree is the same after a
+    method runs. Each public method that takes no arguments runs here.
+    """
+    x = _NOT_RUN.get(name, _EXAMPLES[name])()
+    at_construction = set(vars(x))
+    leaves, (_, layout) = common._to_tree(x)
+    for method in sorted(dir(type(x))):
+        attribute = inspect.getattr_static(type(x), method)
+        if (
+            method.startswith("_")
+            or any(word in method for word in _NOT_CALLED)
+            or isinstance(attribute, property)
+            or not callable(attribute)
+        ):
+            continue
+        f = getattr(x, method)
+        try:
+            parameters = inspect.signature(f).parameters.values()
+        except (TypeError, ValueError):
+            continue
+        if any(p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in parameters):
+            continue
+        try:
+            f()
+        except Exception:  # Such as a query that needs another input
+            continue
+    declared = {n for c in type(x).__mro__ for n in vars(c).get("_results", ())}
+    assert set(vars(x)) - at_construction <= declared
+    new, (_, new_layout) = common._to_tree(x)
+    assert new_layout.keys == layout.keys and len(new) == len(leaves)
+
 
 
 def test_warnings_of_constructors_name_the_users_line():

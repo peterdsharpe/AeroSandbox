@@ -19,7 +19,7 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _get_inputs, _make, _ReadOnlyList, _set_inputs
+from aerosandbox.common import _make, _ReadOnlyList
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 import copy
 from pathlib import Path
@@ -210,7 +210,6 @@ class Airplane(AeroSandboxObject):
             return self
         others = _make(Airplane)
         others.__dict__.update({k: v for k, v in vars(self).items() if k != "parts"})
-        _set_inputs(others, _get_inputs(self))
         airplane = others.copy()
         airplane.__dict__["parts"] = _ReadOnlyList(_placed_parts(parts))
         return airplane

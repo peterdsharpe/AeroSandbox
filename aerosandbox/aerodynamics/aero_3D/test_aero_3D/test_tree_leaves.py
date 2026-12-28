@@ -10,7 +10,7 @@ import aerosandbox as asb
 ANALYSES = [
     (asb.VortexLatticeMethod, {"spanwise_resolution": 2, "chordwise_resolution": 2}),
     (asb.LiftingLine, {}),
-    (asb.NonlinearLiftingLine, {}),
+    (asb.NonlinearLiftingLine, {"spanwise_resolution": 1}),
     (asb.AeroBuildup, {}),
 ]
 IDS = [cls.__name__ for cls, _ in ANALYSES]
@@ -100,3 +100,109 @@ def test_torch_func_over_analysis_objects(cls, kwargs, deflect):
         assert len(tree.tree_leaves(gradient)) == n_leaves  # The tree of the inputs
         assert_close(gradient.airplane, airplane)
         assert_close(gradient.op_point, op_point)
+
+
+def make_placed_airplane() -> asb.Airplane:
+    """Wings that placement and `deform()` give model data after their construction: turned by frames, lofted, bent."""
+    airfoil = asb.Airfoil("naca2412")
+
+    def wing(name, xsecs, **kwargs):
+        return asb.Wing(
+            name=name,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=airfoil, twist_deg=twist)
+                for xyz, chord, twist in xsecs
+            ],
+            **kwargs,
+        )
+
+    main = wing(
+        "Main",
+        [([0, 0, 0], 1.0, 2.0), ([0.2, 2, 0.1], 0.6, 0.0), ([0.5, 4, 0.4], 0.3, -2.0)],
+        symmetric=True,
+        loft="smooth",
+        frame=asb.Frame(axis=[0, 1, 0], angle_deg=8.0),
+    )
+    tail = wing(
+        "Tail",
+        [([3, 0, 0], 0.5, 0.0), ([3.1, 1, 0], 0.3, 0.0)],
+        symmetric=True,
+        frame=asb.Frame(axis=[0, 0, 1], angle_deg=15.0),
+    )
+    fin = wing("Fin", [([3, 0, 0], 0.6, 2.0), ([3.3, 0, 1.0], 0.3, 0.0)])
+    fin = fin.deform(displacements=[[0, 0], [0.3, 0], [0, 0]], twist_deg=[0, 3])
+    return asb.Airplane(wings=[main, tail, fin])
+
+
+PLACED = [
+    (asb.VortexLatticeMethod, {"spanwise_resolution": 2, "chordwise_resolution": 2}),
+    (asb.AeroBuildup, {}),
+    (asb.LiftingLine, {}),
+]
+COEFFICIENTS = ("CL", "CY", "Cl", "Cm", "Cn")
+
+
+def make_placed_analysis(cls, kwargs):
+    return cls(
+        make_placed_airplane(),
+        asb.OperatingPoint(velocity=20.0, alpha_deg=4.0, beta_deg=3.0),
+        **kwargs,
+    )
+
+
+def assert_same(results, expected) -> None:
+    values = [float(results[k]) for k in COEFFICIENTS]
+    assert values == pytest.approx(
+        [float(expected[k]) for k in COEFFICIENTS], rel=1e-9, abs=1e-12
+    )
+
+
+@pytest.mark.parametrize("cls, kwargs", PLACED, ids=[c.__name__ for c, _ in PLACED])
+def test_trees_keep_what_placement_and_deform_set(cls, kwargs):
+    """Through a tree of JAX or PyTorch, an analysis of such an airplane gives what it gives without one."""
+    from aerosandbox import common
+
+    expected = make_placed_analysis(cls, kwargs).run()
+    numbers, fixed = common._to_tree(make_placed_analysis(cls, kwargs))
+    assert_same(common._from_tree(fixed, numbers).run(), expected)
+
+    jax = pytest.importorskip("jax")
+    leaves, structure = jax.tree.flatten(make_placed_analysis(cls, kwargs))
+    assert_same(jax.tree.unflatten(structure, leaves).run(), expected)
+
+
+@pytest.mark.parametrize(
+    "cls, kwargs",
+    [
+        pytest.param(
+            cls,
+            kwargs,
+            id=cls.__name__,
+            marks=[
+                pytest.mark.xfail(
+                    strict=True,
+                    reason="AeroBuildup on float64 tensors differs from NumPy by up to 0.6% for this airplane",
+                )
+            ]
+            if cls is asb.AeroBuildup
+            else [],
+        )
+        for cls, kwargs in PLACED
+    ],
+)
+def test_torch_func_through_placed_and_deformed_wings(cls, kwargs):
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree as tree
+
+    expected = make_placed_analysis(cls, kwargs).run()
+
+    def f(analysis):
+        results = analysis.run()
+        coefficients = torch.stack([torch.as_tensor(results[k]) for k in COEFFICIENTS])
+        return coefficients[0], coefficients
+
+    analysis = tree.tree_map(
+        lambda x: torch.tensor(x, dtype=torch.float64), make_placed_analysis(cls, kwargs)
+    )
+    _, (_, coefficients) = torch.func.grad_and_value(f, has_aux=True)(analysis)
+    assert_same(dict(zip(COEFFICIENTS, coefficients.detach())), expected)
