@@ -396,6 +396,25 @@ def _loft_integrals_of_points(outlines: Sequence, origin, moments: Callable, vol
     return volume_integrals, volume_scale, skin_moments
 
 
+def _moments_of_polyline(points: Any) -> list:
+    """
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz along the straight segments between consecutive points (an
+    array (n, 3)), exactly: along a segment from a to b of length L, those of x_i and x_i x_j are L (a_i + b_i) / 2 and
+    L (2 a_i a_j + a_i b_j + b_i a_j + 2 b_i b_j) / 6.
+    """
+    a, b = points[:-1], points[1:]
+    d = b - a
+    length = (np.sum(d * d, axis=1) + 1e-30) ** 0.5  # The small number keeps the derivatives finite at no length
+
+    def second(i: int, j: int) -> Any:
+        return np.sum(length * (2 * a[:, i] * a[:, j] + a[:, i] * b[:, j] + b[:, i] * a[:, j] + 2 * b[:, i] * b[:, j])) / 6
+
+    return [
+        np.sum(length), *(np.sum(length * (a[:, i] + b[:, i])) / 2 for i in range(3)),
+        second(0, 0), second(1, 1), second(2, 2), second(0, 1), second(1, 2), second(0, 2),
+    ]
+
+
 def _mass_properties_from_moments(moments: Sequence, origin) -> MassProperties:
     """
     The mass properties of a body from the integrals of the density times 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over

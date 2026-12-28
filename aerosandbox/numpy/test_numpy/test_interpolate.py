@@ -324,3 +324,49 @@ def test_interp_period_with_unknown_knots():
     sol = opti.solve(verbose=False)
     expected = onp.interp(x, knots + 100, values, period=360)
     assert sol(result) == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("method", ["linear", "bspline"])
+@pytest.mark.parametrize("library", ["numpy", "opti", "dual", "torch"])
+def test_interpn_with_several_values_at_each_point(method, library):
+    """Values with trailing axes, as in SciPy: each is interpolated as alone, with numbers, in an `Opti`, by the formula
+    (dual numbers, PyTorch), and their derivatives too."""
+    import scipy.interpolate
+
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    points = (np.array([0.0, 1.0, 1.5, 3.0]), np.linspace(-2, 2, 5))
+    values = np.random.default_rng(0).normal(size=(4, 5, 2, 3))
+    xi = np.random.default_rng(1).uniform(size=(6, 2)) * [3, 4] - [0, 2]
+    expected = scipy.interpolate.interpn(points, values, xi, method="cubic" if method == "bspline" else method)
+    alone = onp.stack(
+        [np.interpn(points, values[..., i, j], xi, method=method) for i in range(2) for j in range(3)], axis=-1
+    ).reshape(6, 2, 3)
+    if method == "bspline":  # SciPy's "cubic" is the same spline
+        assert alone == pytest.approx(expected, rel=1e-9, abs=1e-9)
+
+    def f(x):
+        return np.interpn(points, values, x, method=method, bounds_error=False)
+
+    if library == "numpy":
+        assert onp.array_equal(f(xi), alone)
+        return
+    if library == "opti":
+        opti = asb.Opti()
+        x = opti.parameter(xi)
+        result, jacobian = opti.value(f(x)), opti.value(jacobian_of(f, x))
+    elif library == "dual":
+        result, jacobian = f(xi), jacobian_of(f, xi)
+    else:
+        torch = pytest.importorskip("torch")
+        x = torch.tensor(xi, dtype=torch.float64)
+        result, jacobian = f(x).numpy(), jacobian_of(f, x).numpy()
+    assert onp.shape(result) == (6, 2, 3)
+    assert result == pytest.approx(alone, rel=1e-12, abs=1e-12)
+    h = 1e-6
+    for k in range(2):
+        step = onp.zeros_like(xi)
+        step[:, k] = h
+        differences = (f(xi + step) - f(xi - step)) / (2 * h)
+        exact = onp.stack([onp.reshape(jacobian, (6, 2, 3, 6, 2))[i, ..., i, k] for i in range(6)])
+        assert exact == pytest.approx(differences, rel=1e-6, abs=1e-6)
