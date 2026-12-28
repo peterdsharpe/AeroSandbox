@@ -1,6 +1,8 @@
 import copy
 from itertools import pairwise, product
 
+import numpy as onp
+
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
@@ -35,7 +37,14 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import 
     _chord_axis,
     _two_halves,
 )
-from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _soft_abs, _touching
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
+    _hat_weights,
+    _hinge,
+    _node_widths,
+    _soft_abs,
+    _touching,
+)
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import interpolation_matrix
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
@@ -359,6 +368,33 @@ def _in_frame_order(airplane: Airplane) -> Airplane:
     airplane = copy.copy(airplane)
     airplane.wings = [wing._reversed() if t else wing for wing, t in zip(wings, turned_over)]
     return airplane
+
+
+def _has_steps(nodes: Array) -> bool:
+    """
+    Whether the nodes of an interpolation are not all in ascending order and apart: a step of the drawing, such as two
+    cross-sections of a fuselage at one station, where what is interpolated jumps. From the values of the geometry: in
+    an optimization, held from the initial guess (`np._dispatch.hold()`), as a wing's stepped chord is a fact of its
+    drawing (`Wing._section_has_span()`). Without values (JAX's tracing, or a bare symbol of CasADi), no steps.
+    """
+    return hold(
+        lambda d: np.library_of(d) is None and bool(onp.any(onp.asarray(d, dtype=float) <= 0)),
+        nodes[1:] - nodes[:-1],
+        message="whether two neighbouring cross-sections of a fuselage are at one station (a step)",
+    )
+
+
+def _along_stations(x: Array, nodes: Array) -> Array:
+    """
+    Matrix W with which W @ values interpolates through (nodes, values) at each x, keeping the value of the nearest end
+    beyond them: as the quarter-chord line of a wing is interpolated, linearly with the kink at each node rounded
+    (`_hat_weights` with `clamp`), so that it is C-infinity in x and in the nodes (Peter, 2026-12-27: no kinks) and exact
+    at the nodes and in the middle half of equal intervals. Where the drawing has a step (`_has_steps()`), linearly
+    (`interpolation_matrix`), as a wing's stepped chord is: what is interpolated jumps there anyway.
+    """
+    if _has_steps(nodes):
+        return interpolation_matrix(x, nodes)
+    return _hat_weights(x, nodes, clamp=True)
 
 
 def _given_on_left(wing: Wing) -> bool:
@@ -1003,15 +1039,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 columns += [up[:, 0], up[:, 1]]
             values = np.stack(columns, axis=1)
             mid = [le + chord_axis * (0.5 * c) for le, c in zip(end_le, end_chords)]
-            at_end = [
-                values[0] + fraction_between(m[0], x[:-1], x[1:]) @ (values[1:] - values[:-1])
-                for m in mid
-            ]
+            at_ends = _along_stations(np.stack([m[0] for m in mid]), x) @ values
+            at_end = [at_ends[0], at_ends[1]]
             distances = [
                 (m[1] - a[0]) ** 2 + (m[2] - a[1]) ** 2 for m, a in zip(mid, at_end)
             ]
-            # The root is the end that is closer to the axis
-            first_is_root = distances[0] <= distances[1]
+            # The root is the end that is closer to the axis: held from the values (`np._dispatch.hold()`), as which end
+            # of a wing is its root (`_root_gap`), so that it has no jump where both are equally far
+            first_is_root = hold(
+                lambda a, b: a <= b,
+                distances[0],
+                distances[1],
+                message=f"which end of the fin '{wing.name}' is its root, the one nearer the axis of a fuselage",
+            )
 
             def pick(first: ArrayLike, last: ArrayLike, root: bool = True) -> Array:
                 return np.where(first_is_root == root, first, last)
@@ -1296,9 +1336,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         else:
             root, on_both_sides = _wings_on_both_sides(wings)
         root_x, root_z = root[:, 0], root[:, 2]
-        fractions = fraction_between(root_x[:, None], xyz_c[None, :-1, 0], xyz_c[None, 1:, 0])
         values = np.stack([xyz_c[:, 2], heights], axis=1)
-        z_axis, height = (values[0][None, :] + fractions @ (values[1:] - values[:-1])).T
+        z_axis, height = (_along_stations(root_x, xyz_c[:, 0]) @ values).T
         ratio = (z_axis - root_z) / nonzero(height / 2)  # Positive below the axis
         gap_squared = (
             np.maximum(xyz_c[0, 0] - root_x, 0) ** 2
@@ -1358,8 +1397,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         for xsecs in fuselage_xsecs:  # From `Fuselage._stack_xsecs()`
             xf, yf, zf = xsecs.xyz_c.T
             values = np.stack([yf, zf, xsecs.width * xsecs.height / 4], axis=1)
-            fractions = fraction_between(x[:, None], xf[None, :-1], xf[None, 1:])
-            yc, zc, R2 = (values[0][None, :] + fractions @ (values[1:] - values[:-1])).T
+            yc, zc, R2 = (_along_stations(x, xf) @ values).T
             # (A maximum over this fuselage's own cross-sections: a tie within one part stays exact, by Peter's ruling on
             # exact distances at ties, 2026-12-27)
             R2_max = np.max(values[:, 2])
@@ -2321,8 +2359,22 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             (1 - 0.378) * body_length * np.sum(contractions)
             - 0.527 * np.sum(contractions * (sect_starts + sect_lengths / 2))
         ) / nonzero(xsec_areas[0] + np.sum(expansions))
-        # The part of each section that is ahead of this station
-        attached_fractions = fraction_between(attached_length, sect_starts, sect_ends)
+        # The part of each section that is ahead of this station: (hinge(L - start) - hinge(L - end)) / length, with the
+        # hinge of `_hat_weights` at each cross-section between two sections (`_hinge`, within `_node_widths`), so that
+        # the interpolation below at the end of attached flow is that of a wing's quarter-chord line, C-infinity where
+        # that end passes a cross-section. That end lies inside the fuselage, between 0.378 and 1 of its length (the sum
+        # of the contractions is positive, from the `smoothing`, and none is behind the length), so the first and the
+        # last cross-sections need no rounding. Where a section has no length (`_has_steps()`), the drawing steps there,
+        # and it is linear, as a wing's stepped chord is.
+        stations = np.concatenate([sect_starts[:1], sect_ends])
+        if np.length(sect_lengths) == 1 or _has_steps(stations):
+            attached_fractions = fraction_between(attached_length, sect_starts, sect_ends)
+        else:
+            beyond = _hinge(attached_length - sect_ends[:-1], _node_widths(stations)[1:-1])
+            attached_fractions = (
+                np.concatenate([np.reshape(attached_length - sect_starts[0], 1), beyond])
+                - np.concatenate([beyond, np.zeros(1)])
+            ) / sect_lengths
 
         def area_times_direction_at_end_of_attached_flow(directions):
             # The direction at each cross-section is the mean of those of the sections on both sides

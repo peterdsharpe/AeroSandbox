@@ -349,3 +349,72 @@ def test_fuselage_alone_has_the_loads_of_the_airplane():
     fuselage_aero = analysis.fuselage_aerodynamics(airplane.fuselages[0])
     assert np.array(fuselage_aero.F_g) == pytest.approx(np.array(aero["F_g"]))
     assert np.array(fuselage_aero.M_g) == pytest.approx(np.array(aero["M_g"]))
+
+
+def _body_with_wing_and_fin(fin_x=0.0, wing_x=0.0, stations=None) -> asb.Airplane:
+    """A body (stations at -1, -0.6, 2, 3.5 and 4.5) with a mid wing, whose root's quarter chord is at x = 2 + wing_x,
+    and a fin on its top, whose root's mid-chord is at x = 3.5 + fin_x."""
+    airfoil, thin = asb.Airfoil("naca2412"), asb.Airfoil("naca0008")
+    stations = stations or [(-1, 0, 0.0), (-0.6, 0, 0.25), (2.0, 0, 0.3), (3.5, 0, 0.15), (4.5, 0, 0.0)]
+    body = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, z], radius=r) for x, z, r in stations])
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[1.75 + wing_x, 0, -0.1], chord=1.0, airfoil=airfoil),
+                                           asb.WingXSec(xyz_le=[1.95 + wing_x, 3, 0.15], chord=0.5, airfoil=airfoil)])
+    fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[3.15 + fin_x, 0, 0.1], chord=0.7, airfoil=thin),
+                          asb.WingXSec(xyz_le=[3.6 + fin_x, 0, 1.0], chord=0.4, airfoil=thin)])
+    return asb.Airplane(wings=[wing, fin], fuselages=[body], xyz_ref=[0.3, 0, 0], s_ref=5, c_ref=0.8, b_ref=6)
+
+
+def _moved_station(index, P):
+    stations = [(-1, 0, 0.0), (-0.6, 0, 0.25), (2.0, 0, 0.3), (3.5, 0, 0.15), (4.5, 0, 0.0)]
+    x, z, r = stations[index]
+    stations[index] = (x + P, z, r)
+    return _body_with_wing_and_fin(stations=stations)
+
+
+@pytest.mark.parametrize(
+    "make, at",
+    [
+        (lambda P: _body_with_wing_and_fin(fin_x=P), 0.0),  # A fin's root across the station at 3.5
+        (lambda P: _body_with_wing_and_fin(wing_x=P), 0.0),  # A wing's root across the station at 2
+        # The station at 2 across the aerodynamic center of a strip of the wing (the crossflow of the fuselage there)
+        (lambda P: _moved_station(2, P), 0.04609767119902597),
+        # The length: the tail's end, so that the end of attached flow passes the station at 3.5 (Hopkins' rule)
+        (lambda P: _moved_station(4, P), 0.6309799351707378),
+    ],
+    ids=["fin root", "wing root", "crossflow at a strip", "end of attached flow"],
+)
+def test_slopes_are_continuous_where_a_point_passes_a_station(make, at):
+    """
+    Where a point that AeroBuildup interpolates along a fuselage passes one of its cross-sections, the slope has no kink:
+    the stations are interpolated as the quarter-chord line of a wing is, with the kinks rounded (`_hat_weights`), and
+    the end of attached flow takes its sections' parts by the same hinges. Second differences at h and h / 2 have a
+    ratio of 4 (C1). With linear interpolation (`fraction_between`), they had a ratio of 2 there: slope jumps of up to
+    2.4e-4 in CY (a wing's root), 1.0e-3 (a fin's root), and 6.7e-3 in Cm (the end of attached flow).
+    """
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=5, p=0.2)
+
+    def coefficients(P):
+        aero = asb.AeroBuildup(make(P), op_point).run()
+        return np.array([aero[k] for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
+
+    middle = coefficients(at)
+    second = [coefficients(at + h) - 2 * middle + coefficients(at - h) for h in (1e-4, 5e-5)]
+    above_round_off = np.abs(second[0]) > 1e-13
+    assert np.sum(above_round_off) >= 4
+    assert second[0][above_round_off] / second[1][above_round_off] == pytest.approx(4, abs=0.2)
+
+
+def test_two_cross_sections_at_one_station():
+    """A body with a step (two cross-sections at one x, `_has_steps`), with a wing's root and a fin at the step: the
+    stations are interpolated linearly, as a wing's stepped chord is, so the results are finite, also with the step's
+    length a parameter of an optimization at 0, and equal there."""
+    stations = lambda P: [(-1, 0, 0.0), (-0.6, 0, 0.25), (2.0, 0, 0.3), (2.0 + P, 0, 0.2), (4.5, 0, 0.05)]
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=5)
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    aero = asb.AeroBuildup(_body_with_wing_and_fin(fin_x=-1.5, stations=stations(0.0)), op_point).run()
+    opti = asb.Opti()
+    P = opti.parameter(value=0.0)
+    symbolic = asb.AeroBuildup(_body_with_wing_and_fin(fin_x=-1.5, stations=stations(P)), op_point).run()
+    values = np.array([aero[k] for k in keys])
+    assert np.all(np.isfinite(values))
+    assert np.array([opti.value(symbolic[k]) for k in keys]) == pytest.approx(values, rel=1e-12, abs=1e-14)
