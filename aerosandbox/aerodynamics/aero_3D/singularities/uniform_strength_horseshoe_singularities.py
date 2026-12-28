@@ -1,5 +1,10 @@
+import functools
+import re
+from typing import NamedTuple
+
 import aerosandbox.numpy as np
 import numpy as onp
+from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -43,15 +48,14 @@ def _get_solid_core_factor(
 
     For NumPy arrays, the factor is computed only where a point can be in all cores, which is rare, and is exactly 1
     elsewhere, as the formula gives it there. Where no point can be, it is `_NO_CORE`, the number 1 (see
-    `_times_solid_core_factor()`).
+    `_times_solid_core_factor()`). In an optimization, it is one block with exact derivatives, see `_SolidCore`.
     """
     radii = radius if isinstance(radius, tuple) else (radius,)
     scales = [1 / r**2 for r in radii]
     if not np.is_number([distance_squared, *scales]):
-        product = 1
-        for c in scales:
-            product = product * (1 - _smooth_step(np.multiply(distance_squared, c)))
-        return 1 - product
+        if np.library_of([distance_squared, *scales]) == "unsolved":
+            return _get_factor_of_unknowns(distance_squared, scales)
+        return _get_factor_formula(distance_squared, *scales)
     # Where the least radius has q >= 1 - 1/750, its S(q) is exactly 1 (see `_smooth_step()`), so the product is 0. As
     # fl(d^2 * c) does not fall as c grows, that q is the largest one. NaN goes to the formula.
     largest = scales[0]
@@ -74,6 +78,209 @@ def _get_solid_core_factor(
 
 
 _NO_CORE = 1.0
+
+
+def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -> Vectorizable:
+    """The factor of `_get_solid_core_factor()` as a formula, from the scales 1 / radius^2."""
+    product = 1
+    for c in scales:
+        product = product * (1 - _smooth_step(np.multiply(distance_squared, c)))
+    return 1 - product
+
+
+def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list) -> Vectorizable:
+    """The factor of `_get_solid_core_factor()` for unknowns: one step for all entries, each with inputs of its own."""
+    distance_squared, scales = np.adopt(distance_squared), [np.adopt(c) for c in scales]  # (Matrices of CasADi, too)
+    shape = onp.broadcast_shapes(*map(np.shape, [distance_squared, *scales]))
+
+    def entries(x):
+        """One input for each entry, in NumPy's order. A single number stays one."""
+        if np.ndim(x) == 0:
+            return x
+        return np.ravel(x if np.shape(x) == shape else np.broadcast_to(x, shape))
+
+    factor = _solid_core_factor(entries(distance_squared), *map(entries, scales))
+    return np.reshape(factor, shape)
+
+
+_EDGE = 1 / 750  # Within this distance of an end of the core, `_smooth_step()` is that end's value
+
+
+def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
+    """
+    Return the factors of `_get_solid_core_factor()` [point, 1] for inputs X [input, point] (distance_squared, then
+    the scale 1 / radius^2 of each radius), their derivatives along the `active` inputs up to `order` (each
+    [row, active input, ..., active input, 1]), and the points (rows) that these are for. At all others, they are 0.
+
+    The values are those of the formula, to the last bit. A radius whose S(q) is exactly 1 makes the factor exactly 1,
+    and one whose S(q) is exactly 0 leaves it to the others (see `_smooth_step()`). So only points with some q inside a
+    core and none beyond it have derivatives: the few next to a vortex.
+    """
+    X = onp.frombuffer(data).reshape(-1, n)
+    distance_squared, scales = X[0], X[1:]
+    q = distance_squared * scales  # [radius, point]
+    inside = (q > _EDGE) & (q < 1 - _EDGE)
+    is_beyond = (q >= 1 - _EDGE).any(axis=0)
+    is_within = inside.any(axis=0)
+    rows = onp.flatnonzero(is_within & ~is_beyond)
+    Y = onp.where(is_beyond | is_within, 1.0, 0.0)
+    q, inside = q[:, rows], inside[:, rows]
+    factors = [1 - _smooth_step(q_i) for q_i in q]  # Each 1 - S(q_i)
+    product = 1
+    for factor in factors:
+        product = product * factor
+    Y[rows] = 1 - product
+    if order == 0 or len(rows) == 0:  # (As most often: no point in a core)
+        return Y[:, None], [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)], rows
+
+    ### The derivatives of each 1 - S(q_i) by q_i, where q_i is inside the core: with S = 1 / (1 + exp(-u)),
+    # u = 1 / (1 - q) - 1 / q, those of S by u are S(1 - S), S(1 - S)(1 - 2S) and S(1 - S)(1 - 6S(1 - S)).
+    q = onp.where(inside, q, 0.5)
+    lower, upper = onp.exp(-1 / q), onp.exp(-1 / (1 - q))
+    S, one_minus_S = lower / (lower + upper), upper / (lower + upper)
+    s1 = S * one_minus_S
+    s2, s3 = s1 * (one_minus_S - S), s1 * (1 - 6 * s1)
+    p, r = 1 / q, 1 / (1 - q)
+    u1, u2, u3 = r**2 + p**2, 2 * (r**3 - p**3), 6 * (r**4 + p**4)
+    t1 = onp.where(inside, -s1 * u1, 0.0)
+    t2 = onp.where(inside, -(s2 * u1**2 + s1 * u2), 0.0)
+    t3 = onp.where(inside, -(s3 * u1**3 + 3 * s2 * u1 * u2 + s1 * u3), 0.0)
+
+    ### Each q_i = distance_squared * c_i along the active inputs, then 1 - S(q_i), and the product of these
+    is_active = onp.asarray(active, int)[None, :] == onp.arange(len(X))[:, None]  # [input, active input]
+    jets = []
+    for i, factor in enumerate(factors):
+        dq = is_active[0] * scales[i, rows, None] + is_active[i + 1] * distance_squared[rows, None]  # [row, input]
+        # Its second derivative is 1, by distance_squared and c_i
+        ddq = onp.outer(is_active[0], is_active[i + 1]).astype(float)
+        ddq = ddq + ddq.T
+        t1_i, t2_i, t3_i = t1[i, :, None], t2[i, :, None, None], t3[i, :, None, None, None]
+        d1 = t1_i * dq
+        d2 = t2_i * _outer(dq, dq) + t1_i[:, :, None] * ddq
+        d3 = None
+        if order == 3:
+            d3 = t3_i * _outer(_outer(dq, dq), dq) + t2_i[..., None] * _three_products(ddq, dq)
+        jets.append((factor, d1, d2, d3))
+    _, *derivatives = functools.reduce(_times, jets)
+    return Y[:, None], [-D[..., None] for D in derivatives[:order] if D is not None], rows  # (d3 is None below order 3)
+
+
+def _outer(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """The outer product of a [row, ...] and b [row, i] for each row: [row, ..., i]."""
+    return a[..., None] * b.reshape(len(b), *[1] * (a.ndim - 1), b.shape[-1])
+
+
+def _three_products(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """a_ij b_k + a_ik b_j + a_jk b_i for each row of b [row, i] (and of a [row, i, j], or one a [i, j] for all)."""
+    a = onp.broadcast_to(a, (len(b), *a.shape[-2:]))
+    return (
+        a[:, :, :, None] * b[:, None, None, :]
+        + a[:, :, None, :] * b[:, None, :, None]
+        + a[:, None] * b[:, :, None, None]
+    )
+
+
+def _times(x: tuple, y: tuple) -> tuple:
+    """The product of two jets (value, d1, d2, d3) [row, input, ...], d3 None if unknown, by Leibniz's rule."""
+    v, x1, x2, x3 = x
+    w, y1, y2, y3 = y
+    d2 = x2 * w[:, None, None] + _outer(x1, y1) + _outer(y1, x1) + v[:, None, None] * y2
+    d3 = None
+    if x3 is not None:
+        d3 = x3 * w[:, None, None, None] + v[:, None, None, None] * y3
+        d3 = d3 + _three_products(x2, y1) + _three_products(y2, x1)
+    return v * w, x1 * w[:, None] + v[:, None] * y1, d2, d3
+
+
+def _by_point(n: int, shape: tuple) -> onp.ndarray:
+    """
+    Zeros [point, *shape], stored with the points last. `aerosandbox.optimization._block` multiplies these with the
+    changes of the inputs [..., point], whose points are last, too: then `np.einsum()` takes 8 times less time.
+    """
+    return onp.zeros((*shape, n)).transpose(len(shape), *range(len(shape)))
+
+
+class _Curvatures(NamedTuple):
+    """The second derivatives D2 [row, active input, active input, 1] of `_SolidCore.run()`, at `rows` of n points."""
+
+    n: int
+    rows: onp.ndarray
+    D2: onp.ndarray
+
+    @property
+    def nbytes(self) -> int:
+        return self.D2.nbytes
+
+    def hessian(self, g: onp.ndarray) -> onp.ndarray:
+        """The Hessian [point, active input, active input] of the sum of g [point, 1] times the factors."""
+        H = _by_point(self.n, self.D2.shape[1:3])
+        H[self.rows] = self.D2[..., 0] * g[self.rows, 0, None, None]
+        return H
+
+
+class _SolidCore(NamedTuple):
+    """
+    `_get_solid_core_factor()` for some radii, as a model for `aerosandbox.optimization._block`: each point is one
+    entry, with the inputs distance_squared and the scale 1 / radius^2 of each radius, and the factor as its output.
+
+    As a formula, its derivatives in an optimization cost more than the rest of a vortex method: several smooth steps
+    for every pair of a point and a vortex, though almost all of them are outside of all cores. Here, those are exactly
+    1, with no derivatives to compute, and the few inside get theirs, up to the third order, from closed forms (see
+    `_get_jets()`).
+    """
+
+    n_radii: int
+    name = "solid_core_factor"
+    n_outputs = 1
+    max_points = None  # (A point has a few numbers only.)
+
+    @property
+    def n_inputs(self) -> int:
+        return 1 + self.n_radii
+
+    def run(self, X: bytes, n: int, active: tuple) -> tuple:
+        Y, (D1, D2), rows = _get_jets(X, n, active, order=2)
+        J = _by_point(n, (len(active), 1))
+        J[rows] = D1
+        return (Y, J), _Curvatures(n, rows, D2)
+
+    def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
+        """The factors [point, 1], and their derivatives [point, active input, ..., active input, 1] of order 1 to 3."""
+        Y, derivatives, rows = _get_jets(X, n, active, order=3)
+        results = [Y]
+        for D in derivatives:
+            results.append(onp.zeros((n, *D.shape[1:])))
+            results[-1][rows] = D
+        return tuple(results)
+
+    def formulas(self, columns: list):
+        import casadi as cas
+
+        return cas.MX(_get_factor_formula(*map(np.adopt, columns)))
+
+
+def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
+    """The factors for numbers: one input for each entry (see `_get_factor_of_unknowns()`)."""
+    X = onp.stack(onp.broadcast_arrays(*map(onp.ravel, inputs))).astype(float)
+    return _get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0]
+
+
+def _to_casadi(*inputs):
+    """
+    The factors as one block, in an optimization. Other graphs of CasADi get the formula, so that users can still expand
+    their own functions to SX (as `_neuralfoil_block.is_in_optimization()` says).
+    """
+    import casadi as cas
+
+    from aerosandbox.optimization import _block
+
+    expressions = [x for x in inputs if type(x) is cas.MX]
+    if not any(re.match(r"opti\d*_", s.name()) for s in cas.symvar(cas.veccat(*expressions))):
+        return cas.MX(_get_factor_formula(*map(np.adopt, inputs)))
+    return _block.apply(_SolidCore(len(inputs) - 1), list(inputs))
+
+
+_solid_core_factor = Operation("solid_core_factor", _compute_factor, _to_casadi, _get_factor_formula)
 
 
 def _times_solid_core_factor(
