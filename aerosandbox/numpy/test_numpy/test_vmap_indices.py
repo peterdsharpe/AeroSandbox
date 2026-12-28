@@ -49,50 +49,76 @@ def test_vmap_is_a_loop(name):
     assert torch.all(jacobian != 0)
 
 
-INDICES = torch.tensor([[0, 2], [1, 1], [3, 0]])
+INDICES = torch.tensor([[0, 1], [1, 0], [0, 1]])  # No position twice in a row, and at most 1 for the first axis
 X = onp.arange(24.0).reshape(2, 3, 4)
+_ = slice(None)
+INDEXES = {  # Of `X`, with the indices `i` of a row
+    "i": lambda i: i,
+    "0, :, i": lambda i: (0, _, i),  # PyTorch alone puts the axis of `i` last
+    "1, ..., i": lambda i: (1, ..., i),
+    "::-1, 1, i": lambda i: (slice(None, None, -1), 1, i),
+    ":, 2::-2, i": lambda i: (_, slice(2, None, -2), i),
+    "1, 2, i0": lambda i: (1, 2, i[0]),  # PyTorch alone takes an index of no axes by its value
+    "i0, :, i": lambda i: (i[0], _, i),
+    ":, i": lambda i: (_, i),  # Under vmap, PyTorch alone writes `x[:, i] = new` elsewhere
+    ":, i0": lambda i: (_, i[0]),
+    "..., i": lambda i: (..., i),
+    "::-1, i0": lambda i: (slice(None, None, -1), i[0]),
+    ":, :, i": lambda i: (_, _, i),
+    "None, :, i": lambda i: (None, _, i),
+    "i0, None, i": lambda i: (i[0], None, i),
+    "i, ..., i": lambda i: (i, ..., i),
+}
+TAKES = [
+    lambda x, i: np.take(x, i, axis=-1),
+    lambda x, i: np.take(x, i),
+    lambda x, i: np.take(x, i[1], axis=1),
+    lambda x, i: np.take_along_axis(x, np.broadcast_to(i[:, None, None], (2, 2, 4)), axis=1),
+]
 
 
 @pytest.mark.parametrize(
-    "f",
-    [
-        lambda x, i: np.take(x, i, axis=-1),
-        lambda x, i: np.take(x, i),
-        lambda x, i: np.take(x, i[1], axis=1),
-        lambda x, i: np.take_along_axis(x, np.broadcast_to(i[:, None, None], (2, 2, 4)), axis=1),
-        lambda x, i: x[0, :, i],  # PyTorch alone puts the axis of `i` last
-        lambda x, i: x[1, ..., i],
-        lambda x, i: x[::-1, 1, i],
-        lambda x, i: x[:, 2::-2, i],
-        lambda x, i: x[1, 2, i[0]],  # PyTorch alone takes an index of no axes by its value
-        lambda x, i: x[i[0], :, i],
-    ],
+    "f", TAKES + [lambda x, i, index=index: x[index(i)] for index in INDEXES.values()], ids=range(len(TAKES) + len(INDEXES))
 )
 def test_indices(f):
-    """As NumPy, for indices that `torch.vmap()` passes in (at most 2 on the first axes)."""
-    x, indices = torch.tensor(X), INDICES % 2
-    got = torch.vmap(lambda i: f(np.adopt(x), i))(indices)
-    assert onp.array_equal(got.numpy(), onp.stack([f(X, i) for i in indices.numpy()]))
+    """As NumPy, for indices that `torch.vmap()` passes in, and with a tensor without it."""
+    x = torch.tensor(X)
+    want = onp.stack([f(X, i) for i in INDICES.numpy()])
+    assert onp.array_equal(torch.vmap(lambda i: f(np.adopt(x), i))(INDICES).numpy(), want)
+    assert onp.array_equal(torch.stack([f(np.adopt(x), i) for i in INDICES]).numpy(), want)
     gradient = lambda x, i: torch.func.grad(lambda x: f(np.adopt(x), i).sum())(x)
-    got = torch.vmap(gradient, (None, 0))(x, indices)
-    assert torch.equal(got, torch.stack([gradient(x, i) for i in indices]))
+    got = torch.vmap(gradient, (None, 0))(x, INDICES)
+    assert torch.equal(got, torch.stack([gradient(x, i) for i in INDICES]))
 
 
-@pytest.mark.parametrize("index", [lambda i: (slice(None, None, -1), 0, i), lambda i: (1, i[0], i)])
+@pytest.mark.parametrize("index", INDEXES.values(), ids=INDEXES.keys())
 def test_setitem(index):
-    """Without a position twice: there, the derivative goes to each new value, where NumPy keeps only the last one."""
-    indices = torch.tensor([[0, 1], [1, 0], [2, 1]])
+    """
+    As NumPy, without a position twice: there, any one of the new values stays under `torch.vmap()`, and each of them
+    gets a derivative, where NumPy keeps the last one.
+    """
+    weights = torch.tensor(X) + 1
 
     def put(x, i, new):
         x[index(i)] = new
         return x
 
-    new = torch.tensor([-1.0, -2.0], dtype=torch.float64)
-    f = lambda i, new: put(np.adopt(torch.tensor(X)) + 0 * i.sum(), i, new).sum() * new.sum()
-    got = torch.vmap(torch.func.grad(f, argnums=1))(indices, new.expand(3, 2))
-    assert torch.allclose(got, torch.stack([torch.func.grad(f, argnums=1)(i, new) for i in indices]))
-    got = torch.vmap(lambda i: put(np.adopt(torch.tensor(X)) + 0 * i.sum(), i, -1.0))(indices)
-    assert onp.array_equal(got.numpy(), onp.stack([put(X.copy(), i, -1.0) for i in indices.numpy()]))
+    def f(i, new):
+        return (put(np.adopt(torch.tensor(X)) + 0 * i.sum(), i, new) * weights).sum()
+
+    shape = X[index(INDICES[0].numpy())].shape
+    new = 100 + torch.arange(float(onp.prod(shape)), dtype=torch.float64).reshape(shape)
+    for got in [torch.vmap(f, (0, None))(INDICES, new), torch.stack([f(i, new) for i in INDICES])]:
+        assert onp.array_equal(got.numpy(), [(put(X.copy(), i, new.numpy()) * (X + 1)).sum() for i in INDICES.numpy()])
+    gradient = torch.func.grad(f, argnums=1)
+    want = onp.stack([(X + 1)[index(i)] for i in INDICES.numpy()])
+    assert onp.array_equal(torch.vmap(gradient, (0, None))(INDICES, new).numpy(), want)
+    assert onp.array_equal(torch.stack([gradient(i, new) for i in INDICES]).numpy(), want)
+
+
+def test_mask():
+    with pytest.raises(ValueError, match="mask"):
+        torch.vmap(lambda x: np.adopt(x)[x > 0])(torch.tensor([[1.0, -1.0], [2.0, 3.0]]))
 
 
 def test_needs_values():
