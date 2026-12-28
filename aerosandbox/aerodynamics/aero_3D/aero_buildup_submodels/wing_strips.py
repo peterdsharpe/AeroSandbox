@@ -438,7 +438,13 @@ class WingStrips:
         ends_of = {i: [(pn.left[0], pn.chord[0]), (pn.right[-1], pn.chord[-1])] for i, pn in panels.items() if one_sided[i]}
 
         def touching(i: int, end_i: int, j: int, end_j: int):
-            values = [_touching(*ends_of[i][end_i], panels[j], at_its_ends=True), _touching(*ends_of[j][end_j], panels[i], at_its_ends=True)]
+            # That end of each on that end of the other: two fins side by side touch at both ends, but meet at neither
+            # as halves do (one's first end on the other's last)
+            which = ("first", "last")
+            values = [
+                _touching(*ends_of[i][end_i], panels[j], at_its_ends=which[end_j]),
+                _touching(*ends_of[j][end_j], panels[i], at_its_ends=which[end_i]),
+            ]
             values = [v for v in values if not are_known_to_be_equal(v, 0.0)]
             if not values:
                 return 0.0
@@ -476,9 +482,16 @@ class WingStrips:
                 pi, pj = wing_properties[i]["positions"], wing_properties[j]["positions"]
                 xi, xj = strips[i]["position"], strips[j]["position"]
                 # Orientation 1: i starts at the junction, j ends there; 2: the other way
+                w_1 = apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1)
+                w_2 = apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0)
+                if not (_is_zero_here(w_1) or _is_zero_here(w_2)):
+                    # Both (two fins of a V that closes, whose roots and tips meet): no halves of one wing, but two sheets
+                    # that lie on each other, as two fins side by side, which `trefftz_wake._stacked` takes as one sheet
+                    # with both loads; by the weight of meeting both ways, so that the V closes into them continuously
+                    w_1, w_2 = w_1 * (1 - w_2), w_2 * (1 - w_1)
                 for w, x, nodes, flip in (
-                    (apart * on_plane(i, 0) * on_plane(j, -1) * touching(i, 0, j, 1), xi - pi[0], (pj[-1] - xj)[::-1], True),
-                    (apart * on_plane(i, -1) * on_plane(j, 0) * touching(i, 1, j, 0), pi[-1] - xi, xj - pj[0], False),
+                    (w_1, xi - pi[0], (pj[-1] - xj)[::-1], True),
+                    (w_2, pi[-1] - xi, xj - pj[0], False),
                 ):
                     # Only halves with as many strips pair (a structural condition): the k-th strip from the junction of
                     # one with the k-th of the other, whatever their spans. So the pairing is constant, a mirror image's strip

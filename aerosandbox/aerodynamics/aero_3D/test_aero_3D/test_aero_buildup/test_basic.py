@@ -4090,3 +4090,49 @@ def test_wing_from_tip_to_tip_in_every_library(library, request):
         results = jax.tree.unflatten(structure, [jax.numpy.asarray(x) for x in leaves]).run()
     for k in ("CL", "CY", "Cl", "Cm", "Cn", "CD"):
         assert float(results[k]) == pytest.approx(float(expected[k]), rel=1e-12, abs=1e-15), k
+
+
+def _side_by_side_fins(gap: float) -> asb.Airplane:
+    """Two separate fins (chord 0.5, height 1) at y = +-gap / 2."""
+    af = asb.Airfoil("naca0010")
+    fins = [
+        asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, y, 1], chord=0.5, airfoil=af)])
+        for y in (gap / 2, -gap / 2)
+    ]
+    return asb.Airplane(wings=fins, s_ref=1, c_ref=0.5, b_ref=1)
+
+
+def test_fins_side_by_side_through_zero_gap():
+    """
+    Two fins that nearly coincide act as one plate: smooth through a gap of 0, from either side, with the side force of
+    one fin (as in a vortex lattice). (Their lifting-line matrix had a mode whose eigenvalue went as the gap squared:
+    1.5e20 N of drag at a gap of 0.6% of the chord.)
+    """
+    op = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
+    gaps = [-3e-3, -1e-3, 0.0, 1e-3, 3e-3]
+    results = [asb.AeroBuildup(_side_by_side_fins(g), op).run() for g in gaps]
+    D0, Y0 = float(results[2]["D"]), float(results[2]["Y"])
+    for g, r in zip(gaps, results):
+        # Changes that scale with the gap: under 0.5% per 1% of the chord
+        assert float(r["D"]) == pytest.approx(D0, rel=0.5 * abs(g) / 0.005 + 1e-12), g
+        assert float(r["Y"]) == pytest.approx(Y0, rel=0.5 * abs(g) / 0.005 + 1e-12), g
+    one = asb.AeroBuildup(asb.Airplane(wings=_side_by_side_fins(0.0).wings[:1], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+    apart = asb.AeroBuildup(_side_by_side_fins(2.0), op).run()
+    assert Y0 == pytest.approx(float(one["Y"]), rel=0.05)
+    assert abs(Y0) < 0.6 * abs(float(apart["Y"]))
+
+
+def test_vee_through_90_degrees_of_dihedral():
+    """
+    The halves of a V near 90 degrees of dihedral lie on each other: smooth through 90 degrees, scanned one-sidedly
+    (a central difference about 90 is blind to a fault that is even in the dihedral, as it was: 3,166 N at 89.999).
+    """
+    op = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
+    dihedrals = [89.0, 89.9, 89.99, 89.999, 90.0, 90.01]
+    results = {d: asb.AeroBuildup(make_vee(4, d), op).run() for d in dihedrals}
+    at_90 = results[90.0]
+    for d, r in results.items():
+        step = abs(d - 90) / 1.0  # In degrees
+        assert float(r["D"]) == pytest.approx(float(at_90["D"]), rel=0.02 * step + 1e-9), d
+        assert abs(float(r["L"]) - float(at_90["L"])) <= 0.5 * step + 1e-9, d
+        assert float(r["Y"]) == pytest.approx(float(at_90["Y"]), rel=0.05 * step + 1e-9), d

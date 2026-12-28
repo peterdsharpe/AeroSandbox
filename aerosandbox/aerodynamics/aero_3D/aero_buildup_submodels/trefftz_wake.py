@@ -837,6 +837,68 @@ def _bound_wash(points: list[Array], left: list[Array], right: list[Array], core
     return numerator * s / (p * (p + adb) + core**2 * s**2 + 1e-300)
 
 
+def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Array, Array, Array], apart: onp.ndarray) -> Array:
+    """
+    How far the bound leg of panel j (columns) lies on that of panel or strip i (rows) as a second sheet in its chordwise
+    near field, from 0 to 1: how far `_Wake` treats them as one plate, in which the 2D field of j's bound vortex at i
+    (`_line_velocity`) is i's own 2D term. `rows` and `columns`: the legs' left and right ends, their middles and chords.
+
+    Why: at i's 3/4-chord point, the bound vortex of a parallel sheet j a distance h off i's line, over the same span,
+    gives its own bound vortex's 2D wash times 1 / (1 + 4 h^2 / c^2). As h goes to 0 (two fins side by side, the halves of
+    a V near 90 degrees, stacked wings), j's sheet duplicates i's own 2D term: the lifting-line matrix then has a mode,
+    the difference of both sheets' loads, whose eigenvalue goes as h^2, while the 3D factors of each wing force it at
+    O(1), so the loads grew as c^2 / h^2 (to 1e26 N). Coincident thin plates are one plate: their total load is
+    defined (Weissinger's, and a vortex lattice's), the split between them is not. `_Wake` keeps the total and sets the
+    split by each sheet's own 2D term (as Prandtl's lifting line has it), which keeps the matrix regular.
+
+    The weight is the product of:
+    - along the span: j covers i. With q the sum of the squared distances, in the y-z plane, between the ends of j and
+      the same ends of i (or the other ends, for a sheet drawn the other way, such as the left half of a V), in
+      half-widths of i, `_flat_step(1 - q / 2)` is 1 where both ends lie on i's and 0 from q = 2 on: for panels side by
+      side (q >= 4), a panel across another (a fin on a tail, whatever their sweeps), and two panels that share an end
+      at an angle under 139 degrees (q = 16 sin^2 of half the angle between them; a V up to 69 degrees of dihedral).
+    - across the span: `_flat_step(1 - d^2 / c^2)`, with d the distance of j's middle from i's line (in the y-z plane,
+      and the stagger along x) and c the mean chord of both: 1 where the sheets coincide, flat there to all orders, and
+      0 from one chord on. The chord is the scale of the near field of a bound vortex (the factor above is 1 / 5 at
+      h = c, and falls as the far field that a lifting line resolves); a change that is exactly 0 for sheets apart, and
+      not where they coincide, needs some such scale, since an analytic one that is 0 on an open set of geometries is 0
+      everywhere.
+    Pairs with `apart` = 0 (within one side of one wing, bridges) are 0.
+    """
+    left, right, middles, chord = rows
+    left_j, right_j, middles_j, chord_j = columns
+    s = right - left
+    # Along the span in the y-z plane (where sheets lie on each other or cross; a fin across a swept tail projects to a
+    # point there, whatever their sweeps)
+    width2 = s[:, 1] ** 2 + s[:, 2] ** 2 + 1.0 * ~onp.any(apart, axis=1)  # (A bridge, with no width and no pairs, takes 1)
+    # Squared distances in the y-z plane between the ends of j and those of i, in half-widths of i
+    apart2 = lambda a, b: ((wide(a[:, 1]) - tall(b[:, 1])) ** 2 + (wide(a[:, 2]) - tall(b[:, 2])) ** 2) / tall(width2 / 4)
+    same = _flat_step(1 - (apart2(left_j, left) + apart2(right_j, right)) / 2)
+    swapped = _flat_step(1 - (apart2(left_j, right) + apart2(right_j, left)) / 2)
+    covers = 1 - (1 - same) * (1 - swapped)
+    d = [wide(middles_j[:, c]) - tall(middles[:, c]) for c in range(3)]
+    d2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2  # (With the stagger along x)
+    d_along = (d[1] * tall(s[:, 1]) + d[2] * tall(s[:, 2])) ** 2 / tall(width2)
+    mean_chord = (tall(chord) + wide(chord_j)) / 2
+    near = _flat_step(1 - (d2 - d_along) / mean_chord**2)
+    return covers * near * apart
+
+
+def _line_velocity(points: Array, left: Array, right: Array, normals: Array) -> Array:
+    """
+    Velocity at the points (rows), along their normals, of the infinite straight vortices (columns, unit circulation)
+    through the bound legs of `_bound_velocity()`: (s x r) . n / (2 pi |r|^2), with r the distance of the point from the
+    line, normal to it. The 2D field of a sheet's bound vortex, which `_Wake` moves where sheets lie on each other.
+    """
+    a = _differences(points, left)
+    d = right - left
+    s = d / tall(np.sum(d**2, axis=1) + 1e-30) ** 0.5  # (A bridge has no length: 0, also in float32)
+    along = a[0] * wide(s[:, 0]) + a[1] * wide(s[:, 1]) + a[2] * wide(s[:, 2])
+    r = [a[c] - along * wide(s[:, c]) for c in range(3)]
+    sxr = [wide(s[:, 1]) * r[2] - wide(s[:, 2]) * r[1], wide(s[:, 2]) * r[0] - wide(s[:, 0]) * r[2], wide(s[:, 0]) * r[1] - wide(s[:, 1]) * r[0]]
+    return sum(sxr[c] * tall(normals[:, c]) for c in range(3)) / (2 * np.pi * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + 1e-16))
+
+
 def _regularized(M: Array, N: Array) -> Array:
     """
     M plus 1e-9 times the diagonal of N (each panel's influence on itself). The equal or opposite loads of a symmetric wing
@@ -991,7 +1053,8 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool
     distances only, so that its derivatives are finite (and zero) where it is 0 or 1. (The squared distance to a segment
     is C1, also where the nearest point passes one of its ends: the clip below is the projection onto a convex set.) The other wing's bridge is no part of its line. With
     `at_its_ends`, only the other wing's ends count (its first and last cross-sections, and their mirror images); with
-    "roots" or "tips", only those of a symmetric wing (all ends of a wing on one side are tips).
+    "roots" or "tips", only those of a symmetric wing (all ends of a wing on one side are tips); with "first" or "last",
+    only that end of a wing on one side.
     """
     left, right, other_chord, not_bridge = other.left, other.right, other.chord, 1 - other.is_bridge
     if at_its_ends == "tips" and other.bridge_row is None and not all(are_known_to_be_equal(w, 0.0) for w in other.root_weights):
@@ -1003,6 +1066,9 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool
         firsts = [True, False] if other.bridge_row is None else [True, False, False, True]
         if at_its_ends in ("roots", "tips") and other.bridge_row is not None:
             part = slice(0, 2) if at_its_ends == "roots" else slice(2, 4)
+            rows, firsts = rows[part], firsts[part]
+        elif at_its_ends in ("first", "last") and other.bridge_row is None:  # One end of a wing on one side
+            part = slice(0, 1) if at_its_ends == "first" else slice(1, 2)
             rows, firsts = rows[part], firsts[part]
         elif at_its_ends == "roots":
             return 0.0
@@ -2136,6 +2202,26 @@ class _Wake:
                 rows_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             columns_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             bound = _bound_velocity(points, left, right, 1e-8, receiving_normal)
+            # Sheets that lie on each other (`_stacked`, of each pair of panels on different wings or sides): half of
+            # the 2D field of the other's bound vortex moves from the other's load to the panel's own (with the sign of
+            # how both are drawn). Loads the same on both sheets (s_ij Gamma_i = Gamma_j) see no change, so their sum
+            # is Weissinger's, that of one plate where they coincide; loads opposite on both see their own 2D term in
+            # full, so the matrix stays regular however close they are.
+            sides = onp.concatenate([_panel_sides(panels[i]) for i in members])
+            apart = (columns_of[:, None] != columns_of[None, :]) | (sides[:, None] != sides[None, :])
+            apart = apart * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
+            if onp.any(apart):
+                legs = (left, right, joined("middles", members), chord)
+                stacked = _stacked(legs, legs, apart)
+                if not _is_zero_here(stacked):
+                    span = (right - left) * onp.array([0.0, 1.0, 1.0])
+                    span = span / tall(np.sum(span**2, axis=1) + 1e-30) ** 0.5
+                    drawn = span @ span.T  # +1 for sheets drawn the same way, -1 for the other way
+                    own = onp.eye(n_p)
+                    if symmetric:
+                        stacked, drawn, own = S_R @ stacked, S_R @ drawn, S_R
+                    moved = 0.5 * stacked * _line_velocity(points, left, right, receiving_normal)
+                    bound = bound - moved + tall(np.sum(moved * drawn, axis=1)) * own
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             if tee_moves:
                 vertex_offsets = onp.cumsum([0] + [panels[i].D.shape[0] for i in members])
