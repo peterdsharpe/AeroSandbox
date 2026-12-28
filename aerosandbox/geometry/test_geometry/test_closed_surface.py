@@ -480,6 +480,27 @@ def test_wave_drag_series_on_triangles():
         assert mirrored_A == pytest.approx(A, abs=1e-12)
 
 
+def test_wave_drag_series_compiles_its_loop_once():
+    """
+    JAX traces one step of the Chebyshev recurrence of `area_series()`, so the gradient's program grows little with the
+    number of terms (4.5 times from 8 to 64 when it was unrolled, then compiling 3 times slower at the defaults).
+    """
+    jax = pytest.importorskip("jax")
+    from scipy.spatial import ConvexHull
+
+    points = onp.random.default_rng(0).normal(size=(30, 3))
+    faces = ConvexHull(points).simplices
+
+    def size(n_terms):
+        def f(p):
+            return jax.numpy.sum(surface_of(p, faces).area_series(1.5, [0, 45], n_terms)[0] ** 2)
+
+        return len(str(jax.make_jaxpr(jax.grad(f))(points)).splitlines())
+
+    with jax.enable_x64(True):
+        assert size(64) < 3 * size(8)
+
+
 def test_wave_drag_against_slices():
     """
     The coefficients against those of the areas of many cuts of the same triangles, by trimesh. The fuselage's base is

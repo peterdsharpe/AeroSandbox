@@ -5,6 +5,7 @@ import numpy as onp
 
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry.common import _as_points
+from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Array, ArrayLike, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
@@ -291,14 +292,13 @@ class PropellerSlipstream(AeroSandboxObject):
         outside = np.maximum(1 - x, 0) ** 1.5  # Its value and slope are zero at the edge, from both sides
         # The polynomials, also beyond the edge, where they are multiplied by zero, from x = 1 on
         x_inside = np.where(x < 1, x, 1)
-        profile = zip(axial_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 2)))
-        load = x * outside * sum(c * J for c, J in profile)
+        load = x * outside * _series(axial_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 2)))
         axial, radial = _field(rho2, z, smooth_distance, tip_radius, field_terms, load)
         onset = (1 + z / smooth_distance) / 2  # Of the swirl
         # The swirl is K / r along each stream tube, so K / r^2 = K / x / R^2 / contraction^2, smooth on the axis
         swirl = (
             outside
-            * sum(c * J for c, J in zip(swirl_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 1))))
+            * _series(swirl_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 1)))
             / tip_radius**2
             * onset
             / contraction2
@@ -408,11 +408,20 @@ def _field_of_profiles(n_terms: int) -> tuple[onp.ndarray, onp.ndarray]:
 def _orthonormal(x: Array, recurrence: tuple[onp.ndarray, onp.ndarray]) -> list[Array]:
     """Return the orthonormal polynomials J_n(x) of `_recurrence`, for n < the length of its coefficients."""
     a, b = recurrence
-    polynomials = [0 * x + 1 / b[0] ** 0.5]
-    for n in range(len(a) - 1):
-        previous = polynomials[n - 1] if n > 0 else 0
-        polynomials.append(((x - a[n]) * polynomials[n] - b[n] ** 0.5 * previous) / b[n + 1] ** 0.5)
-    return polynomials
+
+    def step(carry, coefficients):
+        previous, current = carry
+        a_n, b_n, b_next = coefficients
+        following = ((x - a_n) * current - b_n**0.5 * previous) / b_next**0.5
+        return (current, following), following
+
+    first = 0 * x + 1 / b[0] ** 0.5
+    return [first, *scan(step, (0, first), (list(a[:-1]), list(b[:-1]), list(b[1:])))[1]]
+
+
+def _series(coefficients: ArrayLike, polynomials: list[Array]) -> Array:
+    """Return the sum of the coefficients times the polynomials, by a `scan()`, which JAX compiles as one step."""
+    return scan(lambda total, term: (total + term[0] * term[1], None), 0, (list(coefficients), polynomials))[0]
 
 
 def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: ArrayLike, load: Array) -> tuple[Array, Array]:
@@ -465,36 +474,62 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: ArrayLi
         extra += 1
     lam_lower, lam_upper = onp.sinh(lower), onp.sinh(upper)
     near, far = np.where(lam < lam_upper, lam, lam_upper), np.where(lam > lam_lower, lam, lam_lower)
+    # Each recurrence is a `scan()`, which JAX compiles as one step
     q_near = [np.arctan2(1 + 0 * near, near)]  # arccot, also to full relative precision far away
     q_near.append(1 - near * q_near[0])
-    for n in range(1, order):
-        q_near.append((n * q_near[n - 1] - (2 * n + 1) * near * q_near[n]) / (n + 1))
+
+    def upwards(carry, n):
+        following = (n * carry[0] - (2 * n + 1) * near * carry[1]) / (n + 1)
+        return (carry[1], following), following
+
+    q_near.extend(scan(upwards, tuple(q_near), list(range(1, order)))[1])
     top = order + extra
     c_top = top**2 / (4 * top**2 - 1)
-    g, gs = 2 * c_top / (far + (far**2 + 4 * c_top) ** 0.5), {}
-    for n in range(top, 0, -1):
-        g = (n**2 / (4 * n**2 - 1)) / (far + g)
-        if n <= order:
-            gs[n] = g
+    g = 2 * c_top / (far + (far**2 + 4 * c_top) ** 0.5)
+
+    def downwards(g, c):
+        g = c / (far + g)
+        return g, g
+
+    gs = scan(downwards, g, [n**2 / (4 * n**2 - 1) for n in range(top, 0, -1)])[1][top - order :][::-1]  # g_1 to g_N
+
+    def from_ratios(q, step):
+        g_n, n = step
+        q = g_n * ((2 * n - 1) / n * q)
+        return q, q
+
     q_far = [np.arctan2(1 + 0 * far, far)]
-    for n in range(1, order + 1):
-        q_far.append(gs[n] * ((2 * n - 1) / n * q_far[n - 1]))
+    q_far.extend(scan(from_ratios, q_far[0], (gs, list(range(1, order + 1))))[1])
     weight = _step((lam - lam_lower) / (lam_upper - lam_lower))  # Of Miller's
-    q = [q_n + weight * (q_far_n - q_n) for q_n, q_far_n in zip(q_near, q_far)]
-    # Of the even orders, which the sums take: dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2)
     by_one_plus = 1 / (1 + lam**2)
-    dq = [-by_one_plus] + [(2 * k * by_one_plus) * (lam * q[2 * k] - q[2 * k - 1]) for k in range(1, order // 2 + 1)]
 
     ##### The P_n(mu), upwards, which is stable for |mu| <= 1, and the slopes of the even ones, P_2k' = P_(2k-2)' + (4 k - 1)
     # P_(2k-1)
-    P, dP = [1 + 0 * mu, mu], [0 * mu]
-    for n in range(1, order):
-        P.append(((2 * n + 1) * mu * P[n] - n * P[n - 1]) / (n + 1))
-    for k in range(1, order // 2 + 1):
-        dP.append(dP[k - 1] + (4 * k - 1) * P[2 * k - 1])
+    def legendre(carry, n):
+        following = ((2 * n + 1) * mu * carry[1] - n * carry[0]) / (n + 1)
+        return (carry[1], following), following
 
-    by_lambda = sum(A * P[2 * k] * dq[k] for k, A in enumerate(coefficients))
-    by_mu = sum(A * dP[k] * q[2 * k] for k, A in enumerate(coefficients))
+    def slopes(dP, step):
+        P_odd, k = step
+        dP = dP + (4 * k - 1) * P_odd
+        return dP, dP
+
+    P, dP = [1 + 0 * mu, mu], [0 * mu]
+    P.extend(scan(legendre, tuple(P), list(range(1, order)))[1])
+    dP.extend(scan(slopes, dP[0], (P[1:order:2], list(range(1, order // 2 + 1))))[1])
+
+    ##### The sums over the even orders 2k, with dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2), and dq_0 /
+    # dlambda = -1 / (1 + lambda^2)
+    def add_order(sums, step):  # With q_n blended from both, by Miller's weight
+        A, P_2k, dP_k, q_near_odd, q_far_odd, q_near_even, q_far_even, k = step
+        q_2k = q_near_even + weight * (q_far_even - q_near_even)
+        dq_2k = (2 * k * by_one_plus) * (lam * q_2k - (q_near_odd + weight * (q_far_odd - q_near_odd)))
+        return (sums[0] + A * P_2k * dq_2k, sums[1] + A * dP_k * q_2k), None
+
+    q_0 = q_near[0] + weight * (q_far[0] - q_near[0])
+    first = (coefficients[0] * P[0] * -by_one_plus, coefficients[0] * dP[0] * q_0)
+    orders = (q_near[1::2], q_far[1::2], q_near[2::2], q_far[2::2], list(range(1, order // 2 + 1)))
+    by_lambda, by_mu = scan(add_order, first, (list(coefficients[1:]), P[2::2], dP[1:], *orders))[0]
     d = lam**2 + mu**2  # Positive, as s is
     by_z = (mu * (1 + lam**2) * by_lambda + lam * (1 - mu**2) * by_mu) / d
     by_rho_over_rho = (lam * by_lambda - mu * by_mu) / d

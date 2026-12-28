@@ -860,13 +860,18 @@ def test_left_wing_is_the_mirror_image_of_the_right_one():
 
 
 def test_symmetric_wing_given_from_the_tip():
-    """It is clamped at its root, as the same wing given from the root, and its results run from the root, too."""
+    """
+    It is clamped at its root, as the same wing given from the root, and its results run from the root, too; on either
+    side. (Before, a wing drawn on the left from its root was clamped at its tip.)
+    """
 
-    def analyze(order):
+    def analyze(order, side=1):
         wing = asb.Wing(
             symmetric=True,
             xsecs=[
-                asb.WingXSec([0.1 * y, y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412"))
+                asb.WingXSec(
+                    [0.1 * y, side * y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412")
+                )
                 for y in (0, 0.6, 1.2)
             ][::order],
         )
@@ -883,4 +888,6 @@ def test_symmetric_wing_given_from_the_tip():
             [np.atleast_1d(aero[k]) for k in ("CL", "heave", "twist_deg", "shear", "bending_moment", "torque")]
         )
 
-    assert analyze(-1) == pytest.approx(analyze(1), rel=1e-6, abs=1e-9)
+    expected = analyze(1)
+    for order, side in [(-1, 1), (1, -1), (-1, -1)]:
+        assert analyze(order, side) == pytest.approx(expected, rel=1e-6, abs=1e-9), (order, side)

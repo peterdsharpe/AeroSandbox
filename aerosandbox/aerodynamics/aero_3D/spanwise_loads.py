@@ -40,8 +40,10 @@ from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _Cl_max_from_charts,
     _by_elements,
+    _cap_gain,
     _find_maximum_from_derivatives,
     _find_maximum_of_lift,
+    _reference_Re,
 )
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -781,15 +783,18 @@ class _SpanwiseLoads:
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')
         if not wings[wing].symmetric:
             side = "right"
+        elif np.get_value(wings[wing]._side()) < 0:  # Its strips of the "right" side are those of the half given
+            side = {"right": "left", "left": "right"}[side]
         strips = range(*self._strips[wing, side])
         n = len(strips)
 
         strip = self._describe_strips(strips, axis_x_over_c)
         middle, width, chord = strip.middle, strip.width, strip.chord
         # The edges of the faces toward the root and the tip. The root is the first cross-section, but the last one of a
-        # symmetric wing given from the tip, whose loads are summed the other way, and then put in order from the root.
+        # symmetric wing whose last one is nearer the plane of symmetry (`Wing._root_is_last()`), whose loads are summed
+        # the other way, and then put in order from the root.
         is_turned_over = wing in getattr(self, "_turned_over", ())
-        from_last = bool(wings[wing].symmetric and is_turned_over)
+        from_last = bool(np.get_value(wings[wing]._root_is_last()) == 1)
         is_inner_left = (side == "right") ^ is_turned_over ^ from_last
         inner, outer = (
             (strip.left, strip.right) if is_inner_left else (strip.right, strip.left)
@@ -1255,14 +1260,14 @@ class _SpanwiseLoads:
         if method == "neuralfoil":
             return CL_max.T, stall_alpha.T
 
-        Re_charts = np.maximum(Re, 3e6)
-        CL_max_at_Re_charts, _, _ = get_CL_max_from_neuralfoil(Re_charts, 0 * mach)
+        Re_reference = _reference_Re(Re)
+        CL_max_at_Re_reference, _, _ = get_CL_max_from_neuralfoil(Re_reference, 0 * mach)
         airfoils, _, _ = self._describe_sections()
         Cl_max_from_charts = np.concatenate(
             [
                 np.reshape(
                     _Cl_max_from_charts(
-                        airfoils[strip_index], np.reshape(Re_charts[:, i], -1)
+                        airfoils[strip_index], np.reshape(Re_reference[:, i], -1)
                     ),
                     (-1, 1),
                 )
@@ -1272,7 +1277,7 @@ class _SpanwiseLoads:
         )
         CL_max = np.multiply(
             np.multiply(Cl_max_from_charts, cos_sweeps),
-            np.minimum(CL_max / CL_max_at_Re_charts, 1),
+            _cap_gain(CL_max / CL_max_at_Re_reference),
         )
         return CL_max.T, stall_alpha.T
 

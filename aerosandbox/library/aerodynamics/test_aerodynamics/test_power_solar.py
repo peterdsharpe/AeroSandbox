@@ -372,8 +372,7 @@ def test_peak_sun_hours_per_day_on_horizontal():
     ],
 )
 def test_solar_energy_per_day_is_the_integral_of_the_flux(place):
-    """The day's energy equals the integral of `solar_flux()` by fine samples (whose error is ~1e-7, from the jump where
-    the sun disappears)."""
+    """The day's energy equals the integral of `solar_flux()` by fine samples."""
     time = np.linspace(-43200, 43200, 200_001)
     sampled = np.trapezoid(solar_flux(time=time, **place), time)
     assert solar_energy_per_day(**place) == pytest.approx(sampled, rel=1e-6)
@@ -412,6 +411,71 @@ def test_solar_energy_per_day_has_exact_derivatives(library, request):
     differences = [(energy(x0 + step) - energy(x0 - step)) / (2 * step[i]) for i, step in enumerate(onp.diag(steps))]
     gradient = np.get_value(gradient_of(energy, x, like=like))
     assert onp.asarray(gradient, dtype=float) == pytest.approx(differences, rel=1e-6)
+
+
+def test_solar_flux_fades_as_the_sun_sets():
+    """
+    The direct light fades with the part of the sun's disk that is above the horizon, refraction included. It jumped to
+    zero where the center of the sun set (from 22.5 W/m^2, on a panel facing the sun at sea level).
+    """
+    day_of_year = 365.25 / 4 - 10  # The declination is 0; at the equator, the sun moves by 15 deg/hour
+
+    def flux_on_tracking_panel(solar_elevation):
+        time = (90 - solar_elevation) / 360 * 86400
+        return solar_flux(
+            latitude_deg=0,
+            day_of_year=day_of_year,
+            time=time,
+            panel_tilt_angle_deg=90 - solar_elevation,
+            panel_azimuth_angle_deg=solar_azimuth_angle_deg(latitude_deg=0, day_of_year=day_of_year, time=time),
+        )
+
+    center_sets, radius = -0.56, 16 / 60
+    above, below = flux_on_tracking_panel(center_sets + 1e-7), flux_on_tracking_panel(center_sets - 1e-7)
+    assert below == pytest.approx(above, rel=1e-4)
+    assert 5 < above < 20
+    assert flux_on_tracking_panel(center_sets - radius + 1e-3) > 0
+    assert flux_on_tracking_panel(center_sets - radius - 1e-9) == 0
+
+
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_solar_energy_per_day_is_smooth_where_the_sun_first_sets(library, request):
+    """
+    On day 150, south of -68.87 degrees, the sun's center no longer rises above the horizon with refraction. As its
+    light fades with the part of its disk that is up, the energy has no infinite slope there (the slopes by latitude
+    were 77 and 1.7e7 J/m^2/deg on the two sides). At altitude 0, where the dip of the horizon has an infinite slope,
+    its derivative is that from below, not NaN, so that an optimization with a bound of 0 on the altitude can use it.
+    """
+    import numpy as onp
+
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    def energy(x):  # [J/m^2], of a panel facing north
+        return solar_energy_per_day(
+            latitude_deg=x[0], day_of_year=150, panel_tilt_angle_deg=60, altitude=x[1]
+        )
+
+    latitude = float(declination_angle_deg(150)) - 90 - 0.56
+    h = 1e-4
+    x0 = onp.array([latitude, 0.0])
+    left = (energy(x0) - energy(x0 - [h, 0])) / h
+    right = (energy(x0 + [h, 0]) - energy(x0)) / h
+    assert left == pytest.approx(right, rel=1e-3)
+
+    x, like = x0, None
+    if library == "opti":
+        like = asb.Opti().variable(onp.zeros(2))
+    elif library == "torch":
+        x = pytest.importorskip("torch").tensor(x0)
+    else:
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        x = jax.numpy.asarray(x0)
+    gradient = onp.asarray(np.get_value(gradient_of(energy, x, like=like)), dtype=float)
+    from_below = (energy(x0) - energy(x0 - [0, 1e-3])) / 1e-3
+    assert gradient == pytest.approx([(left + right) / 2, from_below], rel=1e-3)
 
 
 if __name__ == "__main__":
