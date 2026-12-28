@@ -27,7 +27,7 @@ jobs:
         with:
           enable-cache: true
       - name: Test the package
-        run: uv run --python 3.14 --extra test --no-dev pytest aerosandbox
+        run: uv run --python 3.14 --extra test --extra cad --no-dev pytest aerosandbox
 
   smf:  # As in `run-pytest.yml`: the tests that solve the most, with smf-solver as IPOPT's linear solver
     name: optimization with smf-solver, Python 3.14, macOS

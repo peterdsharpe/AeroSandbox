@@ -37,8 +37,16 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+cad = [
+    { name = "cadquery" },
+    { name = "ezdxf" },
+    { name = "manifold3d" },
+    { name = "shapely" },
+    { name = "trimesh" },
+]
 full = [
     { name = "cadquery" },
+    { name = "ezdxf" },
     { name = "manifold3d" },
     { name = "plotly" },
     { name = "pyvista" },
@@ -49,6 +57,7 @@ smf = [
     { name = "smf-solver", marker = "platform_machine == 'arm64' and platform_release >= '23' and sys_platform == 'darwin' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'" },
 ]
 test = [
+    { name = "ezdxf" },
     { name = "nbval" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -76,10 +85,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cadquery", marker = "extra == 'full'", specifier = ">=2.6.0" },
+    { name = "aerosandbox", extras = ["cad"], marker = "extra == 'full'" },
+    { name = "cadquery", marker = "extra == 'cad'", specifier = ">=2.6.0" },
     { name = "casadi", specifier = ">=3.8.1" },
     { name = "dill", specifier = ">=0.3.6" },
-    { name = "manifold3d", marker = "extra == 'full'", specifier = ">=3.1.0" },
+    { name = "ezdxf", marker = "extra == 'cad'", specifier = ">=1.4.0" },
+    { name = "ezdxf", marker = "extra == 'test'", specifier = ">=1.4.0" },
+    { name = "manifold3d", marker = "extra == 'cad'", specifier = ">=3.1.0" },
     { name = "matplotlib", specifier = ">=3.8.4" },
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
     { name = "neuralfoil", specifier = ">=0.4.9" },
@@ -93,13 +105,13 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6.0.2" },
     { name = "scipy", specifier = ">=1.15.0" },
     { name = "seaborn", specifier = ">=0.12.2" },
-    { name = "shapely", marker = "extra == 'full'", specifier = ">=2.0.4" },
+    { name = "shapely", marker = "extra == 'cad'", specifier = ">=2.0.4" },
     { name = "shapely", marker = "extra == 'test'", specifier = ">=2.1.2" },
     { name = "smf-solver", marker = "platform_machine == 'arm64' and platform_release >= '23' and sys_platform == 'darwin' and extra == 'smf' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra == 'smf' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'smf'", specifier = "==0.3.5" },
     { name = "tqdm", specifier = ">=4.60.0" },
-    { name = "trimesh", marker = "extra == 'full'", specifier = ">=4.4.1" },
+    { name = "trimesh", marker = "extra == 'cad'", specifier = ">=4.4.1" },
 ]
-provides-extras = ["full", "smf", "test"]
+provides-extras = ["full", "cad", "smf", "test"]
 
 [package.metadata.requires-dev]
 dev = [

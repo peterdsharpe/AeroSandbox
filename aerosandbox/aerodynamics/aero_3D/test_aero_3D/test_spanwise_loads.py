@@ -422,6 +422,33 @@ def test_stall_margin_beyond_the_stall(AnalysisClass):
     assert get_smallest_margin(24) < -0.2
 
 
+def test_stall_margin_of_a_lifting_line_is_smooth_where_a_strip_stalls():
+    """
+    In a lifting line, the margin's sign flips where a strip's angle of attack passes its stall angle. It is that of the
+    airfoil's own lift, zero there with a slope of zero, so the flip is C1. (By the strip's lift, 0.02 below CL_max there,
+    the averaged margin jumped by 0.04.)
+    """
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.2, 4, 0], chord=0.6, airfoil=airfoil),
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing], s_ref=6.4, c_ref=0.8, b_ref=8)
+
+    def margin(alpha):  # Of the third strip, which stalls at alpha = 17.51404248
+        loads = asb.LiftingLine(
+            airplane, asb.OperatingPoint(velocity=30, alpha_deg=alpha), spanwise_resolution=4
+        ).get_spanwise_loads(wing, include_stall_margin=True)
+        return float(np.ravel(loads["stall_margin"])[2])
+
+    alpha, h = 17.51404248, 1e-4
+    left, right = (margin(alpha) - margin(alpha - h)) / h, (margin(alpha + h) - margin(alpha)) / h
+    assert right == pytest.approx(left, abs=1e-5)
+
+
 def test_stall_margin_with_ailerons():
     """
     An aileron that goes down raises both the lift and the maximum lift of its side, and one that goes up lowers them.

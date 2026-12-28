@@ -387,10 +387,15 @@ _NOT_OBJECTS = {
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
+    "Dimension",  # The drawings of `aerosandbox.manufacturing`, made again from the airplane
+    "DrawingPackage",
     "Dual",
     "Engine",
     "Figure3D",
     "GFG",
+    "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
+    "HotWireMachine",
+    "HotWireTemplate",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",
@@ -400,10 +405,16 @@ _NOT_OBJECTS = {
     "Opti",
     "OptiSol",
     "OptimizationState",
+    "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "Problem",
+    "Sheet",
+    "ThickenedEdge",  # In an OuterSurface
+    "ThreeView",
     "Timer",
+    "TitleBlock",
     "Trim.TrimError",
     "Unsolved",
+    "View",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
