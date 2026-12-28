@@ -28,6 +28,7 @@ from aerosandbox.numpy.typing import ArrayLike, Scalar
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.parts import Frame, _Pose
+    from aerosandbox.geometry.polygon import Polygon
 
 
 class Wing(AeroSandboxObject):
@@ -1246,6 +1247,237 @@ class Wing(AeroSandboxObject):
             curve=curve,
         )
         return signed_distance_to_loft(points, loft, split_ends)
+
+    def _batch_shape(self) -> tuple:
+        """The batch axes of the numbers of the cross-sections and of their Kulfan airfoils' weights, () for one wing."""
+        shapes = []
+        for xsec in self.xsecs:
+            shapes += [np.shape(xsec.chord), np.shape(xsec.twist_deg), np.shape(xsec.xyz_le)[:-1]]
+            airfoil = xsec.airfoil
+            if isinstance(airfoil, KulfanAirfoil):
+                shapes += [np.shape(w)[:-1] for w in (airfoil.upper_weights, airfoil.lower_weights) if w is not None]
+                shapes += [np.shape(airfoil.leading_edge_weight), np.shape(airfoil.TE_thickness)]
+        return next((shape for shape in shapes if shape), ())
+
+    def section_at(
+        self,
+        span_fraction: float = 0.5,
+        plane: tuple[ArrayLike, ArrayLike] | None = None,
+    ) -> tuple["Polygon", "Frame"]:
+        """
+        Return the exact cross-section of the wing's surface at a station along its span: for a rib, a template or a
+        check of a CAD model.
+
+        The surface is that of `mesh_body()`, `volume()` and `signed_distance()`: the airfoils' own points (joined at
+        the union of their x/c, see `_outline_coordinates()`), on straight rulings between the cross-sections for
+        `loft="straight"`, and on the smooth loft's curves for `loft="smooth"` (see `aerosandbox.geometry._loft`), cut
+        at the root of a symmetric wing by its plane of symmetry. Each point of the section lies on the ruling (or the
+        curve) of one point of the airfoils, so the section has their points, in their order (from the trailing edge
+        over the upper side), and is exact to rounding. It is the shape without control deflections: across a control
+        surface, the section is that of the undeflected wing, which has no hinge line.
+
+        Parameters
+        ----------
+        span_fraction : float
+            Where along the span, from 0 at the first cross-section to 1 at the last, by span along the wing, as
+            `span()` measures it (along the quarter-chord line, in the YZ plane; along the curve of a smooth loft). So
+            0.5 is half the span of one half of a symmetric wing, and a cross-section that ends a fraction f of the span
+            is at f. At a step (two cross-sections at one station), the section is the one of the outer side. The
+            section lies in the plane of the cross-section there, interpolated along the rulings (or the curves): at
+            a cross-section, its own plane. Has no effect with `plane`.
+        plane : tuple[ArrayLike, ArrayLike] | None
+            Instead, cut the wing by this plane, (a point on it, its normal) in geometry axes: each ruling (or curve) is
+            cut where it meets the plane, for ribs parallel to the flight direction, such as `([0, 0.3, 0], [0, 1,
+            0])`. Each ruling must meet the plane once (else a `ValueError`); for a symmetric wing, the half given.
+
+        Returns
+        -------
+        tuple[Polygon, Frame]
+            The section, as a `Polygon` of its points [m] in its own plane, and that plane as a `Frame` (in geometry
+            axes): a point (u, v) of the polygon is at `xyz + R @ [u, 0, v]`, with R the frame's turn. Its origin is
+            the leading edge of the section (the point of the airfoils with the least x/c), its x-axis along the chord line there, its y-axis normal to the plane,
+            toward the wing's span (as the cross-sections' own frames), and its z-axis up from the chord.
+
+        Raises
+        ------
+        TypeError
+            For unknowns of an `Opti`, tensors, arrays of JAX, and batches: it needs numbers of one wing, such as
+            `sol(wing)` after a solve (the error of `aerosandbox.geometry.common.numbers_only()`).
+        """
+        from aerosandbox.geometry._loft import PIECES, weights
+        from aerosandbox.geometry.common import numbers_only
+        from aerosandbox.geometry.parts import Frame
+        from aerosandbox.geometry.polygon import Polygon
+
+        if self._curve is not None:  # The pieces of a placed smooth wing: the section of its curve
+            return self._curve.section_at(span_fraction, plane)
+        numbers_only(self, "`Wing.section_at()`", self._batch_shape())
+        if len(self.xsecs) < 2:
+            raise ValueError(f"The wing '{self.name}' needs at least two cross-sections for a section.")
+        n_sections = len(self.xsecs) - 1
+        directions, has_span = self._get_span_directions()
+        loft_curve = self._curve_of_loft()
+        curved = [False] * n_sections
+        if loft_curve is not None:
+            curved, frames = self._frames_of_curve((directions, has_span))
+        else:
+            frames = self._compute_frames(span_directions=(directions, has_span))
+        xg, yg, _ = frames
+        skin = self._skin_frames(frames, span_directions=(directions, has_span))
+        chords = stack_attribute(self.xsecs, "chord")
+        coordinates = self._outline_coordinates()
+        x, z = (np.stack([c[:, k] for c in coordinates], axis=1) for k in (0, 1))
+        points = self._skin_points(x, z, skin)  # (point, xsec, xyz)
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+
+        def on_curve(i: int, t: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+            """The points (t, point, xyz) of curved section i at the fractions t, and the chord axes U and V (t, xyz)
+            there, as `_moments_of_curve()` describes the cross-sections of the curve."""
+            assert loft_curve is not None
+            h2, bends = loft_curve
+            w0, w1 = weights(h2, bends, i, t), weights(h2, bends, i, t, derivative=1)
+            x_axis = onp.array([1.0, 0, 0]) if self._x_axis is None else self._x_axis
+            cosines = np.sum(xg * x_axis, axis=1)
+            sines = -np.sum(xg * np.cross(0 * yg + x_axis, yg), axis=1)
+            origin = blend(w0, xyz_le)
+            tangent = blend(w1, xyz_le)
+            tangent = tangent - np.sum(tangent * x_axis, axis=-1, keepdims=True) * x_axis
+            span = self._span_sign() * tangent / np.linalg.norm(tangent, axis=-1, keepdims=True)
+            normal = np.cross(0 * span + x_axis, span)
+            cx, cz = (blend(w0, chords * f)[:, None] for f in (cosines, sines))
+            u_axis, v_axis = cx * x_axis - cz * normal, cx * normal + cz * x_axis
+            first = int(onp.flatnonzero(has_span)[0])
+            if i == first and self._root_cut((directions, has_span)) is not None:  # As `_moments_of_curve()` cuts it
+                fraction = np.where(t < 1 / PIECES, 1 - PIECES * t, 0.0)[:, None]
+                origin = origin - fraction * (xyz_le[first] - skin[0][first])
+                u_axis = u_axis - fraction * (xg[first] - skin[1][first]) * chords[first]
+                v_axis = v_axis - fraction * (frames[2][first] - skin[3][first]) * chords[first]
+            groups: dict[int, list] = {}  # The cross-sections with the same outline, blended by their shares
+            for j in sorted(w0):
+                groups.setdefault(id(coordinates[j]), []).append(j)
+            size = blend(w0, chords)
+            outline = sum(
+                (sum(w0[j] * chords[j] for j in group) / size)[:, None, None] * coordinates[group[0]]
+                for group in groups.values()
+            )
+            cut = origin[:, None] + outline[..., :1] * u_axis[:, None] + outline[..., 1:] * v_axis[:, None]
+            return cut, u_axis, v_axis
+
+        def at(i: int, t: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+            """`on_curve()` for any section i: on its rulings if it is straight."""
+            if curved[i]:
+                return on_curve(i, t)
+            share = t[:, None]
+            u_axes, v_axes = skin[1] * chords[:, None], skin[3] * chords[:, None]
+            return (
+                (1 - share[:, None]) * points[None, :, i] + share[:, None] * points[None, :, i + 1],
+                (1 - share) * u_axes[i] + share * u_axes[i + 1],
+                (1 - share) * v_axes[i] + share * v_axes[i + 1],
+            )
+
+        n_points = len(points)
+        if plane is None:
+            if not 0 <= span_fraction <= 1:
+                raise ValueError(f"`span_fraction` must be from 0 to 1, not {span_fraction}.")
+            spans = onp.asarray(self.span(_sectional=True), dtype=float)
+            target = span_fraction * onp.sum(spans)
+            starts = onp.concatenate([[0.0], onp.cumsum(spans)])
+            i = int(onp.clip(onp.searchsorted(starts, target, side="right") - 1, 0, n_sections - 1))
+            while spans[i] == 0 and i > 0:  # At the tip, after a step
+                i -= 1
+            left = (target - starts[i]) / spans[i]
+            if curved[i]:  # Where the span along the curve is the target
+                from scipy.optimize import brentq
+
+                from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS
+
+                assert loft_curve is not None
+                quarter_chords = self._compute_points(0.25)
+
+                def span_to(t: float) -> float:
+                    slopes = blend(weights(*loft_curve, i, t * GAUSS_NODES, derivative=True), quarter_chords)
+                    slopes = self._project_on_span_plane(slopes)
+                    return float(t * onp.sum(GAUSS_WEIGHTS * onp.linalg.norm(slopes, axis=-1)))
+
+                left = 0.0 if left <= 0 else 1.0 if left >= 1 else brentq(lambda t: span_to(t) - left * spans[i], 0, 1)
+            station = onp.array([min(max(left, 0.0), 1.0)])
+            cut, u_axis, v_axis = at(i, station)
+            normal = onp.cross(v_axis[0], u_axis[0])
+            normal = normal / onp.linalg.norm(normal)
+            if not curved[i]:  # Where each ruling meets that plane: at the station, if the airfoils are the same
+                origin = cut[0, onp.argmin(x[:, i])]
+                a, b = ((points[:, k] - origin) @ normal for k in (i, i + 1))
+                fractions = onp.where(a == b, station[0], a / onp.where(a == b, 1, a - b))
+                cut = (1 - fractions[:, None]) * points[:, i] + fractions[:, None] * points[:, i + 1]
+            else:
+                cut = cut[0]
+            chord_line = u_axis[0]
+        else:
+            origin, normal = (onp.asarray(v, dtype=float).reshape(3) for v in plane)
+            normal = normal / onp.linalg.norm(normal)
+            samples = onp.linspace(0, 1, 17)
+            on_plane = 1e-12 * float(onp.max(onp.abs(chords)))
+            hits: dict[tuple, tuple] = {}  # For each ruling and where: (ruling, section, fraction from, fraction to)
+            for i in range(n_sections):
+                ts = samples if curved[i] else samples[[0, -1]]
+                distances = (at(i, ts)[0] - origin) @ normal  # (t, point)
+                distances = onp.where(onp.abs(distances) < on_plane, 0.0, distances)  # On the plane, to rounding
+                for k, m in zip(*onp.nonzero(distances[:-1] * distances[1:] <= 0)):
+                    # A cut at a point between two pieces (a cross-section) once: by where it is along the ruling
+                    on = [i + ts[j] for j in (k, k + 1) if distances[j, m] == 0]
+                    hits.setdefault((m, on[0] if on else (i, k)), (m, i, ts[k], ts[k + 1]))
+            found = sorted(hits.values())
+            rulings = [f[0] for f in found]
+            if sorted(set(rulings)) != list(range(n_points)) or len(rulings) != n_points:
+                missed = n_points - len(set(rulings))
+                raise ValueError(
+                    f"The plane must cut each ruling of the wing '{self.name}' once, but it misses {missed} of "
+                    f"{n_points} and cuts {len(rulings) - len(set(rulings))} more than once."
+                )
+            section = onp.array([f[1] for f in found])
+            low, high = (onp.array([f[k] for f in found], dtype=float) for k in (2, 3))
+            cut, u_axes = onp.zeros((n_points, 3)), onp.zeros((n_points, 3))
+            index = onp.arange(n_points)
+            for i in set(section.tolist()):
+                mine = section == i
+                if curved[i]:  # By bisection, to rounding
+                    lo, hi, own = low[mine], high[mine], (onp.arange(mine.sum()), index[mine])
+
+                    def distance(t: onp.ndarray) -> onp.ndarray:  # Of each ruling's own point at its own t
+                        return (at(i, t)[0][own] - origin) @ normal
+
+                    rising = distance(lo) <= distance(hi)  # (Either end may be on the plane)
+                    for _ in range(60):
+                        middle = (lo + hi) / 2
+                        same = onp.where(rising, distance(middle) <= 0, distance(middle) >= 0)
+                        lo, hi = onp.where(same, middle, lo), onp.where(same, hi, middle)
+                    fractions = (lo + hi) / 2
+                    values, u_axis, _ = at(i, fractions)
+                    cut[mine] = values[own]
+                else:
+                    a, b = ((points[mine, k] - origin) @ normal for k in (i, i + 1))
+                    fractions = a / onp.where(a == b, 1, a - b)
+                    cut[mine] = (1 - fractions[:, None]) * points[mine, i] + fractions[:, None] * points[mine, i + 1]
+                    u_axis = at(i, fractions)[1]
+                u_axes[mine] = u_axis
+            if onp.dot(normal, yg[section[0]]) < 0:  # Toward the wing's span
+                normal = -normal
+            chord_line = u_axes[onp.argmin(x[:, 0])]
+        ### The section's own axes, and its points in them
+        leading_edge = cut[onp.argmin(x[:, 0])]
+        x_axis = chord_line - (chord_line @ normal) * normal
+        x_axis = x_axis / onp.linalg.norm(x_axis)
+        z_axis = onp.cross(x_axis, normal)
+        relative = cut - leading_edge
+        polygon = Polygon(onp.stack([relative @ x_axis, relative @ z_axis], axis=1))
+        from scipy.spatial.transform import Rotation
+
+        turn = Rotation.from_matrix(onp.stack([x_axis, normal, z_axis], axis=1)).as_rotvec()
+        angle = float(onp.linalg.norm(turn))
+        xyz = tuple(float(c) for c in leading_edge)
+        if angle == 0:
+            return polygon, Frame(xyz=xyz)
+        return polygon, Frame(xyz=xyz, axis=tuple(float(c) for c in turn / angle), angle_deg=float(onp.degrees(angle)))
 
     def get_control_surface_names(self) -> list[str]:
         """
