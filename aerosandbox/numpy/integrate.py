@@ -14,6 +14,7 @@ from aerosandbox.numpy._dispatch import (
     is_number,
     library_of,
     numpy as _onp,
+    scan,
     stop_derivatives,
     vectorize,
 )
@@ -368,11 +369,16 @@ def _solve_ivp_with_derivatives(
         residuals = residuals - stop_derivatives(residuals)
         residuals = _onp.reshape(residuals, (n_steps, -1, 1))
         changes = (inverse @ residuals)[..., 0]
-        changes = [changes[i] for i in range(n_steps)]
-        # A change at the end of a step is one at the start of the next
-        for i in range(1, n_steps):
-            changes[i] = changes[i] + from_start[i] @ changes[i - 1][-n:]
-        states = states - _onp.reshape(_onp.stack(changes), states.shape)
+
+        # A change at the end of a step is one at the start of the next. Through `scan()`, JAX compiles one step,
+        # instead of running each operation of each step by itself.
+        def carry_over(previous, step):
+            change = step[1] + step[0] @ previous[-n:]
+            return change, change
+
+        _, later = scan(carry_over, changes[0], (from_start[1:], changes[1:]))  # The first step has no length
+        changes = _onp.concatenate([changes[:1], _onp.stack(later)])
+        states = states - _onp.reshape(changes, states.shape)
     index = _onp.array([list(times).index(t) for t in t_eval])
     return _scipy.integrate._ivp.ivp.OdeResult(
         numbers | {"t": edges[1:][index], "y": states[index, -1].T, "sol": None}

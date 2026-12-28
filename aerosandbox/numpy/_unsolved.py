@@ -87,6 +87,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     """An array whose value is known only after `opti.solve()`."""
 
     __slots__ = ("node",)
+    # So that pandas defers to these operators in `series + x`, as NumPy does through `__array_ufunc__()`. Otherwise
+    # pandas would put the result into a series, which needs its values.
+    __pandas_priority__ = 5000
 
     def __init__(self, node: Node):
         self.node = node

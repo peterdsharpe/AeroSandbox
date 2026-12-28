@@ -337,6 +337,80 @@ def test_size_spar_in_optimization():
         assert sol(t)[-1] == pytest.approx(0.3e-3, rel=1e-2)
 
 
+def test_known_loads_give_one_case():
+    """
+    A load that is a plain number or a NumPy array gives one case, its magnitude, and one that can
+    carry derivatives gives two, the load and its negative. The worst case is the same.
+    """
+    loads = dict(
+        bending_moment=-300, shear=200, torque=-50, chordwise_bending_moment=100
+    )
+    sections = [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        IBeamSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        SkinSection(asb.Airfoil("naca2412"), 0.5, 1e-3, aluminum, 0.1, 0.4, 2e-3),
+    ]
+    for section in sections:
+        known = section.get_failure_indices(**loads)
+        opti = asb.Opti()
+        variables = {k: opti.variable(init_guess=v) for k, v in loads.items()}
+        for some in [variables, loads | {"torque": variables["torque"]}]:
+            indices = opti.initial()(section.get_failure_indices(**some))
+            for name, cases in indices.items():
+                assert np.max(cases) == pytest.approx(np.max(known[name]), rel=1e-12)
+
+    # Torsion and shear add at one side of a tube: one case for each case of each of them
+    def count(**loads):
+        return np.shape(sections[0].get_failure_indices(**loads)["shear_strength"])[-1]
+
+    assert count(torque=-50, shear=np.array(200.0)) == 1
+    assert count(torque=variables["torque"], shear=variables["shear"]) == 2 * 2
+    assert count(torque=variables["torque"], shear=200) == 2 * 1
+    torch = pytest.importorskip("torch")
+    assert count(torque=torch.tensor(-50.0), shear=torch.tensor(200.0)) == 2 * 2
+
+
+def test_tensor_loads_with_dimensions_of_numpy():
+    """Loads of PyTorch work with the dimensions of a section as NumPy arrays, which PyTorch refuses in `ndarray + tensor`."""
+    torch = pytest.importorskip("torch")
+    loads = dict(
+        bending_moment=np.array([300.0, -200, 0]),
+        shear=np.array([200.0, 0, -100]),
+        torque=np.array([-50.0, 20, 0]),
+        chordwise_bending_moment=np.array([0.0, 100, -50]),
+    )
+    for section in [
+        TubeSection(0.1, 2e-3 * np.ones(3), aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3 * np.ones(3), aluminum),
+    ]:
+        known = get_worst_cases(section, **loads)
+        for key in loads:
+            tensor = torch.tensor(loads[key], requires_grad=True)
+            indices = get_worst_cases(section, **(loads | {key: tensor}))
+            for name, index in indices.items():
+                assert np.get_value(index) == pytest.approx(known[name], rel=1e-12)
+
+
+def test_loads_of_pandas_with_variables():
+    """Loads from pandas, such as columns of a table of load cases, together with loads that are variables."""
+    pd = pytest.importorskip("pandas")
+    moment, torque = np.array([300.0, -200, 0]), np.array([-50.0, 20, 0])
+    for section in [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+    ]:
+        known = get_worst_cases(section, bending_moment=moment, torque=torque)
+        opti = asb.Opti()
+        for loads in [
+            dict(bending_moment=pd.Series(moment), torque=opti.variable(torque)),
+            dict(bending_moment=opti.variable(moment), torque=pd.Series(torque)),
+        ]:
+            indices = opti.initial()(get_worst_cases(section, **loads))
+            for name, index in indices.items():
+                assert index == pytest.approx(known[name], rel=1e-12)
+
+
 def test_failure_indices_are_smooth_where_a_load_changes_sign():
     """
     Each case of a failure index is smooth where a load changes sign, and the worst case is the
