@@ -387,6 +387,8 @@ _NOT_OBJECTS = {
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
+    "Dimension",  # The drawings of `aerosandbox.manufacturing`, made again from the airplane
+    "DrawingPackage",
     "Dual",
     "Engine",
     "Figure3D",
@@ -403,9 +405,13 @@ _NOT_OBJECTS = {
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "Problem",
     "ThickenedEdge",  # In an OuterSurface
+    "Sheet",
+    "ThreeView",
     "Timer",
+    "TitleBlock",
     "Trim.TrimError",
     "Unsolved",
+    "View",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
