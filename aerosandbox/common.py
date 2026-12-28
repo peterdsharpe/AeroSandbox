@@ -867,10 +867,12 @@ class AeroSandboxObject(ABC):
         """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
         if name in _renamed.RENAMED:
             self._check_renamed(name)
-        attribute = inspect.getattr_static(type(self), name, None)
-        if hasattr(type(attribute), "__get__"):
-            # A property that raised an `AttributeError` inside: show its own error
-            return attribute.__get__(self, type(self))
+        # No property has a special name, and NumPy asks for many, such as `__array_interface__`
+        if not (name.startswith("__") and name.endswith("__")):
+            attribute = inspect.getattr_static(type(self), name, None)
+            if hasattr(type(attribute), "__get__"):
+                # A property that raised an `AttributeError` inside: show its own error
+                return attribute.__get__(self, type(self))
         raise AttributeError(
             f"{type(self).__name__!r} object has no attribute {name!r}",
             name=name,
