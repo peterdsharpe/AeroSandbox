@@ -242,7 +242,7 @@ def mass_properties_of_rod(
 
 def _mass_properties_of_loft(
     outlines: Sequence[np.ndarray],
-    center_line: Sequence[np.ndarray],
+    center_line: Sequence[np.ndarray] | np.ndarray,
     density: Scalar,
     areal_density: Scalar,
     linear_density: Scalar,
@@ -265,7 +265,7 @@ def _mass_properties_of_loft(
     outlines : Sequence[np.ndarray]
         The outline of each cross-section, as an N x 3 array of points [m]. All have the same number
         of points. The last point connects to the first one.
-    center_line : Sequence[np.ndarray]
+    center_line : Sequence[np.ndarray] | np.ndarray
         A point for each cross-section [m]. The linear density applies to the line through them.
     density : Scalar
         Mass per volume of the inside [kg/m^3].

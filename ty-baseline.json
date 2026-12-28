@@ -781,12 +781,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
         "rule": "unsupported-operator",
         "startColumn": 30,
         "endColumn": 44,
@@ -810,12 +804,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 42,
         "endColumn": 61,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 32,
         "lineCount": 1
       },
       {
@@ -1504,18 +1492,6 @@
       }
     ],
     "aerosandbox/aerodynamics/aero_3D/vortex_lattice_method.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 36,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 16,
@@ -4882,12 +4858,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 36,
         "endColumn": 57,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 50,
         "lineCount": 1
       },
       {
@@ -8692,14 +8662,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 36,
         "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
-    "aerosandbox/modeling/interpolation.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 32,
-        "endColumn": 55,
         "lineCount": 1
       }
     ],
