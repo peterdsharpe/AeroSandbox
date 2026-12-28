@@ -269,7 +269,9 @@ class Sheet:
 
     def line(self, points: Any, color: str = _INK, lw: float = _OUTLINE, zorder: float = 10, **kwargs: Any) -> None:
         points = onp.asarray(points, dtype=float)
-        self.ax.plot(points[:, 0], points[:, 1], color=color, lw=lw, zorder=zorder, solid_capstyle="round", **kwargs)
+        (line,) = self.ax.plot(points[:, 0], points[:, 1], color=color, lw=lw, zorder=zorder, solid_capstyle="round",
+                               **kwargs)
+        _exact(line)
 
     def rectangle(self, a: _Point, b: _Point, lw: float = _THIN, **kwargs: Any) -> None:
         (x0, y0), (x1, y1) = a, b
@@ -448,10 +450,22 @@ class Sheet:
         plt.close(self.fig)
 
 
+def _exact(artist: Any) -> Any:
+    """
+    An artist whose paths Matplotlib never simplifies, so that each of their points is where the drawing puts it, in
+    the PDF too; returns it. A path of 128 points or more is simplified by default (`path.simplify`, decided when the
+    path is made, such as when a line is added), which drops points that lie within 1/9 pixel of a straight line.
+    """
+    paths = artist.get_paths() if hasattr(artist, "get_paths") else [artist.get_path()]
+    for path in paths:
+        path.should_simplify = False
+    return artist
+
+
 def _rc() -> Any:
     """
-    Matplotlib's settings for saving sheets: fonts embedded as TrueType, as print shops and PDF/A prefer; paths not
-    simplified, so that every point of an outline is where the drawing puts it.
+    Matplotlib's settings for saving sheets: fonts embedded as TrueType, as print shops and PDF/A prefer; paths made
+    while saving not simplified (those made before are not, by `_exact()`).
     """
     import matplotlib
 
@@ -591,9 +605,10 @@ def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> list[onp.ndarra
     for rank, k in enumerate(order):
         faces, segments = _outline(skins[k][0], view, skins[k][1])
         z = 1 + rank * 0.01
-        sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3, zorder=z))
-        sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
-                                               capstyle="round", joinstyle="round"))
+        _exact(sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3,
+                                                      zorder=z)))
+        _exact(sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
+                                                      capstyle="round", joinstyle="round")))
         points.extend(_sampled(segment) for segment in segments)
     return points
 
@@ -1732,8 +1747,8 @@ class SectionView:
                 if piece.geom_type != "Polygon":
                     continue
                 for ring, fill in [(piece.exterior, _GRAYS[g % len(_GRAYS)])] + [(r, "white") for r in piece.interiors]:
-                    sheet.ax.add_patch(mpatches.Polygon(at + k * onp.asarray(ring.coords), closed=True, fc=fill,
-                                                        ec=_INK, lw=_THIN, zorder=5 + (fill == "white")))
+                    _exact(sheet.ax.add_patch(mpatches.Polygon(at + k * onp.asarray(ring.coords), closed=True, fc=fill,
+                                                               ec=_INK, lw=_THIN, zorder=5 + (fill == "white"))))
         sheet.line(onp.concatenate([drawn, drawn[:1]]))
         room.lines(drawn)
 

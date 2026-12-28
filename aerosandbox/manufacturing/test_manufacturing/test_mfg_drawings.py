@@ -318,6 +318,8 @@ def test_parts_at_one_to_one_are_exact_in_the_pdf(drawn):
     points = _pdf_points(drawn["path"])
     assert {name for _, name, _, _ in parts.drawn} == set(_names(ribs))  # Every rib, and its mirror twin
     shapes = {name: shape for name, shape in zip(_names(ribs), (v.shape for v in ribs))}
+    # Outlines of 128 points or more, which Matplotlib simplifies (drops points of) unless told not to
+    assert any(len(ring) >= 128 for _, _, ring, _ in parts.drawn)
     for _, name, ring, window in parts.drawn:
         shown = ring[_in_window(ring, window)]
         nearest = onp.abs(points[None, :, :] - shown[:, None, :]).max(axis=2).min(axis=1)
