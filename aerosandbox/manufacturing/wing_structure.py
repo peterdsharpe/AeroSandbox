@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 _GROW = 1e-3  # How far a notch or a cut reaches past what it cuts [m], so that it cuts clean (judged)
 _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judged: 0.01 mm^2)
 _INSIDE = 1e-5  # How far its parts reach out of the wing's surface [m], as `WingStructure` states (`mfg.check()` reads it)
+_SAME_FRACTION = 1e-9  # Span fractions closer than this are one station (rounding, as linspace's 0.6000000000000001 and 0.6)
 _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a rib, which give the skin's rulings there
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
@@ -125,7 +126,9 @@ class Ribs(AeroSandboxObject):
     plane : str | array-like
         "section" (the default): each rib in the plane of the wing's cross-section there, interpolated along the
         rulings; "flight": parallel to the flight direction (normal to y); or a normal [x, y, z] in the wing's axes.
-        The plane passes through the leading edge of the section at the station.
+        The plane passes through the leading edge of the section at the station. Each rib is cut to where the web,
+        caps, edge stock and spars lie between its two faces, so that it clears them also where they meet it at an
+        angle (sweep, dihedral, a rib at an angle).
     tabs : JigTabs | None
         Tabs down to a building board, or none.
     lightening_holes : sequence of float
@@ -433,15 +436,35 @@ def _vertical_extent(polygon, u: float) -> tuple[float, float] | None:
     return float(v[1]), float(v[3])
 
 
-def _slant(sweep) -> float:
+def _slant(sweep, kind: str) -> float:
     """
-    How far a `Sweep`'s cut ends lean out of its square section [m]: the most that a point of an end's plane lies along
-    the path from the square end, over the section (width / 2 x |slope across| + height / 2 x |slope up|, about half
-    its size x tan(the angle between the piece and its end plane)). Its place is fitted in each station's plane as if
-    the plane cut it square, so where that plane lies at an angle to it, it reaches out of the surface by up to this.
+    How far a `Sweep` of this kind ("spar_cap", "leading_edge", "trailing_edge", "spar") may reach out of the surface at
+    a cut end [m], because its place is fitted in each station's plane as if the plane cut it square. A plane at an
+    angle cuts a slice stretched and sheared from the square section: with the slopes b (across) and c (up) of the
+    end along the path, the slice of the section's corner (x, y) is x (1, 0, b) + y (0, 1, c) in (across, up, along).
+    - A cap is fitted on the cover with its height stepped 1 / cos in the plane, and its width along the cover: of its
+      slice's corners, only the shear points out of the skin, (w / 2) |b c| / sqrt(1 + c^2), and its height's lean
+      (h / 2) |c|, which bounds what its stepping misses where the cap's path and the skin's rulings differ.
+    - Edge stock is fitted as a w x h rectangle between the covers, so all of its slice's offset from that counts.
+    - A spar's center is fitted: its round slice reaches (d / 2) (sqrt(1 + b^2 + c^2) - 1) farther.
     """
     pieces = sweep._pieces()
-    return max(sweep._reach(pieces[0][3][0]), sweep._reach(pieces[-1][3][1]))
+    out = 0.0
+    for b, c in (pieces[0][3][0], pieces[-1][3][1]):
+        if not isinstance(sweep.section, tuple):
+            out = max(out, sweep.section / 2 * (onp.sqrt(1 + b**2 + c**2) - 1))
+            continue
+        w, h = sweep.section
+        if kind == "spar_cap":
+            out = max(out, w / 2 * abs(b * c) / onp.sqrt(1 + c**2) + h / 2 * abs(c))
+            continue
+        s0, s1 = onp.array([1.0, 0.0, b]), onp.array([0.0, 1.0, c])
+        v = s1 / onp.linalg.norm(s1)
+        u = s0 - (s0 @ v) * v
+        u = u / onp.linalg.norm(u)
+        for x, y in ((w / 2, h / 2), (w / 2, -h / 2)):
+            out = max(out, float(onp.linalg.norm(x * (s0 - u) + y * (s1 - v))))
+    return float(out)
 
 
 def _rotation_frame(origin, axes):
@@ -665,6 +688,8 @@ class _Build:
         self.cover_cuts = [(s, x) for c in self.covers for s in ("upper", "lower") if c.side in ("both", s) for x in c.chord]
         self._stations: dict = {}
         self._centers: dict = {}
+        self._web_shapes: list = []  # The web's pieces, once built, which the ribs' slots fit
+        self._stock_shapes: dict = {}  # The `Sweep`s of each cap's side, spar and edge stock, which the ribs are cut to
         self.hinges = [self._hinge_of(split) for split in self.splits]
 
     def station(self, span_fraction: float, plane=None) -> _Station:
@@ -782,8 +807,14 @@ class _Build:
         return out + [Group(name=name, parts=parts) for name, parts in moving.items() if parts]
 
     def _paths(self, end: float, extra=()) -> onp.ndarray:
-        fractions = {0.0, float(end), *[f for f in self.xsec_fractions if f < end], *[f for f in extra if f < end]}
-        return onp.array(sorted(fractions))
+        fractions = sorted({0.0, float(end), *[f for f in self.xsec_fractions if f < end], *[f for f in extra if f < end]})
+        kept = [fractions[0]]
+        for f in fractions[1:]:  # One station for fractions within `_SAME_FRACTION`: the last of them (but 0)
+            if f - kept[-1] > _SAME_FRACTION:
+                kept.append(f)
+            elif kept[-1] != 0.0:
+                kept[-1] = f
+        return onp.array(kept)
 
     def _caps(self, groups):
         for c, cap in enumerate(self.caps):
@@ -809,6 +840,7 @@ class _Build:
                     ends = [self.station(f).normal for f in self._paths(layer.ends_at)]
                     for j, shape in enumerate(self._straight_pieces(section, centers, normals, ends)):
                         name = f"spar cap {c + 1} {side} layer {k + 1}.{j + 1}"
+                        self._stock_shapes.setdefault((id(cap), side), []).append(shape)
                         groups.setdefault("spar caps", []).append(self.Volume(name=name, shape=shape, stock=layer.stock, group="spar_cap"))
 
     @staticmethod
@@ -839,6 +871,7 @@ class _Build:
                     start_normal=stations[j].normal,
                     end_normal=stations[j + 1].normal,
                 )
+                self._stock_shapes.setdefault(id(spar), []).append(shape)
                 groups.setdefault("spars", []).append(self.Volume(name=f"spar {s + 1}.{j + 1}", shape=shape, stock=spar.stock, group="spar"))
 
     def _spar_center(self, st, spar):
@@ -871,6 +904,7 @@ class _Build:
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 shape = FormedSheet(onp.array(sections), _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=normals)
+                self._web_shapes.append(shape)
                 groups.setdefault("shear webs", []).append(
                     self.Volume(name=f"shear web {w + 1}.{j + 1}", shape=shape, stock=web.stock, group="shear_web")
                 )
@@ -970,6 +1004,7 @@ class _Build:
                     volume = self.Volume(
                         name=(f"{found[0].name} " if found else "") + f"{name} {j + 1}", shape=shape, stock=item.stock, group=group
                     )
+                    self._stock_shapes.setdefault(id(item), []).append(shape)
                     (moving[found[0].name] if found else groups.setdefault(name + " stock", [])).append(volume)
 
     def _fit(self, st, width, height, forward: bool) -> onp.ndarray:
@@ -1026,11 +1061,20 @@ class _Build:
                     face = self._face(st, f, side * _size(item.stock, "thickness") / 2)
                     if face is not None:
                         body = body.intersection(face)
+                thick = _size(item.stock, "thickness")
+                # Each piece of stock cut away where it lies between the rib's faces (`_in_rib()`): wider than its
+                # section where it meets the rib at an angle
+                def inside(key, st=st) -> list:
+                    found = [self._in_rib(st, thick, s) for s in self._stock_shapes.get(key, [])]
+                    return [p for p in found if len(p) >= 3]
+
                 for edge in self.leading:
                     u = self._edge_center(st, edge, True)[0] + _size(edge.stock, "width") / 2
+                    u = max([u, *(float(onp.max(p[:, 0])) for p in inside(id(edge)))])
                     body = body.intersection(shapely.box(u, -_BIG, _BIG, _BIG))
                 for edge in self.trailing:
                     u = self._edge_center(st, edge, False)[0] - _size(edge.stock, "width") / 2
+                    u = min([u, *(float(onp.min(p[:, 0])) for p in inside(id(edge)))])
                     body = body.intersection(shapely.box(-_BIG, -_BIG, u, _BIG))
                 for cap in self.caps:
                     for side in self._sides(cap):
@@ -1041,16 +1085,16 @@ class _Build:
                         a, b = cap._extent(f)
                         notch = [point + tangent * s + normal * t for s, t in ((a, -_GROW), (b, -_GROW), (b, h), (a, h))]
                         body = body.difference(shapely.Polygon(notch))
+                        out = -normal / onp.linalg.norm(normal) * _GROW  # Past the cover's inside, to cut clean
+                        for p in inside((id(cap), side)):
+                            body = body.difference(shapely.MultiPoint(onp.concatenate([p, p + out])).convex_hull)
                 for spar in self.spars:
                     radius = _size(spar.stock, "diameter") / 2 / onp.cos(onp.pi / _HOLE_POINTS)
                     body = body.difference(shapely.Point(*self._spar_center(st, spar)).buffer(radius, quad_segs=_HOLE_POINTS // 4))
+                    for p in inside(id(spar)):
+                        body = body.difference(shapely.MultiPoint(p).convex_hull)
                 if self.webs:
-                    cap = self.caps[0]
-                    bottom, top = self._stack_inner(st, cap, "lower", f), self._stack_inner(st, cap, "upper", f)
-                    along = (top - bottom) / onp.linalg.norm(top - bottom)
-                    across = onp.array([along[1], -along[0]]) * _size(self.webs[0].stock, "thickness") / 2
-                    a, b = bottom - along * _BIG / 10, top + along * _BIG / 10
-                    body = body.difference(shapely.Polygon([a - across, a + across, b + across, b - across]))
+                    body = body.difference(self._web_slot(st, _size(item.stock, "thickness")))
                 if item.tabs is not None:
                     body = body.union(self._tabs(st, item.tabs, body, _size(item.stock, "thickness")))
                 for x in item.lightening_holes:
@@ -1073,6 +1117,51 @@ class _Build:
                         label = f" piece {k + 1}"
                     volume = self._rib_volume(st, piece, item, f"{(found[0].name + ' ') if moves else ''}rib {r + 1}{label}")
                     (moving[found[0].name] if moves else groups.setdefault("ribs", [])).append(volume)
+
+    def _in_rib(self, st: _Station, thickness: float, shape) -> onp.ndarray:
+        """
+        A part's points between the faces of a rib of this `thickness` at station `st`, seen in its plane (m, 2): the
+        vertices of its mesh there and where the mesh's edges cross the faces, whose convex hull is where it lies in
+        the rib (a round `Sweep` by the polygon round its circle, as the ribs' holes).
+        """
+        from aerosandbox.geometry.part_shapes import Sweep
+
+        if isinstance(shape, Sweep) and not isinstance(shape.section, tuple):
+            outline = shape._outline(_HOLE_POINTS) / onp.cos(onp.pi / _HOLE_POINTS)
+            meshes = [shape._piece_mesh(*piece, outline=outline) for piece in shape._pieces()]
+        else:
+            meshes = [shape.mesh()]
+        half = thickness / 2
+        found = []
+        for points, faces in meshes:
+            d = (points - st.origin) @ st.normal
+            edges = onp.unique(onp.sort(onp.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0)
+            a, b = edges[:, 0], edges[:, 1]
+            found.append(points[onp.abs(d) <= half])
+            for level in (-half, half):  # Where its edges cross the rib's faces
+                crossing = (d[a] - level) * (d[b] - level) < 0
+                s = (level - d[a][crossing]) / (d[b][crossing] - d[a][crossing])
+                found.append(points[a[crossing]] + s[:, None] * (points[b[crossing]] - points[a[crossing]]))
+        return st.to_plane(onp.concatenate(found))
+
+    def _web_slot(self, st: _Station, thickness: float):
+        """
+        The slot that a rib of this `thickness` at station `st` has for the web, in its plane: where each piece of the web
+        lies between the rib's two faces (`_in_rib()`: (thickness / 2) / cos wider than the web where it meets the rib at
+        an angle, and leaning with it through the rib), reaching on along the web past the caps, so that it cuts the rib
+        clean into a nose and a tail.
+        """
+        import shapely
+
+        slots = []
+        for shape in self._web_shapes:
+            inside = self._in_rib(st, thickness, shape)
+            if len(inside) < 3:
+                continue
+            line = st.to_plane(shape.sections[0])
+            along = (line[1] - line[0]) / onp.linalg.norm(line[1] - line[0])
+            slots.append(shapely.MultiPoint(onp.concatenate([inside - along * _BIG / 10, inside + along * _BIG / 10])).convex_hull)
+        return shapely.union_all(slots) if slots else shapely.Polygon()
 
     def _rib_plane(self, item: Ribs, f: float):
         """A rib's span fraction and its mid-plane (point, normal), or None for the section's plane there."""
@@ -1180,8 +1269,8 @@ class WingStructure(AeroSandboxObject):
     a symmetric wing's halves meet, the tip's, a kink's), so that none crosses the plane of symmetry. Their places,
     though, are fitted in the stations' planes as if those cut them square: until the slanted slice is fitted, a piece
     at an angle to its end plane (with dihedral at a symmetric root, at a kink, with sweep) reaches out of the surface
-    by up to how far its cut ends lean out of its square section (`_slant()`, about half its size x tan(that angle);
-    measured: 0.50 mm for 3 mm leading-edge stock at a V-tail's root at 35 degrees, whose slant is 1.6 mm). Within a
+    by up to what of its slanted slice points out of the skin (`_slant()`: for a cap, the shear of its width and the
+    lean of its height; for edge stock, all of the slice's offset from its fitted rectangle). Within a
     twisted bay, a `Sweep`'s section is also off by up to half the bay's twist x width / 2.
 
     Parameters

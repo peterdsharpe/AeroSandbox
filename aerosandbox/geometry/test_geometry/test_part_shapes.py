@@ -151,6 +151,20 @@ def test_sweep_with_cut_ends_against_its_polyhedron_and_b_rep():
         assert onp.all(on_ends[0] | on_ends[1])  # Its vertices: on the planes (a strip's 8, a tube's seams)
 
 
+def test_sweep_b_rep_keeps_its_height_along_up_on_a_bent_path():
+    """On a bent path not in one plane, the B-rep's section keeps its height along `up` on every leg, as the mesh (it
+    turned about 7 degrees on the last leg, so a cut end's corners lay 0.6 mm from the mesh's)."""
+    pytest.importorskip("cadquery")
+    bent = onp.array([[0.0, 0.0, 0.0], [0.0, 0.2, 0.02], [0.05, 0.35, 0.1]])
+    normal = onp.array([0.2, 0.3, 1.0])
+    strip = asb.Sweep((0.01, 0.003), bent, end_normal=normal)
+    corners = onp.array([v.toTuple() for v in asb.BRep(strip._solid()).shape.Vertices()])
+    on_end = corners[onp.abs((corners - bent[2]) @ normal / onp.linalg.norm(normal)) < 1e-9]
+    ring = strip.mesh()[0][-4:]  # The mesh's end ring
+    assert len(on_end) == 4
+    assert max(onp.min(onp.linalg.norm(on_end - p, axis=1)) for p in ring) < 1e-9
+
+
 def test_formed_sheet_with_the_normals_of_its_sections():
     """A web's sections are lines: given their planes, its faces end in them; its mass does not change."""
     sections = [[[0.0, 0.0, 0.0], [0.0, 0.0, 0.01]], [[0.05, 0.3, 0.0], [0.05, 0.3, 0.008]]]

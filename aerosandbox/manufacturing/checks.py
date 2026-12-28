@@ -308,7 +308,7 @@ def _allowed(volume: "Volume", twist: float) -> float:
     if volume.group in _SWEEPS and isinstance(shape, Sweep):  # Its cut ends' slant, and within a twisted bay, its twist
         section = onp.atleast_1d(onp.asarray(shape.section, dtype=float))
         half = float(onp.linalg.norm(section) / 2 if len(section) == 2 else section[0] / 2)
-        return _INSIDE + _slant(shape) + half * twist / 2
+        return _INSIDE + _slant(shape, volume.group) + half * twist / 2
     return _INSIDE
 
 

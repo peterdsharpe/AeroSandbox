@@ -110,7 +110,8 @@ def test_structure_notch_depth_and_layer_schedule():
         ray = shapely.LineString([point, point + normal * 0.01])
         hit = ray.intersection(polygon.exterior)
         depth = onp.min(onp.linalg.norm(shapely.get_coordinates(hit) - point, axis=1))
-        assert depth == pytest.approx(cap.thickness_at(f) * onp.linalg.norm(normal), rel=1e-9)  # Normal to the skin
+        # The stack normal to the skin, and what its slope adds through the rib's thickness (it clears the cap there too)
+        assert 0 <= depth - cap.thickness_at(f) * onp.linalg.norm(normal) < 2e-5
 
 
 def test_structure_parts_lie_inside_the_wing():
@@ -690,7 +691,7 @@ def test_structure_stock_ends_on_the_end_planes(case):
     for volume in volumes:
         outside = _worst_outside(placed, volume)
         if case in ("V-tail", "winglet") and volume.group != "shear_web":
-            assert outside <= 1e-5 + _slant(volume.shape), volume.name
+            assert outside <= 1e-5 + _slant(volume.shape, str(volume.group)), volume.name
             slanted.append(outside)
         else:
             assert outside <= 1e-5, volume.name
@@ -716,3 +717,68 @@ def test_structure_web_joints_lie_in_their_ribs_mid_planes(case):
         points = web.mesh()[0]
         for ring in (points[:4], points[4:]):  # Each end's two faces, at its two points
             assert min(onp.max(onp.abs((ring - p) @ n)) for p, n in planes) <= 1e-9, web.name
+@pytest.mark.parametrize("case", ["swept 15", "swept 30", "V-tail"])
+def test_structure_ribs_clear_their_stock_at_an_angle(case):
+    """
+    Where the web, caps, edge stock and spars meet a rib at an angle, the rib is cut to where they lie between its
+    faces, so they don't overlap it (with a slot as wide as the web, 0.79 mm, 30 degrees of sweep overlapped 6.7 mm^3).
+    """
+    from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
+
+    pytest.importorskip("manifold3d")
+    if case == "V-tail":
+        airplane = _stock_ends_case("V-tail")
+    else:
+        sweep = float(case.split()[1])
+        wing = _wing(asb.Airfoil("naca2412"), sweep_deg=sweep, chords=(0.25, 0.25), span=0.6)
+        wing.parts = [mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN),
+            mfg.Skin(THIN, chord=(0, 0.3)), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+            mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.55),
+        ])]  # fmt: skip
+        airplane = asb.Airplane(parts=[wing])
+    volumes = [v for v in airplane.volumes if not v._mirrored]
+    ribs = [v for v in volumes if v.group == "rib"]
+    stock = [v for v in volumes if v.group in ("shear_web", "spar_cap", "leading_edge", "trailing_edge", "spar")]
+    shift = onp.mean(ribs[0].mesh()[0], axis=0)
+    worst = 0.0
+    for rib in ribs:
+        a = _manifold(*rib.mesh(), shift)
+        low, high = onp.min(rib.mesh()[0], axis=0), onp.max(rib.mesh()[0], axis=0)
+        for part in stock:
+            p = part.mesh()[0]
+            if onp.all(onp.min(p, axis=0) <= high) and onp.all(onp.max(p, axis=0) >= low):
+                volume, area = _volume_and_area(a ^ _manifold(*part.mesh(), shift))
+                worst = max(worst, 2 * volume / area if area > 0 else 0.0)  # Its depth [mm]
+    assert worst < 1e-3  # [mm]: contacts, the float32 rounding of the meshes
+
+
+def test_structure_planks_of_a_v_tail_meet_without_overlap():
+    """Off a flat wing, the planks' shared seam face is twisted: both split it along the same diagonal (they overlapped by
+    4.3 mm^3 on a V-tail)."""
+    from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
+
+    pytest.importorskip("manifold3d")
+    skins = [v for v in _stock_ends_case("V-tail").volumes if v.group == "skin" and not v._mirrored and " plank " in v.name]
+    assert len(skins) >= 2
+    pairs = [(a, b) for a, b in zip(skins[:-1], skins[1:]) if a.name.split(" plank")[0] == b.name.split(" plank")[0]]
+    assert pairs
+    for a, b in pairs:
+        shift = onp.mean(a.shape.sections.reshape(-1, 3), axis=0)
+        assert _volume_and_area(_manifold(*a.shape.mesh(), shift) ^ _manifold(*b.shape.mesh(), shift))[0] < 1e-6  # [mm^3]
+
+
+def test_structure_stations_that_differ_by_rounding_are_one():
+    """Ribs at linspace(0, 1, 6) (0.6000000000000001) beside a layer ending at 0.6: one station, no web piece of no
+    length (its mesh was NaN, and `mfg.check()` raised)."""
+    wing = _wing(asb.Airfoil("naca2412"))
+    wing.parts = [mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 6), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+        mfg.ShearWeb(THIN),
+    ])]  # fmt: skip
+    webs = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "shear_web" and not v._mirrored]
+    assert len(webs) == 5
+    for web in webs:
+        assert onp.all(onp.isfinite(web.mesh()[0])) and web.shape.surface_area() > 1e-4
+
+

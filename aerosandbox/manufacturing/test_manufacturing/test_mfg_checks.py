@@ -52,10 +52,14 @@ def _of(findings, name):
     return [f for f in findings if f.check == name]
 
 
-@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted"])
+@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted", "swept 15", "swept 30", "V-tail 35"])
 def test_check_passes_a_clean_glider(shape):
     if shape == "hexagon":
         airplane = _glider()
+    elif shape.startswith("swept"):  # Its webs, caps, edge stock and spars meet the ribs at an angle
+        airplane = _glider(sweep_deg=float(shape.split()[1]))
+    elif shape == "V-tail 35":
+        airplane = _glider(dihedral_deg=35)
     else:
         airplane = _glider(airfoil=asb.Airfoil("naca2412"), sweep_deg=3, twist_deg=-2, chords=(0.2, 0.14))
     findings = mfg.check(airplane)
@@ -173,6 +177,19 @@ def test_check_finds_square_ends_across_the_plane_of_symmetry(monkeypatch):
     pairs = [f.part.split(" / ") for f in found]
     across = {a for a, b in pairs if b == a + " (mirror)"}
     assert {"leading edge 1", "Aileron trailing edge 1", "spar 1.1"} <= across
+
+
+def test_check_finds_a_cap_moved_out_of_a_swept_skin():
+    """At 30 degrees of sweep, the caps' allowance counts only what of their slanted ends points out of the skin: a cap
+    moved 0.5 mm out is found (the allowance of half its size x tan(sweep), 0.87 mm here, hid it)."""
+    airplane = _glider(sweep_deg=30)
+    cap = next(v for v in airplane.volumes if v.name == "spar cap 1 upper layer 1.1")  # Under the film only
+    up = [0, 0, FILM.thickness + 0.5e-3]
+    airplane.parts[0].parts.append(asb.Volume(name="cap moved", shape=cap.shape, stock=CARBON, group="spar_cap",
+                                              frame=_rotation_frame(up, onp.eye(3))))  # fmt: skip
+    found = _of(mfg.check(airplane), "inside the skin")
+    assert [f.part for f in found] == ["cap moved", "cap moved (mirror)"]
+    assert [f.amount for f in found] == pytest.approx([0.5, 0.5], abs=0.01)
 
 
 def test_check_thickness_against_the_stock():

@@ -230,7 +230,9 @@ class Sweep(AeroSandboxObject):
     piece as a rod of its length, plus the section's own inertia about the path, in closed form. At a bend, the pieces
     are counted to the corner point, as their lengths along the path: the volume of a rectangle's mitered B-rep is the
     same, but its centroid differs a little (6e-6 m on legs of 1 m at a right angle), and a round section's B-rep
-    differs by about 1e-5 in volume. A repeated point of the path (a piece of zero length) is left out.
+    differs by about 1e-5 in volume (OpenCASCADE's integration). Each piece keeps its height along `up`, in its mesh and
+    its B-rep alike, so on a bend out of one plane the pieces meet with a small step at the miter. A repeated point of
+    the path (a piece of zero length) is left out.
 
     Its ends are square to the path, or cut by planes through the path's end points (`start_normal`, `end_normal`),
     such as a wing's end plane or a kink's, where two pieces meet without a gap or an overlap. A cut end keeps the
@@ -398,9 +400,10 @@ class Sweep(AeroSandboxObject):
         theta = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
         return self.section / 2 * onp.column_stack([onp.cos(theta), onp.sin(theta)])
 
-    def _piece_mesh(self, start, length, axes, slopes) -> tuple[onp.ndarray, onp.ndarray]:
-        """A closed mesh of one straight piece (of a tube: of its outer surface), its ends on their planes."""
-        outline = self._outline()
+    def _piece_mesh(self, start, length, axes, slopes, outline=None) -> tuple[onp.ndarray, onp.ndarray]:
+        """A closed mesh of one straight piece (of a tube: of its outer surface), its ends on their planes; of the
+        section's `_outline()`, or of a given outline (k, 2)."""
+        outline = self._outline() if outline is None else outline
         k = len(outline)
         i = onp.arange(k)
         j = (i + 1) % k
@@ -461,49 +464,38 @@ class Sweep(AeroSandboxObject):
 
     def _solid(self) -> "cq.Shape":
         """
-        The B-rep, the section swept along the path with mitered corners, in its own axes [m]; a cut end swept past its
-        plane, then cut there.
+        The B-rep in its own axes [m]: each straight piece a prism of its section in its own frame (as the mesh's), cut
+        by its end planes (at a bend, the plane that halves it, so that a bend in one plane is mitered exactly; at the
+        path's ends, square or the cut), the pieces fused.
         """
         with optional_package("cad"):
             import cadquery as cq
 
         pieces = self._pieces()
-        kept = onp.concatenate([[True], onp.any(onp.diff(self.path, axis=0) != 0, axis=1)])  # Without repeated points
-        ends = onp.array(self.path[kept][[0, -1]])
-        size = float(onp.max(onp.atleast_1d(onp.asarray(self.section, dtype=float)))) * 2  # More than the section's
-        cuts = []  # (its end point, the normal into the piece)
-        path = self.path[kept].copy()
-        for k, (normal, (_, _, axes, slopes)) in enumerate(((self.start_normal, pieces[0]), (self.end_normal, pieces[-1]))):
-            if normal is not None and onp.any(slopes[k]):
-                direction = axes[2] if k == 0 else -axes[2]  # Into the piece
-                path[-k] = path[-k] - direction * (self._reach(slopes[k]) + size)
-                n = onp.asarray(normal, dtype=float) / onp.linalg.norm(normal)
-                cuts.append((ends[k], n if n @ direction > 0 else -n))
-        _, _, axes, _ = pieces[0]
-        start = path[0]
-        plane = cq.Plane(origin=cq.Vector(*start), xDir=cq.Vector(*axes[0]), normal=cq.Vector(*axes[2]))
-
-        def wire(outline):
-            return cq.Wire.makePolygon([plane.toWorldCoords((u, v)) for u, v in outline], close=True)
-
-        if not isinstance(self.section, tuple) and len(pieces) == 1:  # A straight rod or tube: exact cylinders
-            height = float(onp.linalg.norm(path[-1] - path[0]))
-            ray = cq.Vector(*path[0]), cq.Vector(*axes[2])
-            solid = cq.Solid.makeCylinder(self.section / 2, height, *ray)
-            if self.inner_diameter:
-                solid = solid.cut(cq.Solid.makeCylinder(self.inner_diameter / 2, height, *ray))
-        else:
+        size = float(onp.max(onp.atleast_1d(onp.asarray(self.section, dtype=float))))
+        big = 4 * (self.length() + size)  # Longer and wider than any piece
+        out = []
+        for i, (start, length, axes, _) in enumerate(pieces):
+            along = axes[2]
+            origin = start - along * big
+            plane = cq.Plane(origin=cq.Vector(*origin), xDir=cq.Vector(*axes[0]), normal=cq.Vector(*along))
             if isinstance(self.section, tuple):
-                outer, inner = wire(self._outline()), []
+                face = cq.Face.makeFromWires(cq.Wire.makePolygon([plane.toWorldCoords((u, v)) for u, v in self._outline()], close=True))
             else:
-                normal = cq.Vector(*axes[2])
-                outer = cq.Wire.makeCircle(self.section / 2, cq.Vector(*start), normal)
-                inner = [cq.Wire.makeCircle(self.inner_diameter / 2, cq.Vector(*start), normal)] if self.inner_diameter else []
-            solid = cq.Solid.sweep(outer, inner, cq.Wire.makePolygon([cq.Vector(*p) for p in path]), transitionMode="right")
-        big = 4 * (self.length() + float(onp.sum(onp.ptp(path, axis=0))) + size)  # Larger than the piece
-        for point, inward in cuts:  # The half-space on the piece's side of each plane, as a box
-            face = cq.Face.makePlane(big, big, basePnt=cq.Vector(*point), dir=cq.Vector(*inward))  # Centered there
-            solid = solid.intersect(cq.Solid.extrudeLinear(face, cq.Vector(*(inward * big))))
+                circle = lambda d: cq.Wire.makeCircle(d / 2, cq.Vector(*origin), cq.Vector(*along))
+                face = cq.Face.makeFromWires(circle(self.section), [circle(self.inner_diameter)] if self.inner_diameter else [])
+            solid: Any = cq.Solid.extrudeLinear(face, cq.Vector(*(along * (length + 2 * big))))
+            first = self.start_normal if i == 0 and self.start_normal is not None else (along if i == 0 else pieces[i - 1][2][2] + along)
+            last = self.end_normal if i == len(pieces) - 1 and self.end_normal is not None else (
+                along if i == len(pieces) - 1 else pieces[i + 1][2][2] + along
+            )
+            for point, normal, sign in ((start, first, 1.0), (start + along * length, last, -1.0)):
+                n = onp.asarray(normal, dtype=float) / onp.linalg.norm(normal)
+                inward = sign * (n if n @ along > 0 else -n)  # Toward the piece
+                half = cq.Face.makePlane(big, big, basePnt=cq.Vector(*point), dir=cq.Vector(*inward))  # Centered there
+                solid = solid.intersect(cq.Solid.extrudeLinear(half, cq.Vector(*(inward * (length + 2 * big)))))
+            out.append(solid)
+        solid = out[0].fuse(*out[1:]).clean() if len(out) > 1 else out[0]
         solids = solid.Solids()
         return solids[0] if len(solids) == 1 else solid
 
@@ -898,7 +890,11 @@ class FormedSheet(AeroSandboxObject):
         q = onp.arange(m)
         for r in range(k - 1):
             a, b = r * m + q, r * m + (q + 1) % m
-            faces += [onp.stack([a, b + m, b], 1), onp.stack([a, a + m, b + m], 1)]
+            first, second = onp.stack([a, b + m, b], 1), onp.stack([a, a + m, b + m], 1)
+            # Each end's quad split from the first face's point here to the second face's at the next station (the end
+            # where the ring closes too), so that a neighbor sharing the end (a plank) splits it alike
+            first[-1], second[-1] = [a[-1], a[-1] + m, b[-1]], [b[-1], a[-1] + m, b[-1] + m]
+            faces += [first, second]
         fan = onp.arange(1, m - 1)
         faces += [onp.stack([0 * fan, fan, fan + 1], 1), onp.stack([0 * fan + (k - 1) * m, fan + 1 + (k - 1) * m, fan + (k - 1) * m], 1)]
         return _closed_mesh(rings.reshape(-1, 3), onp.concatenate(faces))
