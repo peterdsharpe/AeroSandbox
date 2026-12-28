@@ -614,9 +614,13 @@ def test_symmetric_wing_drawn_any_way():
         ]  # fmt: skip
 
     right = measures(draw_symmetric_wing(DRAWN_WING))
-    assert right[:3] == pytest.approx([9.080, 8.090, 0.4167], abs=1e-3)
+    assert right[:3] == pytest.approx([9.0775, 8.0875, 0.4167], abs=1e-4)
     for side, order in [(-1, 1), (1, -1), (-1, -1)]:
         assert measures(draw_symmetric_wing(DRAWN_WING, side, order)) == pytest.approx(right, rel=1e-9, abs=1e-12)
+
+    # A root drawn on the plane adds nothing, though its twist and dihedral swing its quarter chord off the plane
+    on_plane = draw_symmetric_wing([([0.0, 0.0, 0.0], 1.2, 3.0, []), *DRAWN_WING[1:]], side=-1, order=-1)
+    assert on_plane.span(include_centerline_distance=True) == on_plane.span()
 
     for cant in (90.0, 90.0 + 1e-13):  # 1e-13 degrees moves the top by a rounding in y
         rows = [([3, 0.8, 0], 0.6, 0.0, []), ([3.2, 0.8 + 1.5 * np.cosd(cant), 1.5 * np.sind(cant)], 0.4, 0.0, [])]
