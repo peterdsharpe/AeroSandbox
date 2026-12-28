@@ -479,6 +479,11 @@ class _Contraction(cas.Callback):
             if getattr(model, "sparse", False):
                 rows = tensors[4]
                 n_rows = len(rows)
+        if n_rows == 0:  # Then all results are 0
+            for buffer in res:
+                if buffer is not None:
+                    np.frombuffer(buffer)[:] = 0
+            return 0
 
         def read(i, *shape, size=n_in):
             """Input i as [row, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""

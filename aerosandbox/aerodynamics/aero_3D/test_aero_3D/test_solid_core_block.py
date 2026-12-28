@@ -57,6 +57,11 @@ def pairs(x):
     return cas.vec(cas.MX(factors))
 
 
+def slopes(x):
+    """The changes of the factors along a direction, as a stability derivative contains them."""
+    return cas.jtimes(cas.veccat(one_radius(x)), x, cas.DM(onp.linspace(1, 2, x.numel())))
+
+
 def use_formula(monkeypatch):
     """Make the factor a formula in optimizations, too, as it was."""
     monkeypatch.setattr(
@@ -68,6 +73,7 @@ CASES = {
     one_radius: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
     several_radii: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3), [0.4]]),
     pairs: onp.concatenate([Q, [0.09, 0.3, 0.6]]),
+    slopes: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
 }
 
 
@@ -115,6 +121,15 @@ def test_rows_only(monkeypatch, get_factors):
         onp.testing.assert_array_equal(result, expected)
     _block.forget_runs()
 
+
+def test_no_point_in_a_core(monkeypatch):
+    """With no point inside a core, the derivatives, of the slopes too, are those of the formula: exactly 0."""
+    x = onp.concatenate([onp.resize([0.0, 3.0, 1.0, 1 - EDGE * 0.999], len(Q)) * 0.3**2, onp.full(len(Q), 0.3)])
+    results, _ = differentiate(slopes, x)
+    use_formula(monkeypatch)
+    for result, expected in zip(results, differentiate(slopes, x)[0]):
+        onp.testing.assert_array_equal(result, expected)
+    assert not onp.any(results[1])
 
 def test_tail_in_the_cores(monkeypatch):
     """A tail whose control points lie in the cores of the wing's trailing legs: the optimum of the formula."""
