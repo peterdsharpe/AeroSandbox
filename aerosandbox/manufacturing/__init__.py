@@ -77,3 +77,7 @@ __all__ += ["jigs", "IncidenceGauge", "Jigs"]
 from aerosandbox.manufacturing.checks import CHECKS, Finding, Findings, check
 
 __all__ += ["CHECKS", "Finding", "Findings", "check"]
+
+from aerosandbox.manufacturing.outputs.cut_files import NestedPart, StockSheet, nest, write_dxf, write_svg
+
+__all__ += ["NestedPart", "StockSheet", "nest", "write_dxf", "write_svg"]

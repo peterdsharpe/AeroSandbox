@@ -404,6 +404,7 @@ _NOT_OBJECTS = {
     "Jigs",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",
+    "NestedPart",  # A part on a sheet of `mfg.nest()`, made again from the airplane
     "NoValueYet",
     "Node",
     "Operation",
@@ -413,6 +414,7 @@ _NOT_OBJECTS = {
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "Problem",
     "Sheet",
+    "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
     "ThickenedEdge",  # In an OuterSurface
     "ThreeView",
     "Timer",

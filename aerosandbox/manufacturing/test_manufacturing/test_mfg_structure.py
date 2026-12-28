@@ -194,7 +194,7 @@ def test_structure_formed_skin_unrolls_to_its_area():
     wing = _wing(asb.Airfoil("naca2412"), sweep_deg=10, chords=(0.25, 0.12))  # Tapered, not twisted: developable
     wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)])]
     sheets = [v for v in asb.Airplane(parts=[wing]).volumes if v.group in ("skin", "film")]
-    assert len(sheets) == 4
+    assert len(sheets) == 8  # Each half's film, and its D-box (0.62 c = 155 mm wide at the root) in three planks
     for v in sheets:
         assert v.shape.area() == pytest.approx(v.shape.surface_area(), rel=1e-9)
         assert v.stock is not None
@@ -540,3 +540,83 @@ def test_structure_offsets_vectorized_and_insets_once(monkeypatch):
         build.on_cover(station, "lower", x)
     build.inner_polygon(station)
     assert calls == []
+
+
+def _glider(dbox_stock=THIN):
+    """A glider's wing of 0.2 m root and 0.12 m tip chord, 0.75 m semispan, 13 ribs, a web and a D-box (0 to 30%)."""
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(stations=onp.linspace(0, 1, 13), stock=BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(BALSA),
+        mfg.Skin(dbox_stock, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = _wing(asb.Airfoil("sd7037"), chords=(0.2, 0.12), span=0.75)
+    wing.parts = [structure]
+    return asb.Airplane(parts=[wing]).volumes
+
+
+def test_structure_webs_per_rib_bay_and_wide_covers_in_planks():
+    """Webs fit between neighboring ribs; a D-box wider than its 3 in sheets comes in spanwise planks that cover it."""
+    volumes = _glider()
+    stations = onp.linspace(0, 1, 13)
+    webs = [v for v in volumes if v.group == "shear_web"][::2]  # Each half's, not their mirror images
+    assert len(webs) == len(stations) - 1
+    ends = sorted({round(float(y) / 0.75, 12) for v in webs for y in v.shape.sections[:, :, 1].ravel()})
+    assert onp.allclose(ends, stations, rtol=0, atol=1e-12)  # Each between two ribs (a straight wing: y on a station)
+    # The D-box, 0.62 c round the nose (124 mm at the root), in planks no wider than a 76.2 mm sheet less 2 mm
+    skins = [v for v in volumes if v.group == "skin"]
+    assert [v.name for v in skins[::2]][:2] == ["skin 1.1 plank 1", "skin 1.1 plank 2"]  # Each followed by its twin
+    for v in skins:
+        assert v.stock is not None and v.stock.grain == "length"
+        assert v.shape.grain_deg == 0  # Along the span
+    for sheet in mfg.nest(volumes, THIN):  # They nest, each grain along its sheet
+        for part in sheet.parts:
+            assert abs(part.grain[1]) < 1e-12 * onp.linalg.norm(part.grain)
+            assert onp.ptp(part.outline[:, 1]) <= 0.0762 - 2e-3 + 1e-12
+    mfg.nest(volumes, BALSA)  # Ribs and webs (the web's grain across the span) nest on 3 in sheets
+    # The same D-box from one wide sheet: one part, which the planks cover exactly, of the same mass
+    wide = mfg.Stock("balsa 1/32, wide", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.5), grain="length")
+    whole = [v for v in _glider(wide) if v.group == "skin"]
+    assert [v.name for v in whole] == ["skin 1.1", "skin 1.1"]
+    planks = skins[::2]
+    joined = onp.concatenate([planks[0].shape.sections] + [p.shape.sections[:, 1:] for p in planks[1:]], axis=1)
+    assert onp.array_equal(joined, whole[0].shape.sections)  # Along its rulings, seams shared
+    mass = sum(v.mass_properties().mass for v in skins)
+    assert mass == pytest.approx(sum(v.mass_properties().mass for v in whole), rel=1e-12)
+    assert sum(v.shape.area() for v in planks) == pytest.approx(whole[0].shape.surface_area(), rel=1e-12)
+
+
+def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():
+    """With dihedral, the root rib's outer face lies on the plane of symmetry, never across it."""
+    for airfoil, dihedral in [(HEXAGON, 0.05), (asb.Airfoil("sd7037"), 0.04)]:
+        wing = _wing(airfoil, chords=(0.2, 0.12), dihedral=dihedral, span=0.75)
+        wing.parts = [mfg.WingStructure(items=[mfg.Ribs([0, 0.5, 1], BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
+        volumes = asb.Airplane(parts=[wing]).volumes
+        root = next(v for v in volumes if v.group == "rib")
+        y = root.mesh()[0][:, 1]
+        assert y.min() >= -1e-12 and y.min() == pytest.approx(0, abs=1e-12)
+        assert y.max() == pytest.approx(_size(BALSA, "thickness"), abs=1e-12)  # In the plane of symmetry
+        mirror = next(v for v in volumes if v.group == "rib" and v is not root)
+        assert mirror.mesh()[0][:, 1].max() <= 1e-12
+
+
+@pytest.mark.parametrize("case", ["V-tail", "winglet"])
+def test_structure_ribs_and_skins_lie_inside_end_planes_and_kinks(case):
+    """Each rib's and skin's faces lie inside the surface to 1e-5 m: the end ribs parallel to the end planes (a V-tail's
+    root at 35 degrees of dihedral, its tip), and the skins where two panels meet at a kink (a winglet canted 76 deg)."""
+    items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(THIN),
+             mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)]  # fmt: skip
+    naca = asb.Airfoil("naca0010" if case == "V-tail" else "naca2412")
+    if case == "V-tail":
+        tips = [([0.06, 0.2 * onp.cos(onp.radians(35)), 0.2 * onp.sin(onp.radians(35))], 0.08)]
+    else:
+        tips = [([0.03, 0.5, 0.02], 0.14), ([0.09, 0.52, 0.1], 0.07)]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[mfg.WingStructure(items=items)], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=naca) for xyz, chord in [([0, 0, 0], 0.12 if case == "V-tail" else 0.2), *tips]
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    placed = airplane.wings[0]
+    volumes = [v for v in airplane.volumes if v.group in ("rib", "skin", "film")]
+    assert {v.group for v in volumes} == {"rib", "skin", "film"}
+    for volume in volumes:
+        assert onp.max(placed.signed_distance(volume.mesh()[0])) <= 1e-5, volume.name
+    root, twin = [v for v in volumes if v.group == "rib"][:2]  # The root rib and its mirror image meet at y = 0
+    assert root.mesh()[0][:, 1].min() >= -1e-12 and twin.mesh()[0][:, 1].max() <= 1e-12

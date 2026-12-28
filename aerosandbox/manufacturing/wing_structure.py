@@ -44,6 +44,8 @@ _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a r
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 _HOLE_POINTS = 32  # Points of a round hole's polygon, which contains the circle
+_PLANK_ALLOWANCE = 2e-3  # [m] Planks of a cover are this much narrower than their sheets: 1 mm at each edge, for the
+# margins of a cut file (`mfg.nest(margin=)`, by default its gap, 0.5 mm) (judged)
 
 # Groups of parts that are meant to touch (glue lines), for the checks of interference
 TOUCHING = (
@@ -115,7 +117,8 @@ class Ribs(AeroSandboxObject):
     ----------
     stations : array-like
         The span fractions (see `Wing.section_at()`). A rib at 0 or 1 (in the section's plane) moves in by half its
-        thickness, so that its face lies on the wing's end plane.
+        thickness, so that its face lies on the wing's end plane. An end rib lies parallel to the end plane, also
+        with dihedral; at a root where a symmetric wing's halves meet, that plane is the plane of symmetry.
     stock : Stock
         A sheet.
     plane : str | array-like
@@ -228,7 +231,8 @@ class ShearWeb(AeroSandboxObject):
     """
     A shear web between the first `SparCap`'s upper and lower stacks (their inner faces), of sheet `stock`, its grain at
     `grain_deg` from the span; it cuts each rib into a nose and a tail. A `FormedSheet` between each two stations where
-    the wing or the stacks change.
+    the wing or the stacks change, and between neighboring ribs: a piece per rib bay, as builders fit them, so that a web
+    with its grain across the span (the default) comes from a sheet as sold.
     """
 
     def __init__(self, stock: "Stock", between: str = "caps", grain_deg: float = 90.0):
@@ -244,6 +248,9 @@ class Skin(AeroSandboxObject):
     A sheet over the stretch `chord` (fractions of the chord) of the outline, on the upper, the lower or both sides: a
     D-box (`chord=(0, 0.3)`, both sides, around the nose) or a full skin. A `FormedSheet` in each bay between the wing's
     cross-sections (and a control surface's ends), formed to its mid-surface; the ribs move in under it only there.
+    A cover wider than its stock's sheets as sold (`stock.sold_as`, less 2 mm for the cut file's margins) is cut along
+    its rulings into spanwise planks, edge-glued, as few as fit and as even as they go: each its own part, such as
+    "skin 1.1 plank 2", with an exact flat pattern.
     """
 
     _group = "skin"
@@ -478,13 +485,17 @@ class _Station:
         self.normal = self.axes[:, 1]  # Of the section's plane
         # The rulings at each point, and the factor 1 / cos(angle between the plane and the skin) of each edge
         a, b = (self._3d(onp.asarray(p.coordinates, dtype=float)[self._kept], f) for p, f in beside)
-        rulings = b - a
         here = self.to_3d(self.points)
         edges = onp.roll(here, -1, axis=0) - here
-        skin = onp.cross(edges, (rulings + onp.roll(rulings, -1, axis=0)) / 2)
-        size = onp.linalg.norm(skin, axis=1)
-        cosine = onp.sqrt(onp.clip(1 - (skin @ self.normal / onp.where(size == 0, 1, size)) ** 2, 1e-12, 1))
-        self.factor = onp.where(size == 0, 1.0, 1 / cosine)
+
+        def factor(rulings):
+            skin = onp.cross(edges, (rulings + onp.roll(rulings, -1, axis=0)) / 2)
+            size = onp.linalg.norm(skin, axis=1)
+            cosine = onp.sqrt(onp.clip(1 - (skin @ self.normal / onp.where(size == 0, 1, size)) ** 2, 1e-12, 1))
+            return onp.where(size == 0, 1.0, 1 / cosine)
+
+        # Of the skin on each side: they differ at a kink between two panels, where each panel's skin ends
+        self.factor = onp.maximum(factor(here - a), factor(b - here))
 
     def side(self, side: str) -> tuple[onp.ndarray, onp.ndarray]:
         """The points (n, 2) of a side of the outline and their x/c, from the leading to the trailing edge."""
@@ -547,6 +558,51 @@ class _Station:
         i_le = int(onp.argmin(xc))
         sides = onp.array(["upper"] * i_le + ["lower"] * (len(xc) - 1 - i_le) + ["lower" if self.closed else ""])
         return onp.array(points), xc, sides, onp.array(edge_of)
+
+
+def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[onp.ndarray]:
+    """
+    A cover's mid-surface between two stations (2, n, 3), cut along its rulings into spanwise planks, each its own
+    sections (2, m, 3), neighbors sharing the ruling of their seam: as few as fit across the grain (at `grain_deg` from
+    the span) in the width of the stock's sheets as sold less `_PLANK_ALLOWANCE`, and as even as they go (the widest as
+    narrow as it can be). One plank, the whole, if it fits, or if the stock has no sheet size. A plank of one strip
+    between two rulings that is still wider is kept (the cut files say so).
+    """
+    from aerosandbox.geometry.part_shapes import FormedSheet
+
+    size = stock.sold_as
+    if not isinstance(size, (tuple, list)) or len(size) != 2:
+        return [sections]
+    n = sections.shape[1]
+    flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, n, 2)  # Each plank's own pattern is a rigid copy of its part
+
+    def widths(i: int) -> onp.ndarray:
+        """Across the grain, of the planks from ruling i to each ruling after it (and itself)."""
+        span = (flat[1, i] - flat[0, i]) / onp.linalg.norm(flat[1, i] - flat[0, i])  # Its own pattern's u axis
+        g = onp.radians(grain_deg)
+        across = onp.array([-span[1], span[0]]) * onp.cos(g) - span * onp.sin(g)
+        projected = flat[:, i:] @ across
+        return onp.maximum.accumulate(projected.max(axis=0)) - onp.minimum.accumulate(projected.min(axis=0))
+
+    def seams(limit: float) -> list[int]:
+        out = [0]
+        while out[-1] < n - 1:
+            fits = onp.flatnonzero(widths(out[-1]) <= limit)
+            out.append(out[-1] + max(int(fits[-1]) if len(fits) else 0, 1))
+        return out
+
+    limit = float(size[1]) - _PLANK_ALLOWANCE
+    found = seams(limit)
+    if len(found) > 2:  # Even: the least limit that needs no more planks
+        low = 0.0
+        for _ in range(50):
+            middle = (low + limit) / 2
+            if len(seams(middle)) == len(found):
+                limit = middle
+            else:
+                low = middle
+        found = seams(limit)
+    return [sections[:, a : b + 1] for a, b in zip(found[:-1], found[1:])]
 
 
 def _signed_area(points: onp.ndarray) -> float:
@@ -764,7 +820,7 @@ class _Build:
 
         for w, web in enumerate(self.webs):
             cap = self.caps[0]
-            fractions = self._paths(1.0, self._stack_ends())
+            fractions = self._paths(1.0, [*self._stack_ends(), *(f for ribs in self.ribs for f in ribs.stations)])
             for j, (a, b) in enumerate(zip(fractions[:-1], fractions[1:])):
                 sections = []
                 for f in (a, b):
@@ -794,14 +850,17 @@ class _Build:
                 for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b)):
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     sections = [self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)]
-                    shape = FormedSheet(onp.array(sections), _size(cover.stock, "thickness"), grain_deg=cover.grain_deg)
-                    volume = self.Volume(
-                        name=f"{'' if not moves else found[0].name + ' '}{cover._group} {c + 1}.{j + 1}{name}",
-                        shape=shape,
-                        stock=cover.stock,
-                        group=cover._group,
-                    )
-                    (moving[found[0].name] if moves else groups.setdefault(group, [])).append(volume)
+                    planks = _planks(onp.array(sections), cover.stock, cover.grain_deg)
+                    for p, plank in enumerate(planks):
+                        shape = FormedSheet(plank, _size(cover.stock, "thickness"), grain_deg=cover.grain_deg)
+                        volume = self.Volume(
+                            name=f"{'' if not moves else found[0].name + ' '}{cover._group} {c + 1}.{j + 1}{name}"
+                            + (f" plank {p + 1}" if len(planks) > 1 else ""),
+                            shape=shape,
+                            stock=cover.stock,
+                            group=cover._group,
+                        )
+                        (moving[found[0].name] if moves else groups.setdefault(group, [])).append(volume)
 
     def _stretches(self, cover, found, bay):
         """The stretches of a cover in a bay: (name, kind "upper" / "lower" / "wrap", x0, x1, whether it moves)."""
@@ -916,10 +975,15 @@ class _Build:
         for item in self.ribs:
             for r, f in enumerate(item.stations):
                 plane = None
-                if not (isinstance(item.plane, str) and item.plane == "section"):
-                    normal = onp.array([0.0, 1.0, 0.0]) if isinstance(item.plane, str) else onp.asarray(item.plane, dtype=float)
-                    if isinstance(item.plane, str) and item.plane != "flight":
-                        raise ValueError(f'`plane` must be "section", "flight" or a normal, not {item.plane!r}.')
+                kind = item.plane
+                if isinstance(kind, str) and kind == "section" and (f <= 0 or f >= 1):
+                    # An end rib: parallel to the end plane, its face on it (at a root where the halves meet, the plane
+                    # of symmetry), so that it stays inside the wing, and off its mirror image, also with dihedral
+                    kind = self.station(min(max(f, 0.0), 1.0)).normal
+                if not (isinstance(kind, str) and kind == "section"):
+                    normal = onp.array([0.0, 1.0, 0.0]) if isinstance(kind, str) else onp.asarray(kind, dtype=float)
+                    if isinstance(kind, str) and kind != "flight":
+                        raise ValueError(f'`plane` must be "section", "flight" or a normal, not {kind!r}.')
                     middle = self.station(f)
                     normal = normal / onp.linalg.norm(normal)
                     normal = normal if normal @ middle.normal >= 0 else -normal  # Toward the span

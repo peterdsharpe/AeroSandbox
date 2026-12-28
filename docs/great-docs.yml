@@ -638,6 +638,11 @@ reference:
         - manufacturing.CHECKS
         - manufacturing.Stock
         - manufacturing.STOCKS
+        - manufacturing.nest
+        - manufacturing.StockSheet
+        - manufacturing.NestedPart
+        - manufacturing.write_svg
+        - manufacturing.write_dxf
 
     - title: aerosandbox.numpy
       desc: >-
