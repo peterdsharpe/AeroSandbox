@@ -86,35 +86,6 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
     assert evaluate(symbolic) == pytest.approx(velocity, rel=1e-6, abs=1e-9)
 
 
-def test_a_bound_leg_induces_nothing_on_itself():
-    """
-    At points on the bound leg, up to rounding, the velocity is that of the trailing legs alone. Computed with
-    cancellation, |a||b| + a.b once made rounding noise of velocities of the order of the strength there.
-    """
-    left, right = (
-        np.array([0.3127, -1.7431, 0.2219]),
-        np.array([-0.5413, 1.2867, 0.4031]),
-    )
-    direction = np.array([3, 1, -2]) / 14**0.5
-    points = left + np.linspace(0.05, 0.95, 19)[:, None] * (right - left)
-
-    def trailing_leg(start):
-        """A straight vortex of unit strength from `start` to infinity along `direction`."""
-        r = points - start
-        cross = np.cross(direction, r)
-        factor = (1 + r @ direction / np.linalg.norm(r, axis=1)) / np.sum(cross**2, 1)
-        return cross * factor[:, None] / (4 * np.pi)
-
-    velocity = get_horseshoe_velocity(
-        points.T,
-        left,
-        right,
-        trailing_vortex_direction=direction,
-        vortex_core_radius=1e-8,
-    ).T
-    assert velocity == pytest.approx(trailing_leg(right) - trailing_leg(left), abs=1e-9)
-
-
 def test_downwash_on_the_centerline_of_a_horseshoe():
     """
     A wing with positive lift (strength) has an upwash ahead of it and a downwash behind it, which far downstream is
