@@ -174,3 +174,10 @@ def test_memory(monkeypatch):
     assert 0 < len(runs.results) < 20
     assert kept <= _block.MEMORY
     _block.forget_runs()
+
+
+def test_is_in_optimization():
+    """Only inputs with symbols of an `Opti` become blocks: not numbers, nor the user's own graphs."""
+    assert _block.is_in_optimization([cas.Opti().variable() * 2, 1.0])
+    assert not _block.is_in_optimization([cas.MX.sym("x"), cas.DM(1)])
+    assert not _block.is_in_optimization([1.0, onp.ones(3)])

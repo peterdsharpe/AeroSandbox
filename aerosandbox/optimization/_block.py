@@ -29,6 +29,7 @@ A model is hashable, and has:
 import functools
 import itertools
 import math
+import re
 import threading
 import weakref
 
@@ -172,6 +173,18 @@ def has_callbacks(expression: cas.MX) -> bool:
     """Return whether an expression contains functions of Python, such as blocks, which CasADi cannot compile."""
     f = cas.Function("f", cas.symvar(expression), [expression])
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
+
+
+def is_in_optimization(inputs: list) -> bool:
+    """
+    Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`: only then do models
+    become blocks. Other graphs of CasADi keep the models' formulas, so that users can still expand their own functions
+    to SX, generate C code from them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
+    """
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    return bool(expressions) and any(
+        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
+    )
 
 
 def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
