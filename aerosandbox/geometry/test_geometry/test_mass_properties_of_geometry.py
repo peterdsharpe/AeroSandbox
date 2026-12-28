@@ -309,6 +309,28 @@ def test_airfoils_with_vertical_edges_joined_to_another(name):
         assert asb.Airfoil("joined", np.array(outline)).area() == pytest.approx(airfoil.area(), rel=1e-12)
 
 
+@pytest.mark.parametrize("hooked_first", [True, False])
+def test_airfoil_whose_x_steps_back_joined_to_another(hooked_first):
+    """
+    Where an airfoil's x/c steps back near its nose, the other airfoil's points at that x/c lie on its own outline (they
+    stuck out by 8e-5 of the chord), and each keeps its own outline.
+    """
+    hook = asb.Airfoil("naca0012").coordinates.copy()
+    le = int(np.argmin(hook[:, 0]))
+    hook[le - 4, 0] = hook[le - 2, 0] * 0.5
+    airfoils = [asb.Airfoil("hooked", hook), asb.Airfoil("naca2412").repanel(400)]
+    if not hooked_first:
+        airfoils = airfoils[::-1]
+    wing = make_wing(*(([0.05 * i, 0.5 * i, 0], 1 - 0.1 * i, 0, a) for i, a in enumerate(airfoils)))
+    for airfoil, outline in zip(airfoils, wing._outline_coordinates()):
+        own, outline = np.asarray(airfoil.coordinates), np.asarray(outline)
+        a, ab = own, np.roll(own, -1, axis=0) - own  # The segments of its own outline, closed
+        t = np.clip(np.sum((outline[:, None] - a) * ab, axis=-1) / np.maximum(np.sum(ab**2, axis=-1), 1e-300), 0, 1)
+        distances = np.linalg.norm(outline[:, None] - (a + t[..., None] * ab), axis=-1).min(axis=1)
+        assert np.max(distances) < 1e-12
+        assert asb.Airfoil("joined", outline).area() == pytest.approx(airfoil.area(), rel=1e-12)
+
+
 def test_thin_airfoil_has_a_mass():
     """The check for a mass of zero compares with the scale of the terms that cancel, not with the volume's."""
     thin = asb.Airfoil("thin", np.array([[1, 0], [0.5, 5e-7], [0, 0], [0.5, -5e-7]]))

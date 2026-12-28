@@ -985,8 +985,11 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         float | np.ndarray
-            The computed volume, as `mass_properties(density=1).mass`: of a straight loft, that of its skin
-            (`mesh_body()`, `closed_surface()`), exactly. Of a smooth loft, where it curves, that of its curved
+            The computed volume, as `mass_properties(density=1).mass`: of a straight loft, exactly that of the loft of
+            the airfoils' own points, with straight lines between them (joined at the union of their x/c, see
+            `_outline_coordinates()`). `mesh_body()` and `closed_surface()` draw the airfoils at their own resolution
+            (`chordwise_resolution`, `size`), and `signed_distance()` follows the splines through their points: the
+            volume of `mesh_body()`'s mesh at its defaults is 1.3e-3 less on a wing of naca2412 airfoils. Of a smooth loft, where it curves, that of its curved
             surface, which `signed_distance()` describes (to rounding; see `_moments_of_curve()`), not that of the 4
             straight pieces per section that `mesh_body()` draws (6e-4 less on a winglet of 4 cross-sections).
         """
@@ -3354,7 +3357,7 @@ def _join_plan(*values) -> tuple:
         for d in range(len(distinct)):
             first = next(k for k in range(len(sides)) if counts[k][d])
             for j in range(int(max(c[d] for c in counts))):
-                sources.append((first, int(starts[first][d] + min(j, counts[first][d] - 1))))
+                sources.append((first, int(starts[first][d])))  # Where its running maximum reaches this x/c
                 for k, v in enumerate(sides):
                     start, count = int(starts[k][d]), int(counts[k][d])
                     own = start + min(j, count - 1) if count else 0 if start == 0 else len(v) - 1 if start == len(v) else -1
