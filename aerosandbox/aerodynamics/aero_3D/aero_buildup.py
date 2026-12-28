@@ -1510,13 +1510,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             added = of_strips(added_velocities)
             added_at_three_quarter_chord = of_strips(field[n : 2 * n] - added_velocities)
             added_across_legs = of_strips(field[3 * n :] - field[2 * n : 3 * n])
-            freestream_direction = of_points(
-                _stack_vector(
-                    op_point.convert_axes(
-                        -1, 0, 0, from_axes="wind", to_axes="geometry"
-                    )
-                )
-            )
+            # As the strips' drag direction below, so that with a field of zero their wakes' turns are 0, bit for bit
+            freestream_direction = of_points(velocity_g) / of_points(length(velocity_g))[:, None]
             onset_speed, onset_direction = _onset_flow(
                 of_points(np.reshape(op_point.velocity, -1)),
                 [freestream_direction[:, i] for i in range(3)],
