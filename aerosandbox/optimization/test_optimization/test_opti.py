@@ -1298,6 +1298,13 @@ def test_derivative_of_several_quantities(axis, method):
         )
 
 
+def get_n_rows(opti) -> int:
+    """The number of constraints that IPOPT sees, besides the bounds of the variables."""
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    return engine._solver.size1_in("lbg")
+
+
 def make_problem_with_bounds():
     """Bounds of every kind that IPOPT gets as bounds of the variables, and three constraints that stay rows."""
     opti = asb.Opti()
@@ -1324,7 +1331,7 @@ def test_simple_bounds_go_to_ipopt():
     for detect_simple_bounds in (False, True):
         opti, x, y, constraints, duals = make_problem_with_bounds()
         sol = opti.solve(verbose=False, detect_simple_bounds=detect_simple_bounds)
-        assert opti._engine._solver.size1_in("lbg") == (13 if not detect_simple_bounds else 3)
+        assert get_n_rows(opti) == (13 if not detect_simple_bounds else 3)
         for c, d in zip(constraints, duals):
             assert np.all(sol(opti.dual(c)) == sol(d))
         results.append([sol(x), sol(y), *(sol(d) for d in duals), sol(opti.lam_g)])
@@ -1336,11 +1343,11 @@ def test_simple_bounds_go_to_ipopt():
 def test_simple_bounds_in_a_callback_and_a_warm_start():
     opti, x, y, constraints, duals = make_problem_with_bounds()
     values = []
-    sol = opti.solve(verbose=False, callback=lambda i: values.append(opti.debug(duals[2])))
+    sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.debug(duals[2])))
     assert len(values) == sol.stats()["iter_count"] + 1
     assert values[-1] == sol(duals[2]) == pytest.approx(1, abs=1e-7)
     opti.set_initial_from_sol(sol, initialize_duals=True)
-    again = opti.solve(verbose=False)
+    again = opti.solve(verbose=False, detect_simple_bounds=True)
     assert again(duals[2]) == pytest.approx(1, abs=1e-7)
     assert again.stats()["iter_count"] < sol.stats()["iter_count"]
 
@@ -1353,7 +1360,7 @@ def test_simple_bounds_that_meet_or_cross_stay_constraints(upper):
     opti.minimize(np.sum(x**2))
     if upper < 1:
         with pytest.raises(RuntimeError, match="Solver failed"):
-            opti.solve(verbose=False)
+            opti.solve(verbose=False, detect_simple_bounds=True)
     else:
-        assert opti.solve(verbose=False)(x) == pytest.approx([1, 1])
-    assert opti._engine._solver.size1_in("lbg") == 2  # Those of x[0]
+        assert opti.solve(verbose=False, detect_simple_bounds=True)(x) == pytest.approx([1, 1])
+    assert get_n_rows(opti) == 2  # Those of x[0]

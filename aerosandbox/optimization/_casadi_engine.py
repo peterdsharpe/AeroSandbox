@@ -1269,7 +1269,7 @@ def _is_linear(column: cas.MX, variables: set[int], n_steps: int = 100) -> bool:
                 if None in parts or (e.op() == cas.OP_MUL and 0 not in parts) or (e.op() == cas.OP_DIV and parts[1] != 0):
                     kinds[key] = None
                 else:
-                    kinds[key] = max(parts, default=0)
+                    kinds[key] = int(1 in parts)
         return kinds[key]
 
     return kind(column) == 1
@@ -1465,7 +1465,7 @@ class CasadiEngine(Engine):
         verbose: bool = False,
         warm_start_duals: bool = False,
         jit: bool = False,
-        detect_simple_bounds: bool = True,
+        detect_simple_bounds: bool = False,
         expand: bool = False,
         options: dict | None = None,
     ):

@@ -1701,7 +1701,7 @@ class Opti:
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
-        detect_simple_bounds: bool = True,
+        detect_simple_bounds: bool = False,
         expand: bool = False,  # TODO document
         options: dict | None = None,  # TODO document
         behavior_on_failure: Literal["raise", "return_last"] = "raise",
