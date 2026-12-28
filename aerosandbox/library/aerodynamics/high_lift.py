@@ -166,18 +166,22 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     dy_points, ln_Re_points = (onp.asarray(points, float) for points in _REYNOLDS_POINTS)
     slopes, slopes_by_dy = _reynolds_chart_slopes()
     low, high = dy_points[0], dy_points[-1]
-    is_low, is_high = dy <= low, dy >= high
-    dy_in_chart = np.where(is_low, low, np.where(is_high, high, dy))
-    _, below, _, _ = _level(np.where(is_low, low - dy, 0), low, dy_points[1] - low)
-    _, above, _, _ = _level(np.where(is_high, dy - high, 0), high, high - dy_points[-2])
+    if np.is_number(dy) and onp.all((onp.asarray(dy) >= low) & (onp.asarray(dy) <= high)):
+        dy_in_chart, below, above = np.clip(dy, low, high), 0, 0  # Inside, with numbers: as the plain chart
+    else:
+        is_low, is_high = dy <= low, dy >= high
+        dy_in_chart = np.where(is_low, low, np.where(is_high, high, dy))
+        _, below, _, _ = _level(np.where(is_low, low - dy, 0), low, dy_points[1] - low)
+        _, above, _, _ = _level(np.where(is_high, dy - high, 0), high, high - dy_points[-2])
     columns = range(len(ln_Re_points))
     # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
     at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, dy * onp.ones(len(columns)), ln_Re_points)
     values = [at_points[k] for k in columns]
     derivatives = [
-        _hermite(dy_in_chart, dy_points, list(slopes[:, k]), list(slopes_by_dy[:, k]))
-        - slopes_by_dy[0, k] * below
-        + slopes_by_dy[-1, k] * above
+        _plus(
+            _hermite(dy_in_chart, dy_points, list(slopes[:, k]), list(slopes_by_dy[:, k])),
+            _plus(_times(-slopes_by_dy[0, k], below), _times(slopes_by_dy[-1, k], above)),
+        )
         for k in columns
     ]
     ln_Re = np.log(Re)
@@ -438,8 +442,9 @@ def _toward(value: float) -> _Continuation:
 
 def _times(p: Vectorizable, q: Vectorizable) -> Vectorizable:
     """p q, leaving out factors that are the number 1 or 0, so that an optimization gets no steps for them."""
-    if isinstance(p, int) or isinstance(q, int):
-        return 0 if (isinstance(p, int) and p == 0) or (isinstance(q, int) and q == 0) else q if isinstance(p, int) else p
+    for one, other in ((p, q), (q, p)):
+        if isinstance(one, int) and one in (0, 1):
+            return other if one == 1 else 0
     return p * q
 
 
@@ -485,6 +490,13 @@ def _look_up(
     values = onp.asarray(values, float)
     if beyond is None:
         beyond = ((_level, _level),) * len(points)
+    if all(
+        np.is_number(x_i) and onp.all((onp.asarray(x_i) >= axis[0]) & (onp.asarray(x_i) <= axis[-1]))
+        for x_i, axis in zip(x, points)
+    ):  # Numbers inside the chart: no continuation, the same steps as the plain spline
+        xi = np.concatenate([np.reshape(x_i * np.ones(n), (-1, 1)) for x_i in x], axis=1)
+        result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
+        return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
 
     terms: dict[tuple[int, ...], Vectorizable] = {(): 1}  # Coefficients of the derivatives along these axes
     constant: Vectorizable = 0
@@ -502,6 +514,23 @@ def _look_up(
         # the two sides' weights combine without a switch.
         if lower is _linear and upper is _linear:
             a, b, c = 1, x_i - at_edge, 0
+        elif lower in (_linear, _level) and upper in (_linear, _level):
+            # One continuation, with the side's sign and interval picked first: r - r^2 / 2h, r = min(u, h), with h
+            # infinite for a straight continuation
+            intervals = [
+                onp.inf if side is _linear else float(interval)
+                for side, interval in ((lower, axis[1] - axis[0]), (upper, axis[-1] - axis[-2]))
+            ]
+            sign = np.where(is_low, -1.0, 1.0)
+            r = sign * (x_i - at_edge)
+            if intervals[0] == intervals[1]:
+                h = intervals[0]
+            else:
+                h = np.where(is_low, intervals[0], intervals[1])
+            if not (isinstance(h, float) and onp.isinf(h)):
+                r = np.fmin(r, h)
+                r = r - r**2 * (0.5 / h if isinstance(h, float) else np.where(is_low, *(0.5 / i for i in intervals)))
+            a, b, c = 1, sign * r, 0
         else:
             (a0, b0, c0, v0), (a1, b1, c1, v1) = (
                 continuation(u, edge, interval)
