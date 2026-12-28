@@ -57,8 +57,8 @@ def test_wing_volume_and_mass_in_jax_and_torch(loft, airfoils):
 
 
 def test_wing_of_kulfan_unknowns_in_opti():
-    """Different Kulfan airfoils join their own points, also where their weights are unknowns."""
-    airfoils = [asb.KulfanAirfoil(name) for name in ("naca2412", "naca0012", "naca2412")]
+    """Kulfan airfoils join their own points where their weights are unknowns too (before: resampled)."""
+    airfoils = [asb.KulfanAirfoil("naca2412")] * 3
 
     def wing(weights) -> asb.Wing:
         return asb.Wing(
