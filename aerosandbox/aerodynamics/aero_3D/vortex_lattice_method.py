@@ -2,14 +2,16 @@ from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches
-from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.common import _Default, _runs_on_batches
+from aerosandbox.geometry import Airplane, Wing, WingXSec
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _add_velocities,
     _add_velocity_field,
     _components,
     _compute_chordwise_leg_loads,
@@ -36,6 +38,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from itertools import pairwise
 from typing import Any, Callable
 import warnings
+import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 
@@ -82,7 +85,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     results are too optimistic. Supersonic flow raises an error.
 
     Control surface deflections tilt the normal vectors of the affected panels about the hinge
-    line, as in AVL; the vortex lattice itself stays undeflected.
+    line, as in AVL; the vortex lattice itself stays undeflected. One node of the chordwise spacing moves onto each hinge
+    line, deflected or not, so that the results change smoothly as a hinge moves.
 
     Examples
     --------
@@ -110,6 +114,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     ground_effect_height = None
     free_surface_height = None
     include_profile_drag = False
+
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
     def __init__(
         self,
@@ -246,10 +253,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             default, there is none.
         """
         super().__init__()
-
-        ### Set defaults
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         ### Initialize
         self.airplane = airplane
@@ -402,10 +405,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         middle_right_vertices = []
         is_trailing_edge = []
         control_surface_deflections = []
+        strip_nodes = []  # The chordwise nodes of each strip, as fractions of its chord
         leading_edge_vertices, trailing_edge_vertices = {}, {}  # Of the strips
         for edge in ("left", "right"):
             leading_edge_vertices[edge], trailing_edge_vertices[edge] = [], []
         self._panels_per_strip = self.chordwise_resolution
+        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
 
         for i, wing in enumerate(self.airplane.wings):
             if self.spanwise_resolution > 1:
@@ -424,25 +429,35 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             trailing_edge_vertices["right"].append(points[faces[:, 2], :])
             leading_edge_vertices["right"].append(points[faces[:, 3], :])
 
-            # Mesh the front and rear halves of each panel as separate faces
-            points, faces = wing.mesh_thin_surface(
-                method="quad",
-                chordwise_resolution=2 * self.chordwise_resolution,
-                chordwise_spacing_function=self._half_panel_spacing_function,
-                add_camber=True,
-            )
-            front_halves, rear_halves = faces[::2, :], faces[1::2, :]
-            front_left_vertices.append(points[front_halves[:, 0], :])
-            middle_left_vertices.append(points[front_halves[:, 1], :])
-            middle_right_vertices.append(points[front_halves[:, 2], :])
-            front_right_vertices.append(points[front_halves[:, 3], :])
-            back_left_vertices.append(points[rear_halves[:, 1], :])
-            back_right_vertices.append(points[rear_halves[:, 2], :])
+            # The chordwise nodes of the strip behind each cross-section, with nodes on the hinge lines
+            nodes, on_surfaces = {}, {}
+            for j, xsec in enumerate(wing.xsecs[:-1]):
+                if wing._section_has_span(j):  # As in `Wing.mesh_thin_surface()`
+                    nodes[j], on_surfaces[j] = self._place_chordwise_nodes(
+                        xsec, x, wing.name
+                    )
+            n_sides = 2 if wing.symmetric else 1
+            strip_nodes.extend(list(nodes.values()) * n_sides)
+
+            # Mesh the front and rear halves of each panel
+            for vertices, corners in zip(
+                [
+                    front_left_vertices,
+                    middle_left_vertices,
+                    back_left_vertices,
+                    front_right_vertices,
+                    middle_right_vertices,
+                    back_right_vertices,
+                ],
+                self._mesh_camber_line(wing, x, nodes),
+            ):
+                vertices.append(corners)
+            n_panels = len(nodes) * n_sides * self.chordwise_resolution
             is_trailing_edge.append(
-                (np.arange(len(front_halves)) + 1) % self.chordwise_resolution == 0
+                (np.arange(n_panels) + 1) % self.chordwise_resolution == 0
             )
             control_surface_deflections.append(
-                self._compute_control_surface_deflections(wing)
+                self._compute_control_surface_deflections(wing, on_surfaces)
             )
 
         front_left_vertices = np.concatenate(front_left_vertices)
@@ -462,9 +477,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         ### Place the vortices and the collocation points
         # The twist, the camber and the control surfaces only turn the normal vectors of the lattice.
-        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
         n_strips = len(is_trailing_edge) // self.chordwise_resolution
         strip = np.repeat(np.arange(n_strips), self.chordwise_resolution)
+        strip_nodes = np.stack(strip_nodes)
+        self._strip_nodes = strip_nodes
 
         def get_points(x_over_c):
             """Get a point on the left and right edge of each panel, at a fraction of the whole chord."""
@@ -480,8 +496,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         def get_x_over_c(panel_fraction):
             return tall(
-                np.tile(
-                    (1 - panel_fraction) * x[:-1] + panel_fraction * x[1:], n_strips
+                np.reshape(
+                    (1 - panel_fraction) * strip_nodes[:, :-1]
+                    + panel_fraction * strip_nodes[:, 1:],
+                    -1,
                 )
             )
 
@@ -626,7 +644,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     def _solve(
         self, op_points: list[OperatingPoint]
-    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]:
+    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]:
         """
         Solve for the flow at some operating points, with one influence matrix for each Mach number.
 
@@ -638,9 +656,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         Returns
         -------
-        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]
-            For each of `op_points`, the vortex strengths [m^2/s], and the force [N] on each panel and
-            its moment about `xyz_ref` [Nm], both as a list of the components in geometry axes. Each
+        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]
+            For each of `op_points`, the vortex strengths [m^2/s], the force [N] on each panel and its
+            moment about `xyz_ref` [Nm], and the freestream velocity at each collocation point, with
+            `added_velocity` [m/s], the last three as lists of the components in geometry axes. Each
             is an N x K array, for N panels and an operating point of length K.
         """
         ##### Setup Operating Point
@@ -649,27 +668,30 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         normals = _components(self.normal_directions)
 
-        # The normal velocity of the freestream at each collocation point (rows), for all operating points
+        # The values of `added_velocity` at the collocation points and at the vortex centers, once for all uses
+        added_at_collocation_points, added_at_vortex_centers = (
+            None if self.added_velocity is None else self.added_velocity(points)
+            for points in (self.collocation_points, self.vortex_centers)
+        )
+
+        # The freestream velocity, and its normal component, at each collocation point (rows), for all operating points
+        freestream_velocities = [
+            _add_velocities(
+                _compute_freestream_velocities(
+                    op_point,
+                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+                ),
+                added_at_collocation_points,
+            )
+            for op_point in op_points
+        ]
         freestream_influences = np.concatenate(
             [
                 sum(
                     np.multiply(velocity, normal)
-                    for velocity, normal in zip(
-                        _add_velocity_field(
-                            _compute_freestream_velocities(
-                                op_point,
-                                np.add(
-                                    self.collocation_points,
-                                    -wide(np.array(self.xyz_ref)),
-                                ),
-                            ),
-                            self.added_velocity,
-                            self.collocation_points,
-                        ),
-                        normals,
-                    )
+                    for velocity, normal in zip(velocities, normals)
                 )
-                for op_point in op_points
+                for velocities in freestream_velocities
             ],
             axis=1,
         )
@@ -754,7 +776,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         solutions = []
         stop = 0
-        for op_point in op_points:
+        for op_point, freestream_velocities_of_point in zip(
+            op_points, freestream_velocities
+        ):
             start, stop = stop, stop + len(op_point)
             strengths = vortex_strengths[:, start:stop]
 
@@ -766,7 +790,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 vortex_strengths=strengths,
                 centers=self.vortex_centers,
                 induced_velocities=[x[:, start:stop] for x in induced_velocities],
-                added_velocity=self.added_velocity,
+                added_at_centers=added_at_vortex_centers,
             )
 
             # The drag that each wing causes by itself is more accurate in its wake far downstream. But
@@ -792,10 +816,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 # it, which can't round below zero where the field cancels the freestream. With a field of zero, this
                 # is the freestream's direction, bit for bit above 1e-7 m/s, as the square root of a square is exact.
                 # The added number keeps it smooth where the air stands still, as in a hover with a slipstream.
-                field = _add_velocity_field(
+                field = _add_velocities(
                     [np.zeros((len(self.vortex_centers), 1))] * 3,
-                    self.added_velocity,
-                    self.vortex_centers,
+                    added_at_vortex_centers,
                 )
                 speed = _wide(op_point.velocity, op_point)
                 along = _dot(field, drag_direction)
@@ -842,6 +865,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     strengths,
                     [sum(x) for x in zip(bound_forces, leg_forces, force_changes)],
                     [sum(x) for x in zip(bound_moments, leg_moments, moment_changes)],
+                    freestream_velocities_of_point,
                 )
             )
 
@@ -910,10 +934,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         `_get_vortex_cores()`, and a solid core of the bound vortices.
 
         The bound vortices of two wings may cross, such as at the root of a fin. So a point next to a bound vortex of
-        another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
-        collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
-        most those for the trailing vortices (the core ends smoothly at the least of these radii). So nothing changes for
-        the bound vortices of the same wing.
+        another wing should not feel a line vortex either. Here, the core ends smoothly at the least of these radii: the
+        distance from the collocation point of the panel to its own bound vortex, that to the bound vortex of the next
+        panel (with the nodes of each strip, which move with the hinges), and those for the trailing vortices. So nothing
+        changes for the bound vortices of the same wing, and the core has no kink where two of these distances cross, as
+        a node moves.
         """
         distances = np.linalg.norm(
             np.cross(
@@ -921,17 +946,22 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             ),
             axis=1,
         ) / np.linalg.norm(self.vortex_bound_leg, axis=1)
-        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
-        lengths = np.diff(x)  # Of the panels
-        next_lengths = np.append(lengths[1:], lengths[-1])
-        ratios = np.minimum((1 + next_lengths / lengths) / 2, 1)
-        n_strips = len(self._wing_indices) // self.chordwise_resolution
         # On a tapered wing, bound vortices are not quite parallel, so take a little less.
-        distances = 0.95 * distances * np.tile(ratios, n_strips)
+        to_own = 0.95 * distances
+        # The next bound vortex is (L + L_next) / 4 away, the own one L / 2; the last panel has none behind it.
+        lengths = np.diff(self._strip_nodes, axis=1)
+        ratios = np.concatenate(
+            [(1 + lengths[:, 1:] / lengths[:, :-1]) / 2, np.ones((len(lengths), 1))],
+            axis=1,
+        )
+        to_next = np.where(
+            self.is_trailing_edge, np.inf, to_own * np.reshape(ratios, -1)
+        )
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
         cores["bound_solid_core_radius"] = (
-            tall(distances),
+            tall(to_own),
+            tall(to_next),
             *self._get_solid_core_radii(self.vortex_bound_leg),
         )
         return self._compute_influences(points, mach, cores)
@@ -1031,14 +1061,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         return [u, v, w]
 
     def _save_solution(
-        self, solution: tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]
+        self,
+        solution: tuple[
+            np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]
+        ],
     ) -> dict[str, Any]:
         """
         Save the solution at `op_point` to the instance, and compute the total loads.
 
         Takes one element of the output of `_solve()`, and returns the output of `run()`.
         """
-        vortex_strengths, forces, moments = solution
+        vortex_strengths, forces, moments, freestream_velocities = solution
 
         if self.include_profile_drag:
             profile_forces, profile_moments = self._compute_profile_drag(forces)
@@ -1064,14 +1097,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             for speed in (1, self.op_point.velocity)
         ]  # Direction the wind is GOING TO, in geometry axes coordinates
         self.freestream_velocities = pack(
-            _add_velocity_field(
-                _compute_freestream_velocities(
-                    self.op_point,
-                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
-                ),
-                self.added_velocity,
-                self.collocation_points,
-            )
+            freestream_velocities
         )  # The freestream velocity at each panel's collocation point, with `added_velocity`
         self.forces_geometry = pack(forces)
         self.moments_geometry = pack(moments)
@@ -1111,27 +1137,190 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ]
         return results
 
-    def _half_panel_spacing_function(self, start: float, stop: float, num: int):
+    def _place_chordwise_nodes(
+        self, xsec: WingXSec, x: np.ndarray, name: str
+    ) -> tuple[np.ndarray, list[np.ndarray]]:
         """
-        Space points as `chordwise_spacing_function` does, with one more in the middle of each panel.
-        """
-        x = self.chordwise_spacing_function(start, stop, (num + 1) // 2)
-        middles = (x[1:] + x[:-1]) / 2
-        return np.concatenate([np.stack([x[:-1], middles], axis=1).reshape(-1), x[-1:]])
+        Place the chordwise nodes of the strip behind a cross-section on the hinge lines of its control surfaces.
 
-    def _compute_control_surface_deflections(self, wing: Wing) -> np.ndarray:
+        Each hinge line moves the node of `chordwise_spacing_function` that is nearest to it onto it, deflected or not,
+        but not the leading or the trailing edge; the nodes between it and these (or the node of another hinge) move in
+        proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink as a
+        hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves is
+        decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by the
+        same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
+        where the nearest node changes, halfway between two nodes: with 10 panels, by up to about 0.7% in CL and 2% in
+        Cm near the trailing edge, within the mesh's own error (80 panels differ from 10 by 3 to 5% in CL, up to 11% in
+        Cm). The camber of an `Airfoil` given by coordinates is piecewise linear between them, so the results have small
+        kinks where a node passes one (about 2% of the slope by the hinge's x on a NACA 4412 of 399 points); a
+        `KulfanAirfoil` has none. A hinge nearer to the leading or the trailing edge, or to another hinge, than about
+        `vortex_core_radius` (1e-8 m) makes a panel shorter than the vortex cores, and the results wrong.
+
+        A hinge deflects the fraction of each panel behind it instead, as in AVL, with one panel per strip, at 0 or 1
+        (or beyond), and where a hinge before it in `control_surfaces` has the same nearest node; unless that is at the
+        same place, so that both deflect the same panels.
+
+        Parameters
+        ----------
+        xsec : WingXSec
+            The cross-section, whose control surfaces reach to the next one.
+        x : np.ndarray
+            The nodes of `chordwise_spacing_function`.
+        name : str
+            The name of the wing, for the held choice.
+
+        Returns
+        -------
+        tuple[np.ndarray, list[np.ndarray]]
+            The nodes (`x` itself if none moves), and for each control surface, the fraction of each panel on it.
+        """
+        n = len(x) - 1  # Panels
+        hinges = [surf.hinge_point for surf in xsec.control_surfaces]
+        if n < 2 or not hinges:
+            k = [0] * len(hinges)
+        else:
+
+            def decide(*hinges):
+                nearest = [np.clip(np.argmin(np.abs(x - h)), 1, n - 1) for h in hinges]
+                return np.stack(
+                    [np.where((h > 0) & (h < 1), i, 0) for h, i in zip(hinges, nearest)]
+                )
+
+            k = hold(
+                decide,
+                *hinges,
+                message=f"which chordwise node of the wing '{name}' moves onto each hinge line",
+            )
+        moves, whole = [], []  # Of each hinge: whether it moves a node, and whether it deflects whole panels
+        for m, h in enumerate(hinges):
+            moves.append(k[m] > 0)
+            same_place = False  # As a hinge before it that moves a node
+            for i in range(m):
+                moves[m] = moves[m] & (k[i] != k[m])
+                difference = np.known_value(h - hinges[i])
+                if difference is not None and difference == 0:
+                    same_place = same_place | moves[i]
+            whole.append(moves[m] | same_place)
+
+        def is_false(a) -> bool:
+            return np.library_of(a) is None and not a
+
+        index = onp.arange(n + 1)
+
+        def at(i):  # x[i], also for an index that JAX traces
+            return np.sum(np.where(index == i, x, 0))
+
+        nodes = x
+        for m, h in enumerate(hinges):
+            if is_false(moves[m]):
+                continue
+            start, end = 0, n  # The nodes on either side that stay or move with another hinge
+            for i in range(len(hinges)):
+                if i != m:
+                    start = np.where(moves[i] & (k[i] < k[m]), np.maximum(start, k[i]), start)
+                    end = np.where(moves[i] & (k[i] > k[m]), np.minimum(end, k[i]), end)
+            x_start, x_hinge, x_end = at(start), at(k[m]), at(end)
+            weights = np.where(
+                index <= k[m],
+                (x - x_start) / (x_hinge - x_start),
+                (x_end - x) / (x_end - x_hinge),
+            )
+            weights = np.where(moves[m] & (index >= start) & (index <= end), weights, 0)
+            nodes = nodes + weights * (h - x_hinge)
+
+        on_surfaces = []
+        for m, (surf, h) in enumerate(zip(xsec.control_surfaces, hinges)):
+            forward = (index[:-1] < k[m]) * 1.0  # The fraction of each panel that is forward of the hinge line
+            if is_false(whole[m]) or np.library_of(whole[m]) is not None:
+                fraction = np.clip((h - nodes[:-1]) / np.diff(nodes), 0, 1)
+                forward = np.where(whole[m], forward, fraction)
+            on_surfaces.append(1 - forward if surf.trailing_edge else forward)
+        return nodes, on_surfaces
+
+    def _mesh_camber_line(
+        self, wing: Wing, x: np.ndarray, nodes: dict[int, np.ndarray]
+    ) -> list[np.ndarray]:
+        """
+        Mesh the camber line of a wing with the chordwise nodes of each strip, and a point in the middle of each panel, in
+        the order of the faces of `Wing.mesh_thin_surface()` and their corners.
+
+        Parameters
+        ----------
+        wing : Wing
+            The wing, after any spanwise subdivision.
+        x : np.ndarray
+            The nodes of `chordwise_spacing_function`.
+        nodes : dict[int, np.ndarray]
+            For each section with a span, by the index of its first cross-section, the nodes of its strips, from
+            `_place_chordwise_nodes()`.
+
+        Returns
+        -------
+        list[np.ndarray]
+            The front left, middle left, back left, front right, middle right and back right corners of each panel,
+            whose middle points split it into a front and a rear half.
+        """
+        n, n_panels = len(wing.xsecs), len(x) - 1
+        station = onp.arange(2 * n_panels + 1)
+
+        def with_middles(x):  # The nodes, and the middle between each two
+            return (x[station // 2] + x[(station + 1) // 2]) / 2
+
+        stations = with_middles(x)
+        camber = [xsec.airfoil.local_camber(stations) for xsec in wing.xsecs]
+        # At the first and the last cross-section of each strip
+        x_first, z_first, x_last, z_last = [stations] * n, camber[:], [stations] * n, camber[:]
+        moved = [i for i, nodes_of_strip in nodes.items() if nodes_of_strip is not x]
+        for i in moved:
+            x_first[i] = x_last[i + 1] = with_middles(nodes[i])
+            z_first[i] = wing.xsecs[i].airfoil.local_camber(x_first[i])
+            z_last[i + 1] = wing.xsecs[i + 1].airfoil.local_camber(x_first[i])
+
+        def mesh(x_nondim, z_nondim):
+            points = wing._compute_points(np.stack(x_nondim, axis=1), np.stack(z_nondim, axis=1))
+            return np.reshape(points, (-1, 3))
+
+        first = mesh(x_first, z_first)
+        last = mesh(x_last, z_last) if moved else first
+
+        sections = onp.array(list(nodes), dtype=int)
+        panel = onp.arange(n_panels)
+
+        def corners(points, xsecs):  # At the front, the middle and the back of each panel
+            return [
+                points[((2 * panel + i)[None, :] * n + xsecs[:, None]).reshape(-1), :]
+                for i in range(3)
+            ]
+
+        sides = [(first, sections, last, sections + 1)]
+        if wing.symmetric:
+            mirror = np.array([[1, -1, 1]])
+            sides.append((last * mirror, sections + 1, first * mirror, sections))
+        vertices = [[] for _ in range(6)]
+        for left, left_xsecs, right, right_xsecs in sides:
+            if wing._is_turned_over():  # The faces of the mirror image, mirrored back
+                left, left_xsecs, right, right_xsecs = right, right_xsecs, left, left_xsecs
+            for v, corner in zip(vertices, corners(left, left_xsecs) + corners(right, right_xsecs)):
+                v.append(corner)
+        return [np.concatenate(v) for v in vertices]
+
+    def _compute_control_surface_deflections(
+        self, wing: Wing, on_surfaces: dict[int, list[np.ndarray]]
+    ) -> np.ndarray:
         """
         Compute the control surface deflection of each panel of a wing.
 
-        A panel that the hinge line crosses gets the deflection times the fraction of its chord
-        that lies on the control surface (as in AVL), so results vary continuously with
-        `ControlSurface.hinge_point`.
+        A panel gets the deflection times the fraction of its chord that lies on the control surface, which is 0 or 1
+        where a node of the lattice is on the hinge line (see `_place_chordwise_nodes()`).
 
         Parameters
         ----------
         wing : Wing
             The wing, after any spanwise subdivision. As in the other analyses, a control surface
             extends from its cross-section to the next one outboard.
+        on_surfaces : dict[int, list[np.ndarray]]
+            For each section with a span, by the index of its first cross-section, the fraction of each panel on each
+            control surface, from `_place_chordwise_nodes()`.
 
         Returns
         -------
@@ -1139,20 +1328,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             The deflection of each panel [radians], in the face order of
             `Wing.mesh_thin_surface()`.
         """
-        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
-
         deflections = []
         for side in [1, -1] if wing.symmetric else [1]:  # Right side, then left side
-            for i, xsec in enumerate(wing.xsecs[:-1]):
-                if not wing._section_has_span(i):
-                    continue  # As in `Wing.mesh_thin_surface()`
+            for i, fractions in on_surfaces.items():
                 strip_deflections = np.zeros(self.chordwise_resolution)
-                for surf in xsec.control_surfaces:
-                    fraction_on_surface = np.clip(
-                        (surf.hinge_point - x[:-1]) / np.diff(x), 0, 1
-                    )  # The fraction of each panel that is forward of the hinge line
-                    if surf.trailing_edge:
-                        fraction_on_surface = 1 - fraction_on_surface
+                for surf, fraction_on_surface in zip(
+                    wing.xsecs[i].control_surfaces, fractions
+                ):
                     sign = 1 if surf.symmetric else side
                     strip_deflections = strip_deflections + (
                         sign * np.radians(surf.deflection_deg) * fraction_on_surface

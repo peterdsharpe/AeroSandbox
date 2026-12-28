@@ -1,6 +1,12 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _runs_on_batches, find_in, get_numbers, _map_arrays
+from aerosandbox.common import (
+    _Default,
+    _runs_on_batches,
+    find_in,
+    get_numbers,
+    _map_arrays,
+)
 from aerosandbox.optimization.opti import get_opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -95,6 +101,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> outputs = analysis.run()
     """
 
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
@@ -174,9 +183,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         super().__init__()
 
         ### Initialize
-
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         self.airplane = airplane
         self.op_point = op_point

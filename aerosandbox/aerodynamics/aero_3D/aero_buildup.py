@@ -2,7 +2,7 @@ import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches, are_known_to_be_equal
+from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -521,6 +521,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         ),
     }
 
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+
     def __init__(
         self,
         airplane: Airplane,
@@ -609,10 +612,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             don't mix in `+` and `*`. By default, there is none.
         """
         super().__init__()
-
-        ### Set defaults
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         ### Initialize
         self.airplane = airplane

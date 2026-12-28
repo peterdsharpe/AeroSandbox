@@ -130,9 +130,20 @@ def _add_velocity_field(
     Add the `added_velocity` of an analysis, a function of points, to velocities at N points, given as components, each
     N x 1 or N x K. Without a field, return them as they are. The points are an Nx3 array, in geometry axes [m].
     """
-    if added_velocity is None:
+    return _add_velocities(
+        velocities, None if added_velocity is None else added_velocity(points)
+    )
+
+
+def _add_velocities(
+    velocities: list[np.ndarray], added: np.ndarray | None
+) -> list[np.ndarray]:
+    """
+    Add the values of an `added_velocity` at N points, an Nx3 array, to velocities there, given as components, each N x 1
+    or N x K. Without them (None), return the velocities as they are.
+    """
+    if added is None:
         return velocities
-    added = added_velocity(points)
     return [
         np.add(velocity, np.reshape(added[..., i], (-1, 1)))
         for i, velocity in enumerate(velocities)
@@ -148,6 +159,7 @@ def _compute_filament_loads(
     centers: np.ndarray | None = None,
     induced_velocities: list[np.ndarray] | None = None,
     added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+    added_at_centers: np.ndarray | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the loads on straight vortex filaments, by the Kutta-Joukowski theorem.
@@ -171,6 +183,8 @@ def _compute_filament_loads(
         and the rotation. Defaults to zero.
     added_velocity : Callable[[np.ndarray], np.ndarray] | None
         The velocity field that the analysis adds to the freestream, as its argument of this name.
+    added_at_centers : np.ndarray | None
+        Its values at `centers`, Nx3, where they are known: then they are taken in place of `added_velocity`.
 
     Returns
     -------
@@ -180,9 +194,11 @@ def _compute_filament_loads(
     if centers is None:
         centers = (start + end) / 2
     arms = np.add(centers, -np.reshape(np.array(xyz_ref), (1, -1)))
-    velocities = _add_velocity_field(
-        _compute_freestream_velocities(op_point, arms), added_velocity, centers
-    )
+    velocities = _compute_freestream_velocities(op_point, arms)
+    if added_at_centers is None:
+        velocities = _add_velocity_field(velocities, added_velocity, centers)
+    else:
+        velocities = _add_velocities(velocities, added_at_centers)
     if induced_velocities is not None:
         velocities = [a + b for a, b in zip(velocities, induced_velocities)]
     strengths = np.multiply(

@@ -7,6 +7,7 @@ from scipy.spatial import cKDTree
 
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.numpy._dispatch import scan
 from aerosandbox.geometry.common import square_root
 from aerosandbox.numpy.typing import Array, ArrayLike
 
@@ -300,15 +301,18 @@ class ClosedSurface:
         tau_a, tau_b, tau_c = (2 * tau[faces[:, i]] for i in range(3))  # Twice tau
         normals = _get_normals(self.points, faces)[:, 0]  # x-components
         # 4 T_k[tau_c], 2 T_k[tau_b, tau_c], T_k[tau_a, tau_b, tau_c]: scaled by powers of 2, so the same numbers exactly
-        a, b, c = [4, 2 * tau_c], [0, 2], [0, 0]
-        sums = [0, 0]  # Of the normals times T_k[tau_a, tau_b, tau_c], which is 0 for T_0 and T_1
-        for k in range(1, n_terms + 1):
+
+        def step(carry, _):
+            a, b, c = carry
             a, b, c = (
                 [a[1], tau_c * a[1] - a[0]],
                 [b[1], tau_b * b[1] + a[1] - b[0]],
                 [c[1], tau_a * c[1] + b[1] - c[0]],
             )  # Now of T_k and T_{k+1}
-            sums.append(normals @ c[1])
+            return (a, b, c), normals @ c[1]
+
+        # Of the normals times T_k[tau_a, tau_b, tau_c], which is 0 for T_0 and T_1; a `scan()`, which JAX compiles as one step
+        sums = [0, 0, *scan(step, ([4, 2 * tau_c], [0, 2], [0, 0]), length=n_terms)[1]]
         means = [np.sum(normals) * onp.ones(len(theta))] + [  # Of U_0 = 1, then U_{k-1}
             (sums[k + 1] / (k + 1) - sums[k - 1] / (k - 1)) / k
             for k in range(2, n_terms + 1)

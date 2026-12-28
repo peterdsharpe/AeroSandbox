@@ -10,7 +10,7 @@ from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
-from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Default, _Results, refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -98,6 +98,9 @@ class AVL(ExplicitAnalysis):
         "equal": 0,  # "uniform" is preferred
     }
 
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+
     def __init__(
         self,
         airplane: Airplane,
@@ -160,10 +163,6 @@ class AVL(ExplicitAnalysis):
             is True.
         """
         super().__init__()
-
-        ### Set defaults
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         ### Initialize
         self.airplane = airplane

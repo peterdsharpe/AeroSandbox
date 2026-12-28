@@ -1,9 +1,11 @@
 import functools
+import threading
 
 import numpy as onp
 
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry.common import _as_points
+from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Array, ArrayLike, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
@@ -126,7 +128,7 @@ class PropellerSlipstream(AeroSandboxObject):
             with 120 terms, in cruise and near static thrust. With 10 terms, they can be 5% and 15% off; the lift slope of
             the wing of NACA TR 1263 behind its two propellers converges faster. The cost of the field grows about in
             proportion to the number of terms: about 0.2 microseconds per point and term, on one core. Under
-            `jax.jit`, every step of the field's loops is compiled (the largest, Miller's recurrence, has 576 at 48
+            `jax.jit`, every step of the field's loops is compiled (the largest, Miller's recurrence, has 302 at 48
             terms), and compiling the value and the gradient takes about 3 s with 8 terms, 5 s with 12, 15 s with 24
             and 45 to 90 s with 48. Where that matters, use fewer terms, at a cost in convergence: with 24, the loads
             above are within about 3% of their converged values, with 12 up to 17%.
@@ -143,24 +145,32 @@ class PropellerSlipstream(AeroSandboxObject):
         self.results = results
         self.n_terms = n_terms
 
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(propeller={self.propeller})"
-
-    def __call__(self, points: ArrayLike) -> Array:
+    def _terms(self) -> tuple:
         """
-        Return the velocity that the propeller adds to the air at some points, without the freestream.
+        Return what doesn't depend on the points: the coefficients of the axial and swirl profiles and of the field, the
+        mean added velocity at the disk, the blades' depth, the axis downstream, the axial speed at the disk, and the skew.
 
-        Parameters
-        ----------
-        points : ArrayLike
-            The points, in geometry axes [m], as an array of shape (..., 3).
-
-        Returns
-        -------
-        Array
-            The added velocities, in geometry axes [m/s], as an array of shape (..., 3).
+        They are computed from the attributes at each call, so that derivatives by them, also through the object as a
+        tree of JAX or PyTorch, and changes to them, reach the field. Where the attributes are all numbers, they are kept
+        in `_TERMS` for the next calls with the same values, of this or another slipstream.
         """
-        propeller = self.propeller
+        try:
+            key = _key((self.propeller, self.op_point, self.results, self.n_terms), set())
+        except _NotNumbers:
+            return self._compute_terms()
+        with _TERMS_LOCK:
+            terms = _TERMS.pop(key, None)
+        if terms is None:  # Computed outside the lock, so that threads don't wait on each other
+            terms = tuple(_read_only(x) for x in self._compute_terms())
+        with _TERMS_LOCK:
+            _TERMS[key] = terms
+            if len(_TERMS) > _TERMS_SIZE:
+                _TERMS.pop(next(iter(_TERMS)), None)
+        return terms
+
+    def _compute_terms(self) -> tuple:
+        """`_terms()`, computed."""
+        propeller, op_point, n_terms = self.propeller, self.op_point, self.n_terms
         results = {k: np.adopt(v) for k, v in self.results.items()}
         r = results["r"]
         n_stations = np.length(r)
@@ -193,7 +203,7 @@ class PropellerSlipstream(AeroSandboxObject):
             2
             * np.pi
             * r
-            * self.op_point.atmosphere.density()
+            * op_point.atmosphere.density()
             * results["velocity"]
             * np.sind(results["phi_deg"])
         )
@@ -213,37 +223,58 @@ class PropellerSlipstream(AeroSandboxObject):
         # polynomials of a degree that Gauss's rule of n_terms + 4 points integrates exactly
         hub = np.reshape(hub_radius / tip_radius, (1,)) ** 2
         ends = np.concatenate([(1 - np.concatenate([hub, at_stations])) ** 0.5, np.zeros(1)])
-        nodes, node_weights = onp.polynomial.legendre.leggauss(self.n_terms + 4)
+        nodes, node_weights = onp.polynomial.legendre.leggauss(n_terms + 4)
         outer, inner = np.reshape(ends[:-1], (-1, 1)), np.reshape(ends[1:], (-1, 1))
         t = (outer + inner) / 2 + (outer - inner) / 2 * nodes
         x = 1 - t**2
         along = (x - 1 + outer**2) / (outer**2 - inner**2)  # The fraction of the way along each part
 
         def fit(values, power):
-            recurrence = _recurrence(self.n_terms, power)
-            padded = np.concatenate([np.zeros(1), values, np.zeros(1)])
-            interpolated = np.reshape(padded[:-1], (-1, 1)) * (1 - along) + np.reshape(padded[1:], (-1, 1)) * along
-            weighted = (outer - inner) * node_weights * t**4 * x ** (power - 1) * interpolated  # dx = 2 t dt
-            projection = np.stack([np.sum(weighted * J) for J in _orthonormal(x, recurrence)])
-            flux = np.stack(
-                [np.sum(weights * at_stations * (1 - at_stations) ** 1.5 * J) for J in _orthonormal(at_stations, recurrence)]
-            )
-            excess = np.sum(flux * projection) - np.sum(weights * values)
-            return projection - flux * excess / np.sum(flux**2), recurrence
+            recurrence = _recurrence(n_terms, power)
+            J = np.stack(_orthonormal(x, recurrence))  # Of shape (n_terms, parts, nodes)
+            weighted = (outer - inner) * node_weights * t**4 * x ** (power - 1)  # dx = 2 t dt
+            # Of the values at the parts' outer and inner ends; the hub's and the tip's are zero
+            by_outer, by_inner = (np.sum(J * (weighted * share), axis=-1) for share in (1 - along, along))
+            projection = (by_outer[:, 1:] + by_inner[:, :-1]) @ values
+            flux = (np.stack(_orthonormal(at_stations, recurrence)) * (at_stations * (1 - at_stations) ** 1.5)) @ weights
+            excess = flux @ projection - np.sum(weights * values)
+            return projection - flux * excess / (flux @ flux)
 
-        (axial_terms, axial_recurrence), (swirl_terms, swirl_recurrence) = fit(disk_velocity, 2), fit(angular_momentum, 1)
-        integrals, field = _field_of_profiles(self.n_terms)
-        mean_disk_velocity = np.sum(axial_terms * integrals)
-        field_terms = [np.sum(axial_terms * column) for column in field.T]
+        axial_terms, swirl_terms = fit(disk_velocity, 2), fit(angular_momentum, 1)
+        integrals, field = _field_of_profiles(n_terms)
+        mean_disk_velocity = integrals @ axial_terms
+        field_terms = field.T @ axial_terms
         depth = np.sum(results["chord"] * np.sind(results["twist_deg"]) * widths) / np.sum(widths)
 
         ##### The propeller's axes, and the freestream
         axis = -propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)  # Downstream
-        u, v, w = self.op_point.convert_axes(-1, 0, 0, from_axes="wind", to_axes="geometry")
-        freestream = self.op_point.velocity * np.stack([u, v, w])  # Of the air, relative to the airplane
+        u, v, w = op_point.convert_axes(-1, 0, 0, from_axes="wind", to_axes="geometry")
+        freestream = op_point.velocity * np.stack([u, v, w])  # Of the air, relative to the airplane
         axial_freestream = np.sum(freestream * axis)
         disk_speed = axial_freestream + mean_disk_velocity
         skew = (freestream - axial_freestream * axis) / disk_speed  # Coleman's tan(chi), as a vector in the disk
+        return axial_terms, swirl_terms, field_terms, mean_disk_velocity, depth, axis, disk_speed, skew
+
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__}(propeller={self.propeller})"
+
+    def __call__(self, points: ArrayLike) -> Array:
+        """
+        Return the velocity that the propeller adds to the air at some points, without the freestream.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            The points, in geometry axes [m], as an array of shape (..., 3).
+
+        Returns
+        -------
+        Array
+            The added velocities, in geometry axes [m/s], as an array of shape (..., 3).
+        """
+        axial_terms, swirl_terms, field_terms, mean_disk_velocity, depth, axis, disk_speed, skew = self._terms()
+        propeller = self.propeller
+        tip_radius = propeller.xsecs[-1].radius
 
         ##### Each point, relative to the slipstream's axis
         vectors = _as_points(points) - np.array(propeller.xyz_c)
@@ -261,13 +292,13 @@ class PropellerSlipstream(AeroSandboxObject):
         outside = np.maximum(1 - x, 0) ** 1.5  # Its value and slope are zero at the edge, from both sides
         # The polynomials, also beyond the edge, where they are multiplied by zero, from x = 1 on
         x_inside = np.where(x < 1, x, 1)
-        load = x * outside * sum(c * J for c, J in zip(axial_terms, _orthonormal(x_inside, axial_recurrence)))
+        load = x * outside * _series(axial_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 2)))
         axial, radial = _field(rho2, z, smooth_distance, tip_radius, field_terms, load)
         onset = (1 + z / smooth_distance) / 2  # Of the swirl
         # The swirl is K / r along each stream tube, so K / r^2 = K / x / R^2 / contraction^2, smooth on the axis
         swirl = (
             outside
-            * sum(c * J for c, J in zip(swirl_terms, _orthonormal(x_inside, swirl_recurrence)))
+            * _series(swirl_terms, _orthonormal(x_inside, _recurrence(self.n_terms, 1)))
             / tip_radius**2
             * onset
             / contraction2
@@ -280,6 +311,47 @@ class PropellerSlipstream(AeroSandboxObject):
             + radial * offsets / contraction2**0.5
             + sense * swirl * np.cross(normal, offsets)
         )
+
+
+_TERMS: dict = {}  # Of `_terms()`, by `_key()` of what they depend on: the most recently used last
+_TERMS_SIZE = 256
+_TERMS_LOCK = threading.Lock()  # Threads share `_TERMS`: its evictions go under it
+
+
+class _NotNumbers(Exception):
+    """Something in the inputs of `_terms()` is not a plain number: an unknown, a tensor, or of an unknown kind."""
+
+
+def _key(x, seen: set) -> tuple:
+    """
+    Return all that `x` is made of, exactly, as a key: of objects their class and attributes, of lists, tuples and
+    dictionaries their items, of arrays of NumPy their type, shape and bytes. Raise `_NotNumbers` if something is not a
+    plain number, string, or None, or `x` contains itself.
+    """
+    if isinstance(x, (AeroSandboxObject, list, tuple, dict)):
+        if id(x) in seen:
+            raise _NotNumbers
+        seen = seen | {id(x)}
+        if isinstance(x, AeroSandboxObject):
+            return (type(x).__qualname__, _key(vars(x), seen))
+        if isinstance(x, dict):
+            if not all(isinstance(k, str) for k in x):
+                raise _NotNumbers
+            return (type(x).__name__,) + tuple((k, _key(v, seen)) for k, v in x.items())
+        return (type(x).__name__,) + tuple(_key(v, seen) for v in x)
+    if x is None or isinstance(x, (str, bool, int, onp.bool_)):
+        return (type(x).__name__, x)
+    if isinstance(x, (float, onp.number, onp.ndarray)) and onp.asarray(x).dtype.kind in "biuf":
+        x = onp.asarray(x)  # By its bits: -0.0 is not 0.0
+        return (type(x).__name__, x.dtype.str, x.shape, x.tobytes())
+    raise _NotNumbers
+
+
+def _read_only(x):
+    """A copy of a number or an array of NumPy, read-only."""
+    x = onp.array(x)
+    x.setflags(write=False)
+    return x
 
 
 @functools.cache
@@ -336,14 +408,23 @@ def _field_of_profiles(n_terms: int) -> tuple[onp.ndarray, onp.ndarray]:
 def _orthonormal(x: Array, recurrence: tuple[onp.ndarray, onp.ndarray]) -> list[Array]:
     """Return the orthonormal polynomials J_n(x) of `_recurrence`, for n < the length of its coefficients."""
     a, b = recurrence
-    polynomials = [0 * x + 1 / b[0] ** 0.5]
-    for n in range(len(a) - 1):
-        previous = polynomials[n - 1] if n > 0 else 0
-        polynomials.append(((x - a[n]) * polynomials[n] - b[n] ** 0.5 * previous) / b[n + 1] ** 0.5)
-    return polynomials
+
+    def step(carry, coefficients):
+        previous, current = carry
+        a_n, b_n, b_next = coefficients
+        following = ((x - a_n) * current - b_n**0.5 * previous) / b_next**0.5
+        return (current, following), following
+
+    first = 0 * x + 1 / b[0] ** 0.5
+    return [first, *scan(step, (0, first), (list(a[:-1]), list(b[:-1]), list(b[1:])))[1]]
 
 
-def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, load: Array) -> tuple[Array, Array]:
+def _series(coefficients: ArrayLike, polynomials: list[Array]) -> Array:
+    """Return the sum of the coefficients times the polynomials, by a `scan()`, which JAX compiles as one step."""
+    return scan(lambda total, term: (total + term[0] * term[1], None), 0, (list(coefficients), polynomials))[0]
+
+
+def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: ArrayLike, load: Array) -> tuple[Array, Array]:
     """
     Return the velocities of the linearized actuator disk whose added axial velocity is `load` at the disk and twice that
     far downstream, a function of rho^2 / radius^2 only: the axial velocity, and the radial velocity divided by rho.
@@ -384,38 +465,71 @@ def _field(rho2: Array, z: Array, s: Array, radius: Array, coefficients: list, l
     accuracy = 1e-12
     upper = onp.log(accuracy / onp.finfo(float).eps) / (2 * order + 1)  # Of asinh(lambda)
     lower = upper / 2
-    # Started at the limit of q_n / q_(n-1) for large n, which is right to about 1 / (4 n), Miller's error is about
-    # e^(-2 asinh(lambda) extra) / (4 (order + extra)) after `extra` orders
+    # Miller's method by g_n = n q_n / ((2 n - 1) q_(n-1)) = c_n / (lambda + g_(n+1)), with c_n = n^2 / (4 n^2 - 1), started
+    # at the fixed point of the step at the top order N. As c_n changes by about 1 / (8 n^3) per order, that start is
+    # right to about 1 / (8 N^3), and Miller's error is about e^(-2 asinh(lambda) extra) / (8 (order + extra)^3) after
+    # `extra` orders
     extra = 1
-    while onp.exp(-2 * lower * extra) / (4 * (order + extra)) > accuracy:
+    while onp.exp(-2 * lower * extra) / (8 * (order + extra) ** 3) > accuracy:
         extra += 1
     lam_lower, lam_upper = onp.sinh(lower), onp.sinh(upper)
     near, far = np.where(lam < lam_upper, lam, lam_upper), np.where(lam > lam_lower, lam, lam_lower)
+    # Each recurrence is a `scan()`, which JAX compiles as one step
     q_near = [np.arctan2(1 + 0 * near, near)]  # arccot, also to full relative precision far away
     q_near.append(1 - near * q_near[0])
-    for n in range(1, order):
-        q_near.append((n * q_near[n - 1] - (2 * n + 1) * near * q_near[n]) / (n + 1))
-    ratio, ratios = 1 / ((1 + far**2) ** 0.5 + far), {}  # q_n / q_(n-1)
-    for n in range(order + extra, 0, -1):
-        ratio = n / ((2 * n + 1) * far + (n + 1) * ratio)
-        if n <= order:
-            ratios[n] = ratio
+
+    def upwards(carry, n):
+        following = (n * carry[0] - (2 * n + 1) * near * carry[1]) / (n + 1)
+        return (carry[1], following), following
+
+    q_near.extend(scan(upwards, tuple(q_near), list(range(1, order)))[1])
+    top = order + extra
+    c_top = top**2 / (4 * top**2 - 1)
+    g = 2 * c_top / (far + (far**2 + 4 * c_top) ** 0.5)
+
+    def downwards(g, c):
+        g = c / (far + g)
+        return g, g
+
+    gs = scan(downwards, g, [n**2 / (4 * n**2 - 1) for n in range(top, 0, -1)])[1][top - order :][::-1]  # g_1 to g_N
+
+    def from_ratios(q, step):
+        g_n, n = step
+        q = g_n * ((2 * n - 1) / n * q)
+        return q, q
+
     q_far = [np.arctan2(1 + 0 * far, far)]
-    for n in range(1, order + 1):
-        q_far.append(ratios[n] * q_far[n - 1])
+    q_far.extend(scan(from_ratios, q_far[0], (gs, list(range(1, order + 1))))[1])
     weight = _step((lam - lam_lower) / (lam_upper - lam_lower))  # Of Miller's
-    q = [q_n + weight * (q_far_n - q_n) for q_n, q_far_n in zip(q_near, q_far)]
-    # dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2)
-    dq = [-1 / (1 + lam**2)] + [n * (lam * q[n] - q[n - 1]) / (1 + lam**2) for n in range(1, order + 1)]
+    by_one_plus = 1 / (1 + lam**2)
 
-    ##### The P_n(mu) and their slopes, upwards, which is stable for |mu| <= 1
-    P, dP = [1 + 0 * mu, mu], [0 * mu, 1 + 0 * mu]
-    for n in range(1, order):
-        P.append(((2 * n + 1) * mu * P[n] - n * P[n - 1]) / (n + 1))
-        dP.append(dP[n - 1] + (2 * n + 1) * P[n])
+    ##### The P_n(mu), upwards, which is stable for |mu| <= 1, and the slopes of the even ones, P_2k' = P_(2k-2)' + (4 k - 1)
+    # P_(2k-1)
+    def legendre(carry, n):
+        following = ((2 * n + 1) * mu * carry[1] - n * carry[0]) / (n + 1)
+        return (carry[1], following), following
 
-    by_lambda = sum(A * P[2 * k] * dq[2 * k] for k, A in enumerate(coefficients))
-    by_mu = sum(A * dP[2 * k] * q[2 * k] for k, A in enumerate(coefficients))
+    def slopes(dP, step):
+        P_odd, k = step
+        dP = dP + (4 * k - 1) * P_odd
+        return dP, dP
+
+    P, dP = [1 + 0 * mu, mu], [0 * mu]
+    P.extend(scan(legendre, tuple(P), list(range(1, order)))[1])
+    dP.extend(scan(slopes, dP[0], (P[1:order:2], list(range(1, order // 2 + 1))))[1])
+
+    ##### The sums over the even orders 2k, with dq_n / dlambda = n (lambda q_n - q_(n-1)) / (1 + lambda^2), and dq_0 /
+    # dlambda = -1 / (1 + lambda^2)
+    def add_order(sums, step):  # With q_n blended from both, by Miller's weight
+        A, P_2k, dP_k, q_near_odd, q_far_odd, q_near_even, q_far_even, k = step
+        q_2k = q_near_even + weight * (q_far_even - q_near_even)
+        dq_2k = (2 * k * by_one_plus) * (lam * q_2k - (q_near_odd + weight * (q_far_odd - q_near_odd)))
+        return (sums[0] + A * P_2k * dq_2k, sums[1] + A * dP_k * q_2k), None
+
+    q_0 = q_near[0] + weight * (q_far[0] - q_near[0])
+    first = (coefficients[0] * P[0] * -by_one_plus, coefficients[0] * dP[0] * q_0)
+    orders = (q_near[1::2], q_far[1::2], q_near[2::2], q_far[2::2], list(range(1, order // 2 + 1)))
+    by_lambda, by_mu = scan(add_order, first, (list(coefficients[1:]), P[2::2], dP[1:], *orders))[0]
     d = lam**2 + mu**2  # Positive, as s is
     by_z = (mu * (1 + lam**2) * by_lambda + lam * (1 - mu**2) * by_mu) / d
     by_rho_over_rho = (lam * by_lambda - mu * by_mu) / d

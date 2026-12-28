@@ -285,6 +285,20 @@ def test_airplane_response_to_gust_gradient_matches_finite_differences():
         )
 
 
+def test_airplane_response_to_gust_compiles_one_time_step():
+    """JAX traces one of the 300 time steps (see `np._dispatch.scan()`); unrolled, its gradient took 93 s to compile."""
+    jax = pytest.importorskip("jax")
+    x_0 = [600.0, 12, 1.05, 5.5, 55, 15, 20, 1.1]
+
+    def peak(x):
+        return jax.numpy.max(airplane_response_to_gust(*[x[i] for i in range(8)])["load_factor"])
+
+    with jax.enable_x64(True):
+        program = jax.make_jaxpr(jax.value_and_grad(peak))(jax.numpy.array(x_0))
+        assert len(str(program).splitlines()) < 2000  # 12,351 unrolled
+        assert float(jax.jit(peak)(jax.numpy.array(x_0))) == pytest.approx(float(peak(np.array(x_0))), rel=1e-12)
+
+
 def test_airplane_response_to_gust_in_optimization():
     """Find the smallest mass at which the airplane is not thrown about too much."""
     opti = asb.Opti()

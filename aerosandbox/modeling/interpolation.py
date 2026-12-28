@@ -39,6 +39,8 @@ class InterpolatedModel(SurrogateModel):
     `__call__` method, you can basically still just think of it like a function.
     """
 
+    _derived_in_old_versions = ("x_data", "y_data", "x_data_coordinates_values")
+
     def __init__(
         self,
         x_data_coordinates: np.ndarray | dict[str, np.ndarray],
@@ -129,22 +131,33 @@ class InterpolatedModel(SurrogateModel):
 
         ### Store data
         self.x_data_coordinates = x_data_coordinates
-        self.x_data_coordinates_values = x_data_coordinates_values
         self.y_data_structured = y_data_structured
         self.method = method
         self.fill_value = fill_value
 
-        ### Create unstructured versions of the data for plotting, etc.
-        x_data = x_data_coordinates
-        if isinstance(x_data, dict):
-            x_data_values = np.meshgrid(*x_data_coordinates_values, indexing="ij")
-            x_data = {
-                k: v.reshape(-1)
-                for k, v in zip(x_data_coordinates.keys(), x_data_values)
-            }
-        self.x_data = x_data
-        self.y_data = np.ravel(
-            y_data_structured
+    @property
+    def x_data_coordinates_values(self) -> tuple[np.ndarray, ...]:
+        """The coordinates of each axis of the cube, in order."""
+        if isinstance(self.x_data_coordinates, dict):
+            return tuple(self.x_data_coordinates.values())
+        return (self.x_data_coordinates,)
+
+    @property
+    def x_data(self) -> np.ndarray | dict[str, np.ndarray]:
+        """The points of the cube, unstructured, for plotting, etc.: as `x_data_coordinates`, with a value per point."""
+        x_data_coordinates = self.x_data_coordinates
+        if not isinstance(x_data_coordinates, dict):
+            return x_data_coordinates
+        x_data_values = np.meshgrid(*self.x_data_coordinates_values, indexing="ij")
+        return {
+            k: v.reshape(-1) for k, v in zip(x_data_coordinates.keys(), x_data_values)
+        }
+
+    @property
+    def y_data(self) -> np.ndarray:
+        """The values at the points of `x_data`."""
+        return np.ravel(
+            self.y_data_structured
         )  # C-order, to match the flattening of `x_data` above.
 
     def __call__(self, x):

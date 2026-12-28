@@ -1,5 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox._renamed import module_getattr, renamed_arguments
+from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable
 
@@ -568,11 +569,12 @@ def airplane_response_to_gust(
     A_step = inverse @ (np.eye(5) + step / 2 * A)
     B_step = inverse @ B * step / 2
 
-    x = np.zeros(5)
-    relative_lift = [0]
-    for i in range(n_timesteps):
-        x = A_step @ x + B_step * (gust[i] + gust[i + 1])
-        relative_lift.append(np.dot(lift, x))
+    def advance(x, gusts):  # A `scan()`, which JAX compiles as one step
+        x = A_step @ x + B_step * (gusts[0] + gusts[1])
+        return x, np.dot(lift, x)
+
+    # Of the library of the airplane's numbers, which `scan()` looks at
+    relative_lift = [0, *scan(advance, np.zeros_like(B_step), (gust[:-1], gust[1:]))[1]]
 
     delta_n_steady = (
         density * velocity * gust_velocity * CLa * wing_area / (2 * mass * 9.80665)
