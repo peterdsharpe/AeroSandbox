@@ -217,7 +217,7 @@ def shape_derivatives_at_a_crossing(opti, x):
 rng = np.random.default_rng(0)
 naca2412 = asb.KulfanAirfoil("naca2412")
 # From NeuralFoil's tests: the lower side lies above the upper one from x/c 0.5 to 0.85, by up to 2.8% of the chord. This
-# is the wing airfoil of Feather's 2026 design at its commit 5870a07, rounded. NeuralFoil 0.4.7's crossing factor is 0.00096.
+# is the wing airfoil of Feather's 2026 design at its commit 5870a07, rounded. NeuralFoil 0.4.8's crossing factor is 0.023.
 CROSSING_KULFAN = np.array(
     [
         *(0.1518, 0.3294, -0.2472, 0.4964, -0.2469, 0.2826, -0.1394, 0.4847),
@@ -240,9 +240,10 @@ CASES = {
     just_beyond_the_limits: np.array([-0.0001, 3.0, -0.02, -0.005, 1.005]),
     transition_near_the_ends: np.array([7.0, 0.005, 0.995]),
     crossing_sides: np.r_[CROSSING_KULFAN, 4.0],
-    # The upper side higher by 0.11 times the class function: a crossing by 0.26% of the chord, and a factor of 0.71
+    # The upper side higher by 0.11 times the class function: a crossing by 0.24% of the chord at NeuralFoil's points, and
+    # a factor of 0.984
     sides_starting_to_cross: np.r_[CROSSING_KULFAN + 0.11 * (np.arange(18) < 8), 4.0],
-    # And by 0.115: by 0.15%, just beyond NeuralFoil's tolerance of 0.1%, and a factor of 0.9995
+    # And by 0.115: by 0.13%, just beyond NeuralFoil's tolerance of 0.1%, and a factor of 0.99998
     sides_just_crossing: np.r_[CROSSING_KULFAN + 0.115 * (np.arange(18) < 8), 4.0],
     crossing_and_not_in_one_block: np.r_[
         naca2412.upper_weights,
@@ -310,7 +311,7 @@ def test_equals_graph_of_neuralfoil(monkeypatch, model):
 def test_deep_crossing_keeps_a_slope():
     """
     The confidence of an airfoil whose sides cross by 2.8% of the chord is small, but not 0, and it rises as the upper side
-    rises, so that a floor on it leads an optimizer back to shapes that don't cross.
+    rises, so that a floor on it has a slope toward shapes that don't cross.
     """
     opti = cas.Opti()
     x = opti.variable(18)
@@ -318,7 +319,12 @@ def test_deep_crossing_keeps_a_slope():
     assert _neuralfoil_block.is_in_graph(confidence)
     f = cas.Function("f", [x], [confidence, cas.gradient(confidence, x)])
     value, gradient = (np.array(y).ravel() for y in f(CROSSING_KULFAN))
-    assert 0 < value[0] < 0.001
+    # At most the factor of the deepest crossing alone, by 2.79% of the chord at NeuralFoil's points, as the confidence
+    # without the factor is at most 1
+    core = neuralfoil._core
+    u = 0.0279 - core.CROSSING_TOLERANCE
+    largest = 1 / (1 + u**2 * np.exp(-core.CROSSING_ONSET / u) / core.CROSSING_SCALE**2)
+    assert 0 < value[0] < largest
     assert np.all(gradient[:8] > 0)
 
 
