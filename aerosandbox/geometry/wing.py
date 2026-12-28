@@ -2827,7 +2827,7 @@ class Wing(AeroSandboxObject):
 
         is_last = hold(
             decide,
-            self._compute_points(0),
+            stack_attribute(self.xsecs, "xyz_le"),
             message=f"which end of the wing '{self.name}' is its root, the one nearer the plane of symmetry",
         )
         return float(is_last) if np.library_of(is_last) is None else is_last
@@ -2845,7 +2845,7 @@ class Wing(AeroSandboxObject):
         choice flips as its cant passes vertical (held within an optimization). A vertical fin's root is its lower end,
         so that of a ventral fin, which hangs below, is its tip.
         """
-        y = self._compute_points(0)[:, 1]
+        y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
         is_last = self._root_is_last()  # Exactly 0 or 1, so this is y[0] or y[-1] to the last bit
         return self._side() * ((1 - is_last) * y[0] + is_last * y[-1])
 
@@ -2857,7 +2857,7 @@ class Wing(AeroSandboxObject):
         """
         if not self.symmetric or len(self.xsecs) < 2:
             return 1.0
-        y = self._compute_points(0)[:, 1]
+        y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
         is_last = self._root_is_last()
         side = hold(
             lambda tip: np.where(tip < 0, -1.0, 1.0),
