@@ -532,7 +532,7 @@ def test_draw_airplane_without_wings_and_fuselages():
     assert len(airplane.draw(backend="matplotlib", show=False).collections) == 3
     for style in ("shaded", "wireframe"):
         axs = airplane.draw_three_view(style=style, show=False)
-        assert axs.shape == (2, 2)
+        assert isinstance(axs, np.ndarray) and axs.shape == (2, 2)
         for ax in axs.flatten():
             assert len(ax.collections if style == "shaded" else ax.lines) >= 3
 

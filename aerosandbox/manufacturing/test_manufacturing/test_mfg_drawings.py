@@ -414,9 +414,9 @@ def test_draw_three_view_both_styles():
     sheet.close()
     for style in ("3d", "wireframe"):
         axs = airplane.draw_three_view(style=style, show=False)
-        assert axs.shape == (2, 2) and all(ax.name == "3d" for ax in axs.ravel())
+        assert isinstance(axs, onp.ndarray) and axs.shape == (2, 2) and all(ax.name == "3d" for ax in axs.ravel())
         plt.close("all")
     with pytest.raises(ValueError, match="axs"):
         airplane.draw_three_view(axs=axs, show=False)
     with pytest.raises(ValueError, match="style"):
-        airplane.draw_three_view(style="pencil", show=False)
+        airplane.draw_three_view(style="pencil", show=False)  # ty: ignore[invalid-argument-type]
