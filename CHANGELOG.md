@@ -40,6 +40,8 @@ It needs NeuralFoil 0.4.9 or newer, since its optimizations run the steps of Neu
 
 It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
 
+It needs NumPy 2.2 or newer (4.4 worked with 2.0), which pip installs with it.
+
 It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and `aerosandbox[full]` no longer installs `sympy`, which only scripts for deriving formulas used. If your own code imports one of them, install it yourself.
 
 ### What is new

@@ -46,7 +46,7 @@ dependencies = [
     # NeuralFoil keeps the steps' protocol through 0.4.x, and from 0.5 on,
     # 5.0 finds this at run time and uses NeuralFoil's own functions instead.
     "neuralfoil>=0.4.9",
-    "numpy>=2.0.0",
+    "numpy>=2.2.0",  # 2.0 and 2.1 lack np.unstack() or the __module__ of ufuncs, which 5.0 uses
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",

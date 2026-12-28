@@ -95,7 +95,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.8.4" },
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
     { name = "neuralfoil", specifier = ">=0.4.9" },
-    { name = "numpy", specifier = ">=2.0.0" },
+    { name = "numpy", specifier = ">=2.2.0" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "plotly", marker = "extra == 'full'", specifier = ">=5.20.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.4.2" },

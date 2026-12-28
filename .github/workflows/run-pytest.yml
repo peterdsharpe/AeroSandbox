@@ -76,8 +76,11 @@ jobs:
         run: uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} python -c "${{ env.CHECK_SMF }}"
       - name: Test the ${{ matrix.tests.name }}
         shell: bash
+        env:
+          # The package on the oldest Python takes the lowest versions that pyproject.toml allows, so that its limits hold
+          LOWEST: ${{ matrix.python-version == '3.11' && matrix.tests.name == 'package and examples' && '--resolution lowest-direct' || '' }}
         run: |
-          uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
+          uv run --python ${{ matrix.python-version }} $LOWEST --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
 
   types:
     # Fails on any diagnostic of ty that is not in ty-baseline.json, so that changes only remove them. See CONTRIBUTING.md
