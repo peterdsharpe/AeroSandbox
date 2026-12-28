@@ -1481,106 +1481,18 @@ class Airplane(AeroSandboxObject):
                 unique_name = f"{name}_{i}"
             assembly.add(part, name=unique_name)
 
-        # Default STEP units are mm. The scaling is done before any curve is built, as
-        # OpenCASCADE's tolerances are absolute (1e-7), so it is more robust on larger numbers.
-        def spline(points):
-            return cq.Edge.makeSpline(
-                [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
-            )
+        from aerosandbox.geometry._cad import fuselage_surface, wing_surface
 
+        # Default STEP units are mm, and OpenCASCADE's tolerances are absolute (1e-7), so the solids are built in mm.
         for wing in self._with_deflected_shape().wings:
-            xsec_wires = []
-            airfoils = []
-
-            for xsec in wing.xsecs:
-                af = xsec.airfoil
-                if af.TE_thickness < minimum_airfoil_TE_thickness:
-                    af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
-                airfoils.append(af)
-
-            outlines = _divide_outlines(airfoils, split_leading_edge)
-            for xsec, outline, xg, _, zg in zip(
-                wing.xsecs, outlines, *wing._compute_frames()
-            ):
-                # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
-                # (The chord is negative if a deflected trailing edge is ahead of the nose.)
-                chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
-                parts = [
-                    xsec.xyz_le + chord * part @ np.stack([xg, zg], axis=0)
-                    for part in outline
-                ]
-                edges = [spline(part) for part in parts]
-
-                if not np.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
-                    edges.append(
-                        cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint())
-                    )
-
-                xsec_wires.append(cq.Wire.assembleEdges(edges))
-
-            # Where the wing has a step (e.g., in chord, or at the end of a deflected control
-            # surface), it is divided into solids that touch each other. (Fusing them into one is not
-            # robust, as their end faces almost coincide.)
-            groups = [[xsec_wires[0]]]
-            for i, wire in enumerate(xsec_wires[1:]):
-                if wing._section_has_span(i):
-                    groups[-1].append(wire)
-                else:
-                    groups.append([wire])
-            solids = [
-                cq.Solid.makeLoft(group, ruled=True).clean()
-                for group in groups
-                if len(group) > 1
-            ]
-            part = solids[0] if len(solids) == 1 else cq.Compound.makeCompound(solids)
-
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
             name = "wing" if wing.name == "Untitled" else wing.name
-            add_to_assembly(part, name)
-            if wing.symmetric:
-                add_to_assembly(part.mirror("XZ"), name)
+            for part in wing_surface(wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge).solids:
+                add_to_assembly(part, name)
 
         for fuse in airplane.fuselages:
-            xsec_wires = []
-
-            # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
-            # A loft needs the same edges at all cross-sections.
-            shapes = [xsec.shape for xsec in fuse.xsecs]
-            corners = []
-            if min(shapes) < 2:
-                corners += [0, 90, 180, 270]
-            if max(shapes) > 2:
-                corners += [45, 135, 225, 315]
-            corners = sorted(corners) or [90]
-            corners.append(corners[0] + 360)
-
-            for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
-                if (
-                    xsec.height < fuselage_tol or xsec.width < fuselage_tol
-                ):  # If the xsec is so small as to effectively be a point
-                    xsec = copy.deepcopy(
-                        xsec
-                    )  # Modify the xsec to be big enough to not error out.
-                    xsec.height = np.maximum(xsec.height, fuselage_tol)
-                    xsec.width = np.maximum(xsec.width, fuselage_tol)
-
-                # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
-                # `get_3D_coordinates()`, almost all would be at the corners of a box.)
-                edges = []
-                for a, b in itertools.pairwise(corners):
-                    angles = np.linspace(a, b, (b - a) // 2 + 1)
-                    yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
-                    yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
-                    radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (
-                        -1 / xsec.shape
-                    )
-                    yz = yz * radius[:, None] * np.array([xsec.width, xsec.height]) / 2
-                    edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
-
-                xsec_wires.append(cq.Wire.assembleEdges(edges))
-
             add_to_assembly(
-                cq.Solid.makeLoft(xsec_wires, ruled=True).clean(),
+                fuselage_surface(fuse, fuselage_tol).solids[0],
                 "fuselage" if fuse.name == "Untitled" else fuse.name,
             )
 
