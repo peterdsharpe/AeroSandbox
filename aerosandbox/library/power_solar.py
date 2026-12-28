@@ -515,11 +515,10 @@ def solar_flux(
         If the angle between the panel normal and the sun direction is ever more than 90 degrees
         (e.g. the panel is pointed the wrong way), we assume that the panel receives no direct
         irradiation. (However, it may still receive minor amounts of power due to diffuse
-        irradiation from re-scattering.) So the flux has a kink in its slope where the sun rises
-        or sets on the panel, and a sum of samples over time gets kinks wherever these move past
-        a sample: for the energy of a day, use `solar_energy_per_day()`, which has none. Where the
-        sun crosses the horizontal and the horizon, the flux is C^1, as the light comes from the
-        sun's disk (radius 16'), not a point.
+        irradiation from re-scattering.) Where the sun rises or sets on the panel, as where it
+        crosses the horizontal and the horizon, the flux is C^1, as the light comes from the sun's
+        disk (radius 16'), not a point. For the energy of a day, `solar_energy_per_day()` is
+        faster and more accurate than a sum of samples.
     air_quality : Literal["typical", "clean", "polluted"]
         Indicates the amount of pollution in the air. A string, one of:
 
@@ -594,16 +593,25 @@ def solar_flux(
         air_quality=air_quality,
         albedo=albedo,
     )
-    cosine_of_angle_between_panel_normal_and_sun = np.fmax(
-        cosine_of_angle_between_panel_normal_and_sun, 0
-    )  # Accounts for if you have a downwards-pointing panel while the sun is above you.
-
     flux_on_panel = (
-        direct_normal_irradiance * cosine_of_angle_between_panel_normal_and_sun
+        direct_normal_irradiance * _facing_part(cosine_of_angle_between_panel_normal_and_sun)
         + diffuse_irradiance
     )
 
     return flux_on_panel
+
+
+def _facing_part(cosine: Vectorizable) -> Vectorizable:
+    """
+    The mean, over the sun's disk, of the cosine between the panel's normal and its points, clipped at zero where they
+    are behind the panel's plane: from the cosine at the disk's center, which is the sine of its elevation above that
+    plane. As the sun passes behind the panel, the clipped cosine is a ramp in that elevation, rounded by the disk as at
+    the horizon (`_rounding_of_ramp_by_sun()`): C^1, and the cosine itself, or 0, bit for bit while the disk is wholly in
+    front of the panel's plane, or behind it.
+    """
+    radius = np.radians(_SUN_RADIUS)
+    u = cosine / radius
+    return np.where(u > 0, cosine, 0) + radius * _rounding_of_ramp_by_sun(u)
 
 
 def _flux_parts(
@@ -714,17 +722,18 @@ def solar_energy_per_day(
     of `solar_flux()` over a full turn of the Earth, with the day of the year held. The parameters are those of
     `solar_flux()`.
 
-    The flux on the panel has kinks where the sun rises or sets on the panel, and on the horizon, so that an integral by
-    samples of `solar_flux()` has kinks in the latitude, day, tilt and azimuth wherever these times cross a sample. Here,
-    the times where the sun's light reaches the panel are found in closed form, as the angle between the panel and the
-    sun has a cosine A + B cos(h) + C sin(h) in the hour angle h, and the sun's elevation one of A' + B' cos(h). Between
-    these times, and those where the sun crosses the horizon, the flux is smooth, and Gauss-Legendre quadrature of it
-    with 24 nodes on each piece is within about 1e-8 of the energy (the median of random places, days and panels), and
+    The flux on the panel is C^1 in time, but not C^2 where the sun rises or sets on the panel, and on the horizon, so
+    that an integral by samples of `solar_flux()` converges slowly. Here, the times where the sun's disk passes the
+    panel's plane are found in closed form, as the angle between the panel and the sun has a cosine A + B cos(h) +
+    C sin(h) in the hour angle h, and the sun's elevation one of A' + B' cos(h). Between these times, and those where
+    the sun crosses the horizon, the flux is smooth, and Gauss-Legendre quadrature of it with 24 nodes on each piece
+    is within about 1e-8 of the energy (the median of random places, days and panels), and
     3e-6 at most, where the sun lingers below the horizontal of a high panel near the poles (its light then passes
     lower air, whose pressure is a cubic spline in altitude), and 5e-6 for a panel that faces down, whose light comes
     mostly while the sun sets. So the energy is smooth in all parameters, for optimizers,
     as its derivatives are those of the quadrature: the moving ends add no kinks, since the direct light on the panel is
-    zero where the sun rises or sets on it, and the diffuse light where the top of the sun's disk crosses the horizontal
+    zero where the sun has set on it, and continues on the next piece where the disk starts to pass its plane, and the
+    diffuse light where the top of the sun's disk crosses the horizontal
     (the diffuse light has pieces of its own while the disk crosses it). The direct light fades smoothly as the sun's
     disk sets below the horizon (refraction included), and is zero where it has set, which is an end of pieces too.
     Exceptions, from the flux model itself: the horizon dips by about
@@ -766,26 +775,34 @@ def solar_energy_per_day(
     starts = [-up, up, -geometric, geometric, -down]
     stops = [up, geometric, -up, down, -geometric]
 
-    # The cosine between the panel's normal (east, north, up) and the sun, A + B cos(h) + C sin(h), is positive on the arc
-    # of half-width `facing` about `center` (and its copies a turn before and after)
+    # The cosine between the panel's normal (east, north, up) and the sun, A + B cos(h) + C sin(h), is above the sun's
+    # radius r [rad] on the arc of half-width `facing` about `center` (and its copies a turn before and after), so that
+    # the sun's disk is wholly in front of the panel. On the bands between `facing` and `edge`, where it is within -r
+    # and r, it is rounded by the disk (`_facing_part()`): with pieces of their own, within the sun's whole arc above
+    # the horizon, as the light on them is small (1e-6 of a day's, typically).
     A = sin_dec * (sin_tilt * cos_az * cos_lat + cos_tilt * sin_lat)
     B = cos_dec * (cos_tilt * cos_lat - sin_tilt * cos_az * sin_lat)
     C = -cos_dec * sin_tilt * sin_az
     amplitude = (B**2 + C**2) ** 0.5
     center = np.arctan2(C, B)
-    facing = np.arccos(_prepare_for_inverse_trig(-A / amplitude))
+    radius = np.radians(_SUN_RADIUS)
+    facing, edge = (np.arccos(_prepare_for_inverse_trig((level - A) / amplitude)) for level in (radius, -radius))
 
     lows, highs = [], []
     for start, stop in zip(starts, stops):
         for turn in (-2 * np.pi, 0, 2 * np.pi):
             lows.append(np.fmax(start, center - facing + turn))
             highs.append(np.fmin(stop, center + facing + turn))
+    for low, high, turn in ((center - edge, center - facing, 2 * np.pi), (center + facing, center + edge, -2 * np.pi)):
+        for turn in (0, turn):  # The copies that can reach the hours from -pi to pi
+            lows.append(np.fmax(-down, low + turn))
+            highs.append(np.fmin(down, high + turn))
     # The diffuse light, while the sun's disk is above the horizontal, as it rises, is up, and sets
     top_up, bottom_up = (half_width(a, b, np.sind(e)) for e in (-_SUN_RADIUS, _SUN_RADIUS))
     lows.extend([-top_up, -bottom_up, bottom_up])
     highs.extend([-bottom_up, bottom_up, top_up])
     lows, highs = np.stack(lows, axis=-1), np.stack(highs, axis=-1)
-    widths = np.fmax(highs - lows, 0)  # Where the arcs meet, the flux on the panel is zero, so this has no kink
+    widths = np.fmax(highs - lows, 0)  # At 0, a neighbouring piece takes up the end, or the flux there is zero
     hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES
 
     def per_node(x):
@@ -802,10 +819,13 @@ def solar_energy_per_day(
         albedo=per_node(albedo),
     )
     cosine = per_node(A) + per_node(B) * np.cos(hours) + per_node(C) * np.sin(hours)
-    sums = np.sum(_WEIGHTS * direct * cosine, axis=-1)  # [..., piece]
+    sums = np.sum(_WEIGHTS * direct[..., :15, :] * cosine[..., :15, :], axis=-1)  # [..., piece]
+    band_sums = np.sum(_WEIGHTS * direct[..., 15:19, :] * _facing_part(cosine[..., 15:19, :]), axis=-1)
     diffuse_sums = np.sum(_WEIGHTS * diffuse[..., -3:, :], axis=-1)
-    integral = np.sum(widths[..., :-3] / 2 * sums[..., :-3], axis=-1) + np.sum(
-        widths[..., -3:] / 2 * diffuse_sums, axis=-1
+    integral = (
+        np.sum(widths[..., :15] / 2 * sums, axis=-1)
+        + np.sum(widths[..., 15:19] / 2 * band_sums, axis=-1)
+        + np.sum(widths[..., -3:] / 2 * diffuse_sums, axis=-1)
     )
     return integral * (86400 / (2 * np.pi))
 
