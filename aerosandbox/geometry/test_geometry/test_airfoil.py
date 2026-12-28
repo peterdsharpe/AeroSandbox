@@ -962,12 +962,14 @@ def test_scale_by_variables(scale):
 def test_normalize_has_finite_derivatives_at_the_trailing_edge():
     """`normalize()` finds the leading edge by the squared distance from the trailing edge, so that derivatives by the
     trailing edge's own points are finite in PyTorch (the distance's square root has an infinite slope there)."""
+    from typing import Any
+
     torch = pytest.importorskip("torch")
-    numbers = asb.Airfoil("naca2412").repanel(n_points_per_side=31).coordinates
+    numbers: Any = asb.Airfoil("naca2412").repanel(n_points_per_side=31).coordinates
     numbers[0] = numbers[-1] = [1, 0]  # A sharp trailing edge, so that its points are at zero distance from it
-    coordinates = torch.tensor(numbers, dtype=torch.float64, requires_grad=True)
-    normalized = asb.Airfoil(coordinates=coordinates).normalize().coordinates
-    (normalized**2).sum().backward()
+    coordinates: Any = torch.tensor(numbers, dtype=torch.float64, requires_grad=True)
+    normalized: Any = asb.Airfoil(coordinates=coordinates).normalize()
+    (normalized.coordinates**2).sum().backward()
     assert torch.isfinite(coordinates.grad).all()
-    expected = asb.Airfoil(coordinates=numbers).normalize().coordinates
-    assert normalized.detach().numpy() == pytest.approx(expected, rel=1e-14, abs=1e-15)
+    expected: Any = asb.Airfoil(coordinates=numbers).normalize()
+    assert normalized.coordinates.detach().numpy() == pytest.approx(expected.coordinates, rel=1e-14, abs=1e-15)
