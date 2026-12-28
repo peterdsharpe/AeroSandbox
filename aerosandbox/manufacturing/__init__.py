@@ -69,3 +69,6 @@ __all__ += [
     "TrailingEdge",
     "WingStructure",
 ]
+from aerosandbox.manufacturing.checks import CHECKS, Finding, Findings, check
+
+__all__ += ["CHECKS", "Finding", "Findings", "check"]

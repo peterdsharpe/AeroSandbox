@@ -1,0 +1,190 @@
+"""The consistency checks of a design's parts (`mfg.check()`): a clean glider passes, and each broken case fails its
+check, by the right amount."""
+
+import importlib.util
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.manufacturing as mfg
+from aerosandbox.manufacturing.wing_structure import _rotation_frame
+
+pytest.importorskip("shapely")
+
+BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
+THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
+CARBON = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
+SQUARE = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]
+FILM = mfg.STOCKS["covering film 30 g/m^2 (light)"]
+
+# Flat from 20% to 60% of the chord on both sides, straight from there to the trailing edge: sizes by hand
+HEXAGON = asb.Airfoil(
+    "hexagon", coordinates=onp.array([[1, 0], [0.6, 0.06], [0.2, 0.06], [0, 0], [0.2, -0.04], [0.6, -0.04], [1, 0]])
+)
+CHORD = 0.2
+
+
+def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD)):
+    """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
+    span = 0.5
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=airfoil, control_surfaces=surfaces),
+        asb.WingXSec(xyz_le=[span * onp.tan(onp.radians(sweep_deg)), span, 0], chord=chords[1], twist_deg=twist_deg,
+                     airfoil=airfoil),
+    ])  # fmt: skip
+    cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
+    wing.parts = [mfg.WingStructure(name="Wing structure", items=items if items is not None else [
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, lightening_holes=[0.5]), cap, mfg.ShearWeb(THIN),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+        mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], x_over_c=0.6), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
+    ])]  # fmt: skip
+    stab = asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0.6, 0, 0], chord=0.08, airfoil=asb.Airfoil("naca0008")),
+        asb.WingXSec(xyz_le=[0.62, 0.15, 0], chord=0.06, airfoil=asb.Airfoil("naca0008")),
+    ])  # fmt: skip
+    return asb.Airplane(name="Glider", parts=[wing, stab])
+
+
+def _of(findings, name):
+    return [f for f in findings if f.check == name]
+
+
+@pytest.mark.parametrize("shape", ["hexagon", "naca2412 swept, tapered, twisted"])
+def test_check_passes_a_clean_glider(shape):
+    if shape == "hexagon":
+        airplane = _glider()
+    else:
+        airplane = _glider(airfoil=asb.Airfoil("naca2412"), sweep_deg=3, twist_deg=-2, chords=(0.2, 0.14))
+    findings = mfg.check(airplane)
+    assert list(findings) == []
+    findings.raise_if_any()
+    has = {name: importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")}
+    assert len(findings.skipped) == (not has["cadquery"]) + (not has["manifold3d"])
+
+
+def test_check_valid_geometry():
+    """A self-crossing outline, by the area of its loops; a negative size; neither checked further."""
+    bowtie = onp.array([[0, 0], [0.01, 0.01], [0.01, 0], [0, 0.01]])  # Two triangles of 25 mm^2
+    airplane = _glider()
+    airplane.parts += [
+        asb.Volume(name="bowtie", shape=asb.Extrusion(bowtie, thickness=1e-3), stock=BALSA, frame=asb.Frame(xyz=[-1, 0, 0])),
+        asb.Volume(name="inside out", shape=asb.Box([0.01, -0.02, 0.01]), mass=0.01, frame=asb.Frame(xyz=[-1, 0, 0])),
+    ]
+    findings = _of(mfg.check(airplane), "valid geometry")
+    bowtie_found = [f for f in findings if f.part == "bowtie"]
+    assert len(bowtie_found) == 1 and "Self-intersection" in bowtie_found[0].what
+    assert bowtie_found[0].amount == pytest.approx(50.0, rel=1e-12) and bowtie_found[0].unit == "mm^2"
+    box = {f.unit: f.amount for f in findings if f.part == "inside out"}
+    assert box == {"mm": pytest.approx(-20.0, rel=1e-12), "mm^3": pytest.approx(-2000.0, rel=1e-12)}
+    assert {f.part for f in findings} == {"bowtie", "inside out"}
+
+
+def test_check_tolerance_of_smooth_loft():
+    """A smooth loft's straight pieces against its curves: found below its distance, and not above."""
+    airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)])
+    wing = airplane.parts[0]
+    wing.loft = "smooth"
+    wing.xsecs.insert(1, asb.WingXSec(xyz_le=[0.02, 0.25, 0.03], chord=0.18, airfoil=HEXAGON))
+    found = _of(mfg.check(airplane, tolerance_mm=0), "tolerance")
+    assert len(found) == 1 and found[0].part == "Wing" and found[0].amount > 0
+    assert _of(mfg.check(airplane, tolerance_mm=1.01 * found[0].amount), "tolerance") == []
+
+
+def test_check_tolerance_of_spline_surface():
+    """A spline surface thickens each sharp trailing edge to 0.1% of its chord, and says by how much and where."""
+    pytest.importorskip("cadquery")
+    airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)], chords=(0.2, 0.14))
+    found = [f for f in _of(mfg.check(airplane, surface="spline"), "tolerance") if "thickens" in f.what]
+    wing = [f for f in found if f.part == "Wing"]
+    assert [f.amount for f in wing] == pytest.approx([0.2, 0.14], rel=1e-9)  # mm: 0.001 x the chord, which was 0
+    assert "(200.0, 0.0, 0.0) mm" in wing[0].what  # The middle of the root's trailing edge
+
+
+def test_check_rib_moved_out_of_the_skin():
+    """A rib moved 1 mm up out of an uncovered wing, whose top is flat there: 1 mm."""
+    airplane = _glider(items=[mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA)])
+    volumes = list(airplane.volumes)
+    k = next(i for i, v in enumerate(volumes) if v.name == "rib 3")
+    rib = volumes[k]
+    axes = onp.asarray(rib._axes)
+    volumes[k] = asb.Volume(name="rib 3 moved", shape=rib.shape, stock=BALSA, group="rib",
+                            frame=_rotation_frame(onp.asarray(rib._xyz) + 1e-3 * axes[:, 1], axes))  # fmt: skip
+    airplane.volumes = volumes
+    found = _of(mfg.check(airplane), "inside the skin")
+    assert [f.part for f in found] == ["rib 3 moved"]
+    assert found[0].amount == pytest.approx(1.0, rel=1e-9) and found[0].unit == "mm"
+
+
+def test_check_interference_by_overlap_volume():
+    pytest.importorskip("manifold3d")
+    airplane = _glider()
+    box = asb.Box([0.1, 0.1, 0.1])
+    airplane.parts += [
+        asb.Volume(name="battery", shape=box, mass=0.1, frame=asb.Frame(xyz=[-1, 0, 0])),
+        asb.Volume(name="servo", shape=box, mass=0.01, frame=asb.Frame(xyz=[-0.95, 0.02, 0])),  # 50 x 80 x 100 mm
+        asb.Volume(name="touching", shape=box, mass=0.01, frame=asb.Frame(xyz=[-1, 0, 0.1])),  # Face to face
+    ]
+    found = _of(mfg.check(airplane), "interference")
+    assert [f.part for f in found] == ["battery / servo"]
+    assert found[0].amount == pytest.approx(50 * 80 * 100, rel=1e-5) and found[0].unit == "mm^3"
+
+
+def test_check_wrong_split():
+    """The aileron's hinge moved from 75% to 70% of the chord after the structure was built: each rib's tail reaches
+    5% of the chord (10 mm) aft of the hinge, on the straight lower side."""
+    airplane = _glider()
+    wing = airplane.wings[0].copy()
+    wing.xsecs[0].control_surfaces[0].hinge_point = 0.7
+    airplane.wings = [wing, airplane.wings[1]]
+    findings = mfg.check(airplane)
+    found = _of(findings, "sizing model")
+    assert sorted(f.part for f in found) == [f"rib {k} tail" for k in range(1, 6)]
+    assert [f.amount for f in found] == pytest.approx([10.0] * 5, abs=1e-9)
+    assert _of(findings, "structure's wing") == []  # The same shape
+
+
+def test_check_faceted_brep_against_the_model(monkeypatch):
+    """A B-rep of a wing whose root chord is 1% longer: its corners 2 mm off at the trailing edge, and its volume."""
+    pytest.importorskip("cadquery")
+    from aerosandbox.geometry import _cad
+
+    build = _cad.wing_surface
+    longer = {}
+
+    def wrong(wing, *args, **kwargs):
+        wing = wing.copy()
+        wing.xsecs[0].chord = 1.01 * wing.xsecs[0].chord
+        longer[wing.name] = float(wing.volume())
+        return build(wing, *args, **kwargs)
+
+    monkeypatch.setattr(_cad, "wing_surface", wrong)
+    airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)])
+    found = {(f.part, f.unit): f.amount for f in _of(mfg.check(airplane), "sizing model")}
+    assert found[("Wing", "mm")] == pytest.approx(1e3 * 0.01 * CHORD, rel=1e-6)
+    given = float(airplane.wings[0].volume())
+    assert found[("Wing", "mm^3")] == pytest.approx(1e9 * (longer["Wing"] - given), rel=1e-5)
+    assert set(found) == {("Wing", "mm"), ("Wing", "mm^3"), ("Stabilizer", "mm"), ("Stabilizer", "mm^3")}
+
+
+def test_check_structure_built_for_a_replaced_wing():
+    """The wing moved up 1 mm after the structure was placed: the largest difference is 1 mm, on its flat top."""
+    airplane = _glider()
+    wing = airplane.wings[0].copy()
+    for xsec in wing.xsecs:
+        xsec.xyz_le = onp.asarray(xsec.xyz_le) + [0, 0, 1e-3]
+    airplane.wings = [wing, airplane.wings[1]]
+    found = _of(mfg.check(airplane), "structure's wing")
+    assert [f.part for f in found] == ["Wing structure"]
+    assert found[0].amount == pytest.approx(1.0, rel=1e-6) and found[0].unit == "mm"
+
+
+def test_check_raise_if_any_and_numbers_only():
+    findings = mfg.Findings([mfg.Finding("rib 3", "inside the skin", "it reaches 1.000 mm out", 1.0, "mm")])
+    with pytest.raises(ValueError, match="rib 3: it reaches 1.000 mm out"):
+        findings.raise_if_any()
+    opti = asb.Opti()
+    airplane = _glider(items=[mfg.Ribs(stations=[0.5], stock=BALSA)], chords=(opti.variable(init_guess=0.2), CHORD))
+    with pytest.raises(TypeError, match="sol"):
+        mfg.check(airplane)
