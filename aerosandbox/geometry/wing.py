@@ -2517,14 +2517,14 @@ class Wing(AeroSandboxObject):
         ]
         if any(key is None for key in keys):
             return _joined_outlines(coordinates, xs)
-        joined: list = []  # Kept, each, so that the moments of their blends are kept too (see `_blended_moments()`)
+        joined: list = []  # Kept, one for each airfoil, so that the moments of their blends are kept too (`_blended_moments()`)
 
         def outline(k: int):
             if not joined:
                 joined.extend(_joined_outlines(coordinates, xs))
             return joined[k]
 
-        return [_cached(("joined", tuple(keys), k), functools.partial(outline, k)) for k in range(len(airfoils))]
+        return [_cached(("joined", tuple(keys), keys[k]), functools.partial(outline, k)) for k in range(len(airfoils))]
 
     def _skin_outlines(self, cut: bool = True) -> tuple[np.ndarray, tuple]:
         """
