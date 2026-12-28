@@ -1034,16 +1034,16 @@ def test_objects_made_under_torch_compile(monkeypatch):
         pytest.skip("torch.compile() does not work with this Python")
 
     def f(m):
-        total = asb.MassProperties(mass=m, x_cg=m) + asb.MassProperties(mass=2 * m)
-        return total.x_cg
+        total = asb.MassProperties(mass=m, x_cg=m, Ixx=m) + asb.MassProperties(mass=2 * m, y_cg=m)
+        return torch.as_tensor(total.inertia_tensor).sum() + total.x_cg
 
     m = torch.tensor(3.0, dtype=torch.float64)
-    assert f(m) == 1  # Without compiling first, so that AeroSandbox has loaded what it knows of PyTorch
+    expected = float(f(m))  # Without compiling first, so that AeroSandbox has loaded what it knows of PyTorch
     compiled = torch.compile(f, backend="eager", fullgraph=True)
     with torch._dynamo.config.patch(error_on_recompile=True):
-        assert compiled(m) == 1
+        assert float(compiled(m)) == pytest.approx(expected)
         monkeypatch.setitem(sys.modules, "asb_new_module", types.ModuleType("asb_new_module"))
-        assert compiled(m) == 1
+        assert float(compiled(m)) == pytest.approx(expected)
 
 
 def test_integers_become_floats(tmp_path):
