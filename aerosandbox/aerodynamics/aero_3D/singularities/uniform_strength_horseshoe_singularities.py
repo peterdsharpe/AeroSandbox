@@ -1,11 +1,14 @@
 import functools
 import re
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
 import numpy as onp
 from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:
+    import casadi as cas
 
 
 def _smooth_step(q: Vectorizable) -> Vectorizable:
@@ -88,12 +91,12 @@ def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -
     return 1 - product
 
 
-def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list) -> Vectorizable:
+def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
     """The factor of `_get_solid_core_factor()` for unknowns: one step for all entries, each with inputs of its own."""
     distance_squared, scales = np.adopt(distance_squared), [np.adopt(c) for c in scales]  # (Matrices of CasADi, too)
     shape = onp.broadcast_shapes(*map(np.shape, [distance_squared, *scales]))
 
-    def entries(x):
+    def entries(x: Vectorizable) -> Vectorizable:
         """One input for each entry, in NumPy's order. A single number stays one."""
         if np.ndim(x) == 0:
             return x
@@ -261,7 +264,7 @@ class _SolidCore(NamedTuple):
         # (`_block` reshapes these, which would copy them if the points were last)
         return Y, *(_by_point(n, rows, D, points_last=False) for D in derivatives)
 
-    def formulas(self, columns: list):
+    def formulas(self, columns: list["cas.MX"]) -> "cas.MX":
         import casadi as cas
 
         return cas.MX(_get_factor_formula(*map(np.adopt, columns)))
@@ -273,7 +276,7 @@ def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
     return onp.array(_get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0])  # (Its own memory, writable)
 
 
-def _to_casadi(*inputs):
+def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float") -> "cas.MX":
     """
     The factors as one block, in an optimization. Other graphs of CasADi get the formula, so that users can still expand
     their own functions to SX, generate C code from them, and save them.
