@@ -53,6 +53,54 @@ def test_pytorch():
     f(x)
 
 
+@pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])
+def test_scan(library):
+    """The loop of `scan()`, with a carry of several arrays and with `xs=None`: as in Python, and in JAX as `lax.scan`."""
+    from aerosandbox.numpy._dispatch import scan
+
+    def legendre(x):  # P_n(x) upwards, with a carry of two arrays, and their sum by a loop without `xs`
+        def step(carry, n):
+            following = ((2 * n + 1) * x * carry[1] - n * carry[0]) / (n + 1)
+            return (carry[1], following), following
+
+        (_, last), P = scan(step, (1 + 0 * x, x), list(range(1, 60)))
+        total, nothing = scan(lambda c, _: ([c[1], c[0] + c[1] / 2], None), [0, 1], length=5)
+        return last, P, total
+
+    def legendre_by_loop(x):
+        P = [1 + 0 * x, x]
+        for n in range(1, 60):
+            P.append(((2 * n + 1) * x * P[n] - n * P[n - 1]) / (n + 1))
+        return P[-1], P[2:]
+
+    x = onp.linspace(-1, 1, 7)
+    last, P = legendre_by_loop(x)
+    assert last == pytest.approx(onp.polynomial.legendre.legval(x, [0] * 60 + [1]), abs=1e-12)
+    if library == "jax":
+        jax = pytest.importorskip("jax")
+        with jax.enable_x64(True):
+            jaxpr = str(jax.make_jaxpr(lambda x: legendre(x)[0])(x))
+            assert "scan" in jaxpr and len(jaxpr.splitlines()) < 50  # One step, not 59
+            computed = jax.jit(legendre)(x)
+            assert computed[1].shape == (59, 7)  # Stacked
+            assert jax.grad(lambda x: jax.numpy.sum(legendre(x)[0]))(x).shape == (7,)
+        assert onp.asarray(computed[0]) == pytest.approx(last, rel=1e-14, abs=1e-14)
+        assert onp.asarray(computed[1]) == pytest.approx(onp.array(P), rel=1e-14, abs=1e-14)
+        assert onp.asarray(computed[2]) == pytest.approx([1.8125, 2.03125])
+        return
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        x = np.adopt(torch.tensor(x, requires_grad=True))
+    elif library == "opti":
+        x = asb.Opti().variable(init_guess=x)
+    computed = legendre(x)
+    assert np.library_of(computed[0]) == (None if library == "numpy" else "unsolved" if library == "opti" else library)
+    last, P = legendre_by_loop(x)  # Exactly the same operations
+    assert onp.array_equal(np.get_value(computed[0]), np.get_value(last))
+    assert all(onp.array_equal(np.get_value(a), np.get_value(b)) for a, b in zip(computed[1], P, strict=True))
+    assert computed[2] == [1.8125, 2.03125]
+
+
 def test_tensors_of_users_stay_as_they_are():
     """Results are of our own class, but the tensors that they come from are not turned into it."""
     torch = pytest.importorskip("torch")

@@ -274,28 +274,31 @@ def scan(f: Callable, init: Any, xs: Any = None, length: int | None = None) -> t
     items `f` gets together, as a tuple. Without `xs`, `f` gets None, `length` times. The carry is an array, or a list or
     tuple of them, of the same kinds after each step; `y` too, or None.
 
-    - Where `init` or `xs` contain arrays of JAX, this is `jax.lax.scan()`: `xs` and `ys` are then arrays, stacked along
-      their first axis. The carry takes the shapes and types that it has after the first step, so it can start at a
-      plain number; the numbers of `xs` take the precision of the arrays of JAX in `init`.
+    - Where `init` or the first items of `xs` contain arrays of JAX, this is `jax.lax.scan()`: `xs` and `ys` are then
+      arrays, stacked along their first axis. The carry takes the shapes and types that it has after its first steps, so
+      it can start at plain numbers; the numbers of `xs` take the precision of the arrays of JAX.
     - With anything else, it is the same loop in Python, with exactly its operations, and `ys` is a list. So it is for
       the unknowns of an `Opti`, too: CasADi's `mapaccum()` gives a smaller graph, but it evaluates it and its
       derivatives 3 to 10 times more slowly.
 
     Either way, `ys[i]` is the `y` of step `i`, and `[*ys]` all of them.
     """
-    n_steps = length if xs is None else len(xs[0] if isinstance(xs, tuple) else xs)
-    if n_steps and library_of((init, xs)) == "jax":
-        return _module("jax").scan(f, init, xs, length)
     if xs is None:
+        if length is None:
+            raise TypeError("`scan()` needs `xs` or `length`.")
         steps = [None] * length
     elif isinstance(xs, tuple):
-        steps = zip(*xs)
+        steps = list(zip(*xs))
     else:
         steps = xs
+    # By the first step only: looking at each would cost NumPy's small arrays as much as the loop
+    if len(steps) and library_of((init, steps[0])) == "jax":
+        return _module("jax").scan(f, init, xs, length)
     carry, ys = init, []
+    append = ys.append
     for x in steps:
         carry, y = f(carry, x)
-        ys.append(y)
+        append(y)
     return carry, ys
 
 
