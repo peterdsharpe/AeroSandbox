@@ -399,9 +399,9 @@ _NOT_OBJECTS = {
     "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
     "HotWireMachine",
     "HotWireTemplate",
+    "ImplicitAnalysis.ImplicitAnalysisInitError",
     "IncidenceGauge",  # The building jigs of `aerosandbox.manufacturing`, made again from the airplane
     "Jigs",
-    "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",
     "NoValueYet",
