@@ -209,6 +209,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - CasADi does not take our `Opti` in place of its own, as in `casadi.Opti.value(opti, x)`, and `isinstance(opti, casadi.Opti)` is false.
 - `np.is_casadi_type(x)` is now `np.is_symbolic(x)`. The old name still works in this version, with a warning.
 - The modules `determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` of `aerosandbox.numpy` are gone. Import from `aerosandbox.numpy`.
+- A metaclass of your own for a subclass of an AeroSandbox class must derive from `type(asb.AeroSandboxObject)`: one derived from `abc.ABCMeta` alone now conflicts with it. (Subclasses that also inherit `abc.ABC` or `typing.Generic`, and dataclasses, need nothing.)
 
 ### Numbers that change
 
