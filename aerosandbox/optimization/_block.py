@@ -76,6 +76,8 @@ def _nbytes(x) -> int:
     """The memory of a result that is kept, or of its key: its bytes, arrays (the bases of views) and sweeps."""
     if isinstance(x, tuple):
         return sum(map(_nbytes, x))
+    if isinstance(x, type):  # (The class of a model, in the keys)
+        return 0
     while isinstance(x, np.ndarray) and x.base is not None:  # (A view keeps its base.)
         x = x.base
     return len(x) if isinstance(x, bytes) else getattr(x, "nbytes", 0)
