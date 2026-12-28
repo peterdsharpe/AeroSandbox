@@ -400,7 +400,9 @@ _NOT_OBJECTS = {
     "Opti",
     "OptiSol",
     "OptimizationState",
+    "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "Problem",
+    "ThickenedEdge",  # In an OuterSurface
     "Timer",
     "Trim.TrimError",
     "Unsolved",
