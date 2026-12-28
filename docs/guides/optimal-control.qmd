@@ -55,7 +55,7 @@ Make the final time a variable, and make the points in time from it. `np.linspac
 
 ```{python}
 opti = asb.Opti()
-final_time = opti.variable(init_guess=1, log_transform=True)  # s
+final_time = opti.variable(init_guess=1, log_transform=True)  # s; log_transform keeps it positive and lets it change by factors
 time = np.linspace(0, final_time, n_points)
 
 position = opti.variable(init_guess=np.linspace(0, 1, n_points))
