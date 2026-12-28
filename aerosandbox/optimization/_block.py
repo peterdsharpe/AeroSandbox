@@ -19,12 +19,17 @@ A model is hashable, and has:
   along direction j, [point, active input, active input]: the third derivatives along only the directions that CasADi
   asks for;
 - `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
-  outputs as a graph of CasADi, from one column per input. It may raise an error instead.
+  outputs as a graph of CasADi, from one column per input. It may raise an error instead;
+- `sparse = True`, optionally, if its derivatives are 0 at all points but some `rows`, distinct indices of points [row],
+  which depend on X: then `run` returns ((Y, J, rows), sweep) and `tensors` (Y, D1, D2, D3, rows), with J and D1 to D3
+  at the rows only, [row, ...], and `sweep.hessian(g)` takes g [row, output] and gives [row, active input, active input].
+  The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
 """
 
 import functools
 import itertools
 import math
+import re
 import threading
 import weakref
 
@@ -64,6 +69,20 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return _zero_rule(np.matmul, a, b)
 
 
+MEMORY = 5e8  # Bytes for the runs and tensors that `newest_runs` keeps, with their inputs, and as many for its jets
+
+
+def _nbytes(x) -> int:
+    """The memory of a result that is kept, or of its key: its bytes, arrays (the bases of views) and sweeps."""
+    if isinstance(x, tuple):
+        return sum(map(_nbytes, x))
+    if isinstance(x, type):  # (The class of a model, in the keys)
+        return 0
+    while isinstance(x, np.ndarray) and x.base is not None:  # (A view keeps its base.)
+        x = x.base
+    return len(x) if isinstance(x, bytes) else getattr(x, "nbytes", 0)
+
+
 class _NewestRuns(threading.local):
     """Results of `model.run()` (and `model.tensors()`) for their arguments, from the oldest to the newest. Each thread has its
     own."""
@@ -73,51 +92,55 @@ class _NewestRuns(threading.local):
         self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
         self.jets = {}  # Of `model.jets()`, for their arguments. Only the last few.
+        self.sizes = {}  # The memory of each result above, with its key, by ("results", "tensors" or "jets", key)
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
         """
         Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
 
-        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
+        A run that is repeated for its sweep keeps its place among the older ones, so it goes first.
         """
-        results, key = self.results, (X, n, model, active)
+        results, key = self.results, (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
         if key not in results or (needs_sweep and results[key][1] is None):
-            self._free_memory()
-            results[key] = model.run(X, n, active)
+            self._keep("results", key, model.run(X, n, active))
         return results[key]
 
     def get_tensors(self, X, n, model, active) -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
-        tensors, key = self.tensors, (X, n, model, active)
+        tensors, key = self.tensors, (X, n, model, active, type(model))
         if key not in tensors:
-            if len(tensors) >= 8:
-                del tensors[next(iter(tensors))]
             with np.errstate(all="ignore"):
-                tensors[key] = model.tensors(X, n, active)
-            self.with_tensors.add(key[1:])
+                self._keep("tensors", key, model.tensors(X, n, active))
+            self.with_tensors.add(key[1:4])
         return tensors[key]
 
     def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
-        jets, key = self.jets, (X, directions.tobytes(), n, model, active)
+        jets, key = self.jets, (X, directions.tobytes(), n, model, active, type(model))
         if key not in jets:
-            while jets and (len(jets) >= 8 or sum(sweep.nbytes for _, sweep in jets.values()) > 5e8):
-                del jets[next(iter(jets))]
             with np.errstate(all="ignore"):
-                jets[key] = model.jets(X, n, active, directions)
+                self._keep("jets", key, model.jets(X, n, active, directions))
         return jets[key]
 
-    def _free_memory(self):
-        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
-        results = self.results
-        if len(results) >= 400:
-            del results[next(iter(results))]
-        nbytes = 0
-        for key, (outputs, sweep) in reversed(list(results.items())):
-            nbytes += sweep.nbytes if sweep else 0
-            if nbytes > 5e8:
-                results[key] = outputs, None
-
+    def _keep(self, name: str, key: tuple, result) -> None:
+        """
+        Keep a new result in `self.<name>`, and free memory: the runs and tensors, with their inputs, up to `MEMORY`, the
+        jets up to as much, and up to 400 runs and 8 each of tensors and jets. Beyond these, the oldest results go first.
+        The new one stays.
+        """
+        sizes = self.sizes
+        getattr(self, name)[key] = result  # (A run repeated for its sweep keeps its place, so it goes first.)
+        sizes[name, key] = _nbytes((key, result))
+        kinds = ("jets",) if name == "jets" else ("results", "tensors")  # (Two budgets, so that the sweeps of a run and
+        # of its jets, of a large model, both stay)
+        excess = sum(size for (kind, _), size in sizes.items() if kind in kinds) - MEMORY
+        cache, limit = getattr(self, name), {"results": 400, "tensors": 8, "jets": 8}[name]
+        for kind, old in list(sizes):  # From the oldest
+            if excess <= 0 and len(cache) <= limit:
+                break
+            if kind in kinds and (kind, old) != (name, key) and (excess > 0 or kind == name):
+                del getattr(self, kind)[old]
+                excess -= sizes.pop((kind, old))
 
 newest_runs = _NewestRuns()
 _blocks = {}
@@ -138,12 +161,25 @@ def forget_runs():
     newest_runs.tensors.clear()
     newest_runs.with_tensors.clear()
     newest_runs.jets.clear()
+    newest_runs.sizes.clear()
 
 
 def has_callbacks(expression: cas.MX) -> bool:
     """Return whether an expression contains functions of Python, such as blocks, which CasADi cannot compile."""
     f = cas.Function("f", cas.symvar(expression), [expression])
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
+
+
+def is_in_optimization(inputs: list) -> bool:
+    """
+    Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`: only then do models
+    become blocks. Other graphs of CasADi keep the models' formulas, so that users can still expand their own functions
+    to SX, generate C code from them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
+    """
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    return bool(expressions) and any(
+        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
+    )
 
 
 def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
@@ -228,6 +264,8 @@ class _Block(cas.Callback):
         super().__init__()
         self.is_gradient, self.n_directions = is_gradient, n_directions
         self.key = n, model, active
+        if getattr(model, "sparse", False) and hasattr(model, "jets"):
+            raise TypeError(f"{model.name} is sparse and has jets, which `_block` does not take at its rows only.")
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
         X = cas.Sparsity.dense(n, model.n_inputs)
@@ -315,9 +353,19 @@ class _Block(cas.Callback):
         """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
         n, model, active = self.key
         n_inputs, n_outputs, active = model.n_inputs, model.n_outputs, list(active)
+        sparse = getattr(model, "sparse", False)
 
         def read(i, n_columns):
-            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
+            """Input i as [..., column, row]."""
+            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)[..., rows]
+
+        def at_points(x):
+            """x [..., row] at all points, 0 at the others."""
+            if not sparse:
+                return x
+            result = np.zeros((*x.shape[:-1], n))
+            result[..., rows] = x
+            return result
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
@@ -325,27 +373,29 @@ class _Block(cas.Callback):
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
             # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
             X = bytes(arg[0])
-            tensors = newest_runs.tensors.get((X, *self.key)) if newest_runs.tensors else None
+            tensors = newest_runs.tensors.get((X, *self.key, type(model))) if newest_runs.tensors else None
             if tensors is None and self.key in newest_runs.with_tensors:
                 tensors = newest_runs.get_tensors(X, *self.key)
             if tensors is not None:
-                Y, J, D2, _ = tensors
+                Y, J, D2, _, *rows = tensors
             else:
-                (Y, J, *_), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
+                (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
+            rows = rows[-1] if sparse else slice(None)  # The points with derivatives
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
+                changes = 0
                 if self.n_directions > 0:
                     if tensors is not None:
                         H = _einsum("pijo,op->pij", D2, g[0])
                     else:
                         H = sweep.hessian(g[0].T)
                     dX = read(4, n_inputs)[:, active]
-                    result[:, active] = _einsum("nij,djn->din", H, dX)
+                    changes = _einsum("nij,djn->din", H, dX)
                     g = read(6, n_outputs)  # From here on, the changes of g
-                result[:, active] += _einsum("nio,don->din", J, g)
+                result[:, active] = at_points(changes + _einsum("nio,don->din", J, g))
             elif self.n_directions > 0:
-                result = _einsum("nio,din->don", J, read(2, n_inputs)[:, active])
+                result = at_points(_einsum("nio,din->don", J, read(2, n_inputs)[:, active]))
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()
@@ -419,11 +469,24 @@ class _Contraction(cas.Callback):
     def eval_buffer(self, arg, res):
         n, model, active = self.block.key
         n_in, n_out, k, a = model.n_inputs, model.n_outputs, self.block.n_directions, list(active)
+        # The points with derivatives: all, or the rows of a sparse model (whose results are 0 at the others)
+        tensors, rows, n_rows = None, slice(None), n
+        if not self.uses_jets:
+            tensors = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+            if getattr(model, "sparse", False):
+                rows = tensors[4]
+                n_rows = len(rows)
+        if n_rows == 0:  # Then all results are 0
+            for buffer in res:
+                if buffer is not None:
+                    np.frombuffer(buffer)[:] = 0
+            return 0
+
         def read(i, *shape, size=n_in):
-            """Input i as [point, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
+            """Input i as [row, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
             if arg[i] is None:
-                return np.zeros((n, *shape, len(a) if size == n_in else size))
-            x = np.frombuffer(arg[i]).reshape(-1, n).T.reshape(n, *shape, size)
+                return np.zeros((n_rows, *shape, len(a) if size == n_in else size))
+            x = np.frombuffer(arg[i]).reshape(-1, n).T[rows].reshape(n_rows, *shape, size)
             return x[..., a] if size == n_in else x
 
         def read_weights(i, *shape):
@@ -441,10 +504,13 @@ class _Contraction(cas.Callback):
             if self.uses_jets:
                 results = self._from_jets(arg, read, read_weights, place, dX)
             else:
-                results = self._from_tensors(arg, read, read_weights, place, dX)
+                results = self._from_tensors(tensors, read, read_weights, place, dX)
         for buffer, result in zip(res, results):
             if buffer is not None and result is not None:  # (CasADi asks for some outputs only.)
-                np.frombuffer(buffer)[:] = result.reshape(n, -1).T.ravel()
+                out = np.frombuffer(buffer).reshape(-1, n)
+                if n_rows < n:
+                    out[:] = 0
+                out[:, rows] = result.reshape(n_rows, -1).T
         return 0
 
     def _from_jets(self, arg, read, read_weights, place, dX) -> list:
@@ -481,11 +547,12 @@ class _Contraction(cas.Callback):
         fadX = _against(fg, J) + _einsum("nvkab,nmb->nmvka", H, fX)
         return [place(faX), None, place(fadX)]
 
-    def _from_tensors(self, arg, read, read_weights, place, dX) -> list:
-        """The results from the model's tensors D1, D2, D3 [point, input, ..., input, output]."""
-        n, model, active = self.block.key
+    def _from_tensors(self, tensors, read, read_weights, place, dX) -> list:
+        """The results from the model's tensors D1, D2, D3 [point (or row), input, ..., input, output]."""
+        _, model, active = self.block.key
         n_in, n_out, k = model.n_inputs, model.n_outputs, self.block.n_directions
-        _, D1, D2, D3 = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+        _, D1, D2, D3, *_ = tensors
+        n = len(D1)
         if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
             m = self.reference.sparsity_in(4).size2() // n_in
             fX, fdX = read(4, m), read(6, m, k)
@@ -671,6 +738,10 @@ class _Tensor(cas.Callback):
 
     def eval_buffer(self, arg, res):
         n, model, active = self.key
-        D = newest_runs.get_tensors(bytes(arg[0]), n, model, active)[self.order]
-        np.frombuffer(res[0])[:] = np.reshape(D, (n, self.width)).T.ravel()
+        tensors = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+        D, rows = tensors[self.order], slice(None)
+        out = np.frombuffer(res[0]).reshape(self.width, n)
+        if self.order > 0 and getattr(model, "sparse", False):  # (Then at its rows only)
+            out[:], rows = 0, tensors[4]
+        out[:, rows] = np.reshape(D, (len(D), self.width)).T
         return 0

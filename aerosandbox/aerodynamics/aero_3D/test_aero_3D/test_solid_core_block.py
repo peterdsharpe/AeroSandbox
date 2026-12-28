@@ -1,0 +1,237 @@
+"""Tests of the factor of the solid cores as one block in optimizations, against CasADi's derivatives of its formula."""
+
+from types import SimpleNamespace
+
+import casadi as cas
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.singularities import (
+    uniform_strength_horseshoe_singularities as module,
+)
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _get_factor_formula,
+    _get_solid_core_factor,
+)
+from aerosandbox.optimization import _block
+
+EDGE = 1 / 750  # Where `_smooth_step()` reaches the value of an end
+# Inside the core, on both sides of the edges of `_smooth_step()`, outside, beyond, and on the axis
+Q = onp.array(
+    [0.5, 0.2, 0.93, 0.03, EDGE * 1.001, EDGE * 0.999, 1 - EDGE * 1.001, 1 - EDGE * 0.999, 1.0, 3.0, 0.0]
+)
+
+
+def differentiate(get_factors, x_value):
+    """Return the factors, their Jacobian, the Hessian of a weighted sum, and its derivative along a direction."""
+    opti = cas.Opti()  # Its variables are those of an optimization
+    x = opti.variable(len(x_value))
+    factors = cas.veccat(get_factors(x))
+    rng = onp.random.default_rng(0)
+    hessian, _ = cas.hessian(cas.dot(rng.normal(size=factors.numel()), factors), x)
+    third = cas.jacobian(hessian @ rng.normal(size=len(x_value)), x)
+    expressions = [factors, cas.jacobian(factors, x), hessian, third]
+    function = cas.Function("f", [x], [cas.densify(e) for e in expressions])
+    return [onp.array(y) for y in function(x_value)], function
+
+
+def one_radius(x):
+    n = len(Q)
+    return _get_solid_core_factor(x[:n], x[n:])
+
+
+def several_radii(x):
+    """Unknowns and numbers, a radius per entry and one for all, and an infinite one, which is no core."""
+    n = len(Q)
+    return _get_solid_core_factor(x[:n], (x[n : 2 * n], x[2 * n], onp.linspace(0.5, 2, n), onp.inf))
+
+
+def pairs(x):
+    """Distances for each pair of a point and a vortex, and the radii of each point, as in a vortex method."""
+    n = len(Q)
+    distance_squared = cas.reshape(x[:n] * x[n], 1, n)  # [point, vortex]
+    radii = cas.vertcat(x[n + 1], x[n + 2])  # One for each point
+    factors = _get_solid_core_factor(
+        np.adopt(cas.repmat(distance_squared, 2, 1)), (np.adopt(radii)[:, None], 0.7)
+    )
+    return cas.vec(cas.MX(factors))
+
+
+def slopes(x):
+    """The changes of the factors along a direction, as a stability derivative contains them."""
+    return cas.jtimes(cas.veccat(one_radius(x)), x, cas.DM(onp.linspace(1, 2, x.numel())))
+
+
+def use_formula(monkeypatch):
+    """Make the factor a formula in optimizations, too, as it was."""
+    monkeypatch.setattr(
+        module, "_get_factor_of_unknowns", lambda d2, scales: _get_factor_formula(np.adopt(d2), *scales)
+    )
+
+
+CASES = {
+    one_radius: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
+    several_radii: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3), [0.4]]),
+    pairs: onp.concatenate([Q, [0.09, 0.3, 0.6]]),
+    slopes: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
+}
+
+
+@pytest.fixture
+def no_runs():
+    """No results of runs before and after, so that a test that fails leaves none to the tests after it."""
+    _block.forget_runs()
+    yield
+    _block.forget_runs()
+
+
+@pytest.mark.parametrize("get_factors", CASES, ids=lambda f: f.__name__)
+def test_block_equals_formula(monkeypatch, get_factors):
+    """Values, first, second and third derivatives, to rounding, at points inside, at the edges, and outside."""
+    results, function = differentiate(get_factors, CASES[get_factors])
+    use_formula(monkeypatch)
+    expected_results, graph = differentiate(get_factors, CASES[get_factors])
+    assert _block.has_callbacks(function(cas.MX.sym("x", function.size1_in(0)))[0])
+    assert not _block.has_callbacks(graph(cas.MX.sym("x", graph.size1_in(0)))[0])
+    for result, expected in zip(results, expected_results):
+        assert onp.all(onp.isfinite(result))
+        scale = onp.abs(expected).max()
+        onp.testing.assert_allclose(result / scale, expected / scale, rtol=0, atol=1e-13)
+    assert onp.count_nonzero(results[1]) > 0 and onp.count_nonzero(results[3]) > 0
+
+
+@pytest.mark.usefixtures("no_runs")
+@pytest.mark.parametrize("get_factors", [several_radii, pairs], ids=lambda f: f.__name__)
+def test_rows_only(monkeypatch, get_factors):
+    """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
+    results, _ = differentiate(get_factors, CASES[get_factors])
+    run, tensors = module._SolidCore.run, module._SolidCore.tensors
+
+    def at_points(D, rows, n):
+        result = onp.zeros((n, *D.shape[1:]))
+        result[rows] = D
+        return result
+
+    def dense_run(self, X, n, active):
+        (Y, D1, rows), sweep = run(self, X, n, active)
+
+        def hessian(g):
+            return at_points(sweep.hessian(g[rows]), rows, n)
+
+        return (Y, at_points(D1, rows, n)), SimpleNamespace(nbytes=0, hessian=hessian)
+
+    def dense_tensors(self, X, n, active):
+        Y, *derivatives, rows = tensors(self, X, n, active)
+        return Y, *(at_points(D, rows, n) for D in derivatives)
+
+    monkeypatch.setattr(module._SolidCore, "sparse", False)
+    monkeypatch.setattr(module._SolidCore, "run", dense_run)
+    monkeypatch.setattr(module._SolidCore, "tensors", dense_tensors)
+    _block.forget_runs()
+    for result, expected in zip(results, differentiate(get_factors, CASES[get_factors])[0]):
+        onp.testing.assert_array_equal(result, expected)
+
+
+def test_no_point_in_a_core(monkeypatch):
+    """With no point inside a core, the derivatives, of the slopes too, are those of the formula: exactly 0."""
+    x = onp.concatenate([onp.resize([0.0, 3.0, 1.0, 1 - EDGE * 0.999], len(Q)) * 0.3**2, onp.full(len(Q), 0.3)])
+    results, _ = differentiate(slopes, x)
+    use_formula(monkeypatch)
+    for result, expected in zip(results, differentiate(slopes, x)[0]):
+        onp.testing.assert_array_equal(result, expected)
+    assert not onp.any(results[1])
+
+
+def test_sparse_has_no_jets(monkeypatch):
+    """The jets of a model are at all points, so a sparse one may have none."""
+    monkeypatch.setattr(module._SolidCore, "jets", lambda *args: None, raising=False)
+    with pytest.raises(TypeError, match="sparse"):
+        _block._Block("f", False, 0, 3, module._SolidCore(1), (0,))
+
+
+def test_tail_in_the_cores(monkeypatch):
+    """A tail whose control points lie in the cores of the wing's trailing legs: the optimum of the formula."""
+
+    def solve():
+        opti = asb.Opti()
+        twist = opti.variable(init_guess=onp.zeros(3), lower_bound=-10, upper_bound=10)
+        airfoil = asb.Airfoil("naca0012")
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, twist_deg=twist[i], airfoil=airfoil)
+                for i, y in enumerate([0, 2])
+            ],
+        )
+        # At the height of the wing, so that the wing's trailing legs pass the tail's control points
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=[3, y, 0], chord=0.4, twist_deg=twist[2], airfoil=airfoil) for y in (0, 1.2)],
+        )
+        airplane = asb.Airplane(wings=[wing, tail], xyz_ref=[0.4, 0, 0], s_ref=4, c_ref=1, b_ref=4)
+        aero = asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=30), spanwise_resolution=4, chordwise_resolution=2
+        ).run()
+        opti.subject_to([aero["CL"] == 0.4, aero["Cm"] == 0])
+        opti.minimize(aero["CD"])
+        return opti.solve(verbose=False, max_runtime=60)(twist)
+
+    get_jets, n_in_cores = module._get_jets, []
+
+    def count(X, n, active, order):
+        results = get_jets(X, n, active, order)
+        n_in_cores.append(len(results[2]))
+        return results
+
+    monkeypatch.setattr(module, "_get_jets", count)
+    with_block = solve()
+    assert max(n_in_cores) > 0
+    use_formula(monkeypatch)
+    assert solve() == pytest.approx(with_block, abs=1e-8)
+
+
+@pytest.mark.usefixtures("no_runs")
+def test_memory(monkeypatch):
+    """A block with many points, such as one for all pairs of a vortex method, keeps its runs within the memory allowed."""
+    monkeypatch.setattr(_block, "MEMORY", 2e6)
+    opti = cas.Opti()
+    x = opti.variable(2)
+    q = onp.linspace(0, 2, 20_000)  # [point]: about a fifth of them inside a core of radius 1
+    factors = _get_solid_core_factor(np.adopt(x[0] * q), np.adopt(x[1]))
+    hessian, _ = cas.hessian(cas.sum1(cas.MX(factors)), x)
+    function = cas.Function("f", [x], [hessian])
+    for i in range(20):
+        function([0.2 + 0.01 * i, 1.0])
+    runs = _block.newest_runs
+    kept = sum(_block._nbytes(item) for cache in (runs.results, runs.tensors, runs.jets) for item in cache.items())
+    assert 0 < len(runs.results) < 20
+    assert kept <= _block.MEMORY
+
+
+
+@pytest.mark.usefixtures("no_runs")
+def test_memory_budgets(monkeypatch):
+    """Runs and tensors share one budget, jets have their own, and beyond it the oldest results go first."""
+    monkeypatch.setattr(_block, "MEMORY", 1000)
+    runs, model = _block.newest_runs, module._SolidCore(1)
+
+    def keep(name, X, size):
+        """Keep a result whose sweep takes `size` bytes, with a key of 1 byte."""
+        key = (X, b"", 1, model, (0,), type(model)) if name == "jets" else (X, 1, model, (0,), type(model))
+        runs._keep(name, key, ((), SimpleNamespace(nbytes=size)))
+
+    keep("tensors", b"a", 200)
+    keep("results", b"b", 600)
+    keep("jets", b"b", 600)  # (Within its own budget)
+    keep("results", b"c", 300)
+    assert not runs.tensors  # The oldest went
+    assert [key[0] for key in runs.results] == [b"b", b"c"] and len(runs.jets) == 1
+
+
+def test_is_in_optimization():
+    """Only inputs with symbols of an `Opti` become blocks: not numbers, nor the user's own graphs."""
+    assert _block.is_in_optimization([cas.Opti().variable() * 2, 1.0])
+    assert not _block.is_in_optimization([cas.MX.sym("x"), cas.DM(1)])
+    assert not _block.is_in_optimization([1.0, onp.ones(3)])
