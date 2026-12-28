@@ -135,7 +135,7 @@ reference:
         - SparBox
         - geometry.closed_surface.ClosedSurface
         - reflect_over_XZ_plane
-        - geometry.polygon.Polygon
+        - Polygon
         - kind: page
           path: geometry.nosecone_shapes
           summary: {name: geometry.nosecone_shapes, desc: "Shapes of noses with little drag."}

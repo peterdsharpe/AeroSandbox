@@ -1487,7 +1487,8 @@ class Airplane(AeroSandboxObject):
         for wing in self._with_deflected_shape().wings:
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
             name = "wing" if wing.name == "Untitled" else wing.name
-            for part in wing_surface(wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge).solids:
+            surface = wing_surface(wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False)
+            for part in surface.solids:
                 add_to_assembly(part, name)
 
         for fuse in airplane.fuselages:

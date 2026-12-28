@@ -1248,6 +1248,17 @@ class Wing(AeroSandboxObject):
         )
         return signed_distance_to_loft(points, loft, split_ends)
 
+    def _batch_shape(self) -> tuple:
+        """The batch axes of the numbers of the cross-sections and of their Kulfan airfoils' weights, () for one wing."""
+        shapes = []
+        for xsec in self.xsecs:
+            shapes += [np.shape(xsec.chord), np.shape(xsec.twist_deg), np.shape(xsec.xyz_le)[:-1]]
+            airfoil = xsec.airfoil
+            if isinstance(airfoil, KulfanAirfoil):
+                shapes += [np.shape(w)[:-1] for w in (airfoil.upper_weights, airfoil.lower_weights) if w is not None]
+                shapes += [np.shape(airfoil.leading_edge_weight), np.shape(airfoil.TE_thickness)]
+        return next((shape for shape in shapes if shape), ())
+
     def section_at(
         self,
         span_fraction: float = 0.5,
@@ -1300,16 +1311,7 @@ class Wing(AeroSandboxObject):
 
         if self._curve is not None:  # The pieces of a placed smooth wing: the section of its curve
             return self._curve.section_at(span_fraction, plane)
-        batch_shape = next(
-            (
-                shape
-                for xsec in self.xsecs
-                for shape in (np.shape(xsec.chord), np.shape(xsec.twist_deg), np.shape(xsec.xyz_le)[:-1])
-                if shape
-            ),
-            (),
-        )
-        numbers_only(self, "`Wing.section_at()`", batch_shape)
+        numbers_only(self, "`Wing.section_at()`", self._batch_shape())
         if len(self.xsecs) < 2:
             raise ValueError(f"The wing '{self.name}' needs at least two cross-sections for a section.")
         n_sections = len(self.xsecs) - 1
@@ -1414,14 +1416,17 @@ class Wing(AeroSandboxObject):
             origin, normal = (onp.asarray(v, dtype=float).reshape(3) for v in plane)
             normal = normal / onp.linalg.norm(normal)
             samples = onp.linspace(0, 1, 17)
-            found = []  # For each ruling: (section, fraction from, fraction to)
+            on_plane = 1e-12 * float(onp.max(onp.abs(chords)))
+            hits: dict[tuple, tuple] = {}  # For each ruling and where: (ruling, section, fraction from, fraction to)
             for i in range(n_sections):
                 ts = samples if curved[i] else samples[[0, -1]]
                 distances = (at(i, ts)[0] - origin) @ normal  # (t, point)
-                below = distances <= 0
-                for k, m in zip(*onp.nonzero(below[:-1] != below[1:])):
-                    found.append((m, i, ts[k], ts[k + 1]))
-            found.sort()
+                distances = onp.where(onp.abs(distances) < on_plane, 0.0, distances)  # On the plane, to rounding
+                for k, m in zip(*onp.nonzero(distances[:-1] * distances[1:] <= 0)):
+                    # A cut at a point between two pieces (a cross-section) once: by where it is along the ruling
+                    on = [i + ts[j] for j in (k, k + 1) if distances[j, m] == 0]
+                    hits.setdefault((m, on[0] if on else (i, k)), (m, i, ts[k], ts[k + 1]))
+            found = sorted(hits.values())
             rulings = [f[0] for f in found]
             if sorted(set(rulings)) != list(range(n_points)) or len(rulings) != n_points:
                 missed = n_points - len(set(rulings))
@@ -1441,10 +1446,10 @@ class Wing(AeroSandboxObject):
                     def distance(t: onp.ndarray) -> onp.ndarray:  # Of each ruling's own point at its own t
                         return (at(i, t)[0][own] - origin) @ normal
 
-                    below = distance(lo) <= 0
+                    rising = distance(lo) <= distance(hi)  # (Either end may be on the plane)
                     for _ in range(60):
                         middle = (lo + hi) / 2
-                        same = (distance(middle) <= 0) == below
+                        same = onp.where(rising, distance(middle) <= 0, distance(middle) >= 0)
                         lo, hi = onp.where(same, middle, lo), onp.where(same, hi, middle)
                     fractions = (lo + hi) / 2
                     values, u_axis, _ = at(i, fractions)

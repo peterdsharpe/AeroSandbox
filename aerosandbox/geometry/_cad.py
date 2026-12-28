@@ -52,18 +52,19 @@ class OuterSurface:
         The solid of the part (a compound of solids that touch, where a wing has a step), then that of its mirror image if
         it is symmetric.
     tolerance_mm : float | None
-        The largest distance [mm] of the surface from AeroSandbox's polygon loft: 0 for a faceted straight loft, measured
-        for splines; None where not measured (the straight pieces of a smooth loft, fuselages).
+        The largest distance [mm] of the surface from AeroSandbox's polygon loft (`Wing._skin_outlines()`): 0 for a
+        faceted straight loft; for splines, measured in the planes of the cross-sections (see `wing_surface()`); None
+        where not measured (smooth lofts, fuselages, or `measure=False`).
     thickened : list[ThickenedEdge]
         The trailing edges that were thickened, and by how much.
-    volume_change_mm3 : float
-        How much the thickening added to the volume [mm^3], of one half.
+    volume_change_mm3 : float | None
+        How much the thickening added to the volume [mm^3], of one half; None if not measured (`measure=False`).
     """
 
     solids: list = field(default_factory=list)
     tolerance_mm: float | None = 0.0
     thickened: list[ThickenedEdge] = field(default_factory=list)
-    volume_change_mm3: float = 0.0
+    volume_change_mm3: float | None = 0.0
 
 
 def adaptive_volume(shape: "cq.Shape", tolerance: float = 1e-9) -> float:
@@ -91,6 +92,7 @@ def wing_surface(
     surface: Literal["faceted", "spline"] = "faceted",
     minimum_airfoil_TE_thickness: float | None = None,
     split_leading_edge: bool = True,
+    measure: bool = True,
 ) -> OuterSurface:
     """
     The B-rep of a wing's outer surface, in mm, of the shape given (deflect it before, if wanted).
@@ -102,7 +104,14 @@ def wing_surface(
     surface : Literal["faceted", "spline"]
         "faceted": ruled lofts of the polygons of the airfoils' points on the skin (see `Wing._skin_outlines()`),
         AeroSandbox's straight loft exactly. "spline": ruled lofts of splines through the airfoils' points, as
-        `Airplane.generate_cadquery_geometry()` builds them.
+        `Airplane.generate_cadquery_geometry()` builds them. These differ from AeroSandbox's surface in three ways,
+        which `tolerance_mm` measures together: the splines bulge between the points (about 0.01 mm on a chord of
+        1 m with 200 points); a thickened trailing edge; and the splines lie in the planes of the cross-sections as
+        given, where the skin of a symmetric wing whose root is on y = 0 is cut by that plane (see
+        `Wing._skin_frames()`): with dihedral at the root, the spline root reaches past y = 0, by about half the root
+        thickness times the sine of the dihedral, so that the two halves overlap there (6 mm on a 12% root of 1 m
+        chord at 6 degrees, which is 1.2 mm from the skin). It is sampled along each spline in the planes of the cross-sections; between them, the
+        ruled loft pairs the splines' points by their parameter, so its distance there can differ a little.
     minimum_airfoil_TE_thickness : float | None
         For "spline": the least thickness of a trailing edge, as a fraction of the chord; thinner ones are thickened,
         and reported (a loft of splines with a sharp trailing edge is often an invalid solid). None: 0.001. "faceted"
@@ -110,6 +119,9 @@ def wing_surface(
     split_leading_edge : bool
         For "spline": whether to split each outline at the leading edge into an upper and a lower spline (see
         `Airplane.generate_cadquery_geometry()`).
+    measure : bool
+        Whether to measure `tolerance_mm` and `volume_change_mm3`, which takes longer than building a spline loft
+        (for a few hundred points, about ten times as long). If False, both are None.
     """
     from aerosandbox.geometry.common import numbers_only
 
@@ -118,7 +130,8 @@ def wing_surface(
         import cadquery as cq
     if surface not in ("faceted", "spline"):
         raise ValueError(f'`surface` must be "faceted" or "spline", not {surface!r}.')
-    result = OuterSurface(tolerance_mm=None if wing.loft == "smooth" or wing._curve is not None else 0.0)
+    smooth = wing.loft == "smooth" or wing._curve is not None
+    result = OuterSurface(tolerance_mm=None if smooth or (surface == "spline" and not measure) else 0.0)
     if wing.loft == "smooth" and wing._curve is None:
         from aerosandbox.geometry._loft import PIECES
 
@@ -134,28 +147,32 @@ def wing_surface(
             if af.TE_thickness < minimum:
                 af = af.set_TE_thickness(thickness=minimum)
             airfoils.append(af)
-        _report_thickening(wing, airfoils, result)
+        _report_thickening(wing, airfoils, result, measure)
+        skin = None if result.tolerance_mm is None else 1000 * onp.array(wing._skin_outlines()[0], dtype=float)
 
         def spline(points):
             return cq.Edge.makeSpline([cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points])
 
         wires, distances = [], [0.0]
-        for xsec, outline, xg, _, zg in zip(wing.xsecs, _divide_outlines(airfoils, split_leading_edge), *wing._compute_frames()):
+        outlines = _divide_outlines(airfoils, split_leading_edge)
+        for j, (xsec, outline, xg, _, zg) in enumerate(zip(wing.xsecs, outlines, *wing._compute_frames())):
             # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
             # (The chord is negative if a deflected trailing edge is ahead of the nose.)
             chord = xsec.chord if onp.abs(xsec.chord) > 1e-4 else 1e-4
             parts = [xsec.xyz_le + chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
             edges = [spline(part) for part in parts]
-            for part, edge in zip(parts, edges):  # How far the spline is from the polygon of its points [mm]
-                start, end = edge._bounds()
-                samples = onp.array(
-                    [edge.positionAt(s, mode="parameter").toTuple() for s in onp.linspace(start, end, 10 * len(part))]
-                )
-                distances.append(float(onp.max(_distance_to_polyline(samples, 1000 * onp.asarray(part, dtype=float)))))
+            if skin is not None:  # How far each spline is from the skin's closed outline there [mm]
+                outline_mm = onp.concatenate([skin[:, j], skin[:1, j]])
+                for part, edge in zip(parts, edges):
+                    start, end = edge._bounds()
+                    samples = onp.array(
+                        [edge.positionAt(t, mode="parameter").toTuple() for t in onp.linspace(start, end, 10 * len(part))]
+                    )
+                    distances.append(float(onp.max(_distance_to_polyline(samples, outline_mm))))
             if not onp.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
                 edges.append(cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint()))
             wires.append(cq.Wire.assembleEdges(edges))
-        if result.tolerance_mm is not None:
+        if skin is not None:
             result.tolerance_mm = max(distances)
     else:
         points = 1000 * onp.array(wing._skin_outlines()[0], dtype=float)  # (point, xsec, xyz) [mm]
@@ -210,8 +227,9 @@ def _faceted_solid(points: onp.ndarray) -> "cq.Solid":
     return solid if adaptive_volume(solid, 1e-3) > 0 else cq.Solid(solid.wrapped.Reversed())
 
 
-def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface) -> None:
-    """Record the trailing edges of `airfoils` (one for each cross-section) that are thicker than the wing's own."""
+def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measure: bool) -> None:
+    """Record the trailing edges of `airfoils` (one for each cross-section) that are thicker than the wing's own, and
+    with `measure`, the change of volume (else None)."""
     changed = [j for j, (xsec, af) in enumerate(zip(wing.xsecs, airfoils)) if af is not xsec.airfoil]
     if not changed:
         return
@@ -221,6 +239,9 @@ def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface) -> No
         middle = onp.asarray(xsec.xyz_le, dtype=float) + float(xsec.chord) * xg[j]
         added = float(1000 * xsec.chord * (airfoils[j].TE_thickness - xsec.airfoil.TE_thickness))
         result.thickened.append(ThickenedEdge(j, added, (float(1000 * middle[0]), float(1000 * middle[1]), float(1000 * middle[2]))))
+    if not measure:
+        result.volume_change_mm3 = None
+        return
     thick = wing.copy()
     for xsec, af in zip(thick.xsecs, airfoils):
         xsec.airfoil = af

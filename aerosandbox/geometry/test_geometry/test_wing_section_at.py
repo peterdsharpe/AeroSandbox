@@ -7,7 +7,6 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.geometry.polygon import Polygon
 
 
 def make_wing(loft: Literal["straight", "smooth"] = "straight", airfoils=("naca2412", "naca2412", "naca2412")) -> asb.Wing:
@@ -23,7 +22,7 @@ def make_wing(loft: Literal["straight", "smooth"] = "straight", airfoils=("naca2
     )
 
 
-def in_space(polygon: Polygon, frame: asb.Frame) -> onp.ndarray:
+def in_space(polygon: asb.Polygon, frame: asb.Frame) -> onp.ndarray:
     """The points of the section in geometry axes."""
     pose = frame._pose(None)
     return onp.array([pose.apply(onp.array([u, 0.0, v])) for u, v in polygon.coordinates])
@@ -84,6 +83,19 @@ def test_cut_by_a_plane():
     assert points == pytest.approx(a + fractions[:, None] * (b - a), abs=1e-12)
     with pytest.raises(ValueError, match="once"):
         wing.section_at(plane=([0, 5, 0], [0, 1, 0]))
+    # In the planes of the root (y = 0, where the skin is cut) and of the tip, with the normal either way: the
+    # cross-sections themselves
+    _, tip = wing.section_at(1.0)
+    tip_normal = tip._pose(None).turn(onp.array([0, 1.0, 0]))
+    for j, (point, normal) in ((0, ([0, 0, 0], onp.array([0, 1.0, 0]))), (2, (onp.array(tip.xyz), tip_normal))):
+        for sign in (1, -1):
+            polygon, frame = wing.section_at(plane=(point, sign * normal))
+            assert in_space(polygon, frame) == pytest.approx(skin[:, j], abs=1e-12)
+    # At a cross-section between two sections of a smooth loft, each ruling once
+    smooth = make_wing("smooth")
+    for sign in (1, -1):
+        polygon, frame = smooth.section_at(plane=([0, 2, 0], [0, sign, 0]))
+        assert in_space(polygon, frame)[:, 1] == pytest.approx(2, abs=1e-12)
 
 
 def test_smooth_loft():
@@ -114,5 +126,12 @@ def test_numbers_only():
         wing.section_at(0.5)
     wing = make_wing()
     wing.xsecs[1].chord = np.array([0.6, 0.5])
+    with pytest.raises(TypeError, match="index one airplane of the batch"):
+        wing.section_at(0.5)
+    wing = make_wing()
+    airfoil = asb.KulfanAirfoil("naca2412")
+    wing.xsecs[1].airfoil = asb.KulfanAirfoil(
+        upper_weights=np.stack([airfoil.upper_weights] * 2), lower_weights=np.stack([airfoil.lower_weights] * 2)
+    )
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)
