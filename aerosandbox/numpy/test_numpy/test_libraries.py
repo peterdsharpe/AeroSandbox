@@ -438,6 +438,26 @@ def test_writing_to_the_same_place_twice():
     assert torch.autograd.grad(x.sum(), new)[0].tolist() == [0, 1]
 
 
+@pytest.mark.parametrize("make_array", [_make_tensor, _make_jax_array])
+def test_interp_beyond_a_vertical_end(make_array):
+    """Beyond an end whose segment is vertical, the end's value, as in NumPy, with finite derivatives."""
+    x, xp, fp = onp.array([-1.0, 0, 0.5, 2, 3]), onp.array([0.0, 0, 1, 2, 2]), onp.array([5.0, 0, 1, 2, 7])
+    expected = onp.interp(x, xp, fp)
+    assert onp.isfinite(expected).all()
+    if make_array is _make_jax_array:
+        jax = pytest.importorskip("jax")
+        with jax.enable_x64(True):
+            assert onp.asarray(np.interp(make_array(x), make_array(xp), make_array(fp))).tolist() == expected.tolist()
+            slopes = jax.grad(lambda p: np.sum(np.interp(make_array(x), p, make_array(fp))))(make_array(xp))
+        assert onp.isfinite(slopes).all()
+        return
+    torch = pytest.importorskip("torch")
+    t = torch.tensor(xp, requires_grad=True)
+    y = np.interp(make_array(x), np.adopt(t), make_array(fp))
+    assert y.tolist() == expected.tolist()
+    assert torch.isfinite(torch.autograd.grad(np.sum(y), t)[0]).all()
+
+
 def test_formulas_check_their_arguments():
     """As NumPy does. PyTorch would broadcast one of these arrays."""
     with pytest.raises(ValueError, match="mismatch"):

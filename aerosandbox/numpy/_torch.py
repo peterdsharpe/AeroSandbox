@@ -435,8 +435,16 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
         0,
         len(xp) - 2,
     )
-    slope = (fp[i + 1] - fp[i]) / (xp[i + 1] - xp[i])
-    y = fp[i] + slope * (torch.clamp(x, xp[0], xp[-1]) - xp[i])
+    # A segment of zero length is met at its own x, where NumPy gives its later point's value, or beyond an end, where
+    # NumPy holds the end's value
+    run = xp[i + 1] - xp[i]
+    is_vertical = run == 0
+    slope = (fp[i + 1] - fp[i]) / torch.where(is_vertical, 1, run)
+    y = torch.where(
+        is_vertical,
+        torch.where(x >= xp[i + 1], fp[i + 1], fp[i]),
+        fp[i] + slope * (torch.clamp(x, xp[0], xp[-1]) - xp[i]),
+    )
     y = y if left is None else torch.where(x < xp[0], left, y)
     return y if right is None else torch.where(x > xp[-1], right, y)
 
