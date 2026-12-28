@@ -14,7 +14,7 @@ from aerosandbox.common import AeroSandboxObject
 if TYPE_CHECKING:
     from aerosandbox.structures.sections import Material
 
-FORMS = ("sheet", "strip", "rod", "tube", "block", "cloth", "film", "filament")
+_FORMS = ("sheet", "strip", "rod", "tube", "block", "cloth", "film", "filament")
 """The forms of stock."""
 
 
@@ -73,8 +73,8 @@ class Stock(AeroSandboxObject):
         areal_density: float | None = None,
         source: str = "",
     ):
-        if form not in FORMS:
-            raise ValueError(f"`form` must be one of {FORMS}, not {form!r}.")
+        if form not in _FORMS:
+            raise ValueError(f"`form` must be one of {_FORMS}, not {form!r}.")
         if areal_density is not None and thickness is None:
             thickness = areal_density / density
         self.name = name

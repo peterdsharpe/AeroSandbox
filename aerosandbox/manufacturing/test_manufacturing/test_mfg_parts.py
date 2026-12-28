@@ -121,7 +121,7 @@ def test_numbers_only(tmp_path):
 def test_brep_of_every_shape():
     pytest.importorskip("cadquery")
     from aerosandbox.geometry._cad import adaptive_volume
-    from aerosandbox.manufacturing.outputs.cad import volume_solid
+    from aerosandbox.manufacturing.outputs.cad import _volume_solid
 
     box = asb.Box([0.03, 0.02, 0.01])
     shapes = [
@@ -134,7 +134,7 @@ def test_brep_of_every_shape():
     for shape in shapes:
         volume = asb.Volume(shape=shape, density=1, frame=asb.Frame(xyz=[0.1, 0.2, 0.3], axis="z", angle_deg=30))
         placed = asb.Airplane(parts=[volume]).volumes[0]
-        solid = volume_solid(placed)
+        solid = _volume_solid(placed)
         # (An ellipsoid is a sphere's B-splines, stretched: within 1e-6)
         assert adaptive_volume(solid) == pytest.approx(float(shape.volume()) * 1e9, rel=1e-6), shape
         mass_properties = placed.mass_properties()

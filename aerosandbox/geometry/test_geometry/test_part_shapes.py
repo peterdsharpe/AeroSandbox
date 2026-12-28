@@ -115,9 +115,9 @@ def test_mirror_twins_and_stock():
 
     pytest.importorskip("cadquery")
     from aerosandbox.geometry._cad import adaptive_volume
-    from aerosandbox.manufacturing.outputs.cad import volume_solid
+    from aerosandbox.manufacturing.outputs.cad import _volume_solid
 
-    v = [adaptive_volume(volume_solid(x), 1e-7) for x in (left, right)]
+    v = [adaptive_volume(_volume_solid(x), 1e-7) for x in (left, right)]
     assert v[0] > 0 and v[1] == pytest.approx(v[0], rel=1e-9)
     assert v[0] == pytest.approx(rib.volume() * 1e9, rel=1e-7)
 

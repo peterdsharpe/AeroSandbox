@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
 
-COLUMNS = (
+_COLUMNS = (
     "name",
     "group",
     "stock",
@@ -27,9 +27,10 @@ COLUMNS = (
 
 class BillOfMaterials:
     """
-    The parts of an airplane, one row for each part as given (its mirror twins counted with it), with the columns of
-    `COLUMNS`: its name, group, stock, shape, size (the area and thickness of a flat part, the length of a swept one),
-    count, and unit and total mass.
+    The parts of an airplane, one row for each part as given (its mirror twins counted with it), with the columns:
+    its name, group, stock, shape, size (the area and thickness of a flat part, the length of a swept one),
+    count, and unit and total mass: "name", "group", "stock", "shape", "area [m^2]", "thickness [m]", "length [m]",
+    "count", "unit mass [kg]", "total mass [kg]".
 
     Its rows are dictionaries (`bom.rows`, or `for row in bom`); `bom["total mass [kg]"]` is a column; `str(bom)` is a
     table; `to_csv()` writes one.
@@ -61,7 +62,7 @@ class BillOfMaterials:
     def to_csv(self, path: str | Path) -> None:
         """Write the table as CSV."""
         with open(path, "w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=COLUMNS)
+            writer = csv.DictWriter(file, fieldnames=_COLUMNS)
             writer.writeheader()
             writer.writerows(self.rows)
 
@@ -69,8 +70,8 @@ class BillOfMaterials:
         def text(x) -> str:
             return "" if x is None else f"{x:.6g}" if isinstance(x, float) else str(x)
 
-        table = [list(COLUMNS)] + [[text(row[c]) for c in COLUMNS] for row in self.rows]
-        widths = [max(len(line[i]) for line in table) for i in range(len(COLUMNS))]
+        table = [list(_COLUMNS)] + [[text(row[c]) for c in _COLUMNS] for row in self.rows]
+        widths = [max(len(line[i]) for line in table) for i in range(len(_COLUMNS))]
         return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip() for line in table)
 
     def __repr__(self) -> str:

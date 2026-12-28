@@ -83,7 +83,7 @@ def _transformed(solid: "cq.Shape", axes, xyz) -> "cq.Shape":
     return cq.Shape.cast(BRepBuilderAPI_Transform(solid.scale(1000).wrapped, trsf, True).Shape())
 
 
-def volume_solid(volume: "Volume", as_placed: bool = True) -> "cq.Shape":
+def _volume_solid(volume: "Volume", as_placed: bool = True) -> "cq.Shape":
     """
     The B-rep of a volume, in mm: in airplane axes as placed (`airplane.volumes`), or with `as_placed=False` in its own
     axes (a mirror twin mirrored about its own XZ plane), as it is made or printed.
@@ -173,7 +173,7 @@ def export_step(
     for fuselage in airplane.fuselages:
         add(fuselage_surface(fuselage).solids[0], fuselage.name or "fuselage", getattr(fuselage, "color", None))
     for volume, name in zip(volumes, _names(volumes)):
-        add(volume_solid(volume), name, volume.color)
+        add(_volume_solid(volume), name, volume.color)
     assembly.export(str(path), exportType="STEP")
     return assembly
 
@@ -220,7 +220,7 @@ def export_stl(
         if group is not None and volume.group != group:
             continue
         file = folder / (re.sub(r"[^\w.-]+", "_", name).strip("_") + ".stl")
-        volume_solid(volume, as_placed=not as_printed).exportStl(
+        _volume_solid(volume, as_placed=not as_printed).exportStl(
             str(file), tolerance=tolerance_mm, angularTolerance=onp.deg2rad(angular_tolerance_deg), relative=False
         )
         written.append(file)
