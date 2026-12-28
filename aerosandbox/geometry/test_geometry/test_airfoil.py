@@ -964,6 +964,7 @@ def test_normalize_has_finite_derivatives_at_the_trailing_edge():
     trailing edge's own points are finite in PyTorch (the distance's square root has an infinite slope there)."""
     torch = pytest.importorskip("torch")
     numbers = asb.Airfoil("naca2412").repanel(n_points_per_side=31).coordinates
+    numbers[0] = numbers[-1] = [1, 0]  # A sharp trailing edge, so that its points are at zero distance from it
     coordinates = torch.tensor(numbers, dtype=torch.float64, requires_grad=True)
     normalized = asb.Airfoil(coordinates=coordinates).normalize().coordinates
     (normalized**2).sum().backward()
