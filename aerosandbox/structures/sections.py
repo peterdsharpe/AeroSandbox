@@ -1,9 +1,12 @@
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _Default
 from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.geometry.wing import _airfoil_key, _cached
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.structures.buckling import (
     thin_walled_tube_crippling_buckling_critical_load,
@@ -45,7 +48,8 @@ class Material(AeroSandboxObject):
     shear_strength : float
         The allowable shear stress [Pa].
     transverse_modulus : float | None
-        The elastic modulus across the span, for buckling [Pa]. By default, the same as along it.
+        The elastic modulus across the span, for buckling [Pa]. By default, the same as along it: it
+        then follows `elastic_modulus`.
     poissons_ratio : float
         Poisson's ratio, for buckling: the strain across the span due to stress along the span [-].
 
@@ -64,12 +68,8 @@ class Material(AeroSandboxObject):
     density: float
     axial_strength: float
     shear_strength: float
-    transverse_modulus: float | None = None
+    transverse_modulus: float | None = _Default(lambda self: self.elastic_modulus)  # ty: ignore[invalid-assignment]
     poissons_ratio: float = 0.3
-
-    def __post_init__(self):
-        if self.transverse_modulus is None:
-            self.transverse_modulus = self.elastic_modulus
 
     @property
     def _poissons_ratio_squared(self) -> float:
@@ -250,13 +250,40 @@ class _Section(AeroSandboxObject):
         The stiffness in up-and-down and in fore-and-aft bending [N m^2].
     GJ : Vectorizable
         The stiffness in torsion [N m^2].
+
+    These follow the dimensions and materials: they are computed from them where they are read, and can't be set.
     """
 
-    area: Vectorizable
-    mass_per_length: Vectorizable
-    EI: Vectorizable
-    EI_chordwise: Vectorizable
-    GJ: Vectorizable
+    _derived_in_old_versions = ("area", "mass_per_length", "EI", "EI_chordwise", "GJ")
+
+    def _get_properties(self) -> dict[str, Vectorizable]:
+        """Compute the area, the mass per length and the stiffnesses, and what the stresses need, from the inputs."""
+        raise NotImplementedError
+
+    @property
+    def area(self) -> Vectorizable:
+        """The area of the material [m^2]."""
+        return self._get_properties()["area"]
+
+    @property
+    def mass_per_length(self) -> Vectorizable:
+        """The mass per length [kg/m]."""
+        return self._get_properties()["mass_per_length"]
+
+    @property
+    def EI(self) -> Vectorizable:
+        """The stiffness in up-and-down bending [N m^2]."""
+        return self._get_properties()["EI"]
+
+    @property
+    def EI_chordwise(self) -> Vectorizable:
+        """The stiffness in fore-and-aft bending [N m^2]."""
+        return self._get_properties()["EI_chordwise"]
+
+    @property
+    def GJ(self) -> Vectorizable:
+        """The stiffness in torsion [N m^2]."""
+        return self._get_properties()["GJ"]
 
     def get_stresses(
         self,
@@ -290,16 +317,21 @@ class _Section(AeroSandboxObject):
         return {
             key: np.max(_stack(cases), axis=-1)
             for key, cases in self._get_stress_cases(
-                bending_moment, shear, torque, chordwise_bending_moment
+                self._get_properties(),
+                bending_moment,
+                shear,
+                torque,
+                chordwise_bending_moment,
             ).items()
         }
 
     def _get_stress_cases(
-        self, bending_moment, shear, torque, chordwise_bending_moment
+        self, p, bending_moment, shear, torque, chordwise_bending_moment
     ) -> dict[str, list[Vectorizable]]:
         """
         Compute the stresses of `get_stresses()` in each case: for each sign of each load, and at
-        each point of the section where the largest stress can be. Each case is smooth.
+        each point of the section where the largest stress can be. Each case is smooth. `p` is
+        `_get_properties()`.
         """
         raise NotImplementedError
 
@@ -374,25 +406,31 @@ class TubeSection(_Section):
         self.wall_thickness = wall_thickness
         self.material = material
 
-        self.area = np.pi * diameter * wall_thickness
-        moment_of_inertia = self.area * (diameter**2 + wall_thickness**2) / 8
-        self.mass_per_length = material.density * self.area
-        self.EI = material.elastic_modulus * moment_of_inertia
-        self.EI_chordwise = self.EI
-        self.GJ = material.shear_modulus * 2 * moment_of_inertia
+    def _get_properties(self):
+        material = self.material
+        area = np.pi * self.diameter * self.wall_thickness
+        moment_of_inertia = area * (self.diameter**2 + self.wall_thickness**2) / 8
+        EI = material.elastic_modulus * moment_of_inertia
+        return {
+            "area": area,
+            "mass_per_length": material.density * area,
+            "EI": EI,
+            "EI_chordwise": EI,
+            "GJ": material.shear_modulus * 2 * moment_of_inertia,
+        }
 
     def _get_stress_cases(
-        self, bending_moment, shear, torque, chordwise_bending_moment
+        self, p, bending_moment, shear, torque, chordwise_bending_moment
     ):
         outer_radius = (self.diameter + self.wall_thickness) / 2
-        moment_of_inertia = self.EI / self.material.elastic_modulus
+        moment_of_inertia = p["EI"] / self.material.elastic_modulus
         moment = np.sqrt(bending_moment**2 + chordwise_bending_moment**2 + 1e-12)
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
             "axial": [moment * outer_radius / moment_of_inertia],
             "shear": _cases(
                 lambda T, V: (
-                    T * outer_radius / (2 * moment_of_inertia) + 2 * V / self.area
+                    T * outer_radius / (2 * moment_of_inertia) + 2 * V / p["area"]
                 ),
                 _signs(torque),
                 _signs(shear),
@@ -402,8 +440,9 @@ class TubeSection(_Section):
     def get_failure_indices(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
+        p = self._get_properties()
         stresses = self._get_stress_cases(
-            bending_moment, shear, torque, chordwise_bending_moment
+            p, bending_moment, shear, torque, chordwise_bending_moment
         )
         material = self.material
         radius = self.diameter / 2
@@ -419,7 +458,7 @@ class TubeSection(_Section):
                 wall_thickness=self.wall_thickness,
                 radius=radius,
             )
-            / self.area
+            / p["area"]
             * np.fmin(1, 0.605 / 0.3 * thin_wall_factor)
         )
         # Torsion of a long tube: NASA SP-8007, Eqs. 27 and 28. Shorter tubes hold more. The tube
@@ -456,6 +495,8 @@ class _CapsAndWebsSection(_Section):
     """Two horizontal caps, connected by one web (an I-beam) or two (a box)."""
 
     _n_webs: int
+    # If given; see `__init__()`
+    web_material = _Default(lambda self: self.cap_material)
 
     def __init__(
         self,
@@ -486,9 +527,6 @@ class _CapsAndWebsSection(_Section):
             The material of the webs, e.g., a laminate with most plies at 45 degrees. By default,
             that of the caps.
         """
-        if web_material is None:
-            web_material = cap_material
-
         self.width = width
         self.height = height
         self.cap_thickness = cap_thickness
@@ -496,38 +534,45 @@ class _CapsAndWebsSection(_Section):
         self.cap_material = cap_material
         self.web_material = web_material
 
+    def _get_properties(self):
+        width, height = self.width, self.height
+        cap_thickness, web_thickness = self.cap_thickness, self.web_thickness
+        cap_material, web_material = self.cap_material, self.web_material
         n = self._n_webs
         E_cap, E_web = cap_material.elastic_modulus, web_material.elastic_modulus
         web_height = height - 2 * cap_thickness
 
-        self.area = 2 * width * cap_thickness + n * web_height * web_thickness
-        self.mass_per_length = (
-            cap_material.density * 2 * width * cap_thickness
-            + web_material.density * n * web_height * web_thickness
-        )
-        self.EI = (
-            E_cap * width * (height**3 - web_height**3) / 12
-            + E_web * n * web_thickness * web_height**3 / 12
-        )
         # The webs of a box are flush with the sides of its caps
         web_offset = (width - web_thickness) / 2 if n == 2 else 0
-        self.EI_chordwise = E_cap * 2 * cap_thickness * width**3 / 12 + (
-            E_web
-            * n
-            * web_height
-            * web_thickness
-            * (web_thickness**2 / 12 + web_offset**2)
-        )
-        self.GJ = self._get_GJ()
+        return {
+            "area": 2 * width * cap_thickness + n * web_height * web_thickness,
+            "mass_per_length": (
+                cap_material.density * 2 * width * cap_thickness
+                + web_material.density * n * web_height * web_thickness
+            ),
+            "EI": (
+                E_cap * width * (height**3 - web_height**3) / 12
+                + E_web * n * web_thickness * web_height**3 / 12
+            ),
+            "EI_chordwise": E_cap * 2 * cap_thickness * width**3 / 12
+            + (
+                E_web
+                * n
+                * web_height
+                * web_thickness
+                * (web_thickness**2 / 12 + web_offset**2)
+            ),
+            "GJ": self._get_GJ(),
+        }
 
     def _get_GJ(self) -> Vectorizable:
         raise NotImplementedError
 
-    def _get_shear_stresses_from_torsion(self, torque: Vectorizable):
-        """Get the shear stress in the caps and in the webs [Pa]."""
+    def _get_shear_stresses_from_torsion(self, p, torque: Vectorizable):
+        """Get the shear stress in the caps and in the webs [Pa]. `p` is `_get_properties()`."""
         raise NotImplementedError
 
-    def _get_web_strains(self, bending_moment, chordwise_bending_moment):
+    def _get_web_strains(self, p, bending_moment, chordwise_bending_moment):
         """
         Get the cases of the largest strains along the webs: from up-and-down bending, which bends
         each web in its own plane, and from fore-and-aft bending, which compresses the whole of one
@@ -535,9 +580,9 @@ class _CapsAndWebsSection(_Section):
         """
         web_height = self.height - 2 * self.cap_thickness
         return (
-            [M / self.EI * web_height / 2 for M in _signs(bending_moment)],
+            [M / p["EI"] * web_height / 2 for M in _signs(bending_moment)],
             [
-                M / self.EI_chordwise * self.width / 2
+                M / p["EI_chordwise"] * self.width / 2
                 for M in _signs(chordwise_bending_moment)
             ]
             if self._n_webs == 2
@@ -545,7 +590,7 @@ class _CapsAndWebsSection(_Section):
         )
 
     def _get_stress_cases(
-        self, bending_moment, shear, torque, chordwise_bending_moment
+        self, p, bending_moment, shear, torque, chordwise_bending_moment
     ):
         E_cap = self.cap_material.elastic_modulus
         E_web = self.web_material.elastic_modulus
@@ -566,8 +611,8 @@ class _CapsAndWebsSection(_Section):
                 lambda M, M_chordwise: (
                     E_cap
                     * (
-                        M / self.EI * self.height / 2
-                        + M_chordwise / self.EI_chordwise * self.width / 2
+                        M / p["EI"] * self.height / 2
+                        + M_chordwise / p["EI_chordwise"] * self.width / 2
                     )
                 ),
                 _signs(bending_moment),
@@ -575,15 +620,15 @@ class _CapsAndWebsSection(_Section):
             ),
             "web_axial": _cases(
                 lambda bending, compression: E_web * (bending + compression),
-                *self._get_web_strains(bending_moment, chordwise_bending_moment),
+                *self._get_web_strains(p, bending_moment, chordwise_bending_moment),
             ),
             "cap_shear": [
-                self._get_shear_stresses_from_torsion(T)[0] for T in _signs(torque)
+                self._get_shear_stresses_from_torsion(p, T)[0] for T in _signs(torque)
             ],
             "web_shear": _cases(
                 lambda T, V: (
-                    self._get_shear_stresses_from_torsion(T)[1]
-                    + V * EQ / (self.EI * self._n_webs * self.web_thickness)
+                    self._get_shear_stresses_from_torsion(p, T)[1]
+                    + V * EQ / (p["EI"] * self._n_webs * self.web_thickness)
                 ),
                 _signs(torque),
                 _signs(shear),
@@ -593,8 +638,9 @@ class _CapsAndWebsSection(_Section):
     def get_failure_indices(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
+        p = self._get_properties()
         stresses = self._get_stress_cases(
-            bending_moment, shear, torque, chordwise_bending_moment
+            p, bending_moment, shear, torque, chordwise_bending_moment
         )
 
         ### Buckling. The stresses combine as in Eqs. 23 and 28 of NASA TN D-8257; see `Material`.
@@ -622,7 +668,7 @@ class _CapsAndWebsSection(_Section):
             width=self.height - 2 * self.cap_thickness, thickness=self.web_thickness
         )
         bending_strains, compression_strains = self._get_web_strains(
-            bending_moment, chordwise_bending_moment
+            p, bending_moment, chordwise_bending_moment
         )
         web_buckling = _cases(
             lambda compression, web_shear: (
@@ -690,7 +736,7 @@ class BoxSection(_CapsAndWebsSection):
         )
         return 4 * self._get_enclosed_area() ** 2 / flexibility
 
-    def _get_shear_stresses_from_torsion(self, torque):
+    def _get_shear_stresses_from_torsion(self, p, torque):
         shear_flow = torque / (2 * self._get_enclosed_area())
         return shear_flow / self.cap_thickness, shear_flow / self.web_thickness
 
@@ -726,8 +772,8 @@ class IBeamSection(_CapsAndWebsSection):
             + self.web_material.shear_modulus * web_height * self.web_thickness**3
         ) / 3
 
-    def _get_shear_stresses_from_torsion(self, torque):
-        twist_rate = torque / self.GJ
+    def _get_shear_stresses_from_torsion(self, p, torque):
+        twist_rate = torque / p["GJ"]
         return (
             twist_rate * self.cap_material.shear_modulus * self.cap_thickness,
             twist_rate * self.web_material.shear_modulus * self.web_thickness,
@@ -765,6 +811,14 @@ class SkinSection(_Section):
     >>>     x_over_c_end=0.3,
     >>> )
     """
+
+    _derived_in_old_versions = (
+        "enclosed_area",
+        "_z_distances",
+        "_x_distances",
+        "_z_max",
+        "_x_max",
+    )
 
     def __init__(
         self,
@@ -804,49 +858,111 @@ class SkinSection(_Section):
             raise ValueError(
                 "`x_over_c_start` and `x_over_c_end` must be between 0 and 1, in this order."
             )
-        if web_thickness is None:
-            web_thickness = skin_thickness
-        if panel_width is None:
-            panel_width = (x_over_c_end - x_over_c_start) * chord
 
         self.airfoil = airfoil
         self.chord = chord
         self.skin_thickness = skin_thickness
         self.material = material
+        self.x_over_c_start = x_over_c_start
+        self.x_over_c_end = x_over_c_end
         self.web_thickness = web_thickness
         self.panel_width = panel_width
 
-        ### Draw the cell, for a chord of 1. Its walls run around it: along the top, down the rear web,
-        ### along the bottom, and up the front web.
-        x = x_over_c_start + (x_over_c_end - x_over_c_start) * np.cosspace(0, 1, 101)
-        airfoil_x = np.concatenate(
-            [airfoil.upper_coordinates()[::-1, 0], airfoil.lower_coordinates()[:, 0]]
-        )
-        x = np.clip(x, np.min(airfoil_x), np.max(airfoil_x))
-        top = np.stack([x, airfoil.local_camber(x) + airfoil.local_thickness(x) / 2], 1)
-        bottom = np.stack(
-            [x, airfoil.local_camber(x) - airfoil.local_thickness(x) / 2], 1
-        )
+    # If given; see `__init__()`
+    web_thickness = _Default(lambda self: self.skin_thickness)
+    panel_width = _Default(
+        lambda self: (self.x_over_c_end - self.x_over_c_start) * self.chord
+    )
 
-        def get_wall_integrals(*lines):
-            """Get the length of some lines, and the first and second moments along them."""
-            starts = np.concatenate([line[:-1] for line in lines])
-            ends = np.concatenate([line[1:] for line in lines])
-            lengths = np.linalg.norm(ends - starts, axis=1)
-            first = np.sum(lengths[:, None] * (starts + ends) / 2, axis=0)
-            second = np.sum(
-                lengths[:, None] * (starts**2 + starts * ends + ends**2) / 3, axis=0
+    def __getattr__(self, name: str) -> Any:
+        if name in ("x_over_c_start", "x_over_c_end"):
+            raise AttributeError(
+                "This SkinSection is from a file or pickle of AeroSandbox before 5.0, which did not keep "
+                "`x_over_c_start` and `x_over_c_end`. Make the section again.",
+                name=name,
+                obj=self,
             )
-            return np.sum(lengths), first, second
+        return super().__getattr__(name)
 
-        skin_length, skin_first, skin_second = get_wall_integrals(top, bottom)
-        web_length, web_first, web_second = get_wall_integrals(
-            np.stack([top[0], bottom[0]]), np.stack([top[-1], bottom[-1]])
+    @property
+    def enclosed_area(self) -> Vectorizable:
+        """The area inside the cell [m^2]."""
+        return self._get_properties()["enclosed_area"]
+
+    def _get_unit_cell(self) -> Sequence:
+        """
+        Get the integrals over the walls of the cell for a chord of 1: the length of the skin, its first
+        and second moments (x and z), the same for the webs, the area inside the cell, the highest and
+        the lowest z, and the first and the last x. Kept while the airfoil and the ends of the cell are
+        numbers (see `wing._cached()`).
+        """
+        airfoil, x_over_c_start, x_over_c_end = (
+            self.airfoil,
+            self.x_over_c_start,
+            self.x_over_c_end,
         )
+
+        def compute() -> list:
+            ### Draw the cell. Its walls run around it: along the top, down the rear web, along the
+            ### bottom, and up the front web.
+            x = x_over_c_start + (x_over_c_end - x_over_c_start) * np.cosspace(
+                0, 1, 101
+            )
+            airfoil_x = np.concatenate(
+                [
+                    airfoil.upper_coordinates()[::-1, 0],
+                    airfoil.lower_coordinates()[:, 0],
+                ]
+            )
+            x = np.clip(x, np.min(airfoil_x), np.max(airfoil_x))
+            top = np.stack(
+                [x, airfoil.local_camber(x) + airfoil.local_thickness(x) / 2], 1
+            )
+            bottom = np.stack(
+                [x, airfoil.local_camber(x) - airfoil.local_thickness(x) / 2], 1
+            )
+
+            def get_wall_integrals(*lines):
+                """Get the length of some lines, and the first and second moments along them."""
+                starts = np.concatenate([line[:-1] for line in lines])
+                ends = np.concatenate([line[1:] for line in lines])
+                lengths = np.linalg.norm(ends - starts, axis=1)
+                first = np.sum(lengths[:, None] * (starts + ends) / 2, axis=0)
+                second = np.sum(
+                    lengths[:, None] * (starts**2 + starts * ends + ends**2) / 3,
+                    axis=0,
+                )
+                return [np.sum(lengths), first[0], first[1], second[0], second[1]]
+
+            return [
+                *get_wall_integrals(top, bottom),
+                *get_wall_integrals(
+                    np.stack([top[0], bottom[0]]), np.stack([top[-1], bottom[-1]])
+                ),
+                np.trapezoid(top[:, 1] - bottom[:, 1], x),
+                np.max(top[:, 1]),
+                np.min(bottom[:, 1]),
+                x[0],
+                x[-1],
+            ]
+
+        key = _airfoil_key(airfoil)
+        if key is not None and np.is_number([x_over_c_start, x_over_c_end]):
+            key = ("skin_cell", key, float(x_over_c_start), float(x_over_c_end))
+        else:
+            key = None
+        return _cached(key, compute)
+
+    def _get_properties(self):
+        cell = self._get_unit_cell()
+        skin_length, skin_first, skin_second = cell[0], cell[1:3], cell[3:5]
+        web_length, web_first, web_second = cell[5], cell[6:8], cell[8:10]
+        enclosed_area, z_top, z_bottom, x_front, x_back = cell[10:15]
+        chord, skin_thickness = self.chord, self.skin_thickness
+        web_thickness, material = self.web_thickness, self.material
 
         ### Integrate over the walls
-        self.area = chord * (skin_length * skin_thickness + web_length * web_thickness)
-        self.mass_per_length = material.density * self.area
+        area = chord * (skin_length * skin_thickness + web_length * web_thickness)
 
         def get_second_moment(axis):
             """Get the moment of inertia, and the centroid [m]."""
@@ -856,47 +972,47 @@ class SkinSection(_Section):
             second = chord**3 * (
                 skin_second[axis] * skin_thickness + web_second[axis] * web_thickness
             )
-            centroid = first / self.area
+            centroid = first / area
             return second - first * centroid, centroid
 
         moment_of_inertia, z_centroid = get_second_moment(1)
         chordwise_moment_of_inertia, x_centroid = get_second_moment(0)
-        self.EI = material.elastic_modulus * moment_of_inertia
-        self.EI_chordwise = material.elastic_modulus * chordwise_moment_of_inertia
-
-        self.enclosed_area = chord**2 * np.trapezoid(top[:, 1] - bottom[:, 1], x)
-        self.GJ = (
-            4
-            * self.enclosed_area**2
-            * material.shear_modulus
-            / chord
-            / (skin_length / skin_thickness + web_length / web_thickness)
-        )
-
-        ### Find the distances from the centroid to the farthest points: the highest and the lowest,
-        ### and the front and the back
-        self._z_distances = (
-            np.max(top[:, 1]) * chord - z_centroid,
-            z_centroid - np.min(bottom[:, 1]) * chord,
-        )
-        self._x_distances = (x[-1] * chord - x_centroid, x_centroid - x[0] * chord)
+        enclosed_area = chord**2 * enclosed_area
+        return {
+            "area": area,
+            "mass_per_length": material.density * area,
+            "EI": material.elastic_modulus * moment_of_inertia,
+            "EI_chordwise": material.elastic_modulus * chordwise_moment_of_inertia,
+            "GJ": (
+                4
+                * enclosed_area**2
+                * material.shear_modulus
+                / chord
+                / (skin_length / skin_thickness + web_length / web_thickness)
+            ),
+            "enclosed_area": enclosed_area,
+            # The distances from the centroid to the farthest points: the highest and the lowest, and
+            # the front and the back
+            "z_distances": (z_top * chord - z_centroid, z_centroid - z_bottom * chord),
+            "x_distances": (x_back * chord - x_centroid, x_centroid - x_front * chord),
+        }
 
     def _get_stress_cases(
-        self, bending_moment, shear, torque, chordwise_bending_moment
+        self, p, bending_moment, shear, torque, chordwise_bending_moment
     ):
         E = self.material.elastic_modulus
         return {
             "axial": _cases(
                 lambda M, z, M_chordwise, x: (
-                    E * (M / self.EI * z + M_chordwise / self.EI_chordwise * x)
+                    E * (M / p["EI"] * z + M_chordwise / p["EI_chordwise"] * x)
                 ),
                 _signs(bending_moment),
-                self._z_distances,
+                p["z_distances"],
                 _signs(chordwise_bending_moment),
-                self._x_distances,
+                p["x_distances"],
             ),
             "shear": _cases(  # In the skin and in the webs
-                lambda T, thickness: T / (2 * self.enclosed_area) / thickness,
+                lambda T, thickness: T / (2 * p["enclosed_area"]) / thickness,
                 _signs(torque),
                 (self.skin_thickness, self.web_thickness),
             ),
@@ -906,7 +1022,11 @@ class SkinSection(_Section):
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
         stresses = self._get_stress_cases(
-            bending_moment, shear, torque, chordwise_bending_moment
+            self._get_properties(),
+            bending_moment,
+            shear,
+            torque,
+            chordwise_bending_moment,
         )
         critical = self.material._get_plate_buckling_stresses(
             width=self.panel_width, thickness=self.skin_thickness

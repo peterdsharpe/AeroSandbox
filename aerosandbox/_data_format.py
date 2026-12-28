@@ -120,10 +120,15 @@ def _is_attribute_name(name: str, cls: type) -> bool:
     """Return whether the objects of a class can have an attribute with this name in a file."""
     if name.startswith(("$", "__")) or (name.startswith("_") and name.endswith("_")):
         return False
+    from aerosandbox.common import _Default
+
     for c in cls.__mro__:
-        if name in vars(c):  # Only data, such as a default value, can be replaced
+        # Only data, such as a default value, or an input with a default, can be replaced
+        if name in vars(c):
             value = vars(c)[name]
-            return not (callable(value) or hasattr(type(value), "__get__"))
+            return type(value) is _Default or not (
+                callable(value) or hasattr(type(value), "__get__")
+            )
     return True
 
 
@@ -371,7 +376,12 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
-    from aerosandbox.common import _get_renamed, _make, _to_store
+    from aerosandbox.common import (
+        _get_derived_attributes,
+        _get_renamed,
+        _make,
+        _to_store,
+    )
 
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
@@ -459,9 +469,13 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             check(all(type(x) is list for x in lists), "a list of parts is expected")
             attributes["parts"] = [item for x in lists for item in x]
 
-        # Files of AeroSandbox 4 name angles in degrees without `_deg`
+        # Files of AeroSandbox 4 name angles in degrees without `_deg`; files of earlier versions have values that are
+        # now computed where they are used
         renamed = _get_renamed(cls)
+        derived = _get_derived_attributes(cls)
         for k, v in attributes.items():
+            if k in derived:
+                continue
             k = renamed.get(k, k)
             check(
                 _is_attribute_name(k, cls),

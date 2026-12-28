@@ -2,7 +2,7 @@ from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches
+from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.geometry.common import stack_attribute
@@ -114,6 +114,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     ground_effect_height = None
     free_surface_height = None
     include_profile_drag = False
+
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
     def __init__(
         self,
@@ -250,10 +253,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             default, there is none.
         """
         super().__init__()
-
-        ### Set defaults
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         ### Initialize
         self.airplane = airplane

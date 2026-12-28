@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _runs_on_batches, find_in
+from aerosandbox.common import _Default, _runs_on_batches, find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of
@@ -109,6 +109,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
+    # The moment reference point, if given; see `__init__()`
+    xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+
     def __init__(
         self,
         airplane: Airplane,
@@ -193,10 +196,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             there is none.
         """
         super().__init__()
-
-        ### Set defaults
-        if xyz_ref is None:
-            xyz_ref = airplane.xyz_ref
 
         ### Initialize
         self.airplane = airplane

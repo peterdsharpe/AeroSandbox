@@ -34,6 +34,10 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
     See the documentation of the parameters for more details on how to instantiate and use
     UnstructuredInterpolatedModel.
+
+    The model is fitted once, when it is made: `x_data_raw_unstructured` and `y_data_raw` keep the data as given, and
+    the model interpolates on the grid that it resampled from them (`x_data_coordinates` and `y_data_structured`). So a
+    change of the raw data afterwards does not change the model: make a new one.
     """
 
     def __init__(
