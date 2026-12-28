@@ -133,9 +133,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
-    - The effect of twist on induced drag, for which it takes the lift distribution of an untwisted wing. In truth, 8
-      degrees of washout add about 20% at a lift coefficient of 0.4. To choose the twist, use `LiftingLine` or
-      `VortexLatticeMethod`.
+    - The effect of the spanwise lift distribution on a wing's own induced drag, which follows from the wing's total
+      lift and the span efficiency of a wing with straight edges and no twist, of the same aspect ratio, taper ratio and
+      sweep (`e_theo` of Nita and Scholz). So it misses twist, and chords that narrow and widen again along the span. In
+      truth, 8 degrees of washout add about 20% at a lift coefficient of 0.4, and an optimized glider wing whose chords
+      narrow to a sixteenth of the root chord near its tip, with 6.6 degrees of washout, has 1.5 times the induced drag
+      in `VortexLatticeMethod` (a span efficiency of 0.62, against 0.94). To choose the twist or the chords along the
+      span, use `LiftingLine` or `VortexLatticeMethod`.
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
