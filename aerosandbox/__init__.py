@@ -37,6 +37,7 @@ from aerosandbox.geometry import (
     Ellipsoid,
     Mesh,
     SparBox,
+    Polygon,
 )
 from aerosandbox.atmosphere import Atmosphere, UniformFluid
 from aerosandbox.weights import (

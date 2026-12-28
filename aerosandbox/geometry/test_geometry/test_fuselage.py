@@ -506,6 +506,38 @@ def test_projected_area_is_smooth_where_the_largest_end_switches(library, reques
     assert slopes[0] == pytest.approx(slopes[2], rel=1e-2)
 
 
+def test_projected_area_is_smooth_where_a_fuselage_turns_through_the_plane():
+    """
+    Of a cylinder whose axis tilts through the XY plane: in an optimization, the side each end faces is that of the
+    initial guess, held, so that the projected area has one slope at zero tilt (the |sin| gave -0.0022 and 0.0022 per
+    degree), and the `Opti` warns if the solution tilts the other way.
+    """
+
+    def area_projected(tilt):
+        direction = np.stack([np.cosd(tilt), 0 * tilt, np.sind(tilt)])
+        xsecs = [asb.FuselageXSec(xyz_c=np.array([2.0, 0, 1]) + s * direction, xyz_normal=direction, radius=0.2) for s in (0, 3)]
+        return asb.Fuselage(xsecs=xsecs).area_projected("XY")
+
+    opti = asb.Opti()
+    tilt = opti.parameter(0)
+    area = area_projected(tilt)
+
+    def at(value):
+        opti.set_value(tilt, value)
+        return opti.value(area)
+
+    h = 1e-6
+    assert (at(h) - at(0)) / h == pytest.approx((at(0) - at(-h)) / h, rel=1e-6)
+    assert (at(h) - at(0)) / h == pytest.approx((area_projected(h) - area_projected(0)) / h, rel=1e-6)
+
+    opti = asb.Opti()
+    tilt = opti.variable(init_guess=5)
+    opti.subject_to(tilt == -5)
+    area = area_projected(tilt)
+    with pytest.warns(UserWarning, match="face the plane XY"):
+        opti.solve(verbose=False)
+
+
 def test_projected_area_of_a_cone():
     """From the front or from the back, with the centroid at 2/3 of the length."""
     xsecs = [asb.FuselageXSec(xyz_c=[x, 0, 0], radius=x / 10) for x in (0, 3)]

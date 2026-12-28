@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _smooth_step,
@@ -79,14 +80,28 @@ def _get_positions_along_wings(
     for (wing, side), (start, stop) in strips.items():
         width = widths[start:stop]
         length = np.cumsum(width) - width * (1 - strip_centers[wing, side])
-        y = np.abs(vortex_centers[start:stop, 1])
+        y = vortex_centers[start:stop, 1]
+        # Which end is the root, and on which side of the plane the tip is: held in an optimization, so that the root
+        # may cross the plane (then its distance from it is negative) without a kink or a jump
+        root_is_first, side_of_tip = hold(
+            _root_and_side,
+            y,
+            message=f"which end of a half of the wing {wing} is its root, and on which side its tip lies",
+        )
+        y = side_of_tip * y
         position = np.where(
-            y[0] <= y[-1],
+            root_is_first,
             y[0] + length - length[0],
             y[-1] + length[-1] - length,  # The wing is drawn from its tip to its root
         )
         positions.append(position if side == "right" else -position)
     return np.concatenate(positions)
+
+
+def _root_and_side(y):
+    """Whether the first of the y of a half's strips is nearer the plane of symmetry, and the sign of the other one's."""
+    root_is_first = np.abs(y[0]) <= np.abs(y[-1])
+    return root_is_first, np.where(np.where(root_is_first, y[-1], y[0]) < 0, -1.0, 1.0)
 
 
 def _compute_forward_directions(

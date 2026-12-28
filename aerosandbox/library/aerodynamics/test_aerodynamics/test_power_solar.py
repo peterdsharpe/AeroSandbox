@@ -109,6 +109,21 @@ def test_sun_direction(latitude):
     assert np.all((0 <= azimuth) & (azimuth <= 360))
 
 
+def test_azimuth_is_smooth_through_solar_noon():
+    """
+    The azimuth's slope in time at solar noon is that of central differences, not 0, and the flux of a panel facing
+    east is smooth there. By an arccosine, it was 0, and the flux jumped by 2.8e-5 W/m^2.
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    azimuth = lambda t: solar_azimuth_angle_deg(latitude_deg=40, day_of_year=172, time=t)
+    h = 1e-3
+    assert float(gradient_of(azimuth, onp.array(0.0))) == pytest.approx((azimuth(h) - azimuth(-h)) / (2 * h), rel=1e-8)
+    flux = lambda t: solar_flux(latitude_deg=40, day_of_year=172, time=t, panel_tilt_angle_deg=60, panel_azimuth_angle_deg=90)
+    h = 1e-6
+    assert (flux(h) - flux(0.0)) / h == pytest.approx((flux(0.0) - flux(-h)) / h, rel=1e-4)
+
+
 def test_length_day_near_the_poles():
     """The sun does not set in summer, and does not rise in winter."""
     assert length_day(latitude_deg=80, day_of_year=172) == pytest.approx(
@@ -530,10 +545,45 @@ def test_flux_has_exact_derivatives_where_the_sun_crosses_a_horizon(library, req
         assert gradient == pytest.approx(differences, rel=1e-4, abs=1e-9), name  # Differences, by rounding of R + h
 
 
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_flux_is_smooth_where_the_sun_passes_behind_the_panel(library, request):
+    """
+    Where the sun passes behind a vertical panel facing south-east (azimuth 120) in the afternoon, the direct light fades
+    over the sun's disk: one-sided slopes in time agree, and derivatives equal central differences. With a point sun,
+    the slope jumped from -0.056 W/m^2/s to -0.0003 (the diffuse light).
+    """
+    from scipy.optimize import brentq
+
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    place: dict[str, Any] = dict(latitude_deg=40, day_of_year=172, panel_tilt_angle_deg=90, panel_azimuth_angle_deg=120)
+    cosine = lambda t: float(power_solar._flux_parts(time=t, altitude=0.0, air_quality="typical", albedo=0.2, **place)[1])
+    t = brentq(cosine, 0, 20000, xtol=1e-9)
+    flux = lambda time: solar_flux(time=time, **place)
+    h = 1e-4
+    left, right = (flux(t) - flux(t - h)) / h, (flux(t + h) - flux(t)) / h
+    assert left < -0.01
+    assert right == pytest.approx(left, rel=1e-3)
+
+    x, like = onp.array(t), None
+    if library == "opti":
+        like = asb.Opti().variable(0.0)
+    elif library == "torch":
+        x = pytest.importorskip("torch").tensor(onp.array(t))
+    else:
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        x = jax.numpy.asarray(t)
+    gradient = float(onp.asarray(np.get_value(gradient_of(flux, x, like=like)), dtype=float))
+    assert gradient == pytest.approx((flux(t + 1e-3) - flux(t - 1e-3)) / 2e-3, rel=1e-5)
+
+
 def test_flux_away_from_the_sun_s_disk_is_that_of_a_point_sun(monkeypatch):
     """
-    Farther than the sun's radius (16') from the horizontal and from the geometric horizon, the flux is the same, bit
-    for bit, as with a point sun, and within 1 W/m^2 of it nearer.
+    Farther than the sun's radius (16') from the horizontal, from the geometric horizon and from the panel's plane, the
+    flux is the same, bit for bit, as with a point sun, and within 1.4 W/m^2 of it nearer.
     """
     rng = onp.random.default_rng(0)
     n = 20_000
@@ -549,13 +599,19 @@ def test_flux_away_from_the_sun_s_disk_is_that_of_a_point_sun(monkeypatch):
         latitude_deg=place["latitude_deg"], day_of_year=place["day_of_year"], time=place["time"]
     )
     dip = power_solar._dip_of_horizon_deg(place["altitude"])
-    near = (onp.abs(elevation) < power_solar._SUN_RADIUS) | (onp.abs(elevation + dip) < power_solar._SUN_RADIUS)
+    _, cosine, _ = power_solar._flux_parts(**place, air_quality="typical", albedo=0.2)
+    near = (
+        (onp.abs(elevation) < power_solar._SUN_RADIUS)
+        | (onp.abs(elevation + dip) < power_solar._SUN_RADIUS)
+        | (onp.abs(cosine) < onp.radians(power_solar._SUN_RADIUS))  # Passing behind the panel
+    )
     flux = solar_flux(**place)
     monkeypatch.setattr(power_solar, "_rounding_of_ramp_by_sun", lambda u: 0 * u)
     flux_of_point_sun = solar_flux(**place)
     assert onp.array_equal(flux[~near], flux_of_point_sun[~near])
     assert onp.sum(near) > 50
-    assert onp.abs(flux - flux_of_point_sun)[near].max() < 1
+    # Up to the light from space, 1361 W/m^2, times the sun's radius [rad] times 2 / (3 pi), behind the panel
+    assert onp.abs(flux - flux_of_point_sun)[near].max() < 1.4
 
 
 @pytest.mark.parametrize("library", ["opti", "torch", "jax"])
