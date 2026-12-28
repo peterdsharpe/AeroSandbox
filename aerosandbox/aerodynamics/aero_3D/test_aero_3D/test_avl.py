@@ -889,3 +889,27 @@ def test_left_wing_in_avl():
     for key, sign in dict(CL=1, Cm=1, Cl=-1, Cn=-1).items():
         assert avl_left[key] == pytest.approx(sign * avl_right[key], rel=1e-3, abs=1e-4), key
         assert avl_left[key] == pytest.approx(vlm[key], rel=0.05, abs=0.005), key
+
+
+@requires_avl
+def test_symmetric_wing_drawn_on_either_side_from_either_end():
+    """
+    In AVL, a symmetric wing has the same results drawn on the right or the left, from its root or from its tip, in
+    sideslip and roll too. (Before, the reference span of a wing drawn on the left from its root was -0.52 m instead of 9.08 m.)
+    """
+
+    def run(side, order):
+        rows = [([0.0, 0.3, 0.05], 1.2, 3.0), ([0.15, 2.0, 0.2], 1.0, 1.0), ([0.5, 4.5, 0.6], 0.5, -2.0)]
+        xsecs = [
+            asb.WingXSec(xyz_le=[x, side * y, z], chord=c, twist_deg=t, airfoil=asb.Airfoil("naca4412"))
+            for (x, y, z), c, t in rows
+        ]
+        airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs[::order])], xyz_ref=[0.25, 0, 0])
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=3, p=0.05)
+        return asb.AVL(airplane, op_point, timeout=60).run()
+
+    right = run(1, 1)
+    for side, order in [(-1, 1), (1, -1), (-1, -1)]:
+        drawn = run(side, order)
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert drawn[key] == pytest.approx(right[key], rel=1e-3, abs=1e-5), (side, order, key)

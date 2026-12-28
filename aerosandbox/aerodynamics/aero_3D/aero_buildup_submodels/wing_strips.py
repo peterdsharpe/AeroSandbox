@@ -344,7 +344,7 @@ class WingStrips:
         )
         # The gap at the root of a symmetric wing
         span_inboard_to_YZ_plane = (
-            np.min(np.abs(quarter_chords[:, 1])) if wing.symmetric else 0
+            wing._root_y() if wing.symmetric else 0
         )
 
         ##### Compute the wing area properties

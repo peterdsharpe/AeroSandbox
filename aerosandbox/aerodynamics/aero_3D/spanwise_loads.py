@@ -783,15 +783,18 @@ class _SpanwiseLoads:
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')
         if not wings[wing].symmetric:
             side = "right"
+        elif np.get_value(wings[wing]._side()) < 0:  # Its strips of the "right" side are those of the half given
+            side = {"right": "left", "left": "right"}[side]
         strips = range(*self._strips[wing, side])
         n = len(strips)
 
         strip = self._describe_strips(strips, axis_x_over_c)
         middle, width, chord = strip.middle, strip.width, strip.chord
         # The edges of the faces toward the root and the tip. The root is the first cross-section, but the last one of a
-        # symmetric wing given from the tip, whose loads are summed the other way, and then put in order from the root.
+        # symmetric wing whose last one is nearer the plane of symmetry (`Wing._root_is_last()`), whose loads are summed
+        # the other way, and then put in order from the root.
         is_turned_over = wing in getattr(self, "_turned_over", ())
-        from_last = bool(wings[wing].symmetric and is_turned_over)
+        from_last = bool(np.get_value(wings[wing]._root_is_last()) == 1)
         is_inner_left = (side == "right") ^ is_turned_over ^ from_last
         inner, outer = (
             (strip.left, strip.right) if is_inner_left else (strip.right, strip.left)
