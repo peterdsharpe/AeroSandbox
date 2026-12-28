@@ -143,10 +143,18 @@ def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> 
 
     parts = bill_of_materials(airplane).mass_by_group()
     structure = {
-        part.name: sum(1 for v in _walk(part.parts) if isinstance(v, Volume) and (v.mass or v.density or v.stock))
+        part.name: sum(
+            1
+            for v in _walk(part.parts)
+            if (isinstance(v, Volume) and (v.mass or v.density or v.stock)) or hasattr(v, "_volumes_in")  # A structure
+        )
         for part in _walk(airplane.parts)
         if isinstance(part, Wing)
     }
+    for part in _walk(airplane.parts):  # A placed airplane's structures lie beside their wings, which they keep
+        wing = getattr(part, "_wing", None)
+        if hasattr(part, "_volumes_in") and wing is not None:
+            structure[wing.name] = structure.get(wing.name, 0) + 1
     rows = []
     for group in list(model) + [g for g in parts if g not in model]:
         model_mass, parts_mass = model.get(group), parts.get(group, 0.0)

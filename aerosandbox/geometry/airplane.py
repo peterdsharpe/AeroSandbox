@@ -18,6 +18,8 @@ from aerosandbox.geometry.parts import (
     _is_flat,
     _is_read_only,
     _placed_parts,
+    _of_kind,
+    _builds_volumes,
     _as_placed,
     _walk,
 )
@@ -239,20 +241,25 @@ class Airplane(AeroSandboxObject):
             _is_as_given(part) for part in parts
         ):
             return tuple(_placed_parts(parts, kind))
-        return tuple(part for part in parts if isinstance(part, kind))
+        return tuple(_of_kind(parts, kind))
 
     def _parts_of_kind(self, kind: type) -> tuple:
         parts = self.__dict__.get("parts", [])
         if type(parts) is _ReadOnlyList:  # Placed already
-            return _PlacedParts(part for part in parts if isinstance(part, kind))
+            return _PlacedParts(_of_kind(parts, kind))
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
         others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
-        self.parts = _editable(
-            [part for part in others if not isinstance(part, kind)] + list(parts)
-        )
+        parts = list(parts)
+
+        def goes(part) -> bool:
+            """Whether a placed part goes: one of this kind, or one whose volumes are of it. The parts that hung from a
+            wing, structures included, stay as they were placed."""
+            return isinstance(part, kind) or _builds_volumes(part, kind)
+
+        self.parts = _editable([part for part in others if not goes(part)] + parts)
 
     @property
     def wings(self) -> tuple[Wing, ...]:
@@ -260,7 +267,9 @@ class Airplane(AeroSandboxObject):
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
         To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes.
+        children any more: all of its parts are placed in airplane axes, and the parts that hung from a wing stay as they
+        were placed: a volume keeps its place, and a structure (`mfg.WingStructure`) is built for its wing as it was. To
+        change a wing together with its parts, change the wing in `parts`.
         """
         return self._parts_of_kind(Wing)
 

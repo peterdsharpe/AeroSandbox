@@ -8,7 +8,9 @@ placed in airplane axes, without frames or children (`airplane.wings`, `.fuselag
 
 A kind of part takes part in the tree with two methods: `_placed(pose, mirror, parent)`, which returns its copies in
 airplane axes (itself and, if `mirror`, its mirror image about the airplane's XZ plane), and `_frame_on(on)` if other
-parts may be attached `On` it.
+parts may be attached `On` it. A kind of part whose volumes its parent defines (`mfg.WingStructure`, under a wing) has
+`_volumes_in(parent, pose, mirror, kind, out)`, which places them when volumes are placed; placing the whole tree places
+it as one part, whose `_placed_volumes()` builds them when they are read (see `_of_kind()`).
 """
 
 import weakref
@@ -370,6 +372,10 @@ def _place(parts, kind=None, parent=None, pose=None, mirror=False, out=None) -> 
                     source,
                 )
                 out.append(copy)
+        # A kind of part whose volumes its parent defines, such as a structure: built only when volumes are placed.
+        # Placing the whole tree places it as one part, which builds them when they are read (see `_of_kind()`).
+        if hasattr(part, "_volumes_in") and kind is not None and issubclass(Volume, kind):
+            part._volumes_in(parent, here, mirrored, kind, out)
         children = getattr(part, "parts", ())
         if children:
             _place(children, kind, part, here, mirrored, out)
@@ -398,6 +404,36 @@ def _placed_parts(parts, kind=None) -> list:
     _made = set() if outer is None else outer
     try:
         return _place(parts, kind)
+    finally:
+        _made = outer
+
+
+def _builds_volumes(part, kind) -> bool:
+    """Whether a placed part builds volumes of this kind when they are read: a placed structure, for `Volume`."""
+    return hasattr(part, "_placed_volumes") and issubclass(Volume, kind)
+
+
+def _of_kind(placed, kind) -> list:
+    """
+    The parts of a kind among parts placed in airplane axes. A placed structure gives its volumes, built now from the
+    wing that it was placed with (so with unknowns, its error of `numbers_only()`): it is never left out.
+    """
+    out = []
+    for part in placed:
+        if isinstance(part, kind):
+            out.append(part)
+        if _builds_volumes(part, kind):
+            out.extend(part._placed_volumes())
+    return out
+
+
+def _placed_structure_volumes(structure, pose, mirror: bool) -> list:
+    """The volumes of a structure placed at `pose` (see `_place()`), built from the wing that it was placed with."""
+    global _made
+    outer = _made
+    _made = set() if outer is None else outer
+    try:
+        return _place(structure._parts_in(structure._wing), Volume, structure, pose, mirror)
     finally:
         _made = outer
 
@@ -455,7 +491,7 @@ class Volume(AeroSandboxObject):
     ----------
     name : str
         A name.
-    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox | Extrusion | Sweep | BRep
+    shape : Box | Cylinder | Ellipsoid | Mesh | SparBox | Extrusion | Sweep | BRep | FormedSheet
         Its shape, in its own axes.
     mass : float | None
         Its mass [kg]. Give this or `density`, or neither for a volume without mass (a space kept free). It overrides

@@ -81,6 +81,7 @@ _OTHER_MODULES = [
     "aerosandbox.library.power_battery",
     "aerosandbox.structures.tube_spar_bending",
     "aerosandbox.manufacturing.materials",
+    "aerosandbox.manufacturing.wing_structure",
 ]
 
 # These analyses run a program, and the command is one of their attributes. A file with such an

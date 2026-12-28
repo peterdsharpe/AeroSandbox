@@ -40,6 +40,7 @@ from aerosandbox.geometry import (
     Extrusion,
     Sweep,
     BRep,
+    FormedSheet,
     Polygon,
 )
 from aerosandbox.atmosphere import Atmosphere, UniformFluid
