@@ -154,12 +154,19 @@ class Solid:
         self._count = onp.bincount(self._edge_of, minlength=len(self.edges))
         self.lines = onp.zeros((0, 2, 3)) if lines is None else onp.asarray(lines, dtype=float).reshape(-1, 2, 3)
         self.fill, self.zones, self.name = fill, list(zones), name
+        volume = abs(float(onp.einsum("ij,ij->i", tris[:, 0], onp.cross(tris[:, 1], tris[:, 2])).sum())) / 6
+        self.flat = volume <= 1e-9 * size**3  # Of no thickness (a flat plate, a disc), its sides on each other
 
-    def silhouette(self, front: onp.ndarray) -> onp.ndarray:
-        """Its edges (k, 2, 3) [m] between triangles that face the viewer (`front`, of each triangle) and the others,
-        and its open edges by a triangle that faces the viewer."""
-        n = onp.bincount(self._edge_of, weights=onp.tile(front, 3).astype(float), minlength=len(self.edges))
-        out = ((n > 0) & (n < self._count)) | ((self._count == 1) & (n == 1))
+    def silhouette(self, area2: onp.ndarray, tol: float) -> onp.ndarray:
+        """
+        Its edges (k, 2, 3) [m] between two triangles, one that faces the viewer (projected area `area2` above `tol`)
+        and one that does not; of a solid with no thickness, also every edge seen edge on, where it is a line.
+        """
+        front, edge_on = onp.tile(area2 > tol, 3), onp.tile(onp.abs(area2) <= tol, 3)
+        n = onp.bincount(self._edge_of, weights=front.astype(float), minlength=len(self.edges))
+        out = (self._count == 2) & (n == 1)  # Not where faces lie on faces (a flat plate's welded sides)
+        if self.flat:
+            out |= onp.bincount(self._edge_of, weights=edge_on.astype(float), minlength=len(self.edges)) == self._count
         return self.points[self.edges[out]]
 
     @classmethod
@@ -178,14 +185,14 @@ class Solid:
             a, b = points, onp.roll(points, -1, axis=0)
             p00, p10, p11, p01 = a[:, :-1], b[:, :-1], b[:, 1:], a[:, 1:]
             own = [onp.stack([p00, p10, p11], axis=-2).reshape(-1, 3, 3), onp.stack([p00, p11, p01], axis=-2).reshape(-1, 3, 3)]
-            caps = [_cap(points[::-1, 0]), _cap(points[:, -1])]
+            caps = [_cap(points[:, 0])[:, ::-1], _cap(points[:, -1])]  # Of one section: the same triangles, back to back
             closed = onp.concatenate(own + caps)
             # Out, by the volume it closes with both ends: a mirror image (the other half of a wing) is wound the other way
             turn = onp.einsum("ij,ij->i", closed[:, 0], onp.cross(closed[:, 1], closed[:, 2])).sum() < 0
             own += [cap for cap, end in zip(caps, ends) if end]
             tris += [t[:, ::-1] if turn else t for t in own]
             for col, end in zip((0, -1), ends):
-                if end:
+                if end and not (col == -1 and points.shape[1] == 1):  # A loft of one section: its ring once
                     ring = points[:, col]
                     lines.append(onp.stack([ring, onp.roll(ring, -1, axis=0)], axis=1))
         return cls(onp.concatenate(tris), onp.concatenate(lines) if lines else None, fill, zones, name)
@@ -274,7 +281,9 @@ class Scene:
         q = onp.take_along_axis(poly, nxt[..., None], axis=1)
         fp = a[:, None] * poly[..., 0] + b[:, None] * poly[..., 1] + c[:, None]
         fq = a[:, None] * q[..., 0] + b[:, None] * q[..., 1] + c[:, None]
-        cross = ((fp >= 0) != (fq >= 0)) & (idx[None, :] < count[:, None])
+        valid = idx[None, :] < count[:, None]
+        apart = onp.where(valid, onp.abs(fp), 0).max(axis=1) > 10 * _EPS  # Not two faces in one plane (equal wings)
+        cross = ((fp >= 0) != (fq >= 0)) & valid & apart[:, None]
         with onp.errstate(divide="ignore", invalid="ignore"):
             w = onp.where(cross, fp / (fp - fq), 0.0)
         x = poly + w[..., None] * (q - poly)
@@ -331,15 +340,29 @@ class Scene:
         t, seg = t[order], seg[order]
         keep = (seg[:-1] == seg[1:]) & ((t[1:] - t[:-1]) * length[seg[:-1]] > 1e-9)
         k, t0, t1 = seg[:-1][keep], t[:-1][keep], t[1:][keep]
+        if not len(k):
+            empty = onp.zeros((0, 2, 2)), onp.zeros(0, int)
+            return *empty, *empty
         mid = uv[k, 0] + ((t0 + t1) / 2)[:, None] * (uv[k, 1] - uv[k, 0])
         depth = d[k, 0] + (t0 + t1) / 2 * (d[k, 1] - d[k, 0])
-        # Within 1e-9 mm: a middle on the edge between two triangles is in both
-        pi, ti = self.tree.query(shapely.points(mid), predicate="dwithin", distance=1e-9)
-        nearer = self._depth_at(mid[pi], ti) > depth[pi] + 10 * _EPS
+        # One rule with the events: a solid covers a middle that lies inside one of its triangles shrunk by _EPS, or
+        # within _EPS of two of them (on the edge between them); not one on the edge of its outline (a wing's root on a
+        # fuselage's flat side)
+        pi, ti = self.tree.query(shapely.points(mid), predicate="dwithin", distance=_EPS)
+        e = self._edges(ti)
+        inside = ((e[..., 0] * mid[pi, None, 0] + e[..., 1] * mid[pi, None, 1] + e[..., 2]) /
+                  onp.hypot(e[..., 0], e[..., 1])).min(axis=1)
+        nearer = (self._depth_at(mid[pi], ti) > depth[pi] + 10 * _EPS) & (inside > -_EPS)
+        pi, ti, inside = pi[nearer], ti[nearer], inside[nearer]
+        key = pi * len(self.solids) + self.owner[ti]
+        size = len(k) * len(self.solids)
+        covered = (onp.bincount(key, weights=(inside > _EPS).astype(float), minlength=size) > 0) | (
+            onp.bincount(key, minlength=size) >= 2)
+        covered = covered[key]
         mine = (self.owner[ti] == owner[k[pi]]) | (self.owner[ti] == partner[k[pi]])
         by_own, by_other = onp.zeros(len(k), bool), onp.zeros(len(k), bool)
-        by_own[pi[nearer & mine]] = True
-        by_other[pi[nearer & ~mine]] = True
+        by_own[pi[covered & mine]] = True
+        by_other[pi[covered & ~mine]] = True
         kind = onp.where(by_own, 2, onp.where(by_other, 1, 0))  # 0 seen, 1 hidden by others, 2 by its own
         # Runs of one kind along a segment, joined into one piece each
         start = onp.r_[True, (k[1:] != k[:-1]) | (kind[1:] != kind[:-1]) | (t0[1:] > t1[:-1] + 1e-12)]
@@ -358,7 +381,7 @@ class Scene:
         k = self.view.mm_per_m
         segs, owners = [], []
         for b, solid in enumerate(self.solids):
-            for s in (solid.silhouette(self._area2[b] > self.area_tol), solid.lines):
+            for s in (solid.silhouette(self._area2[b], self.area_tol), solid.lines):
                 segs.append(s), owners.append(onp.full(len(s), b))
         segs = onp.concatenate(segs) if segs else onp.zeros((0, 2, 3))
         owner = onp.concatenate(owners) if owners else onp.zeros(0, int)
@@ -373,12 +396,12 @@ class Scene:
     ##### Regions
 
     def _regions(self) -> None:
-        """The faces between the lines that are not hidden by their own solid (seen ones only, unless see-through),
-        each labeled by the depth of each solid at a point inside it."""
+        """The faces between the lines that are not hidden by their own solid, each labeled by the depth of each solid
+        at a point inside it."""
         import shapely
 
         n = len(self.solids)
-        lines = onp.concatenate([self.seen, self.hidden]) if self.see_through else self.seen
+        lines = onp.concatenate([self.seen, self.hidden])  # Hidden too: a face closes where a seen line meets one
         if not len(lines):
             faces = onp.zeros(0, object)
         else:

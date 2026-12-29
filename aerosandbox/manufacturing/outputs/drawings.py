@@ -815,6 +815,9 @@ def _wing_skins(wing: "Wing") -> list[_Skin]:
         return [(points, (True, True))]
     size = float(onp.ptp(points.reshape(-1, 3), axis=0).max())
     ends = (bool(onp.abs(points[:, 0, 1]).max() > 1e-9 * size), bool(onp.abs(points[:, -1, 1]).max() > 1e-9 * size))
+    y = points[..., 1]
+    if ((y.min(axis=0) < -1e-9 * size) & (y.max(axis=0) > 1e-9 * size)).all():  # Every section across the plane of
+        return [(points, (True, True))]  # symmetry (a fin given as symmetric): its mirror image lies on itself
     return [(points, ends), (points * onp.array([1.0, -1.0, 1.0]), ends)]
 
 
@@ -2693,8 +2696,8 @@ class BoardPlan:
             else:
                 rings = _faces(volume)[:1] if volume.group == "rib" else _faces(volume)
             seen, hidden = scene.lines_on(b, onp.concatenate([_segments(r) for r in rings]))
-            if volume.group == "rail":  # Whole, a template at 1:1: dashed where a rib or a jig over it hides it
-                edges[id(volume)] = (seen, list(hidden))
+            if volume.group == "rail":  # A template at 1:1: with hidden lines, dashed where a rib or a jig hides it
+                edges[id(volume)] = (seen, list(hidden) if u.hidden_lines else [])
             else:
                 edges[id(volume)] = (seen, _dashed(hidden, list(seen)) if u.hidden_lines else [])
 

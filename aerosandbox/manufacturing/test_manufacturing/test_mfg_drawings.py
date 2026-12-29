@@ -1076,3 +1076,116 @@ def test_hash_colors_are_as_light_as_the_built_in_kinds():
 
     darkest = min(luminance(c) for c in mfg.DrawingStyle.KIND_COLORS.values() if c is not None)
     assert all(luminance(c) >= darkest for c in _HASHED), [(c, luminance(c), darkest) for c in _HASHED]
+
+
+def _near(pieces: onp.ndarray, line, within: float) -> onp.ndarray:
+    """Which pieces (k, 2, 2) [mm] lie, both ends, within `within` [mm] of a shapely geometry."""
+    import shapely
+
+    return (shapely.distance(line, shapely.points(pieces[:, 0])) <= within) & (
+        shapely.distance(line, shapely.points(pieces[:, 1])) <= within)
+
+
+def _flat_plate(n: int = 40) -> asb.Airfoil:
+    x = onp.cos(onp.linspace(0, onp.pi, n)) * 0.5 + 0.5
+    return asb.Airfoil(name="flat plate", coordinates=onp.concatenate([onp.stack([x, 0 * x], 1),
+                                                                       onp.stack([x[::-1][1:], 0 * x[1:]], 1)]))
+
+
+def _plain_wing(foil, y_root: float = 0.0, name: str = "W") -> asb.Wing:
+    return asb.Wing(name=name, symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0.3, y_root, 0], chord=0.3, airfoil=foil),
+                                                      asb.WingXSec(xyz_le=[0.4, 0.7, 0.05], chord=0.15, airfoil=foil)])
+
+
+def _planform(view, wing):
+    import shapely
+
+    le, te = wing._compute_points(0.0), wing._compute_points(1.0)
+    half = onp.concatenate([le, te[::-1]])
+    return shapely.union_all([shapely.Polygon(view(half)), shapely.Polygon(view(half * onp.array([1, -1, 1])))])
+
+
+@pytest.mark.parametrize("y_root", [0.1, 0.1 - 1e-4, 0.1 + 1e-4])
+def test_a_wing_root_on_a_fuselage_s_flat_side_keeps_the_fuselage_s_fill_and_outline(y_root):
+    """A box fuselage with a wing's root on its side, 0.1 mm inside or outside: from above, the box is filled and its
+    side's outline, above the wing, is seen along all its length."""
+    import shapely
+
+    box = asb.Fuselage(name="Box", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], width=0.2, height=0.2, shape=50)
+                                          for x in (0, 0.2, 0.8, 1.0)])
+    view = mfg.ThreeView(asb.Airplane(name="Box", wings=[_plain_wing(asb.Airfoil("naca0012"), y_root)], fuselages=[box]))
+    sheet = view.draw()
+    top = view.views["top"]
+    assert _topmost_color(sheet, top([0.5, 0.0, 0.1])) == str(mfg.DrawingStyle().color("fuselage")).lower()
+    side = shapely.LineString(top(onp.array([[0.0, 0.1, 0.1], [1.0, 0.1, 0.1]])))
+    seen = view._scenes["top"].seen
+    along = seen[_near(seen, side, 0.05)]
+    assert onp.linalg.norm(along[:, 1] - along[:, 0], axis=1).sum() >= 0.99 * side.length
+    sheet.close()
+
+
+@pytest.mark.parametrize("with_fuselage", [True, False])
+def test_a_flat_plate_wing_draws_only_its_outline(with_fuselage):
+    """A wing of zero thickness, whose sides lie on each other: from above, no line inside its planform but the
+    fuselage's; alone, it draws too (seen edge on in the front view, as its ends)."""
+    import shapely
+
+    wing = _plain_wing(_flat_plate())
+    fuselages = [asb.Fuselage(name="F", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+                                               for x, r in [(0, 0), (0.1, 0.1), (0.9, 0.1), (1.0, 0)]])]
+    view = mfg.ThreeView(asb.Airplane(name="Plate", wings=[wing], fuselages=fuselages if with_fuselage else []))
+    sheet = view.draw()
+    scene = view._scenes["top"]
+    inner = _planform(scene.view, wing).buffer(-0.5)
+    if with_fuselage:
+        inner = inner.difference(scene.visible(1).buffer(0.5))
+    assert not shapely.intersects(inner, shapely.points(scene.seen.mean(axis=1))).any()
+    assert len(view._scenes["front"].seen)  # Its ends, edge on
+    sheet.close()
+
+
+def test_degenerate_parts_draw_cleanly():
+    """A fuselage of one section (a disc) is filled and outlined by its ring; a fin given as symmetric on the plane of
+    symmetry is one solid, filled, with its tip; two equal wings draw as one."""
+    import shapely
+
+    style = mfg.DrawingStyle()
+    foil = asb.Airfoil("naca0012")
+    disc = asb.Airplane(name="Disc", fuselages=[asb.Fuselage(name="One", xsecs=[asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0.1)])])
+    view = mfg.ThreeView(disc)
+    sheet = view.draw()
+    front = view.views["front"]
+    ring = shapely.Point(front([0, 0, 0])).buffer(0.1 * front.mm_per_m, quad_segs=64).exterior
+    seen = view._scenes["front"].seen
+    assert len(seen) and _near(seen, ring, 0.05).all()
+    assert _topmost_color(sheet, front([0, 0, 0])) == str(style.color("fuselage")).lower()
+    sheet.close()
+
+    fin = asb.Wing(name="Fin", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0.8, 0, 0], chord=0.2, airfoil=foil),
+                                                      asb.WingXSec(xyz_le=[0.9, 0, 0.3], chord=0.1, airfoil=foil)])
+    view = mfg.ThreeView(asb.Airplane(name="Fin", wings=[fin]))
+    sheet = view.draw()
+    side = view.views["side"]
+    assert _topmost_color(sheet, side([0.92, 0, 0.15])) == str(style.color("wing")).lower()
+    tip = shapely.LineString(side(onp.array([[0.9, 0, 0.3], [1.0, 0, 0.3]])))
+    along = view._scenes["side"].seen[_near(view._scenes["side"].seen, tip, 0.1)]
+    assert onp.linalg.norm(along[:, 1] - along[:, 0], axis=1).sum() >= 0.9 * tip.length
+    sheet.close()
+
+    twins = asb.Airplane(name="Twins", wings=[_plain_wing(foil), _plain_wing(foil, name="W2")])
+    view = mfg.ThreeView(twins)
+    sheet = view.draw()
+    scene = view._scenes["top"]
+    outline = _planform(scene.view, twins.wings[0]).boundary
+    assert _near(scene.seen, outline, 0.05).all() and _dashed_lines(sheet) == []
+    sheet.close()
+
+
+def test_the_board_plan_draws_hidden_lines_only_when_asked():
+    airplane = structured_glider()
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.75], gauges_at=[0])
+    for hidden_lines in (True, False):
+        package = mfg.DrawingPackage(airplane, design_id="", style=mfg.DrawingStyle(hidden_lines=hidden_lines))
+        board = package.add(mfg.BoardPlan(jigs, wing="Wing"))
+        assert any(_dashed_lines(s) for s in board) == hidden_lines  # The rails under the ribs
+        package.close()
