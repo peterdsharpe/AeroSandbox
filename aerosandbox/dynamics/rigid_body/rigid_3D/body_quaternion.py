@@ -26,26 +26,28 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
     The control variables are those of `DynamicsRigidBody3DBodyEuler`: `Fx_b`, `Fy_b`, `Fz_b`, `Mx_b`, `My_b`, `Mz_b`,
     and the angular momenta `hx_b`, `hy_b`, `hz_b`.
 
-    The quaternion turns body axes into Earth axes: `v_earth = q * v_body * conj(q)`, by Hamilton's product, so that
-    `q0 = cos(angle / 2)` and `(q1, q2, q3) = sin(angle / 2) * axis` for a turn by `angle` about `axis`, the same in
-    both axes. Its rotation matrix is that of the Euler angles, R_z(psi) @ R_y(theta) @ R_x(phi), and its derivative is
-    `q * (0, p, q, r) / 2` (Stevens, Lewis, and Johnson, "Aircraft Control and Simulation", 3rd ed., Wiley, 2016,
+    Below, Q = (q0, q1, q2, q3) is the quaternion; `q` is the pitch rate, as in the Euler class.
+
+    Q turns body axes into Earth axes: v_earth = Q * v_body * conj(Q), by Hamilton's product, so that
+    q0 = cos(angle / 2) and (q1, q2, q3) = sin(angle / 2) * axis for a turn by `angle` about `axis`, the same in both
+    axes. Its rotation matrix is that of the Euler angles, R_z(psi) @ R_y(theta) @ R_x(phi), and its derivative is
+    Q * (0, p, q, r) / 2 (Stevens, Lewis, and Johnson, "Aircraft Control and Simulation", 3rd ed., Wiley, 2016,
     Ch. 1, on quaternions).
 
-    The attitude is that of `q / |q|`, for a quaternion of any length but zero: the rotation matrix and the Euler
-    angles divide by `|q|^2`. The equations of motion keep `|q|` constant, so there is no constraint to add: start
-    with `|q| = 1`, as `from_euler_angles()` and `from_rotation_matrix()` give. Discrete time steps change it by the
-    order of their own error.
+    The attitude is that of Q / |Q|, for a quaternion of any length but zero: the rotation matrix and the Euler angles
+    divide by |Q|^2. The equations of motion keep |Q| constant, so there is no constraint to add: start with |Q| = 1,
+    as `from_euler_angles()` and `from_rotation_matrix()` give. Discrete time steps change it by the order of their
+    own error.
 
-    `q` and `-q` are the same attitude. Over time, the quaternion moves on continuously: after a full turn, `q` is
-    `-q` of the start, and after two, `q` again. So:
+    Q and -Q are the same attitude. Over time, the quaternion moves on continuously: after a full turn, it is -Q of
+    the start, and after two, Q again. So:
 
-    * Fix the quaternion at the start, by all four components. This also sets `|q| = 1`.
-    * Constrain the attitude at the end by three components, or by quantities that are the same for `q` and `-q`, such
-      as `phi`, `theta`, `psi`, or the axes from `convert_axes()`. All four components give an equality more than
-      the attitude has degrees of freedom, as `|q|` is fixed already.
+    * Fix the quaternion at the start, by all four components. This also sets |Q| = 1.
+    * Constrain the attitude at the end by three components, or by quantities that are the same for Q and -Q, such as
+      `phi`, `theta`, `psi`, or the axes from `convert_axes()`. All four components give an equality more than the
+      attitude has degrees of freedom, as |Q| is fixed already.
     * Take initial guesses from `from_euler_angles()` with continuous angles, or from `from_rotation_matrix()`: both
-      give a quaternion that does not jump to `-q` between points.
+      give a quaternion that does not jump to -Q between points.
 
     `phi`, `theta`, and `psi` are computed from the quaternion. `Trim` and `get_modes()` don't use a dynamics class:
     give them `dyn.op_point`, which is the same for both classes.
@@ -135,7 +137,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         Returns
         -------
         Self
-            A new instance, with `|q| = 1`.
+            A new instance, with a quaternion of length 1.
 
         Examples
         --------
@@ -180,8 +182,8 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         Returns
         -------
         Self
-            A new instance, with `|q| = 1`. For a trajectory, each quaternion is the one of `q` and `-q` that is
-            nearer to the one before, so that guesses do not jump between them.
+            A new instance, with a quaternion of length 1. For a trajectory, each quaternion is the one of Q and -Q
+            that is nearer to the one before, so that guesses do not jump between them.
 
         Examples
         --------
@@ -195,7 +197,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
                 "quaternion itself."
             )
         rot = onp.asarray(rotation_matrix, dtype=float)
-        if rot.shape[:2] != (3, 3):
+        if rot.ndim not in (2, 3) or rot.shape[:2] != (3, 3):
             raise ValueError(
                 f"`rotation_matrix` must have the shape (3, 3) or (3, 3, N), not {rot.shape}."
             )
@@ -225,7 +227,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         row = onp.take_along_axis(outer, largest[None, None], axis=0)[0]
         quaternion = row / onp.sqrt(onp.take_along_axis(row, largest[None], axis=0))
         quaternion = quaternion / onp.linalg.norm(quaternion, axis=0)
-        if quaternion.ndim > 1:  # Along a trajectory, no jumps between q and -q
+        if quaternion.ndim > 1:  # Along a trajectory, no jumps between Q and -Q
             steps = onp.sum(quaternion[:, 1:] * quaternion[:, :-1], axis=0)
             signs = onp.cumprod(onp.where(steps < 0, -1.0, 1.0), axis=0)
             quaternion[:, 1:] *= signs
@@ -277,7 +279,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         return np.arctan2(2 * (q1 * q2 + q0 * q3), q0**2 + q1**2 - q2**2 - q3**2)
 
     def _body_to_earth(self) -> list[list[Vectorizable]]:
-        """Give the rotation matrix from body axes to Earth axes of `q / |q|`, as a list of its rows."""
+        """Give the rotation matrix from body axes to Earth axes of Q / |Q|, as a list of its rows."""
         q0, q1, q2, q3 = self.q0, self.q1, self.q2, self.q3
         scale = 1 / (q0**2 + q1**2 + q2**2 + q3**2)
         return [
@@ -303,7 +305,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         Compute the state derivatives (i.e., equations of motion) for a body in 3D space.
 
         Those of the velocity and the angular velocity are those of `DynamicsRigidBody3DBodyEuler`, and that of the
-        quaternion is `q * (0, p, q, r) / 2`.
+        quaternion Q = (q0, q1, q2, q3) is Q * (0, p, q, r) / 2.
 
         Returns
         -------

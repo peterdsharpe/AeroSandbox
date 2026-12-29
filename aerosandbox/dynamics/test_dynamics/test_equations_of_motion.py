@@ -392,6 +392,10 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
             onp.moveaxis(matrices, -1, 0)
         )
 
+    for shape in [(3, 3, 2, 2), (3,)]:  # Only (3, 3) or (3, 3, N)
+        with pytest.raises(ValueError, match="shape"):
+            asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.ones(shape))
+
     # Half turns about each axis, where q0 = 0
     for i in range(3):
         dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(

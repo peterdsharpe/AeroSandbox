@@ -304,8 +304,8 @@ print(f"Nose at the end, simulated: {np.round(nose, 3)}")  # Backward
 The quaternion needs some care:
 
 - **Start with a unit quaternion**, `q0**2 + q1**2 + q2**2 + q3**2 == 1`. `from_euler_angles()` and `from_rotation_matrix()` give one. The equations of motion keep its length, so there is nothing to constrain. (The attitude is that of the quaternion divided by its length.)
-- **q and −q are the same attitude.** After a full turn, the quaternion is the negative of the start. So fix all four components at the start, but at the end only three: the fourth follows from the length, and its sign says which way the body turned. Here, `q2[-1]` is +1 for a pitch up and −1 for a pitch down, and the initial guess decides which one the optimizer finds. All four would be one equation too many.
-- **Take the initial guess** from `from_euler_angles()` with angles that change continuously, or from `from_rotation_matrix()`. Neither jumps from q to −q between points.
+- **A quaternion and its negative are the same attitude.** After a full turn, the quaternion is the negative of the one at the start. So fix all four components at the start, but at the end only three: the fourth follows from the length, and its sign says which way the body turned. Here, `q2[-1]` is +1 for a pitch up and −1 for a pitch down, and the initial guess decides which one the optimizer finds. All four would be one equation too many.
+- **Take the initial guess** from `from_euler_angles()` with angles that change continuously, or from `from_rotation_matrix()`. Neither jumps to the negative between points.
 - **The angles that it computes** have the limits of Euler angles: `phi` and `psi` jump by 2π at ±π, and `theta` has an infinite slope at ±π/2. Constrain them only away from these points. Elsewhere, constrain the quaternion, or axes from `convert_axes()`.
 - **`Trim` and `get_modes()`** take an operating point, not a dynamics object: `dyn.op_point` is the same as that of the Euler class.
 
