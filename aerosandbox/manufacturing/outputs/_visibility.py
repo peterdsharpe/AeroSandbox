@@ -156,15 +156,31 @@ class Solid:
         self.fill, self.zones, self.name = fill, list(zones), name
         volume = abs(float(onp.einsum("ij,ij->i", tris[:, 0], onp.cross(tris[:, 1], tris[:, 2])).sum())) / 6
         self.flat = volume <= 1e-9 * size**3  # Of no thickness (a flat plate, a disc), its sides on each other
+        # Where two sides lie on each other (welded), an edge has four triangles: the two of each side, across it, are
+        # those whose normals agree
+        four = onp.flatnonzero(self._count == 4)
+        order = onp.argsort(self._edge_of, kind="stable") % len(tris)
+        start = onp.cumsum(self._count) - self._count
+        quad = order[start[four][:, None] + onp.arange(4)]  # (m, 4) triangles of each such edge
+        normal = onp.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        dots = onp.einsum("mj,mkj->mk", normal[quad[:, 0]], normal[quad[:, 1:]])
+        j = onp.argmax(dots, axis=1) + 1
+        rest = onp.sort(onp.where(onp.arange(1, 4)[None, :] == j[:, None], 4, onp.arange(1, 4)[None, :]), axis=1)[:, :2]
+        self._four = four
+        self._sides = onp.stack([onp.stack([quad[:, 0], quad[onp.arange(len(quad)), j]], 1),
+                                 onp.take_along_axis(quad, rest, axis=1)], 1)  # (m, 2 sides, 2 triangles)
 
     def silhouette(self, area2: onp.ndarray, tol: float) -> onp.ndarray:
         """
-        Its edges (k, 2, 3) [m] between two triangles, one that faces the viewer (projected area `area2` above `tol`)
-        and one that does not; of a solid with no thickness, also every edge seen edge on, where it is a line.
+        Its edges (k, 2, 3) [m] between two triangles of one side, one that faces the viewer (projected area `area2`
+        above `tol`) and one that does not; of a solid with no thickness, also every edge seen edge on, as a line.
         """
         front, edge_on = onp.tile(area2 > tol, 3), onp.tile(onp.abs(area2) <= tol, 3)
         n = onp.bincount(self._edge_of, weights=front.astype(float), minlength=len(self.edges))
-        out = (self._count == 2) & (n == 1)  # Not where faces lie on faces (a flat plate's welded sides)
+        out = (self._count == 2) & (n == 1)
+        facing = area2 > tol
+        turns = facing[self._sides[..., 0]] != facing[self._sides[..., 1]]  # A side turning away over a welded edge
+        out[self._four[turns.any(axis=1)]] = True
         if self.flat:
             out |= onp.bincount(self._edge_of, weights=edge_on.astype(float), minlength=len(self.edges)) == self._count
         return self.points[self.edges[out]]
@@ -322,20 +338,29 @@ class Scene:
         near = self.d.max(axis=1)[tr] > d[sg].min(axis=1) + _EPS  # Only what is nearer somewhere can hide
         sg, tr = sg[near], tr[near]
         a, b = uv[sg, 0], uv[sg, 1]
-        lo, hi = onp.zeros(len(sg)), onp.ones(len(sg))
         edges = self._edges(tr)
-        for e in range(3):  # Where each triangle, shrunk by _EPS, starts and stops being over it, and in front
-            ea, eb, ec = edges[:, e, 0], edges[:, e, 1], edges[:, e, 2]
-            lo, hi = _bound(lo, hi, ea * a[:, 0] + eb * a[:, 1] + ec - _EPS * onp.hypot(ea, eb),
-                            ea * (b[:, 0] - a[:, 0]) + eb * (b[:, 1] - a[:, 1]))
-        lo, hi = _bound(lo, hi, self.pa[tr] * a[:, 0] + self.pb[tr] * a[:, 1] + self.pc[tr] - d[sg, 0] - _EPS,
-                        self.pa[tr] * (b[:, 0] - a[:, 0]) + self.pb[tr] * (b[:, 1] - a[:, 1]) - (d[sg, 1] - d[sg, 0]))
-        ok = hi - lo > 1e-9
-        sg, tr, lo, hi = sg[ok], tr[ok], lo[ok], hi[ok]
+        h = onp.hypot(edges[..., 0], edges[..., 1])
+        fa = edges[..., 0] * a[:, None, 0] + edges[..., 1] * a[:, None, 1] + edges[..., 2]
+        fb = edges[..., 0] * b[:, None, 0] + edges[..., 1] * b[:, None, 1] + edges[..., 2]
+        # A line along an edge of another solid's triangle (as a wing's chord line along a nose cone's ruling): the
+        # triangle shrunk by _EPS misses it, but the middles' rule counts it between two; grown by _EPS, it gives the
+        # line its events
+        along = ((onp.abs(fa) <= _EPS * h) & (onp.abs(fb) <= _EPS * h)).any(axis=1)
+        along &= (self.owner[tr] != owner[sg]) & (self.owner[tr] != partner[sg])
+        events_t, events_seg = [], []
+        for margin, which in ((_EPS, onp.ones(len(sg), bool)), (-_EPS, along)):  # Shrunk, then grown
+            lo, hi = onp.zeros(len(sg)), onp.ones(len(sg))
+            for e in range(3):  # Where each triangle starts and stops being over it, and in front
+                lo, hi = _bound(lo, hi, fa[:, e] - margin * h[:, e], fb[:, e] - fa[:, e])
+            lo, hi = _bound(lo, hi, self.pa[tr] * a[:, 0] + self.pb[tr] * a[:, 1] + self.pc[tr] - d[sg, 0] - _EPS,
+                            self.pa[tr] * (b[:, 0] - a[:, 0]) + self.pb[tr] * (b[:, 1] - a[:, 1]) - (d[sg, 1] - d[sg, 0]))
+            ok = which & (hi - lo > 1e-9)
+            events_t += [lo[ok], hi[ok]]
+            events_seg += [sg[ok], sg[ok]]
         # The pieces between every two events along each segment (where a triangle that might hide it starts or ends),
         # each classed at its middle: seen, hidden only by other solids, or hidden by its own (left out)
-        t = onp.concatenate([lo, hi, onp.zeros(len(live)), onp.ones(len(live))])
-        seg = onp.concatenate([sg, sg, live, live])
+        t = onp.concatenate([*events_t, onp.zeros(len(live)), onp.ones(len(live))])
+        seg = onp.concatenate([*events_seg, live, live])
         order = onp.lexsort((t, seg))
         t, seg = t[order], seg[order]
         keep = (seg[:-1] == seg[1:]) & ((t[1:] - t[:-1]) * length[seg[:-1]] > 1e-9)

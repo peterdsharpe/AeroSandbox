@@ -1086,15 +1086,17 @@ def _near(pieces: onp.ndarray, line, within: float) -> onp.ndarray:
         shapely.distance(line, shapely.points(pieces[:, 1])) <= within)
 
 
-def _flat_plate(n: int = 40) -> asb.Airfoil:
+def _flat_plate(n: int = 40, camber: float = 0.0) -> asb.Airfoil:
+    """A plate of no thickness: its upper and lower points the same, on a parabolic camber line."""
     x = onp.cos(onp.linspace(0, onp.pi, n)) * 0.5 + 0.5
-    return asb.Airfoil(name="flat plate", coordinates=onp.concatenate([onp.stack([x, 0 * x], 1),
-                                                                       onp.stack([x[::-1][1:], 0 * x[1:]], 1)]))
+    z = camber * 4 * x * (1 - x)
+    return asb.Airfoil(name="flat plate", coordinates=onp.concatenate([onp.stack([x, z], 1),
+                                                                       onp.stack([x[::-1][1:], z[::-1][1:]], 1)]))
 
 
-def _plain_wing(foil, y_root: float = 0.0, name: str = "W") -> asb.Wing:
+def _plain_wing(foil, y_root: float = 0.0, name: str = "W", z_tip: float = 0.05) -> asb.Wing:
     return asb.Wing(name=name, symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0.3, y_root, 0], chord=0.3, airfoil=foil),
-                                                      asb.WingXSec(xyz_le=[0.4, 0.7, 0.05], chord=0.15, airfoil=foil)])
+                                                      asb.WingXSec(xyz_le=[0.4, 0.7, z_tip], chord=0.15, airfoil=foil)])
 
 
 def _planform(view, wing):
@@ -1105,15 +1107,24 @@ def _planform(view, wing):
     return shapely.union_all([shapely.Polygon(view(half)), shapely.Polygon(view(half * onp.array([1, -1, 1])))])
 
 
-@pytest.mark.parametrize("y_root", [0.1, 0.1 - 1e-4, 0.1 + 1e-4])
-def test_a_wing_root_on_a_fuselage_s_flat_side_keeps_the_fuselage_s_fill_and_outline(y_root):
-    """A box fuselage with a wing's root on its side, 0.1 mm inside or outside: from above, the box is filled and its
-    side's outline, above the wing, is seen along all its length."""
+def _unlined(scene) -> float:
+    """The most [mm] of what one solid shows, in a scene, whose edge has no seen line within 0.02 mm."""
+    import shapely
+
+    lines = shapely.union_all(shapely.linestrings(scene.seen)).buffer(0.02) if len(scene.seen) else shapely.Polygon()
+    return max((scene.visible(b).boundary.difference(lines).length for b in range(len(scene.solids))), default=0.0)
+
+
+@pytest.mark.parametrize("y_root, z_tip", [(0.1, 0.0), (0.1, 0.05), (0.1 - 1e-4, 0.05), (0.1 + 1e-4, 0.05)])
+def test_a_wing_root_on_a_fuselage_s_flat_side_keeps_the_fuselage_s_fill_and_outline(y_root, z_tip):
+    """A box fuselage with a wing's root on its side (or 0.1 mm inside or outside), the wing flat or with dihedral: from
+    above, the box is filled and its side's outline, above the wing, is seen along all its length."""
     import shapely
 
     box = asb.Fuselage(name="Box", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], width=0.2, height=0.2, shape=50)
                                           for x in (0, 0.2, 0.8, 1.0)])
-    view = mfg.ThreeView(asb.Airplane(name="Box", wings=[_plain_wing(asb.Airfoil("naca0012"), y_root)], fuselages=[box]))
+    wing = _plain_wing(asb.Airfoil("naca0012"), y_root, z_tip=z_tip)
+    view = mfg.ThreeView(asb.Airplane(name="Box", wings=[wing], fuselages=[box]))
     sheet = view.draw()
     top = view.views["top"]
     assert _topmost_color(sheet, top([0.5, 0.0, 0.1])) == str(mfg.DrawingStyle().color("fuselage")).lower()
@@ -1124,13 +1135,13 @@ def test_a_wing_root_on_a_fuselage_s_flat_side_keeps_the_fuselage_s_fill_and_out
     sheet.close()
 
 
-@pytest.mark.parametrize("with_fuselage", [True, False])
-def test_a_flat_plate_wing_draws_only_its_outline(with_fuselage):
-    """A wing of zero thickness, whose sides lie on each other: from above, no line inside its planform but the
-    fuselage's; alone, it draws too (seen edge on in the front view, as its ends)."""
+@pytest.mark.parametrize("camber, with_fuselage", [(0.0, True), (0.0, False), (0.08, True), (0.08, False)])
+def test_a_flat_plate_wing_draws_only_its_outline(camber, with_fuselage):
+    """A wing of zero thickness, whose sides lie on each other, flat or cambered: from above, no line inside its
+    planform but the fuselage's; in every view, every edge of what each part shows is drawn; alone, it draws too."""
     import shapely
 
-    wing = _plain_wing(_flat_plate())
+    wing = _plain_wing(_flat_plate(camber=camber), z_tip=0.05 if camber == 0 else 0.0)
     fuselages = [asb.Fuselage(name="F", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
                                                for x, r in [(0, 0), (0.1, 0.1), (0.9, 0.1), (1.0, 0)]])]
     view = mfg.ThreeView(asb.Airplane(name="Plate", wings=[wing], fuselages=fuselages if with_fuselage else []))
@@ -1140,7 +1151,9 @@ def test_a_flat_plate_wing_draws_only_its_outline(with_fuselage):
     if with_fuselage:
         inner = inner.difference(scene.visible(1).buffer(0.5))
     assert not shapely.intersects(inner, shapely.points(scene.seen.mean(axis=1))).any()
-    assert len(view._scenes["front"].seen)  # Its ends, edge on
+    assert len(view._scenes["front"].seen)
+    for name, each in view._scenes.items():
+        assert _unlined(each) <= 0.05, name
     sheet.close()
 
 
