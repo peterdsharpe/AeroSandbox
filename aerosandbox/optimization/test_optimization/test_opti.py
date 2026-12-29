@@ -992,6 +992,156 @@ def test_warm_start_from_a_problem_with_other_scales():
             assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
 
 
+def make_rosenbrock(n=6):
+    """A problem whose iterates of L-BFGS are not monotone: at iteration 8, the objective is twice that at 7."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.zeros(n))
+    opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
+    opti.subject_to(np.sum(x**2) <= 1.5)
+    return opti, x
+
+
+@pytest.mark.parametrize("n, max_iter, tolerance", [(6, 8, None), (2, 20, 1e-3)])
+def test_return_best(n, max_iter, tolerance):
+    """A solve that wanders returns its feasible iterate of least objective, from IPOPT's own iterates."""
+    opti, x = make_rosenbrock(n)
+    iterates = []
+
+    def record(iteration):
+        g, lbg, ubg = (onp.ravel(opti.debug(a)) for a in (opti.g, opti.lbg, opti.ubg))
+        violation = max(0.0, onp.max(onp.fmax(lbg - g, g - ubg)))
+        iterates.append((float(opti.debug(opti.f)), violation, opti.debug(x)))
+
+    settings = dict(verbose=False, exact_hessian=False, max_iter=max_iter)
+    with pytest.warns(UserWarning, match="Returning the last"):
+        last = opti.solve(callback=record, behavior_on_failure="return_last", **settings)
+    feasible = [i for i, (_, violation, _) in enumerate(iterates) if violation <= (tolerance or 1e-4)]
+    best = min(feasible, key=lambda i: iterates[i][0])
+    assert best < max_iter  # The last one is worse, or infeasible
+
+    with pytest.warns(UserWarning, match=f"Returning the best iterate, of iteration {best}"):
+        sol = opti.solve(behavior_on_failure="return_best", feasibility_tolerance=tolerance, **settings)
+    assert sol.stats()["best_iteration"] == best
+    assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
+    assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
+    assert sol.violation["scaled"] <= (tolerance or 1e-4)
+    assert opti.debug(x) == pytest.approx(sol(x))
+
+    # A solve that succeeds returns its solution, also with "return_best"
+    sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+    assert sol.stats()["success"] and "best_iteration" not in sol.stats()
+
+
+def test_return_best_without_a_feasible_iterate():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    opti.subject_to([x >= 10, x <= 5])
+    opti.minimize(x)
+    with pytest.warns(UserWarning, match="no other iterate was feasible"):
+        sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+    assert "best_iteration" not in sol.stats() and sol.violation["violation"] > 1
+
+
+def test_acceptable():
+    """IPOPT's acceptable stop, in AeroSandbox's terms; `options` overrides it."""
+    opti, x = make_rosenbrock(2)
+    n = opti.solve(verbose=False).stats()["iter_count"]
+    stats = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1)).stats()
+    assert stats["return_status"] == "Solved_To_Acceptable_Level" and stats["success"]
+    assert stats["iter_count"] < n
+    sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1), options={"ipopt.acceptable_iter": 0})
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    with pytest.raises(ValueError, match="iterations"):
+        opti.solve(verbose=False, acceptable=dict(iteration=1))
+
+
+def test_warm_start_from_a_solution():
+    """With duals, the barrier parameter and small bound pushes: few iterations, and only for this solve."""
+    N = 50
+    time = np.linspace(0, 1, N)
+    opti = asb.Opti()
+    distance = opti.parameter(1)
+    x = opti.variable(init_guess=time)
+    v = opti.variable(init_guess=1, n_vars=N)
+    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-5, upper_bound=5)
+    opti.constrain_derivative(v, x, with_respect_to=time)
+    opti.constrain_derivative(a, v, with_respect_to=time)
+    opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
+    opti.minimize(np.mean(a**2))
+    sol = opti.solve(verbose=False)
+    n_cold = sol.stats()["iter_count"]
+
+    assert opti.solve(verbose=False, warm_start=sol).stats()["iter_count"] <= 1
+    opti.set_initial_from_sol(sol, initialize_duals=True)
+    n_duals = opti.solve({distance: 1.001}, verbose=False).stats()["iter_count"]
+    opti.set_initial_from_sol(sol)
+    warm = opti.solve({distance: 1.001}, verbose=False, warm_start=sol)
+    assert warm(x[-1]) == pytest.approx(1.001)
+    assert warm.stats()["iter_count"] <= n_duals < n_cold
+    assert not opti._warm_start_duals  # As before this solve
+
+
+def test_checkpoints(tmp_path):
+    """Every k-th iterate, by variable, in a file that a new `Opti` resumes from exactly where the solver was."""
+
+    def make_problem():
+        opti = asb.Opti()
+        x = opti.variable(init_guess=[2.0, 3.0], scale=1.7)
+        y = opti.variable(init_guess=5.0, log_transform=True)
+        opti.subject_to([x[0] * x[1] >= y, y >= 1.3])
+        opti.minimize(np.sum(x**2) + y**2)
+        return opti, x, y
+
+    opti, x, y = make_problem()
+    path = tmp_path / "run.npz"
+    iterates = {}
+    sol = opti.solve(
+        verbose=False,
+        checkpoint=path,
+        checkpoint_every=3,
+        callback=lambda i: iterates.update({i: (opti.debug(opti.x), opti.debug(x), opti.debug(y))}),
+    )
+    last = 3 * (sol.stats()["iter_count"] // 3)
+    saved = onp.load(path)
+    assert int(saved["iteration"]) == last
+    line = make_problem.__code__.co_firstlineno
+    x_key, y_key = f"x (test_opti.py:{line + 2})", f"y (test_opti.py:{line + 3})"
+    assert set(saved.files) == {"iteration", x_key, x_key + " [solver]", y_key, y_key + " [solver]"}
+    assert saved[x_key] == pytest.approx(iterates[last][1], rel=1e-15)
+    assert saved[y_key] == pytest.approx(iterates[last][2], rel=1e-14)
+    assert onp.array_equal(saved[x_key + " [solver]"], iterates[last][0][:2])
+    assert list(tmp_path.iterdir()) == [path]  # No temporary file is left
+
+    other, *_ = make_problem()
+    resumed = other.solve(verbose=False, start_from=path)
+    assert onp.array_equal(other.initial()(other.x), iterates[last][0])  # Bit for bit
+    opti.set_initial(opti.x, iterates[last][0])
+    assert onp.array_equal(resumed(other.x), opti.solve(verbose=False)(opti.x))
+    with pytest.raises(ValueError, match="none of the variables"):
+        asb.Opti().solve(start_from=path)
+
+
+def test_jacobian():
+    """Of a built expression, by a variable in its units, by a parameter, or by `opti.x`, as the solver sees it."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[1.0, 2.0], scale=10)
+    y = opti.variable(init_guess=3.0, log_transform=True)
+    p = opti.parameter(4.0)
+    opti.subject_to([x[0] * x[1] >= p, y >= 1])
+    point = opti.initial()
+    assert point(opti.jacobian(np.sum(x**2) * p, x)) == pytest.approx([8, 16])
+    assert point(opti.jacobian(y**2, y)) == pytest.approx(6)
+    assert point(opti.jacobian(x * y, p)) == pytest.approx([0, 0])
+    assert np.shape(opti.jacobian(x * p, p)) == (2,)
+    assert point(opti.jacobian(x[0] * p, p)) == pytest.approx(1)
+    jacobian = point(opti.jacobian(opti.g))  # By `opti.x`: x / 10 and log(y) / its scale
+    assert jacobian.shape == (opti.ng, opti.nx)
+    assert onp.allclose(jacobian[0, :2] / point(opti.jacobian(opti.g, x))[0], 10)
+    assert point(opti.jacobian(3.0, x)) == pytest.approx([0, 0])
+    with pytest.raises(TypeError, match="opti.x"):
+        opti.jacobian(y, x[0])
+
+
 ### `Opti.solve_sweep()`
 
 

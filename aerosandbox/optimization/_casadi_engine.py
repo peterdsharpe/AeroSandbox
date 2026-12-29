@@ -1376,7 +1376,7 @@ class _Callback(cas.Callback):
 
     def __init__(self, n_x: int, n_g: int, n_p: int):
         super().__init__()
-        self.function = None  # Of the iteration, `x`, `lam_g` and `lam_x`, during a solve
+        self.function = None  # Of the iteration and IPOPT's iterate (`x`, `f`, `g`, `lam_g`, `lam_x`), during a solve
         self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
         self.iteration = 0
         self.error = None
@@ -1398,12 +1398,36 @@ class _Callback(cas.Callback):
         results = dict(zip(cas.nlpsol_out(), results))
         try:
             if self.function is not None:
-                self.function(self.iteration, results["x"], results["lam_g"], results["lam_x"])
+                self.function(self.iteration, results)
         except BaseException as error:  # CasADi does not pass it on
             self.error = error
             return [1]  # Stop
         self.iteration += 1
         return [0]
+
+
+class _Best:
+    """Of IPOPT's iterates, the one of least objective whose largest violation is at most `tolerance` (`keep_best`)."""
+
+    def __init__(self, tolerance: float, lbg: np.ndarray, ubg: np.ndarray, bounds: "_SimpleBounds | None"):
+        self.tolerance, self.lbg, self.ubg = tolerance, lbg, ubg
+        self.lbx, self.ubx = (None, None) if bounds is None else (bounds.lbx, bounds.ubx)
+        self.f, self.iteration, self.point = np.inf, None, None
+
+    def violation(self, g: np.ndarray, x: np.ndarray) -> float:
+        """The largest violation of a limit of `g`, or of a bound of `x` (NaN if a value is)."""
+        parts = [np.zeros(1), self.lbg - g, g - self.ubg]
+        if self.lbx is not None:
+            parts += [self.lbx - x, x - self.ubx]
+        with np.errstate(invalid="ignore"):
+            return float(np.max(np.concatenate(parts)))
+
+    def see(self, iteration: int, results: dict) -> None:
+        f = float(results["f"])
+        x = _to_numpy(results["x"]).ravel()
+        if f < self.f and self.violation(_to_numpy(results["g"]).ravel(), x) <= self.tolerance:
+            self.f, self.iteration = f, iteration
+            self.point = [x, *(_to_numpy(results[k]).ravel() for k in ("lam_g", "lam_x"))]
 
 
 def _load_smf() -> dict:
@@ -1473,8 +1497,10 @@ class CasadiEngine(Engine):
         detect_simple_bounds: bool = False,
         expand: bool = False,
         options: dict | None = None,
+        keep_best: float | None = None,
     ):
         self.problem, constraints = problem, problem.constraints
+        self._keep_best = keep_best  # The largest violation of an iterate that a failed solve may return
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
         _plan_sweeps([x for x in [problem.f, *[a for c in constraints for a in (c.g, c.lower, c.upper)]] if type(x) is u.Unsolved])  # fmt: skip
@@ -1542,7 +1568,7 @@ class CasadiEngine(Engine):
             all_options.update(_get_hessian_options(f, g, x, p))
 
         self._callback = None
-        if callback:
+        if callback or keep_best is not None:
             self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
@@ -1588,14 +1614,6 @@ class CasadiEngine(Engine):
             raise
 
     def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
-        if self._callback is not None:
-            problem = self.problem
-            self._callback.iteration, self._callback.error = 0, None
-            self._callback.function = callback and (
-                lambda iteration, x, lam_g, lam_x: callback(
-                    iteration, self._get_values(x, lam_g, lam_x)
-                )
-            )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
         duals = _to_vector(self._duals, start)
@@ -1603,6 +1621,20 @@ class CasadiEngine(Engine):
         if self._order is not None:
             lower, upper = (_to_numpy(x).ravel()[self._order] for x in (lower, upper))
             lam_g0 = lam_g0[self._order]
+        best = None
+        if self._keep_best is not None:
+            limits = [x if isinstance(x, np.ndarray) else _to_numpy(x).ravel() for x in (lower, upper)]
+            best = _Best(self._keep_best, *limits, self._bounds)
+        if self._callback is not None:
+            self._callback.iteration, self._callback.error = 0, None
+
+            def on_iteration(iteration: int, results: dict) -> None:
+                if best is not None:
+                    best.see(iteration, results)
+                if callback is not None:
+                    callback(iteration, self._get_values(results["x"], results["lam_g"], results["lam_x"]))
+
+            self._callback.function = on_iteration
         arguments = {
             "x0": _to_vector(self.problem.variables, start),
             "lam_g0": lam_g0,
@@ -1651,7 +1683,14 @@ class CasadiEngine(Engine):
         stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
-        return self._get_values(result["x"], result["lam_g"], result["lam_x"]), stats
+        point = [result["x"], result["lam_g"], result["lam_x"]]
+        if best is not None and not stats["success"] and best.point is not None:
+            # The best iterate, unless the last one is as good: feasible, and of an objective at most as large
+            last = best.violation(_to_numpy(result["g"]).ravel(), _to_numpy(result["x"]).ravel())
+            if not (last <= best.tolerance and float(result["f"]) <= best.f):
+                point = [cas.DM(x) for x in best.point]
+                stats["best_iteration"] = best.iteration
+        return self._get_values(*point), stats
 
     def _get_values(self, x: cas.DM, lam_g: cas.DM, lam_x: cas.DM) -> Values:
         """The values of the variables and the duals of the constraints, from IPOPT's."""

@@ -309,3 +309,37 @@ def test_show_infeasibilities(capsys):
             [5e3, 2e3]
         )
         assert [float(v.split(" < ")[1]) for v in violations] == pytest.approx([1, 1])
+
+
+def test_violation():
+    """The largest violation, in the units of the constraint as written, and which constraint and element it is."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[0.0, 0.0, 0.0])
+    opti.subject_to(x >= [1, 2, 3], name="steps")  # Violated by 3 at element 2
+    opti.subject_to(1e3 * x[0] >= 10, scale=1e3)  # Violated by 10 in its units, but by 0.01 for the solver
+    opti.minimize(np.sum(x**2))
+    with pytest.warns(UserWarning, match="failed"):
+        sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    violation = sol.violation
+    assert violation["violation"] == pytest.approx(3)
+    assert (violation["constraint"], violation["element"]) == ("steps", 2)
+    assert violation["location"].startswith("test_opti_sol.py:")
+    assert "steps" in str(violation) and "element 2 of 3" in str(violation)
+
+    opti.subject_to(x[1] <= -1000, scale=1e2)
+    with pytest.warns(UserWarning, match="failed"):
+        sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    assert (sol.violation["violation"], sol.violation["scaled"]) == pytest.approx((1000, 10))
+    assert sol.violation["element"] is None  # A scalar constraint
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1.0)
+    opti.subject_to(np.sqrt(x) >= 0)  # NaN at the start: the largest violation
+    opti.subject_to(x >= 5)
+    opti.minimize(x)
+    assert np.isnan(opti.initial().violation["violation"])
+    assert opti.initial().violation["constraint"] == "np.sqrt(x) >= 0"
+    opti = asb.Opti()
+    x = opti.variable(init_guess=10.0)
+    opti.subject_to(x >= 5)
+    assert opti.initial().violation == {"violation": 0, "scaled": 0, "constraint": None, "location": None, "element": None}
