@@ -21,6 +21,8 @@ The checks, each a `Finding.check`:
   volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's, and the
   length of stock that a strip, rod or tube takes against a length of it as sold (`mfg.nest()` raises for it); and each
   rib's split at a control surface's hinge against the airplane's wing's `ControlSurface` there, on both sides.
+- "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
+  circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
   placed, also after `airplane.wings = [...]`; where the airplane's wing at its place differs, by how much.
 
@@ -52,7 +54,7 @@ _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
 _COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 
-CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
+CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
 
 
@@ -183,6 +185,7 @@ def check(
     if has_manifold:
         _interference(good, out, {n: o for n, o in tabbed.items() if n not in broken}, ruled)
     _stock_sizes(good, out)
+    _cut_widths(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
     return Findings(out, skipped)
@@ -415,8 +418,8 @@ def _off_tabs(volume: "Volume", outlines: list) -> onp.ndarray | None:
 
 def _without_tabs(volume: "Volume", outlines: list) -> tuple | None:
     """
-    A rib's mesh without its jig tabs (their `_tab_outlines()`), placed as it is; None if it has none, or if nothing of
-    it lies outside them.
+    A rib's mesh without its jig tabs (their `_tab_outlines()`), placed as it is: of every piece left where a tab splits
+    it; None if it has none, or if nothing of it lies outside them.
     """
     import shapely
 
@@ -427,11 +430,15 @@ def _without_tabs(volume: "Volume", outlines: list) -> tuple | None:
     shape = volume.shape
     tabs = shapely.union_all([p for _, _, p, _ in outlines])
     body = shapely.Polygon(shape.outline, list(shape.holes)).difference(tabs)
-    if body.area == 0:
+    bodies = [g for g in shapely.get_parts(body) if isinstance(g, shapely.Polygon) and g.area > 0]
+    if not bodies:
         return None
-    body = max(getattr(body, "geoms", [body]), key=lambda g: g.area)
-    rib = Extrusion(onp.asarray(body.exterior.coords)[:-1], shape.thickness, holes=[onp.asarray(r.coords)[:-1] for r in body.interiors])
-    points, faces = rib.mesh()
+    points, faces = [], []
+    for g in bodies:
+        p, f = Extrusion(onp.asarray(g.exterior.coords)[:-1], shape.thickness, holes=[onp.asarray(r.coords)[:-1] for r in g.interiors]).mesh()
+        faces.append(onp.asarray(f) + sum(len(q) for q in points))
+        points.append(onp.asarray(p))
+    points, faces = onp.concatenate(points), onp.concatenate(faces)
     xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
     axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
     return xyz + onp.asarray(points) @ axes.T, onp.asarray(faces)[:, ::-1] if onp.linalg.det(axes) < 0 else onp.asarray(faces)
@@ -764,6 +771,25 @@ def _stock_sizes(parts: list, out: list) -> None:
                 out.append(Finding(name, "sizing model", f"its {which} is {1e3 * float(size):.3f} mm, where its stock "
                                                          f"'{stock.name}' has {1e3 * float(given):.3f} mm",
                                    1e3 * (float(size) - float(given)), "mm"))  # fmt: skip
+
+
+def _cut_widths(parts: list, out: list) -> None:
+    """Each part cut from a sheet (an `Extrusion` of a stock with a thickness) is no narrower anywhere than the sheet is
+    thick: its outline's widest inscribed circle's diameter, against its stock's thickness."""
+    import shapely
+
+    from aerosandbox.geometry.part_shapes import Extrusion
+
+    for volume, name in parts:
+        stock, shape = volume.stock, volume.shape
+        if not isinstance(shape, Extrusion) or stock is None or stock.thickness is None:
+            continue
+        polygon = shapely.Polygon(shape.outline, list(shape.holes))
+        width = 2 * shapely.length(shapely.maximum_inscribed_circle(polygon))
+        if width < float(stock.thickness):
+            out.append(Finding(name, "can't be cut", f"the widest circle in it is {1e3 * width:.3f} mm across, less than its stock "
+                                                     f"'{stock.name}' is thick, {1e3 * float(stock.thickness):.3f} mm",
+                               1e3 * width, "mm"))  # fmt: skip
 
 
 def _hinge_point(polygon_uv: onp.ndarray, xc: onp.ndarray, hinge: float, side: str) -> tuple[float, float]:
