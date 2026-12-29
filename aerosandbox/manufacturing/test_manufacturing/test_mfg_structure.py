@@ -722,6 +722,35 @@ def test_structure_cap_layers_stack_face_on_face(case):
         assert [float((c - face) @ up) for c in corners] == pytest.approx([0.0] * 4, abs=1e-8)  # On it, edge to edge
 
 
+@pytest.mark.parametrize("dihedral", [45, 60])
+def test_structure_rods_of_a_cap_lie_side_by_side(dihedral):
+    """
+    A cap's further rods lie along the first rod's pieces, in their frames: parallel to it, their axes one diameter
+    apart, touching and not overlapping (each fitted along its own direction, neighbors overlapped by 20.8 um on a
+    V-tail at 45 degrees).
+    """
+    rod = mfg.STOCKS["carbon rod 2 mm"]
+    d = _size(rod, "diameter")
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(rod), mfg.Layer(rod, ends_at=0.6), mfg.Layer(rod, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    tip = [0.06, 0.3 * onp.cos(onp.radians(dihedral)), 0.3 * onp.sin(onp.radians(dihedral))]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=asb.Airfoil("naca0012")) for xyz, chord in [([0, 0, 0], 0.16), (tip, 0.12)]
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        _, _, along = first._frames()[0][2]
+        for k in (2, 3):  # Aft of it, and forward
+            (rod_k,) = [v.shape for v in caps if f"{side} layer {k}." in v.name]
+            assert float(along @ rod_k._frames()[0][2][2]) == pytest.approx(1, abs=1e-12)
+            for p in rod_k.path:
+                offset = (p - first.path[0]) - ((p - first.path[0]) @ along) * along
+                assert onp.linalg.norm(offset) == pytest.approx(d, abs=1e-8)  # Touching, not overlapping
+
+
 def test_structure_fit_of_slanted_slices_settles_in_few_rounds(monkeypatch):
     """
     Each piece's centers are a fixed point of fitting them to its slices, which contracts by about size / (length

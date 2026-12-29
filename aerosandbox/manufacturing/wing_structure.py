@@ -828,6 +828,23 @@ class _Build:
         reach = max(found, default=height)
         return point + normal * (height if abs(reach - height) * onp.linalg.norm(normal) <= _SLICE_TOLERANCE else reach)
 
+    def _beside(self, pieces, start: float, end: float, diameter: float, first: float, slot: int):
+        """
+        A rod of a cap's row over the bay from `start` to `end`, beside the first rod's piece there (of `pieces`: (from,
+        to, `Sweep`), of diameter `first`): along it, in its frame, `slot` diameters aft of it (forward if negative), on
+        the same face (its axis `diameter` / 2 off it), cut by the bay's end planes; so neighbors lie side by side,
+        touching.
+        """
+        from aerosandbox.geometry.part_shapes import Sweep
+
+        piece = next(shape for a, b, shape in pieces if a <= start and end <= b)
+        across, up, along = piece._frames()[0][2]
+        a, b = self.station(start), self.station(end)
+        across = across if across @ a.axes[:, 0] >= 0 else -across  # Aft
+        line = piece.path[0] + across * slot * diameter + up * (diameter - first) / 2
+        ends = [line + along * float((st.origin - line) @ st.normal / (along @ st.normal)) for st in (a, b)]
+        return Sweep(section=diameter, path=onp.array(ends), up=up, start_normal=a.normal, end_normal=b.normal)
+
     @staticmethod
     def _below_up(pieces, start: float, end: float) -> onp.ndarray:
         """The height direction of the piece of `pieces` (from, to, `Sweep`) under the bay from `start` to `end`."""
@@ -892,6 +909,17 @@ class _Build:
                 below, under = 0.0, None
                 for k, layer in enumerate(cap.layers):
                     fractions = self._paths(layer.ends_at)
+                    if cap._rods() and k > 0:  # Beside the first rod, along its pieces and in their frames: touching
+                        spans = list(zip(fractions[:-1], fractions[1:]))
+                        first = self._layers[id(cap), side, 0]
+                        d0, d = _size(cap.layers[0].stock, "diameter"), _size(layer.stock, "diameter")
+                        shapes = [self._beside(first, a, b, d, d0, cap._slots()[k]) for a, b in spans]
+                        self._layers[id(cap), side, k] = [(*span, shape) for span, shape in zip(spans, shapes)]
+                        for j, shape in enumerate(shapes):
+                            name = f"spar cap {c + 1} {side} layer {k + 1}.{j + 1}"
+                            self._stock_shapes.setdefault((id(cap), side), []).append(shape)
+                            groups.setdefault("spar caps", []).append(self.Volume(name=name, shape=shape, stock=layer.stock, group="spar_cap"))
+                        continue
                     normals = [self.station(f).direction_3d(self.on_cover(self.station(f), side, cap.x_over_c)[2]) for f in fractions]
                     # Each bay's height: the covers' normals, or a strip on another, that one's (so their faces are parallel)
                     ups = self._bay_ups(normals) if under is None else [self._below_up(under[0], a, b) for a, b in zip(fractions[:-1], fractions[1:])]
