@@ -30,7 +30,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
     `q0 = cos(angle / 2)` and `(q1, q2, q3) = sin(angle / 2) * axis` for a turn by `angle` about `axis`, the same in
     both axes. Its rotation matrix is that of the Euler angles, R_z(psi) @ R_y(theta) @ R_x(phi), and its derivative is
     `q * (0, p, q, r) / 2` (Stevens, Lewis, and Johnson, "Aircraft Control and Simulation", 3rd ed., Wiley, 2016,
-    Sec. 1.8).
+    Ch. 1, on quaternions).
 
     The attitude is that of `q / |q|`, for a quaternion of any length but zero: the rotation matrix and the Euler
     angles divide by `|q|^2`. The equations of motion keep `|q|` constant, so there is no constraint to add: start
