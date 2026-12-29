@@ -13,7 +13,10 @@ The checks, each a `Finding.check`:
   wing's `parts`) lies inside its wing's surface, within the tolerance that `WingStructure` states for its kind.
   A rib's jig tabs (`mfg.JigTabs`) exist only while it stands on the building board, and come off before covering:
   they are checked against what is there during the build (the board, the jigs of `mfg.jigs`, other ribs, caps),
-  never against the surface, covers, films or skins.
+  never against the surface, covers, films or skins; nor are the jigs used with them on the board (rails, incidence
+  gauges, web squares); nor are the jigs that build a half (those, and cradles) against those that join the halves once
+  the tabs are off (rests, the dihedral gauge, tip stands), nor one set of them (placed once, which builds one half at
+  a time) against the other half's parts (mirror images).
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
   kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
@@ -36,6 +39,7 @@ from __future__ import annotations
 import importlib.util
 import re
 from dataclasses import dataclass
+from collections import Counter
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -54,6 +58,9 @@ _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contac
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar", "hinge_spar")
 _COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
+_ON_THE_BOARD = ("rail", "incidence_gauge", "web_square")  # Jigs of `mfg.jigs` used there, before the covers
+_BUILDING = (*_ON_THE_BOARD, "cradle")  # The jigs of `mfg.jigs` that build a half on its tabs
+_JOINING = ("rest", "dihedral_gauge", "tip_stand")  # And those that hold the halves once the tabs are off
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing")
 """The names of the checks, as in `Finding.check`."""
@@ -630,9 +637,11 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
     its place by `mfg.WingStructure`'s stated tolerance, 0 for other parts. A rib's jig
     tabs (`tabbed`: its name -> their `_tab_outlines()`) come off before it is covered, so against a cover they are not
-    measured (`_without_tabs()`). A cover against a rib may reach further by its ruled face's departure from the ribs'
-    inset (`ruled`: by its name and the rib's number, `_ruled_departure()` [m]; none if not
-    listed).
+    measured (`_without_tabs()`), nor are the jigs used on the board with them (`_ON_THE_BOARD`), nor the jigs that
+    build a half against those that join the halves once the tabs are off (`_BUILDING`, `_JOINING`), nor one set of
+    building jigs (placed once, without a mirror image) against the mirror images of the other half. A cover against a
+    rib may reach further by its ruled face's departure from the ribs' inset (`ruled`: by its name and the rib's
+    number, `_ruled_departure()` [m]; none if not listed).
     """
     import manifold3d
 
@@ -643,11 +652,22 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
     if len(meshes) < 2:
         return
     reach = [_INSIDE if volume.group in _STRUCTURE else 0.0 for volume, _ in parts]
+    # One set of building jigs (placed once, no mirror image) builds one half at a time: not measured against the other's
+    from aerosandbox.geometry.parts import _source
+
+    placements = Counter(id(_source(volume)) for volume, _ in parts)
+    one_set = [v.group in _BUILDING and placements[id(_source(v))] == 1 for v, _ in parts]
+    mirrored = [v._axes is not None and onp.linalg.det(onp.asarray(v._axes, dtype=float)) < 0 for v, _ in parts]
     low = onp.array([m[0].min(axis=0) for m in meshes])
     high = onp.array([m[0].max(axis=0) for m in meshes])
     overlaps = onp.all((low[:, None] < high[None, :]) & (low[None, :] < high[:, None]), axis=-1)
     for i, j in zip(*onp.nonzero(onp.triu(overlaps, 1))):
         (a, name_a), (b, name_b) = parts[i], parts[j]
+        kinds = {a.group, b.group}
+        if kinds & set(_ON_THE_BOARD) and kinds & set(_COVERS) or kinds & set(_BUILDING) and kinds & set(_JOINING):
+            continue  # Never there at once
+        if one_set[i] and mirrored[j] or one_set[j] and mirrored[i]:
+            continue
         shift = (onp.maximum(low[i], low[j]) + onp.minimum(high[i], high[j])) / 2  # Small numbers for float32
         mesh_a, mesh_b = meshes[i], meshes[j]
         for k, (rib, other) in enumerate(((name_a, b), (name_b, a))):
