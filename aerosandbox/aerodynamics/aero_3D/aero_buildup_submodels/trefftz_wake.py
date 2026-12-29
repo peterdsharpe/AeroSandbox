@@ -2085,8 +2085,9 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
     -0.58 off the middle of a tail moved Cn by 5.3% with the order, and CL turned negative at one
     place of one of them). Twin fins drawn as two wings on a symmetric tail are mirror images, at one place on its right side,
     and share its vertex exactly, as before. T's together on today's panels also have a vertex each (`pair` in
-    `layouts_at`): one more vertex per T, so that the panel between two neighbours is narrow, by the weight of a narrow
-    panel's own equation, and their shared vertex by the rest. With only the shared vertex, between both roots, the tail's
+    `layouts_at`): one more vertex per T, so that the panel between two neighbours is narrow, by a weight that is 0 where
+    their ends touch each other's wings by the T rule (within 2% of their chords) and 1 beyond 4%, and their shared vertex
+    by the rest. With only the shared vertex, between both roots, the tail's
     jump there stayed next to each fin's lowest collocation points: twin fins at -0.6 and 0.6 + d lost 11% of CL from
     d = 0 to 0.12, where a converged vortex lattice gains 5% (the fin nearer the tip is more of an end plate); now +5%.
     Split panels keep the shared vertex. The split panels of a wing that folds (a vertex
@@ -2113,8 +2114,10 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     continue
                 if other.bridge_row is not None:
                     vertex = 0 if m == 0 else (other.n - 1) // 2 + 1
+                    chord = other.chord[0 if m == 0 else (other.n - 1) // 2]  # (The end's chord, as `_junctions` has it)
                 else:
                     vertex = 0 if m == 0 else other.n_real
+                    chord = other.chord[0 if m == 0 else other.n_real - 1]
                 end = other.vertices[vertex]
                 y = np.known_value(end[1])
                 section = pn.vertex_section[1][0] if split else None
@@ -2160,7 +2163,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 # vertex: u_f is |.| of the place there (mirrored onto the right side), and a T on the plane of symmetry
                 # (a central fin) within three panels of another kinked in its y as it crossed it
                 folded = _soft_abs(u_f, 1 / (6 * n)) if (symmetric or pn.two_halves) else u_f
-                found.append(SimpleNamespace(end=(i, j, m), section=section, u=u_f, folded=folded, weight=weight, has_weight=has_weight))
+                found.append(SimpleNamespace(end=(i, j, m), section=section, u=u_f, folded=folded, weight=weight, has_weight=has_weight, chord=chord))
         if not found:
             continue
         # Every T with weight at the values (in an optimization: at its initial guess), else all (each at a root)
@@ -2172,7 +2175,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
             """The two layouts of one vertex at u_f (of a T, or of T's together: `own`, their ends), with their shares.
             The ends `ends` (of T's together) move their vortices onto the wing's vertices in both, `own` in the layout
             without a moved vertex (next to an end of the wing). With `spread` (of T's together, in the order of their
-            places: `gaps`, how many panels apart each two neighbours' vertices are as of a pair, s; `places(cut)`, where
+            places: `gaps`, how far apart each two neighbours' vertices are as of a pair, s, along the wing's line in
+            metres, with `chords` their ends' chords; `places(cut)`, where
             the vertices of the groups that the open cuts between neighbours leave are; `centre` and `span`, the middle
             and the width of the vertices with every cut open), each layout with a moved vertex also has the versions
             with these vertices (`pair`), each cut open by its weight sigma and closed by 1 - sigma, all closed being the
@@ -2197,14 +2201,22 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 # more next to it ("extra") move to u + o, with o the offsets of the groups' places from their middle
                 # times g: at the T's where the guard g, taken at the farther end of the vertices, is 1 (all then lie
                 # within 5/6 of the panels between v and the nearer end, and the guard shrinks their distances before any
-                # could pass it). The panel between two neighbours is narrow where their gap s is small: each cut counts
-                # by the weight of a narrow panel's own equation (as of the split panels, `_Wake`), sigma = S((log10(g s)
-                # + 4) / 2), 0 below 1e-4 of a panel and 1 above 1e-2, independently of the others, and where a cut is
-                # closed both sides are one group (all closed: `move`), so that the results are C-infinity as the T's
-                # come together or mirror each other (s = 0, where |u_a - u_b| kinks, sigma is 0 with all its
-                # derivatives). A group's vertex is no nearer to its neighbour's than s of the cut between them
-                # (`places`), so a narrow panel has at least the width of its weight. Where sigma is 0 a layout keeps a
-                # distance of 1e-6 of a panel, only to stay finite (the guard's term is 0 wherever sigma is not).
+                # could pass it). The panel between two neighbours is narrow where their gap s (in metres along the
+                # wing) is small: each cut is open, the narrow panel with its own equation, only where neither end is
+                # within the T rule's reach of the other (`_touching`: on it within 1% of the end's chord c, off it beyond
+                # 2%), and fully from twice that, by the T rule's own step: sigma = S(((g s)^2 / (0.02 c)^2 - 1) / 3) for
+                # each of the two ends' chords, their product, independently of the other cuts. Within the T rule's band
+                # both wings are partly joined at those ends (`_junctions`), and with the narrow panel's own equation the
+                # group's matrix passed through singular at two gaps there (1.3% and 1.8% c, with fins 0.15 to 2.4 high
+                # and chords of 0.25 to 1: the triple-fin jump), where with the cut closed it stays regular, as it does
+                # with the cut open beyond 2% c. Where a cut is closed both sides are one group (all closed: `move`), so
+                # that the results are C-infinity as the T's come together or mirror each other (s = 0, where
+                # |u_a - u_b| kinks, sigma is 0 with all its derivatives). (By S((log10(g s) + 4) / 2) of s in the wing's
+                # panels, the weight of a split panel's own equation, the cut was open from 1e-2 of a panel, 0.3% c for
+                # twin fins of chord 0.5 at y = 0.55 on a tail of semi-span 1: open through the T rule's whole band.) A
+                # group's vertex is no nearer to its neighbour's than the gap of the cut between them (`places`), so a
+                # narrow panel has at least the width of its weight. Where sigma is 0 a layout keeps a distance of 1e-6
+                # of a panel, only to stay finite (the guard's term is 0 wherever sigma is not).
                 # Returns each layout with its factor of the cuts' weights (None: 1), the layout None being `move`.
                 centre = spread.centre
                 u = v / n + weight * (1 - _flat_step(6 * np.abs(n * centre - v) / min(v, n - v) - 5)) * (centre - v / n)
@@ -2212,10 +2224,10 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 # moves' own guard: the step need not be flat where u passes v, next to an end with s above 5/3)
                 g = weight * (1 - _flat_step(6 * (((n * centre - v) ** 2 + 1 / 36) ** 0.5 + spread.span / 2) / min(v, n - v) - 5))
                 # (Structure: whether each sigma is 0 or 1 at the values, held in an optimization: mirror-image twin fins,
-                # or fins more than 1/100 of a panel apart, build only one state of that cut)
+                # or fins more than 4% of their chords apart, build only one state of that cut)
                 states: list[list[tuple[bool, Array | Scalar | None]]] = []
-                for apart in spread.gaps:
-                    sigma = _flat_step((np.log10(g * apart + 1e-300) + 4) / 2)
+                for apart, (c_a, c_b) in zip(spread.gaps, spread.chords):
+                    sigma = _flat_step(((g * apart) ** 2 / (0.02 * c_a) ** 2 - 1) / 3) * _flat_step(((g * apart) ** 2 / (0.02 * c_b) ** 2 - 1) / 3)
                     if _is_zero_here(sigma):
                         states.append([(False, None)])
                     elif _is_zero_here(1 - sigma):
@@ -2415,12 +2427,21 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     if order is not None:
                         group = [ts[r] for r in order]
                         one_place = at_one_place(group)
-                        gaps = []
+                        # (In metres along the wing's line, from the root of a side or the middle of a wing drawn from tip
+                        # to tip, by its spacing of the angle u: `_WingPanels`)
+                        length = (positions[-1] - positions[0]) / (2 if pn.two_halves else 1)
+                        if symmetric or pn.two_halves:
+                            metres = lambda f, length=length: length * np.sin(np.pi / 2 * f)
+                        else:
+                            metres = lambda f, length=length: length * (1 - np.cos(np.pi * f)) / 2
+                        gaps, chords = [], []
                         for a, b in zip(group[:-1], group[1:]):
+                            chords.append((a.chord, b.chord))
                             if one_place or at_one_place([a, b]):
-                                gaps.append(n * np.abs(b.folded - a.folded))
+                                gaps.append(np.abs(metres(b.folded) - metres(a.folded)))
                             else:
-                                gaps.append(n * np.abs(pulled(b.folded, b.weight, [(a.folded, a.weight)]) - pulled(a.folded, a.weight, [(b.folded, b.weight)])))
+                                pulled_a, pulled_b = pulled(a.folded, a.weight, [(b.folded, b.weight)]), pulled(b.folded, b.weight, [(a.folded, a.weight)])
+                                gaps.append(np.abs(metres(pulled_b) - metres(pulled_a)))
 
                         def places(cut: tuple, group=group, one_place=one_place) -> list:
                             parts, start = [], 0
@@ -2435,7 +2456,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
 
                         every = places((True,) * len(gaps))
                         centre = (every[0] + every[-1]) / 2  # (The middle of the vertices with every cut open)
-                        spread = SimpleNamespace(gaps=gaps, places=places, centre=centre, span=n * np.abs(every[-1] - every[0]))
+                        spread = SimpleNamespace(gaps=gaps, chords=chords, places=places, centre=centre, span=n * np.abs(every[-1] - every[0]))
                 combined = [
                     ({**moves, **{w: moves.get(w, []) + v for w, v in layout[0].items()}}, vortices + layout[1], weight * part)
                     for moves, vortices, weight in combined

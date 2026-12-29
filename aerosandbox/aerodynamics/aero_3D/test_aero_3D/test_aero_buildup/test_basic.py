@@ -3727,9 +3727,9 @@ def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
     """
     Twin fins drawn as two wings on a tail, at -0.6 and 0.6 + delta of its semi-span: at delta = 0 they share the tail's
     vertex on its right side, and off it each has its own vertex (`trefftz_wake._tee_layouts`), the two blended by the
-    weight of the narrow panel between them, which is 0 below 1e-4 of a panel (delta about 1.3e-5) with all its
+    weight of the narrow panel between them, which is 0 below 2% of the fins' chord (delta about 0.01) with all its
     derivatives. So second differences at h and h / 2 have a ratio of 4, at delta = 0 (CY and Cl; CL is linear there to
-    the rounding) and inside the blend (delta = 2e-4). Before order21, the vertex went to the fin nearest the tail's
+    the rounding) and inside the blend (delta = 0.015). Before order21, the vertex went to the fin nearest the tail's
     root, which switched at delta = 0 where both are at mirrored places: CL and Cl kinked there (a ratio of 2).
     """
     op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
@@ -3742,7 +3742,7 @@ def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
         return asb.AeroBuildup(airplane, op).run()
 
     h = 2e-6
-    for center, keys in ((0.0, ("CY", "Cl")), (2e-4, ("CL", "CY", "Cl"))):
+    for center, keys in ((0.0, ("CY", "Cl")), (0.015, ("CL", "CY", "Cl"))):
         results = {m: aero(center + m * h / 2) for m in (-2, -1, 0, 1, 2)}
         for key in keys:
             second = [results[m][key] - 2 * results[0][key] + results[-m][key] for m in (2, 1)]
@@ -3809,6 +3809,33 @@ def test_close_fins_on_a_tail_do_not_jump_where_one_lifts_off(ys, lifting):
     for key in ("CL", "CY", "Cn"):
         steps = np.diff([float(r[key]) for r in results])
         assert np.max(np.abs(steps)) < 0.1 * h
+
+
+@pytest.mark.parametrize("gap", [0.006572, 0.0090474])
+def test_close_fins_on_a_tail_have_no_pole_where_their_roots_touch(gap):
+    """
+    Two fins on a tail whose roots are 1.3% and 1.8% of their chord apart, within the T rule's band of each other
+    (`trefftz_wake._touching`: 1% to 2% of the chord), where each root's vortex is partly on the other fin. Five gaps
+    5e-4 m apart around each: every second difference of CL and Cl is below 2e-3. Before, the tail had a narrow panel
+    between both roots with its own equation from 1e-2 of a tail panel apart (`trefftz_wake._tee_layouts`), and the
+    group's matrix passed through singular at these two gaps: CL 140 and CD -2000 at 0.006572 m (the triple-fin jump).
+    Now that panel has its own equation only beyond 2% of the chord (fully beyond 4%).
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+
+    def fin(y):
+        return asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, y, 0.6], chord=0.35, airfoil=airfoil)])
+
+    results = [
+        asb.AeroBuildup(asb.Airplane(wings=[tail, fin(0.55 - s), fin(0.55)], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0), op).run()
+        for s in gap + 5e-4 * np.arange(-2, 3)
+    ]
+    for key in ("CL", "Cl"):
+        values = [float(r[key]) for r in results]
+        assert np.all(np.isfinite(values))
+        assert np.max(np.abs(np.diff(values, 2))) < 2e-3
 
 
 def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
