@@ -1472,20 +1472,21 @@ class _AutoScale:
         else:
             self.x = x
         self.f, self.parameters = f, cas.vertcat(*symbols)
-        self.pattern: list[np.ndarray] | None = None  # The entries of the Jacobian: rows, columns
+        self.pattern: list[np.ndarray] = []  # The entries of the Jacobian: rows, columns (`prepare()`)
         self.evaluate: Any = None  # A function of x and p: g and those entries, made with the pattern
         self.columns = [c * factors[int(i) : int(j)] for c, i, j in zip(columns, ends, ends[1:])]
 
-    def start(self, jacobian: cas.Function, x0: np.ndarray, p: np.ndarray, lower, upper, bounds: "_SimpleBounds | None") -> None:
+    def prepare(self, jacobian: cas.Function) -> None:
+        """Once, with the solver's own Jacobian (`nlp_jac_g`), whose g and entries `start()` takes, in one call."""
+        self.pattern = [np.array(i, int) for i in jacobian.sparsity_out(1).get_triplet()]
+        self.evaluate = jacobian  # (As it is: wrapped in a function, it cost up to 3 s more per start with NeuralFoil.)
+
+    def start(self, x0: np.ndarray, p: np.ndarray, lower, upper, bounds: "_SimpleBounds | None") -> None:
         """Choose the units and the factors at the start of a solve, where `x0` and `p` are the problem's own."""
         self.units, self.factors = np.ones(len(self.units)), np.ones(len(self.factors))
-        if self.pattern is None:  # The same in each solve: g, and the entries of the Jacobian as one dense column
-            x, q = (cas.MX.sym(name, jacobian.size1_in(i)) for i, name in enumerate("xp"))
-            g, slopes = jacobian(x, q)
-            self.pattern = [np.array(i, int) for i in slopes.sparsity().get_triplet()]
-            self.evaluate = cas.Function("auto_scale_start", [x, q], [g, slopes.nz[:]])
         rows, columns = self.pattern
-        values, entries = (_to_numpy(y).ravel() for y in self.evaluate(x0, self.with_factors(_flat(p))))
+        values, slopes = self.evaluate(x0, self.with_factors(_flat(p)))
+        values, entries = _to_numpy(values).ravel(), np.array(cas.DM(slopes).nonzeros(), float)
         lower, upper = _flat(lower), _flat(upper)
         limits = np.zeros(len(self.factors))
         for side in (lower, upper):
@@ -1708,6 +1709,8 @@ class CasadiEngine(Engine):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"ad_weight": 0}}}}  # fmt: skip
             self._options: dict[str, Any] = {**all_options, **options}
             self._solver = cas.nlpsol("solver", "ipopt", self._nlp, {**all_options, **smf, **options})
+            if self._scaling is not None:
+                self._scaling.prepare(self._solver.get_function("nlp_jac_g"))
         except (
             RuntimeError
         ) as error:  # CasADi puts the error of a block into its own message
@@ -1756,8 +1759,7 @@ class CasadiEngine(Engine):
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             if self._scaling is not None:
-                jacobian = self._solver.get_function("nlp_jac_g")
-                self._scaling.start(jacobian, arguments["x0"], p, lower, upper, self._bounds)
+                self._scaling.start(arguments["x0"], p, lower, upper, self._bounds)
                 arguments = self._scaling.to_solver(arguments)
             result = solver(**arguments)
             stats = solver.stats()
@@ -1853,6 +1855,27 @@ class CasadiEngine(Engine):
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
 
+
+    @staticmethod
+    def jacobian_at(y: u.Unsolved | np.ndarray, x: list[u.Unsolved]) -> tuple:
+        [column] = _get_columns([y])
+        derivatives = _get_jacobian([column], _get_symbols(x))
+        rows, columns = (np.array(i, dtype=int) for i in derivatives.sparsity().get_triplet())
+        symbols = cas.symvar(cas.veccat(column, derivatives))
+        nodes = [_inputs.get(hash(symbol)) for symbol in symbols]
+        function = cas.Function("jacobian_at", symbols, [column, derivatives.nz[:]])
+
+        def at(values: Values) -> list[np.ndarray]:
+            for symbol, node in zip(symbols, nodes):
+                if node is None or not (node in values or node.library or u.is_fixed(node)):
+                    raise u.NoValueYet(u.NO_VALUE_HERE.format(symbol.name() if node is None else node.name))
+            try:
+                results = function.call([cas.DM(np.ravel(_get_value(node, values))) for node in nodes if node is not None])
+            finally:
+                _block.forget_runs()
+            return [_to_numpy(result).ravel() for result in results]
+
+        return rows, columns, at
 
     @staticmethod
     def jacobian_columns(y: u.Unsolved, x: u.Unsolved) -> list:

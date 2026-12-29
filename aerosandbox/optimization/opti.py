@@ -2894,7 +2894,9 @@ class Opti:
 
     @_restores_parameters
     def check(
-        self, parameter_mapping: dict[Unsolved, Vectorizable] | None = None
+        self,
+        parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
+        second_derivatives: bool = False,
     ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
@@ -2925,6 +2927,16 @@ class Opti:
         ----------
         parameter_mapping : dict[Unsolved, Vectorizable] | None
             [Optional] Values of parameters that hold only for this, as in `Opti.solve()`.
+        second_derivatives : bool
+            [Optional] If True, it also looks for second derivatives that are NaN or infinite at
+            the initial guess (of each entry of the Jacobian, by a shift of all variables), which
+            break IPOPT's exact Hessian, such as that of `x ** 1.5` at 0, where the first
+            derivative is still finite. This differentiates the whole Jacobian once more: cheap
+            for small problems, but minutes for large ones with NeuralFoil (a glider of 306
+            variables and 672 constraints). Use it when a solve with the exact Hessian fails with
+            invalid numbers and the check without it finds nothing. Everything else comes from one
+            evaluation of the Jacobian at the initial guess, as numbers (and one more where the
+            equality constraints on single variables hold).
 
         Returns
         -------
@@ -2965,14 +2977,14 @@ class Opti:
         problem = self._problem
         x = self.x
         rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
-        entry_rows, entry_columns, jacobian = _get_engine().jacobian(
-            rows, problem.variables
-        )
+        # One function of the values and the derivatives, as numbers
+        entry_rows, entry_columns, rows_at = _get_engine().jacobian_at(rows, problem.variables)
 
         def evaluate_model(point: OptiSol) -> list:
             lower = _flatten([0, *(c.lower for c in problem.constraints)])
             upper = _flatten([0, *(c.upper for c in problem.constraints)])
-            return [np.asarray(i) for i in point([rows, lower, upper, jacobian])]
+            values, derivatives = rows_at(point.values)
+            return [values, *(np.ravel(np.asarray(i, dtype=float)) for i in point([lower, upper])), derivatives]
 
         def add_not_finite(bad_rows, bad_entries, what: str) -> None:
             """
@@ -3012,18 +3024,18 @@ class Opti:
         row_sizes = np.full(len(values), np.nan)
         _onp.fmax.at(row_sizes, entry_rows, sizes)
         sizes = sizes * np.maximum(100 / np.fmax(row_sizes, 100), 1e-8)[entry_rows]
-        # Second derivatives: the derivative of each entry of the Jacobian, summed over all elements of x. (This is its
-        # derivative by a shift that all elements have in common.)
-        shift = _unsolved.make_input(0.0, "shift")
-        moved = {v.node: v + shift for v in problem.variables}
-        moved |= {p.node: p for p in problem.parameters}
-        entry, _, second = _get_engine().jacobian(
-            _unsolved.evaluate(jacobian, moved), [shift]
-        )
-        second_derivatives = np.zeros(len(derivatives))
-        second_derivatives[entry] = OptiSol(
-            self, {**initial.values, shift.node: np.zeros(())}
-        )(second)
+        # Second derivatives, if asked for: the derivative of each entry of the Jacobian, summed over all elements of x. (This
+        # is its derivative by a shift that all elements have in common.)
+        checked = [(derivatives, "derivative")]
+        if second_derivatives:
+            _, _, jacobian = _get_engine().jacobian(rows, problem.variables)
+            shift = _unsolved.make_input(0.0, "shift")
+            moved = {v.node: v + shift for v in problem.variables}
+            moved |= {p.node: p for p in problem.parameters}
+            entry, _, second = _get_engine().jacobian(_unsolved.evaluate(jacobian, moved), [shift])
+            seconds = np.zeros(len(derivatives))
+            seconds[entry] = OptiSol(self, {**initial.values, shift.node: np.zeros(())})(second)
+            checked.append((seconds, "second derivative"))
 
         is_reported = ~np.isfinite(values) | np.isnan(lbg) | np.isnan(ubg)
         add_not_finite(
@@ -3031,10 +3043,7 @@ class Opti:
             ~np.isfinite(derivatives),
             "is NaN or infinite at the initial guess",
         )
-        for entries, name in (
-            (derivatives, "derivative"),
-            (second_derivatives, "second derivative"),
-        ):
+        for entries, name in checked:
             is_bad = np.isin(np.arange(len(values)), entry_rows[~np.isfinite(entries)])
             add_not_finite(
                 np.flatnonzero(is_bad & ~is_reported),

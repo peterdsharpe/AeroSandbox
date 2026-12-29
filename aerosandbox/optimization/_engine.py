@@ -6,7 +6,7 @@ brings each constraint into one form. An engine gets a finished `Problem`. `_cas
 """
 
 from dataclasses import dataclass, field
-from typing import Generic, Sequence, TypeVar
+from typing import Callable, Generic, Sequence, TypeVar
 import types
 
 import numpy as np
@@ -151,5 +151,15 @@ class Engine:
         """
         Return the derivatives of a vector by some inputs: the row and the column of each entry that is not always zero, and
         all these entries as one vector, which is again a formula.
+        """
+        raise NotImplementedError
+
+    @staticmethod
+    def jacobian_at(
+        y: Unsolved | np.ndarray, x: list[Unsolved]
+    ) -> tuple[np.ndarray, np.ndarray, Callable[[Values], list[np.ndarray]]]:
+        """
+        As `jacobian()`, but as numbers: the rows and columns of the entries, and a function of a point that gives the
+        values of the vector and of these entries there. It is made once, so that each point costs one evaluation.
         """
         raise NotImplementedError

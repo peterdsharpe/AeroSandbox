@@ -8,8 +8,8 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import _find_overdetermined_part
 
 
-def get_problems(opti) -> list[tuple[str, str]]:
-    return [(p["kind"], p["message"]) for p in opti.check()["problems"]]
+def get_problems(opti, **settings) -> list[tuple[str, str]]:
+    return [(p["kind"], p["message"]) for p in opti.check(**settings)["problems"]]
 
 
 def make_brachistochrone(cartesian: bool) -> asb.Opti:
@@ -126,7 +126,10 @@ def test_check_not_finite(function, init_guess, what):
             opti.subject_to(function(culprit) >= 0)
             opti.minimize(np.sum(fine**2 + culprit))
 
-        (kind, message), (kind_unused, message_unused) = get_problems(opti)
+        is_second = "second" in what  # Only if asked for: it differentiates the whole Jacobian again
+        if is_second:
+            assert [kind for kind, _ in get_problems(opti)] == ["no effect"]
+        (kind, message), (kind_unused, message_unused) = get_problems(opti, second_derivatives=is_second)
         assert kind == "not finite"
         assert what in message
         assert "`culprit` (element 1 of 3, test_opti_check.py:" in message

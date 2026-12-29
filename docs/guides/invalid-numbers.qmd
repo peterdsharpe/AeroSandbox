@@ -237,7 +237,7 @@ The initial guess must be positive. A problem that is convex (it has only one op
 ## Good to know
 
 - **`Invalid_Number_Detected` at iteration 0** comes from the initial guess: use `opti.check()`. If the solve stops later, the solver found the bad point on its way. Then `opti.debug.value(x)` gives the last values.
-- **A bad derivative is as bad as a bad value.** `opti.check()` looks at the first and second derivatives, too.
+- **A bad derivative is as bad as a bad value.** `opti.check()` looks at the first derivatives, too, and with `opti.check(second_derivatives=True)` at the second ones (which takes minutes for a large problem).
 - **Some analyses give NaN on purpose**, such as `asb.AeroBuildup` for a negative airspeed or chord. This keeps the solver away from airplanes that fly backwards. Set a lower limit for these variables and start above it, or use `log_transform=True`.
 
 ## Related pages
