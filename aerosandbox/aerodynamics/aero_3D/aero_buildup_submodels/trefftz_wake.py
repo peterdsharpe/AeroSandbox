@@ -388,6 +388,12 @@ class _WingPanels:
                 from_start: _of_unit(lambda f: 2 / onp.pi * np.arcsin(f)),
                 from_end: _of_unit(lambda f: 2 / onp.pi * np.arccos(1 - f)),
             }
+            closed = 0.0  # Of a symmetric wing: the weight of its last cross-section's lying on the plane of symmetry
+            if wing.symmetric and n_xsecs > 2:
+                from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import _root_gap
+
+                g = _root_gap(p["leading_edges"][:, 1], -1)  # (As `WingStrips._pair_halves`' ends on the plane)
+                closed = _smooth_step((4 - g * np.abs(g) / (0.01 * chords[-1]) ** 2) / 3)
             moved = {}  # Of each section: its vertices at T's, at these angles (formulas of the geometry)
             for (section, v), u in tee or []:
                 moved.setdefault(section, {})[v] = u
@@ -416,6 +422,14 @@ class _WingPanels:
                     plain_spacing = False
                     t = t + chained * (both_ends(angles) - from_start(angles))
                     t_middle = t_middle + chained * (both_ends(angles_middle) - from_start(angles_middle))
+                if wing.symmetric and i == n_xsecs - 2 and i > 0 and not are_known_to_be_equal(closed, 0.0):
+                    # The last section of a symmetric wing whose last cross-section lies on the plane of symmetry too (a
+                    # box, a diamond, a ring: the wing closes on its mirror image there, with no tip) is spaced as one
+                    # that ends at the root, by the weight of that end being on the plane: so the parts that fold back
+                    # over the first section have its vertices, and lie on it panel by panel (`_stacked`)
+                    plain_spacing = False
+                    t = t + closed * (from_end(angles) - both_ends(angles))
+                    t_middle = t_middle + closed * (from_end(angles_middle) - both_ends(angles_middle))
                 if half is not None and not wing.symmetric:
                     # A half of a wing drawn as two (`WingStrips._pair_halves`): its section at the root is spaced as a
                     # symmetric wing's root section, by the weights of its first or last cross-section being the root
@@ -1033,7 +1047,7 @@ def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Arra
     s = right - left
     # Along the span in the y-z plane (where sheets lie on each other or cross; a fin across a swept tail projects to a
     # point there, whatever their sweeps)
-    width2 = s[:, 1] ** 2 + s[:, 2] ** 2 + 1.0 * ~onp.any(apart, axis=1)  # (A bridge, with no width and no pairs, takes 1)
+    width2 = s[:, 1] ** 2 + s[:, 2] ** 2 + 1.0 * ~onp.any(apart, axis=1) + 1e-30  # (A bridge, with no width and no pairs, takes 1)
     # Squared distances in the y-z plane between the ends of j and those of i, in half-widths of i
     apart2 = lambda a, b: ((wide(a[:, 1]) - tall(b[:, 1])) ** 2 + (wide(a[:, 2]) - tall(b[:, 2])) ** 2) / tall(width2 / 4)
     same = _flat_step(1 - (apart2(left_j, left) + apart2(right_j, right)) / 2)
@@ -1635,6 +1649,91 @@ def _junction_fold(a: Array, b: Array, c: Array) -> Scalar:
     c0, c1 = onp.cos(onp.radians(FOLD_DEG))
     weight = _smooth_step((c0 - cosine) / (c0 - c1))
     return 1 - (1 - weight) ** 2
+
+
+def _yz_normals(s: dict, symmetric: bool, halves: bool | Scalar = 0.0) -> tuple[Array, Array]:
+    """
+    Each strip's unit normal (y, z) in the y-z plane (normal to its quarter-chord line, oriented as its z axis), mirrored
+    to the right side: of a symmetric wing by the strips' sides; of a wing on one side by `halves`, its weight of
+    being a wing of two halves drawn from tip to tip (`wing_strips._two_halves`), by the sign of each strip's y, smoothly
+    (as `_Wake` takes a half's side); 0 for a fin, as drawn.
+    """
+    zg, t = s["zg"], s["quarter_chord_direction"]
+    along = (zg[:, 1] * t[:, 1] + zg[:, 2] * t[:, 2]) / (t[:, 1] ** 2 + t[:, 2] ** 2 + 1e-30)
+    n_y, n_z = zg[:, 1] - along * t[:, 1], zg[:, 2] - along * t[:, 2]
+    size = (n_y**2 + n_z**2 + 1e-30) ** 0.5
+    if symmetric:
+        n_y = n_y * s["side"]
+    elif not are_known_to_be_equal(halves, 0.0):
+        y = s["aerodynamic_center"][:, 1]
+        n_y = n_y * (1 + halves * (y / (y**2 + (1e-6 * np.sum(s["span"])) ** 2) ** 0.5 - 1))
+    return n_y / size, n_z / size
+
+
+def _root_normal(wing: Wing, s: dict, halves: bool | Scalar = 0.0) -> tuple[Scalar, Scalar]:
+    """
+    `_yz_normals` of a wing's strips `s` at its root: of a symmetric wing at its root (`Wing._root_is_last()`, exactly 0
+    or 1) on its right side; of a fin at its first cross-section; of a wing drawn from tip to tip, by `halves` (its
+    weight of having two halves), where it crosses the plane of symmetry. That is the mean of its strips' normals,
+    mirrored to the right side, over the sections whose ends lie on opposite sides of the plane and the sections next
+    to a cross-section on it (half to each), as `wing_strips._two_halves` takes an end's side (by `_flat_step` between
+    1% and 2% of the end chords). So a cross-section that passes through the plane hands the root on to the next section
+    smoothly. (The middle cross-section is not the root where the halves differ: of a wing with a winglet on one tip, it
+    is the winglet's root, whose normal made the wing's own incidence 0.17, stackB29.)
+    """
+    xsec = onp.asarray(s["xsec"])
+    if wing.symmetric:
+        n_y, n_z = _yz_normals(s, True)
+        right = onp.flatnonzero(onp.asarray(s["side"]) > 0)
+        first, last = right[onp.argmin(xsec[right])], right[onp.argmax(xsec[right])]
+        is_last = wing._root_is_last()
+        return (1 - is_last) * n_y[first] + is_last * n_y[last], (1 - is_last) * n_z[first] + is_last * n_z[last]
+    n_y, n_z = _yz_normals(s, False)
+    at = int(onp.flatnonzero(xsec == 0)[0])
+    if are_known_to_be_equal(halves, 0.0):
+        return n_y[at], n_z[at]
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import _tolerance
+    from aerosandbox.geometry.common import stack_attribute
+
+    y = [x.xyz_le[1] for x in wing.xsecs]
+    tolerance = _tolerance(stack_attribute(wing.xsecs, "chord"))
+    beyond = lambda v: _flat_step(v / tolerance - 1)
+    on = [1 - beyond(v) - beyond(-v) for v in y]
+    crossing = [beyond(-a) * beyond(b) + beyond(a) * beyond(-b) + (o_a + o_b) / 2 for a, b, o_a, o_b in zip(y, y[1:], on, on[1:])]
+    m_y, m_z = _yz_normals(s, False, 1.0)
+    weight = np.stack([c + 0.0 for c in crossing])[xsec] * s["area"]
+    r_y, r_z = np.sum(weight * m_y), np.sum(weight * m_z)
+    size = (r_y**2 + r_z**2 + 1e-30) ** 0.5
+    h = 1.0 if halves is True else halves
+    return (1 - h) * n_y[at] + h * r_y / size, (1 - h) * n_z[at] + h * r_z / size
+
+
+def _crossflow_mode(
+    wing: Wing, s: dict, root: tuple[Scalar, Scalar] | None = None, halves: bool | Scalar = 0.0, side: float | None = None
+) -> Array:
+    """
+    The uniform incidence of the strips `s` of a wing, for `_spread` and the 3D factor: that of a uniform flow along d,
+    n . d / (r . d), with n the strips' normals (`_yz_normals`, mirrored) and r the root's (`_root_normal`, or `root`: a
+    chain's first member's). d = r_z z + r_y^2 r is the freestream's upward direction z where the root is level, and the
+    root's own normal where it is vertical (twin fins drawn as one wing), smoothly between, and never 0 (r . d = 1).
+    So it is 1 on a straight or V wing (n = r, to rounding), as today, and -1 on a part folded back over a level root (the
+    top of a box, of a diamond, of a C-wing), whose normals point down: the freestream's incidence there, where ones asked
+    the parts of one wing that lie on each other for loads opposite on both, the nearly singular mode of stacked sheets
+    (fold25 E2, sheet27 N1 (B); stackB28). It turns with each strip's axes, so a member whose frame turns over (a fin
+    whose cant passes 90 degrees) keeps its flow. With `side` (a half of a wing drawn as two: 1 for the pair's first, -1
+    for the other), the strips' normals are mirrored by which half it is, not by the sign of their y, which is no sign
+    for halves 1e-8 off the plane (they gave 3.7 in place of 1, and a jump, stackB29).
+    """
+    if side is None:
+        n_y, n_z = _yz_normals(s, wing.symmetric, halves)
+    else:
+        n_y, n_z = _yz_normals(s, False)
+        n_y = side * n_y
+    r_y, r_z = _root_normal(wing, s, halves) if root is None else root
+    size = (r_y**2 + r_z**2 + 1e-30) ** 0.5  # (A unit normal, so that d's direction is its own: r . d = 1)
+    r_y, r_z = r_y / size, r_z / size
+    d_y, d_z = r_y**3, r_z * (1 + r_y**2)
+    return (n_y * d_y + n_z * d_z) / (r_y * d_y + r_z * d_z)
 
 
 def _spread(K: Array, uniform: Array, weights: Array) -> Array:
@@ -2756,9 +2855,10 @@ class _Wake:
             columns_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             bound = _bound_velocity(points, left, right, 1e-8, receiving_normal)
             # Pairs of panels on different wings or sides (not bridges)
+            # (Also two panels of one side of one wing, which lie on each other where it folds back over itself: a box, a
+            # diamond. Panels side by side, or meeting at an angle, are not stacked: `_stacked` is 0 for them)
             sides = onp.concatenate([_panel_sides(panels[i]) * (onp.asarray(panels[i].is_bridge) == 0) for i in members])
-            apart = (columns_of[:, None] != columns_of[None, :]) | (sides[:, None] != sides[None, :])
-            apart = apart * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
+            apart = ~onp.eye(n_p, dtype=bool) * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
             # Another wing's or side's bound leg nearer a row's 3/4-chord point than the row's own (`_near_bound`): as far as it
             # is, its 2D field is that of its chordwise load as a plate, and the end factor at the same widened distance
             # (Of every pair of panels but a panel and itself, also within one wing and side: a part of a wing folded over
@@ -2933,13 +3033,34 @@ class _Wake:
             # The lifting line's response of each wing's strips to an incidence of its own strips (`_spread`): strips x
             # strips, alpha_eff = K alpha, for both inputs side by side.
             strip_offsets = onp.cumsum([0] + [len(strips_list[i]["side"]) for i in members])
+            u = {}  # Of each wing: its strips' uniform incidence (`_crossflow_mode`)
+
+            def chain_mode(chain: tuple) -> Array:
+                """The uniform incidence of the strips of a chain (symmetric wings) or of a pair of halves, in its
+                members' own axes, by the first one's root normal (`_crossflow_mode`): as for the wing of all drawn as one.
+                A half's root is its end on the plane of symmetry, by the weights of its ends (`halves`), as drawn; the
+                other half's normals are mirrored, as that wing's left side is the mirror image of its right."""
+                first = wings[chain[0]]
+                if first.symmetric:
+                    root = _root_normal(first, strips_list[chain[0]])
+                else:
+                    s0 = strips_list[chain[0]]
+                    n_y, n_z = _yz_normals(s0, False)
+                    xsec = onp.asarray(s0["xsec"])
+                    a, b = int(onp.argmin(xsec)), int(onp.argmax(xsec))
+                    w_last = 0.0 if halves[chain[0]] is None else halves[chain[0]][1]
+                    root = (n_y[a] + w_last * (n_y[b] - n_y[a]), n_z[a] + w_last * (n_z[b] - n_z[a]))
+                    return np.concatenate([_crossflow_mode(wings[q], strips_list[q], root, side=1.0 if q == chain[0] else -1.0) for q in chain])
+                return np.concatenate([_crossflow_mode(wings[q], strips_list[q], root, halves=1.0) for q in chain])
+
             for a, i in enumerate(members):
                 pn, s = panels[i], strips_list[i]
                 columns = onp.arange(strip_offsets[a], strip_offsets[a + 1])
                 G_i = G_both[offsets[a] : offsets[a + 1], onp.concatenate([columns, columns + n_s])]
                 K = (pn.strip_overlap @ G_i) * wide(np.concatenate([s["chord"], s["chord"]])) / tall(s["area"])
-                both = _spread(K, onp.ones(len(s["side"])), s["area"]) if wings[i].symmetric else _spread_of_one_side(
-                    K, onp.ones(len(s["side"])), s["area"], wing_properties[i]["has_two_halves"]
+                u[i] = _crossflow_mode(wings[i], s, halves=wing_properties[i]["has_two_halves"])
+                both = _spread(K, u[i], s["area"] * u[i]) if wings[i].symmetric else _spread_of_one_side(
+                    K, u[i], s["area"] * u[i], wing_properties[i]["has_two_halves"]
                 )
                 m = len(s["side"])
                 spread_equal[i] = (both[:, :m], both[:, m:] - both[:, :m])
@@ -2962,27 +3083,25 @@ class _Wake:
                 K = (T_ab @ G_ab) * wide(np.concatenate([chords_ab, chords_ab])) / tall(areas_ab)
                 m = sum(sizes_ab)
                 # A wing that 5.0's rule gives from its tip, in a chain tip to tip (`flipped`): its strips' normals point the
-                # other way than the wing of all has them there, so its incidences count with -1
-                flip = onp.concatenate([onp.full(size, -1.0 if q in flipped else 1.0) for q, size in zip(chain, sizes_ab)])
-                if onp.any(flip < 0):
-                    K = tall(flip) * K * wide(onp.concatenate([flip, flip]))
-                both = _spread(K, onp.ones(m), areas_ab)
-                if onp.any(flip < 0):
-                    both, K = tall(flip) * both * wide(onp.concatenate([flip, flip])), tall(flip) * K * wide(onp.concatenate([flip, flip]))
+                # other way than the wing of all has them there, so each member takes the flow of the wing of all in its
+                # own axes (`chain_mode`), which counts with -1 where its axes are turned over
+                u_ab = chain_mode(chain)
+                both = _spread(K, u_ab, areas_ab * u_ab)
                 self.pair_spread.append((chain, w_entry, (both[:, :m], both[:, m:] - both[:, :m])))
                 self.pair_response.append((chain, w_entry, K[:, :m]))
             if len(members) > 1:  # The same wings, each alone: for the 3D factor of their strips below
                 G_alone = solve(N_alone, alone=True)
             # The lifting line's own 3D factor of each wing alone: the lift of a uniform incidence of its strips over that
-            # of strip theory (the mean of K, `_spread`, for the wing alone); of the halves of a wing drawn as two and of
-            # chains (`entries`), that of the wing of all, by their weight w, as their ratios below
+            # of strip theory (the mean of K, `_spread`, for the wing alone; uniform as `_crossflow_mode` has it, -1 on a
+            # part folded back over the root, and its lift that way); of the halves of a wing drawn as two and of chains
+            # (`entries`), that of the wing of all, by their weight w, as their ratios below
             G_own = G_alone if len(members) > 1 else G
             own_F = {}
             for a, i in enumerate(members):
                 pn, s = panels[i], strips_list[i]
                 columns = onp.arange(strip_offsets[a], strip_offsets[a + 1])
                 K_own = (pn.strip_overlap @ G_own[offsets[a] : offsets[a + 1], columns]) * wide(s["chord"]) / tall(s["area"])
-                F_lifting_line[i] = own_F[i] = np.sum(s["area"] * np.sum(K_own, axis=1)) / np.sum(s["area"])
+                F_lifting_line[i] = own_F[i] = np.sum(s["area"] * u[i] * np.sum(K_own * wide(u[i]), axis=1)) / np.sum(s["area"] * u[i] ** 2)
             for chain, w_entry, flipped, _ in [e for e in entries if all(m in members for m in e[0])]:
                 local = [members.index(m) for m in chain]
                 columns = onp.concatenate([onp.arange(strip_offsets[c], strip_offsets[c + 1]) for c in local])
@@ -2994,9 +3113,10 @@ class _Wake:
                 )
                 areas_ab = np.concatenate([strips_list[m]["area"] for m in chain])
                 K = (T_ab @ G_own[rows][:, columns]) * wide(np.concatenate([strips_list[m]["chord"] for m in chain])) / tall(areas_ab)
-                # (A member that counts with -1, `flipped`, takes the incidence of the wing of all with -1, and its lift too)
-                flip = onp.concatenate([onp.full(size, -1.0 if q in flipped else 1.0) for q, size in zip(chain, sizes_ab)])
-                F_all = np.sum(areas_ab * flip * (K @ flip)) / np.sum(areas_ab)
+                # (Of the flow of the wing of all, `chain_mode`, which counts with -1 on a member whose axes are turned over
+                # (`flipped`), and its lift that way)
+                u_ab = chain_mode(chain)
+                F_all = np.sum(areas_ab * u_ab * (K @ u_ab)) / np.sum(areas_ab * u_ab**2)
                 for m in chain:  # (A way whose weight is 0 may be degenerate: it does not count, also not as NaN)
                     F_lifting_line[m] = F_lifting_line[m] + np.where(w_entry > 0, w_entry * (F_all - own_F[m]), 0.0)
             # The loads for a uniform freestream angle, upward and sideways (as in sideslip): strip-theory loads of

@@ -2100,6 +2100,37 @@ def test_induced_drag_of_a_box_wing():
     assert drags == pytest.approx([0.0342, 0.0303], rel=0.02)
 
 
+@pytest.mark.parametrize(
+    "points",
+    [
+        *([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 0, h]] for h in (0.1, 0.1017, 0.1104, 0.1156)),
+        *([[0, 0, 0], [0, 4, h / 2], [0, 0, h]] for h in (0.4068, 0.5625, 1.62, 1.6758)),
+    ],
+    ids=lambda points: f"{'box' if len(points) == 4 else 'diamond'} {points[-1][2]}",
+)
+def test_wing_that_folds_back_over_itself_drawn_as_one_wing(points):
+    """
+    A low box and a diamond (chord 1, half span 4), each drawn as one wing: their upper parts, turned over, lie on the
+    lower ones. The strips' uniform incidence asked those parts for loads opposite on both, the nearly singular mode of
+    stacked sheets, and their lattices did not line up, so the group solve passed through poles: a lift of -30 and a
+    drag of -3e8 at a box height of 0.1017, and NaN in the diamond (stackB28). Each is compared with the same geometry
+    drawn as one wing per part, which is within 1.5% of a converged vortex lattice (48 x 16 per section). The one-wing
+    drawing is still up to 10% short of both at these heights (stackB28's design.md), a fault of its own: this test is
+    about the poles.
+    """
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    af = asb.Airfoil("naca0010")
+
+    def run(parts):
+        wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=q, chord=1, airfoil=af) for q in part]) for part in parts]
+        return asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8), op_point).run()
+
+    one, parts = run([points]), run(list(zip(points[:-1], points[1:])))
+    assert all(np.isfinite(one[k]) for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"))
+    assert one["CL"] == pytest.approx(parts["CL"], rel=0.12)
+    assert 0.01 < one["CD"] < 0.03
+
+
 def test_dihedral_in_optimization():
     """Finds the V-tail with the smallest area that has a given lift slope and side force slope."""
     opti = asb.Opti()
