@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Callable,
     Any,
     Concatenate,
@@ -41,6 +42,9 @@ from aerosandbox.optimization._engine import (
     plan_scaling,
 )
 from aerosandbox.tools import inspect_tools
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 def _get_engine() -> type[Engine]:
@@ -352,11 +356,15 @@ def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
     an interrupted write or a crash leaves the old one. Returns the error if it can't replace the file, such as on Windows
     while another program has the old file open, and then leaves the old one.
     """
-    temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "wb") as file:
-        _onp.savez(file, **arrays)
-        file.flush()
-        os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
+    try:
+        with open(temporary, "wb") as file:
+            _onp.savez(file, **arrays)
+            file.flush()
+            os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
+    except BaseException:  # Such as a full disk
+        temporary.unlink(missing_ok=True)
+        raise
     try:
         os.replace(temporary, path)  # At once: a file is either the old one or the new one
     except OSError as error:
@@ -392,13 +400,21 @@ def _git_state(folder: Path, is_top: bool = False) -> tuple[str | None, bool | N
     found = git("rev-parse", "--show-toplevel", "HEAD")
     if found is None:
         return None, None
-    top, commit = found.split()
+    top, commit = found.splitlines()  # (A path can have spaces)
     if is_top and Path(top).resolve() != folder.resolve().parent:  # Such as a package installed into another repository
         return None, None
     if is_top:
         return commit, None
     changes = git("status", "--porcelain", "--untracked-files=no")
     return commit, None if changes is None else bool(changes.strip())
+
+
+@functools.cache
+def _aerosandbox_commit() -> str | None:
+    """The commit of AeroSandbox, if it runs from a checkout of its repository. (It doesn't change while it runs.)"""
+    import aerosandbox
+
+    return _git_state(Path(aerosandbox.__file__).parent, is_top=True)[0]
 
 
 def _script_folder() -> Path:
@@ -3620,7 +3636,7 @@ class Opti:
 
     def set_initial_from_checkpoint(
         self,
-        path: str | Path | dict[str, Any],
+        path: "str | Path | dict[str, Any] | pd.Series",
         initialize_primals: bool = True,
         initialize_duals: bool = False,
     ) -> None:
@@ -3640,24 +3656,32 @@ class Opti:
         labels. Otherwise, this raises an error that names those that differ. All of this is checked before any value
         changes, so after an error, the initial guess is as it was.
 
-        A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, such as the
-        variables of a row of `asb.load_records()`: `table.loc[i, "variables"].dropna().to_dict()`, without duals.
+        A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, without duals, and
+        a row of `asb.load_records()` as it is, `table.loc[i]` (its variables, without those that its record has not).
+        As a file, these give every variable of the problem, found by label or else by order, not only some of them,
+        as `opti.set_initial(variable, value)` does.
 
         Parameters
         ----------
-        path : str | Path | dict[str, Any]
-            The checkpoint file, or a dictionary of initial guesses by label (in your units).
+        path : str | Path | dict[str, Any] | pandas.Series
+            The checkpoint file, a dictionary of initial guesses by label (in your units), or a row of
+            `asb.load_records()`, or its "variables".
         initialize_primals : bool
             If True, sets the initial values of the variables. Where the scale of a variable is the same as when it was
             saved, its values are the solver's own numbers, bit for bit.
         initialize_duals : bool
             If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
         """
-        if isinstance(path, dict):
+        if not isinstance(path, (str, Path)):
             if initialize_duals:
                 raise ValueError("A dictionary of initial guesses has no duals; for them, pass the file of the record.")
-            saved = {key: _onp.asarray(value, dtype=float) for key, value in path.items()}
-            saved["variables"] = _onp.array(list(path), dtype=str)
+            saved = {  # Of a row of `asb.load_records()`: its variables that its record has (others are NaN or None)
+                key[1] if isinstance(key, tuple) else key: _onp.asarray(value, dtype=float)
+                for key, value in path.items()
+                if (not isinstance(key, tuple) or key[0] == "variables")
+                and not (_onp.ndim(value) == 0 and _onp.isnan(_onp.asarray(value, dtype=float)))
+            }
+            saved["variables"] = _onp.array(list(saved), dtype=str)
             path = "this dictionary"
         else:
             with _onp.load(path) as file:
@@ -4463,8 +4487,8 @@ class OptiSol:
         A record is a checkpoint (see `Opti.solve(checkpoint=...)`) at this point, with these arrays as well:
 
         * The value of each output, under `"<name> [output]"`.
-        * `"record"`: a JSON text, with the keys "inputs"; "outputs", their names; "categories", the category of each
-          variable that has one other than "Uncategorized", by its label; "stats": "return_status", "success",
+        * `"record"`: a JSON text, with the keys "format" (1); "inputs"; "outputs", their names; "categories", the
+          category of each variable that has one other than "Uncategorized", by its label; "stats": "return_status", "success",
           "iterations", "best_iteration" (or None), "wall_time" and "cpu_time" (in seconds) if the solver ran,
           and "objective", "violation" and "violated_constraint", as `sol.violation` gives them; and "run": "time"
           (UTC, in ISO 8601), "aerosandbox" (its version), "aerosandbox_commit", and "commit" and
@@ -4472,7 +4496,8 @@ class OptiSol:
           notebook), each None if it isn't in a git repository.
 
         It is written as checkpoints are: at once, so that a crash leaves the old file. If the file can't be replaced, as
-        on Windows while another program has it open, this raises the error, and the old file stays.
+        on Windows while another program has it open, this raises the error, and the old file stays. Save a solution
+        before you add variables or constraints to its problem: afterwards, this raises an error.
 
         Parameters
         ----------
@@ -4498,6 +4523,13 @@ class OptiSol:
         import aerosandbox as asb
 
         opti = self.opti
+        if any(i.symbol.node not in self.values for i in opti._variables) or any(
+            c.dual.node not in self.values for c in opti._constraints
+        ):
+            raise ValueError(
+                "The problem has new variables or constraints since this solution, so its record would not fit either "
+                "problem: save each solution before you change its problem."
+            )
         path = Path(path)
         outputs = outputs or {}
         stats = self._stats
@@ -4510,6 +4542,7 @@ class OptiSol:
         violation = self.violation
         f = float(self._get_numbers(self.problem.f))
         record = {
+            "format": 1,  # Of the record, for readers of later versions
             "inputs": inputs or {},
             "outputs": list(outputs),
             "categories": {
@@ -4537,7 +4570,7 @@ class OptiSol:
             "run": {
                 "time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
                 "aerosandbox": asb.__version__,
-                "aerosandbox_commit": _git_state(Path(asb.__file__).parent, is_top=True)[0],
+                "aerosandbox_commit": _aerosandbox_commit(),
                 **dict(zip(("commit", "uncommitted_changes"), _git_state(_script_folder()))),
             },
         }

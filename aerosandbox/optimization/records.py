@@ -28,8 +28,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints.
 
     A value that is an array is one cell; where a record has no value, as of an output that another record has, the
-    cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row's variables are a start:
-    `opti.set_initial_from_checkpoint(table.loc[i, "variables"].dropna().to_dict())`, or with the duals too,
+    cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
+    `opti.set_initial_from_checkpoint(table.loc[i])`, or with the duals too, from its file:
     `opti.set_initial_from_checkpoint(table.loc[i, ("run", "path")], initialize_duals=True)`.
 
     Parameters
@@ -46,7 +46,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     Examples
     --------
     >>> table = asb.load_records("runs/*.npz")
-    >>> table[table["stats", "success"]].sort_values(("stats", "objective"))  # The best runs first
+    >>> table[table["stats", "success"].eq(True)].sort_values(("stats", "objective"))  # The best runs first
     """
     import pandas as pd
 
@@ -75,7 +75,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
                     **{("variables", str(label)): _cell(saved[str(label)]) for label in saved["variables"]},
                 }
             )
-    columns = dict.fromkeys(column for row in rows for column in row)
+    groups = ["run", "inputs", "stats", "outputs", "variables"]
+    columns = sorted(dict.fromkeys(column for row in rows for column in row), key=lambda column: groups.index(column[0]))
     table = pd.DataFrame({column: _column([row.get(column) for row in rows]) for column in columns})
     if columns:
         table.columns.names = ["group", "name"]

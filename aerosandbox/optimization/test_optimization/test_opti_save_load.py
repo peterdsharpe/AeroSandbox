@@ -317,12 +317,21 @@ def test_records(tmp_path):
 
 
 def test_a_record_is_a_start(tmp_path):
-    """As its file, with the duals, bit for bit, or as a dictionary by label, from a row of the table"""
+    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary"""
     opti, span, chord = make_record_problem()
     sol = opti.solve(verbose=False)
     path = tmp_path / "run.npz"
     sol.save(path)
-    row = asb.load_records(path).loc[0, "variables"].dropna().to_dict()
+    another = asb.Opti()  # Of another problem, so that the table has a variable that this record has not
+    z = another.variable(init_guess=2.0)
+    another.minimize(z**2)
+    another.solve(verbose=False).save(tmp_path / "another.npz")
+    table = asb.load_records([path, tmp_path / "another.npz"])
+    assert table["variables"].isna().values.tolist() == [[False, False, True], [True, True, False]]
+    row = table.loc[0, "variables"].dropna().to_dict()
+    other, *_ = make_record_problem()
+    other.set_initial_from_checkpoint(table.loc[0])  # The row as it is
+    assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     other, *_ = make_record_problem()
     other.set_initial_from_checkpoint(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
@@ -363,6 +372,8 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     failed.save(tmp_path / "a.npz", outputs={"area": span * np.mean(chord)})
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
+    groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
+    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
     assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "return_status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
     assert table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
@@ -379,13 +390,16 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     opti.solve(verbose=False, checkpoint=tmp_path / "checkpoint.npz")
     with pytest.raises(ValueError, match="not a record"):
         asb.load_records(tmp_path / "checkpoint.npz")
+    opti.subject_to(chord >= 0)
+    with pytest.raises(ValueError, match="save each solution before"):
+        failed.save(tmp_path / "d.npz")
 
 
 def test_a_record_names_the_commit(tmp_path, monkeypatch):
-    """Of the repository of the script, with whether its files changed since; None outside of a repository"""
+    """Of the repository of the script (whose path may have spaces), with whether its files changed; None outside one"""
     from aerosandbox.optimization import opti as opti_module
 
-    repository = tmp_path / "study"
+    repository = tmp_path / "my study"  # A space in the path
     repository.mkdir()
     (repository / "design.py").write_text("span = 3\n")
 
