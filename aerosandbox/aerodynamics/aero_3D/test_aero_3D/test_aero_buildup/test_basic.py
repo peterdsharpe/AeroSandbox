@@ -1119,6 +1119,26 @@ def test_wing_with_a_step_and_a_tail():
     )
 
 
+def test_wings_on_each_other_are_one_block():
+    """In an optimization, the cores of the vortices of the wings on each other are one block for all pairs of wings,
+    which costs as much to call as one for each pair; the lift is that of numbers."""
+
+    def run(scale):
+        airplane = make_wing_and_tail(4, 0.5, scale=scale)
+        return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)).run()
+
+    opti = asb.Opti()
+    scale = opti.variable(init_guess=1.1)
+    aero = run(scale)
+    expression = opti.casadi(aero["CL"])
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    calls = [f.instruction_MX(k).which_function().name() for k in range(f.n_instructions()) if f.instruction_id(k) == cas.OP_CALL]
+    assert calls.count("solid_core_factor") == 1
+    opti.subject_to(scale == 1)
+    sol = opti.solve(verbose=False)
+    assert sol(aero["CL"]) == pytest.approx(run(1.0)["CL"], rel=1e-12)
+
+
 def test_gradients_of_an_airplane_with_two_wings():
     """The gradients with respect to the operating point and the geometry must equal finite differences."""
 

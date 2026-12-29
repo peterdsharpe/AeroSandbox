@@ -5,6 +5,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
     interpolation_matrix,
     tall,
+    velocity_influences,
     wide,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -180,10 +181,8 @@ class WingStrips:
         if len(wings) > 1:
             wakes = [WingWake(wing, p) for wing, p in zip(wings, wing_properties)]
             pairs = [[(a, b) if a is not b else None for b in wakes] for a in wakes]
-            velocities = [
-                [pair and pair[0].velocity_influence(pair[1]) for pair in row]
-                for row in pairs
-            ]
+            found = iter(velocity_influences([pair for row in pairs for pair in row if pair]))  # All in one call
+            velocities = [[pair and next(found) for pair in row] for row in pairs]
             self.velocity_influence = [
                 _join_blocks(
                     [[block and block[i] for block in row] for row in velocities],
