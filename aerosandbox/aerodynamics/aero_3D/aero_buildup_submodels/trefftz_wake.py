@@ -1034,30 +1034,32 @@ def _plate_wash(
     inv_r2 = 1 / (X**2 + Y**2 + 1e-30)
     E = (-1 - Y**2 * I0[1] - yq * I0[2], Y * I0[0])  # int g (x - X) / (zeta - x) = -1 + i Y I_0
 
-    def lorentz(wr: Array, wi: Array) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
-        # D(w) + D(conj(w)) and D(w) - D(conj(w)), each as (re, im), of
+    def lorentz(wr: Array, wi: Array, wi2: Array) -> tuple[Array, Array, Array, Array]:
+        # The parts of D(w) + D(conj(w)) and D(w) - D(conj(w)), each as (re, im), of
         # D(w) = int g / ((zeta - x)(x - w)) = -2 / (zeta w (S + S_w)) (wi > 0: off the cut), as
         # -2 conj(zeta) (S_w + P - i Q) / (|zeta|^2 w ((S_w + P)^2 + Q^2)): the mean of both sides on the plate, where Q
         # changes sign (the denominator is (S_w + S)(S_w + conj(S)), both of real part > 0). S_w = sqrt(q) / |w|, with
         # q = conj(w) (w - 1) = re_z + i wi: the root's larger part is sqrt((|q| + |re_z|) / 2), and the other is wi over
-        # twice it, free of cancellation (both forms agree, with their derivatives, where re_z changes sign)
-        re_z = wr * (wr - 1) + wi**2
+        # twice it, free of cancellation (both forms agree, with their derivatives, where re_z changes sign). Returns
+        # Ar = Re S_w + P, Si = Im S_w and the denominator dr + i di. The numerator at w is (A + Bi) + i (C + Di), with
+        # A, C = X Ar - yq, -X Q - Y Ar and Bi, Di = Y Si, X Si; so with U = Si dr - Ar di, V = Ar dr + Si di and
+        # f = -4 / (|zeta|^2 (dr^2 + di^2)): D+ + D- = f (X V - yq dr, -Y V - X Q dr) and D+ - D- = f (Y U - X Q di,
+        # X U + yq di), in which only U, V, dr and di depend on w. (wi2 = wi^2; wr may lack the nodes' axis, so that its
+        # own terms are taken once for all nodes.)
+        re_z = wr * (wr - 1) + wi2
         ahead = re_z >= 0
-        big = np.sqrt((np.sqrt(re_z**2 + wi**2) + np.where(ahead, re_z, -re_z)) / 2)
+        big = np.sqrt((np.sqrt(re_z**2 + wi2) + np.where(ahead, re_z, -re_z)) / 2)
         other = wi / (2 * big)
-        inv_w = 1 / np.sqrt(wr**2 + wi**2)
+        inv_w = 1 / np.sqrt(wr**2 + wi2)
         Sr, Si = np.where(ahead, big, other) * inv_w, np.where(ahead, other, big) * inv_w
         # At conj(w), S_w is conj(S_w): the numerator's parts odd in (wi, Si) (Bi, Di) change sign, and so does the
         # denominator's imaginary part, not its size
         Ar = Sr + P
-        A, C, Bi, Di = X * Ar - yq, -X * Q - Y * Ar, Y * Si, X * Si  # numerator (A + Bi) + i (C + Di) at w
         br, bi = Ar**2 - Si**2 + q2, 2 * Ar * Si
-        dr, di = wr * br - wi * bi, wr * bi + wi * br
-        f = -4 * inv_r2 / (dr**2 + di**2)
-        return (f * (A * dr + Di * di), f * (C * dr - Bi * di)), (f * (Bi * dr + C * di), f * (Di * dr - A * di))
+        return Ar, Si, wr * br - wi * bi, wr * bi + wi * br
 
     # Both ends at once (the first axis: the left end, then the right), and all their Lorentzians at once (an axis before
-    # it: the node at l = 0, the `_END_NODES` nodes, then the slope's part at X)
+    # it: the node at l = 0, then the `_END_NODES` nodes; the slope's part at X on its own, without that axis)
     n = _END_NODES
     half = onp.array([[0.5], [-0.5]])
     u = along - onp.array([[0.0], [1.0]]) * length
@@ -1074,30 +1076,38 @@ def _plate_wash(
     l = node * l_lo * np.exp(onp.concatenate([[0.0], onp.arange(n) + 0.5])[:, None, None] * h)
     W = node * h * l + (1 - node) * l_lo
     tail = 1 / (l_lo * np.exp(n * h))  # int dl / (Q + l^2) beyond the last node, to its leading order
-    inv_q = 1 / (Q0 + l**2)
+    l2 = l**2
+    inv_q = 1 / (Q0 + l2)
     # The weights' scale, making 1 / sqrt(Q0) exact (Q0 lies within [m, M]): so that where the point lies on the side
     # edge's line (u = 0), t'(0)'s part that grows as 1 / |Y| cancels exactly against the Lorentzians'
     scale = (1 / s0 - (2 / onp.pi) * tail) / np.sum(W * inv_q, axis=0)
     xi0, a = u * kappa / chord2, u * c_n**2 / chord2
-    sigma2 = (m + l**2) / chord2
+    sigma2 = (m + l2) / chord2
     # The slope's part: (t'(0) - the Lorentzians') times the field of g xi rho^2 / (xi^2 + rho^2) (slope 1 at X, and
     # bounded by rho / 2), rho^2 = Q0 / chord^2 the scale of t at X: (rho^2 / 2) (D(X + i rho) + D(X - i rho))
     rho2 = Q0 / chord2
-    is_slope = onp.concatenate([onp.zeros(n + 1), [1.0]])[:, None, None]
-    sigma = np.sqrt(np.concatenate([sigma2, rho2[None]], axis=0))
-    D_sums, D_diffs = lorentz(X + (1 - is_slope) * xi0, sigma)
-    D_sum, D_diff = [x[: n + 1] for x in D_sums], [x[: n + 1] for x in D_diffs]
+    sigma = np.sqrt(sigma2)
+    XQ = X * Q
+    Ar, Si, dr, di = lorentz(X + xi0, sigma, sigma2)
     # (u - kappa xi) / (chord^2 (x - w)(x - conj(w))) in partial fractions: with a = u - kappa xi0,
-    # (a / (2 i sigma)) (D+ - D-) - (kappa / 2) (D+ + D-), over chord^2; |a| / sigma <= c_n
-    g = a / (2 * sigma[: n + 1])
-    weight = half * scale * W / chord2
-    Kr = np.sum(np.sum(weight * (g * D_diff[1] - kappa / 2 * D_sum[0]), axis=0), axis=0)
-    Ki = np.sum(np.sum(weight * (-g * D_diff[0] - kappa / 2 * D_sum[1]), axis=0), axis=0)
+    # (a / (2 i sigma)) (D+ - D-) - (kappa / 2) (D+ + D-), over chord^2; |a| / sigma <= c_n. Its factors that are the
+    # same for all nodes (of f, of the numerator, a, kappa and the weights' scale) are taken after the sums over the nodes
+    W_d = W / (dr**2 + di**2)
+    W_s = W_d / sigma
+    U, V = np.sum(W_s * (Si * dr - Ar * di), axis=0), np.sum(W_d * (Ar * dr + Si * di), axis=0)
+    s_dr, s_di = np.sum(W_d * dr, axis=0), np.sum(W_s * di, axis=0)
+    of_end = half * scale * (-4 * inv_r2) / chord2
+    g, kh = a / 2, kappa / 2
+    Kr = np.sum(of_end * (g * (X * U + yq * s_di) - kh * (X * V - yq * s_dr)), axis=0)
+    Ki = np.sum(of_end * (kh * (Y * V + XQ * s_dr) - g * (Y * U - XQ * s_di)), axis=0)
     # The Lorentzians' values at X, by the scale: F_X less the tail's
     phi0 = F_X - np.sum(half * u * tail, axis=0) * (2 / onp.pi)
     # t'(0), less the Lorentzians'
     slope = -kappa * B / (Q0 * s0) - scale * kappa * np.sum(W * (2 * u**2 * inv_q - 1) * inv_q, axis=0)
-    lam = [rho2 / 2 * x[n + 1] for x in D_sums]
+    Ar, Si, dr, di = lorentz(X, np.sqrt(rho2), rho2)
+    f = -2 * inv_r2 * rho2 / (dr**2 + di**2)  # (rho^2 / 2 times lorentz' f)
+    V = Ar * dr + Si * di
+    lam = [f * (X * V - yq * dr), -f * (Y * V + XQ * dr)]
     # and the tail beyond the last node, (u - kappa xi) (2 / pi) / l: less its value and local slope, -kappa xi (1 - the
     # above) (2 / pi) / l
     beyond = kappa * (2 / onp.pi) * tail
