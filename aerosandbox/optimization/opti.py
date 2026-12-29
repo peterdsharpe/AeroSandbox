@@ -58,6 +58,8 @@ _MAPPING_HINT = (
 )
 
 # The keys of `solve(acceptable=...)`, and IPOPT's options for them
+_TOLERANCE = 1e-8  # Of `Opti.solve()`, by default
+
 _ACCEPTABLE = {
     "tolerance": "ipopt.acceptable_tol",
     "iterations": "ipopt.acceptable_iter",
@@ -458,6 +460,11 @@ def _format_table(rows: Sequence[Sequence[str]], align: str) -> list[str]:
         "  ".join(f"{cell:{a}{w}}" for cell, a, w in zip(row, align, widths)).rstrip()
         for row in rows
     ]
+
+
+def _is_row(x) -> bool:
+    """Whether this is a row of a pandas table, such as of `asb.load_records()` (without importing pandas)."""
+    return type(x).__name__ == "Series" and type(x).__module__.startswith("pandas")
 
 
 # In a process of `Opti.solve_multistart(processes=...)`: its `Opti` and the arguments of its solves
@@ -1944,7 +1951,7 @@ class Opti:
         parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
-        tolerance: float = 1e-8,
+        tolerance: float = _TOLERANCE,
         exact_hessian: bool = True,
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
@@ -2265,10 +2272,8 @@ class Opti:
     @staticmethod
     def _tolerances(solve_kwargs: dict) -> tuple[float, float, float]:
         """The tolerances of a solve with these arguments: IPOPT's `tol`, `acceptable_tol` and `constr_viol_tol`."""
-        import inspect
-
         options = solve_kwargs.get("options") or {}
-        tolerance = solve_kwargs.get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default)
+        tolerance = solve_kwargs.get("tolerance", _TOLERANCE)
         acceptable = (solve_kwargs.get("acceptable") or {}).get("tolerance", 1e-6)  # IPOPT's defaults
         return (
             options.get("ipopt.tol", tolerance),
@@ -2289,9 +2294,16 @@ class Opti:
         violation[_onp.isnan(g)] = _onp.inf
         return float(f), float(_onp.max(violation, initial=0.0))
 
+    def _score_of_sol(self, sol: "OptiSol") -> tuple[float, float]:
+        """`_score()` of a solution: as the solver gave it, if it did, so that this evaluates nothing."""
+        stats = sol.stats()
+        if "f" in stats and "violation" in stats:
+            return float(stats["f"]), float(stats["violation"])
+        return self._score(sol.values)
+
     def _score_of(self, sol: "OptiSol | None") -> float:
         """The objective that the solver minimizes at a solution, or infinity if the solve failed."""
-        return self._score(sol.values)[0] if sol is not None and sol.stats()["success"] else _onp.inf
+        return self._score_of_sol(sol)[0] if sol is not None and sol.stats()["success"] else _onp.inf
 
     def _free_variables(self) -> tuple[bool, ...]:
         """Of each variable of the problem, whether it is free (see `_Input.is_free`)."""
@@ -2478,22 +2490,22 @@ class Opti:
         resulting solutions are returned. Useful for parameter sweeps (e.g., a drag polar
         over a range of lift coefficients).
 
-        With `check_neighbors=True`, each run is then checked against the designs of its neighbours
-        (the runs next to it along each axis of the parameters' values): the variables of a neighbour's solution, with this
+        With `check_neighbors=True`, each run is then checked against the designs of its neighbors
+        (the runs next to it along each axis of the parameters' values): the variables of a neighbor's solution, with this
         run's parameters. If that design is feasible (to IPOPT's `constr_viol_tol`, 1e-4 by default,
         or `feasibility_tolerance` if given, in the units of `opti.g`) and its objective is better
         than this run's by more than the solver's relative `tolerance`, then this run's solution is
         surely not the best one, but a worse local optimum, or not converged. So it is solved again
         from that design, and the new solution replaces it if it converged and is better. A failed
-        run is solved again from any neighbour's design that is feasible there. This repeats until
+        run is solved again from any neighbor's design that is feasible there. This repeats until
         no run changes. This costs one evaluation of the model for each run and for each of its
-        neighbours, besides the solves again. Such a re-solved solution has
-        the statistic `sol.stats()["resolved_from"]`: the index of the neighbour whose design it
+        neighbors, besides the solves again. Such a re-solved solution has
+        the statistic `sol.stats()["resolved_from"]`: the index of the neighbor whose design it
         started from, in the array of results.
 
         This catches, for example, a run of a relaxed requirement that ends in a worse optimum than
         the stricter run beside it (whose design is feasible for it), or a run of a weighted sum
-        that scores worse than the design of a neighbour's weight would.
+        that scores worse than the design of a neighbor's weight would.
 
         Parameters
         ----------
@@ -2523,11 +2535,11 @@ class Opti:
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
         check_neighbors : bool
-            If True, checks each run against its neighbours' designs, and solves it again from a
+            If True, checks each run against its neighbors' designs, and solves it again from a
             better one, as described above. Turn it on if the problem may have several local
             optima, or if some runs fail amid others that converge: for example, a sweep of a
             requirement or of the weight of a weighted sum, where one run can end in a worse optimum
-            than its neighbours. Off by default, as it costs evaluations of the model; leave it off
+            than its neighbors. Off by default, as it costs evaluations of the model; leave it off
             to follow one branch of solutions on purpose, such as for hysteresis.
 
         Returns
@@ -2554,6 +2566,7 @@ class Opti:
             ),
             **solve_kwargs,
         }
+        given_start = solve_kwargs.pop("warm_start", None)  # For each run that doesn't continue from the last one
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -2601,7 +2614,7 @@ class Opti:
                     return None
 
             try:
-                sol = solve(warm_start)
+                sol = solve(given_start if warm_start is None else warm_start)
                 if warm_start is not None and (sol is None or not sol.stats()["success"]):
                     # After a large change of the parameters, the duals of the solution before can mislead: again from its
                     # variables alone
@@ -2626,15 +2639,15 @@ class Opti:
 
         # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
         sols = np.empty(values[0].shape, dtype=object)
-        last = None
+        last, last_index = None, None
         for index in indices:
             sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
             if update_initial_guesses_between_solves and sols[index] is not None:
-                last = sols[index]
+                last, last_index = sols[index], index
 
-        ### Check each run against its neighbours' designs, until no run changes
+        ### Check each run against its neighbors' designs, until no run changes
         is_changed = check_neighbors and n_runs > 1
-        resolved = {}  # Run: the neighbour it started from
+        resolved = {}  # Run: the neighbor it started from
         tolerance, feasible, scores, variables, initial_x = 0.0, 0.0, {}, [], None
         if is_changed:
             tolerance, _, feasible = self._tolerances(solve_kwargs)
@@ -2644,7 +2657,7 @@ class Opti:
             initial_x = self.initial()(self.x)
             scores = {i: self._score_of(sols[i]) for i in indices}
         versions = dict.fromkeys(indices, 0)  # How often each run changed
-        checked = set()  # (run, neighbour, and their versions)
+        checked = set()  # (run, neighbor, and their versions)
         while is_changed:
             is_changed = False
             for index in indices:
@@ -2684,9 +2697,13 @@ class Opti:
                         is_changed = True
         if resolved and not update_initial_guesses_between_solves:
             self.set_initial(cast(Unsolved, self.x), initial_x)
+        if last_index is not None:  # The initial guess is the last solution, as after each solve
+            warm_start_duals = self._warm_start_duals
+            self.set_initial_from_sol(sols[last_index])
+            self._warm_start_duals = warm_start_duals
         if verbose and resolved:
             print(
-                f"Solved {_count(len(resolved), 'run')} again from a neighbour's design that was feasible there and "
+                f"Solved {_count(len(resolved), 'run')} again from a neighbor's design that was feasible there and "
                 "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
             )
 
@@ -2722,7 +2739,7 @@ class Opti:
         seed: int = 0,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
-        starts: Sequence["OptiSol | str | Path | dict[Unsolved | str, Vectorizable]"] = (),
+        starts: Sequence["OptiSol | str | Path | dict[Unsolved | str, Vectorizable] | pd.Series"] = (),
         processes: int = 1,
         within_bounds: bool = False,
         build: Callable[[], "Opti"] | None = None,
@@ -2764,16 +2781,16 @@ class Opti:
             A dictionary of keyword arguments to pass through to each underlying
             `Opti.solve()` call. (Defaults to `dict(verbose=False, max_iter=200)`; any
             options you provide are merged on top of these.)
-        starts : Sequence[OptiSol | str | Path | dict[Unsolved, Vectorizable]]
+        starts : Sequence[OptiSol | str | Path | dict[Unsolved | str, Vectorizable] | pandas.Series]
             Starts of your own, solved after your initial guess and before the generated ones,
             such as the optima of other studies of the same problem. Each is a solution of this
             problem (perhaps with other parameter values; its variables are the start, as
             `opti.set_initial_from_sol()` takes them); a checkpoint file of `solve(checkpoint=...)`
-            (as `opti.set_initial_from_checkpoint()` reads it); or a dictionary of initial guesses
+            or a record of `sol.save()`, or a row of `asb.load_records()`, such as `table.loc[i]`
+            (as `opti.set_initial_from_checkpoint()` reads them); or a dictionary of initial guesses
             by variable, such as `{span: 3, chords: [0.3, 0.2]}`, or by the label of a variable in a
-            checkpoint or record, such as `{"span (design.py:12)": 3}` (a row of a table of
-            records), with your initial guess for the other variables. Only the variables are
-            taken, not the dual variables.
+            checkpoint or record, such as `{"span (design.py:12)": 3}`, with your initial guess for
+            the other variables. Only the variables are taken, not the dual variables.
         processes : int
             How many solves run at once, each in a process of its own, which builds the solver once
             and solves its starts with it. Without `build`, on Linux only, each process starts as a
@@ -2810,7 +2827,9 @@ class Opti:
             dual times its distance to its limit is below about ε. At a constraint that is only just
             active, both are small, so the solutions from several starts can differ by up to √ε
             there.) This also counts as one an optimum at zero of a log-transformed variable, whose
-            logarithm can stop anywhere on its way to minus infinity.
+            logarithm can stop anywhere on its way to minus infinity. Where an optimum is very flat
+            in the solver's units (a `scale` far from the value), a start can stop further away and
+            count as another optimum of the same objective: give the variable a `scale` near its value.
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -2862,8 +2881,8 @@ class Opti:
                 self.set_initial(x, initial_x)
                 if isinstance(start, OptiSol):
                     self.set_initial_from_sol(start)
-                elif isinstance(start, (str, Path)):
-                    self.set_initial_from_checkpoint(start)
+                elif isinstance(start, (str, Path)) or _is_row(start):
+                    self.set_initial_from_checkpoint(cast("str | Path | pd.Series", start))
                 elif isinstance(start, dict):
                     by_label = dict(self._checkpoint_keys())
                     for variable, value in start.items():
@@ -2877,7 +2896,10 @@ class Opti:
                         self.set_initial(variable, value)
                 else:
                     raise TypeError(
-                        f"A start is a solution, a checkpoint file, or a dictionary of initial guesses, not {type(start)}."
+                        f"Start {k} is of the type {type(start).__name__}. A start is a solution of this problem (an "
+                        "`OptiSol`), a checkpoint or record file (a path), a row of `asb.load_records()` (a pandas "
+                        "Series), or a dictionary of initial guesses by variable or by label. For an array of all "
+                        "variables as the solver sees them, use `{opti.x: array}`."
                     )
                 points.append(self.initial()(x))
                 labels.append(f"given {k}")
@@ -2914,7 +2936,7 @@ class Opti:
                 run["status"] = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
             else:
                 stats = sol.stats()
-                f, violation = self._score(sol.values)
+                f, violation = self._score_of_sol(sol)
                 run |= {"status": stats["return_status"], "success": bool(stats["success"])}
                 run |= {"objective": -f if self._maximize else f, "violation": violation}
                 run["iterations"] = stats["iter_count"]

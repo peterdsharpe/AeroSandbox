@@ -133,7 +133,8 @@ class Engine:
         not an error. If the settings have `callback=True`, call `callback(iteration, values)` in each iteration, if given.
         The engine keeps no reference to it afterwards. With the setting `keep_best` (a largest violation), a failed solve
         returns its iterate of least objective that is that feasible, unless the last one is as good, and its number as
-        the statistic "best_iteration".
+        the statistic "best_iteration". Otherwise, it may give "f", the objective at the point returned, and "violation",
+        the largest violation of a limit there (in the units of the constraints `g`).
         """
         raise NotImplementedError
 

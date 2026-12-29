@@ -1,3 +1,5 @@
+import sys
+
 import numpy as onp
 import pytest
 
@@ -234,6 +236,9 @@ def test_multistart_tells_close_optima_apart():
     assert [sol(x) for sol in sols] == pytest.approx([1, 1.0015], abs=1e-4)
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Without `build=`, processes are copies of this one (fork) on Linux only"
+)
 def test_multistart_in_processes():
     """Processes, each of which builds the solver once, give the solutions of one process."""
     opti = asb.Opti()
@@ -287,3 +292,19 @@ def test_multistart_in_new_processes(monkeypatch):
     monkeypatch.setattr("sys.platform", "darwin")
     with pytest.raises(ValueError, match="Give `build=`"):
         opti.solve_multistart(spread=3, verbose=False, processes=2)
+
+
+def test_multistart_from_rows_of_records(tmp_path):
+    """A row of `asb.load_records()` is a start, as its record file is."""
+    opti, x = two_basins()
+    opti.set_initial(x, -3)
+    opti.solve(verbose=False).save(tmp_path / "best.npz")
+    opti.set_initial(x, 3)
+    opti.solve(verbose=False).save(tmp_path / "worse.npz")
+    opti.set_initial(x, 1)
+    table = asb.load_records(tmp_path / "*.npz")
+    result = opti.solve_multistart(n_starts=0, starts=[table.loc[0], table.loc[1], table.loc[0, "variables"]], verbose=False)
+    assert [run["optimum"] for run in result.runs] == [0, 1, 0]
+    assert all(run["iterations"] <= 1 for run in result.runs)  # Each at its optimum
+    with pytest.raises(TypeError, match="Start 1 is of the type DataFrame"):
+        opti.solve_multistart(n_starts=0, starts=[table])

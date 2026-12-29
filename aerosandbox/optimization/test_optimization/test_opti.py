@@ -1467,6 +1467,10 @@ def test_solve_sweep_continues_with_the_duals():
     values = np.linspace(1, 2, 8)
     sols = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
     warm = [sol.stats()["iter_count"] for sol in sols]
+    assert opti.initial()(x) == pytest.approx(sols[-1](x), abs=1e-12)  # Afterwards, the last solution, as in 4.x
+    # A warm start of one's own goes to each run
+    given = opti.solve_sweep({p: values}, verbose=False, solve_kwargs={"warm_start": sols[0]})
+    assert [sol(opti.f) for sol in given] == pytest.approx([sol(opti.f) for sol in sols], rel=1e-7)
 
     primal = []  # From the variables alone, as before
     opti.set_initial(x, np.ones(5))
@@ -1492,8 +1496,8 @@ def two_basins_sweep():
     return opti, x, p
 
 
-def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
-    """A run that ends in a worse optimum than a neighbour's design gives there is solved again from that design."""
+def test_solve_sweep_solves_again_from_a_better_neighbor(capsys):
+    """A run that ends in a worse optimum than a neighbor's design gives there is solved again from that design."""
     opti, x, p = two_basins_sweep()
     values = np.array([8, 6, 3, 2, 1])
     alone = opti.solve_sweep({p: values}, verbose=False)  # As by default
@@ -1508,12 +1512,12 @@ def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
     assert [sol.stats().get("resolved_from") for sol in sols] == [None, None, (1,), (2,), (3,)]
     output = capsys.readouterr().out
     assert "Run 3/5 again, from run 2" in output
-    assert "Solved 3 runs again from a neighbour's design" in output
+    assert "Solved 3 runs again from a neighbor's design" in output
     assert opti.initial()(x) == 0.3
 
 
-def test_solve_sweep_takes_only_feasible_designs_of_neighbours(capsys):
-    """A neighbour's design that scores better but breaks this run's requirement says nothing: no run is solved again."""
+def test_solve_sweep_takes_only_feasible_designs_of_neighbors(capsys):
+    """A neighbor's design that scores better but breaks this run's requirement says nothing: no run is solved again."""
     opti = asb.Opti()
     x = opti.variable(init_guess=0, scale=1)
     p = opti.parameter(1)
@@ -1524,8 +1528,8 @@ def test_solve_sweep_takes_only_feasible_designs_of_neighbours(capsys):
     assert "again" not in capsys.readouterr().out
 
 
-def test_solve_sweep_solves_a_failed_run_again_from_a_neighbour():
-    """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbour's design."""
+def test_solve_sweep_solves_a_failed_run_again_from_a_neighbor():
+    """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbor's design."""
     opti, x, p = two_basins_sweep()
     opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
     alone = opti.solve_sweep({p: np.array([8, 14])}, verbose=False)
