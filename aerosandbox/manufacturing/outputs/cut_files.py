@@ -1,7 +1,8 @@
 """
 Cut files of an airplane's flat parts: the parts of one stock nested on sheets of it as sold, each part's grain along
 the sheet's, and written as SVG or DXF in mm, cut and score lines and text apart, with a 50 mm calibration square beside
-each sheet, since programs that import them differ in their DPI.
+each sheet, since programs that import them differ in their DPI. They are machine files: in mm whatever the units of
+the drawings (`mfg.DrawingStyle`), as cutters and their software take them, and with no fills or patterns.
 """
 
 from __future__ import annotations

@@ -392,6 +392,7 @@ _NOT_OBJECTS = {
     "Constraint",
     "Dimension",  # The drawings of `aerosandbox.manufacturing`, made again from the airplane
     "DrawingPackage",
+    "DrawingStyle",
     "Dual",
     "Engine",
     "Figure3D",

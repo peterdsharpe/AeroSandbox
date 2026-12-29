@@ -63,37 +63,44 @@ def test_one_to_one_is_exact(tmp_path):
     sheet.close()
 
 
+_DIGITS = {"mm": 1, "m": 3}  # Of lengths, as written in each unit
+
+
+@pytest.mark.parametrize("units", ["mm", "auto"])  # Both airplanes are over 2 m: "auto" is m
 @pytest.mark.parametrize("make", [_v_tail_airplane, _engine_out_airplane])
-def test_dimensions_equal_the_geometry(make):
+def test_dimensions_equal_the_geometry(make, units):
     airplane = make()
-    view = mfg.ThreeView(airplane)
+    view = mfg.ThreeView(airplane, style=mfg.DrawingStyle(units="mm") if units == "mm" else mfg.DrawingStyle())
     sheet = view.draw()
     texts = " | ".join(t.get_text() for t in sheet.ax.texts)
     sheet.close()
     found = {d.name: d for d in view.dimensions}
     assert len(found) == len(view.dimensions), "Each dimension once"
+    unit = "mm" if units == "mm" else "m"
+    assert {d.unit for d in view.dimensions} <= {unit, "deg"}
     for d in view.dimensions:  # As written on the sheet
-        assert (f"{d.value:.1f}" if d.unit == "mm" else f"{d.value:.2f}") in texts, d
+        assert f"{d.value:.{_DIGITS.get(d.unit, 2)}f}" in texts, d
+    k, tolerance = (1000, 0.05) if unit == "mm" else (1, 0.0005)  # Per m, half the last digit
     for wing in airplane.wings:
         name = wing.name
         le = onp.array([x.xyz_le for x in wing.xsecs])
-        assert found[f"{name}: root chord"].value == pytest.approx(wing.xsecs[0].chord * 1000, abs=0.05)
-        assert found[f"{name}: tip chord"].value == pytest.approx(wing.xsecs[-1].chord * 1000, abs=0.05)
-        assert found[f"{name}: MAC"].value == pytest.approx(wing.mean_aerodynamic_chord() * 1000, abs=0.05)
+        assert found[f"{name}: root chord"].value == pytest.approx(wing.xsecs[0].chord * k, abs=tolerance)
+        assert found[f"{name}: tip chord"].value == pytest.approx(wing.xsecs[-1].chord * k, abs=tolerance)
+        assert found[f"{name}: MAC"].value == pytest.approx(wing.mean_aerodynamic_chord() * k, abs=tolerance)
         assert found[f"{name}: MAC leading edge x"].value == pytest.approx(
-            wing.aerodynamic_center(chord_fraction=0)[0] * 1000, abs=0.05)
+            wing.aerodynamic_center(chord_fraction=0)[0] * k, abs=tolerance)
         for i, xsec in enumerate(wing.xsecs):
             assert found[f"{name}: incidence {i}"].value == pytest.approx(xsec.twist_deg, abs=0.005)
         if name == "Fin":
             assert found["Fin: root chord"].view == "side"
             assert found["Fin: span"].view == "side"
-            assert found["Fin: span"].value == pytest.approx((le[-1, 2] - le[0, 2]) * 1000, abs=0.05)
+            assert found["Fin: span"].value == pytest.approx((le[-1, 2] - le[0, 2]) * k, abs=tolerance)
             assert "Fin: dihedral 0" not in found
             continue
-        assert found[f"{name}: span"].value == pytest.approx(2 * onp.abs(le[:, 1]).max() * 1000, abs=0.05)
+        assert found[f"{name}: span"].value == pytest.approx(2 * onp.abs(le[:, 1]).max() * k, abs=tolerance)
         if all(x.twist_deg == 0 for x in wing.xsecs):  # Else the quarter-chord points' y differ from the edges'
             assert found[f"{name}: span"].value == pytest.approx(
-                wing.span(type="y", include_centerline_distance=True) * 1000, abs=0.05)
+                wing.span(type="y", include_centerline_distance=True) * k, abs=tolerance)
         assert found[f"{name}: span"].view == "top"
         for i in range(len(le) - 1):
             d = onp.degrees(onp.arctan2(le[i + 1, 2] - le[i, 2], le[i + 1, 1] - le[i, 1]))
@@ -111,7 +118,7 @@ def test_steep_v_tail_has_span_and_dihedral():
     airplane.wings = [airplane.wings[0], asb.Wing(name="V-tail", symmetric=True, xsecs=[
         tail.xsecs[0], asb.WingXSec(xyz_le=[1.0, 0.15, 0.02 + 0.15 * onp.tan(onp.radians(50))], chord=0.08,
                                     airfoil=tail.xsecs[0].airfoil)])]
-    view = mfg.ThreeView(airplane)
+    view = mfg.ThreeView(airplane, style=mfg.DrawingStyle(units="mm"))
     view.draw().close()
     found = {d.name: d for d in view.dimensions}
     assert found["V-tail: span"].value == pytest.approx(300.0) and found["V-tail: span"].view == "top"
@@ -122,7 +129,8 @@ def test_steep_v_tail_has_span_and_dihedral():
 def test_cg_and_static_margin():
     airplane = _v_tail_airplane()
     mass = asb.MassProperties(mass=1.0, x_cg=0.05, y_cg=0, z_cg=0.01)
-    view = mfg.ThreeView(airplane, mass_props=mass, op_point=asb.OperatingPoint(velocity=12))
+    view = mfg.ThreeView(airplane, mass_props=mass, op_point=asb.OperatingPoint(velocity=12),
+                         style=mfg.DrawingStyle(units="mm"))
     view.draw().close()
     found = {d.name: d for d in view.dimensions}
     assert found["CG x"].value == 50.0
@@ -156,7 +164,7 @@ def test_package_pages_and_title_block(tmp_path):
     assert len(re.findall(rb"/Type /Page\b", path.read_bytes())) == 2
     block = sheets[0].title_block
     assert (block.name, block.design_id, block.sheet, block.of, block.units) == (
-        "Test glider", "abc123", 1, 2, "mm, angles in degrees")
+        "Test glider", "abc123", 1, 2, "m, angles in degrees")  # 2.2 m wide: in m
     assert block.scale == sheets[0].scale and re.fullmatch(r"1:[\d.]+", block.scale)
     assert block.software.startswith("AeroSandbox ") and re.fullmatch(r"\d{4}-\d\d-\d\d", block.date)
     texts = {t.get_text() for t in sheets[0].ax.texts}
@@ -678,3 +686,127 @@ def test_three_view_summarizes_long_lists():
         assert set(expected) <= texts, texts
         assert len({d.name for d in view.dimensions if "incidence" in d.name}) == len(wing.xsecs)  # Each as data
         sheet.close()
+
+
+##### The style: units, colors, patterns, line widths
+
+
+def _plank(span: float) -> asb.Airplane:
+    """A flying wing `span` [m] wide, its longest extent."""
+    foil = asb.Airfoil("naca0012")
+    return asb.Airplane(name="Plank", wings=[asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=foil), asb.WingXSec(xyz_le=[0.05, span / 2, 0], chord=0.2,
+                                                                                airfoil=foil)])])  # fmt: skip
+
+
+@pytest.mark.parametrize("span, unit, text", [(1.9, "mm", "1900.0"), (2.1, "m", "2.100")])
+def test_units_are_mm_up_to_2_m_and_m_above(span, unit, text):
+    """Peter's rule: an airplane of 2 m or less is drawn in mm, a larger one in m, on every sheet and in the data."""
+    package = mfg.DrawingPackage(_plank(span), design_id="")
+    assert package.style.units == unit
+    view = mfg.ThreeView()
+    (sheet,) = package.add(view)
+    texts = {t.get_text() for t in sheet.ax.texts}
+    assert sheet.title_block.units == f"{unit}, angles in degrees"
+    assert text in texts and f"DIMENSIONS IN {unit}, ANGLES IN DEGREES. THIRD-ANGLE PROJECTION." in texts
+    assert any(t.endswith(f"{unit} AT {sheet.scale}") for t in texts)  # The scale bar
+    found = {d.name: d for d in view.dimensions}
+    assert (found["Wing: span"].value, found["Wing: span"].unit) == (float(text), unit)
+    alone = _plank(span).draw_three_view(show=False)  # Drawn alone, by the same rule
+    assert isinstance(alone, mfg.Sheet)
+    assert alone.title_block.units == f"{unit}, angles in degrees"
+    alone.close()
+    package.close()
+
+
+def test_units_given_win():
+    for span, style, text in [(1.9, mfg.DrawingStyle(units="m"), "1.900"), (2.1, mfg.DrawingStyle(units="mm"), "2100.0")]:
+        units = style.units
+        assert style.units_for(_plank(span)) == units
+        package = mfg.DrawingPackage(_plank(span), design_id="", style=style)
+        (sheet,) = package.add(mfg.ThreeView())
+        assert text in {t.get_text() for t in sheet.ax.texts} and sheet.title_block.units.startswith(f"{units},")
+        package.close()
+        sheet = _plank(span).draw_three_view(show=False, drawing_style=style)
+        assert isinstance(sheet, mfg.Sheet)
+        assert text in {t.get_text() for t in sheet.ax.texts}
+        sheet.close()
+    assert mfg.DrawingStyle(units="m").text(0.0003, fine=True) == "0.00030"  # Thin stock: two digits finer
+    with pytest.raises(ValueError, match="units"):
+        mfg.DrawingStyle(units="ft")  # ty: ignore[invalid-argument-type]
+
+
+def _fills(sheet) -> set[str]:
+    """The colors of a sheet's fills: its patches' and polygon collections' faces, as "#rrggbb"."""
+    from matplotlib.collections import PolyCollection
+    from matplotlib.colors import to_hex
+
+    found = {to_hex(p.get_facecolor()) for p in sheet.ax.patches if p.get_facecolor()[3] > 0}
+    for c in sheet.ax.collections:
+        if isinstance(c, PolyCollection):
+            found |= {to_hex(f) for f in c.get_facecolor()}
+    return found
+
+
+def test_the_same_kind_has_the_same_color_on_every_sheet(drawn):
+    """Each kind of part is filled in its color on every sheet that draws it; a section's cuts hatched by material."""
+    package, counts = drawn["package"], drawn["counts"]
+    sheets, start = {}, 0
+    for name, count in counts.items():
+        sheets[name] = package.sheets[start : start + count]
+        start += count
+    color = {kind: str(mfg.DrawingStyle().color(kind)).lower() for kind in ("wing", "control_surface", "rib", "spar_cap",
+                                                                      "skin", "leading_edge", "rail", "cradle")}
+    where = {"wing": ["three-view"], "control_surface": ["three-view", "plan"], "rib": ["plan", "ribs", "board"],
+             "spar_cap": ["plan", "section", "spar schedule"], "skin": ["plan", "section"],
+             "leading_edge": ["plan", "section"], "rail": ["board"], "cradle": ["board"]}
+    for kind, names in where.items():
+        for name in names:
+            assert any(color[kind] in _fills(s) for s in sheets[name]), (kind, name)
+    tiles = [s for s in sheets["ribs"] if s._windows]
+    assert all(color["rib"] in _fills(s) for s in tiles)  # Every tile of the ribs at 1:1
+    hatches = {p.get_hatch() for p in sheets["section"][0].ax.patches} - {None}
+    assert {"///", "xxx"} <= hatches  # Balsa (wood) and carbon (composite)
+    grain = {p.get_hatch() for s in tiles for p in s.ax.patches} - {None}
+    assert grain & {"-", "|"}  # Balsa's grain on the parts at 1:1
+    three_view = sheets["three-view"][0]
+    heavy = mfg.DrawingStyle().lw("heavy")
+    assert any(onp.allclose(c.get_linewidth(), heavy) for c in three_view.ax.collections)  # Its outlines: heavy
+
+
+def test_a_style_s_colors_take_effect():
+    """A user's color for a kind, and for one part by its name, on every sheet; a new kind's color from its name."""
+    airplane = structured_glider()
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.75], gauges_at=[0], joining=True)
+    style = mfg.DrawingStyle(colors={"rib": "#123456", "Aileron": "#654321"})
+    package = mfg.DrawingPackage(airplane, design_id="", style=style)
+    plan = package.add(mfg.WingPlan("Wing"))
+    ribs = package.add(mfg.PartsAtScale(group="rib"))
+    board = package.add(mfg.BoardPlan(jigs, wing="Wing"))
+    default = str(mfg.DrawingStyle().color("rib")).lower()
+    for sheets in (plan, ribs, board):
+        assert any("#123456" in _fills(s) for s in sheets)
+        assert not any(default in _fills(s) for s in sheets)
+    assert "#654321" in _fills(plan[0])  # The aileron's area, by its name
+    package.close()
+    import zlib
+
+    from aerosandbox.manufacturing.outputs.drawings import _LIGHT
+
+    assert mfg.DrawingStyle().color("battery") == _LIGHT[zlib.crc32(b"battery") % len(_LIGHT)]  # The same on every run
+    assert mfg.DrawingStyle(colors={"battery": None}).color("battery") is None
+
+
+def test_cut_files_stay_in_mm_without_fills(tmp_path):
+    """Machine files are in mm whatever a drawing's units, with no fills or hatches."""
+    import ezdxf
+
+    airplane = _plank(2.1)  # Drawn in m
+    assert mfg.DrawingPackage(airplane, design_id="").style.units == "m"
+    sheets = mfg.nest(structured_glider().volumes, BALSA)
+    svg = mfg.write_svg(sheets, tmp_path / "ribs.svg").read_text()
+    assert re.search(r'<svg [^>]*width="[\d.]+mm" height="[\d.]+mm"', svg)
+    assert set(re.findall(r'fill="([^"]*)"', svg)) <= {"none", "#000000"} and "<pattern" not in svg  # Text only
+    document = ezdxf.readfile(mfg.write_dxf(sheets, tmp_path / "ribs.dxf"))
+    assert document.header["$INSUNITS"] == 4  # mm
+    assert not list(document.modelspace().query("HATCH SOLID"))
