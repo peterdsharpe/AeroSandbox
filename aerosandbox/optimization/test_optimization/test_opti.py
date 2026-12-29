@@ -1513,6 +1513,18 @@ def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
 
 
 
+def test_solve_sweep_takes_only_feasible_designs_of_neighbours(capsys):
+    """A neighbour's design that scores better but breaks this run's requirement says nothing: no run is solved again."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0, scale=1)
+    p = opti.parameter(1)
+    opti.subject_to(x <= p)
+    opti.minimize(-x + 0.1 * x**2)
+    sols = opti.solve_sweep({p: np.array([1, 2, 3])})
+    assert [sol(x) for sol in sols] == pytest.approx([1, 2, 3], abs=1e-6)
+    assert "again" not in capsys.readouterr().out
+
+
 def test_solve_sweep_solves_a_failed_run_again_from_a_neighbour():
     """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbour's design."""
     opti, x, p = two_basins_sweep()
