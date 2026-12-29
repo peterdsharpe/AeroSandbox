@@ -269,6 +269,32 @@ def test_solid_core_is_smooth():
         assert float(derivatives(q)) == 0
 
 
+def test_solid_core_in_an_optimization_only_where_points_can_be_inside():
+    """In an optimization, the solid core's block takes only the entries inside a core at the initial guess (held); its
+    velocities are those of numbers, and a point that moves into a core outside them is warned of."""
+    import aerosandbox as asb
+
+    def velocity(y):
+        return calculate_induced_velocity_horseshoe(np.ones(2), y, 0.05 * np.ones(2), 0, -1, 0, 0, 1, 0, solid_core_radius=0.1)[2]
+
+    opti = asb.Opti()
+    y = opti.variable(init_guess=np.array([0.95, 0.5]))  # In the core of the right leg, and far from both
+    w = velocity(y)
+    expression = opti.casadi(w)
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    blocks = [f.instruction_MX(k).which_function() for k in range(f.n_instructions()) if f.instruction_id(k) == cas.OP_CALL]
+    assert [(b.name(), b.size1_in(0)) for b in blocks] == [("solid_core_factor", 1)]
+    opti.subject_to(y == np.array([0.96, 0.4]))
+    sol = opti.solve(verbose=False)
+    assert sol(w) == pytest.approx(velocity(np.array([0.96, 0.4])), rel=1e-14)
+    opti = asb.Opti()
+    y = opti.variable(init_guess=np.array([0.95, 0.5]))
+    opti.subject_to(y == np.array([0.95, 0.97]))  # The second into the core, where it was held outside
+    velocity(y)
+    with pytest.warns(UserWarning, match="solid core"):
+        opti.solve(verbose=False)
+
+
 def test_velocity_on_a_vortex_is_finite():
     """A control point may lie on a leg of another vortex. Without a core, the velocity is not a number there."""
     left, right = (0, -1, 0), (0, 1, 0)
