@@ -1096,6 +1096,22 @@ def test_warm_starts_keep_the_solver(new_solvers):
     assert all(sol.stats()["success"] for sol in polished)
 
 
+def test_a_checkpoint_that_cannot_be_saved_does_not_stop_the_solve(tmp_path, monkeypatch):
+    """As on Windows, while another program has the checkpoint open: a warning, no temporary file, and the optimum."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=3.0)
+    opti.minimize((x - 1) ** 2)
+
+    def locked(*args, **kwargs):
+        raise PermissionError("[WinError 5] Access is denied")
+
+    monkeypatch.setattr(os, "replace", locked)
+    with pytest.warns(UserWarning, match="The checkpoint is not saved.*the solve goes on"):
+        sol = opti.solve(verbose=False, checkpoint=tmp_path / "run.npz", checkpoint_every=1)
+    assert sol(x) == pytest.approx(1)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_checkpoints(tmp_path):
     """Every k-th iterate and the last, by variable, with the duals, in a file that a new `Opti` resumes from."""
 
