@@ -681,7 +681,10 @@ def test_three_view_summarizes_long_lists():
     twisted = asb.Wing(symmetric=True, xsecs=[
         asb.WingXSec(xyz_le=[0, v, 0.1 * v], chord=0.2, twist_deg=w, airfoil=foil) for v, w in zip(onp.linspace(0, 1, 6), twists)
     ])  # fmt: skip
+    two = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, v, 0.1 * v], chord=0.2, twist_deg=1, airfoil=foil)
+                                          for v in (0, 1)])  # fmt: skip
     for wing, expected in [(flat, ["incidence 0.00 at all 16 sections", "dihedral 0.00 at all 15 panels"]),
+                           (two, ["incidence 1.00 at both sections", "dihedral 5.71 (one panel)"]),
                            (twisted, ["incidence 2.00 root, 0.25 tip, range -0.50 to 2.00 (6 sections)",
                                       "dihedral 5.71 at all 5 panels"])]:  # fmt: skip
         view = mfg.ThreeView(asb.Airplane(name="Lists", wings=[wing]))
@@ -793,7 +796,7 @@ def test_a_style_s_colors_take_effect():
     assert "#654321" in _fills(plan[0])  # The aileron's area, by its name
     package.close()
     built_in = set(mfg.DrawingStyle.KIND_COLORS.values())
-    assert mfg.DrawingStyle().color("battery") == "#CC6677"  # By a hash of its name: the same on every run
+    assert mfg.DrawingStyle().color("battery") == "#EEEEBB"  # By a hash of its name: the same on every run
     for kind in ["battery", "servo", "motor", "hatch", "tail_boom", "landing_gear", "propeller", "pushrod", "boom"]:
         assert mfg.DrawingStyle().color(kind) not in built_in, kind  # Never a built-in kind's
     assert mfg.DrawingStyle(colors={"battery": None}).color("battery") is None
@@ -1058,3 +1061,17 @@ def test_wing_plan_shows_a_spar_cap_over_the_rib_it_crosses(drawn):
     style = mfg.DrawingStyle()
     assert _topmost_color(sheet, plan.view([x, y, z])) == str(style.color("spar_cap")).lower()
     assert _topmost_color(sheet, plan.view([x - 0.01, y, z])) == str(style.color("rib")).lower()
+
+
+def test_hash_colors_are_as_light_as_the_built_in_kinds():
+    """Every color a new kind can get is a light pastel: at least as light as the darkest built-in kind's fill."""
+    from matplotlib.colors import to_rgb
+
+    from aerosandbox.manufacturing.outputs.drawings import _HASHED
+
+    def luminance(color: str) -> float:  # WCAG's relative luminance
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in to_rgb(color)]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    darkest = min(luminance(c) for c in mfg.DrawingStyle.KIND_COLORS.values() if c is not None)
+    assert all(luminance(c) >= darkest for c in _HASHED), [(c, luminance(c), darkest) for c in _HASHED]

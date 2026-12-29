@@ -63,7 +63,7 @@ _Point = Sequence[float] | onp.ndarray  # A sheet point [mm]
 
 # Colors of Paul Tol's schemes (personal.sron.nl/~pault), light ones that colorblind readers tell apart, made for fills
 # under black text. The kinds a design uses most have fixed colors; any other kind gets one of the rest by its name.
-_HASHED = ("#AAAA00", "#FFCCCC", "#CC6677", "#AA4499")  # Tol's light olive, pale red, muted rose and purple: no kind's
+_HASHED = ("#AAAA00", "#FFCCCC", "#EEEEBB", "#CCEEFF")  # Tol's light olive, pale red, yellow and cyan: no kind's
 _JIG_KINDS = ("rail", "cradle", "incidence_gauge", "web_square", "rest", "dihedral_gauge", "tip_stand", "fit_coupon")
 _KIND_COLORS: dict[str, str | None] = {
     "wing": "#BBCCEE",  # Tol's pale blue: the outer surfaces of the three-view, large areas
@@ -103,8 +103,8 @@ class DrawingStyle:
     `material()`: every sheet asks these.
 
     Units: "mm" or "m" on every sheet, or "auto" (the default): each sheet by its own subject (`for_size()`), mm if it
-    is 2 m or less at its longest, else m: a three-view by the airplane (`resolved()`), a rib sheet by its stock
-    sheet, a section by its chord; a table's columns each by their own values. Lengths are written to 0.1 mm or to
+    is 2 m or less at its longest, else m: a three-view by the airplane (`resolved()`), a rib sheet by its largest
+    part, a section by its chord; a table's columns each by their own values. Lengths are written to 0.1 mm or to
     0.001 m (1 mm: finer than one builds an airplane of over 2 m to), thicknesses to 0.01 mm (0.01 mm or 0.00001 m). Angles are in degrees and masses in g, in either. Cut files and hot-wire files are machine
     files, and always in mm.
 
@@ -735,8 +735,8 @@ class DrawingPackage:
 
     `design_id` is every title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
     only when that folder is in a git repository. `style` (a `DrawingStyle`) is every sheet's: its colors, patterns,
-    line widths and units (with "auto", each sheet's by its own subject: the airplane's three-view, a rib sheet's stock
-    sheet; see `DrawingStyle.for_size()`).
+    line widths and units (with "auto", each sheet's by its own subject: the airplane's three-view, a rib
+    sheet's largest part; see `DrawingStyle.for_size()`).
 
     >>> import aerosandbox.manufacturing as mfg
     >>> pkg = mfg.DrawingPackage(airplane, name="Feather", paper="tabloid")
@@ -1009,13 +1009,15 @@ def _control_surface_areas(wing: "Wing", style: DrawingStyle) -> list[tuple[onp.
 
 def _summary(values: Sequence[float], of: str) -> str:
     """
-    A list of values (degrees) for the three-view's data table: two or more, all equal, as one ("0.00 at all 16
-    sections"); else up to 4 listed, root first; else the root's, the tip's and the range. The values at each section
-    stay in `dimensions`.
+    A list of values (degrees) for the three-view's data table of `of` (plural, such as "sections"): one as itself ("3.43
+    (one panel)"); two or more, all equal, as one ("0.00 at both sections", "0.00 at all 16 sections"); else up to 4
+    listed, root first; else the root's, the tip's and the range. The values at each section stay in `dimensions`.
     """
     texts = [f"{v:.2f}" for v in values]
-    if len(values) > 1 and len(set(texts)) == 1:
-        return f"{texts[0]} at all {len(values)} {of}"
+    if len(values) == 1:
+        return f"{texts[0]} (one {of.removesuffix('s')})"
+    if len(set(texts)) == 1:
+        return f"{texts[0]} at {'both' if len(values) == 2 else f'all {len(values)}'} {of}"
     if len(values) <= 4:
         return ", ".join(texts) + f" ({of} in order)"
     return f"{texts[0]} root, {texts[-1]} tip, range {min(values):.2f} to {max(values):.2f} ({len(values)} {of})"
