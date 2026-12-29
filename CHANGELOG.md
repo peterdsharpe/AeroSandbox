@@ -42,7 +42,13 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 ## 4.6.2
 
-- **In turns, loops and rolls, the pitching moments of wing sections no longer give power for nothing** in `AeroBuildup`, `LiftingLine` and `NonlinearLiftingLine`: each section's force now leans along its local flow by just what the rotation would gain from its moment, as a section in steady rotation does (in thin-airfoil theory, a drag of (q c / V) Cm). A reflexed wing used to get thrust in a turn, which optimizers used, and a cambered one too much drag. Straight flight is unchanged, bit for bit. `D_profile` includes this drag, so in rotation it can be negative. The drag derivatives by rates (`CDp`, `CDq`, `CDr`) change, and the moment derivatives by rates a little (`Cmq`, through the drag's arm). If you added a correction for this yourself, such as a drag of omega . C / V, remove it.
+This version corrects `AeroBuildup`, `LiftingLine` and `NonlinearLiftingLine` in rotating flight: in turns, loops and rolls, and in the derivatives by the roll, pitch and yaw rates. Results without rates are bit for bit those of 4.6.1, also in optimizations. Our optimizations of a transport aircraft, a solar seaplane and a glider, which fly straight, end at the same points as with 4.6.1.
+
+- **In turns, loops and rolls, the pitching moments of wing sections no longer give power for nothing:** each section's force now leans along its local flow by just what the rotation would gain from its moment, as a section in steady rotation does (in thin-airfoil theory, a drag of (q c / V) Cm). Before, a reflexed wing got thrust in a turn, which optimizers used, and a cambered one got too much drag.
+- **What changes with rates:** the drag, and so the drag derivatives by the rates (`CDp`, `CDq`, `CDr`). The moment derivatives by the rates change a little, through the arm of this drag: `Cmq` becomes 0.2% more negative on the glider of the guide "Stability derivatives" (−13.983 to −14.010). So do the dynamic modes that `Trim` gives, and simulations of flight with rates: on the guide "Trim and dynamic modes", the phugoid takes 1.0% longer to halve (74.15 to 74.86 s) and its period goes from 30.2 to 30.3 s; the other modes change by less than 0.1%. Optimizations of turns or loops, or with constraints on these derivatives, can end at other points.
+- **`D_profile` includes this drag** (in `AeroBuildup` and `NonlinearLiftingLine`), so in rotation it can be negative. `D` is still `D_induced + D_profile`.
+- **If you added a correction for this yourself,** such as a drag of ω · C / V for the sections' moments C, remove it: otherwise the moments count twice.
+- **In `LiftingLine` and `NonlinearLiftingLine`, the force grows without bound where q c / (2 V) is above about 0.5,** as near zero airspeed with rates. Such flows are outside the range of a strip model. `AeroBuildup` has no such limit.
 
 ## 4.6.1
 
