@@ -2643,8 +2643,8 @@ class Wing(AeroSandboxObject):
         else:  # The middle of a body from tip to tip: as the frame of its right half's root
             x_root, z_root = _twist_axes(0 * yg + span, stack_attribute(self.xsecs, "twist_deg"), self._x_axis)
 
-        def onto_plane(vectors):
-            return (vectors - vectors[:, 1:2] * (span / nonzero(span[1]))[None, :]) * np.array([1.0, 0.0, 1.0])
+        def onto_plane(vectors):  # (..., xyz)
+            return (vectors - vectors[..., 1:2] * (span / nonzero(span[1]))[None, :]) * np.array([1.0, 0.0, 1.0])
 
         normal = 0 * yg + np.array([[0.0, 1.0, 0.0]])
         if np.library_of(cut) is not None:  # Traced by JAX: a formula
@@ -2660,12 +2660,8 @@ class Wing(AeroSandboxObject):
         def rows(vectors, cut):
             return np.concatenate([vectors[:start], cut, vectors[stop:]], axis=0)
 
-        return (
-            rows(xyz_le, onto_plane(xyz_le[start:stop])),
-            rows(xg, onto_plane(x_root[start:stop])),
-            rows(yg, normal[start:stop]),
-            rows(zg, onto_plane(z_root[start:stop])),
-        )
+        moved = onto_plane(np.stack([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]]))  # At once
+        return rows(xyz_le, moved[0]), rows(xg, moved[1]), rows(yg, normal[start:stop]), rows(zg, moved[2])
 
     def _check_folds(self, what: str, error: bool = True, frames=None, coordinates=None, span_directions=None) -> None:
         """
@@ -2946,14 +2942,17 @@ class Wing(AeroSandboxObject):
         A section without a span gets the direction of the y-axis. With `vectors` (section, 3), the directions of
         these instead of the sections' own (from leading edge to leading edge).
         """
-        has_span = np.array(
-            [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
-        )
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        if self._x_axis is None and np.is_number(xyz_le):  # As `_section_has_span()` does, for all at once
+            has_span = ~(onp.sum((xyz_le[1:, 1:] - xyz_le[:-1, 1:]) ** 2, axis=1) <= 1e-16)
+        else:
+            has_span = np.array(
+                [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
+            )
         if len(self.xsecs) and not np.any(has_span):
             raise ValueError(
                 f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )
-        xyz_le = stack_attribute(self.xsecs, "xyz_le")
         vectors = self._project_on_span_plane(
             xyz_le[1:] - xyz_le[:-1] if vectors is None else vectors
         )
