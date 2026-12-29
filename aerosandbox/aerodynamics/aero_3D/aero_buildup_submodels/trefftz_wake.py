@@ -288,15 +288,18 @@ class _WingPanels:
             middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
             if tee:  # Vertices at a T, at these angles u (`_tee_layouts`; formulas of the geometry, which may be variables)
                 moves = {v: x for v, x in tee if not isinstance(v, tuple)}
-                # Extra vertices ("extra", v, side): one more next to vertex v, after it (side 1) or before it (-1), for
-                # the second of two T's close together. The indices then count them, and the angles start where v is.
-                extra = sorted((v, side, x) for (_, v, side), x in [entry for entry in tee if isinstance(entry[0], tuple)])
-                index = lambda i: i + sum(1 for v, side, _ in extra if v < i or (v == i and side < 0))
+                # Extra vertices ("extra", v, side, rank): the rank-th more next to vertex v, after it (side 1) or before
+                # it (-1), for the other T's of a cluster close together. The indices then count them, and the angles
+                # start where v is.
+                extra = sorted(
+                    [(key[1:], x) for key, x in tee if isinstance(key, tuple)], key=lambda entry: entry[0]
+                )
+                index = lambda i: i + sum(1 for (v, side, _), _ in extra if v < i or (v == i and side < 0))
                 halves_middle = [index(n // 2)] if (not wing.symmetric and may_have_two_halves) else []
                 if extra:
-                    u = u_0 = onp.sort(onp.concatenate([u_0, [u_0[v] for v, _, _ in extra]]))
+                    u = u_0 = onp.sort(onp.concatenate([u_0, [u_0[v] for (v, _, _), _ in extra]]))
                     middle_u_0 = (u_0[1:] + u_0[:-1]) / 2
-                    moves = {index(v): x for v, x in moves.items()} | {index(v) + side: x for v, side, x in extra}
+                    moves = {index(v): x for v, x in moves.items()} | {index(v) + side * rank: x for (v, side, rank), x in extra}
                     n = n + len(extra)
                 u = _stretched(u, moves, [0, n] + halves_middle)
             middle_u = (u[1:] + u[:-1]) / 2
@@ -1743,12 +1746,12 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
     stayed near the collocation points, which gave the near-singular loads of a fin without a vertex: twin fins 0.62 and
     -0.58 off the middle of a tail moved Cn by 5.3% with the order, and CL turned negative at one
     place of one of them). Twin fins drawn as two wings on a symmetric tail are mirror images, at one place on its right side,
-    and share its vertex exactly, as before. Two T's together (and no more) on today's panels also have a vertex each
-    (`pair` in `layouts_at`): one more vertex, so that the panel between them is narrow, by the weight of a narrow
-    panel's own equation, and the shared vertex by the rest. With only the shared vertex, between both roots, the tail's
+    and share its vertex exactly, as before. T's together on today's panels also have a vertex each (`pair` in
+    `layouts_at`): one more vertex per T, so that the panel between two neighbours is narrow, by the weight of a narrow
+    panel's own equation, and their shared vertex by the rest. With only the shared vertex, between both roots, the tail's
     jump there stayed next to each fin's lowest collocation points: twin fins at -0.6 and 0.6 + d lost 11% of CL from
     d = 0 to 0.12, where a converged vortex lattice gains 5% (the fin nearer the tip is more of an end plate); now +5%.
-    Clusters of three or more, and split panels, keep the shared vertex. The split panels of a wing that folds (a vertex
+    Split panels keep the shared vertex. The split panels of a wing that folds (a vertex
     at every cross-section) get the same, in the section of the T, with the section's own spacing. Without values (a bare symbol of CasADi, or
     JAX's tracing), an end off the plane of symmetry keeps today's layout.
     """
@@ -1826,14 +1829,16 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
         found = [t for t in found if t.has_weight] or found
 
         def layouts_at(
-            u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple, apart: Array | Scalar | None = None,
-            centre: Array | Scalar | None = None,
+            u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple, spread: SimpleNamespace | None = None,
         ) -> list[tuple[tuple[dict, tuple], Array | Scalar]]:
             """The two layouts of one vertex at u_f (of a T, or of T's together: `own`, their ends), with their shares.
             The ends `ends` (of T's together) move their vortices onto the wing's vertices in both, `own` in the layout
-            without a moved vertex (next to an end of the wing). With `apart` (of two T's together: how many panels
-            apart their two vertices are, s, and `centre`, where their middle is), each layout with a moved vertex also has
-            a version with these two vertices (`pair`), by its weight sigma, and the one vertex by 1 - sigma."""
+            without a moved vertex (next to an end of the wing). With `spread` (of T's together, in the order of their
+            places: `gaps`, how many panels apart each two neighbours' vertices are as of a pair, s; `places(cut)`, where
+            the vertices of the groups that the open cuts between neighbours leave are; `centre` and `span`, the middle
+            and the width of the vertices with every cut open), each layout with a moved vertex also has the versions
+            with these vertices (`pair`), each cut open by its weight sigma and closed by 1 - sigma, all closed being the
+            one vertex."""
             k = hold(
                 lambda u, n=n: min(int(onp.floor(n * float(u))), n - 1),
                 u_f,
@@ -1849,28 +1854,60 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     return {i: [((section, v), u)]}, ends
                 return {i: [(n + v, (1 + u) / 2), (n - v, (1 - u) / 2)] if pn.two_halves else [(v, u)]}, ends
 
-            def pair(v: int, apart: Array | Scalar) -> tuple[tuple[dict, tuple], Array]:
-                # Two T's s panels apart (option (a) of order21): vertex v moves to u - h and one more vertex, next to it,
-                # to u + h, with 2 n h = g s: at the two T's where the guard g, taken at the farther of the two, is 1
-                # (both then lie within 5/6 of the panels between v and the nearer end, and the guard shrinks their
-                # distance before either could pass it). The panel between them is narrow where s is small: it counts
+            def pair(v: int, spread: SimpleNamespace) -> list[tuple[tuple[dict, tuple], Array | Scalar | None]]:
+                # T's together (option (a) of order21 for two; twin26's option (b) for more): vertex v and the rank-th
+                # more next to it ("extra") move to u + o, with o the offsets of the groups' places from their middle
+                # times g: at the T's where the guard g, taken at the farther end of the vertices, is 1 (all then lie
+                # within 5/6 of the panels between v and the nearer end, and the guard shrinks their distances before any
+                # could pass it). The panel between two neighbours is narrow where their gap s is small: each cut counts
                 # by the weight of a narrow panel's own equation (as of the split panels, `_Wake`), sigma = S((log10(g s)
-                # + 4) / 2), 0 below 1e-4 of a panel and 1 above 1e-2, and below, the two vertices are one (`move`), so
-                # that the results are C-infinity as the T's come together or mirror each other (s = 0, where |u_a - u_b|
-                # kinks, sigma is 0 with all its derivatives). Where sigma is 0 the layout keeps a distance of 1e-6 of a
-                # panel, only to stay finite (the guard's term is 0 wherever sigma is not).
+                # + 4) / 2), 0 below 1e-4 of a panel and 1 above 1e-2, independently of the others, and where a cut is
+                # closed both sides are one group (all closed: `move`), so that the results are C-infinity as the T's
+                # come together or mirror each other (s = 0, where |u_a - u_b| kinks, sigma is 0 with all its
+                # derivatives). A group's vertex is no nearer to its neighbour's than s of the cut between them
+                # (`places`), so a narrow panel has at least the width of its weight. Where sigma is 0 a layout keeps a
+                # distance of 1e-6 of a panel, only to stay finite (the guard's term is 0 wherever sigma is not).
+                # Returns each layout with its factor of the cuts' weights (None: 1), the layout None being `move`.
+                centre = spread.centre
                 u = v / n + weight * (1 - _flat_step(6 * np.abs(n * centre - v) / min(v, n - v) - 5)) * (centre - v / n)
                 # (|n u - v| as (|.|^2 + 1/36)^(1/2), C-infinity and an upper bound, rounded within a sixth of a panel as the
                 # moves' own guard: the step need not be flat where u passes v, next to an end with s above 5/3)
-                g = weight * (1 - _flat_step(6 * (((n * centre - v) ** 2 + 1 / 36) ** 0.5 + apart / 2) / min(v, n - v) - 5))
-                gap = g * apart
-                sigma = _flat_step((np.log10(gap + 1e-300) + 4) / 2)
-                h = (gap + 1e-6 * (1 - _flat_step(gap / 1e-4))) / (2 * n)
-                if pn.two_halves:
-                    moves = [(n + v, (1 + u - h) / 2), (("extra", n + v, 1), (1 + u + h) / 2), (n - v, (1 - u + h) / 2), (("extra", n - v, -1), (1 - u - h) / 2)]
-                else:
-                    moves = [(v, u - h), (("extra", v, 1), u + h)]
-                return ({i: moves}, ends), sigma
+                g = weight * (1 - _flat_step(6 * (((n * centre - v) ** 2 + 1 / 36) ** 0.5 + spread.span / 2) / min(v, n - v) - 5))
+                # (Structure: whether each sigma is 0 or 1 at the values, held in an optimization: mirror-image twin fins,
+                # or fins more than 1/100 of a panel apart, build only one state of that cut)
+                states: list[list[tuple[bool, Array | Scalar | None]]] = []
+                for apart in spread.gaps:
+                    sigma = _flat_step((np.log10(g * apart + 1e-300) + 4) / 2)
+                    if _is_zero_here(sigma):
+                        states.append([(False, None)])
+                    elif _is_zero_here(1 - sigma):
+                        states.append([(True, None)])
+                    else:
+                        states.append([(False, 1 - sigma), (True, sigma)])
+                out: list[tuple[tuple[dict, tuple], Array | Scalar | None]] = []
+                for state in itertools.product(*states):
+                    factor = None
+                    for _, f in state:
+                        if f is not None:
+                            factor = f if factor is None else factor * f
+                    cut = tuple(is_open for is_open, _ in state)
+                    if not any(cut):
+                        out.append((move(v), factor))
+                        continue
+                    places = spread.places(cut)
+                    gaps = [g * (n * np.abs(b - a)) for a, b in zip(places[:-1], places[1:])]
+                    gaps = [gap + 1e-6 * (1 - _flat_step(gap / 1e-4)) for gap in gaps]
+                    offsets = [(sum(gaps[:r]) - sum(gaps[r:])) / (2 * n) for r in range(len(places))]
+                    if not all(cut):  # (From the middle of these vertices to the centre, that of all cuts open)
+                        shift = g * ((places[0] + places[-1]) / 2 - centre)
+                        offsets = [shift + o for o in offsets]
+                    if pn.two_halves:
+                        moves = [(n + v, (1 + u + offsets[0]) / 2)] + [(("extra", n + v, 1, r), (1 + u + o) / 2) for r, o in enumerate(offsets) if r]
+                        moves += [(n - v, (1 - u - offsets[0]) / 2)] + [(("extra", n - v, -1, r), (1 - u - o) / 2) for r, o in enumerate(offsets) if r]
+                    else:
+                        moves = [(v, u + offsets[0])] + [(("extra", v, 1, r), u + o) for r, o in enumerate(offsets) if r]
+                    out.append((({i: moves}, ends), factor))
+                return out
 
             alone = ({}, own)
             if k == 0:
@@ -1885,18 +1922,10 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 if v is None:
                     out.append((alone, share))
                     continue
-                if apart is None or split:
+                if spread is None or split:
                     out.append((move(v), share))
                     continue
-                two, sigma = pair(v, apart)
-                # (Structure: whether sigma is 0 or 1 at the values, held in an optimization: mirror-image twin fins, or
-                # two fins more than 1/100 of a panel apart, build only one of the two)
-                if _is_zero_here(sigma):
-                    out.append((move(v), share))
-                elif _is_zero_here(1 - sigma):
-                    out.append((two, share))
-                else:
-                    out += [(move(v), share * (1 - sigma)), (two, share * sigma)]
+                out += [(layout, share if factor is None else share * factor) for layout, factor in pair(v, spread)]
             return out
 
         # The T's that lie within a panel or two of each other in the same part (today's panels, or one section of
@@ -1926,77 +1955,153 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     together.append((f, g))
                 elif kind == 0.5:
                     apart.append((f, g, _flat_step(s_ab - 2)))
-        partitions: dict = {}
-        for bits in itertools.product((False, True), repeat=len(apart)):
-            share, joined = 1.0, list(together)
-            for is_apart, (a, b, c) in zip(bits, apart):
-                share = share * (c if is_apart else 1 - c)
-                if not is_apart:
-                    joined.append((a, b))
-            if are_known_to_be_equal(share, 0.0):
+        # A T with two or more others that it may share a vertex with (its mates: together or between) is present by
+        # p = w / (w + (1 - w) M), with w its T weight and M the chance that two or more of its mates have theirs (as if
+        # independent), and else left out of the clusters (its vortex still moved onto the wing's vertices, by its T
+        # weight): p is 0 where w is (with weight in two or more mates), so that as its end leaves the wing, it neither
+        # takes a vertex nor joins two others into one cluster (which by the pairs' weights alone it did: three fins
+        # jumped where one lifted off), and 1 where w is, or where at most one mate has weight (two T's then become one
+        # T's layout by their pull, below). A T with one mate or none is always present.
+        mates: list[list[Scalar]] = [[] for _ in found]
+        for f, g in together + [(a, b) for a, b, _ in apart]:
+            mates[f].append(found[g].weight)
+            mates[g].append(found[f].weight)
+        presence = []
+        for t, of_mates in zip(found, mates):
+            if len(of_mates) < 2:
+                presence.append([(True, None)])
                 continue
-            root = list(range(len(found)))
-            for a, b in joined:
-                while root[a] != a:
-                    a = root[a]
-                while root[b] != b:
-                    b = root[b]
-                root[max(a, b)] = min(a, b)
-            components: dict = {}
-            for a in range(len(found)):
-                r = a
-                while root[r] != r:
-                    r = root[r]
-                components.setdefault(r, []).append(a)
-            key = tuple(tuple(c) for c in components.values())
-            partitions[key] = share if key not in partitions else partitions[key] + share
+            none, one = 1.0, 0.0
+            for r, w in enumerate(of_mates):
+                none, others = none * (1 - w), w
+                for q, o in enumerate(of_mates):
+                    others = others if q == r else others * (1 - o)
+                one = one + others
+            both = t.weight + (1 - t.weight) * (1 - none - one)
+            p = t.weight / np.where(both > 0, both, 1.0)
+            presence.append([(True, None)] if _is_zero_here(1 - p) else [(True, p), (False, 1 - p)])
+        partitions: dict = {}
+        for state in itertools.product(*presence):
+            present = [is_present for is_present, _ in state]
+            for bits in itertools.product((False, True), repeat=len(apart)):
+                share, joined = 1.0, [(a, b) for a, b in together if present[a] and present[b]]
+                for _, f in state:
+                    share = share if f is None else share * f
+                for is_apart, (a, b, c) in zip(bits, apart):
+                    if not (present[a] and present[b]):
+                        if is_apart:  # (A pair with a T left out: one state, by weight 1)
+                            share = 0.0
+                        continue
+                    share = share * (c if is_apart else 1 - c)
+                    if not is_apart:
+                        joined.append((a, b))
+                if are_known_to_be_equal(share, 0.0):
+                    continue
+                root = list(range(len(found)))
+                for a, b in joined:
+                    while root[a] != a:
+                        a = root[a]
+                    while root[b] != b:
+                        b = root[b]
+                    root[max(a, b)] = min(a, b)
+                components: dict = {}
+                for a in range(len(found)):
+                    r = a
+                    while root[r] != r:
+                        r = root[r]
+                    if present[a]:
+                        components.setdefault(r, []).append(a)
+                key = (tuple(tuple(c) for c in components.values()), tuple(a for a in range(len(found)) if not present[a]))
+                partitions[key] = share if key not in partitions else partitions[key] + share
         alternatives = []
-        for key, share in partitions.items():
-            combined = [({}, (), share)]
+        for (key, left_out), share in partitions.items():
+            combined = [({}, tuple((*found[a].end, None) for a in left_out), share)]
             for members in key:
                 ts = [found[a] for a in members]
-                apart_c = centre = None
+                own = tuple((*t.end, None) for t in ts)
+                spread = None
                 if len(ts) == 1:  # (One T: today's layout, exactly)
                     u_c, weight_c, ends = ts[0].u, ts[0].weight, ()
                 else:
                     # As a member's T weight goes to 0 (its end leaving the wing), the cluster's layouts become those of
-                    # the others, value and slope: the shared vertex at the mean by the T weights; of two, the vertex of
-                    # each (`layouts_at`) at its own root where its weight is 1, pulled to the other's as its weight falls
-                    # (by the other's share of the weights, so that both meet at the other's root where one is 0, and the
-                    # narrow panel between them leaves by its weight sigma); and each member's vortex moved onto the
-                    # wing's vertices by the union of the others' weights (where they have none, the vertex is at its own
-                    # place). Each is a C-infinity function of the weights that equals the others' layouts where one is 0,
-                    # and a T's weight is flat to all orders there (`_touching`), so the results are as smooth as where
-                    # that T is dropped, at weight 0 by structure. At weights 1 all is as before. (By the plain mean, the
-                    # shared vertex stayed between both roots until it jumped to the other's root: CY by 0.5%, Cn 1.9%.)
+                    # the others, value and slope. Each member has its own vertex (`layouts_at`), at its own root where
+                    # its weight is 1, the cuts between neighbours in the order of their places each open by the weight
+                    # of the narrow panel there, and the groups that closed cuts leave sharing one vertex at their mean by
+                    # the T weights. A group's place is pulled to its neighbours' by 1 - its union of weights, by their
+                    # shares of the weights; and the gap of a cut is that of its two members as a pair, so that as one
+                    # member's weight falls it is pulled to the other's root, where the cut closes with all its
+                    # derivatives (a member that has two or more mates is left out first, above). Each member's vortex
+                    # moves onto the wing's vertices by the union of the others' weights (where they have none, the
+                    # vertex is at its own place). Each is a C-infinity function of the weights that equals the others'
+                    # layouts where one is 0, and a T's weight is flat to all orders there (`_touching`), so the results
+                    # are as smooth as where that T is dropped, at weight 0 by structure. At weights 1 every member has
+                    # its vertex at its root. (By the plain mean, the shared vertex of two stayed between both roots until
+                    # it jumped to the other's root: CY by 0.5%, Cn 1.9%; three fins kept one shared vertex, and jumped
+                    # by CL 1.2-3.9% and Cl 8-9% where one lifted off.)
                     # (Members known to be at one place, as mirror-image twin fins or fins at a root: that place, for
                     # any weights, also where they have no values, as in `torch.vmap()`)
-                    places = [np.known_value(t.folded) for t in ts]
-                    one_place = all(p is not None and float(p) == float(places[0]) for p in places)
-                    total = sum(t.weight for t in ts)
-                    safe = np.where(total > 0, total, 1.0)  # (No weight: no move, whatever the mean)
-                    if len(ts) == 2:  # (Two: a vertex at each, `layouts_at`)
-                        (f_a, w_a), (f_b, w_b) = [(t.folded, t.weight) for t in ts]
-                        at_a, at_b = (f_a, f_b) if one_place else (
-                            f_a + (1 - w_a) * (w_b / safe) * (f_b - f_a), f_b - (1 - w_b) * (w_a / safe) * (f_b - f_a)
-                        )
-                        apart_c, centre = n * np.abs(at_b - at_a), (at_a + at_b) / 2
-                    u_c = ts[0].folded if one_place else sum(t.weight * t.folded for t in ts) / safe
-                    rest = 1.0
-                    for t in ts:
-                        rest = rest * (1 - t.weight)
+                    def at_one_place(group: list) -> bool:
+                        places = [np.known_value(t.folded) for t in group]
+                        return all(p is not None and float(p) == float(places[0]) for p in places)
+
+                    def mean_of(group: list) -> tuple[Scalar, Scalar]:  # (Its place and union of weights)
+                        if len(group) == 1:
+                            return group[0].folded, group[0].weight
+                        total = sum(t.weight for t in group)
+                        safe = np.where(total > 0, total, 1.0)  # (No weight: no move, whatever the mean)
+                        rest = 1.0
+                        for t in group:
+                            rest = rest * (1 - t.weight)
+                        return group[0].folded if at_one_place(group) else sum(t.weight * t.folded for t in group) / safe, 1 - rest
+
+                    def pulled(f: Scalar, w: Scalar, neighbours: list) -> Scalar:
+                        total = sum([w] + [w_n for _, w_n in neighbours])
+                        safe = np.where(total > 0, total, 1.0)
+                        return f + sum((1 - w) * (w_n / safe) * (f_n - f) for f_n, w_n in neighbours)
+
                     ends = []
                     for t in ts:
                         others = 1.0
                         for o in ts:
                             others = others if o is t else others * (1 - o.weight)
                         ends.append((*t.end, 1 - others))
-                    weight_c, ends = 1 - rest, tuple(ends)
-                own = tuple((*t.end, None) for t in ts)
+                    ends = tuple(ends)
+                    u_c, weight_c = mean_of(ts)
+                    order = None if split else list(range(len(ts)))  # (Split panels: one shared vertex)
+                    if len(ts) > 2 and not split:  # (The order of their places, held; without values, one shared vertex)
+                        order = hold(
+                            lambda *f: None if np.library_of(f) is not None else [int(r) for r in onp.argsort([float(x) for x in f], kind="stable")],
+                            *[t.folded for t in ts],
+                            message="the order of T's together on a wing in AeroBuildup's wake",
+                        )
+                    if order is not None:
+                        group = [ts[r] for r in order]
+                        one_place = at_one_place(group)
+                        gaps = []
+                        for a, b in zip(group[:-1], group[1:]):
+                            if one_place or at_one_place([a, b]):
+                                gaps.append(n * np.abs(b.folded - a.folded))
+                            else:
+                                gaps.append(n * np.abs(pulled(b.folded, b.weight, [(a.folded, a.weight)]) - pulled(a.folded, a.weight, [(b.folded, b.weight)])))
+
+                        def places(cut: tuple, group=group, one_place=one_place) -> list:
+                            parts, start = [], 0
+                            for r, is_open in enumerate(cut):
+                                if is_open:
+                                    parts.append(mean_of(group[start : r + 1]))
+                                    start = r + 1
+                            parts.append(mean_of(group[start:]))
+                            if one_place:
+                                return [f for f, _ in parts]
+                            return [pulled(f, w, parts[max(r - 1, 0) : r] + parts[r + 1 : r + 2]) for r, (f, w) in enumerate(parts)]
+
+                        every = places((True,) * len(gaps))
+                        centre = (every[0] + every[-1]) / 2  # (The middle of the vertices with every cut open)
+                        spread = SimpleNamespace(gaps=gaps, places=places, centre=centre, span=n * np.abs(every[-1] - every[0]))
                 combined = [
                     ({**moves, **{w: moves.get(w, []) + v for w, v in layout[0].items()}}, vortices + layout[1], weight * part)
                     for moves, vortices, weight in combined
-                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, apart_c, centre)
+                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, spread)
                     if not are_known_to_be_equal(part, 0.0)
                 ]
             alternatives += combined

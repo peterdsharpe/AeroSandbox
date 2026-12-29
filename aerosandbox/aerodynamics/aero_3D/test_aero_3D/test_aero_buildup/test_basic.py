@@ -3689,14 +3689,20 @@ def test_twin_fins_off_the_mirror_take_the_trend_of_a_vortex_lattice():
     assert far["Cl"] < near["Cl"]
 
 
-def test_close_fins_on_a_tail_do_not_jump_where_one_lifts_off():
+@pytest.mark.parametrize(
+    "ys, lifting",
+    [((0.40, 0.55), 1), ((-0.5, 0.1, 0.55), 0), ((-0.5, 0.1, 0.55), 1), ((-0.5, 0.1, 0.55), 2)],
+    ids=["two fins", "three fins, -0.5 lifting", "three fins, 0.1 lifting", "three fins, 0.55 lifting"],
+)
+def test_close_fins_on_a_tail_do_not_jump_where_one_lifts_off(ys, lifting):
     """
-    Fins at 0.40 and 0.55 of a tail's semi-span, within two panels of each other, so that they share the tail's vertices
-    (`trefftz_wake._tee_layouts`); the second fin's root rises off the tail through the end of its T's weight (at z
-    about 0.01975 of the chord), where its T is dropped by structure. A one-sided scan of steps h = 2.5e-5 of the chord
-    across that end: no step exceeds 0.1 h / c, a slope far above the one there. Before, the shared vertex stayed at the
-    plain mean of both roots until it jumped to the first fin's root there: CY by 3.4e-4 (0.5%), CL by 1.3e-4 and Cn by
-    4.4e-6 (1.9%), in any step that crossed it.
+    Fins within two or three panels of each other on a tail's semi-span, so that they share the tail's vertices
+    (`trefftz_wake._tee_layouts`); one fin's root rises off the tail through the end of its T's weight (at z about
+    0.01975 of the chord), where its T is dropped by structure. A one-sided scan of steps h = 2.5e-5 of the chord across
+    that end: no step exceeds 0.1 h / c, a slope far above the one there. Before, the shared vertex of two fins at 0.40
+    and 0.55 stayed at the plain mean of both roots until it jumped to the first fin's root there: CY by 3.4e-4 (0.5%),
+    CL by 1.3e-4 and Cn by 4.4e-6 (1.9%), in any step that crossed it; and three fins at -0.5, 0.1 and 0.55 (one
+    cluster) kept one shared vertex until one lifted off, where the two left took a vertex each: CL by 1.2-3.9%.
     """
     airfoil = asb.Airfoil("naca0010")
     op = asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=4)
@@ -3708,7 +3714,12 @@ def test_close_fins_on_a_tail_do_not_jump_where_one_lifts_off():
 
     h = 2.5e-5
     results = [
-        asb.AeroBuildup(asb.Airplane(wings=[tail, fin(0.40, 0.0), fin(0.55, z * chord)], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=chord, b_ref=2.0), op).run()
+        asb.AeroBuildup(
+            asb.Airplane(
+                wings=[tail, *[fin(y, z * chord if i == lifting else 0.0) for i, y in enumerate(ys)]], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=chord, b_ref=2.0
+            ),
+            op,
+        ).run()
         for z in 0.0197 + h * np.arange(6)
     ]
     for key in ("CL", "CY", "Cn"):
