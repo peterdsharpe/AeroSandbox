@@ -676,28 +676,53 @@ STOCK_ENDS_CASES = ["V-tail", "polyhedral", "winglet", "ribs at 5 degrees"]
 def test_structure_stock_ends_on_the_end_planes(case):
     """
     Caps, webs, edge stock and spars, cut at their bays' end planes, never cross the plane of symmetry into their mirror
-    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m; but where
-    a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink), by up to its slant (`_slant()`),
-    the known limit until its slanted slice is fitted.
+    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m, also
+    where a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink): each is fitted by its
+    slanted slice there (with its square section fitted instead, the V-tail's trailing edge reached 0.28 mm out).
     """
-    from aerosandbox.manufacturing.wing_structure import _slant
-
     airplane = _stock_ends_case(case)
     placed = airplane.wings[0]
     kinds = ("spar_cap", "shear_web", "leading_edge", "trailing_edge", "spar")
     volumes = [v for v in airplane.volumes if v.group in kinds]
     assert {v.group for v in volumes} == set(kinds)
-    slanted = []
     for volume in volumes:
-        outside = _worst_outside(placed, volume)
-        if case in ("V-tail", "winglet") and volume.group != "shear_web":
-            assert outside <= 1e-5 + _slant(volume.shape, str(volume.group)), volume.name
-            slanted.append(outside)
-        else:
-            assert outside <= 1e-5, volume.name
+        assert _worst_outside(placed, volume) <= 1e-5, volume.name
         y = volume.mesh()[0][:, 1]
         assert (y.max() <= 1e-12) if volume._mirrored else (y.min() >= -1e-12), volume.name
-    assert not slanted or max(slanted) > 1e-4  # Today's limit (0.1 to 0.5 mm): a fit of the slanted slice shows here
+
+
+def test_structure_fit_of_slanted_slices_settles_in_few_rounds(monkeypatch):
+    """
+    Each piece's centers are a fixed point of fitting them to its slices, which contracts by about size / (length
+    cos^2): on a V-tail at 35 degrees and a winglet, it settles to 1e-9 m within 5 rounds (with 1 round, it raises).
+    A straight, unswept wing's pieces are square to their planes, and keep the square fit, bit for bit.
+    """
+    from aerosandbox.manufacturing import wing_structure as ws
+
+    for case in ("V-tail", "winglet"):
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 5)
+        assert _stock_ends_case(case).volumes
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 1)
+        with pytest.raises(RuntimeError, match="did not settle"):
+            _stock_ends_case(case).volumes
+    monkeypatch.undo()
+
+    def straight():
+        wing = _wing(asb.Airfoil("naca2412"))
+        wing.parts = [mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+            mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE),
+        ])]  # fmt: skip
+        return [(v.name, v.mesh()[0]) for v in asb.Airplane(parts=[wing]).volumes]
+
+    fitted = straight()
+    monkeypatch.setattr(_Build, "_fitted", lambda self, fractions, ups, place: onp.array(
+        [self.station(f).to_3d(place(self.station(f), f, None)) for f in fractions]
+    ))  # fmt: skip
+    square = straight()
+    assert [name for name, _ in fitted] == [name for name, _ in square]
+    assert all(onp.array_equal(a, b) for (_, a), (_, b) in zip(fitted, square))
 
 
 @pytest.mark.parametrize("case", STOCK_ENDS_CASES)

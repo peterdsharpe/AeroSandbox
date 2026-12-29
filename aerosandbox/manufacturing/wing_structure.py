@@ -45,6 +45,8 @@ _SAME_FRACTION = 1e-9  # Span fractions closer than this are one station (roundi
 _REPEATED = 1e-9  # Points of a rib's outline closer than this [m] are one (judged: far below any size of a part)
 _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a rib, which give the skin's rulings there
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
+_SLICE_TOLERANCE = 1e-9  # [m] A piece's centers are fitted to its slanted slices when a refit moves none by more
+_SLICE_ROUNDS = 10  # The most rounds of that fit (each contracts by about size / (length cos^2): 0.03 to 0.05)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 _HOLE_POINTS = 32  # Points of a round hole's polygon, which contains the circle
 _PLANK_ALLOWANCE = 2e-3  # [m] Planks of a cover are this much narrower than their sheets: 1 mm at each edge, for the
@@ -440,35 +442,20 @@ def _vertical_extent(polygon, u: float) -> tuple[float, float] | None:
     return float(v[1]), float(v[3])
 
 
-def _slant(sweep, kind: str) -> float:
+def _slice(st: "_Station", along: onp.ndarray, up: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:
     """
-    How far a `Sweep` of this kind ("spar_cap", "leading_edge", "trailing_edge", "spar") may reach out of the surface at
-    a cut end [m], because its place is fitted in each station's plane as if the plane cut it square. A plane at an
-    angle cuts a slice stretched and sheared from the square section: with the slopes b (across) and c (up) of the
-    end along the path, the slice of the section's corner (x, y) is x (1, 0, b) + y (0, 1, c) in (across, up, along).
-    - A cap is fitted on the cover with its height stepped 1 / cos in the plane, and its width along the cover: of its
-      slice's corners, only the shear points out of the skin, (w / 2) |b c| / sqrt(1 + c^2), and its height's lean
-      (h / 2) |c|, which bounds what its stepping misses where the cap's path and the skin's rulings differ.
-    - Edge stock is fitted as a w x h rectangle between the covers, so all of its slice's offset from that counts.
-    - A spar's center is fitted: its round slice reaches (d / 2) (sqrt(1 + b^2 + c^2) - 1) farther.
+    The slice that the station's plane cuts from a straight piece along the unit vector `along`, its height along `up`
+    (as `Sweep._frames()` makes its axes): its section's axes (across, up) projected along the piece onto the plane, in
+    (u, v), so that the slice is center + x A + y B over the section's (x, y). The square section where the piece is
+    square to the plane; stretched by 1 / cos and sheared where it is not.
     """
-    pieces = sweep._pieces()
-    out = 0.0
-    for b, c in (pieces[0][3][0], pieces[-1][3][1]):
-        if not isinstance(sweep.section, tuple):
-            out = max(out, sweep.section / 2 * (onp.sqrt(1 + b**2 + c**2) - 1))
-            continue
-        w, h = sweep.section
-        if kind == "spar_cap":
-            out = max(out, w / 2 * abs(b * c) / onp.sqrt(1 + c**2) + h / 2 * abs(c))
-            continue
-        s0, s1 = onp.array([1.0, 0.0, b]), onp.array([0.0, 1.0, c])
-        v = s1 / onp.linalg.norm(s1)
-        u = s0 - (s0 @ v) * v
-        u = u / onp.linalg.norm(u)
-        for x, y in ((w / 2, h / 2), (w / 2, -h / 2)):
-            out = max(out, float(onp.linalg.norm(x * (s0 - u) + y * (s1 - v))))
-    return float(out)
+    up = up / onp.linalg.norm(up)
+    up = up - onp.dot(up, along) * along
+    up = up / onp.linalg.norm(up)
+    across = onp.cross(up, along)
+    slope = onp.dot(along, st.normal)
+    project = lambda v: ((v - onp.dot(v, st.normal) / slope * along) @ st.axes)[[0, 2]]
+    return project(across), project(up)
 
 
 def _rotation_frame(origin, axes):
@@ -694,6 +681,7 @@ class _Build:
         self._centers: dict = {}
         self._web_shapes: list = []  # The web's pieces, once built, which the ribs' slots fit
         self._stock_shapes: dict = {}  # The `Sweep`s of each cap's side, spar and edge stock, which the ribs are cut to
+        self._layers: dict = {}  # Each cap's side's layer's pieces, (from, to, `Sweep`), on which the next and the web sit
         self.hinges = [self._hinge_of(split) for split in self.splits]
 
     def station(self, span_fraction: float, plane=None) -> _Station:
@@ -788,18 +776,26 @@ class _Build:
                 return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e] * st.factor[edge_of[e]]
         raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
 
-    def on_cap(self, st: _Station, side: str, cap: "SparCap", span_fraction: float):
+    def on_cap(self, st: _Station, side: str, cap: "SparCap", span_fraction: float, slice=None):
         """
         `on_cover()` at the cap's x/c, moved in onto the innermost of the covers' insides across the cap's width (its
         `_extent()` along the cover): a cap that straddles a cover's end sits on that cover, leaving a gap of its
-        thickness on the other side.
+        thickness on the other side. With a piece's `slice` (A, B) there (`_slice()`), its width runs along A and its
+        height along B, and the point moves in along B: (point, A, B), A aft; else (point, the tangent, the normal).
         """
         point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
         a, b = cap._extent(span_fraction)
         inward = normal / onp.linalg.norm(normal)
         ring = self._inset_of(st)[0]  # The covers' insides (a step where a cover ends)
         ring = onp.vstack([ring, ring[:1]])
-        along, depth = (ring - point) @ tangent, (ring - point) @ inward
+        if slice is None:
+            across, up, toward = tangent, normal, inward
+            along, depth = (ring - point) @ tangent, (ring - point) @ inward
+        else:  # In the slice's own axes: (ring - point) = along A + depth B
+            across, up = slice
+            across = across if across @ tangent >= 0 else -across
+            toward = up
+            along, depth = onp.linalg.solve(onp.column_stack([across, up]), (ring - point).T)
         found = [depth[(along >= a) & (along <= b)]]
         for s in (a, b):  # Where the insides cross the sides of the cap's strip
             d0, d1 = along[:-1] - s, along[1:] - s
@@ -809,12 +805,54 @@ class _Build:
         depth = onp.concatenate(found)
         near = 2 * sum(_size(c.stock, "thickness") for c in self.covers) * float(onp.max(st.factor))  # This side's
         shift = max(0.0, float(onp.max(depth[onp.abs(depth) <= near], initial=0.0)))
-        return point + inward * shift, tangent, normal
+        return point + toward * shift, across, up
 
-    def _stack_inner(self, st, cap, side, span_fraction):
-        """The point of the stack's inner face at the cap's center (u, v)."""
+    def _stack_inner(self, st, cap, side, span_fraction, thickness: float):
+        """
+        Where a web of this `thickness` meets the stack's inner face at the cap's center (u, v): along the normal from
+        the cap's point on the covers, where the web's end, across its thickness, clears the inner face of the stack's
+        innermost layer there (of a rod's, the center one's), as fitted; the stack's thickness along the normal where
+        that is within `_SLICE_TOLERANCE` (as the caps' square fit).
+        """
         point, _, normal = self.on_cap(st, side, cap, span_fraction)
-        return point + normal * cap.thickness_at(span_fraction)
+        height = cap.thickness_at(span_fraction)
+        k = 0 if cap._rods() else len(cap._present(span_fraction)) - 1
+        half = height / 2 if cap._rods() else _size(cap.layers[k].stock, "thickness") / 2
+        base, toward = st.to_3d(point), st.direction_3d(normal)
+        across = st.direction_3d(onp.array([-normal[1], normal[0]]) / onp.linalg.norm(normal))  # Across the web's line
+        found = []
+        for origin, up, along in self._faces(self._layers[id(cap), side, k], st.span_fraction, half):
+            web = onp.cross(along, toward)  # The web's normal, of a web along the cap
+            side_step = across * thickness / 2 / abs(across @ web / onp.linalg.norm(web))  # To its faces, in the plane
+            found.append(float(((origin - base) @ up + abs(side_step @ up)) / (toward @ up)))
+        reach = max(found, default=height)
+        return point + normal * (height if abs(reach - height) * onp.linalg.norm(normal) <= _SLICE_TOLERANCE else reach)
+
+    @staticmethod
+    def _faces(pieces, span_fraction: float, height: float) -> list:
+        """The planes (a point, the normal, and the piece's direction) `height` along the height of each of the `pieces`
+        (from, to, `Sweep`) that reach this span fraction, from its path."""
+        out = []
+        for start, end, shape in pieces:
+            if start <= span_fraction <= end:
+                _, up, along = shape._frames()[0][2]
+                out.append((shape.path[0] + up * height, up, along))
+        return out
+
+    def _on_layer(self, st: _Station, side: str, cap: "SparCap", f: float, slice, under):
+        """
+        `on_cap()` with a piece's `slice` (A, B), on the layer below instead of the covers: the point moved along B from
+        the cover's point until the slice's outer edge, across the cap's width, clears the inner face of each of its
+        pieces that reach the station (`under`: those pieces, and half their thickness).
+        """
+        point, tangent, _ = self.on_cover(st, side, cap.x_over_c)
+        across, up = slice
+        across = across if across @ tangent >= 0 else -across
+        base, a3, b3 = st.to_3d(point), st.direction_3d(across), st.direction_3d(up)
+        shift = max(
+            float((origin - base - x * a3) @ n / (b3 @ n)) for origin, n, _ in self._faces(under[0], f, under[1]) for x in cap._extent(f)
+        )
+        return point + up * shift, across, up
 
     def _sides(self, cap):
         return ("upper", "lower") if cap.side == "both" else (cap.side,)
@@ -846,29 +884,90 @@ class _Build:
     def _caps(self, groups):
         for c, cap in enumerate(self.caps):
             for side in self._sides(cap):
-                below = 0.0
+                below, under = 0.0, None
                 for k, layer in enumerate(cap.layers):
-                    centers, normals = [], []
-                    for f in self._paths(layer.ends_at):
-                        st = self.station(f)
-                        point, tangent, normal = self.on_cap(st, side, cap, f)
-                        if cap._rods():
-                            d = _size(layer.stock, "diameter")
-                            center = point + tangent * cap._slots()[k] * d + normal * d / 2
-                        else:
-                            center = point + normal * (below + _size(layer.stock, "thickness") / 2)
-                        centers.append(st.to_3d(center))
-                        normals.append(st.direction_3d(normal))
+                    fractions = self._paths(layer.ends_at)
+                    normals = [self.station(f).direction_3d(self.on_cover(self.station(f), side, cap.x_over_c)[2]) for f in fractions]
+                    if cap._rods():  # The layer's center from the point on the cap's place, along its slice's axes
+                        d, slot = _size(layer.stock, "diameter"), cap._slots()[k]
+                        layout = lambda point, across, up, d=d, slot=slot: point + across * slot * d + up * d / 2
+                    else:  # Square: stacked by thickness; fitted: on the layer below's pieces (`_on_layer()`)
+                        height = below + _size(layer.stock, "thickness") / 2
+                        layout = lambda point, across, up, height=height: point + up * height
+                    place = lambda st, f, slices, side=side, cap=cap, layout=layout, under=under, layer=layer: self._cap_center(
+                        st, side, cap, f, slices, layout, under, _size(layer.stock, "thickness") / 2
+                    )
+                    centers = self._fitted(fractions, normals, place)
                     if cap._rods():
                         section = _size(layer.stock, "diameter")
                     else:
                         section = (cap.width if cap.width is not None else _size(layer.stock, "width"), _size(layer.stock, "thickness"))
                         below += _size(layer.stock, "thickness")
-                    ends = [self.station(f).normal for f in self._paths(layer.ends_at)]
-                    for j, shape in enumerate(self._straight_pieces(section, centers, normals, ends)):
+                    ends = [self.station(f).normal for f in fractions]
+                    shapes = self._straight_pieces(section, centers, normals, ends)
+                    spans = [(fractions[j], fractions[j + 1]) for j in range(len(centers) - 1) if onp.any(centers[j + 1] != centers[j])]
+                    self._layers[id(cap), side, k] = [(*span, shape) for span, shape in zip(spans, shapes)]
+                    if not cap._rods():
+                        under = (self._layers[id(cap), side, k], _size(layer.stock, "thickness") / 2)
+                    for j, shape in enumerate(shapes):
                         name = f"spar cap {c + 1} {side} layer {k + 1}.{j + 1}"
                         self._stock_shapes.setdefault((id(cap), side), []).append(shape)
                         groups.setdefault("spar caps", []).append(self.Volume(name=name, shape=shape, stock=layer.stock, group="spar_cap"))
+
+    def _cap_center(self, st: _Station, side: str, cap: "SparCap", f: float, slices, layout, under, half: float) -> onp.ndarray:
+        """
+        A cap's layer's center (u, v) at a station: `layout(point, across, up)` from `on_cap()`, as if the plane cut it
+        square (`slices` None), or fitted to the slices of its pieces that end there: on the covers, or (a strip on
+        one `under` it) on the inner faces of the layer below, half its thickness `half` in. Where two meet (a kink),
+        one center: the mean of each one's own, moved in along their mean height by the least that puts it at or
+        inside each one's own (by its height B).
+        """
+        if slices is None:
+            return layout(*self.on_cap(st, side, cap, f))
+        if under is None:
+            own = [self.on_cap(st, side, cap, f, s) for s in slices]
+            centers = [layout(*o) for o in own]
+        else:
+            own = [self._on_layer(st, side, cap, f, s, under) for s in slices]
+            centers = [point + up * half for point, _, up in own]
+        if len(centers) == 1:
+            return centers[0]
+        middle, up = onp.mean(centers, axis=0), onp.mean([o[2] for o in own], axis=0)
+        move = 0.0
+        for (_, across, height), center in zip(own, centers):
+            behind, per = onp.linalg.solve(onp.column_stack([across, height]), onp.column_stack([middle - center, up]))[1]
+            move = max(move, -float(behind) / float(per))
+        return middle + up * move
+
+    def _fitted(self, fractions, ups, place) -> onp.ndarray:
+        """
+        The centers (k, 3) of a chain of straight pieces through the stations at `fractions`, each piece's height along
+        the mean of its ends' `ups` (as `_straight_pieces()`): each center is `place(station, fraction, slices)` (u, v),
+        fitted to the slices (`_slice()`) of the pieces that end there. As a slice depends on its piece's direction,
+        and that on the centers, a fixed point: from the fit as if the planes cut the pieces square (slices None), each
+        round fits the centers to the slices of the pieces between the last round's; the centers are accepted when a
+        round moves none by more than `_SLICE_TOLERANCE` (so pieces square to their planes keep the square fit), in at
+        most `_SLICE_ROUNDS` rounds, else it raises.
+        """
+        stations = [self.station(f) for f in fractions]
+        centers = onp.array([st.to_3d(place(st, f, None)) for st, f in zip(stations, fractions)])
+        for _ in range(_SLICE_ROUNDS):
+            slices: list[list] = [[] for _ in stations]
+            for j in range(len(stations) - 1):
+                along = centers[j + 1] - centers[j]
+                length = float(onp.linalg.norm(along))
+                if length == 0:  # No piece (as `_straight_pieces()`)
+                    continue
+                for i in (j, j + 1):
+                    slices[i].append(_slice(stations[i], along / length, (ups[j] + ups[j + 1]) / 2))
+            new = onp.array([st.to_3d(place(st, f, s or None)) for st, f, s in zip(stations, fractions, slices)])
+            if onp.max(onp.linalg.norm(new - centers, axis=1)) <= _SLICE_TOLERANCE:
+                return centers
+            centers = new
+        raise RuntimeError(
+            f"The centers of a piece of '{self.wing.name}''s structure (stations {list(fractions)}) did not settle to "
+            f"{_SLICE_TOLERANCE:g} m in {_SLICE_ROUNDS} rounds of fitting its slanted slices."
+        )
 
     @staticmethod
     def _straight_pieces(section, centers, ups, ends) -> list:
@@ -926,8 +1025,8 @@ class _Build:
                 sections, normals = [], []
                 for f in (a, b):
                     st = self.station(f, planes.get(round(f, 12)))
-                    bottom = self._stack_inner(st, cap, "lower", b)
-                    top = self._stack_inner(st, cap, "upper", b)
+                    bottom = self._stack_inner(st, cap, "lower", b, _size(web.stock, "thickness"))
+                    top = self._stack_inner(st, cap, "upper", b, _size(web.stock, "thickness"))
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 shape = FormedSheet(onp.array(sections), _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=normals)
@@ -1007,13 +1106,13 @@ class _Build:
         return self._paths(1.0) if forward else self._bays()
 
     def _edge_centers(self, item, forward: bool) -> onp.ndarray:
-        """The edge stock's path (k, 3), at `_edge_fractions()`."""
+        """The edge stock's path (k, 3), at `_edge_fractions()`, fitted to its slanted slices (`_fitted()`)."""
         key = (id(item), forward)
         if key not in self._centers:
             w, h = _size(item.stock, "width"), _size(item.stock, "thickness")
-            self._centers[key] = onp.array(
-                [self.station(f).to_3d(self._fit(self.station(f), w, h, forward)) for f in self._edge_fractions(forward)]
-            )
+            fractions = self._edge_fractions(forward)
+            ups = [self.station(f).direction_3d([0.0, 1.0]) for f in fractions]
+            self._centers[key] = self._fitted(fractions, ups, lambda st, f, slices: self._fit(st, w, h, forward, slices))
         return self._centers[key]
 
     def _edge_stock(self, groups, moving):
@@ -1034,24 +1133,32 @@ class _Build:
                     self._stock_shapes.setdefault(id(item), []).append(shape)
                     (moving[found[0].name] if found else groups.setdefault(name + " stock", [])).append(volume)
 
-    def _fit(self, st, width, height, forward: bool) -> onp.ndarray:
-        """The center (u, v) of a rectangle as far forward (or aft) as it fits inside the covers, centered between them."""
+    def _fit(self, st, width, height, forward: bool, slices=None) -> onp.ndarray:
+        """
+        The center (u, v) of a rectangle as far forward (or aft) as it fits inside the covers, centered between them; or
+        of the slices (A, B) of the pieces that end there (`_slice()`), x A + y B over the section, all on one center.
+        """
         import shapely
 
         inner = self.inner_polygon(st)
         u_min, _, u_max, _ = inner.bounds
+        corners = onp.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]) * [width / 2, height / 2]
+        half = 0.0 if slices is None else max(abs(A[0]) * width / 2 + abs(B[0]) * height / 2 for A, B in slices)
 
         def rectangle(u):
             front = u if forward else u - width
-            extent = _vertical_extent(inner, front + width / 2)
+            center = front + width / 2 if slices is None else (u + half if forward else u - half)  # Its front (back) at u
+            extent = _vertical_extent(inner, center)
             if extent is None:
                 return None
             middle = sum(extent) / 2
-            return shapely.box(front, middle - height / 2, front + width, middle + height / 2), middle
+            if slices is None:
+                return [shapely.box(front, middle - height / 2, front + width, middle + height / 2)], center, middle
+            return [shapely.Polygon(onp.array([center, middle]) + corners @ onp.stack([A, B])) for A, B in slices], center, middle
 
         def fits(u):
             r = rectangle(u)
-            return r is not None and inner.contains(r[0])
+            return r is not None and all(inner.contains(p) for p in r[0])
 
         inside, outside = (st.chord / 2, u_min) if forward else (st.chord / 2, u_max)
         if not fits(inside):
@@ -1061,8 +1168,7 @@ class _Build:
             inside, outside = (u, outside) if fits(u) else (inside, u)
         r = rectangle(inside)
         assert r is not None
-        front = inside if forward else inside - width
-        return onp.array([front + width / 2, r[1]])
+        return onp.array([r[1], r[2]])
 
     def _edge_center(self, st, item, forward):
         """Where the edge stock's path crosses the rib's plane, in the plane (u, v)."""
@@ -1296,12 +1402,15 @@ class WingStructure(AeroSandboxObject):
     insides meet at a sharp trailing edge, its square end's corners slope x t / 2 to each side of that; across a nose sharper than their offset) lie inside, to 1e-5 m. So do the shear webs,
     whose ends lie in their ribs' mid-planes and the end planes (see `ShearWeb`). The spar caps, edge stock and spars
     are each a `Sweep`, straight in each bay, its ends cut by the bay's end planes (the plane of symmetry at a root where
-    a symmetric wing's halves meet, the tip's, a kink's), so that none crosses the plane of symmetry. Their places,
-    though, are fitted in the stations' planes as if those cut them square: until the slanted slice is fitted, a piece
-    at an angle to its end plane (with dihedral at a symmetric root, at a kink, with sweep) reaches out of the surface
-    by up to what of its slanted slice points out of the skin (`_slant()`: for a cap, the shear of its width and the
-    lean of its height; for edge stock, all of the slice's offset from its fitted rectangle). Within a
-    twisted bay, a `Sweep`'s section is also off by up to half the bay's twist x width / 2.
+    a symmetric wing's halves meet, the tip's, a kink's), so that none crosses the plane of symmetry. Each is placed by
+    the slice that each station's plane cuts from it: its section projected along it onto the plane, stretched by
+    1 / cos and sheared where it meets the plane at an angle (sweep, dihedral at a symmetric root, a kink), and turned
+    by half a twisted bay's twist. A cap's slice sits on the covers (each further layer on the one below it), and edge
+    stock's lies as far forward (aft) as it fits; as a slice depends on its piece's direction, the centers are a fixed
+    point, settled to 1e-9 m (`_fitted()`), and a station where two pieces meet has one center, inside both. So the
+    caps and edge stock lie inside to 1e-5 m, at their stations; between them, a straight piece's edges are chords of
+    the skin (in a twisted bay, that leaves its rulings: below 1e-7 m at 2 degrees). A spar is centered between the
+    covers, its round slice not fitted to them.
 
     Parameters
     ----------
