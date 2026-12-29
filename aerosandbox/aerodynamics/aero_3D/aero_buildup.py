@@ -207,7 +207,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - Wings: lift, profile drag, wave drag and pitching moment of each section, from the airfoil's aerodynamics
       (NeuralFoil) at the local flow angle, Reynolds number and Mach number, corrected for the finite span. Control
-      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates.
+      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates. In rotation, each section's force
+      gets omega . C / |u| along its local flow u, C being its pitching moment: a section in steady rotation gives the
+      air no power through its moment (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI;
+      in thin-airfoil theory a drag of (q c / U) Cm). Without it, turns and loops would get power that no flow pays
+      for. 'D_profile' includes this drag.
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
@@ -1102,8 +1106,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
 
         ##### Compute the force and moment vectors in geometry axes. The drag is aligned with the freestream.
+        M_direction_g = np.cross(L_direction_g, vel_dir_g)
+        # In rotation, the air does no work on a section's moment C (a section in steady rotation gives the air no power:
+        # F . u = omega . C, Lamb's Hydrodynamics ch. VI), so its force has omega . C / |u| along its flow u.
+        D = D + M * dot(of_points(rotation_g), M_direction_g) / speed
         F_g = L[:, None] * L_direction_g + D[:, None] * vel_dir_g
-        M_g = np.cross(xyz, F_g) + M[:, None] * np.cross(L_direction_g, vel_dir_g)
+        M_g = np.cross(xyz, F_g) + M[:, None] * M_direction_g
 
         ##### Compute the induced drag of each strip
         q_infinity = of_points(dynamic_pressure)

@@ -1451,6 +1451,98 @@ def test_rate_derivatives_of_a_tapered_wing():
     assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
+class AirfoilWithMoment(asb.Airfoil):
+    """NeuralFoil's aerodynamics, through an airfoil's own method, as in `AirfoilWithoutMoment`."""
+
+    def get_aero_from_neuralfoil(self, *args, **kwargs):
+        return super().get_aero_from_neuralfoil(*args, **kwargs)
+
+
+class AirfoilWithoutMoment(asb.Airfoil):
+    """NeuralFoil's lift and drag, without its pitching moment."""
+
+    def get_aero_from_neuralfoil(self, *args, **kwargs):
+        aero = super().get_aero_from_neuralfoil(*args, **kwargs)
+        return {**aero, "CM": aero["CM"] * 0}
+
+
+def level_turn(bank_deg, velocity, alpha_deg):
+    """The body rates of a steady, level turn, with the pitch angle at the angle of attack [rad/s]."""
+    rate = 9.81 * np.tand(bank_deg) / velocity
+    return dict(
+        p=-rate * np.sind(alpha_deg),
+        q=rate * np.sind(bank_deg) * np.cosd(alpha_deg),
+        r=rate * np.cosd(bank_deg) * np.cosd(alpha_deg),
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [
+        asb.AeroBuildup,
+        functools.partial(asb.LiftingLine, spanwise_resolution=2),
+        functools.partial(asb.NonlinearLiftingLine, spanwise_resolution=2),
+    ],
+    ids=["AeroBuildup", "LiftingLine", "NonlinearLiftingLine"],
+)
+@pytest.mark.parametrize(
+    "rates",
+    [{}, dict(q=0.5), level_turn(45, velocity=20, alpha_deg=4)],
+    ids=["straight", "loop", "turn"],
+)
+@pytest.mark.parametrize("flap", [10, -10], ids=["cambered", "reflexed"])
+def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
+    """
+    In rotation, the power that the airplane gives the air, D V - omega . M, is the dissipation of the forces on its
+    strips (profile and induced): the air does no work on their pitching moments, as on a section in steady rotation
+    (Lamb, Hydrodynamics, ch. VI). So it is that of the same airplane whose sections have no moment, to rounding.
+
+    This assumes the rate model of these analyses: a section meets the rotation as the flow that it gives at one
+    point (two for the angle of attack of the lifting lines), and its lift and drag don't depend on its moment. In
+    straight flight, the moments change no force, bit for bit.
+    """
+
+    def run(Airfoil):
+        airplane = make_wing_airplane(
+            aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, flap=flap
+        )
+        for xsec in airplane.parts[0].xsecs:
+            xsec.airfoil = Airfoil("naca0012")
+        return Analysis(airplane, op_point).run()
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, **rates)
+    with_moments, without_moments = run(AirfoilWithMoment), run(AirfoilWithoutMoment)
+    # Moments that matter: nose-down with the flap down, nose-up with the flap up (reflex)
+    assert (without_moments["Cm"] - with_moments["Cm"]) * np.sign(flap) > 0.02
+    if not rates:
+        assert np.array_equal(with_moments["F_g"], without_moments["F_g"])
+        return
+
+    rotation_g = np.array([-op_point.p, op_point.q, -op_point.r])
+
+    def power_over_airspeed(aero):  # [N]
+        return aero["D"] - rotation_g @ np.array(aero["M_g"]) / op_point.velocity
+
+    assert power_over_airspeed(with_moments) == pytest.approx(
+        power_over_airspeed(without_moments), rel=1e-9
+    )
+    # That is the power of the lift and drag of the strips, and of their induced drag
+    if Analysis is asb.AeroBuildup:
+        velocity_g = np.array(
+            op_point.convert_axes(-20, 0, 0, from_axes="wind", to_axes="geometry")
+        )
+        power = 0
+        for component in without_moments["wing_aero_components"]:
+            for (force, xyz), D_induced in zip(
+                component.sectional_loads, component.sectional_D_induced
+            ):
+                velocity = velocity_g + np.cross(xyz, rotation_g)  # Of the air there
+                power += force @ velocity + D_induced * velocity_g @ velocity / 20
+        assert power_over_airspeed(with_moments) == pytest.approx(
+            power / op_point.velocity, rel=1e-9
+        )
+
+
 @pytest.mark.parametrize(
     "aspect_ratio, dihedral, op_point, avl",
     [
