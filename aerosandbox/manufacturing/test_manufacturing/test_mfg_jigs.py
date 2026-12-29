@@ -76,8 +76,8 @@ def _bottom(polygon, u) -> float:
 
 
 def _faces_outside(volume, wing, step=0.5e-3) -> onp.ndarray:
-    """The signed distances from the wing's surface of a placed flat part's outline, on both faces, at its corners and
-    every `step` between them."""
+    """How far a placed flat part's outline, on both faces, at its corners and every `step` between them, lies outside
+    the polygon loft (`section_at()` in each face's plane, measured in it): negative inside."""
     t = volume.shape.thickness
     outline = onp.asarray(volume.shape.outline, dtype=float)
     points = []
@@ -85,7 +85,35 @@ def _faces_outside(volume, wing, step=0.5e-3) -> onp.ndarray:
         n = max(int(onp.linalg.norm(b - a) / step), 1)
         points.append(a + onp.linspace(0, 1, n, endpoint=False)[:, None] * (b - a))
     points = onp.concatenate(points)
-    return onp.concatenate([wing.signed_distance(_in_airplane_axes(volume, points, z)) for z in (-t / 2, t / 2)])
+    normal = onp.asarray(volume._axes, dtype=float)[:, 2]
+    out = []
+    for z in (-t / 2, t / 2):
+        xyz = _in_airplane_axes(volume, points, z)
+        polygon, frame = wing.section_at(plane=(xyz[0], normal))
+        pose = frame._pose(None)
+        uv = ((xyz - onp.asarray(pose.xyz)) @ onp.asarray(pose.axes))[:, [0, 2]]
+        section = shapely.Polygon(onp.asarray(polygon.coordinates, dtype=float))
+        apart = shapely.distance(shapely.points(uv), section.exterior)
+        out.append(onp.where(shapely.contains_xy(section, uv[:, 0], uv[:, 1]), -apart, apart))
+    return onp.concatenate(out)
+
+
+def _under_the_sections(volume, wing, fractions) -> onp.ndarray:
+    """How far a placed plate across the span (the dihedral gauge) lies above the polygon loft's lower side, where each
+    face's top edge crosses `section_at(f)` for each f (negative: under it)."""
+    t = volume.shape.thickness
+    out = []
+    for z in (-t / 2, t / 2):
+        face = _in_airplane_axes(volume, volume.shape.outline, z)
+        x = float(face[0, 0])
+        top = face[face[:, 2] > onp.min(face[:, 2]) + 1e-9]
+        top = top[onp.argsort(top[:, 1])]
+        for f in fractions:
+            lower = _lower_side(wing, f)
+            i = int(onp.flatnonzero((lower[:-1, 0] - x) * (lower[1:, 0] - x) <= 0)[0])
+            p = lower[i] + (x - lower[i, 0]) / (lower[i + 1, 0] - lower[i, 0]) * (lower[i + 1] - lower[i])
+            out.append(float(onp.interp(p[1], top[:, 1], top[:, 2])) - p[2])
+    return onp.array(out)
 
 
 def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
@@ -103,9 +131,10 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
         assert onp.min(points[:, 2]) == pytest.approx(DATUM, abs=1e-9)
         # The lower edge of its lower face stands on the board, the cradle leaning with the dihedral
         assert onp.count_nonzero(onp.abs(points[:, 2] - DATUM) < 1e-9) == 2
-        # Nothing of either face inside the wing, every 0.5 mm along its outline (0.001 mm); the cut touches it
+        # Nothing of either face inside the polygon loft (`section_at()` in its plane), every 0.5 mm along its outline,
+        # but by rounding; the cut touches it
         distances = _faces_outside(cradle, wing)
-        assert onp.min(distances) > -1e-6 and onp.min(onp.abs(distances)) < 1e-9
+        assert onp.min(distances) > -1e-12 and onp.min(onp.abs(distances)) < 1e-12
         assert cradle.shape.thickness == PLY.thickness and cradle.stock == PLY
 
     # With a clearance, the cut lies that far below the surface, normal to it in the plate's plane (mitered)
@@ -114,7 +143,7 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
                                   clearance=clearance)  # fmt: skip
     for cradle in jigs.airplane.volumes:
         distances = _faces_outside(cradle, wing)
-        assert 0.98 * clearance < onp.min(distances) < 1.001 * clearance  # 3D: the surface slopes across the plane
+        assert onp.min(distances) == pytest.approx(clearance, rel=1e-9)  # Normal to it, in its plane
 
 
 def test_jigs_gauges_give_the_angle_in_their_plane_and_their_tolerance():
@@ -145,8 +174,8 @@ def test_jigs_gauges_give_the_angle_in_their_plane_and_their_tolerance():
         normal = (-1 if gauge.span_fraction < 0.5 else 1) * axes[:, 1]
         across = (points - origin) @ normal
         assert onp.min(across) == pytest.approx(0, abs=1e-12) and onp.max(across) == pytest.approx(t, abs=1e-12)
-        # Its top edge is the station's lower side (on the spline through the airfoils' points), moved across
-        expected = _lower_side(mfg.jigs._dense(wing), gauge.span_fraction) + t / 2 * normal
+        # Its top edge is the station's lower side, moved across to the gauge's plane
+        expected = _lower_side(wing, gauge.span_fraction) + t / 2 * normal
         assert onp.max(_nearest(expected, _in_airplane_axes(volume, volume.shape.outline))) < 1e-9
 
 
@@ -279,7 +308,7 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     # A rest: as a cradle, cut to the lower surface, not notched over the rails (gone with the tabs)
     for volume in (rest, stand):  # Under the wing, touching it
         distances = _faces_outside(volume, wing)
-        assert onp.min(distances) > -1e-6 and onp.min(onp.abs(distances)) < 1e-9
+        assert onp.min(distances) > -1e-12 and onp.min(onp.abs(distances)) < 1e-12
     # The tip stand: in the last bay's middle, over 30 mm of the chord at 30% (no caps)
     lower = _lower_side(wing, 0.875)
     origin, axes = _plane(wing, 0.875)
@@ -292,8 +321,11 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     assert onp.allclose(onp.sort(points[:, 1]), -onp.sort(points[:, 1])[::-1], rtol=0, atol=1e-15)
     right = gauge.mesh()[0]
     right = right[right[:, 1] >= 0]
-    distances = wing.signed_distance(right)  # On the sections' straight edges: to 0.005 mm
-    assert onp.min(distances) > -5e-6 and onp.min(onp.abs(distances)) < 5e-6
+    # On the polygon loft's sections at its 5 stations, under them between
+    at = _under_the_sections(gauge, wing, onp.linspace(0, 0.25, 5))
+    assert onp.max(at) < 1e-12 and onp.min(onp.abs(at)) < 1e-12
+    between = _under_the_sections(gauge, wing, onp.linspace(0, 0.25, 41))
+    assert onp.max(between) < 1e-8  # 0.00001 mm
     assert onp.max(right[:, 1]) == pytest.approx(_plane(wing, 0.25)[0][1], abs=0.01)  # Out to the first rib
     origin, axes = _plane(wing, 0.0)
     uv = ((_lower_side(wing, 0.0) - origin) @ axes)[:, [0, 2]]
