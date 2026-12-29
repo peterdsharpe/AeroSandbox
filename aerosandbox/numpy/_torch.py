@@ -138,7 +138,8 @@ for _name in _OPERATORS.split():
                     self, other = _promote([self, other])
             elif type(other) is float and self.ndim == 0 and self.dtype != torch.float64 and self.is_floating_point():
                 # Under `torch.func.jacfwd()`, PyTorch takes a float as a tensor of double precision in the derivatives of
-                # a number (a tensor of no axes), which then become double: so it gets the precision of `self`
+                # a number (a tensor of no axes), which then become double: so it gets the precision of `self`. Remove this
+                # once PyTorch fixes https://github.com/pytorch/pytorch/issues/207479
                 other = torch.full((), other, dtype=self.dtype, device=self.device)
             return _apply(_original, [self, other])
 
