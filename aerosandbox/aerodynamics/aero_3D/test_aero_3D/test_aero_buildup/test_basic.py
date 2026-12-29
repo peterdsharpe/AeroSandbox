@@ -267,9 +267,9 @@ def test_box_of_three_wings_in_every_library(library, request):
 
 def test_winglet_past_vertical_where_the_root_crosses_the_plane():
     """
-    A winglet past vertical, a symmetric Wing given from the main wing's tip, joins it by a reversed chain, weighted by
-    how far the main wing's root joins across the plane of symmetry (no gap): the same for a root at y = 0 and at 1e-9 m.
-    (Before, only a root at exactly y = 0 counted: Cl jumped by 1.2e-3 there, about its whole change over +-4% c.)
+    A winglet past vertical, a symmetric Wing given from the main wing's tip, joins it by a reversed chain, by the
+    joint's weight: the same for a root at y = 0 and at 1e-9 m. (Before, only a root at exactly y = 0 counted: Cl jumped
+    by 1.2e-3 there, about its whole change over +-4% c.)
     """
     af = asb.Airfoil("naca0010")
 
@@ -287,6 +287,59 @@ def test_winglet_past_vertical_where_the_root_crosses_the_plane():
     on, off = results(0.0), results(1e-9)
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
         assert float(off[key]) == pytest.approx(float(on[key]), rel=1e-6, abs=1e-9), key
+
+
+def test_winglet_past_vertical_on_a_wing_whose_root_lies_off_the_plane():
+    """
+    A winglet past vertical, as its own symmetric Wing, chains to a main wing whose root lies off the plane of symmetry
+    (on a fuselage's side) as to one whose root joins across it: the airplane has the values of the same geometry drawn
+    as one Wing. (Before, the chain needed the main root on the plane: CL fell 17% below the one Wing's, and Cl 39%.)
+    """
+    af = asb.Airfoil("naca0010")
+    cant = np.radians(150)
+    points, chords = [[0, 0.5, 0], [0, 4, 0], [0.5, 4 + np.cos(cant), np.sin(cant)]], [1.0, 1.0, 0.5]
+    xsecs = lambda: [asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)]
+
+    def results(wings):
+        return asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+
+    one = results([asb.Wing(symmetric=True, xsecs=xsecs())])
+    two = results([asb.Wing(symmetric=True, xsecs=xsecs()[:2]), asb.Wing(symmetric=True, xsecs=xsecs()[1:])])
+    assert float(two["CL"]) == pytest.approx(float(one["CL"]), rel=0.02)
+    assert float(two["Cl"]) == pytest.approx(float(one["Cl"]), rel=0.1)
+
+
+def test_joined_wing_whose_roots_both_lie_off_the_plane_is_finite_where_its_chain_turns():
+    """
+    A joined wing, front and rear wings tip to tip, both roots off the plane of symmetry: the chain starts at the root
+    nearer the plane, by a weight between 1% and 2% of the chord. There, each orientation is a state of its own, blended
+    (`WingStrips.pair_states`). (With the weight in the equations, the wing's own and the chain's aspect ratios were
+    blended, the 3D factor became negative, and its power 0.2 gave NaN: rear root at y 0.4818-0.4837 and near 0.518.)
+    """
+    import math
+
+    af = asb.Airfoil("naca0010")
+
+    def results(y_rear):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=p, chord=1.0, airfoil=af) for p in points])
+            for points in ([[0, 0.5, 0], [0, 4, 0]], [[1.5, y_rear, 1.0], [0, 4, 0]])
+        ]
+        return asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+
+    ends = [float(results(y)["Cm"]) for y in (0.475, 0.495)]  # Each orientation's state alone
+    for y in (0.4818, 0.4825, 0.4837, 0.5181):
+        values = results(y)
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert math.isfinite(float(values[key])), (y, key)
+        if y < 0.49:  # Between the states that it blends
+            assert min(ends) - 0.01 < float(values["Cm"]) < max(ends) + 0.01, y
 
 
 @pytest.mark.parametrize(

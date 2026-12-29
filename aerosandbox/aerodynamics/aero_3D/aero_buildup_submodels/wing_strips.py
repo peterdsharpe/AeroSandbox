@@ -433,8 +433,9 @@ class WingStrips:
         A pair that is partly the halves of one wing (0 < w < 1) is a blend of the states that it may be in, not one model
         with w in its equations: its junction off (two wings, with the weight 1 - the sum of w of the ways that its halves
         may meet, which add up to at most 1) or each way on (one wing), by w. `pair_states` has each state's weight and
-        its weights of the ways ((i, j, whether i starts at the junction), i < j), which `force` sets (`AeroBuildup`
-        analyzes the wings in each state and blends the results). With w in the equations, the split of the loads into
+        its weights of the ways ((i, j, whether i starts at the junction), i < j), and of the orientations of chains tip
+        to tip (("orientation", i, j)), which `force` sets (`AeroBuildup` analyzes the wings in each state and blends the
+        results). With w in the equations, the split of the loads into
         those equal and opposite on both sides, the bridge between the halves (w times the mean of both roots'
         circulation) and the wake's junction were each a mix of both models: a V of two Wings 1.6 % of the chord apart at
         its roots had 19 % more side force than both ends of the band, couple24's fins 50 % more (contact26, pair27).
@@ -559,6 +560,7 @@ class WingStrips:
                         mixed[key][i] = mixed[key][i] + w * (both[key] - wing_properties[i][key])
         # Chains: a symmetric wing j whose root lies on the tip of a symmetric wing i, by the wake's junction weight there:
         # the root is an end only with a gap at the plane of symmetry (`trefftz_wake._junctions`), and it lies on i's tip
+        found = []  # (i, j, w, reverse, the fold weight of the junction)
         for j in range(n):
             if not (chains_possible and rooted_off[j]):
                 continue
@@ -567,29 +569,51 @@ class WingStrips:
             for i in range(n):
                 if i == j or not wings[i].symmetric:
                     continue
-                # j's root on i's tip; or, by how far i's root joins across the plane of symmetry (no gap), j's tip on i's
-                # tip (a symmetric wing that 5.0's rule gives from its tip, such as a winglet past vertical)
-                joined = 1 - root_gaps[i]
+                # j's root on i's tip; or j's tip on i's tip (a symmetric wing that 5.0's rule gives from its tip, such as a
+                # winglet past vertical), by the joint's weight alone
                 # The fold weight of the junction (`trefftz_wake._junction_fold`, on both sides)
                 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
 
                 qc_i, qc_j = wing_properties[i]["quarter_chords"], pj["quarter_chords"]
                 folds = [_junction_fold(qc_i[-2], qc_i[-1], q) for q in (qc_j[1], qc_j[-2])]
                 end_j = pj["quarter_chords"][-1]
-                for w, reverse in (
-                    (gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False),
-                    (0.0 if _is_zero_here(joined) else joined * _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True),
+                found.append((i, j, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False, folds[0]))
+                found.append((i, j, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True, folds[1]))
+        found = [link for link in found if not _is_zero_here(link[2])]
+        into = [[w for _, j, w, reverse, _ in found if j == m and not reverse] for m in range(n)]  # Of each wing's root
+        orientations = []  # Of chains tip to tip whose orientation is partial here: (its key in `force`, its weight)
+        for i, j, w, reverse, fold in found:
+            if reverse and rooted_off[i]:
+                # Tip to tip, where i's root lies off the plane too (a wing on a fuselage's side), the joint is found from
+                # both wings: the chain starts at the root nearer the plane, as `_root_gap` takes a wing's root, by the
+                # junctions' band (`_root_gap_weight`: 0 up to 1% of i's root chord nearer, 1 from 2% on), and only at
+                # roots on no other wing's tip (a wing joined at both ends, as a box's fin, is in no chain: `_add_chains`).
+                # Where that orientation is partial, a state of its own (`pair_states`): the chain's wing of all may be
+                # degenerate (a joined wing folded back to its root), and its aspect ratios blended with the wing's own by
+                # a partial weight gave a negative 3D factor, a NaN of its power 0.2. Without values (`jax.jit()`, a
+                # batch of `vmap`), the weight in the formulas, as there every weight of structure is
+                d, c = wing_properties[j]["root_gap"] - wing_properties[i]["root_gap"], wing_properties[i]["chords"][0]
+                orientation = _smooth_step((d * np.abs(d) / (0.01 * c) ** 2 - 1) / 3)
+                way = ("orientation", i, j)
+                if way in force:
+                    orientation = force[way]
+                elif not (_is_zero_here(orientation) or _is_zero_here(1 - orientation)) and (
+                    np.library_of(orientation) == "unsolved" or not np.is_symbolic(orientation)
                 ):
-                    if _is_zero_here(w):
-                        continue
-                    key = (min(i, j), max(i, j))
-                    pair_weight[key] = pair_weight.get(key, 0.0) + w
-                    chains.append((i, j, w, reverse))
-                    # The spacing of j's panels is that of a section after a fold (as the split panels of the wing of all
-                    # have it, whatever the fold), by w. The plain panels of the wing of all, across the junction, are
-                    # those of `trefftz_wake._joined_plain`.
-                    chained[j] = chained[j] + w
-                    links.append((i, j, w, reverse, folds[reverse]))
+                    orientations.append((way, orientation))
+                w = w * orientation
+                for w_root in into[i] + into[j]:
+                    w = w * (1 - w_root)
+                if _is_zero_here(w):
+                    continue
+            key = (min(i, j), max(i, j))
+            pair_weight[key] = pair_weight.get(key, 0.0) + w
+            chains.append((i, j, w, reverse))
+            # The spacing of j's panels is that of a section after a fold (as the split panels of the wing of all have it,
+            # whatever the fold), by w. The plain panels of the wing of all, across the junction, are those of
+            # `trefftz_wake._joined_plain`.
+            chained[j] = chained[j] + w
+            links.append((i, j, w, reverse, fold))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         # The states (`_states`): of each pair, off or each way on; of several pairs, every combination
         choices = []
@@ -598,6 +622,7 @@ class WingStrips:
             for _, w in ways:
                 off = off - w
             choices.append([(off, {way: 0.0 for way, _ in ways})] + [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways])
+        choices += [[(1 - w, {way: 0.0}), (w, {way: 1.0})] for way, w in orientations]
         states = [(c, {way: w for of_way in options for way, w in of_way.items()}) for c, options in _states(choices)]
         self.pair_states = states
         # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
