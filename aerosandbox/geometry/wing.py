@@ -2091,18 +2091,20 @@ class Wing(AeroSandboxObject):
         twists = stack_attribute(self.xsecs, "twist_deg")
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
+        # The vector from the leading to the trailing edge of each cross-section, in x and z
+        chord_vectors = [
+            [chords[j] * function(twists[j]) for j in range(len(self.xsecs))]
+            for function in (np.cosd, np.sind)
+        ]
         curve = self._curve_of_loft()
         if curve is not None:
             from aerosandbox.geometry._loft import weights
 
             xyz_les = [xsec.xyz_le for xsec in self.xsecs]
-            chord_vectors = [
-                [chords[j] * function(twists[j]) for j in range(len(self.xsecs))]
-                for function in (np.cosd, np.sind)
-            ]
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
+            has_one_airfoil = are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
 
             for s in span_fractions_along_section:
                 if s == 0:
@@ -2121,9 +2123,8 @@ class Wing(AeroSandboxObject):
                     # The surface between two cross-sections is ruled, so the vector from the leading to
                     # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                     chord_x, chord_z = [
-                        chords[i] * function(twists[i]) * a_weight
-                        + chords[i + 1] * function(twists[i + 1]) * b_weight
-                        for function in (np.cosd, np.sind)
+                        values[i] * a_weight + values[i + 1] * b_weight
+                        for values in chord_vectors
                     ]
 
                     xyz_le = xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight
@@ -2131,7 +2132,11 @@ class Wing(AeroSandboxObject):
                         xyz_le = np.array(
                             [xyz_le[0], xsec_a.xyz_le[1], xsec_a.xyz_le[2]]
                         )
-                    airfoil = _get_airfoil_of_loft(xsec_a, xsec_b, s)
+                    airfoil = (
+                        xsec_a.airfoil
+                        if has_one_airfoil
+                        else _get_airfoil_of_loft(xsec_a, xsec_b, s)
+                    )
 
                 new_xsecs.append(
                     WingXSec(
