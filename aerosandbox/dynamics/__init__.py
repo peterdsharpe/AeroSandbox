@@ -11,6 +11,7 @@ from aerosandbox.dynamics.rigid_body import (
     DynamicsRigidBody3DBodyEuler,
 )
 from aerosandbox.dynamics.flight_dynamics import (
+    get_characteristic_polynomials,
     get_linearized_dynamics,
     get_modes,
     Trim,

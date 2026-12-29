@@ -233,6 +233,70 @@ def get_linearized_dynamics(
     }
 
 
+def get_characteristic_polynomials(
+    airplane: Airplane,
+    op_point: OperatingPoint,
+    mass_props: MassProperties,
+    aero: dict[str, float],
+    g: float = 9.81,
+) -> dict[str, np.ndarray]:
+    """
+    Give the characteristic polynomials det(s * I - A) of the matrices of `get_linearized_dynamics()`, whose roots are
+    the eigenvalues that `get_modes()` names: for constraints on the modes in an optimization that hold where modes
+    merge, too.
+
+    The coefficients are sums of products of the entries of the matrices, so they are smooth (C-infinity) functions of
+    the inputs everywhere, and finite. The eigenvalues are not: where two of them merge, their derivatives are
+    infinite, and where the optimizer merges two eigenvalues of different modes, the modes of `get_modes()` are NaN.
+
+    Parameters
+    ----------
+    airplane, op_point, mass_props, aero, g
+        As for `get_modes()`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        "longitudinal" and "lateral": the coefficients [1, a3, a2, a1, a0] of s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0,
+        highest power first as from `np.poly()`, so that `np.polyval(p, s)` gives its value and `np.roots(p)` the
+        eigenvalues [1/sec]. If the inputs are arrays of length N, each has the shape (5, N).
+
+    Notes
+    -----
+    **No real eigenvalue faster than sigma.** p(sigma) is the product of (sigma - eigenvalue) over the four
+    eigenvalues. A complex pair gives |sigma - eigenvalue|^2 > 0, so p(sigma) < 0 exactly where an odd number of real
+    eigenvalues are above sigma. So if at most one of them can be above sigma, p(sigma) >= 0 says that none is. For the
+    lateral modes, this holds while the roll subsidence (and the Dutch roll, if it does not oscillate) stays below
+    sigma, and then p(sigma) >= 0 says that the spiral is below sigma. It stays smooth where the spiral and the roll
+    subsidence merge into a slow oscillation, which it does not see, as no complex pair: constrain the damping of the
+    oscillations with `get_modes()`. Near the spiral's eigenvalue, p(sigma) is about (sigma - spiral) times the roll
+    subsidence's magnitude times the square of the Dutch roll's natural frequency; dividing it by a fixed number of
+    that size scales it. For a spiral that doubles in no less than 20 s:
+
+    >>> aero = asb.AeroBuildup(
+    >>>     airplane=airplane, op_point=op_point, xyz_ref=mass_props.xyz_cg
+    >>> ).run_with_stability_derivatives()
+    >>> polynomials = get_characteristic_polynomials(airplane, op_point, mass_props, aero)
+    >>> spiral_is_slow = np.polyval(polynomials["lateral"], np.log(2) / 20) >= 0
+
+    Likewise, a0 = p(0) < 0 means a real positive eigenvalue, as of an airplane that is statically unstable (in the
+    longitudinal polynomial) or has a spiral that diverges (in the lateral one).
+
+    **All four eigenvalues stable** (Routh and Hurwitz): all have negative real parts if and only if a3 > 0, a1 > 0,
+    a0 > 0, and a3 * a2 * a1 - a1^2 - a3^2 * a0 > 0 (then a2 > 0, too):
+
+    >>> _, a3, a2, a1, a0 = polynomials["longitudinal"]
+    >>> is_stable = [a3 > 0, a1 > 0, a0 > 0, a3 * a2 * a1 - a1**2 - a3**2 * a0 > 0]
+    """
+    return {
+        name: np.stack(np.broadcast_arrays(1.0, *_characteristic_polynomial(A)))
+        for name, A in zip(
+            ("longitudinal", "lateral"),
+            _linearized_dynamics(airplane, op_point, mass_props, aero, g),
+        )
+    }
+
+
 def _characteristic_polynomial(
     A: list[list[Vectorizable]],
 ) -> tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable]:
@@ -331,9 +395,11 @@ def _factor_characteristic_polynomial(
         The coefficients (a3, a2, a1, a0).
     choice : Vectorizable
         Which root of the resolvent cubic, if it has three real ones: 0 for the largest, 1 for the smallest, 2 for the
-        middle one; if it has one, that one, as long as it continues the chosen one (as `_resolvent_roots()` says, while
-        R keeps its sign). A cut is needed somewhere, since the roots of a cubic swap places around a double root; there,
-        where the cubic has one root and R has the other sign, the factors are NaN.
+        middle one. If the cubic has one root, that one, as long as it can continue the chosen one. A cut is needed
+        somewhere, since the roots of the cubic swap places around a triple eigenvalue. For 0 and 1, it is where the
+        complex pair comes near the real axis on the side of the two real eigenvalues where the other choice continues,
+        and there the factors are NaN: for 0, in the circle whose diameter joins the real eigenvalues (where R < 0), and
+        for 1, outside them, where (a - x) * (a - y) > b^2 for the pair a +- b i and the real eigenvalues x and y.
     direction : tuple[Vectorizable, Vectorizable]
         (u_p, u_q): the first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0.
 
@@ -411,12 +477,23 @@ def _factor_characteristic_polynomial(
             for i, r in enumerate(residuals)
         ],
     )
+    # Where the cubic has one root, the factors are a complex pair, a +- b i, and two real eigenvalues, x and y. Where the
+    # pair becomes real outside [x, y], they continue the largest of three roots, and where inside, the smallest. So
+    # the largest is valid but near the axis inside, where s = (a - x) * (a - y) < 0 and b^2 < -s (where R < 0), and
+    # the smallest but near the axis outside, where s > 0 and b^2 < s.
+    first_is_complex = p1**2 / 4 - q1 <= p2**2 / 4 - q2
+    p_c, q_c = np.where(first_is_complex, p1, p2), np.where(first_is_complex, q1, q2)
+    p_r, q_r = np.where(first_is_complex, p2, p1), np.where(first_is_complex, q2, q1)
+    s = p_c**2 / 4 - p_c * p_r / 2 + q_r
+    continues = np.where(
+        choice == 0,
+        R > 0,
+        np.logical_and(choice == 1, np.logical_or(s <= 0, q_c - p_c**2 / 4 >= s)),
+    )
     is_valid = functools.reduce(
         np.logical_and,
         [
-            np.logical_or(  # The root continues the chosen one
-                np.logical_not(has_one), choice == np.where(R > 0, 0, 1)
-            ),
+            np.logical_or(np.logical_not(has_one), continues),
             _gives_real_factors(a, y),
             has_converged,
         ],
@@ -661,6 +738,11 @@ def get_modes(
     are of the same kind as at the solution, such as a statically stable one, or build the
     problem again from a solution (the names are decided when `get_modes()` runs). The solve warns
     if the rules give other names at the solution.
+
+    Where two eigenvalues merge, they are not differentiable (their derivatives are infinite), however
+    they are computed. For a constraint that must hold there too, such as on a spiral that an
+    optimizer may move into another mode, use `get_characteristic_polynomials()`: its coefficients
+    are smooth everywhere, and its docstring shows how to write such constraints with them.
     """
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g
