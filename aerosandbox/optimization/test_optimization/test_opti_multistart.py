@@ -308,3 +308,17 @@ def test_multistart_from_rows_of_records(tmp_path):
     assert all(run["iterations"] <= 1 for run in result.runs)  # Each at its optimum
     with pytest.raises(TypeError, match="Start 1 is of the type DataFrame"):
         opti.solve_multistart(n_starts=0, starts=[table])
+
+
+def test_multistart_reports_a_start_where_the_model_is_nan():
+    """IPOPT can't evaluate the model at this start: the run is failed, with the objective and violation of that point."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.subject_to(np.sqrt(x) >= 0.5)
+    opti.minimize((x - 2) ** 2)
+    result = opti.solve_multistart(n_starts=1, starts=[{x: -1}], verbose=False)
+    good, bad = result.runs
+    assert good["success"] and good["optimum"] == 0 and good["violation"] == 0
+    assert bad["status"] == "Invalid_Number_Detected" and not bad["success"] and bad["optimum"] is None
+    assert bad["objective"] == pytest.approx(9) and bad["violation"] == np.inf
+    assert "Invalid_Number_Detected" in str(result)

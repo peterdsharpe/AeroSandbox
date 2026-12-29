@@ -1804,7 +1804,9 @@ class CasadiEngine(Engine):
             if not (last <= best.tolerance and float(result["f"]) <= best.f):
                 point = [cas.DM(x) for x in best.point]
                 stats["best_iteration"] = best.iteration
-        if "best_iteration" not in stats:  # What was minimized at the point returned, and its largest violation
+        # What was minimized at the point returned, and its largest violation: only where IPOPT evaluated that point, as at an
+        # optimum, or an acceptable one (after a failed evaluation, its numbers are not of the point)
+        if stats["success"] and "best_iteration" not in stats:
             limits = [x if isinstance(x, np.ndarray) else _to_numpy(x).ravel() for x in (lower, upper)]
             g, x = (_to_numpy(result[k]).ravel() for k in ("g", "x"))
             stats["f"], stats["violation"] = float(result["f"]), _Best(0, *limits, self._bounds).violation(g, x)
