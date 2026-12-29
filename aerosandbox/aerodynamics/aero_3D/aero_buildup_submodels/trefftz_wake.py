@@ -1582,8 +1582,8 @@ def _gap_cover(i: int, wings: list[Wing], wing_properties: list[dict]) -> Scalar
 
 def _junctions(
     panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None,
-    apart: list | None = None,
-) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list, list[list[Scalar]]]:
+    apart: list | None = None, tees: dict | None = None,
+) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list, list[list[Scalar]], list]:
     """
     Which wings touch each other (a fin on a tail, a wing drawn as several wings), from the geometry, without branches
     on its values. A wing touches another if one of its ends (the quarter-chord points of its first and last
@@ -1598,7 +1598,12 @@ def _junctions(
     pair (i, j), how far an end of i lies on j between j's ends (a T: a fin on a tail); and the same for each end of i
     (`tee_ends[i][j][m]`, its first and last end; a symmetric wing's root on its right, then on its left side); and the
     weight of each pair before the chains (that the two touch, `edges`), of which `_Wake`'s modes and totals take their
-    states (`_states`).
+    states (`_states`); and the T's partly on here, ((i, j, m), the weight that end m of i touches j).
+
+    A T partly on, its end away from the other wing's ends, is a state of its own, at 0 and at 1 (`WingStrips`, which
+    `tees` sets: (i, j, m) -> 0 or 1): with its
+    weight in the equations, its layouts, loads and junction were each a mix of both models, and a fin lifting off a
+    tail had CD 3.2 times the scan's ends' difference below them, CY and Cn beyond both states (bump32).
 
     `ends_outside` has, for each wing on one side, how far its first and last cross-sections lie outside of the fuselages
     (1 outside, 0 deep inside; None for none). Inside of a fuselage there is neither wing: the fuselage, not the other
@@ -1650,12 +1655,16 @@ def _junctions(
     ]
     for i, j in apart or []:  # A chain's link off in this state (`WingStrips._pair_halves`): j's root is apart from i
         touch[j][i] = [0.0 if is_root else v for v, (_, _, is_root) in zip(touch[j][i], ends[j])]
+    for (i, j, m), v in (tees or {}).items():  # A T on or off in this state
+        touch[i][j][m] = v
     root_touch = [
         union([touch[i][j][m] for j in range(n) for m, (_, _, is_root) in enumerate(ends[i]) if is_root]) for i in range(n)
     ]
     # Of each pair (i, j): how far an end of i lies on j between j's ends (a fin on a tail): there its circulation splits
     # into both sides of j (`_Wake`'s loads that joined wings put on each other). An end on an end (a wing
     # in pieces, a winglet on a tip) goes on into the other as one wing, which the 3D factors hold.
+    off_ends = set()  # (i, j, m) of the ends of i away from j's ends: only a T, no end on an end
+
     def between_ends(i: int, j: int) -> list:
         values = []
         for m, (e, c, _) in enumerate(ends[i]):
@@ -1663,6 +1672,8 @@ def _junctions(
                 values.append(0.0)
                 continue
             on_end = union([_touching(e, c, panels[j], at_its_ends="tips"), gaps[j] * _touching(e, c, panels[j], at_its_ends="roots")])
+            if _is_zero_here(on_end):
+                off_ends.add((i, j, m))
             values.append(touch[i][j][m] * (1 - on_end))
         return values
 
@@ -1673,6 +1684,11 @@ def _junctions(
         tee_ends[i][j] = [v * (1 - w) for v in tee_ends[i][j]]
         tee_ends[j][i] = [v * (1 - w) for v in tee_ends[j][i]]
     tee = [[union(tee_ends[i][j]) for j in range(n)] for i in range(n)]
+    tees_partial = [
+        ((i, j, m), v)
+        for i in range(n) for j in range(n) for m, v in enumerate(touch[i][j])
+        if (i, j, m) in off_ends and _has_values(v) and not (_is_zero_here(v) or _is_zero_here(1 - v) or _is_zero_here(tee_ends[i][j][m]))
+    ]
     # Of each wing, 1 - how far it has an end inside of a fuselage that joins another wing
     outside = []
     for i in range(n):
@@ -1723,7 +1739,7 @@ def _junctions(
     groups = {}
     for i in range(n):
         groups.setdefault(find(i), []).append(i)
-    return list(groups.values()), weights, root_touch, outside, gaps, tee, tee_ends, edges
+    return list(groups.values()), weights, root_touch, outside, gaps, tee, tee_ends, edges, tees_partial
 
 
 # Folds between two sections in the y-z plane up to the first angle keep today's panels (which give such wings as before);
@@ -1980,6 +1996,7 @@ def _joined_plain(
                 [0.0] + [chained[m] for m in rest],
                 [(tuple(remap(m) for m in e[0]), e[1], frozenset(remap(m) for m in e[2]), e[3]) for e in entries if not set(e[0]) & set(members)],
                 [(remap(i), remap(j)) for i, j in (chains[3] if len(chains) > 3 else []) if i not in members and j not in members],
+                {(remap(i), 0 if j in members else remap(j), m): v for (i, j, m), v in (chains[4] if len(chains) > 4 else {}).items() if i not in members},
             ),
         )
         ### Where each strip and panel of the pieces is in J. A member's strips: by section (after the sections of the
@@ -2634,6 +2651,9 @@ class AirplaneWake:
             wings, wing_properties, strips_list, n_per_side, split=False, ends_outside=ends_outside, halves=halves, pairs=pairs,
             chains=chains, find_tees=True,
         )
+        self.tees_partial = plain.tees_partial  # For `WingStrips`, which makes each a state of its own
+        if self.tees_partial:
+            return
         joined = None
         if plain.layouts:
             joined = _tee_blend(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, plain.layouts, folds)
@@ -2828,8 +2848,9 @@ class _Wake:
                     change = cover * (1 - c) * (pn.vertices[root] - pn.middles[2 * k])
                     pn.sheet_b = pn.sheet_b + tall(np.eye(np.shape(pn.sheet_b)[0])[root]) * wide(change)
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
-        self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges = _junctions(
-            panels, ends_outside, half_pairs, chain_list, chains[3] if chains and len(chains) > 3 else None
+        self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges, self.tees_partial = _junctions(
+            panels, ends_outside, half_pairs, chain_list, chains[3] if chains and len(chains) > 3 else None,
+            chains[4] if chains and len(chains) > 4 else None,
         )
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
         # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes

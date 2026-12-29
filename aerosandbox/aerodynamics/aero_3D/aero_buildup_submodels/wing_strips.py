@@ -245,11 +245,22 @@ class WingStrips:
             self.coupling = None  # (And no `wake`)
             self.needs_all_points = self.is_symmetric = False
             return
+        # The T's on or off in this state (`trefftz_wake._junctions`)
+        tees = {way[1:]: w for way, w in (pair_force or {}).items() if way[0] == "tee"}
         self.wake = AirplaneWake(
             wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0],
             pairs=after_wake and after_wake[2],
-            chains=(*(after_wake[3] if after_wake else ([], [0.0] * len(wings), [])), self.chains_apart) if self.chains_apart else after_wake and after_wake[3],
+            chains=(*(after_wake[3] if after_wake else ([], [0.0] * len(wings), [])), self.chains_apart, tees) if self.chains_apart or tees else after_wake and after_wake[3],
         )
+        if self.wake.tees_partial:  # Each T partly on here is a state of its own, at 0 and at 1, by its weight
+            choices = [[(1 - w, {("tee", *key): 0.0}), (w, {("tee", *key): 1.0})] for key, w in self.wake.tees_partial]
+            self.pair_states = [
+                (c, {**(pair_force or {}), **{way: v for of_way in options for way, v in of_way.items()}}) for c, options in _states(choices)
+            ]
+            del self.wake
+            self.coupling = None
+            self.needs_all_points = self.is_symmetric = False
+            return
         if after_wake:
             after_wake[1]()
         self.coupling = None

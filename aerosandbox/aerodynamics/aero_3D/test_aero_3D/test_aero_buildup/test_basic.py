@@ -4901,6 +4901,39 @@ def test_winglet_moved_off_the_tip_lies_between_chained_and_apart():
         assert onp.all(values >= low) and onp.all(values <= high), (dz, values, chained, apart)
 
 
+def test_fin_lifting_off_a_tail_lies_between_on_and_off():
+    """
+    A fin at the middle of a tail, its root lifted off the tail through the T's band (1-2% of its chord): the T is a
+    blend of its two states (`trefftz_wake._junctions`, on and off), so every output goes from the fin on the tail at 1%
+    c to the fin apart at 2% c, between both. (With the T's weight in the wake's equations, CD dipped 2.5e-5 below both
+    at 1.6% c, 1.2 times their difference, and CY and Cn left them by 0.6 and 0.5 times theirs: bump32.)
+    """
+    import numpy as onp
+
+    af = asb.Airfoil("naca0010")
+    xsec = lambda xyz, chord: asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=af)
+
+    def run(z):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[xsec([0, 0, 0], 1.0), xsec([0.1, 4, 0.2], 0.6)]),
+            asb.Wing(symmetric=True, xsecs=[xsec([4, 0, 0.3], 0.5), xsec([4.2, 1.2, 0.3], 0.3)]),
+            asb.Wing(xsecs=[xsec([4, 0, 0.3 + z], 0.5), xsec([4.3, 0, 1.2 + z], 0.3)]),
+        ]
+        r = asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.3, 0, 0], s_ref=6.4, c_ref=0.8, b_ref=8),
+            asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=4),
+        ).run()
+        return onp.array([float(r[k]) for k in ("CD", "CL", "CY", "Cn")])
+
+    on, off = run(0.005), run(0.01)
+    # (Within 5% of their difference: each state also changes a little over the band)
+    margin = 0.05 * onp.abs(off - on)
+    low, high = onp.minimum(on, off) - margin, onp.maximum(on, off) + margin
+    for z in (0.007, 0.0075, 0.008, 0.0085, 0.009):
+        values = run(z)
+        assert onp.all(values >= low) and onp.all(values <= high), (z, values, on, off)
+
+
 def test_wing_end_through_the_plane_of_symmetry_does_not_jump():
     """
     A wing given from tip to tip, one end moved through y = 0: where its weight of two halves (`_two_halves`) is 0, it is
