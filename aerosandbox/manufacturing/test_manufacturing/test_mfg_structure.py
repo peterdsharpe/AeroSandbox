@@ -525,6 +525,55 @@ def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold(mon
                 monkeypatch.undo()
 
 
+def test_structure_film_over_a_dbox_round_a_sharp_nose_lies_on_it(monkeypatch):
+    """
+    A film over a 1/32 in D-box, on a wing washed out by 2 degrees (as the guide's glider), whose quads are not planar: the
+    film's inner face is the D-box's outer face, point for point and triangle for triangle (each face of a
+    `FormedSheet` split along the mid-surface's diagonals), so the two only touch; for sd7037 and e387 at chords of
+    0.08 and 0.15 m. A rib moved 0.05 mm into the D-box, past its departure, is still found.
+    """
+    for airfoil in ("sd7037", "e387"):
+        for chords in ((0.08, 0.056), (0.15, 0.1)):
+            wing = _wing(asb.Airfoil(airfoil), 1.0, chords, twist_deg=-2.0, dihedral=0.03, span=0.75)
+            items = [mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM)]
+            wing.parts = [mfg.WingStructure(items=items)]
+            airplane = asb.Airplane(parts=[wing])
+            volumes = airplane.volumes[::2]
+            film_points, film_triangles = next(v for v in volumes if v.group == "film").mesh()
+            film_set = {tuple(sorted(t)) for t in film_triangles.tolist()}
+            for skin in (v for v in volumes if v.group == "skin"):
+                points, triangles = skin.mesh()
+                k, n, _ = skin.shape.sections.shape
+                outer = (onp.arange(len(points)) % (2 * n)) >= n  # Of the ring at each station: inner face, outer back
+                on_face = triangles[onp.all(outer[triangles], axis=1)]
+                assert len(on_face) == 2 * (k - 1) * (n - 1)
+                gaps = onp.linalg.norm(points[:, None] - film_points[None], axis=-1)
+                nearest = onp.argmin(gaps, axis=1)
+                used = onp.unique(on_face)
+                assert onp.max(gaps[used, nearest[used]]) < 1e-9, (airfoil, chords, skin.name)
+                assert {tuple(sorted(t)) for t in nearest[on_face].tolist()} <= film_set, (airfoil, chords, skin.name)
+            if all(importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")):
+                assert list(mfg.check(airplane)) == [], (airfoil, chords)
+    if not all(importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")):
+        return
+    structure = next(p for p in airplane._placed().parts if hasattr(p, "_placed_volumes"))  # e387 at 0.15 m
+    departure = max(d for (_, r), d in _ruled_departure(structure).items() if r == 2)
+    made = _Build._rib_volume
+
+    def forward(self, st, piece, item, name):
+        volume = made(self, st, piece, item, name)
+        if name != "rib 2":
+            return volume
+        axes = onp.stack([st.axes[:, 0], st.axes[:, 2], -st.axes[:, 1]], axis=1)
+        frame = _rotation_frame(st.origin + (departure + 0.05e-3) * st.axes[:, 2], axes)
+        return asb.Volume(name=name, shape=volume.shape, stock=volume.stock, group="rib", frame=frame)
+
+    monkeypatch.setattr(_Build, "_rib_volume", forward)
+    wing.parts = [mfg.WingStructure(items=items)]
+    found = [f for f in mfg.check(asb.Airplane(parts=[wing])) if f.check == "interference"]
+    assert found and all("rib 2" in f.part for f in found)
+
+
 def test_structure_full_skin_ends_where_its_stations_covers_meet():
     """On a tapered wing, each station's skin ends at that station's meeting point, not at the narrowest's."""
     wing = _wing(asb.Airfoil("naca2412"), chords=(0.25, 0.12))

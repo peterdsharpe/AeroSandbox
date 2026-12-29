@@ -63,7 +63,7 @@ chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)  # Root 
 alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=10)  # [deg]
 half_span = 0.75  # [m]
 
-foil, tail_foil = asb.Airfoil("naca2412"), asb.Airfoil("naca0008")
+foil, tail_foil = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
 aileron = asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)
 wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
     asb.WingXSec(xyz_le=[0, 0, 0], chord=chord, twist_deg=2, airfoil=foil,
