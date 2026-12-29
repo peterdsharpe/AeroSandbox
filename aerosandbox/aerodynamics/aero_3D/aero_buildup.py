@@ -207,7 +207,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - Wings: lift, profile drag, wave drag and pitching moment of each section, from the airfoil's aerodynamics
       (NeuralFoil) at the local flow angle, Reynolds number and Mach number, corrected for the finite span. Control
-      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates.
+      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates. In rotation, each section's force
+      gets omega . C / |u| along its local flow u, C being its pitching moment: a section in steady rotation gives the
+      air no power through its moment (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI;
+      in thin-airfoil theory a drag of (q c / U) Cm). Without it, turns and loops would get power that no flow pays
+      for. 'D_profile' includes this drag, so in rotation it can be negative.
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
@@ -363,7 +367,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             fuselage meets the mean of the field along its axis. So a uniform field gives the same loads as the same
             change of the freestream. The rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)` in the angles and the speed of each strip, but
-            not in its Reynolds number, Mach number and induced drag. The wakes, which give the downwash on the other
+            not in its Reynolds number, Mach number and induced drag, nor in the drag on its moment, which only a rotation
+            of the airplane gives. The wakes, which give the downwash on the other
             wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`.
             The stability derivatives hold the field fixed. Each strip meets the field on its own: the lift that it adds
             to a strip does not spread to the strips beside it, as in `VortexLatticeMethod` and `LiftingLine`, and the
@@ -501,7 +506,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
-            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag
+            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag, and in
+              rotation the drag on the sections' moments (see above), which can make it negative
             - 'D_induced', the induced drag [N]
             - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
             - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
@@ -1102,8 +1108,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
 
         ##### Compute the force and moment vectors in geometry axes. The drag is aligned with the freestream.
+        M_direction_g = np.cross(L_direction_g, vel_dir_g)
+        # In rotation, the air does no work on a section's moment C (a section in steady rotation gives the air no power:
+        # F . u = omega . C, Lamb's Hydrodynamics ch. VI), so its force has omega . C / |u| along its flow u.
+        D = D + M * dot(of_points(rotation_g), M_direction_g) / speed
         F_g = L[:, None] * L_direction_g + D[:, None] * vel_dir_g
-        M_g = np.cross(xyz, F_g) + M[:, None] * np.cross(L_direction_g, vel_dir_g)
+        M_g = np.cross(xyz, F_g) + M[:, None] * M_direction_g
 
         ##### Compute the induced drag of each strip
         q_infinity = of_points(dynamic_pressure)

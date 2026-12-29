@@ -4,6 +4,9 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
+    AirfoilWithoutMoment,
+)
 
 ANALYSES = [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
 
@@ -498,8 +501,8 @@ def uniform(velocity):
 def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
     """
     A uniform `added_velocity` gives the loads of the same change of the freestream, and the field of a rotation those of
-    the rotation rates; also in a batch. (The Mach number is zero, since the vortex lattice takes that of `op_point`.) A
-    field of zero changes nothing, bit for bit.
+    the rotation rates, for sections without moments; also in a batch. (The Mach number is zero, since the vortex lattice
+    takes that of `op_point`.) A field of zero changes nothing, bit for bit.
     """
     airplane = make_airplane()
     fluid = asb.UniformFluid(
@@ -545,6 +548,11 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
         assert in_batch[key][0] == pytest.approx(aero[key], rel=1e-10)
 
+    # Without moments of the sections, whose force in rotation the field does not give (see
+    # `test_section_moments_do_no_work_in_rotation`)
+    for wing in airplane.parts:
+        for xsec in wing.xsecs:
+            xsec.airfoil = AirfoilWithoutMoment(xsec.airfoil.name)
     rates = {"p": 0.3, "q": -0.2, "r": 0.25}
     expected = get_loads(analyze(AnalysisClass, airplane, **state, **rates).run())
     rotation = -np.array([-rates["p"], rates["q"], -rates["r"]])
