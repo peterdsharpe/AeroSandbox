@@ -900,7 +900,7 @@ class _Build:
 
     def on_cap(self, st: _Station, side: str, cap: "SparCap", span_fraction: float, slice=None):
         """
-        `on_cover()` at the cap's x/c, moved in onto the innermost of the covers' insides across the cap's width (its
+        `on_cover()` at the cap's x/c, moved in onto the innermost of its side's covers' insides across the cap's width (its
         `_extent()` along the cover): a cap that straddles a cover's end sits on that cover, leaving a gap of its
         thickness on the other side. With a piece's `slice` (A, B) there (`_slice()`), its width runs along A and its
         height along B, and the point moves in along B: (point, A, B), A aft; else (point, the tangent, the normal).
@@ -908,8 +908,11 @@ class _Build:
         point, tangent, normal = self.on_cover(st, side, cap.x_over_c)
         a, b = cap._extent(span_fraction)
         inward = normal / onp.linalg.norm(normal)
-        ring = self._inset_of(st)[0]  # The covers' insides (a step where a cover ends)
-        ring = onp.vstack([ring, ring[:1]])
+        ring, _, _, sides, _, _, steps = self._inset_of(st)  # The covers' insides (a step where a cover ends)
+        # Of this side only: each of the ring's points (two at a step, as `_offset()` makes them) is its outline's
+        # point's, which is on this side if an edge beside it is
+        mine = ((sides == side) | (onp.roll(sides, 1) == side))[onp.repeat(onp.arange(len(sides)), 1 + onp.asarray(steps, dtype=int))]
+        ring, mine = onp.vstack([ring, ring[:1]]), onp.append(mine, mine[0])
         if slice is None:
             across, up, toward = tangent, normal, inward
             along, depth = (ring - point) @ tangent, (ring - point) @ inward
@@ -918,15 +921,13 @@ class _Build:
             across = across if across @ tangent >= 0 else -across
             toward = up
             along, depth = onp.linalg.solve(onp.column_stack([across, up]), (ring - point).T)
-        found = [depth[(along >= a) & (along <= b)]]
+        found = [depth[mine & (along >= a) & (along <= b)]]
         for s in (a, b):  # Where the insides cross the sides of the cap's strip
             d0, d1 = along[:-1] - s, along[1:] - s
-            crossing = d0 * d1 < 0
+            crossing = (d0 * d1 < 0) & mine[:-1] & mine[1:]
             t = d0[crossing] / (d0[crossing] - d1[crossing])
             found.append(depth[:-1][crossing] + t * (depth[1:][crossing] - depth[:-1][crossing]))
-        depth = onp.concatenate(found)
-        near = 2 * sum(_size(c.stock, "thickness") for c in self.covers) * float(onp.max(st.factor))  # This side's
-        shift = max(0.0, float(onp.max(depth[onp.abs(depth) <= near], initial=0.0)))
+        shift = max(0.0, float(onp.max(onp.concatenate(found), initial=0.0)))
         return point + toward * shift, across, up
 
     def _stack_inner(self, st, cap, side, span_fraction, thickness: float):
