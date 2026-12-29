@@ -613,7 +613,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         overlapping_wings, wings_with_gap = set(), {}
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             sections_of = [  # Of each other wing, once for both ends
-                None
+                []
                 if i == j
                 else _get_sections(other, (1, -1) if wing.symmetric or other.symmetric else (1,))
                 for j, other in enumerate(wings)
