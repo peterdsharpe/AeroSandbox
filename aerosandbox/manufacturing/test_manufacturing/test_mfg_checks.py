@@ -505,9 +505,11 @@ def test_check_measures_a_twisted_hinge_spar_s_thickness(monkeypatch):
     assert all(f.amount < -1e-3 for f in found), found
 
 
-def test_check_a_rib_just_past_a_split_s_end_is_cut_by_its_spars():
-    """An aileron on the outer panel only, and a rib 0.5 mm inboard of its end, into which both spars' ends reach: the
-    spars cut it where they lie in it (it overlapped both by 0.243 mm), so nothing overlaps."""
+def test_check_finds_a_rib_reaching_into_a_split_s_span():
+    """An aileron on the outer panel only, and a rib 0.5 mm inboard of its end, which reaches 0.3 mm into the aileron's
+    span: it is not cut (it would jam the aileron), so `mfg.check()` finds both spars' ends in it, 0.243 mm deep, in
+    both halves; nothing else."""
+    pytest.importorskip("manifold3d")  # Which measures the overlaps
     from aerosandbox.manufacturing.wing_structure import _Build
 
     surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.72)]
@@ -527,8 +529,12 @@ def test_check_a_rib_just_past_a_split_s_end_is_cut_by_its_spars():
     f1 = float(_Build(*make([0, 1]))._bays()[1])
     _, wing = make([0.0, 0.3, f1 - 0.5e-3 / 0.5, 0.8, 1.0])
     airplane = asb.Airplane(parts=[wing])
-    assert {v.name for v in airplane.volumes if v.name.startswith("rib 3")} >= {"rib 3 piece 1", "rib 3 piece 3"}
-    assert list(mfg.check(airplane)) == []
+    found = mfg.check(airplane)
+    assert sorted(f.part for f in found) == [
+        "Aileron false spar 2 (mirror) / rib 3 (mirror)", "Aileron false spar 2 / rib 3",
+        "rib 3 (mirror) / Aileron front spar 2 (mirror)", "rib 3 / Aileron front spar 2",
+    ]  # fmt: skip
+    assert {f.check for f in found} == {"interference"} and all("0.24" in f.what for f in found), found
 
 
 def test_check_finds_a_hinge_spar_moved_by_0_05_mm(monkeypatch):

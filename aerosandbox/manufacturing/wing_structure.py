@@ -331,9 +331,10 @@ class ControlSurfaceSplit(AeroSandboxObject):
     faces are not straight along the span (a twisted bay, a swept hinge), it has sections within the bay, as many as
     keep its straight pieces within 0.25 um of its faces, on the covers' insides, and its thickness in the middle
     between two sections within 0.001 mm of its stock's, which `mfg.check()` measures (across its mesh's triangles, up
-    to 0.4% less on a bay swept 30 degrees and twisted 4). The ribs end at the spar's face where it lies between their faces, so
-    they are shorter by its thickness, and any other rib it meets (one just past the split's end) is cut where it lies
-    in it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
+    to 0.4% less on a bay swept 30 degrees and twisted 4). The ribs end at the spar's face where it lies between their
+    faces, so they are shorter by its thickness. A rib outside the split that reaches into its span (one less than half
+    its thickness past the split's end) is not cut: it would jam the surface, and `mfg.check()` finds it overlapping
+    the spars' ends; move it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
     piece 1"). Their kind is "hinge_spar".
 
     Parameters
@@ -1507,14 +1508,6 @@ class _Build:
                         if body.contains(hole):
                             body = body.difference(hole)
                 found = self._split_at(f)
-                for split in self.splits:  # A spar it meets past its split's end (or of another split) cuts it too
-                    for moves in (False, True):
-                        if found is not None and split is found[0]:
-                            break
-                        lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1) * moves
-                        along = onp.array([lean, 1.0]) / onp.hypot(lean, 1.0) * _GROW  # Along its faces, through the rib
-                        for p in inside((id(split), moves)):
-                            body = body.difference(shapely.MultiPoint(onp.concatenate([p, p + along, p - along])).convex_hull)
                 pieces = [("", p, False) for p in _pieces(body)]
                 if found is not None:
                     spars = [inside((id(found[0]), moves)) for moves in (False, True)]
