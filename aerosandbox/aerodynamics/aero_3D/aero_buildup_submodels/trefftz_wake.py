@@ -855,7 +855,7 @@ _PLATE_X = (1 - onp.cos((onp.arange(N_CHORD) + 0.5) * onp.pi / N_CHORD)) / 2
 _LAGRANGE = onp.linalg.inv(onp.vander(_PLATE_X, N_CHORD, increasing=True).T)
 
 
-def _plate_kernels(X: Array, Y: Array) -> list[tuple[Array, Array, Array]]:
+def _plate_kernels(X: Array, Y: Array) -> tuple[list[tuple[Array, Array, Array]], Array, Array]:
     """
     The 2D field of a flat plate from 0 to 1 (in chords) along the real axis, with Birnbaum's load g(x) =
     (2 / pi) sqrt((1 - x) / x) times x^m, at zeta = X + i Y: I_m = int g x^m / (zeta - x) dx for m = 0, 1, 2, in closed
@@ -1189,7 +1189,7 @@ def _panel_sides(pn: "_WingPanels") -> onp.ndarray:
     return onp.concatenate([onp.ones(k), -onp.ones(k), onp.zeros(pn.n - 2 * k)])
 
 
-def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool | str = False) -> Scalar:
+def _touching(end: Array, chord: Scalar, other: "_WingPanels | SimpleNamespace", at_its_ends: bool | str = False) -> Scalar:
     """
     Whether a wing's end (a quarter-chord point, of a cross-section with this chord) lies on another wing's quarter-chord
     line: 1 within 1% of its chord of that line in the y-z plane and within the mean of both chords along x, 0 beyond
@@ -1198,7 +1198,8 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool
     is C1, also where the nearest point passes one of its ends: the clip below is the projection onto a convex set.) The other wing's bridge is no part of its line. With
     `at_its_ends`, only the other wing's ends count (its first and last cross-sections, and their mirror images); with
     "roots" or "tips", only those of a symmetric wing (all ends of a wing on one side are tips); with "first" or "last",
-    only that end of a wing on one side.
+    only that end of a wing on one side. `other` is a wing's panels, or a line with their `left`, `right`, `chord`,
+    `is_bridge` and `bridge_row` (`aero_buildup._quarter_chord_line`).
     """
     left, right, other_chord, not_bridge = other.left, other.right, other.chord, 1 - other.is_bridge
     if at_its_ends == "tips" and other.bridge_row is None and not all(are_known_to_be_equal(w, 0.0) for w in other.root_weights):
