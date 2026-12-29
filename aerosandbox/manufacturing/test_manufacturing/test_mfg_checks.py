@@ -10,7 +10,7 @@ import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 from aerosandbox.manufacturing.wing_structure import _rotation_frame
 
-pytest.importorskip("shapely")
+shapely = pytest.importorskip("shapely")
 
 BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
 THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
@@ -195,7 +195,50 @@ def test_check_jig_tabs_beside_a_thick_trailing_edge():
     airplane = asb.Airplane(parts=[wing])
     sliver = next(v for v in airplane.volumes if v.name == "Aileron rib 7")
     assert onp.ptp(onp.asarray(sliver.shape.outline)[:, 0]) < 4e-3  # Between the hinge's gap and the strip, no tab
-    assert list(mfg.check(airplane)) == []
+    found = mfg.check(airplane)  # The next one, at the tip, is narrower than its sheet is thick
+    assert sorted((f.part, f.check) for f in found) == [("Aileron rib 8", "can't be cut"), ("Aileron rib 8 (mirror)", "can't be cut")]
+
+
+def test_check_measures_a_sliver_in_a_tab_strip_it_has_no_tab_of():
+    """
+    The guide's glider on naca2412 at a 0.08 m root: the aileron's rib at the tip, a 0.5 mm^2 sliver between the hinge's
+    bevel and the trailing edge's strip, ends ahead of the tab at x/c 0.8, so it has none there, though it lies wholly
+    in that tab's strip, below the mean line. It is measured against the film as it is (the check raised: nothing was
+    left of it without the tab). Narrower than its sheet is thick, it can't be cut.
+    """
+    pytest.importorskip("manifold3d")
+    foil, chord = asb.Airfoil("naca2412"), 0.08
+    flat = mfg.Stock("balsa strip 1.5 x 6 mm", "strip", density=160, thickness=1.5e-3, width=6e-3, sold_as=0.914, grain="length")
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([1], BALSA, tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))), mfg.TrailingEdge(flat),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chord, twist_deg=2, airfoil=foil,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
+        asb.WingXSec(xyz_le=[0.075 * chord, 0.75, 0.03], chord=0.7 * chord, airfoil=foil),
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    sliver = next(v for v in airplane.volumes if v.name == "Aileron rib 1")
+    assert onp.ptp(onp.asarray(sliver.shape.outline)[:, 0]) < 1e-3
+    found = [f for f in mfg.check(airplane) if f.part == "Aileron rib 1"]
+    assert [f.check for f in found] == ["can't be cut"]
+    assert 0 < found[0].amount < 1e3 * BALSA.thickness
+
+
+def test_check_measures_every_piece_a_tab_leaves():
+    """A tab that splits a rib in two takes off only itself: a cover that meets the smaller piece is found."""
+    pytest.importorskip("manifold3d")
+    from aerosandbox.manufacturing.checks import _interference
+
+    rib = asb.Volume(name="rib", shape=asb.Extrusion([(0, 0), (10e-3, 0), (10e-3, 5e-3), (0, 5e-3)], 1.6e-3), stock=BALSA, group="rib")
+    tab = (None, 0.65, shapely.box(6e-3, -1, 7e-3, 1), 6.5e-3)  # Across the rib: a piece of 6 mm and one of 3 mm
+    for at, overlaps in ((8e-3, True), (6.2e-3, False)):  # On the smaller piece, or on the tab
+        square = [(at, 1e-3), (at + 0.5e-3, 1e-3), (at + 0.5e-3, 4e-3), (at, 4e-3)]
+        film = asb.Volume(name="film", shape=asb.Extrusion(square, 1e-2), stock=FILM, group="film")
+        out = []
+        _interference([(rib, "rib"), (film, "film")], out, {"rib": [tab]})
+        assert [f.amount for f in out] == ([pytest.approx(0.5 * 3 * 1.6, rel=1e-4)] if overlaps else [])
 
 
 def test_check_reports_a_mesh_that_is_no_manifold(monkeypatch):
