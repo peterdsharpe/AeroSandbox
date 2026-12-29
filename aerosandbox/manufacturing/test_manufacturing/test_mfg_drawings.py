@@ -542,8 +542,9 @@ def test_three_view_of_a_wing_of_many_sections_keeps_its_scale():
     sheet.close()
     huge = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=10, airfoil=asb.Airfoil("naca0012"))
                                            for y in (0, 300)])  # fmt: skip
-    with pytest.raises(ValueError, match="does not fit on letter at any drafting scale"):
-        huge.draw_three_view(show=False)
+    sheet = huge.draw_three_view(show=False)  # 600 m wide: past the scales of SCALES, never an error
+    assert isinstance(sheet, mfg.Sheet) and int(sheet.scale[2:]) >= 2000 and _inside_border(sheet) == []
+    sheet.close()
 
 
 def test_draw_three_view_has_its_title_block_before_saving():
@@ -703,7 +704,6 @@ def _plank(span: float) -> asb.Airplane:
 def test_units_are_mm_up_to_2_m_and_m_above(span, unit, text):
     """Peter's rule: an airplane of 2 m or less is drawn in mm, a larger one in m, on every sheet and in the data."""
     package = mfg.DrawingPackage(_plank(span), design_id="")
-    assert package.style.units == unit
     view = mfg.ThreeView()
     (sheet,) = package.add(view)
     texts = {t.get_text() for t in sheet.ax.texts}
@@ -789,24 +789,95 @@ def test_a_style_s_colors_take_effect():
         assert not any(default in _fills(s) for s in sheets)
     assert "#654321" in _fills(plan[0])  # The aileron's area, by its name
     package.close()
-    import zlib
-
-    from aerosandbox.manufacturing.outputs.drawings import _LIGHT
-
-    assert mfg.DrawingStyle().color("battery") == _LIGHT[zlib.crc32(b"battery") % len(_LIGHT)]  # The same on every run
+    built_in = set(mfg.DrawingStyle.KIND_COLORS.values())
+    assert mfg.DrawingStyle().color("battery") == "#CC6677"  # By a hash of its name: the same on every run
+    for kind in ["battery", "servo", "motor", "hatch", "tail_boom", "landing_gear", "propeller", "pushrod", "boom"]:
+        assert mfg.DrawingStyle().color(kind) not in built_in, kind  # Never a built-in kind's
     assert mfg.DrawingStyle(colors={"battery": None}).color("battery") is None
 
 
 def test_cut_files_stay_in_mm_without_fills(tmp_path):
-    """Machine files are in mm whatever a drawing's units, with no fills or hatches."""
+    """Machine files are in mm with no fills or hatches, whatever the style of the package's drawings."""
     import ezdxf
 
-    airplane = _plank(2.1)  # Drawn in m
-    assert mfg.DrawingPackage(airplane, design_id="").style.units == "m"
-    sheets = mfg.nest(structured_glider().volumes, BALSA)
+    airplane = structured_glider()
+    style = mfg.DrawingStyle(units="m", colors={"rib": "#123456"}, patterns={"wood": "xx"})
+    package = mfg.DrawingPackage(airplane, design_id="", style=style)
+    ribs = package.add(mfg.PartsAtScale(group="rib"))
+    assert ribs[0].title_block.units.startswith("m,") and "#123456" in _fills(ribs[0])  # The drawings take the style
+    package.close()
+    sheets = mfg.nest(airplane.volumes, BALSA)
     svg = mfg.write_svg(sheets, tmp_path / "ribs.svg").read_text()
     assert re.search(r'<svg [^>]*width="[\d.]+mm" height="[\d.]+mm"', svg)
     assert set(re.findall(r'fill="([^"]*)"', svg)) <= {"none", "#000000"} and "<pattern" not in svg  # Text only
     document = ezdxf.readfile(mfg.write_dxf(sheets, tmp_path / "ribs.dxf"))
     assert document.header["$INSUNITS"] == 4  # mm
     assert not list(document.modelspace().query("HATCH SOLID"))
+
+
+def test_each_sheet_takes_the_units_of_its_own_subject():
+    """Peter (2026-12-29): with "auto", each sheet is in mm or m by its own subject; a table's columns by their values."""
+    airplane = structured_glider()
+    wing = airplane.parts[0]
+    wing.xsecs[1].xyz_le = [0.03, 1.25, 0.03]  # 2.5 m wide; one half, its ribs and sections well under 2 m
+    package = mfg.DrawingPackage(airplane, design_id="")
+    sheets = {name: package.add(source)[0] for name, source in [
+        ("three-view", mfg.ThreeView()), ("plan", mfg.WingPlan("Wing")), ("section", mfg.SectionView("Wing", 0.25)),
+        ("ribs", mfg.PartsAtScale(group="rib")), ("bill", mfg.BillOfMaterialsSheet()),
+        ("masses", mfg.MassTable())]}  # fmt: skip
+    units = {name: sheet.title_block.units.split(",")[0] for name, sheet in sheets.items()}
+    assert units == {"three-view": "m", "plan": "mm", "section": "mm", "ribs": "mm", "bill": "as in the columns",
+                     "masses": "g"}
+    assert sheets["masses"].title_block.units == "g, m"  # The center of gravity: by the airplane
+    texts = " ".join(t.get_text() for t in sheets["bill"].ax.texts)
+    assert re.search(r"AREA mm²\s+THICKNESS mm\s+LENGTH mm", texts)
+    assert " 0.79 " in texts and "0.00079" not in texts  # A skin's thickness, in mm
+    package.close()
+    style = mfg.DrawingStyle(units="m")  # One unit everywhere
+    package = mfg.DrawingPackage(airplane, design_id="", style=style)
+    (section,) = package.add(mfg.SectionView("Wing", 0.25))
+    (bill,) = package.add(mfg.BillOfMaterialsSheet())
+    assert section.title_block.units.startswith("m,")
+    assert "THICKNESS m" in " ".join(t.get_text() for t in bill.ax.texts)
+    package.close()
+
+
+def test_a_subclass_s_defaults_and_materials_take_effect():
+    class Mine(mfg.DrawingStyle):
+        KIND_COLORS = {**mfg.DrawingStyle.KIND_COLORS, "rib": "#010203"}
+        PATTERNS = {**mfg.DrawingStyle.PATTERNS, "wood": "oo"}
+        LINE_WIDTHS = {**mfg.DrawingStyle.LINE_WIDTHS, "heavy": 1.0}
+
+    mine = Mine()
+    balsa, steel = BALSA, mfg.Stock("steel wire 1 mm", "rod", 7850, diameter=1e-3, family="metal")
+    assert (mine.color("rib"), mine.pattern(balsa), mine.lw("heavy")) == ("#010203", "oo", pytest.approx(72 / 25.4))
+    default = mfg.DrawingStyle()
+    assert default.material(steel) == "metal" and default.pattern(steel) not in (default.pattern(balsa), None)
+    assert default.material(CARBON) == "composite" and default.material(mfg.Stock("mine", "sheet", 500)) is None
+    with pytest.raises(ValueError, match="family"):
+        mfg.Stock("ore", "block", 5000, family="rock")
+    package = mfg.DrawingPackage(structured_glider(), design_id="", style=mine)
+    (plan,) = package.add(mfg.WingPlan("Wing"))
+    assert "#010203" in _fills(plan)
+    package.close()
+
+
+def test_three_view_of_a_big_airplane_fits_on_letter_and_lists_equal_values_once():
+    """A 65 m airplane on Letter (the default paper of `draw_three_view()`), its equal dihedrals once."""
+    foil = asb.Airfoil("naca0012")
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[30 + 0.4 * y, y, y * onp.tan(onp.radians(6))], chord=12 - 0.15 * y, airfoil=foil)
+        for y in (0, 8, 16, 24, 32.4)])  # fmt: skip
+    fuselage = asb.Fuselage(name="Fuselage", xsecs=[
+        asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r) for x, r in [(0, 0), (6, 3), (65, 3), (78, 0.5)]])
+    view = mfg.ThreeView(asb.Airplane(name="Big", wings=[wing], fuselages=[fuselage]))
+    sheet = view.draw()  # Letter
+    assert int(sheet.scale[2:]) >= 1000 and _inside_border(sheet) == [] and _overlaps(sheet) == []
+    texts = [t.get_text() for t in sheet.ax.texts]
+    assert "  dihedral 6.00 at all 4 panels" in texts
+    assert texts.count("6.00°") == 1  # One label for the value, the panels' in `dimensions`
+    assert len([d for d in view.dimensions if d.name.startswith("Wing: dihedral")]) == 4
+    title = next(t for t in sheet.ax.texts if t.get_text() == "FRONT VIEW")
+    label = next(t for t in sheet.ax.texts if t.get_text() == "6.00°")
+    assert label.get_position()[1] > title.get_position()[1]  # Not below the view's name
+    sheet.close()

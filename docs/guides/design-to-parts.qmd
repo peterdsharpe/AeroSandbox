@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 An optimization gives a design: a span, chords, an airfoil, a mass. To build it, you need more: the parts at their exact sizes, files for a laser cutter and for CAD, jigs to hold the parts, and drawings that someone can review. `aerosandbox.manufacturing` makes all of these from the same airplane, so they agree with the design and with each other.
 
-This guide takes a small glider, with a built-up balsa wing and an aileron, from its design to its parts and drawings. It needs `pip install "aerosandbox[full]"`, which includes CadQuery, shapely, ezdxf, and manifold3d. Inputs are in SI units, as everywhere in AeroSandbox; files are in mm, and so are the drawings of an airplane of 2 m or less (larger ones are in m).
+This guide takes a small glider, with a built-up balsa wing and an aileron, from its design to its parts and drawings. It needs `pip install "aerosandbox[full]"`, which includes CadQuery, shapely, ezdxf, and manifold3d. Inputs are in SI units, as everywhere in AeroSandbox; files are in mm, and so is each drawing whose subject is 2 m or less at its longest (a larger one is in m).
 
 ## A structure in the wing {#sec-mfg-structure}
 
@@ -33,7 +33,7 @@ thin = mfg.STOCKS["balsa sheet 1/32 in, medium"]  # 0.8 mm, for the D-box and th
 carbon = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
 square = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]  # For the leading edge
 flat = mfg.Stock("balsa strip 1.5 x 6 mm", "strip", density=160, thickness=1.5e-3,
-                 width=6e-3, sold_as=0.914, grain="length")  # Of your own numbers
+                 width=6e-3, sold_as=0.914, grain="length", family="wood")  # Of your own numbers
 film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
 
 stations = np.linspace(0, 1, 12)  # The ribs, as fractions of the half span
