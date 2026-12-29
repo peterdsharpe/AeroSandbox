@@ -222,11 +222,7 @@ def _get_directions(pattern: cas.Sparsity, rows, columns) -> list[int]:
     return directions.tolist()
 
 
-MOVES = set(
-    "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
-    "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
-    "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
-)
+MOVES = u._dispatch.MOVES
 MOVES_AND_JOINS = MOVES | u._dispatch.JOINS
 
 
@@ -1612,6 +1608,8 @@ class CasadiEngine(Engine):
             elif any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
                 if _has_steps_with_one_number(g):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
+            elif not columns:  # No constraints: no Jacobian to choose
+                pass
             else:
                 is_reverse, n_directions = _choose_modes(columns, x, steps)
                 if is_reverse.any():
@@ -1677,6 +1675,7 @@ class CasadiEngine(Engine):
                     linear_solver = "mumps"
                     solver = cas.nlpsol("solver", "ipopt", self._nlp, {**self._options, **limits})
                     result = solver(**arguments)
+                    stats = solver.stats()
         except (SystemError, RuntimeError) as error:
             # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
             cause = error
@@ -1697,7 +1696,7 @@ class CasadiEngine(Engine):
         if self._callback is not None and self._callback.error is not None:
             error, self._callback.error = self._callback.error, None
             raise error
-        stats = {**solver.stats(), "linear_solver": linear_solver}
+        stats = {**stats, "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
         point = [result["x"], result["lam_g"], result["lam_x"]]
@@ -1718,11 +1717,14 @@ class CasadiEngine(Engine):
         return {**_to_values(self.problem.variables, x), **_to_values(self._duals, cas.DM(duals))}
 
     @staticmethod
-    def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:
+    def evaluate(
+        arrays: Sequence[u.Unsolved | np.ndarray], values: Values, kept: dict | None = None
+    ) -> list[np.ndarray]:
         nodes = [x.node if type(x) is u.Unsolved else None for x in arrays]
         in_solve = _block.newest_runs.calls is not None  # Whose runs at the current point a callback reuses
-        key = nodes[0] if in_solve and nodes and None not in nodes else None
-        kept = _evaluators.get(key) if key is not None else None
+        store = _evaluators if in_solve else kept
+        key = nodes[0] if store is not None and nodes and None not in nodes else None
+        kept = store.get(key) if store is not None and key is not None else None
         if kept is not None and [ref() for ref in kept[0]] == nodes:
             _, columns, symbols, refs, function = kept
             inputs = [ref() for ref in refs]
@@ -1737,9 +1739,9 @@ class CasadiEngine(Engine):
                 raise u.NoValueYet(u.NO_VALUE_HERE.format(name))
         if function is None:
             function = cas.Function("evaluate", symbols, columns)
-            if key is not None:
+            if store is not None and key is not None:
                 refs = [weakref.ref(n) for n in inputs]
-                _evaluators[key] = [weakref.ref(n) for n in nodes], columns, symbols, refs, function
+                store[key] = [weakref.ref(n) for n in nodes], columns, symbols, refs, function
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs if node is not None]  # (All, see above)
         results = function.call(points)
         if not in_solve:

@@ -638,6 +638,7 @@ class Opti:
             None  # The `Problem`, until the user adds something to it
         )
         self._wholes = {}  # Its `x`, `g` and others, see `_whole()`
+        self._evaluators = {}  # The engine's functions of the arrays of held choices, see `_changed_held()`
         self._engine = self._engine_settings = (
             None  # Kept, so that solving again does not differentiate again
         )
@@ -1595,7 +1596,7 @@ class Opti:
     def _change_problem(self) -> None:
         self._problem_so_far = self._engine = None
         self._is_solved = False
-        self._wholes = {}
+        self._wholes, self._evaluators = {}, {}
 
     def _whole(self, name: str, arrays: Callable[[], Sequence]) -> Unsolved | np.ndarray:
         """
@@ -2131,8 +2132,10 @@ class Opti:
 
     def _changed_held(self, held: list, sol: "OptiSol") -> list[str]:
         """Say which of these choices that the model holds are other ones at this point."""
+        point = OptiSol(self, sol.values)
+        point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
         try:
-            values = sol._get_numbers([args for _, (_, args, *_) in held])
+            values = point([args for _, (_, args, *_) in held])
         except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
             return []  # Some are of an analysis that the problem does not contain
         return [
@@ -3967,6 +3970,8 @@ class OptiSol:
     A solution to an optimization problem, as produced by `Opti.solve()`.
     """
 
+    _evaluators: dict | None = None  # Where the engine keeps its functions of the arrays evaluated, if anywhere
+
     def __init__(
         self,
         opti: Opti,
@@ -4072,7 +4077,7 @@ class OptiSol:
                 arrays, {**self.values, **self._values_with_derivatives}
             )
         else:
-            values = _get_engine().evaluate(arrays, self.values)
+            values = _get_engine().evaluate(arrays, self.values, self._evaluators)
         return [float(x) if np.is_number(x) and np.ndim(x) == 0 else x for x in values]
 
     def _get_numbers(self, x: Any) -> Any:

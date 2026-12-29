@@ -81,9 +81,12 @@ class Engine:
 
     @staticmethod
     def evaluate(
-        arrays: Sequence[Unsolved | np.ndarray], values: Values
+        arrays: Sequence[Unsolved | np.ndarray], values: Values, kept: dict | None = None
     ) -> list[np.ndarray]:
-        """Return the values of some arrays at a point."""
+        """
+        Return the values of some arrays at a point. An engine may keep what it prepared for these arrays in `kept`, if
+        given, for the next call with them.
+        """
         raise NotImplementedError
 
     @staticmethod

@@ -457,6 +457,9 @@ class _Block(cas.Callback):
             else:
                 (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
             rows = rows[-1] if sparse and rows else slice(None)  # The points with derivatives
+            if not is_values and type(rows) is np.ndarray and rows.size == 0:  # None: all derivatives are 0
+                np.frombuffer(res[0])[:] = 0
+                return 0
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
