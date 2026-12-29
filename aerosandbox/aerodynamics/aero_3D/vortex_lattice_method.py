@@ -612,15 +612,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         wings = self.airplane.wings
         overlapping_wings, wings_with_gap = set(), {}
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
+            sections_of = [  # Of each other wing, once for both ends
+                []
+                if i == j
+                else _get_sections(other, (1, -1) if wing.symmetric or other.symmetric else (1,))
+                for j, other in enumerate(wings)
+            ]
             for end, further, joined in joints:
                 for j, other in enumerate(wings):
                     pair = (min(i, j), max(i, j))
-                    sections = _get_sections(
-                        other, (1, -1) if wing.symmetric or other.symmetric else (1,)
-                    )
+                    sections = sections_of[j]
                     if i == j or np.is_symbolic([end, further, sections, joined]):
                         continue
-                    if min(_get_closeness(x, sections) for x in (end, further)) > 0.5:
+                    closeness = _get_closeness(end, sections)  # The further place only counts where the end is close
+                    if closeness > 0.5 and min(closeness, _get_closeness(further, sections)) > 0.5:
                         overlapping_wings.add(pair)
                     elif joined[j] > 0.5 and joined[i] < 0.5:
                         gaps, ys, zs = _get_gaps(end, sections)
