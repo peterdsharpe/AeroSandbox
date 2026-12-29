@@ -1,5 +1,4 @@
 import functools
-import math
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
@@ -100,14 +99,7 @@ def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -
 
 
 def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
-    """
-    The factor of `_get_solid_core_factor()` for unknowns: one step for the entries that the edge of a core passes at
-    the initial guess, each with inputs of its own, and the others exactly 1 (beyond a core) or 0 (on its axis, or a
-    core of infinite radius); `_NO_CORE` if all are 1. Which entries are which is held (`hold()`), which warns if one
-    of the others is in the edge of a core at the solution.
-    """
-    from aerosandbox.numpy._dispatch import hold
-
+    """The factor of `_get_solid_core_factor()` for unknowns: one step for all entries, each with inputs of its own."""
     distance_squared, scales = np.adopt(distance_squared), [np.adopt(c) for c in scales]  # (Matrices of CasADi, too)
     shape = onp.broadcast_shapes(*map(np.shape, [distance_squared, *scales]))
 
@@ -117,38 +109,8 @@ def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectori
             return x
         return np.ravel(x if np.shape(x) == shape else np.broadcast_to(x, shape))
 
-    inputs = [entries(distance_squared), *map(entries, scales)]
-    n = math.prod(shape)
-    kinds = hold(
-        functools.partial(_kinds_of_entries, n),
-        *inputs,
-        message="which entries lie in the edge of the solid core of a vortex",
-        same=lambda held, new, *_: bool(onp.all((held == 2) | (held == new))),
-    )
-    edge = onp.flatnonzero(kinds == 2)
-    if len(edge) == n:
-        return np.reshape(_solid_core_factor(*inputs), shape)
-    known = onp.where(kinds == 1, 1.0, 0.0)
-    if len(edge) == 0:
-        return _NO_CORE if known.all() else known.reshape(shape)
-    part = _solid_core_factor(*[x if np.ndim(x) == 0 else x[edge] for x in inputs])
-    others = onp.flatnonzero(kinds != 2)
-    order = onp.argsort(onp.concatenate([edge, others]))  # Back to each entry's place
-    return np.reshape(np.concatenate([part, known[others]])[order], shape)
-
-
-def _kinds_of_entries(n: int, distance_squared: Vectorizable, *scales: Vectorizable) -> onp.ndarray:
-    """
-    For each of the n entries of `_get_factor_of_unknowns()`, with q = distance_squared * scale of each radius, as in
-    `_get_jets()`: 1 if some q is beyond its core (>= 1 - `_EDGE`), where the factor is exactly 1; 0 if every q is on
-    the axis of its core (<= `_EDGE`), where it is exactly 0; else 2, in the edge of a core, also for NaN, and for
-    all entries of arrays without values (JAX traces).
-    """
-    if not np.is_number([distance_squared, *scales]):
-        return onp.full(n, 2)
-    q = onp.stack([onp.broadcast_to(onp.multiply(distance_squared, c), (n,)) for c in scales])
-    is_beyond, on_axis = (q >= 1 - _EDGE).any(axis=0), (q <= _EDGE).all(axis=0)
-    return onp.where(is_beyond, 1, onp.where(on_axis & onp.isfinite(q).all(axis=0), 0, 2))
+    factor = _solid_core_factor(entries(distance_squared), *map(entries, scales))
+    return np.reshape(factor, shape)
 
 
 def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
@@ -322,8 +284,6 @@ def _times_solid_core_factor(
     factor = _get_solid_core_factor(distance_squared, radius)
     if factor is not _NO_CORE:
         return values * factor
-    if np.library_of([values]) == "unsolved":  # (Held outside all cores, see `_get_factor_of_unknowns()`)
-        return values
     # The values as they are, in the precision of the product with the formula's factor (as its last step has the
     # integers of `_smooth_step()`, float32 inputs give float64, as everywhere else)
     radii = radius if isinstance(radius, tuple) else (radius,)
