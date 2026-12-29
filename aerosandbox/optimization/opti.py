@@ -208,6 +208,7 @@ class _Input:
     # The next ones are for variables: x = scale * symbol, or x = exp(scale * symbol)
     scale: Unsolved | np.ndarray | float = 1
     is_log: bool = False
+    size: Unsolved | np.ndarray | float = 1  # Its `scale` as given, in the units of x (also if it is log-transformed)
     # Nothing says its size: declared with no `scale`, a guess of 0 and no log transform (`solve(auto_scale=True)`)
     is_free: bool = False
     array: Unsolved | None = None  # x
@@ -371,19 +372,48 @@ def _format_table(rows: Sequence[Sequence[str]], align: str) -> list[str]:
     ]
 
 
-# What the processes of `Opti.solve_multistart(processes=...)` get by `fork`: the function that solves from a start, and the
-# nodes of the values of a solution, in the order in which they come back.
-_forked: list = []
+# In a process of `Opti.solve_multistart(processes=...)`: its `Opti` and the arguments of its solves
+_in_process: list = []
 
 
-def _solve_in_fork(i: int) -> tuple[list | None, dict | None, str | None]:
-    """In a process of `Opti.solve_multistart()`: solve from start `i`. The values, statistics and error, as numbers and text."""
-    solve_from, nodes = _forked
-    sol, error = solve_from(i)
+def _start_process(build: Callable[[], "Opti"] | None, solve_kwargs: dict) -> None:
+    """Prepare a process of `Opti.solve_multistart()`: one that was forked has its `Opti` already, else `build()` makes it."""
+    if build is not None:
+        opti = build()
+        opti.save_to_cache_on_solve, opti._warm_start_duals, opti._start_changed_by = False, False, "multistart"
+        _in_process[:] = [opti, solve_kwargs]
+
+
+def _in_order(opti: "Opti", values: Values) -> list:
+    """The values of a solution of `opti`'s problem that another process of the same problem can read: in its order."""
+    problem = opti._problem
+    nodes = [*(x.node for x in problem.variables), *(c.dual.node for c in problem.constraints)]
+    return [values[node] for node in nodes] + [values.get(p.symbol.node) for p in opti._parameters]
+
+
+def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple["OptiSol | None", BaseException | None]:
+    """Solve from this value of `opti.x`: the solution, also of a failed solve, and the error, if any."""
+    opti.set_initial(cast(Unsolved, opti.x), point)
+    try:
+        return opti.solve(**solve_kwargs), None
+    except _ViolatedParametricConstraint:
+        raise  # This does not depend on the initial guess.
+    except _SolveFailed as error:
+        return OptiSol(opti, opti._newest_values, opti._newest_stats), error
+    except RuntimeError as error:
+        return None, error
+
+
+def _solve_in_process(point: _onp.ndarray) -> tuple[list | None, dict | None, str | None]:
+    """In a process of `Opti.solve_multistart()`: solve from a start. The values in order, statistics and error as text."""
+    opti, solve_kwargs = _in_process
+    if _onp.size(point) != opti.nx:
+        raise ValueError(f"`build()` made a problem of {opti.nx} variables (elements), not {_onp.size(point)}.")
+    sol, error = _solve_from(opti, point, solve_kwargs)
     message = None if error is None else str(error)
     if sol is None:
         return None, None, message
-    return [sol.values.get(node) for node in nodes], sol.stats(), message
+    return _in_order(opti, sol.values), sol.stats(), message
 
 
 @functools.lru_cache(maxsize=8)
@@ -1026,6 +1056,7 @@ class Opti:
         self, init_guess: ArrayLike, scale, log_transform: bool, declaration: tuple
     ) -> tuple[Unsolved, Unsolved, Unsolved | np.ndarray | float]:
         """Return a new variable, its logarithm if it is log-transformed (else itself again), and the scale of that."""
+        size = scale
         if log_transform:
             scale = scale / init_guess
 
@@ -1052,6 +1083,7 @@ class Opti:
                 declaration,
                 scale=scale,
                 is_log=log_transform,
+                size=size,
                 array=Unsolved(var.node),
             )
         )
@@ -2306,7 +2338,7 @@ class Opti:
         solve_kwargs: dict | None = ...,
         return_callable: Literal[False] = ...,
         garbage_collect_between_runs: bool = ...,
-        check_neighbours: bool = ...,
+        check_neighbors: bool = ...,
     ) -> np.ndarray: ...
 
     @overload
@@ -2320,7 +2352,7 @@ class Opti:
         *,
         return_callable: Literal[True],
         garbage_collect_between_runs: bool = ...,
-        check_neighbours: bool = ...,
+        check_neighbors: bool = ...,
     ) -> Callable[[Any], np.ndarray]: ...
 
     @overload
@@ -2333,7 +2365,7 @@ class Opti:
         solve_kwargs: dict | None,
         return_callable: Literal[True],
         garbage_collect_between_runs: bool = ...,
-        check_neighbours: bool = ...,
+        check_neighbors: bool = ...,
     ) -> Callable[[Any], np.ndarray]: ...
 
     @_restores_parameters
@@ -2345,7 +2377,7 @@ class Opti:
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
-        check_neighbours: bool = True,
+        check_neighbors: bool = False,
     ) -> np.ndarray | Callable[[Any], np.ndarray]:
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
@@ -2354,15 +2386,16 @@ class Opti:
         resulting solutions are returned. Useful for parameter sweeps (e.g., a drag polar
         over a range of lift coefficients).
 
-        Then each run is checked against the designs of its neighbours (the runs next to it along
-        each axis of the parameters' values): the variables of a neighbour's solution, with this
+        With `check_neighbors=True`, each run is then checked against the designs of its neighbours
+        (the runs next to it along each axis of the parameters' values): the variables of a neighbour's solution, with this
         run's parameters. If that design is feasible (to IPOPT's `constr_viol_tol`, 1e-4 by default,
         or `feasibility_tolerance` if given, in the units of `opti.g`) and its objective is better
         than this run's by more than the solver's relative `tolerance`, then this run's solution is
         surely not the best one, but a worse local optimum, or not converged. So it is solved again
         from that design, and the new solution replaces it if it converged and is better. A failed
         run is solved again from any neighbour's design that is feasible there. This repeats until
-        no run changes. Each check costs one evaluation of the model. Such a re-solved solution has
+        no run changes. This costs one evaluation of the model for each run and for each of its
+        neighbours, besides the solves again. Such a re-solved solution has
         the statistic `sol.stats()["resolved_from"]`: the index of the neighbour whose design it
         started from, in the array of results.
 
@@ -2397,10 +2430,13 @@ class Opti:
         garbage_collect_between_runs : bool
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
-        check_neighbours : bool
+        check_neighbors : bool
             If True, checks each run against its neighbours' designs, and solves it again from a
-            better one, as described above. Turn it off to follow one branch of solutions on
-            purpose, such as for hysteresis.
+            better one, as described above. Turn it on if the problem may have several local
+            optima, or if some runs fail amid others that converge: for example, a sweep of a
+            requirement or of the weight of a weighted sum, where one run can end in a worse optimum
+            than its neighbours. Off by default, as it costs evaluations of the model; leave it off
+            to follow one branch of solutions on purpose, such as for hysteresis.
 
         Returns
         -------
@@ -2452,7 +2488,8 @@ class Opti:
             args = [v[index] for v in values]
             for k, v in zip(keys, args):
                 self.set_value(k, v)
-            parameters[index] = self._get_values(self._parameters)
+            if check_neighbors:
+                parameters[index] = self._get_values(self._parameters)
 
             # Display as needed
             if verbose:
@@ -2504,16 +2541,18 @@ class Opti:
                 last = sols[index]
 
         ### Check each run against its neighbours' designs, until no run changes
-        tolerance, _, feasible = self._tolerances(solve_kwargs)
-        if "feasibility_tolerance" in solve_kwargs:
-            feasible = solve_kwargs["feasibility_tolerance"]
-        variables = self._problem.variables
-        x, initial = self.x, self.initial()
-        scores = {i: self._score_of(sols[i]) for i in indices}
+        is_changed = check_neighbors and n_runs > 1
+        resolved = {}  # Run: the neighbour it started from
+        tolerance, feasible, scores, variables, initial_x = 0.0, 0.0, {}, [], None
+        if is_changed:
+            tolerance, _, feasible = self._tolerances(solve_kwargs)
+            if "feasibility_tolerance" in solve_kwargs:
+                feasible = solve_kwargs["feasibility_tolerance"]
+            variables = self._problem.variables
+            initial_x = self.initial()(self.x)
+            scores = {i: self._score_of(sols[i]) for i in indices}
         versions = dict.fromkeys(indices, 0)  # How often each run changed
         checked = set()  # (run, neighbour, and their versions)
-        resolved = {}  # Run: the neighbour it started from
-        is_changed = check_neighbours and n_runs > 1
         while is_changed:
             is_changed = False
             for index in indices:
@@ -2552,7 +2591,7 @@ class Opti:
                         versions[index] += 1
                         is_changed = True
         if resolved and not update_initial_guesses_between_solves:
-            self.set_initial(cast(Unsolved, x), initial(x))
+            self.set_initial(cast(Unsolved, self.x), initial_x)
         if verbose and resolved:
             print(
                 f"Solved {_count(len(resolved), 'run')} again from a neighbour's design that was feasible there and "
@@ -2591,8 +2630,10 @@ class Opti:
         seed: int = 0,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
-        starts: Sequence["OptiSol | str | Path | dict[Unsolved, Vectorizable]"] = (),
+        starts: Sequence["OptiSol | str | Path | dict[Unsolved | str, Vectorizable]"] = (),
         processes: int = 1,
+        within_bounds: bool = False,
+        build: Callable[[], "Opti"] | None = None,
     ) -> "MultistartResult":
         """
         Solve the optimization problem from several initial guesses, and return the distinct local optima.
@@ -2606,18 +2647,22 @@ class Opti:
         ----------
         n_starts : int
             The number of generated starts. The first one is your initial guess; the others are
-            Sobol' points (a quasi-random sequence, which covers the space more evenly than
-            random points). Each variable is one dimension of the sequence: all elements of a
-            vector variable move together, so that the initial guess of a trajectory stays
-            smooth. Each element with a `lower_bound` and an `upper_bound` (as declared in
-            `opti.variable()`) takes its place between them, uniformly in the solver's units (so
-            for a log-transformed variable, in its logarithm); any other element is shifted from
-            your initial guess, by `spread`, and kept within a bound that it has.
+            shifted from it by Sobol' points (a quasi-random sequence, which covers the space more
+            evenly than random points), by up to `spread`. Each variable is one dimension of the
+            sequence: all elements of a vector variable move together, so that the initial guess
+            of a trajectory stays smooth.
         spread : float
-            How far to move the initial guesses of elements without both bounds: by up to this
-            many times the variable's `scale` in either direction, which by default is the size
-            of its initial guess. For example, 0.5 makes a guess of 10 vary from 5 to 15.
-            Log-transformed variables are multiplied by a factor of up to exp(spread) instead.
+            How far to move the initial guesses: by up to this many times each variable's `scale`
+            in either direction, which by default is the size of its initial guess. For example,
+            0.5 makes a guess of 10 vary from 5 to 15. Log-transformed variables are multiplied by
+            a factor of up to exp(spread) instead.
+        within_bounds : bool
+            If True, each element with a `lower_bound` and an `upper_bound` (as declared in
+            `opti.variable()`) takes its starts from all the way between them instead, uniformly in
+            the solver's units (so for a log-transformed variable, in its logarithm), and the other
+            elements are kept within a bound that they have. This searches the whole box, so the
+            solves often take more iterations, and starts far from the feasible designs, as with
+            loose bounds for safety, can fail.
         seed : int
             The seed of the scrambling of the Sobol' points. With the same seed, you get the same
             initial guesses.
@@ -2633,16 +2678,24 @@ class Opti:
             problem (perhaps with other parameter values; its variables are the start, as
             `opti.set_initial_from_sol()` takes them); a checkpoint file of `solve(checkpoint=...)`
             (as `opti.set_initial_from_checkpoint()` reads it); or a dictionary of initial guesses
-            by variable, such as `{span: 3, chords: [0.3, 0.2]}`, with your initial guess for the
-            other variables. Only the variables are taken, not the dual variables.
+            by variable, such as `{span: 3, chords: [0.3, 0.2]}`, or by the label of a variable in a
+            checkpoint or record, such as `{"span (design.py:12)": 3}` (a row of a table of
+            records), with your initial guess for the other variables. Only the variables are
+            taken, not the dual variables.
         processes : int
-            How many solves run at once, each in a process of its own. Each process gets a copy of
-            this `Opti` by `fork` (on Linux and macOS, not on Windows), builds the solver once,
-            and solves its starts with it. An `Opti` can't go to a process that is started anew
-            (`spawn`), as its arrays can't be pickled, nor can a built solver with NeuralFoil be
-            saved; so to run several problems in parallel there, build each in its own process. A
-            process with threads, such as after JAX or PyTorch ran in it, may hang after `fork`,
-            and Python warns of that.
+            How many solves run at once, each in a process of its own, which builds the solver once
+            and solves its starts with it. Without `build`, on Linux only, each process starts as a
+            copy of this one (`fork`), with this `Opti`. (A process with threads, such as after JAX
+            or PyTorch ran in it, may hang after `fork`, and Python warns of that.) On macOS and
+            Windows, processes start anew (`spawn`; on macOS, `fork` can crash, as its system
+            libraries run threads), and an `Opti` can't be pickled to them, so `processes` needs
+            `build` there.
+        build : Callable[[], Opti] | None
+            For `processes`: a function that builds this problem and returns its `Opti`, which each
+            process calls once. Then the processes start anew (`spawn`), on any system. It, and
+            `solve_kwargs`, must be picklable: a function of a module, not a lambda or a function
+            in a function. It must build the same problem, with the same variables, constraints and
+            parameters in the same order; the values of the parameters come from its `Opti`.
 
         Returns
         -------
@@ -2657,16 +2710,15 @@ class Opti:
             `counts` has how many starts reached each optimum. Printed, it shows these, and the
             best, median and worst objective of the starts that converged.
 
-            Two solutions count as the same optimum if each element of the variables, in the
-            solver's units (its value per its `scale`, or of a log-transformed variable, the
-            logarithm per its scale), agrees within the square root of the tolerance that the
-            solves met: `tolerance`, or for a solve that stopped at an acceptable point, the
-            acceptable one: 1e-4 for the default tolerance, 1e-8. (The solver stops once each
-            constraint's dual times its distance to its limit is below about ε. At a constraint
-            that is only just active, both are small, so the solutions from several starts can
-            differ by up to √ε there; it tells apart optima further apart than that.) Log-transformed variables also agree where their values,
-            in units of your initial guess, do, if the objectives agree as closely: at an
-            optimum at zero, the logarithm can stop anywhere on its way to minus infinity.
+            Two solutions count as the same optimum if each element of the variables agrees within
+            √ε times its own size: the larger of its two values and of the variable's `scale` (by
+            default, its initial guess), in absolute value. ε is the tolerance that the solves met:
+            `tolerance`, or for a solve that stopped at an acceptable point, the acceptable one; so
+            √ε is 1e-4 for the default tolerance, 1e-8. (The solver stops once each constraint's
+            dual times its distance to its limit is below about ε. At a constraint that is only just
+            active, both are small, so the solutions from several starts can differ by up to √ε
+            there.) This also counts as one an optimum at zero of a log-transformed variable, whose
+            logarithm can stop anywhere on its way to minus infinity.
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -2700,14 +2752,12 @@ class Opti:
                 for v in inputs
             ]
         )
-        is_log = _flatten([np.full(v.value.shape, v.is_log) for v in inputs]) == 1
         variable_of_element = np.repeat(
             np.arange(len(inputs)), [v.value.size for v in inputs]
         )
         x = self.x
         assert isinstance(x, Unsolved)  # There are variables, as the Sobol' points need some
         initial_x = self.initial()(x)
-        lower, upper = self._bounds_of_elements()
 
         ### The starts, as the solver sees them
         points, labels = ([initial_x], ["initial guess"]) if n_starts else ([], [])
@@ -2723,7 +2773,15 @@ class Opti:
                 elif isinstance(start, (str, Path)):
                     self.set_initial_from_checkpoint(start)
                 elif isinstance(start, dict):
+                    by_label = dict(self._checkpoint_keys())
                     for variable, value in start.items():
+                        if isinstance(variable, str):
+                            if variable not in by_label:
+                                raise ValueError(
+                                    f"Start {k} has the label {variable!r}, which is not a variable here. The labels of the "
+                                    f"variables: {', '.join(map(repr, by_label))}."
+                                )
+                            variable = cast(Unsolved, by_label[variable].array)
                         self.set_initial(variable, value)
                 else:
                     raise TypeError(
@@ -2737,13 +2795,16 @@ class Opti:
                 # (A power of 2 of them is balanced, of which these are the first ones)
                 samples = sobol.random_base2(int(_onp.ceil(_onp.log2(n_starts - 1))))[: n_starts - 1]
                 samples = samples[:, variable_of_element]
-                shifted = _onp.clip(initial_x + spread * (2 * samples - 1) * sizes, lower, upper)
-                is_bounded = _onp.isfinite(lower) & _onp.isfinite(upper)
-                with _onp.errstate(invalid="ignore"):  # (Infinite where there are no bounds, and not taken)
-                    within = lower + samples * (upper - lower)
-                points.extend(_onp.where(is_bounded, within, shifted))
+                shifted = initial_x + spread * (2 * samples - 1) * sizes
+                if within_bounds:
+                    lower, upper = self._bounds_of_elements()
+                    is_bounded = _onp.isfinite(lower) & _onp.isfinite(upper)
+                    with _onp.errstate(invalid="ignore"):  # (Infinite where there are no bounds, and not taken)
+                        within = lower + samples * (upper - lower)
+                    shifted = _onp.where(is_bounded, within, _onp.clip(shifted, lower, upper))
+                points.extend(shifted)
                 labels.extend(f"Sobol' {k}" for k in range(1, n_starts))
-            solved = self._solve_from_each(points, solve_kwargs, processes)
+            solved = self._solve_from_each(points, solve_kwargs, processes, build)
         finally:
             self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
@@ -2775,26 +2836,22 @@ class Opti:
             ) from (errors[-1] if errors else None)
 
         ### Merge the solutions that agree, starting with the best one
-        optima: list[tuple] = []  # (run, value of x, ratios, radius)
+        optima: list[tuple] = []  # (run, values of the variables, radius)
         counts: list[int] = []
+        own_sizes = _onp.abs(_flatten([_spread(self._value_now(v.size), v.value.shape) for v in inputs]))
         for i in converged:
             sol = cast(OptiSol, solved[i][0])
-            x_value = _onp.asarray(sol._get_numbers(x), dtype=float)
-            # Log-transformed variables, relative to their initial guesses
-            ratios = _onp.exp(_onp.where(is_log, (x_value - initial_x) / sizes, 0))
+            x_value = _onp.asarray(_flatten(sol._get_numbers([v.array for v in inputs])), dtype=float)
             radius = _onp.sqrt(acceptable if runs[i]["status"] == "Solved_To_Acceptable_Level" else tolerance)
-            for k, (j, x_there, ratios_there, radius_there) in enumerate(optima):
-                r = max(radius, radius_there)
-                is_as_good = abs(scores[i] - scores[j]) <= r * max(abs(scores[i]), abs(scores[j]))
-                if _onp.all(
-                    (_onp.abs(x_value - x_there) <= r) | (is_as_good & is_log & (_onp.abs(ratios - ratios_there) <= r))
-                ):
+            for k, (_, x_there, radius_there) in enumerate(optima):
+                size = _onp.maximum(own_sizes, _onp.maximum(_onp.abs(x_value), _onp.abs(x_there)))
+                if _onp.all(_onp.abs(x_value - x_there) <= max(radius, radius_there) * size):
                     runs[i]["optimum"] = k
                     counts[k] += 1
                     break
             else:
                 runs[i]["optimum"] = len(optima)
-                optima.append((i, x_value, ratios, radius))
+                optima.append((i, x_value, radius))
                 counts.append(1)
 
         result = MultistartResult([solved[i][0] for i, *_ in optima], runs, counts)
@@ -2823,50 +2880,45 @@ class Opti:
         return lower, upper
 
     def _solve_from_each(
-        self, points: list[_onp.ndarray], solve_kwargs: dict, processes: int
+        self, points: list[_onp.ndarray], solve_kwargs: dict, processes: int, build: Callable[[], "Opti"] | None
     ) -> list[tuple["OptiSol | None", BaseException | None]]:
         """
         Solve from each of these values of `opti.x`: the solution, also of a failed solve, and the error, if any. In
-        `processes` processes at once, if more than 1.
+        `processes` processes at once, if more than 1: forked on Linux, or else started anew with `build()`.
         """
-        x = cast(Unsolved, self.x)
-
-        def solve_from(i: int) -> tuple["OptiSol | None", BaseException | None]:
-            self.set_initial(x, points[i])
-            try:
-                return self.solve(**solve_kwargs), None
-            except _ViolatedParametricConstraint:
-                raise  # This does not depend on the initial guess.
-            except _SolveFailed as error:
-                return OptiSol(self, self._newest_values, self._newest_stats), error
-            except RuntimeError as error:
-                return None, error
-
         if processes == 1 or len(points) == 1:
-            return [solve_from(i) for i in range(len(points))]
+            return [_solve_from(self, point, solve_kwargs) for point in points]
 
         import concurrent.futures
         import multiprocessing
+        import sys
 
-        try:
+        if build is not None:
+            context = multiprocessing.get_context("spawn")
+        elif sys.platform.startswith("linux"):
             context = multiprocessing.get_context("fork")
-        except ValueError:
+            _in_process[:] = [self, solve_kwargs]
+        else:
             raise ValueError(
-                "`processes` needs processes that start as copies of this one (`fork`), which this system has not. "
-                "Solve with `processes=1`, or build the problem in each of your own processes."
-            ) from None
-        nodes = list(self.initial().values)  # The order of the values that the processes send back
-        _forked[:] = [solve_from, nodes]
+                f"On this system ({sys.platform}), new processes start anew (`spawn`), and an `Opti` can't be pickled to "
+                "them. Give `build=`: a function of a module that builds this problem and returns its `Opti`, which each "
+                "process calls once. Or solve with `processes=1`."
+            )
         try:
-            with concurrent.futures.ProcessPoolExecutor(min(processes, len(points)), mp_context=context) as pool:
-                results = list(pool.map(_solve_in_fork, range(len(points))))
+            with concurrent.futures.ProcessPoolExecutor(
+                min(processes, len(points)), mp_context=context, initializer=_start_process, initargs=(build, solve_kwargs)
+            ) as pool:
+                results = list(pool.map(_solve_in_process, points))
         finally:
-            _forked.clear()
+            _in_process.clear()
+        problem, base = self._problem, self.initial().values
+        nodes = [*(x.node for x in problem.variables), *(c.dual.node for c in problem.constraints)]
+        nodes += [p.symbol.node for p in self._parameters]
         solved = []
         for arrays, stats, error in results:
             sol = None
             if arrays is not None:
-                values = {node: value for node, value in zip(nodes, arrays) if value is not None}
+                values = {**base, **{node: value for node, value in zip(nodes, arrays, strict=True) if value is not None}}
                 sol = OptiSol(self, values, stats, has_derivatives=error is None)
             solved.append((sol, None if error is None else RuntimeError(error)))
         return solved

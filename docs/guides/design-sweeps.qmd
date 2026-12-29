@@ -141,7 +141,7 @@ saving = 100 * (1 - count_iterations(warm) / count_iterations(cold))
 
 The saving is `{python} f"{saving:.0f}"`% here, in a problem that takes milliseconds anyway. Warm starts are worth more in large problems, such as trajectories: there, the solves at the far end of a sweep may converge only if they start from a neighbor.
 
-There is a risk. If the problem has several local optima, a sweep can follow one of them past the point where another becomes better, or a solve from your initial guess can end in a worse one. So, after the sweep, `solve_sweep()` evaluates the design of each point's neighbours with this point's parameters. If one of them is feasible there and better, this point's solution is surely not the best, and it is solved again from that design. This repeats until no point changes; `sol.stats()["resolved_from"]` says from which neighbour. It finds no optimum that no point of the sweep reached, so for that, solve a few points again from other guesses, as below.
+There is a risk. If the problem has several local optima, a sweep can follow one of them past the point where another becomes better, or a solve from your initial guess can end in a worse one. With `check_neighbors=True`, after the sweep, `solve_sweep()` evaluates the design of each point's neighbours with this point's parameters. If one of them is feasible there and better, this point's solution is surely not the best, and it is solved again from that design. This repeats until no point changes; `sol.stats()["resolved_from"]` says from which neighbour. Each check costs an evaluation of the model, which is why it is off by default; turn it on for a sweep of a requirement or of a weight. It finds no optimum that no point of the sweep reached, so for that, solve a few points again from other guesses, as below.
 
 You can also do this by hand: `opti.set_initial_from_sol(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables, as `opti.solve(warm_start=sol)` does for one solve. That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
 
@@ -171,10 +171,10 @@ sol = opti.solve(verbose=False)
 print(f"{sol(altitude):.0f} m, {sol(energy):.0f} Wh/km")
 ```
 
-The solver reports success, and does not mention that there is another layer. `opti.solve_multistart()` solves the problem from your initial guess and from 19 more points, and returns all the optima that it finds, the best one first. Printed, it says how many starts reached each one:
+The solver reports success, and does not mention that there is another layer. `opti.solve_multistart()` solves the problem from your initial guess and from 19 more points, here from anywhere between the bounds, and returns all the optima that it finds, the best one first. Printed, it says how many starts reached each one:
 
 ```{python}
-optima = opti.solve_multistart(verbose=False)
+optima = opti.solve_multistart(within_bounds=True, verbose=False)
 
 for optimum in optima:
     print(f"{optimum(altitude):.0f} m, {optimum(energy):.0f} Wh/km")
@@ -206,11 +206,11 @@ plt.show()
 
 What to know about its settings:
 
-- **Bounds** decide where the starts go. A variable with a `lower_bound` and an `upper_bound`, as the altitude here, takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones). So give a variable both bounds where you know them.
-- **`spread`** says how far the other variables move, as a multiple of each variable's `scale`. If you set no scale, that is the size of the initial guess. So the default of 0.5 varies our guess of 40 m/s from 20 (its lower bound) to 60 m/s. Had the altitude no upper bound, it would vary from 500 to 1,500 m, too little to find the upper layer. With `log_transform=True`, a variable is multiplied or divided by up to $e^\text{spread}$ instead.
+- **`within_bounds=True`** decides where the starts go, as here. A variable with a `lower_bound` and an `upper_bound`, as the altitude, then takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones), and the others stay within their bounds. This searches the whole box, so the solves take more iterations, and starts far from any good design can fail where the bounds are loose.
+- **`spread`** says how far the starts move otherwise, as a multiple of each variable's `scale`. If you set no scale, that is the size of the initial guess. So the default of 0.5 varies our guess of 1,000 m from 500 to 1,500 m, too little to find the upper layer, and the airspeed of 40 m/s from 20 to 60 m/s. With `log_transform=True`, a variable is multiplied or divided by up to $e^\text{spread}$ instead.
 - **`n_starts`** is the number of generated starts, and so the cost: 20 by default. Those that fail are left out. `print(optima)` shows each start's status, objective, violation and iterations (`optima.runs`), how many starts reached each optimum (`optima.counts`), and the best, median and worst objective.
 - **`starts`** adds starts of your own, such as the optima of earlier studies: solutions, checkpoint files of `solve(checkpoint=...)`, or dictionaries of initial guesses, as in `starts=[{altitude: 5000}]`.
-- **`processes`** solves several starts at once, each in a process of its own: `processes=8` on 8 cores. It works on Linux and macOS.
+- **`processes`** solves several starts at once, each in a process of its own: `processes=8` on 8 cores. On Linux, each process starts as a copy of this one. On macOS and Windows, give `build=`, a function of a module that builds the problem and returns its `Opti`.
 - **`solve_kwargs`** go to each solve, as in `solve_kwargs={"max_iter": 1000}`. By default, a solve stops after 200 iterations.
 
 The elements of a vector variable move together, so the initial guess of a trajectory keeps its shape. If all starts lead to the same optimum, that is a good sign, but not a proof that there is no better one.

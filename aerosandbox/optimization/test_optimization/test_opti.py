@@ -1496,10 +1496,10 @@ def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
     """A run that ends in a worse optimum than a neighbour's design gives there is solved again from that design."""
     opti, x, p = two_basins_sweep()
     values = np.array([8, 6, 3, 2, 1])
-    alone = opti.solve_sweep({p: values}, verbose=False, check_neighbours=False)
+    alone = opti.solve_sweep({p: values}, verbose=False)  # As by default
     assert [sol(x) > 0 for sol in alone] == [False, False, True, True, True]
 
-    sols = opti.solve_sweep({p: values})
+    sols = opti.solve_sweep({p: values}, check_neighbors=True)
     assert all(sol(x) < 0 for sol in sols)
     assert [sol(opti.f) for sol in sols] == pytest.approx([sol(opti.f) for sol in alone][:2] + [
         min(f) for f in [[(y**2 - 4) ** 2 + v * y for y in onp.linspace(-3, 0, 30001)] for v in (3, 2, 1)]
@@ -1512,7 +1512,6 @@ def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
     assert opti.initial()(x) == 0.3
 
 
-
 def test_solve_sweep_takes_only_feasible_designs_of_neighbours(capsys):
     """A neighbour's design that scores better but breaks this run's requirement says nothing: no run is solved again."""
     opti = asb.Opti()
@@ -1520,7 +1519,7 @@ def test_solve_sweep_takes_only_feasible_designs_of_neighbours(capsys):
     p = opti.parameter(1)
     opti.subject_to(x <= p)
     opti.minimize(-x + 0.1 * x**2)
-    sols = opti.solve_sweep({p: np.array([1, 2, 3])})
+    sols = opti.solve_sweep({p: np.array([1, 2, 3])}, check_neighbors=True)
     assert [sol(x) for sol in sols] == pytest.approx([1, 2, 3], abs=1e-6)
     assert "again" not in capsys.readouterr().out
 
@@ -1529,9 +1528,9 @@ def test_solve_sweep_solves_a_failed_run_again_from_a_neighbour():
     """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbour's design."""
     opti, x, p = two_basins_sweep()
     opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
-    alone = opti.solve_sweep({p: np.array([8, 14])}, verbose=False, check_neighbours=False)
+    alone = opti.solve_sweep({p: np.array([8, 14])}, verbose=False)
     assert alone[0](x) < 0 and alone[1] is None
-    sols = opti.solve_sweep({p: np.array([8, 14])}, verbose=False)
+    sols = opti.solve_sweep({p: np.array([8, 14])}, verbose=False, check_neighbors=True)
     assert sols[0](x) == pytest.approx(alone[0](x))
     assert sols[1].stats()["resolved_from"] == (0,) and sols[1](x) < -2
 
