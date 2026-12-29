@@ -70,6 +70,7 @@ from aerosandbox.dynamics import (
     DynamicsPointMass3DSpeedGammaTrack,
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
+    DynamicsRigidBody3DBodyQuaternion,
     get_characteristic_polynomials,
     get_linearized_dynamics,
     get_modes,
