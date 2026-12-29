@@ -667,8 +667,10 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
     """
     A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
     by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
-    here equal in span, their number in closed form; one piece, the whole, if even its ends are wider than that (the
-    cut files say so). Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
+    here equal in span, their number in closed form: ceil(edges / (limit - ends)), with the bay's edges and ends
+    across the grain and the sheet's usable width `limit`, so a sheet only just wider across the grain than the ends
+    (a 12 mm sheet at 45 degrees) gives many narrow pieces, but never more than that; one piece, the whole, if even its
+    ends are wider than that (the cut files say so). Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
     and in planes between theirs, which its neighbor shares.
     """
     from aerosandbox.geometry.part_shapes import FormedSheet

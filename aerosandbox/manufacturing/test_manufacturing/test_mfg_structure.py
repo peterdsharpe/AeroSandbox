@@ -475,12 +475,13 @@ def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold(mon
     """Its inner face lies a whole thickness in (0.8 mm, over naca0004's nose radius of 0.35 mm): no loop in either
     face, so its mesh and B-rep are valid solids (planks too: a seam at the nose), as thick as the sheet (each loop cut
     at its crossing), and clear of the ribs, but for what the ruled face departs from their insets between the stations
-    (`_ruled_departure()`: 0.043 mm for sd7037 at 0.15 m); so for sd7037, e387 and sd7003 at a chord of 0.08 m.
-    A rib moved into the skin by twice that departure is found.
+    (`_ruled_departure()`, of each cover piece and rib: for sd7037 at 0.15 m, up to 0.04 mm at the ribs between the
+    stations, none at those on them); so for sd7037, e387 and sd7003 at a chord of 0.08 m. A rib moved 0.05 mm into
+    the skin, past its departure, is found: on sd7037 at 0.15 m, and on naca2412, whose offsets never cross.
     """
     t = _size(THIN, "thickness")
     cases = [("naca0004", (0.2, 0.15)), ("sd7037", (0.08, 0.056)), ("e387", (0.08, 0.056)), ("sd7003", (0.08, 0.056)),
-             ("sd7037", (0.15, 0.1))]  # fmt: skip
+             ("sd7037", (0.15, 0.1)), ("naca2412", (0.2, 0.15))]  # fmt: skip
     for airfoil, chords in cases:
         wing = _wing(asb.Airfoil(airfoil), chords=chords)
         wing.parts = [mfg.WingStructure(items=[mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
@@ -499,10 +500,14 @@ def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold(mon
                 assert volume._get_shape()._solid().isValid(), volume.name
         if all(importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")):
             assert list(mfg.check(airplane)) == [], (airfoil, chords)
-            if chords[0] == 0.15:  # Its departure is allowed; a rib moved up into the skin by twice as much is not
-                structure = next(p for p in airplane._placed().parts if hasattr(p, "_placed_volumes"))
-                departure = _ruled_departure(structure)  # [m], at the crossing under the nose
-                assert 0.02e-3 < departure < 0.05e-3
+            structure = next(p for p in airplane._placed().parts if hasattr(p, "_placed_volumes"))
+            departures = _ruled_departure(structure)  # [m], by (cover, rib), of the ribs between the stations
+            assert {r for _, r in departures} == {2, 3}
+            if airfoil == "naca2412":
+                assert set(departures.values()) == {0.0}
+            if airfoil == "naca2412" or chords[0] == 0.15:  # A rib moved 0.05 mm up into the skin, past its departure
+                departure = max(d for (_, r), d in departures.items() if r == 2)
+                assert (departure > 0.01e-3) == (airfoil == "sd7037"), departure
                 made = _Build._rib_volume
 
                 def forward(self, st, piece, item, name):
@@ -510,13 +515,14 @@ def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold(mon
                     if name != "rib 2":
                         return volume
                     axes = onp.stack([st.axes[:, 0], st.axes[:, 2], -st.axes[:, 1]], axis=1)
-                    frame = _rotation_frame(st.origin + 2 * departure * st.axes[:, 2], axes)
+                    frame = _rotation_frame(st.origin + (departure + 0.05e-3) * st.axes[:, 2], axes)
                     return asb.Volume(name=name, shape=volume.shape, stock=volume.stock, group="rib", frame=frame)
 
                 monkeypatch.setattr(_Build, "_rib_volume", forward)
                 wing.parts = [mfg.WingStructure(items=list(wing.parts[0].items))]
                 found = [f for f in mfg.check(asb.Airplane(parts=[wing])) if f.check == "interference"]
                 assert found and all("rib 2" in f.part for f in found)
+                monkeypatch.undo()
 
 
 def test_structure_full_skin_ends_where_its_stations_covers_meet():

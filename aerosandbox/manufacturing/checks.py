@@ -31,6 +31,7 @@ never changes the design.
 from __future__ import annotations
 
 import importlib.util
+import re
 from dataclasses import dataclass
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
@@ -164,7 +165,7 @@ def check(
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
     broken = {names[i] for i in invalid}
     judged = []  # (part, name, its wing, its jig tabs' outlines) for the check of the skin
-    ruled: dict[str, float] = {}  # Each cover's ruled departure from the ribs' insets (`_ruled_departure()`) [m]
+    ruled: dict[tuple[str, int], float] = {}  # Covers' departures from ribs' insets (`_ruled_departure()`) [m]
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
@@ -174,8 +175,7 @@ def check(
             judged += [(v, n, wing, o) for v, n, o in zip(own, _names(own), outlines) if n not in broken]
             _splits(structure, wing, out)
             _tab_heights(structure, own, outlines, out)
-            departure = _ruled_departure(structure)
-            ruled.update({n: departure for v, n in zip(own, _names(own)) if v.group in _COVERS})
+            ruled.update(_ruled_departure(structure))
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
         tabbed = {n: outlines for _, n, _, outlines in judged if outlines}
@@ -481,37 +481,49 @@ def _tab_heights(structure, own: list, outlines: list, out: list) -> None:
                                    f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
 
 
-def _ruled_departure(structure) -> float:
+def _ruled_departure(structure) -> dict[tuple[str, int], float]:
     """
-    How far a structure's covers' inner faces, ruled between their bays' stations, depart from the ribs' insets [m]: at
-    each rib between a bay's stations, the largest distance from a point of the exact inset there (the outline offset
-    by the covers, cut where it crosses itself, as the ribs are cut) to the ruled face in the rib's plane. About 0 but
-    where an offset crosses itself round a nose sharper than its thickness: the curve of the crossing is not straight
-    (see `mfg.Skin`).
+    How far each of a structure's covers' inner faces, ruled between its bay's stations, departs from the inset of each
+    rib between them [m], by (the cover's or its plank's name, the rib's number): the largest distance to the ruled
+    face, in the rib's plane, of a point of the exact inset there (the outline offset by the covers, cut where it
+    crosses itself, as the rib is cut) that lies beyond it, in the piece's slice. Below `_SAME`, the rounding of a
+    bay's offsets that never cross themselves, it is none; it is more round a nose sharper than the cover's thickness,
+    where the curve of the crossing is not straight (see `mfg.Skin`). Ribs at the stations are not listed: none.
     """
     import shapely
 
-    from aerosandbox.manufacturing.wing_structure import _Build
+    from aerosandbox.manufacturing.wing_structure import _Build, _planks
 
     build = _Build(structure, structure._wing)
-    ribs = [build._rib_plane(item, f) for item in build.ribs for f in item.stations]
+    ribs = [(r + 1, *build._rib_plane(item, f)) for item in build.ribs for r, f in enumerate(item.stations)]
     bays = build._bays()
-    worst = 0.0
+    out: dict[tuple[str, int], float] = {}
     for cover in build.covers:
-        for a, b in zip(bays[:-1], bays[1:]):
-            between = [(f, plane) for f, plane in ribs if a < f < b]
-            if not between:
-                continue
-            for _, kind, x0, x1, _ in build._stretches(cover, build._split_at((a + b) / 2, strictly=True), (a, b)):
+        c = [other for other in build.items if type(other) is type(cover)].index(cover) + 1  # As `_Build._sheets()`
+        for j, (a, b) in enumerate(zip(bays[:-1], bays[1:])):
+            between = [(r, f, plane) for r, f, plane in ribs if a < f < b]
+            found = build._split_at((a + b) / 2, strictly=True)
+            for name, kind, x0, x1, moves in (build._stretches(cover, found, (a, b)) if between else []):
                 cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
-                p0, p1 = (build._stretch(build.station(f), cover, kind, x0, x1, cuts)[1] for f in (a, b))
-                for f, plane in between:
+                (m0, i0, o0), (m1, i1, o1) = (build._stretch(build.station(f), cover, kind, x0, x1, cuts) for f in (a, b))
+                part = f"{found[0].name + ' ' if moves else ''}{cover._group} {c}.{j + 1}{name}"
+                planks = _planks(onp.array([m0, m1]), cover.stock, cover.grain_deg)
+                for r, f, plane in between:
                     st = build.station(f, plane)
-                    s = ((st.origin - p0) @ st.normal) / ((p1 - p0) @ st.normal)  # Where each ruling meets the plane
-                    face = shapely.LineString(st.to_plane(p0 + s[:, None] * (p1 - p0)))
+
+                    def ruled(p0, p1, st=st):  # The ruled face in the rib's plane, where each ruling meets it
+                        s = ((st.origin - p0) @ st.normal) / ((p1 - p0) @ st.normal)
+                        return st.to_plane(p0 + s[:, None] * (p1 - p0))
+
                     exact = st.to_plane(build._stretch(st, cover, kind, x0, x1, cuts)[1])
-                    worst = max(worst, float(onp.max(shapely.distance(face, shapely.points(exact)))))
-    return worst
+                    for p, (first, last) in enumerate(planks):  # Each piece's slice, and the points beyond its face
+                        inner, outer = ruled(i0, i1)[first : last + 1], ruled(o0, o1)[first : last + 1]
+                        slice_ = shapely.make_valid(shapely.Polygon(onp.concatenate([inner, outer[::-1]])))
+                        beyond = shapely.contains_xy(slice_, exact[:, 0], exact[:, 1])
+                        far = shapely.distance(shapely.LineString(inner), shapely.points(exact[beyond]))
+                        worst = float(onp.max(far, initial=0.0))
+                        out[part + (f" plank {p + 1}" if len(planks) > 1 else ""), r] = worst if worst > _SAME else 0.0
+    return out
 
 
 def _inside(judged: list, out: list) -> None:
@@ -593,7 +605,8 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
     its place by `mfg.WingStructure`'s stated tolerance, 0 for other parts. A rib's jig
     tabs (`tabbed`: its name -> their `_tab_outlines()`) come off before it is covered, so against a cover they are not
     measured (`_without_tabs()`). A cover against a rib may reach further by its ruled face's departure from the ribs'
-    insets (`ruled`: its name -> `_ruled_departure()` [m]).
+    inset (`ruled`: by its name and the rib's number, `_ruled_departure()` [m]; none if not
+    listed).
     """
     import manifold3d
 
@@ -633,7 +646,12 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
         overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
         depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
         groups = {a.group: name_a, b.group: name_b}
-        departure = (ruled or {}).get(groups.get("skin", groups.get("film", "")), 0.0) if "rib" in groups else 0.0
+        departure = 0.0
+        cover = groups.get("skin", groups.get("film"))
+        number = re.search(r"\brib (\d+)", groups.get("rib", ""))
+        if ruled and cover and number:  # The pair's, by the names that `WingStructure` gives (a twin's too)
+            part = cover.split(" (mirror)")[0]
+            departure = ruled.get((part, int(number.group(1))), 0.0)
         allowed = 1e3 * (_THIN + reach[i] + reach[j] + departure)
         if depth > allowed:
             out.append(Finding(f"{name_a} / {name_b}", "interference",
