@@ -1551,6 +1551,7 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp = {"x": x, "p": p, "f": f, "g": g}
+        self._calls = _block.count_calls(cas.veccat(f, g))  # The runs of blocks that one point needs, see `_block`
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
             # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
@@ -1606,6 +1607,7 @@ class CasadiEngine(Engine):
         if self._bounds is not None:
             arguments.update(lbx=self._bounds.lbx, ubx=self._bounds.ubx, lam_x0=self._bounds.lam_x(duals))
         linear_solver, solver = self.linear_solver, self._solver
+        calls, _block.newest_runs.calls = _block.newest_runs.calls, self._calls
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             result = solver(**arguments)
@@ -1631,6 +1633,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            _block.newest_runs.calls = calls
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
                 self._callback.function = None

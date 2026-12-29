@@ -236,6 +236,35 @@ def test_third_derivatives_along_directions(monkeypatch):
     assert functions and all(f.class_name() == "CallbackInternal" for f in functions)
 
 
+def test_jacobian_of_a_slope_makes_no_graph(monkeypatch):
+    """
+    The Jacobian of a slope in the model, such as of a stability derivative, comes from the jets alone: the derivatives of
+    the graph of NeuralFoil's formulas took seconds to make on a real problem. A Hessian makes them, and the block's
+    derivatives have their sparsities, as CasADi makes them.
+    """
+    made, derivative_graph = [], _block._derivative_graph
+    monkeypatch.setattr(_block, "_derivative_graph", lambda *args: made.append(args) or derivative_graph(*args))
+    opti = cas.Opti()
+    x = opti.variable(11)
+    airfoil = asb.KulfanAirfoil(upper_weights=x[:8], lower_weights=naca2412.lower_weights, leading_edge_weight=x[8])
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=x[9] + np.arange(5.0), Re=1e6 * x[10], model_size="xsmall")
+    slope = cas.jtimes(aero["CL"], x, np.linspace(1, 2, 11))  # (Blocks of 5 points, which other tests do not make)
+    x_value = CASES[slope_along_a_shape]
+    assert np.all(np.isfinite(cas.Function("f", [x], [cas.densify(cas.jacobian(slope, x))])(x_value)))
+    assert not made
+    cas.Function("f", [x], [cas.densify(cas.hessian(cas.sum1(slope), x)[0])])(x_value)
+    assert made
+    contractions = [f for f in _block._live.values() if isinstance(f, _block._Contraction) and f.block.key[0] == 5]
+    assert contractions
+
+    def sparsities(f):
+        patterns = [*map(f.sparsity_in, range(f.n_in())), *map(f.sparsity_out, range(f.n_out()))]
+        return [(s.size1(), s.size2(), s.get_triplet()) for s in patterns]
+
+    for contraction in contractions:
+        assert sparsities(contraction) == sparsities(contraction.reference)
+
+
 @pytest.mark.parametrize("in_parts", [False, True])
 def test_jets_equal_tensors(monkeypatch, in_parts):
     """
@@ -270,6 +299,24 @@ def test_jets_equal_tensors(monkeypatch, in_parts):
         good = slice(0, 1)  # The point with good inputs: the others give NaN in both, or the same infinite values
         scale = np.max(np.abs(value[..., good, :, :] if value.ndim == 4 else value[good]))
         np.testing.assert_allclose(result / scale, value / scale, rtol=0, atol=1e-10)
+
+
+def test_values_alone():
+    """A run without slopes, for the optimizer's values alone, gives the outputs of one with them, to the bit."""
+    model, active, n = _neuralfoil_block._NeuralFoil("xsmall"), (3, 16, 18, 19, 32), 3
+    X = np.zeros((_neuralfoil_block.N_COLUMNS, n))
+    X[:8] = np.asarray(naca2412.upper_weights, dtype=float)[:, None]
+    X[8:16] = np.asarray(naca2412.lower_weights, dtype=float)[:, None]
+    X[16:23] = np.array([[0.1, 0.002, a, 1e6, 9.0, 1.0, 1.0] for a in (-4.0, 3.0, 12.0)]).T
+    X[33:41] = 0.01  # A blend
+    for bad in (False, True):
+        if bad:
+            X[18, 1], X[19, 2] = np.nan, np.inf
+        with np.errstate(all="ignore"):
+            (Y, *others), _ = model.run(X.tobytes(), n, ())
+            (Y_with_slopes, *_), _ = model.run(X.tobytes(), n, active)
+        assert not others  # (No slopes)
+        np.testing.assert_array_equal(Y, Y_with_slopes)
 
 
 def test_pressures_only_where_read(monkeypatch):
@@ -442,12 +489,13 @@ def test_many_points(monkeypatch):
     model, x_value = operating_points, CASES[operating_points]
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     expected = compare(monkeypatch, model, x_value)
-    runs = _block.newest_runs.results
+    runs = _block.newest_runs.inputs
     _block.forget_runs()
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     _, function = differentiate(model, x_value)
     assert [n for _, n, *_ in runs] == [5, 5, 2]
-    runs.update({key: (outputs, None) for key, (outputs, _) in runs.items()})
+    for results in runs.values():
+        results["run"] = results["run"][0], None
     for result, expected_result in zip(function(x_value), expected):
         np.testing.assert_array_equal(result, expected_result)
 
@@ -586,12 +634,12 @@ def test_memory():
     for i in range(3):
         opti, _, _, aero = make_problem()
         sol = opti.solve(verbose=False)
-        assert len(_block.newest_runs.results) == 0
+        assert len(_block.newest_runs.inputs) == 0
         sol(aero["CL"])
         if i == 0:
             n_blocks = len(_block._blocks)
     assert len(_block._blocks) == n_blocks
-    assert len(_block.newest_runs.results) == 0
+    assert len(_block.newest_runs.inputs) == 0
 
 
 def test_neuralfoil_itself_takes_variables():

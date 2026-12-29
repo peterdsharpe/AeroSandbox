@@ -193,41 +193,46 @@ def test_tail_in_the_cores(monkeypatch):
 
 
 @pytest.mark.usefixtures("no_runs")
-def test_memory(monkeypatch):
-    """A block with many points, such as one for all pairs of a vortex method, keeps its runs within the memory allowed."""
-    monkeypatch.setattr(_block, "MEMORY", 2e6)
+def test_runs_of_one_point(monkeypatch):
+    """
+    Values alone take a run without slopes, a Jacobian at the same point one with them, once, and runs keep their sweeps
+    only once a Hessian has asked for one. A solve keeps the inputs of as many calls of blocks as it has, the least
+    recently used going first.
+    """
+    actives, run = [], module._SolidCore.run
+
+    def counted(self, X, n, active):
+        actives.append(active)
+        return run(self, X, n, active)
+
+    monkeypatch.setattr(module._SolidCore, "run", counted)
     opti = cas.Opti()
     x = opti.variable(2)
-    q = onp.linspace(0, 2, 20_000)  # [point]: about a fifth of them inside a core of radius 1
-    factors = _get_solid_core_factor(np.adopt(x[0] * q), np.adopt(x[1]))
-    hessian, _ = cas.hessian(cas.sum1(cas.MX(factors)), x)
-    function = cas.Function("f", [x], [hessian])
-    for i in range(20):
-        function([0.2 + 0.01 * i, 1.0])
+    q = onp.linspace(0, 2, 50)  # [point]: some of them inside a core of radius 1
+    factors = cas.MX(_get_solid_core_factor(np.adopt(x[0] * q), np.adopt(x[1])))
+    values, jacobian, hessian = (
+        cas.Function("f", [x], [cas.densify(e)])
+        for e in (factors, cas.jacobian(factors, x), cas.hessian(cas.sum1(factors), x)[0])
+    )
     runs = _block.newest_runs
-    kept = sum(_block._nbytes(item) for cache in (runs.results, runs.tensors, runs.jets) for item in cache.items())
-    assert 0 < len(runs.results) < 20
-    assert kept <= _block.MEMORY
+    values([0.2, 1.0])
+    jacobian([0.2, 1.0])
+    jacobian([0.2, 1.0])
+    assert len(actives) == 2 and actives[0] == () and actives[1]
+    assert [results["run"][1] for results in runs.inputs.values()] == [None]
+    expected = hessian([0.2, 1.0])
+    assert len(actives) == 3 and runs.keeps_sweeps  # A run again, for its sweep, which stays
+    jacobian([0.3, 1.0])
+    n_runs = len(actives)
+    onp.testing.assert_array_equal(hessian([0.2, 1.0]), expected)
+    assert len(actives) == n_runs and len(runs.inputs) == 2
 
-
-
-@pytest.mark.usefixtures("no_runs")
-def test_memory_budgets(monkeypatch):
-    """Runs and tensors share one budget, jets have their own, and beyond it the oldest results go first."""
-    monkeypatch.setattr(_block, "MEMORY", 1000)
-    runs, model = _block.newest_runs, module._SolidCore(1)
-
-    def keep(name, X, size):
-        """Keep a result whose sweep takes `size` bytes, with a key of 1 byte."""
-        key = (X, b"", 1, model, (0,), type(model)) if name == "jets" else (X, 1, model, (0,), type(model))
-        runs._keep(name, key, ((), SimpleNamespace(nbytes=size)))
-
-    keep("tensors", b"a", 200)
-    keep("results", b"b", 600)
-    keep("jets", b"b", 600)  # (Within its own budget)
-    keep("results", b"c", 300)
-    assert not runs.tensors  # The oldest went
-    assert [key[0] for key in runs.results] == [b"b", b"c"] and len(runs.jets) == 1
+    assert _block.count_calls(cas.vertcat(factors, 2 * factors, cas.sin(factors))) == 1
+    monkeypatch.setattr(runs, "calls", 2)
+    model = module._SolidCore(1)
+    for X in (b"a", b"b", b"a", b"c"):
+        runs.at(X, 1, model, (0,))
+    assert [key[0] for key in runs.inputs] == [b"a", b"c"]
 
 
 def test_is_in_optimization():

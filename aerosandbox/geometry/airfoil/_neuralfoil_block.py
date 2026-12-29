@@ -248,6 +248,31 @@ class _Sweep:
         return H
 
 
+class _Value(NamedTuple):
+    """Values [point, entry] in `_Values`, with no slopes."""
+
+    value: np.ndarray
+
+
+class _Values(_Sweep):
+    """The computation of `_Sweep` with values only, for runs with no active inputs: it records no steps."""
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> Any:
+        return _Value(value)
+
+    def linear(self, x: Any, W: np.ndarray, b=0.0) -> Any:
+        return _Value(self._multiply(x.value, W) + b)
+
+    def elementwise(self, x: Any, y, dy, ddy, dddy=None) -> Any:
+        return _Value(y)
+
+    def multiply(self, x: Any, y: Any) -> Any:
+        return _Value(self._times(x.value, y.value))
+
+    def add(self, *terms: Any) -> Any:
+        return _Value(sum(x.value for x in terms))
+
+
 def _outer_products(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """
     Return x @ y.T for each point, [point, input, input]. With more of these products than terms in each, a matrix product
@@ -688,15 +713,17 @@ def _run(
     n: int,
     model_size: str,
     active: tuple,
-    recorder: Callable[..., Any] = _Sweep,
+    recorder: Callable[..., Any] | None = None,
     pressures: bool = True,
 ) -> tuple[Any, Any]:
     """
-    Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
+    Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. By
+    default the recorder is `_Sweep`, or `_Values` with no `active` ones, whose result has the values only. With
     `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
     (1 to 3) along one; with `_DualSweep`, the changes of the slopes along its directions. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
+    recorder = recorder or (_Sweep if active else _Values)
     outputs, s = _record(X, n, model_size, active, recorder(), pressures)
     if not all(np.isfinite(part).all() for part in outputs):
         outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True), pressures)
