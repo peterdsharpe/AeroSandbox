@@ -301,13 +301,20 @@ class _Tape(_Values):
         return outputs, s
 
     def _replay(self, active: tuple, s: _Sweep) -> tuple[Any, _Sweep]:
-        """These steps again with `s`, which gives the last variable its slopes."""
+        """
+        These steps again with `s`, which gives the last variable its slopes. Each variable goes after its last use, as in
+        a run, whose memory then serves the next ones: that takes less time than new memory.
+        """
+        last_use = {i: k for k, (_, numbers, _) in enumerate(self.steps) for i in numbers}
         variables: list = []
-        for function, numbers, arguments in self.steps:
+        for k, (function, numbers, arguments) in enumerate(self.steps):
             if function is None:  # The input
                 variables.append(s.input(*arguments, _input_slopes(self.X, self.n, active, s)))
             else:
                 variables.append(function(s, *[variables[i] for i in numbers], *arguments))
+            for i in numbers:
+                if last_use[i] == k:
+                    variables[i] = None
         return variables[-1], s
 
 
