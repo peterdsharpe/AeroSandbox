@@ -135,7 +135,7 @@ def test_check_jig_tabs_only_are_out_of_the_skin():
     import types
     from typing import Any, cast
 
-    from aerosandbox.manufacturing.checks import _off_tabs, _outside_of_sections, _planar_rings
+    from aerosandbox.manufacturing.checks import _off_tabs, _outside_of_sections, _planar_rings, _tab_outlines
 
     tabs = mfg.JigTabs(datum_z=-0.02, x_over_c=(0.5, 0.65))  # On the tail, between the web and the hinge
     airplane = _glider(tabs=tabs)
@@ -147,8 +147,8 @@ def test_check_jig_tabs_only_are_out_of_the_skin():
     moved_rings = _planar_rings(moved)
     assert rings is not None and moved_rings is not None
     assert (_outside_of_sections(wing, rings) or 0) > 0.01  # Its tab, 12 mm below the wing
-    assert (_outside_of_sections(wing, rings, _off_tabs(rib, wing, [tabs])) or 0) <= 1e-5
-    found = _outside_of_sections(wing, moved_rings, _off_tabs(moved, wing, [tabs]))
+    assert (_outside_of_sections(wing, rings, _off_tabs(rib, _tab_outlines(rib, wing, [tabs]))) or 0) <= 1e-5
+    found = _outside_of_sections(wing, moved_rings, _off_tabs(moved, _tab_outlines(moved, wing, [tabs])))
     assert found == pytest.approx(1e-3 - FILM.thickness, rel=1e-6)  # Under the film
 
 
@@ -167,6 +167,28 @@ def test_check_jig_tabs_end_on_their_board(monkeypatch, change, amount):
     found = [f for f in mfg.check(_glider(tabs=tabs)) if "jig tab" in f.what]
     assert found and all(f.check == "sizing model" for f in found)
     assert [f.amount for f in found] == pytest.approx([amount] * len(found), abs=1e-6)
+
+
+def test_check_jig_tabs_beside_a_thick_trailing_edge():
+    """
+    The guide's first draft: on sd7037's thin trailing edge, a 3 x 3 mm strip sits near x/c 0.8, where a tab is. A tab
+    stays ahead of the strip (it overlapped it by 0.53 mm); an aileron's piece of rib that ends ahead of the tab's x/c
+    has none, and is not a tab 64 mm above its board.
+    """
+    foil, chord = asb.Airfoil("sd7037"), 0.1588
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 8), BALSA, tabs=mfg.JigTabs(datum_z=-0.03, x_over_c=(0.4, 0.8))),
+        mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chord, twist_deg=2, airfoil=foil,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
+        asb.WingXSec(xyz_le=[0.075 * chord, 0.75, 0.04], chord=0.6 * chord, airfoil=foil),
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    sliver = next(v for v in airplane.volumes if v.name == "Aileron rib 7")
+    assert onp.ptp(onp.asarray(sliver.shape.outline)[:, 0]) < 4e-3  # Between the hinge's gap and the strip, no tab
+    assert list(mfg.check(airplane)) == []
 
 
 def test_check_reports_a_mesh_that_is_no_manifold(monkeypatch):
@@ -273,6 +295,16 @@ def test_check_thickness_against_the_stock():
     found = _of(mfg.check(airplane), "sizing model")
     assert found and {f.part for f in found} == {v.name for v in airplane.volumes if v.group == "skin" and _right(v)}
     assert [f.amount for f in found] == pytest.approx([-1e3 * THIN.thickness / 2] * len(found), rel=1e-9)
+
+
+def test_check_strip_longer_than_its_stock_as_sold():
+    """A 1.2 m piece of a strip sold in 1 m lengths: by 200 mm (and `mfg.nest()` raises for it)."""
+    strips = [asb.Volume(name=name, stock=CARBON, shape=asb.Sweep((3e-3, 0.3e-3), [[0, 0, 0], [0, length, 0]]))
+              for name, length in (("cap", 1.2), ("short", 0.9))]  # fmt: skip
+    airplane = asb.Airplane(parts=strips)
+    found = _of(mfg.check(airplane), "sizing model")
+    assert [(f.part, f.unit) for f in found] == [("cap", "mm")] and found[0].amount == pytest.approx(200, rel=1e-12)
+    assert "longer than a length of it as sold, 1000.0 mm" in found[0].what
 
 
 def test_check_b_reps_of_mirror_twins_not_built_again(monkeypatch):

@@ -169,6 +169,17 @@ class Extrusion(AeroSandboxObject):
         return _inertia_from_second(second, self._centroid(), self.volume())
 
     def mesh(self):
+        rings = [onp.asarray(r, dtype=float) for r in (self.outline, *self.holes)]
+        key = (float(self.thickness), *((r.shape, r.tobytes()) for r in rings))
+        found = _MESHES.pop(key, None)
+        if found is None:
+            found = self._mesh()
+            if len(_MESHES) >= _FLAT_SIZE:
+                del _MESHES[next(iter(_MESHES))]  # The one used longest ago
+        _MESHES[key] = found  # Last: the newest
+        return found[0].copy(), found[1].copy()
+
+    def _mesh(self):
         with optional_package():
             import shapely
 
@@ -642,6 +653,9 @@ def _shape_from_brep_text(text: str) -> "cq.Shape":
 # copies that each placement makes unroll once
 _FLAT: dict[tuple, Extrusion] = {}
 _FLAT_SIZE = 1024
+# The meshes of extrusions by their outlines, holes and thickness, the newest last, so that a check that meshes each
+# part several times (and its mirror twin, of the same shape) triangulates it once
+_MESHES: dict[tuple, tuple] = {}
 
 
 class FormedSheet(AeroSandboxObject):
@@ -679,16 +693,23 @@ class FormedSheet(AeroSandboxObject):
         after their last (either None), such as a plank's neighbors': there its faces end mitered with the edges to
         them, as the whole sheet's faces lie, so that neighbors share one face. None (the default): square to its own
         edges. The mass does not depend on it.
+    faces : array-like | None
+        The two faces' points (2, k, n, 3) [m], one per point of the sections, as `normals` and `ends` would give them,
+        for a piece cut from a larger sheet whose faces were made whole: a plank of a cover whose faces were freed of
+        the folds that their offset makes round a nose sharper than the sheet's thickness. None (the default): the
+        mid-surface moved by thickness / 2 to each side. The mass does not depend on it.
     """
 
     normals = None  # The sections' own planes, also for a `FormedSheet` saved before they could be given
     ends = None  # Square, also for a `FormedSheet` saved before they could be mitered
+    faces = None  # From the sections, also for a `FormedSheet` saved before they could be given
 
     def __init__(
-        self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, ends=None
-    ):
+        self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, ends=None,
+        faces=None,
+    ):  # fmt: skip
         what = "`asb.FormedSheet`"
-        numbers_only([sections, thickness, overlap, grain_deg, normals, ends], what)
+        numbers_only([sections, thickness, overlap, grain_deg, normals, ends, faces], what)
         sections = onp.asarray(sections, dtype=float)
         if sections.ndim != 3 or sections.shape[0] < 2 or sections.shape[1] < 2 or sections.shape[2] != 3:
             raise ValueError(f"A `FormedSheet` needs sections of shape (k, n, 3), k, n >= 2, not {sections.shape}.")
@@ -706,6 +727,10 @@ class FormedSheet(AeroSandboxObject):
             self.ends = tuple(None if e is None else onp.asarray(e, dtype=float) for e in ends)
             if len(self.ends) != 2 or any(e is not None and e.shape != (sections.shape[0], 3) for e in self.ends):
                 raise ValueError("A `FormedSheet`'s `ends` are (before, after), each None or a point (k, 3) per section.")
+        if faces is not None:
+            self.faces = onp.asarray(faces, dtype=float)
+            if self.faces.shape != (2, *sections.shape):
+                raise ValueError(f"A `FormedSheet` needs faces (2, k, n, 3), as its sections, not {self.faces.shape}.")
         self.flat  # It unrolls
 
     @property
@@ -834,7 +859,10 @@ class FormedSheet(AeroSandboxObject):
         The two faces' points (2, k, n, 3): each section moved in its own plane by -thickness / 2 and +thickness / 2 from
         the mid-surface, measured along the surface's normal (so by (thickness / 2) / cos across a plane at an angle to
         the surface, such as the end of a swept panel), mitered at its corners (at most 4 times as far at a cusp), and at its ends with `ends`.
+        Its `faces`, where given.
         """
+        if self.faces is not None:
+            return self.faces
         s, half = self.sections, self.thickness / 2
         before, after = (None, None) if self.ends is None else self.ends
         first, last = int(before is not None), int(after is not None)  # Points added to each section, then left out
