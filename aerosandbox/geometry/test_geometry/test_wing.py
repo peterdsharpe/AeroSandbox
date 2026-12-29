@@ -1357,6 +1357,73 @@ def test_kept_points_stay_bounded():
     assert len(module._MOMENTS) <= module._CACHE_SIZE
 
 
+def test_volume_in_an_opti_takes_few_steps():
+    """In an `Opti`, the exact volume of a straight loft is a small graph (36 nodes here; it was 111), which the
+    solver's translation and setup cost, whatever the numbers of points and sections; and it is that of numbers."""
+
+    def make_wing(chords):
+        xsecs = [WingXSec([0.01 * i, y, 0.02 * i], chords[i], airfoil=Airfoil("naca2412"), twist_deg=1 - i)
+                 for i, y in enumerate([0, 0.3, 0.6])]
+        return Wing(symmetric=True, xsecs=xsecs)
+
+    chords = cas.MX.sym("chords", 3)
+    volume = cas.Function("volume", [chords], [to_casadi(make_wing(from_casadi(chords, [0.1, 0.08, 0.05])).volume())])
+    assert volume.n_nodes() <= 50
+    assert float(volume([0.1, 0.08, 0.05])) == pytest.approx(make_wing([0.1, 0.08, 0.05]).volume(), rel=1e-15)
+
+
+def test_kept_skin_geometry_follows_changes_in_place():
+    """The frames that a wing of numbers keeps (`_skin_geometry()`) follow its numbers, changed in place after
+    `volume()`: its volume and mass properties are those of a fresh wing, computed with nothing kept."""
+    from aerosandbox.geometry import wing as module
+
+    def make_wing():
+        return Wing(symmetric=True, xsecs=[
+            WingXSec([0, 0, 0], 1.0, twist_deg=2, airfoil=Airfoil("naca2412")),
+            WingXSec([0.1, 1, 0.1], 0.6, airfoil=Airfoil("e423")),
+            WingXSec([0.3, 2, 0.3], 0.4, twist_deg=-2, airfoil=Airfoil("naca2412")),
+        ])
+
+    def results(wing):
+        m = wing.mass_properties(density=1, areal_density=0.1)
+        return [wing.volume(), m.mass, m.x_cg, m.z_cg, m.Ixx, m.Iyy, m.Izz, m.Ixz]
+
+    changes = {
+        "chord": lambda w: setattr(w.xsecs[1], "chord", 0.3),
+        "twist": lambda w: setattr(w.xsecs[2], "twist_deg", 5.0),
+        "xyz_le": lambda w: w.xsecs[1].xyz_le.__setitem__(2, 0.4),
+        "airfoil": lambda w: setattr(w.xsecs[0], "airfoil", Airfoil("naca0012")),
+        "append": lambda w: w.xsecs.append(WingXSec([0.4, 2.5, 0.5], 0.2, airfoil=Airfoil("naca2412"))),
+    }
+    for name, change in changes.items():
+        wing = make_wing()
+        results(wing), results(wing)  # Kept
+        change(wing)
+        changed = results(wing)
+        module._CACHE.clear(), module._MOMENTS.clear()
+        fresh = make_wing()
+        change(fresh)
+        assert changed == pytest.approx(results(fresh), rel=1e-14), name
+
+
+def test_a_sweep_of_new_numbers_keeps_the_factors_of_the_airfoils(monkeypatch):
+    """A sweep that gives a wing new numbers on each call (as SciPy or a Monte Carlo run does) computes the factors of
+    its airfoils' points once, however many calls (more than `_CACHE_SIZE`)."""
+    from aerosandbox.geometry import wing as module
+
+    airfoils = asb.Airfoil("naca2412").repanel(100), asb.Airfoil("e423").repanel(100)
+    xsecs = [WingXSec([0.02 * i, y, 0.03 * i], 1 - 0.2 * i, airfoil=airfoils[i % 2]) for i, y in enumerate([0, 1, 2])]
+    wing = Wing(symmetric=True, xsecs=xsecs)
+    wing.volume()
+    kept = []
+    keep = module._keep
+    monkeypatch.setattr(module, "_keep", lambda key, value: kept.append(key) or keep(key, value))
+    for k in range(1000):
+        wing.xsecs[0].chord = 1 + 1e-9 * (k + 1)
+        wing.volume()
+    assert kept == []
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
