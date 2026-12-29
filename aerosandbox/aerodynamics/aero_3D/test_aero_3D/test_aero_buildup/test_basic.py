@@ -3599,12 +3599,13 @@ def test_twin_fins_on_a_tail_are_smooth_where_they_mirror_each_other():
 
 def test_twin_fins_off_the_mirror_take_the_trend_of_a_vortex_lattice():
     """
-    Twin fins at -0.6 and 0.6 + delta on a tail: as the right fin moves out by 0.12 of the semi-span, a converged vortex
-    lattice (tail cross-sections at both fins' roots, 12 and 24 spanwise panels per section agree within 0.3%) gives CL
-    +5.2% and Cl 24% more negative: the fin nearer the tip is more of an end plate. Each fin has its own vertex of the
-    tail (`trefftz_wake._tee_layouts`): AeroBuildup gives +5.1% and 18% (+5.4 to 5.7% and 16% with 16 and 32 panels per
-    side). With one vertex between both fins' roots, CL fell by 11%. (CY, whose change is -2% in the vortex lattice, is
-    left out: AeroBuildup's is -1.2% at 8 panels per side and +0.1% at 16 and 32.)
+    Twin fins at -0.6 and 0.6 + delta on a tail: as the right fin moves out by 0.12 of the semi-span, CL rises and Cl
+    grows more negative, the trend of a converged vortex lattice (tail cross-sections at both fins' roots): the fin nearer
+    the tip is more of an end plate. The test checks these two signs only. Each fin has its own vertex of the tail
+    (`trefftz_wake._tee_layouts`); with one vertex between both fins' roots, CL fell. (For scale, not checked: the
+    lattice gives CL +5.2% and Cl 24% more negative, AeroBuildup +5.1% and 18% at 8 panels per side, and +5.4 to 5.7% and
+    16% at 16 and 32. CY, whose change is -2% in the lattice, is left out: AeroBuildup's is -1.2% at 8 panels per side
+    and +0.1% at 16 and 32.)
     """
     op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
     airfoil = asb.Airfoil("naca0010")
@@ -3618,6 +3619,33 @@ def test_twin_fins_off_the_mirror_take_the_trend_of_a_vortex_lattice():
     near, far = aero(0.0), aero(0.12)
     assert far["CL"] > near["CL"]
     assert far["Cl"] < near["Cl"]
+
+
+def test_close_fins_on_a_tail_do_not_jump_where_one_lifts_off():
+    """
+    Fins at 0.40 and 0.55 of a tail's semi-span, within two panels of each other, so that they share the tail's vertices
+    (`trefftz_wake._tee_layouts`); the second fin's root rises off the tail through the end of its T's weight (at z
+    about 0.01975 of the chord), where its T is dropped by structure. A one-sided scan of steps h = 2.5e-5 of the chord
+    across that end: no step exceeds 0.1 h / c, a slope far above the one there. Before, the shared vertex stayed at the
+    plain mean of both roots until it jumped to the first fin's root there: CY by 3.4e-4 (0.5%), CL by 1.3e-4 and Cn by
+    4.4e-6 (1.9%), in any step that crossed it.
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=4)
+    chord = 0.5
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=chord, airfoil=airfoil) for y in (0, 1)])
+
+    def fin(y, z):
+        return asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, z], chord=chord, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, y, z + 0.6], chord=0.35, airfoil=airfoil)])
+
+    h = 2.5e-5
+    results = [
+        asb.AeroBuildup(asb.Airplane(wings=[tail, fin(0.40, 0.0), fin(0.55, z * chord)], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=chord, b_ref=2.0), op).run()
+        for z in 0.0197 + h * np.arange(6)
+    ]
+    for key in ("CL", "CY", "Cn"):
+        steps = np.diff([float(r[key]) for r in results])
+        assert np.max(np.abs(steps)) < 0.1 * h
 
 
 def test_drag_is_smooth_where_a_fin_crosses_a_vertex_of_the_wing_ahead():
@@ -4177,6 +4205,57 @@ def test_biplane_against_a_converged_vortex_lattice():
     assert CL(0.25) == pytest.approx(0.19874, rel=0.02)
     lone = float(asb.AeroBuildup(asb.Airplane(wings=[wing(0, "lone")], s_ref=8, c_ref=1, b_ref=8), op, model_size="xsmall").run()["CL"])
     assert CL(0.0) == pytest.approx(lone / 2, rel=0.02)  # One plate
+
+
+def test_halves_through_each_others_plane_beyond_their_ends():
+    """
+    A wing drawn as two half-wings with a root gap: each half's strips cross the other's plane beyond that half's root,
+    where there is no sheet, so the plate field (`trefftz_wake._plate_wash`) is smooth there: one-sided slopes agree as
+    both halves' dihedral passes 0 and as the left half moves through the right one's plane. (With the end factor
+    interpolated along the chord, the sheet's kink went on beyond its ends: CL's slope was -0.00028 and +0.00029 per
+    degree on both sides of 0, and -0.0245 and +0.0245 per m.)
+    """
+    import math
+
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CL(z_left=0.0, dihedral=0.0, gap=0.1):
+        t = math.tan(math.radians(dihedral))
+        right = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, gap, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0.05, 1.2, (1.2 - gap) * t], chord=0.3, airfoil=af)])
+        left = asb.Wing(
+            xsecs=[asb.WingXSec(xyz_le=[0.05, -1.2, z_left + (1.2 - gap) * t], chord=0.3, airfoil=af), asb.WingXSec(xyz_le=[0, -gap, z_left], chord=0.5, airfoil=af)]
+        )
+        airplane = asb.Airplane(wings=[right, left], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.4)
+        return float(asb.AeroBuildup(airplane, op).run()["CL"])
+
+    h = 1e-4
+    for key, bound in (("dihedral", 1e-4), ("z_left", 2e-3)):
+        at_0, up, down = CL(), CL(**{key: h}), CL(**{key: -h})
+        assert abs((up - at_0) / h - (at_0 - down) / h) < bound, key
+
+
+def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
+    """
+    An outer panel drawn as its own symmetric `Wing` beyond an inner wing's tip, in its plane, with a gap between both:
+    the inner wing lies in the outer one's root gap, on its bridge, which induces nothing on other wings (it stands for
+    lift carried across the gap). Reference: the vortex lattice at 24 x 8 panels, CL 0.36701, 0.34471 and 0.33310 at gaps
+    of 0.1, 0.4 and 1 chord. (With the bridge's plate field, CL was 0.184 to 0.197, below the inner wing's alone; with the
+    old cored point vortices, 0.546 to 0.482.)
+    """
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CL(gap):
+        inner = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, 1, 0], chord=0.5, airfoil=af)])
+        outer = asb.Wing(
+            symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 1 + gap, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, 1.6 + gap, 0], chord=0.4, airfoil=af)]
+        )
+        airplane = asb.Airplane(wings=[inner, outer], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=3.2)
+        return float(asb.AeroBuildup(airplane, op).run()["CL"])
+
+    for gap_in_chords, vlm in ((0.1, 0.36701), (0.4, 0.34471), (1.0, 0.33310)):
+        assert CL(0.5 * gap_in_chords) == pytest.approx(vlm, rel=0.1), gap_in_chords
 
 
 def test_vee_through_90_degrees_of_dihedral():

@@ -894,7 +894,7 @@ def _plate_kernels(X: Array, Y: Array) -> list[tuple[Array, Array, Array]]:
     # (3 + S) / (4 zeta (1 + S)^3) = b (1 + 2 / (1 + S)) / 4: b times (1 + 2 c, 0, -2 k) / 4
     e, f = (1 + 2 * c) / 4, k / 2
     d = (b[0] * e + (yq * b[1] + q2 * b[2]) * f, b[1] * e, b[2] * e - b[0] * f)
-    return [(2 * a[0], 2 * a[1], 2 * a[2]), b, d], Q
+    return [(2 * a[0], 2 * a[1], 2 * a[2]), b, d], Q, yq
 
 
 def _plate_frames(left: Array, right: Array, chord: Array) -> list[Array]:
@@ -918,12 +918,22 @@ def _plate_wash(points: list[Array], left: list[Array], chord: Array, frames: li
     """
     Velocity along the normals at the points of the bound vorticity of flat plates (unit circulation from left to right,
     the legs at the quarter chord, the chords along +x), for pairs of a point and a plate (x, y and z components for all
-    pairs, with the plates' left ends, chords and `_plate_frames`): the product rule int g(x) L(x) F(x) dx, with g Birnbaum's load, L the 2D field of a line in the plane normal
-    to the leg (exact, `_plate_kernels`), and F the end factor (cos a - cos b) / 2 of the finite leg (whose velocity is
-    the infinite line's times F), interpolated through its values F_k at the nodes `_PLATE_X`: sum over m of
-    (sum_k F_k _LAGRANGE[k, m]) times the field of g x^m. Where F is 1 (a point within the span, near the plate) this is
-    the continuous plate exactly, with no core: a plate that lies on another sees the other's 2D wash, -1 / (pi c) per
-    unit circulation, as its own; far away it is the n point vortices' field up to terms of order (c / r)^(n + 2).
+    pairs, with the plates' left ends, chords and `_plate_frames`): int g(x) L(x) F(x) dx, with g Birnbaum's load, L the
+    2D field of a line in the plane normal to the leg (exact, `_plate_kernels`), and F the end factor (cos a - cos b) / 2
+    of the finite leg at chord station x (whose velocity is the infinite line's times F).
+
+    F is split at the point's own station X (where the leg's line passes closest to the point, at the distance |Y| c):
+    F(x) = F_X + (x - X) F'_X + (x - X)^2 H(x), exactly. F_X and F'_X are the end factor of the line at X and its
+    derivative in x (the line's ends move along a swept leg with x): on the plate's plane, F_X is 1 within the span and 0
+    beyond its ends and F'_X is 0, and both are even and smooth in Y off its ends. H is the divided difference of F, in
+    a form free of cancellation, interpolated through its values at the nodes `_PLATE_X` (`_LAGRANGE`). The field of g
+    F_X is F_X times that of the plate; that of g (x - X) is -1 + i Y int g / (zeta - x), and that of g (x - X)^2 h is
+    conj(zeta) int g h - int g h x - Y^2 int g h / (zeta - x), from x - X = x - zeta + i Y. So a sheet's kink across its
+    plane, the jump of the slope of its normal wash by the local d(g F) / dx, stays only where F_X is 1, within the span:
+    beyond the plate's ends the field is smooth, as is that of the plate there (the line of each station x has F = 0 and
+    dF / dx = 0 where it passes through the point). Where F is 1 (a
+    point within the span, near the plate) this is the continuous plate exactly, with no core: a plate that lies on
+    another sees the other's 2D wash, -1 / (pi c) per unit circulation, as its own.
     """
     d, s, e1, e2, c_n = frames[0:3], frames[3:6], frames[6:9], frames[9:12], frames[12]  # (`_plate_frames`, per pair)
     r = [p - l for p, l in zip(points, left)]  # From the leg's left end
@@ -932,22 +942,42 @@ def _plate_wash(points: list[Array], left: list[Array], chord: Array, frames: li
     Y = (r_le * e2[0] + r[1] * e2[1] + r[2] * e2[2]) / c_n
     n1 = normals[0] * e1[0] + normals[1] * e1[1] + normals[2] * e1[2]
     n2 = normals[0] * e2[0] + normals[1] * e2[1] + normals[2] * e2[2]
-    # The end factors at the nodes: of a = point - the leg's left end there, b = point - its right end; only their x
-    # differ from node to node
-    a_yz = r[1] ** 2 + r[2] ** 2
-    b_yz = (r[1] - d[1]) ** 2 + (r[2] - d[2]) ** 2
-    as_yz = r[1] * s[1] + r[2] * s[2]
-    bs_yz = (r[1] - d[1]) * s[1] + (r[2] - d[2]) * s[2]
-    G = [0.0] * N_CHORD  # sum_k F_k _LAGRANGE[k, m]
+    length = d[0] * s[0] + d[1] * s[1] + d[2] * s[2]
+    # Along the leg, from its left and right ends: of the point at the line of station X, and at those of the nodes
+    along = (r_le - chord * X) * s[0] + r[1] * s[1] + r[2] * s[2]
+    B = (c_n * Y) ** 2  # The squared distance from the line of station X
+    ends_X = [(eta, (eta**2 + B + 1e-30) ** 0.5) for eta in (along, along - length)]
+    F_X = (ends_X[0][0] / ends_X[0][1] - ends_X[1][0] / ends_X[1][1]) / 2
+    # dF/dx at station X: its line's ends move along the leg as -chord s_x per unit of x, and dt/d(eta) = B / s^3
+    dF_X = -chord * s[0] * (B / ends_X[0][1] ** 3 - B / ends_X[1][1] ** 3) / 2
+    hA = [0.0] * N_CHORD  # sum_k H_k _LAGRANGE[k, m]
     for k_ in range(N_CHORD):
-        a0 = r[0] - chord * (_PLATE_X[k_] - 0.25)
-        b0 = a0 - d[0]
-        F = ((a0 * s[0] + as_yz) / (a0**2 + a_yz + 1e-30) ** 0.5 - (b0 * s[0] + bs_yz) / (b0**2 + b_yz + 1e-30) ** 0.5) / 2
-        G = [G[m] + F * _LAGRANGE[k_, m] for m in range(N_CHORD)]
-    moments, Q = _plate_kernels(X, Y)
-    # u - i v = -i K / (2 pi c): u = Im K / (2 pi c), v = Re K / (2 pi c)
-    wash = sum(G[m] * (n2 * I[0] + n1 * (Y * I[1] + Q * I[2])) for m, I in enumerate(moments))
-    return wash / (2 * onp.pi * c_n)
+        shift = chord * (X - _PLATE_X[k_])  # The nodes' lines lie at x_k - X from that of station X
+        A = c_n**2 * ((X - _PLATE_X[k_]) ** 2 + Y**2)  # The squared distance from the node's line
+        H_A = 0.0
+        for sign, (u, su) in zip((1, -1), ends_X):
+            v = u + shift * s[0]  # Along the leg, at the node's line
+            sA, sv = (v**2 + A + 1e-30) ** 0.5, (v**2 + B + 1e-30) ** 0.5
+            # t(A, v) - t(B, u) = (A - B) t[A, B] + (v - u) t'(u) + (v - u)^2 t[u, u, v], of t = eta / sqrt(eta^2 + .), the
+            # last two at B: t[A, B] = -v / (sA sv (sA + sv)), and t[u, u, v] = (u^2 R - B (2u + v)) / (su^3 sv (su + sv)),
+            # with R = (su sv - u v - B) / (v - u), = B (v - u) / (su sv + u v + B) where u v >= 0 (free of cancellation; both
+            # sides finite, with their derivatives)
+            same = u * v >= 0
+            R = np.where(same, B * (v - u) / np.where(same, su * sv + u * v + B, 1.0), (su * sv - u * v - B) / np.where(same, 1.0, v - u))
+            t3 = (u**2 * R - B * (2 * u + v)) / (su**3 * sv * (su + sv))
+            H_A = H_A + sign * (c_n**2 * (-v / (sA * sv * (sA + sv))) + (chord * s[0]) ** 2 * t3) / 2
+        hA = [hA[m] + H_A * _LAGRANGE[k_, m] for m in range(N_CHORD)]
+    moments, Q, yq = _plate_kernels(X, Y)
+    # int g h x^j (the moments of g: 1, 1/4, 1/8, 5/64), and int g h / (zeta - x) as (re, u, v) (imaginary part Y u + Q v)
+    mu = (1.0, 0.25, 0.125, 5 / 64)
+    mA = [sum(hA[m] * mu[m + j] for m in range(N_CHORD)) for j in (0, 1)]
+    KA = [sum(hA[m] * I[c] for m, I in enumerate(moments)) for c in range(3)]
+    I0 = moments[0]
+    # K = F_X I_0 + conj(zeta) mA_0 - mA_1 - Y^2 KA + dF_X (-1 + i Y I_0); u - i v = -i K / (2 pi c): u = Im K / (2 pi c),
+    # v = Re K / (2 pi c)
+    re = F_X * I0[0] + X * mA[0] - mA[1] - Y**2 * KA[0] - dF_X * (1 + Y**2 * I0[1] + yq * I0[2])
+    im = F_X * (Y * I0[1] + Q * I0[2]) - Y * mA[0] - Y**2 * Y * KA[1] - Y * yq * KA[2] + dF_X * Y * I0[0]
+    return (n2 * re + n1 * im) / (2 * onp.pi * c_n)
 
 
 def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Array, Array, Array], apart: onp.ndarray) -> Array:
@@ -1642,12 +1672,14 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
     layouts, which made such an optimization's functions a third larger.)
 
     Returns, for each wing with a T, its layouts with their weights (adding up to 1), each as ({wing: [(vertex, u), ...]},
-    ((wing, end's wing, end), ...), weight) for moved vertices and moved vortices. Every T on a wing (of those with weight
-    at the values, if any) gets its vertex, and T's within a panel or two of each other share one, at their mean, with
-    their vortices moved onto the wing's vertices, by C-infinity weights of how far apart they are (below): so the result
-    is the same in any order of the wings (one T on each wing, the first in their order, got a vertex before, and the
-    vortices of the others stayed near the collocation points, which gave the near-singular loads of a fin without a
-    vertex: twin fins 0.62 and -0.58 off the middle of a tail moved Cn by 5.3% with the order, and CL turned negative at one
+    ((wing, end's wing, end, scale), ...), weight) for moved vertices and moved vortices (each by its T weight, times
+    `scale` unless None). Every T on a wing (of those with weight at the values, if any) gets its vertex, and T's within a
+    panel or two of each other share one, at their mean by their T weights, with their vortices moved onto the wing's
+    vertices (each by the others' weights, so that as one end leaves the wing, the layouts become the others' and nothing
+    jumps where it is dropped), by C-infinity weights of how far apart they are (below): so the result is the same in any
+    order of the wings (one T on each wing, the first in their order, got a vertex before, and the vortices of the others
+    stayed near the collocation points, which gave the near-singular loads of a fin without a vertex: twin fins 0.62 and
+    -0.58 off the middle of a tail moved Cn by 5.3% with the order, and CL turned negative at one
     place of one of them). Twin fins drawn as two wings on a symmetric tail are mirror images, at one place on its right side,
     and share its vertex exactly, as before. Two T's together (and no more) on today's panels also have a vertex each
     (`pair` in `layouts_at`): one more vertex, so that the panel between them is narrow, by the weight of a narrow
@@ -1732,13 +1764,14 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
         found = [t for t in found if t.has_weight] or found
 
         def layouts_at(
-            u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple, apart: Array | Scalar | None = None
+            u_f: Scalar, weight: Scalar, section, own: tuple, ends: tuple, apart: Array | Scalar | None = None,
+            centre: Array | Scalar | None = None,
         ) -> list[tuple[tuple[dict, tuple], Array | Scalar]]:
             """The two layouts of one vertex at u_f (of a T, or of T's together: `own`, their ends), with their shares.
             The ends `ends` (of T's together) move their vortices onto the wing's vertices in both, `own` in the layout
             without a moved vertex (next to an end of the wing). With `apart` (of two T's together: how many panels
-            apart they are, s), each layout with a moved vertex also has a version with two vertices, one at each T
-            (`pair`), by its weight sigma, and the one vertex by 1 - sigma."""
+            apart their two vertices are, s, and `centre`, where their middle is), each layout with a moved vertex also has
+            a version with these two vertices (`pair`), by its weight sigma, and the one vertex by 1 - sigma."""
             k = hold(
                 lambda u, n=n: min(int(onp.floor(n * float(u))), n - 1),
                 u_f,
@@ -1764,10 +1797,10 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 # that the results are C-infinity as the T's come together or mirror each other (s = 0, where |u_a - u_b|
                 # kinks, sigma is 0 with all its derivatives). Where sigma is 0 the layout keeps a distance of 1e-6 of a
                 # panel, only to stay finite (the guard's term is 0 wherever sigma is not).
-                u = v / n + weight * (1 - _flat_step(6 * np.abs(n * u_f - v) / min(v, n - v) - 5)) * (u_f - v / n)
+                u = v / n + weight * (1 - _flat_step(6 * np.abs(n * centre - v) / min(v, n - v) - 5)) * (centre - v / n)
                 # (|n u - v| as (|.|^2 + 1/36)^(1/2), C-infinity and an upper bound, rounded within a sixth of a panel as the
                 # moves' own guard: the step need not be flat where u passes v, next to an end with s above 5/3)
-                g = weight * (1 - _flat_step(6 * (((n * u_f - v) ** 2 + 1 / 36) ** 0.5 + apart / 2) / min(v, n - v) - 5))
+                g = weight * (1 - _flat_step(6 * (((n * centre - v) ** 2 + 1 / 36) ** 0.5 + apart / 2) / min(v, n - v) - 5))
                 gap = g * apart
                 sigma = _flat_step((np.log10(gap + 1e-300) + 4) / 2)
                 h = (gap + 1e-6 * (1 - _flat_step(gap / 1e-4))) / (2 * n)
@@ -1777,7 +1810,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     moves = [(v, u - h), (("extra", v, 1), u + h)]
                 return ({i: moves}, ends), sigma
 
-            alone = ({}, ends or own)
+            alone = ({}, own)
             if k == 0:
                 A, B, w = None, 1, _flat_step(6 * x - 1)
             elif k == n - 1:
@@ -1805,7 +1838,8 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
             return out
 
         # The T's that lie within a panel or two of each other in the same part (today's panels, or one section of
-        # split panels) share one vertex, at their mean: two moved vertices would leave a panel too narrow between them.
+        # split panels) share one vertex, at their mean (by their T weights): two moved vertices would leave a panel too
+        # narrow between them.
         # A pair at s = N |u_a - u_b| panels apart is together for s <= 2 and apart for s >= 3, by the weight of being
         # apart c = S(s - 2) (C-infinity, `_flat_step`), each pair independently; the clusters are the connected
         # components of the pairs together, each set of pairs by the product of its weights (they add up to 1). Apart
@@ -1859,22 +1893,48 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
             combined = [({}, (), share)]
             for members in key:
                 ts = [found[a] for a in members]
-                apart_c = None
+                apart_c = centre = None
                 if len(ts) == 1:  # (One T: today's layout, exactly)
                     u_c, weight_c, ends = ts[0].u, ts[0].weight, ()
                 else:
+                    # As a member's T weight goes to 0 (its end leaving the wing), the cluster's layouts become those of
+                    # the others, value and slope: the shared vertex at the mean by the T weights; of two, the vertex of
+                    # each (`layouts_at`) at its own root where its weight is 1, pulled to the other's as its weight falls
+                    # (by the other's share of the weights, so that both meet at the other's root where one is 0, and the
+                    # narrow panel between them leaves by its weight sigma); and each member's vortex moved onto the
+                    # wing's vertices by the union of the others' weights (where they have none, the vertex is at its own
+                    # place). Each is a C-infinity function of the weights that equals the others' layouts where one is 0,
+                    # and a T's weight is flat to all orders there (`_touching`), so the results are as smooth as where
+                    # that T is dropped, at weight 0 by structure. At weights 1 all is as before. (By the plain mean, the
+                    # shared vertex stayed between both roots until it jumped to the other's root: CY by 0.5%, Cn 1.9%.)
+                    # (Members known to be at one place, as mirror-image twin fins or fins at a root: that place, for
+                    # any weights, also where they have no values, as in `torch.vmap()`)
+                    places = [np.known_value(t.folded) for t in ts]
+                    one_place = all(p is not None and float(p) == float(places[0]) for p in places)
+                    total = sum(t.weight for t in ts)
+                    safe = np.where(total > 0, total, 1.0)  # (No weight: no move, whatever the mean)
                     if len(ts) == 2:  # (Two: a vertex at each, `layouts_at`)
-                        apart_c = n * np.abs(ts[0].folded - ts[1].folded)
-                    u_c = sum(t.folded for t in ts) / len(ts)
+                        (f_a, w_a), (f_b, w_b) = [(t.folded, t.weight) for t in ts]
+                        at_a, at_b = (f_a, f_b) if one_place else (
+                            f_a + (1 - w_a) * (w_b / safe) * (f_b - f_a), f_b - (1 - w_b) * (w_a / safe) * (f_b - f_a)
+                        )
+                        apart_c, centre = n * np.abs(at_b - at_a), (at_a + at_b) / 2
+                    u_c = ts[0].folded if one_place else sum(t.weight * t.folded for t in ts) / safe
                     rest = 1.0
                     for t in ts:
                         rest = rest * (1 - t.weight)
-                    weight_c, ends = 1 - rest, tuple(t.end for t in ts)
-                own = tuple(t.end for t in ts)
+                    ends = []
+                    for t in ts:
+                        others = 1.0
+                        for o in ts:
+                            others = others if o is t else others * (1 - o.weight)
+                        ends.append((*t.end, 1 - others))
+                    weight_c, ends = 1 - rest, tuple(ends)
+                own = tuple((*t.end, None) for t in ts)
                 combined = [
                     ({**moves, **{w: moves.get(w, []) + v for w, v in layout[0].items()}}, vortices + layout[1], weight * part)
                     for moves, vortices, weight in combined
-                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, apart_c)
+                    for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, apart_c, centre)
                     if not are_known_to_be_equal(part, 0.0)
                 ]
             alternatives += combined
@@ -2213,8 +2273,8 @@ class _Wake:
         # With `tee_vortices` (`_tee_layouts`, next to an end of the wing at the T): each end at a T, and the vertices of the
         # wing there that take it (`_tees_at_vertices`). (i, j) -> [(the end's vertex among j's, T, i's vertices, weights)]
         tee_moves = {}
-        for i, j, m in tee_vortices or ():
-            weight = tee_ends[j][i][m]
+        for i, j, m, scale in tee_vortices or ():
+            weight = tee_ends[j][i][m] if scale is None else tee_ends[j][i][m] * scale  # (Of T's together: `_tee_layouts`)
             if _is_zero_here(weight):
                 continue
             pn_j = panels[j]
@@ -2929,7 +2989,10 @@ class _Wake:
         # field, so it needs no core, and two plates that lie on each other see each other's own 2D wash), only for the
         # pairs of a strip and a panel of wings that are not known to be joined (whose mask below is not known to be 0),
         # each with its n_c points
-        strips_of, panels_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]], (mirror.strip, mirror.panel))
+        # A bridge induces nothing here: it stands for lift carried across a root gap by a body, or by the surface that lies
+        # in the gap, which induces its own (counted again, a surface in another wing's gap lost the bridge's 2D wash)
+        not_bridge = wide(onp.asarray(ap.is_bridge) == 0)
+        strips_of, panels_of, place = _pairs(~is_one[wing_of_strip[:, None], wing_of_panel[None, :]] & not_bridge, (mirror.strip, mirror.panel))
         rows = (n_c * strips_of[:, None] + onp.arange(n_c)).ravel()
         columns = onp.repeat(panels_of, n_c)
         if len(strips_of):
