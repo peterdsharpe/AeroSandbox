@@ -727,28 +727,113 @@ STOCK_ENDS_CASES = ["V-tail", "polyhedral", "winglet", "ribs at 5 degrees"]
 def test_structure_stock_ends_on_the_end_planes(case):
     """
     Caps, webs, edge stock and spars, cut at their bays' end planes, never cross the plane of symmetry into their mirror
-    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m; but where
-    a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink), by up to its slant (`_slant()`),
-    the known limit until its slanted slice is fitted.
+    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m, also
+    where a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink): each is fitted by its
+    slanted slice there (with its square section fitted instead, the V-tail's trailing edge reached 0.28 mm out).
     """
-    from aerosandbox.manufacturing.wing_structure import _slant
-
     airplane = _stock_ends_case(case)
     placed = airplane.wings[0]
     kinds = ("spar_cap", "shear_web", "leading_edge", "trailing_edge", "spar")
     volumes = [v for v in airplane.volumes if v.group in kinds]
     assert {v.group for v in volumes} == set(kinds)
-    slanted = []
     for volume in volumes:
-        outside = _worst_outside(placed, volume)
-        if case in ("V-tail", "winglet") and volume.group != "shear_web":
-            assert outside <= 1e-5 + _slant(volume.shape, str(volume.group)), volume.name
-            slanted.append(outside)
-        else:
-            assert outside <= 1e-5, volume.name
+        assert _worst_outside(placed, volume) <= 1e-5, volume.name
         y = volume.mesh()[0][:, 1]
         assert (y.max() <= 1e-12) if volume._mirrored else (y.min() >= -1e-12), volume.name
-    assert not slanted or max(slanted) > 1e-4  # Today's limit (0.1 to 0.5 mm): a fit of the slanted slice shows here
+
+
+@pytest.mark.parametrize("case", ["V-tail 60", "twist 5 over 50 mm"])
+def test_structure_cap_layers_stack_face_on_face(case):
+    """
+    A layer ending at 0.6 takes the height direction of the one below it, so their faces are parallel and it lies on
+    it across its width at both ends (with its own ends' normals, it was rolled 3.7 degrees on a V-tail at 60
+    degrees, one edge 0.2 mm off).
+    """
+    if case == "V-tail 60":
+        foil, xsecs, twists = asb.Airfoil("naca0010"), [([0, 0, 0], 0.16), ([0.06, 0.15, 0.3 * onp.sin(onp.radians(60))], 0.12)], (0, 0)
+    else:
+        foil, xsecs, twists = asb.Airfoil("naca2412"), [([0, 0, 0], 0.2), ([0, 0.05, 0], 0.2)], (0, 5)
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=foil) for (xyz, chord), twist in zip(xsecs, twists)
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        (second,) = [v.shape for v in caps if f"{side} layer 2." in v.name]
+        _, up, _ = first._frames()[0][2]
+        across2, up2, _ = second._frames()[0][2]
+        assert abs(float(up @ up2)) == pytest.approx(1, abs=1e-12)  # Parallel faces
+        w, t = second.section
+        face = first.path[0] + up * first.section[1] / 2  # Layer 1's inner face
+        corners = [p + across2 * x - up2 * t / 2 for p in second.path for x in (-w / 2, w / 2)]
+        assert [float((c - face) @ up) for c in corners] == pytest.approx([0.0] * 4, abs=1e-8)  # On it, edge to edge
+
+
+@pytest.mark.parametrize("dihedral", [45, 60])
+def test_structure_rods_of_a_cap_lie_side_by_side(dihedral):
+    """
+    A cap's further rods lie along the first rod's pieces, in their frames: parallel to it, their axes one diameter
+    apart, touching and not overlapping (each fitted along its own direction, neighbors overlapped by 20.8 um on a
+    V-tail at 45 degrees).
+    """
+    rod = mfg.STOCKS["carbon rod 2 mm"]
+    d = _size(rod, "diameter")
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(rod), mfg.Layer(rod, ends_at=0.6), mfg.Layer(rod, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    tip = [0.06, 0.3 * onp.cos(onp.radians(dihedral)), 0.3 * onp.sin(onp.radians(dihedral))]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=asb.Airfoil("naca0012")) for xyz, chord in [([0, 0, 0], 0.16), (tip, 0.12)]
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        _, _, along = first._frames()[0][2]
+        for k in (2, 3):  # Aft of it, and forward
+            (rod_k,) = [v.shape for v in caps if f"{side} layer {k}." in v.name]
+            assert float(along @ rod_k._frames()[0][2][2]) == pytest.approx(1, abs=1e-12)
+            for p in rod_k.path:
+                offset = (p - first.path[0]) - ((p - first.path[0]) @ along) * along
+                assert onp.linalg.norm(offset) == pytest.approx(d, abs=1e-8)  # Touching, not overlapping
+
+
+def test_structure_fit_of_slanted_slices_settles_in_few_rounds(monkeypatch):
+    """
+    Each piece's centers are a fixed point of fitting them to its slices, which contracts by about size / (length
+    cos^2): on a V-tail at 35 degrees and a winglet, it settles to 1e-9 m within 5 rounds (with 1 round, it raises).
+    A straight, unswept wing's pieces are square to their planes, and keep the square fit, bit for bit.
+    """
+    from aerosandbox.manufacturing import wing_structure as ws
+
+    for case in ("V-tail", "winglet"):
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 5)
+        assert _stock_ends_case(case).volumes
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 1)
+        with pytest.raises(RuntimeError, match="did not settle"):
+            _stock_ends_case(case).volumes
+    monkeypatch.undo()
+
+    def straight():
+        wing = _wing(asb.Airfoil("naca2412"))
+        wing.parts = [mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+            mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE),
+        ])]  # fmt: skip
+        return [(v.name, v.mesh()[0]) for v in asb.Airplane(parts=[wing]).volumes]
+
+    fitted = straight()
+    monkeypatch.setattr(_Build, "_fitted", lambda self, fractions, ups, place: onp.array(
+        [self.station(f).to_3d(place(self.station(f), f, None)) for f in fractions]
+    ))  # fmt: skip
+    square = straight()
+    assert [name for name, _ in fitted] == [name for name, _ in square]
+    assert all(onp.array_equal(a, b) for (_, a), (_, b) in zip(fitted, square))
 
 
 @pytest.mark.parametrize("case", STOCK_ENDS_CASES)

@@ -49,7 +49,6 @@ _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged:
 _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contacts (judged: float32 rounding of the meshes)
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
-_SWEEPS = ("spar_cap", "leading_edge", "trailing_edge", "spar")  # Straight in each bay
 _COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "structure's wing")
@@ -177,7 +176,7 @@ def check(
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
         tabbed = {n: outlines for _, n, _, outlines in judged if outlines}
-        _interference(good, wings, out, tabbed)
+        _interference(good, out, tabbed)
     _stock_sizes(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
@@ -306,19 +305,6 @@ def _distances(body, points: onp.ndarray) -> onp.ndarray:
 def _pose_axes(frame) -> tuple[onp.ndarray, onp.ndarray]:
     pose = frame._pose(None)
     return onp.asarray(pose.xyz, dtype=float), (onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float))
-
-
-def _allowed(volume: "Volume", twist: float) -> float:
-    """How far a part of this kind may reach out of its wing's surface [m] (see `mfg.WingStructure`)."""
-    from aerosandbox.geometry.part_shapes import Sweep
-    from aerosandbox.manufacturing.wing_structure import _INSIDE, _slant
-
-    shape = volume.shape
-    if volume.group in _SWEEPS and isinstance(shape, Sweep):  # Its cut ends' slant, and within a twisted bay, its twist
-        section = onp.atleast_1d(onp.asarray(shape.section, dtype=float))
-        half = float(onp.linalg.norm(section) / 2 if len(section) == 2 else section[0] / 2)
-        return _INSIDE + _slant(shape, volume.group) + half * twist / 2
-    return _INSIDE
 
 
 def _planar_rings(volume: "Volume") -> list[onp.ndarray] | None:
@@ -478,26 +464,19 @@ def _tab_heights(structure, own: list, outlines: list, out: list) -> None:
                                    f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
 
 
-def _twist(wing: "Wing") -> float:
-    """A wing's largest twist from one cross-section to the next [rad], for `_allowed()`."""
-    import aerosandbox.numpy as np
-
-    twists = onp.radians([float(np.asarray(x.twist_deg)) for x in wing.xsecs])
-    return float(onp.max(onp.abs(onp.diff(twists)), initial=0.0))
-
-
 def _inside(judged: list, out: list) -> None:
     """
     Each part of a wing's structure (a structure's parts, and parts of its kinds hung in a wing's `parts`), against the
     surface of its wing: flat parts and formed sheets against the wing's exact sections in the planes of their faces and
     stations; other shapes by the wing's signed distance at the points of their meshes.
     """
+    from aerosandbox.manufacturing.wing_structure import _INSIDE
+
     by_wing: dict[int, tuple] = {}
     for volume, name, wing, outlines in judged:
         points = onp.asarray(volume.mesh()[0], dtype=float)
         by_wing.setdefault(id(wing), (wing, []))[1].append((volume, name, points, outlines))
     for wing, found in by_wing.values():
-        twist = _twist(wing)
         worst: list[float | None] = []
         for volume, _, _, outlines in found:
             rings = _planar_rings(volume)
@@ -511,11 +490,10 @@ def _inside(judged: list, out: list) -> None:
                 worst[i] = float(onp.max(d))
         for (volume, name, _, _), distance in zip(found, worst):
             assert distance is not None  # Each found above
-            allowed = _allowed(volume, twist)
-            if distance > allowed:
+            if distance > _INSIDE:
                 out.append(Finding(name, "inside the skin",
                                    f"it reaches {1e3 * distance:.3f} mm out of the surface of the wing '{wing.name}' "
-                                   f"(its kind, {volume.group}, may reach {1e3 * allowed:.3f} mm)", 1e3 * distance, "mm"))  # fmt: skip
+                                   f"(its kind, {volume.group}, may reach {1e3 * _INSIDE:.3f} mm)", 1e3 * distance, "mm"))  # fmt: skip
 
 
 def _in_wings(airplane: "Airplane", parts: list, wings: list) -> list:
@@ -540,30 +518,6 @@ def _in_wings(airplane: "Airplane", parts: list, wings: list) -> list:
 ##### Interference
 
 
-def _reaches(parts: list, points: list, wings: list) -> list[float]:
-    """How far each part's kind may reach out of its place [m] (`_allowed()`, in the wing with the nearest point of its
-    skin), for the parts of a structure's kinds; 0 for others."""
-    from scipy.spatial import KDTree
-
-    if not wings:
-        return [0.0] * len(parts)
-    trees = []
-    for wing in wings:
-        skin = onp.asarray(wing._skin_outlines()[0], dtype=float).reshape(-1, 3)
-        trees.append(KDTree(onp.concatenate([skin, skin * [1.0, -1.0, 1.0]]) if wing.symmetric else skin))
-    terms: dict[int, float] = {}
-    out = []
-    for (volume, _), p in zip(parts, points):
-        if volume.group not in _STRUCTURE:
-            out.append(0.0)
-            continue
-        k = int(onp.argmin([tree.query(onp.mean(p, axis=0))[0] for tree in trees]))
-        if k not in terms:
-            terms[k] = _twist(wings[k])
-        out.append(_allowed(volume, terms[k]))
-    return out
-
-
 def _manifold(points: onp.ndarray, faces: onp.ndarray, shift: onp.ndarray) -> Any:
     import manifold3d
 
@@ -581,21 +535,23 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
-def _interference(parts: list, wings: list, out: list, tabbed: dict | None = None) -> None:
+def _interference(parts: list, out: list, tabbed: dict | None = None) -> None:
     """
     Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
     surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
-    its place by `mfg.WingStructure`'s stated tolerances (in the wing nearest to it), 0 for other parts. A rib's jig
+    its place by `mfg.WingStructure`'s stated tolerance, 0 for other parts. A rib's jig
     tabs (`tabbed`: its name -> their `_tab_outlines()`) come off before it is covered, so against a cover they are not
     measured (`_without_tabs()`).
     """
     import manifold3d
 
+    from aerosandbox.manufacturing.wing_structure import _INSIDE
+
     meshes = [tuple(onp.asarray(x) for x in volume.mesh()) for volume, _ in parts]
     if len(meshes) < 2:
         return
-    reach = _reaches(parts, [m[0] for m in meshes], wings)
+    reach = [_INSIDE if volume.group in _STRUCTURE else 0.0 for volume, _ in parts]
     low = onp.array([m[0].min(axis=0) for m in meshes])
     high = onp.array([m[0].max(axis=0) for m in meshes])
     overlaps = onp.all((low[:, None] < high[None, :]) & (low[None, :] < high[:, None]), axis=-1)

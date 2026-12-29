@@ -269,6 +269,57 @@ def test_check_finds_square_ends_across_the_plane_of_symmetry(monkeypatch):
     assert {"leading edge 1", "Aileron trailing edge 1", "spar 1.1"} <= across
 
 
+def _slanted(case: str) -> asb.Airplane:
+    """Wings whose pieces meet their stations at an angle: swept, a V-tail, a winglet, the drawing sheets' glider."""
+    if case.startswith("glider"):
+        return _glider(sweep_deg=float(case.split()[-1]))
+    foil = asb.Airfoil("naca2412")
+    strip = mfg.STOCKS["carbon rod 2 mm"] if case == "rods V-tail 45" else CARBON  # Rods side by side, or strips stacked
+    cap = mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=0.6)], width=0.02 if case == "swept 40" else None)
+    items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), cap, mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)),
+             mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE)]  # fmt: skip
+    twists = [0.0, 0.0, 0.0]
+    if case == "swept 40":  # With a cap 20 mm wide
+        xsecs = [([0, 0, 0], 0.3), ([0.6 * onp.tan(onp.radians(40)), 0.6, 0.0], 0.18)]
+    elif case.startswith("V-tail") or case == "rods V-tail 45":
+        dihedral = onp.radians(float(case.split()[-1]))
+        foil = asb.Airfoil("naca0010" if case == "V-tail 35" else "naca0012")
+        xsecs = [([0, 0, 0], 0.16), ([0.06, 0.3 * onp.cos(dihedral), 0.3 * onp.sin(dihedral)], 0.12)]
+    elif case == "winglet":
+        xsecs = [([0, 0, 0], 0.2), ([0.03, 0.5, 0.02], 0.16), ([0.09, 0.52, 0.12], 0.12)]
+    else:  # The drawing sheets' glider: tapered, twisted, with dihedral, its cap on the D-box's end, and jig tabs
+        items = [mfg.Ribs(onp.linspace(0, 1, 7), BALSA, tabs=mfg.JigTabs(-0.03, x_over_c=(0.4, 0.8))), cap,
+                 mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE)]  # fmt: skip
+        xsecs, twists = [([0, 0, 0], 0.2), ([0.03, 0.5, 0.03], 0.15)], [1.0, -1.0]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[mfg.WingStructure(items=items)], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=foil) for (xyz, chord), twist in zip(xsecs, twists)
+    ])  # fmt: skip
+    return asb.Airplane(parts=[wing])
+
+
+@pytest.mark.parametrize("case", ["glider swept 15", "glider swept 30", "swept 40", "V-tail 35", "rods V-tail 45", "winglet", "sheets glider"])
+def test_check_finds_no_slanted_piece_out_of_the_skin_but_a_moved_one(case):
+    """
+    Caps and edge stock are fitted by their slanted slices, so none reaches out of the skin, with no allowance for
+    their slant (fitted square, trailing edges reached up to 0.39 mm out, and an allowance of up to 1.6 mm hid it);
+    a copy of each, moved to reach 0.05 mm out, is found by that.
+    """
+    airplane = _slanted(case)
+    wing, placed = airplane.parts[0], airplane.wings[0]
+    for group in ("spar_cap", "leading_edge", "trailing_edge"):
+        volume = next(v for v in airplane.volumes if v.group == group and not v._mirrored)
+        points = onp.asarray(volume.mesh()[0], dtype=float)
+        worst = points[int(onp.argmax(placed.signed_distance(points)))]
+        step = 1e-7 * onp.eye(3)  # Out along the gradient of the signed distance, to 0.05 mm out
+        out = onp.asarray(placed.signed_distance(worst + step), dtype=float) - onp.asarray(placed.signed_distance(worst - step), dtype=float)
+        move = out / onp.linalg.norm(out) * (0.05e-3 - float(placed.signed_distance(worst[None])[0]))
+        wing.parts.append(asb.Volume(name=f"moved {volume.name}", shape=volume.shape, stock=volume.stock, group=volume.group,
+                                     frame=_rotation_frame(move, onp.eye(3))))  # fmt: skip
+    found = _of(mfg.check(airplane), "inside the skin")
+    assert sorted(f.part.replace(" (mirror)", "") for f in found) == sorted(2 * [v.name for v in wing.parts[1:]])
+    assert [f.amount for f in found] == pytest.approx([0.05] * len(found), abs=0.005)
+
+
 def test_check_finds_a_cap_moved_out_of_a_swept_skin():
     """At 30 degrees of sweep, the caps' allowance counts only what of their slanted ends points out of the skin: a cap
     moved 0.5 mm out is found (the allowance of half its size x tan(sweep), 0.87 mm here, hid it)."""

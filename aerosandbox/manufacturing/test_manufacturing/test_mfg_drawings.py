@@ -361,9 +361,14 @@ def test_section_view_layers_are_the_layout_s(drawn):
     assert cap.thickness_at(0.25) == pytest.approx(2 * CARBON.thickness)
     assert found["skin over 0 to 0.3 c, both: thickness"] == pytest.approx(THIN.thickness * 1000, abs=0.005)
     assert {"rib", "spar_cap", "shear_web", "skin", "leading_edge", "trailing_edge"} - {"rib"} <= set(section.cuts)
-    # The cut caps: two stacks, each as high as the schedule says (area over width; their slant adds 1 / cos)
+    # The cut caps: two stacks, each as high as the schedule says (area over width; their slant adds 1 / cos), of two
+    # layers face on face (each its own cut, as they touch but don't overlap)
     caps = section.cuts["spar_cap"]
-    heights = sorted(p.area / CARBON.width for p in getattr(caps, "geoms", [caps]))
+    pieces = list(getattr(caps, "geoms", [caps]))
+    middle = onp.mean([p.centroid.y for p in pieces])
+    stacks = [[p for p in pieces if (p.centroid.y > middle) == up] for up in (True, False)]
+    assert [len(s) for s in stacks] == [2, 2] and all(s[0].distance(s[1]) < 1e-8 for s in stacks)
+    heights = sorted(sum(p.area for p in s) / CARBON.width for s in stacks)
     assert heights == pytest.approx([cap.thickness_at(0.25)] * 2, rel=0.02)
 
 
