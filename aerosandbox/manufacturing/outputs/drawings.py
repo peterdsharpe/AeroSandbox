@@ -113,10 +113,10 @@ class DrawingStyle:
     hatch, composites cross-hatched, foam dotted; and on parts at 1:1, wood's grain as fine lines along it.
 
     Line widths [mm]: "heavy" (0.5) for the part a sheet is about (the airplane on the three-view, the wing's outline on
-    its plan, a section's outline, the jigs on the board plan); "outline" (0.35) for other visible outlines, the border
-    and the title block; "thin" (0.18) for subcomponents (ribs in a plan, the cut parts of a section), parts at 1:1 (to
-    cut or trace along), dimensions, extension lines and leaders, hidden lines (dashed) and center lines (dash-dot);
-    "fine" (0.1) for hatches and grain.
+    its plan, a section's outline); "outline" (0.35) for other visible outlines (the jigs on the board plan, where
+    heavier lines would blur their pockets at 1:1), the border and the title block; "thin" (0.18) for subcomponents
+    (ribs in a plan, the cut parts of a section), parts at 1:1 (to cut or trace along), dimensions, extension lines and
+    leaders, hidden lines (dashed) and center lines (dash-dot); "fine" (0.1) for hatches and grain.
 
     Parameters
     ----------
