@@ -102,14 +102,15 @@ class _NewestRuns(threading.local):
         return results
 
     def get_values(self, X, n, model, active) -> np.ndarray:
-        """Return the outputs Y, from a run or tensors at these inputs if there is one, else from a run without slopes."""
+        """
+        Return the outputs Y of a model with `values_alone`: from a run or tensors at these inputs if there is one, else
+        from a run without slopes.
+        """
         results = self.at(X, n, model, active)
         if "run" in results:
             return results["run"][0][0]
         if "tensors" in results:
             return results["tensors"][0]
-        if not getattr(model, "values_alone", False):
-            return self.get(X, n, model, active)[0][0]
         if "values" not in results:
             (Y, *_), sweep = model.run(X, n, ())
             results["values"] = Y, sweep.with_slopes
@@ -378,19 +379,19 @@ class _Block(cas.Callback):
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
-            is_values = not self.is_gradient and self.n_directions == 0
+            values_alone = not self.is_gradient and self.n_directions == 0 and getattr(model, "values_alone", False)
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
-            # inputs, they will be at these, too: then the tensors give the Jacobian, instead of a run. Values alone take
-            # neither, unless they are known.
+            # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run. Values
+            # alone (see `_NewestRuns`) take neither, unless they are known.
             # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
             X = bytes(arg[0])
             tensors = newest_runs.at(X, *self.key).get("tensors")
-            if tensors is None and self.key in newest_runs.with_tensors and not is_values:
+            if tensors is None and self.key in newest_runs.with_tensors and not values_alone:
                 tensors = newest_runs.get_tensors(X, *self.key)
             rows = []
             if tensors is not None:
                 Y, J, D2, _, *rows = tensors
-            elif is_values:
+            elif values_alone:
                 Y = newest_runs.get_values(X, *self.key)
             else:
                 (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
