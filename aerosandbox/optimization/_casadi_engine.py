@@ -1627,6 +1627,7 @@ class CasadiEngine(Engine):
             g, p = _join(columns), cas.vertcat(p, self._scaling.parameters)
 
         options = options or {}
+        self._users_derivatives = bool({"grad_f", "jac_g"} & options.keys())  # Then `own_jacobian_at()` would give those
         all_options = {
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
@@ -1882,11 +1883,14 @@ class CasadiEngine(Engine):
     def own_jacobian_at(self) -> tuple | None:
         """
         `jacobian_at()` of the objective and the constraints, one below the other, by the variables, from the solver's own
-        gradient and Jacobian, so that nothing is built; None if `g` lacks the simple bounds.
+        gradient and Jacobian, so that nothing is built; None if its `g` lacks rows of `opti.g` (simple bounds, ours or
+        CasADi's), or if the user gave the solver derivatives of their own.
         """
-        if self._bounds is not None or not self.problem.constraints:
+        if self._bounds is not None or not self.problem.constraints or self._users_derivatives:
             return None
         gradient, jacobian = (self._solver.get_function(name) for name in ("nlp_grad_f", "nlp_jac_g"))
+        if jacobian.size1_out(1) != sum(c.g.size for c in self.problem.constraints):
+            return None
         order = np.arange(jacobian.size1_out(0)) if self._order is None else self._order  # The element of `opti.g` in each row
         g_rows, g_columns = (np.array(i, int) for i in jacobian.sparsity_out(1).get_triplet())
         f_columns = np.array(gradient.jac_sparsity(0, 0).get_triplet()[1], int)  # (Its gradient is stored dense.)

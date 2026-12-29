@@ -264,11 +264,13 @@ def make_with_parameters() -> asb.Opti:
 
 
 @pytest.mark.parametrize("make", [lambda: make_brachistochrone(cartesian=True), make_with_parameters])
-@pytest.mark.parametrize("auto_scale", [False, True])
-def test_check_builds_nothing_again(monkeypatch, make, auto_scale):
+@pytest.mark.parametrize(
+    "settings", [{}, {"auto_scale": True}, {"detect_simple_bounds": True}, {"options": {"detect_simple_bounds": True}}]
+)
+def test_check_builds_nothing_again(monkeypatch, make, settings):
     """
-    A second check() reuses its Jacobian. After a solve, it takes the solver's own, with the same numbers, bit for bit. A new
-    constraint builds again.
+    A second check() reuses its Jacobian. After a solve, it takes the solver's own, with the same numbers, bit for bit, unless
+    simple bounds (ours, or CasADi's in `options`) leave that one without their rows. A new constraint builds again.
     """
     from aerosandbox.optimization._casadi_engine import CasadiEngine as engine
     built, jacobian_at = [], engine.jacobian_at
@@ -277,12 +279,15 @@ def test_check_builds_nothing_again(monkeypatch, make, auto_scale):
     first = opti.check()
     assert opti.check() == first and len(built) == 1
 
-    opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last", auto_scale=auto_scale)
+    opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last", **settings)
     kept, own = opti._evaluators["check"], opti._engine.own_jacobian_at()
-    for a, b in zip(kept[:2], own[:2]):
-        onp.testing.assert_array_equal(a, b)
-    for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
-        onp.testing.assert_array_equal(a, b)
+    # CasADi's simple bounds leave rows out. (Ours find none in `make_with_parameters()`: its bounds are parameters.)
+    assert own is None or "options" not in settings
+    if own is not None:
+        for a, b in zip(kept[:2], own[:2]):
+            onp.testing.assert_array_equal(a, b)
+        for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
+            onp.testing.assert_array_equal(a, b)
     assert opti.check() == first and str(opti.check()) == str(first) and len(built) == 1
 
     opti.subject_to(opti._variables[0].symbol <= 1e3)
