@@ -8,7 +8,7 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     load,
 )
-from aerosandbox.optimization import Opti, OptiSol
+from aerosandbox.optimization import Opti, OptiSol, load_records
 from aerosandbox.modeling import (
     FittedModel,
     InterpolatedModel,
