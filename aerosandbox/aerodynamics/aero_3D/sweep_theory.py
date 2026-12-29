@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import _precision, hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _smooth_step,
@@ -40,7 +40,20 @@ def _combine(values, squares=None) -> Vectorizable:
     values = list(values)
     total = sum(values)
     total_of_squares = sum(squares) if squares is not None else sum(value**2 for value in values)
-    return np.where(total > 0, total_of_squares / np.where(total > 0, total, 1), 0)
+    return _divide_sums(total_of_squares, total, _precision(total))
+
+
+def _divide_sums(numerator: Vectorizable, denominator: Vectorizable, negligible: float) -> Vectorizable:
+    """
+    Divide a sum of weights times values by the sum of the weights (which are not negative), or give 0 where the weights
+    are 0. With derivatives (in an `Opti`, PyTorch or JAX), also where the sum is below `negligible`, as it is far from
+    the center of a Gaussian: the second derivatives divide by its square, which underflows where it is tiny but not 0,
+    and gave NaN in an `Opti` (as for a wing, a stabilizer and a fin). Numbers are divided wherever the sum is positive.
+    """
+    if np.is_number([numerator, denominator]):
+        negligible = 0
+    is_counted = denominator > negligible
+    return np.where(is_counted, numerator / np.where(is_counted, denominator, 1), 0)
 
 
 def _get_positions_along_wings(
@@ -299,11 +312,10 @@ def _find_nearby_parts_of_lifting_lines(
         # The offset is that of the closer part, by the weights squared: continuous where two parts are equally close,
         # where it used to jump from one offset to the other. Only the weight times the offset counts
         # (`_straighten_lifting_line()`), and that goes to 0 with the weight, also where the offset has no limit.
+        # Where both weights are below the precision, the offset moves the vertices by less than that part of it: 0.
         total = weights**2 + weights_here**2
-        offsets = np.where(
-            total > 0,
-            (weights**2 * offsets + weights_here**2 * offsets_here) / np.where(total > 0, total, 1),
-            0,
+        offsets = _divide_sums(
+            weights**2 * offsets + weights_here**2 * offsets_here, total, _precision(total) ** 2
         )
         weights = np.fmax(weights, weights_here)
 

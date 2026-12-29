@@ -12,6 +12,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _combine,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
@@ -1385,6 +1386,66 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     assert expected["Cma"] == pytest.approx(-3.5, abs=1e-8)
     for key in ("CLa", "CYb", "Cnb", "Cmq", "x_np"):
         assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
+
+
+@pytest.mark.parametrize("beta", [0, 2])
+def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(beta):
+    """
+    The layout of the guide `design-to-parts`: the fin's root is joined to the stabilizer's, so that the lifting lines
+    are straightened near the joint. Far from it, the weights of that are tiny Gaussians, whose second derivatives were
+    NaN in an `Opti` (`Invalid_Number_Detected`), with the wing's chord a variable. The solution is that of numbers.
+    """
+    foil, tail_foil = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
+
+    def make_airplane(chord):
+        def wing(name, xsecs, **kwargs):
+            return asb.Wing(
+                name=name,
+                xsecs=[
+                    asb.WingXSec(xyz_le=xyz, chord=c, twist_deg=twist, airfoil=af)
+                    for xyz, c, twist, af in xsecs
+                ],
+                **kwargs,
+            )
+
+        return asb.Airplane(
+            wings=[
+                wing(
+                    "Wing",
+                    [([0, 0, 0], chord, 2, foil), ([0.075 * chord, 0.75, 0.03], 0.7 * chord, 0, foil)],
+                    symmetric=True,
+                ),
+                wing(
+                    "Stabilizer",
+                    [([0.7, 0, 0], 0.1, 0, tail_foil), ([0.72, 0.2, 0], 0.07, 0, tail_foil)],
+                    symmetric=True,
+                ),
+                wing("Fin", [([0.7, 0, 0], 0.11, 0, tail_foil), ([0.75, 0, 0.14], 0.07, 0, tail_foil)]),
+            ]
+        )
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=beta)
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)
+    opti.subject_to(chord == 0.149)
+    aero = asb.NonlinearLiftingLine(airplane=make_airplane(chord), op_point=op_point).run()
+    sol = opti.solve(verbose=False)
+    expected = asb.NonlinearLiftingLine(airplane=make_airplane(0.149), op_point=op_point).run()
+    assert sol(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-6)
+
+
+def test_combine_has_second_derivatives_where_its_values_are_tiny():
+    """
+    `_combine()` divides by the sum of its values. Its second derivatives divide by the square of that sum, which
+    underflowed for a sum below 1e-154, and gave NaN; such values count as 0 there. For numbers, they count as before.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.1)
+    opti.subject_to(x == 1)
+    opti.minimize(1e170 * _combine([np.exp(-400 * x), np.exp(-450 * x)]))
+    assert opti.solve(verbose=False)(x) == pytest.approx(1)
+    values = [np.exp(-400.0), np.exp(-450.0)]
+    assert _combine(values) == (values[0] ** 2 + values[1] ** 2) / (values[0] + values[1])
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
