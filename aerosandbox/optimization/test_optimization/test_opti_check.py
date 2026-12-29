@@ -8,8 +8,8 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import _find_overdetermined_part
 
 
-def get_problems(opti) -> list[tuple[str, str]]:
-    return [(p["kind"], p["message"]) for p in opti.check()["problems"]]
+def get_problems(opti, **settings) -> list[tuple[str, str]]:
+    return [(p["kind"], p["message"]) for p in opti.check(**settings)["problems"]]
 
 
 def make_brachistochrone(cartesian: bool) -> asb.Opti:
@@ -126,7 +126,10 @@ def test_check_not_finite(function, init_guess, what):
             opti.subject_to(function(culprit) >= 0)
             opti.minimize(np.sum(fine**2 + culprit))
 
-        (kind, message), (kind_unused, message_unused) = get_problems(opti)
+        is_second = "second" in what  # Only if asked for: it differentiates the whole Jacobian again
+        if is_second:
+            assert [kind for kind, _ in get_problems(opti)] == ["no effect"]
+        (kind, message), (kind_unused, message_unused) = get_problems(opti, second_derivatives=is_second)
         assert kind == "not finite"
         assert what in message
         assert "`culprit` (element 1 of 3, test_opti_check.py:" in message
@@ -201,6 +204,33 @@ def test_check_ranks_scales():
     assert "constraints  1e-03  `0.001 * x <= 1`" in str(opti.check())
 
 
+def test_check_shows_what_auto_scale_does():
+    """
+    The constraints whose sizes are furthest from 1, the widest first, and the units of free variables. Of `1e-9 * x**2 <=
+    1e-9`, the size is its limit, larger than its slope of 5e-10; thrust, free, takes its unit from its bound. Divided by its
+    size, the first one holds: x is 1, where without it the solve stopped at 3.3, as in the scaling guide.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    thrust = opti.variable()
+    spare = opti.variable()  # Nothing gives it a unit: only the objective has it
+    opti.subject_to([1e-9 * x**2 <= 1e-9, thrust >= 5e5, x <= 10])
+    opti.minimize(-x + thrust / 1e6 + spare**2)
+    report = opti.check()
+    sizes = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["constraints"]]
+    assert sizes == [
+        ("`1e-09 * x ** 2 <= 1e-09`", pytest.approx(1e-9)),
+        ("`thrust >= 500000.0`", pytest.approx(5e5)),
+        ("`x <= 10`", pytest.approx(10)),
+    ]
+    units = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["variables"]]
+    assert units == [("`thrust`", pytest.approx(5e5)), ("`spare`", 1)]
+    assert "no scale  `spare`" in str(report)
+    assert "auto_scale=True" in str(report)
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol([x, thrust, spare]) == pytest.approx([1, 5e5, 0])
+
+
 def test_check_finds_nothing_in_good_problems():
     ### With all types of constraints, and with parameters
     opti = asb.Opti()
@@ -220,3 +250,46 @@ def test_check_finds_nothing_in_good_problems():
     opti.subject_to([x**2 == 4, x >= 0])
     assert opti.check()["problems"] == []
     assert opti.solve(verbose=False)(x) == pytest.approx(2)
+
+
+def make_with_parameters() -> asb.Opti:
+    """With parameters, log-transformed variables, and constraints that an engine puts into another order."""
+    opti = asb.Opti()
+    p = opti.parameter(3)
+    x = opti.variable(init_guess=1, lower_bound=p)
+    y = opti.variable(init_guess=2, log_transform=True, upper_bound=p, n_vars=3)
+    opti.subject_to([x * y[0] >= 1, y[1] == p / 2, np.stack([x * y, y**2], axis=-1) <= 20])
+    opti.minimize(x + np.sum(1 / y))
+    return opti
+
+
+@pytest.mark.parametrize("make", [lambda: make_brachistochrone(cartesian=True), make_with_parameters])
+@pytest.mark.parametrize(
+    "settings", [{}, {"auto_scale": True}, {"detect_simple_bounds": True}, {"options": {"detect_simple_bounds": True}}]
+)
+def test_check_builds_nothing_again(monkeypatch, make, settings):
+    """
+    A second check() reuses its Jacobian. After a solve, it takes the solver's own, with the same numbers, bit for bit, unless
+    simple bounds (ours, or CasADi's in `options`) leave that one without their rows. A new constraint builds again.
+    """
+    from aerosandbox.optimization._casadi_engine import CasadiEngine as engine
+    built, jacobian_at = [], engine.jacobian_at
+    monkeypatch.setattr(engine, "jacobian_at", staticmethod(lambda *args: built.append(1) or jacobian_at(*args)))
+    opti = make()
+    first = opti.check()
+    assert opti.check() == first and len(built) == 1
+
+    opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last", **settings)
+    kept, own = opti._evaluators["check"], opti._engine.own_jacobian_at()
+    # CasADi's simple bounds leave rows out. (Ours find none in `make_with_parameters()`: its bounds are parameters.)
+    assert own is None or "options" not in settings
+    if own is not None:
+        for a, b in zip(kept[:2], own[:2]):
+            onp.testing.assert_array_equal(a, b)
+        for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
+            onp.testing.assert_array_equal(a, b)
+    assert opti.check() == first and str(opti.check()) == str(first) and len(built) == 1
+
+    opti.subject_to(opti._variables[0].symbol <= 1e3)
+    opti.check()
+    assert len(built) == 2

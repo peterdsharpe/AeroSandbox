@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
-    from aerosandbox.manufacturing.outputs.drawings import Sheet
+    from aerosandbox.manufacturing.outputs.drawings import DrawingStyle, Sheet
 
 
 class Airplane(AeroSandboxObject):
@@ -1051,15 +1051,16 @@ class Airplane(AeroSandboxObject):
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
         paper: str = "letter",
+        drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet | np.ndarray":
         """
         Draw a three-view of the airplane with Matplotlib, on a new figure.
 
         By default (`style="2d"`), the dimensioned three-view of a drawing package (`mfg.ThreeView`): the front, top and
         right-side views in third-angle projection, at a drafting scale, on a sheet of paper with a title block,
-        dimensioned in mm (spans, chords, mean aerodynamic chords, dihedral, incidence, length and height), outlines at
-        zero control deflection. For its center of gravity and static margin, and to set its scale, use
-        `mfg.ThreeView` itself.
+        dimensioned in mm, or in m for an airplane longer than 2 m (spans, chords, mean aerodynamic chords, dihedral,
+        incidence, length and height), outlines at zero control deflection, the wings and fuselages in light colors by
+        kind. For its center of gravity and static margin, and to set its scale, use `mfg.ThreeView` itself.
 
         With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: top, front, side and isometric,
         with control surfaces drawn deflected (except leading-edge devices); `"wireframe"` draws them as wireframes.
@@ -1077,6 +1078,9 @@ class Airplane(AeroSandboxObject):
             the user can modify the figure further before showing.
         paper : str
             For `style="2d"`: the paper, one of `mfg.PAPER_SIZES` ("letter", "tabloid", "a4", "a3"), in landscape.
+        drawing_style : mfg.DrawingStyle | None
+            For `style="2d"`: its units, colors, patterns and line widths (default: `mfg.DrawingStyle()`, its units
+            chosen by the airplane's size).
 
         Returns
         -------
@@ -1101,7 +1105,7 @@ class Airplane(AeroSandboxObject):
                 raise ValueError('`axs` is for the 3D styles; the 2D three-view draws on a sheet of its own.')
             from aerosandbox.manufacturing.outputs.drawings import ThreeView
 
-            sheet = ThreeView(self, paper=paper).draw()
+            sheet = ThreeView(self, paper=paper, style=drawing_style).draw()
             if show:
                 plt.show()
             return sheet

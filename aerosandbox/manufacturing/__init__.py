@@ -2,7 +2,8 @@
 Manufacturing: what it takes to build an airplane designed in AeroSandbox, in model form and as a drawing package.
 
 Used as ``import aerosandbox.manufacturing as mfg``. Everything here takes numbers: give it ``sol(airplane)`` after a
-solve, and one airplane of a batch. Inputs are in SI units, as in the rest of AeroSandbox; drawings are in mm.
+solve, and one airplane of a batch. Inputs are in SI units, as in the rest of AeroSandbox; drawings are in mm or m (see
+`DrawingStyle`), cut files and hot-wire files in mm.
 """
 
 from aerosandbox.manufacturing.bill_of_materials import BillOfMaterials, bill_of_materials, compare_mass
@@ -13,6 +14,7 @@ from aerosandbox.manufacturing.outputs.drawings import (
     SCALES,
     Dimension,
     DrawingPackage,
+    DrawingStyle,
     Sheet,
     ThreeView,
     TitleBlock,
@@ -32,6 +34,7 @@ __all__ = [
     "SCALES",
     "Dimension",
     "DrawingPackage",
+    "DrawingStyle",
     "Sheet",
     "ThreeView",
     "TitleBlock",

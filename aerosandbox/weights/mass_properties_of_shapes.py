@@ -310,6 +310,8 @@ def _mass_properties_of_loft(
         volume_integrals, volume_scale, skin_moments = _loft_integrals_of_points(outlines, origin, moments, volume_moments)
 
     line_moments = [0.0] * 10
+    if np.is_number(linear_density) and np.all(linear_density == 0):  # No line to integrate
+        center_line = center_line[:1]
     for a, b in zip(center_line[:-1], center_line[1:]):
         length = (np.dot(b - a, b - a) + 1e-30) ** 0.5
         for s, weight in zip(nodes, weights):
@@ -347,36 +349,34 @@ def _loft_integrals_of_points(outlines: Sequence, origin, moments: Callable, vol
     weights = np.array([5, 8, 5]) / 18
 
     # The position r at the quadrature points of all patches, and its derivatives along the edges of
-    # the outlines (r_t) and from one cross-section to the next (r_s).
-    r, r_t, r_s = [], [], []
-    for i in range(3):
-        columns = [
-            np.concatenate([outline[:, i], outline[:1, i]]) - origin[i]
-            for outline in outlines
-        ]
-        # At both ends, an extra section shrinks to a point; these are the flat ends that close
-        # the volume. Of the skin alone, not.
-        ends = [] if volume_moments is not None else [0 * columns[0] + columns[0][0], 0 * columns[-1] + columns[-1][0]]
-        points = np.stack([*ends[:1], *columns, *ends[1:]], axis=1)
+    # the outlines (r_t) and from one cross-section to the next (r_s): each an array (xyz, point, section).
+    points = np.transpose(np.stack(outlines), (2, 1, 0))  # (xyz, point, xsec)
+    points = np.concatenate([points, points[:, :1]], axis=1) - np.reshape(origin, (3, 1, 1))
+    # At both ends, an extra section shrinks to a point; these are the flat ends that close
+    # the volume. Of the skin alone, not.
+    ends = [] if volume_moments is not None else [
+        0 * points[:, :, :1] + points[:, :1, :1], 0 * points[:, :, -1:] + points[:, :1, -1:]
+    ]
+    points = np.concatenate([*ends[:1], points, *ends[1:]], axis=2)
 
-        a, b = points[:-1, :], points[1:, :]
-        edges = np.concatenate([(1 - t) * a + t * b for t in nodes], axis=0)
-        edges_t = np.concatenate([b - a] * 3, axis=0)
+    a, b = points[:, :-1, :], points[:, 1:, :]
+    edges = np.concatenate([(1 - t) * a + t * b for t in nodes], axis=1)
+    edges_t = np.concatenate([b - a] * 3, axis=1)
 
-        def between_sections(x):
-            return np.concatenate(
-                [(1 - s) * x[:, :-1] + s * x[:, 1:] for s in nodes], axis=1
-            )
+    def between_sections(x):
+        return np.concatenate(
+            [(1 - s) * x[:, :, :-1] + s * x[:, :, 1:] for s in nodes], axis=2
+        )
 
-        r.append(between_sections(edges))
-        r_t.append(between_sections(edges_t))
-        r_s.append(np.concatenate([edges[:, 1:] - edges[:, :-1]] * 3, axis=1))
+    r, r_t = ([x[i] for i in range(3)] for x in (between_sections(edges), between_sections(edges_t)))
+    r_s = np.concatenate([edges[:, :, 1:] - edges[:, :, :-1]] * 3, axis=2)
+    r_s = [r_s[i] for i in range(3)]
 
     is_skin = np.ones(len(outlines) - 1 + len(ends))
     if ends:
         is_skin[[0, -1]] = 0  # The flat ends
     volume_weights = np.outer(
-        np.repeat(weights, np.length(columns[0]) - 1),
+        np.repeat(weights, np.shape(a)[1]),
         np.repeat(weights, len(is_skin)),
     )
     skin_weights = volume_weights * np.tile(is_skin, 3)

@@ -6,5 +6,5 @@ Each dynamics engine is given within the context of a Python class. These dynami
 
 * Point mass
 * 3 DoF (i.e., 2D)
-* 6 DoF (i.e., 3D). These models can use either Euler angle parameterization or quaternion parameterization for the underlying state variables.
+* 6 DoF (i.e., 3D). These models use Euler angles for the attitude (`rigid_3D/body_euler.py`).
 

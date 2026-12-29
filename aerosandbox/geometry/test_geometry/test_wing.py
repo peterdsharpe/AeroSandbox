@@ -1357,6 +1357,196 @@ def test_kept_points_stay_bounded():
     assert len(module._MOMENTS) <= module._CACHE_SIZE
 
 
+def test_volume_in_an_opti_takes_few_steps():
+    """In an `Opti`, the exact volume of a straight loft is a small graph (36 nodes here; it was 111), which the
+    solver's translation and setup cost, whatever the numbers of points and sections; and it is that of numbers."""
+
+    def make_wing(chords):
+        xsecs = [WingXSec([0.01 * i, y, 0.02 * i], chords[i], airfoil=Airfoil("naca2412"), twist_deg=1 - i)
+                 for i, y in enumerate([0, 0.3, 0.6])]
+        return Wing(symmetric=True, xsecs=xsecs)
+
+    chords = cas.MX.sym("chords", 3)
+    volume = cas.Function("volume", [chords], [to_casadi(make_wing(from_casadi(chords, [0.1, 0.08, 0.05])).volume())])
+    assert volume.n_nodes() <= 50
+    assert float(volume([0.1, 0.08, 0.05])) == pytest.approx(make_wing([0.1, 0.08, 0.05]).volume(), rel=1e-15)
+
+
+def test_kept_skin_geometry_follows_changes_in_place():
+    """The frames that a wing of numbers keeps (`_skin_geometry()`) follow its numbers, changed in place after
+    `volume()`: its volume and mass properties are those of a fresh wing, computed with nothing kept."""
+    from aerosandbox.geometry import wing as module
+
+    def make_wing():
+        return Wing(symmetric=True, xsecs=[
+            WingXSec([0, 0, 0], 1.0, twist_deg=2, airfoil=Airfoil("naca2412")),
+            WingXSec([0.1, 1, 0.1], 0.6, airfoil=Airfoil("e423")),
+            WingXSec([0.3, 2, 0.3], 0.4, twist_deg=-2, airfoil=Airfoil("naca2412")),
+        ])
+
+    def results(wing):
+        m = wing.mass_properties(density=1, areal_density=0.1)
+        return [wing.volume(), m.mass, m.x_cg, m.z_cg, m.Ixx, m.Iyy, m.Izz, m.Ixz]
+
+    changes = {
+        "chord": lambda w: setattr(w.xsecs[1], "chord", 0.3),
+        "twist": lambda w: setattr(w.xsecs[2], "twist_deg", 5.0),
+        "xyz_le": lambda w: w.xsecs[1].xyz_le.__setitem__(2, 0.4),
+        "airfoil": lambda w: setattr(w.xsecs[0], "airfoil", Airfoil("naca0012")),
+        "append": lambda w: w.xsecs.append(WingXSec([0.4, 2.5, 0.5], 0.2, airfoil=Airfoil("naca2412"))),
+    }
+    for name, change in changes.items():
+        wing = make_wing()
+        results(wing), results(wing)  # Kept
+        change(wing)
+        changed = results(wing)
+        module._CACHE.clear(), module._MOMENTS.clear()
+        fresh = make_wing()
+        change(fresh)
+        assert changed == pytest.approx(results(fresh), rel=1e-14), name
+
+
+def test_a_sweep_of_new_numbers_keeps_the_factors_of_the_airfoils(monkeypatch):
+    """A sweep that gives a wing new numbers on each call (as SciPy or a Monte Carlo run does) computes the factors of
+    its airfoils' points once, however many calls (more than `_CACHE_SIZE`)."""
+    from aerosandbox.geometry import wing as module
+
+    airfoils = asb.Airfoil("naca2412").repanel(100), asb.Airfoil("e423").repanel(100)
+    xsecs = [WingXSec([0.02 * i, y, 0.03 * i], 1 - 0.2 * i, airfoil=airfoils[i % 2]) for i, y in enumerate([0, 1, 2])]
+    wing = Wing(symmetric=True, xsecs=xsecs)
+    wing.volume()
+    kept = []
+    keep = module._keep
+    monkeypatch.setattr(module, "_keep", lambda key, value: kept.append(key) or keep(key, value))
+    for k in range(1000):
+        wing.xsecs[0].chord = 1 + 1e-9 * (k + 1)
+        wing.volume()
+    assert kept == []
+
+
+def _hard_wings() -> dict:
+    """Wings of numbers whose frames are hard cases: root cuts, steps, zero chords, folds, vertical, smooth, float32."""
+    af, thin = Airfoil("naca2412"), Airfoil("naca0010")
+
+    def wing(rows, symmetric=True, **kwargs):  # Rows of (xyz_le, chord, twist, airfoil)
+        return Wing(name="w", symmetric=symmetric, xsecs=[
+            WingXSec(xyz, chord, twist_deg=twist, airfoil=airfoil) for xyz, chord, twist, airfoil in rows
+        ], **kwargs)
+
+    tapered = [([0.05 * i**1.5, y, 0.04 * i], 1 - 0.25 * i, 3 - 2 * i, af if i < 2 else Airfoil("e423"))
+               for i, y in enumerate([0, 1, 1.8, 2.4])]
+    fold = [([0, 0, 0], 1.0, 0, af), ([0.26, 3, 0.16], 0.8, -1, af)]
+    for length, angle in ((0.02, 43), (0.6, 83)):  # As in `test_folds_beside_a_sharp_kink()`
+        (x, y, z), chord, *_ = fold[-1]
+        fold.append(([x + 0.4 * length, y + length * np.cosd(angle), z + length * np.sind(angle)], chord - 0.2, -2, af))
+    vertical = [([0, 0, 0], 0.4, 0, thin), ([0.2, 0, 0.6], 0.2, 1, thin)]
+    f32 = np.float32
+    return {
+        "twisted, tapered, two airfoils": wing(tapered),
+        "tip first": wing(tapered[::-1]),
+        "left, with dihedral": wing([([0, 0, 0], 0.5, 3, af), ([0.1, -1, 0.2], 0.25, 0, af)]),
+        "root off the plane": wing([([0, 0.3, 0], 0.5, 0, af), ([0.1, 1, 0.1], 0.25, -2, af)]),
+        "root near the plane": wing([([0, 1e-4, 0], 0.5, 1, af), ([0.1, 1, 0.1], 0.25, -2, af)]),
+        "step at the root": wing([([0, 0, 0], 0.6, 1, af), ([0, 0, 0], 0.5, 1, af), ([0.1, 1, 0.1], 0.3, 0, af)]),
+        "zero-chord tips": wing([([0, -1, 0], 0, 0, af), ([0, 0, 0], 0.5, 2, af), ([0.2, 1, 0], 0, 0, af)], False),
+        "zero-chord tip": wing([([0, 0, 0], 0.5, 0, af), ([0.3, 1, 0.1], 0.0, 0, af)]),
+        "vertical": wing(vertical, False),
+        "vertical, symmetric": wing(vertical),
+        "fold": wing(fold),
+        "smooth": wing(tapered, loft="smooth"),
+        "float32": wing([(np.array(xyz, dtype=f32), f32(c), f32(t), a) for xyz, c, t, a in tapered]),
+    }
+
+
+def test_frames_of_numbers_are_those_of_the_general_path(monkeypatch):
+    """A wing of numbers computes its directions, frames and root cut at once (`_frames_of_numbers()`): to the bit the
+    numbers of the general path (of unknowns, tensors), on hard cases (and the bodies of `_get_bodies()`, whose middle
+    is cut), and so the same volumes, mass properties, fold checks and analyses."""
+    from aerosandbox.geometry import wing as module
+
+    wings = _hard_wings()
+    for name, wing in list(wings.items()):
+        if name not in ("smooth", "fold"):
+            wings.update({f"{name}, body {i}": body for i, body in enumerate(wing._get_bodies())})
+    airplane = asb.Airplane(wings=[
+        wings["twisted, tapered, two airfoils"], wings["tip first"].translate([4, 0, 0.3]), wings["vertical"].translate([4, 0, 0.3])
+    ])
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=2)
+
+    def flat(value) -> list:  # Arrays, by their dtypes and bits
+        if isinstance(value, (tuple, list)):
+            return [x for v in value for x in flat(v)]
+        if isinstance(value, dict):
+            return [x for k in sorted(value) for x in [k, *flat(value[k])]]
+        if isinstance(value, str):
+            return [value]
+        value = np.asarray(value)
+        return [value.dtype.str if value.dtype == object else (value.dtype.str, value.shape, value.tobytes())]
+
+    def results() -> dict:
+        out = {}
+        for name, wing in wings.items():
+            for what, f in {
+                "geometry": lambda: wing._skin_geometry()[:3],
+                "frames": wing._compute_frames,
+                "points": lambda: wing._compute_points(0.25),
+                "volume": wing.volume,
+                "mass": lambda: [getattr(wing.mass_properties(density=1, areal_density=0.1), k)
+                                 for k in ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")],
+            }.items():
+                module._CACHE.clear(), module._MOMENTS.clear()  # Computed, not kept
+                try:
+                    out[name, what] = flat(f())
+                except ValueError as e:  # The fold
+                    out[name, what] = [str(e)]
+        out["VLM"] = flat(asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=2, chordwise_resolution=3).run())
+        out["AeroBuildup"] = flat(asb.AeroBuildup(airplane, op_point).run())
+        out["LiftingLine"] = flat(asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run())
+        return out
+
+    used = []
+    fast = Wing._frames_of_numbers
+    monkeypatch.setattr(Wing, "_frames_of_numbers", lambda *args: used.append(fast(*args)) or used[-1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        numbers = results()
+        monkeypatch.setattr(Wing, "_frames_of_numbers", lambda *args: None)  # The general path
+        general = results()
+    assert sum(x is not None for x in used) > 100
+    assert ["folds over in section 1" in x for x in numbers["fold", "volume"]] == [True]
+    for key in general:
+        assert numbers[key] == general[key], key
+
+
+def test_frames_of_numbers_are_those_of_an_opti_at_its_solution():
+    """The frames of a wing of numbers (`_frames_of_numbers()`) are those of the same wing of unknowns of an `Opti`, at
+    its solution: chords, twists and a dihedral, of a wing whose root is cut."""
+    opti = asb.Opti()
+    chords = opti.variable(init_guess=[1, 0.7, 0.4], lower_bound=0.1)
+    twists = opti.variable(init_guess=[2, 0, -2])
+    tip = opti.variable(init_guess=0.3)
+
+    def make_wing(chords, twists, tip):
+        return Wing(symmetric=True, xsecs=[
+            WingXSec([0.05 * i, y, tip * i / 2], chords[i], twist_deg=twists[i], airfoil=Airfoil("naca2412"))
+            for i, y in enumerate([0, 1, 2])
+        ])
+
+    wing = make_wing(chords, twists, tip)
+    volume = wing.volume()
+    (directions, _), frames, skin, _ = wing._skin_geometry()
+    opti.subject_to(volume >= 0.15)
+    opti.minimize(np.sum(chords**2) + np.sum((twists - 1) ** 2) + (tip - 0.5) ** 2)
+    sol = opti.solve(verbose=False)
+    numbers = make_wing(sol(chords), sol(twists), float(sol(tip)))
+    (directions_n, _), frames_n, skin_n, _ = numbers._skin_geometry()
+    assert numbers.volume() == pytest.approx(sol(volume), rel=1e-13)
+    for unknowns, values in zip([directions, *frames, *skin], [directions_n, *frames_n, *skin_n]):
+        assert np.asarray(values) == pytest.approx(np.asarray(sol(unknowns)), rel=1e-13, abs=1e-15)
+    assert np.asarray(numbers._compute_frames()) == pytest.approx(np.asarray([sol(x) for x in wing._compute_frames()]),
+                                                                  rel=1e-13, abs=1e-15)
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(

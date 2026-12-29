@@ -429,6 +429,150 @@ def test_constraint_scale():
         opti.subject_to(x >= 0, scale=0)
 
 
+def test_auto_scale_rocket_from_zero():
+    """
+    The rocket of the scaling guide from guesses of zero: without `auto_scale`, thrust has a scale of 1 N but reaches 1.6e7 N,
+    and the solve stops at an acceptable level, short of the optimum. `auto_scale` gives altitude, velocity and thrust units
+    from their constraints, and reaches it.
+    """
+    opti = asb.Opti()
+    n = 100
+    altitude, velocity, mass, thrust = [opti.variable(init_guess=guess, n_vars=n) for guess in (0, 0, 500e3, 0)]
+    dt = 100 / (n - 1)
+    opti.subject_to([
+        altitude[0] == 0, altitude[-1] == 100e3,
+        velocity[0] == 0, mass[0] == 500e3,
+        np.diff(altitude) == velocity[:-1] * dt,
+        np.diff(velocity) == (thrust[:-1] / mass[:-1] - 9.81) * dt,
+        np.diff(mass) == -thrust[:-1] / (300 * 9.81) * dt,
+        mass >= 0, thrust >= 0,
+    ])  # fmt: skip
+    opti.minimize(-mass[-1])
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol(mass[-1]) == pytest.approx(290_050, rel=1e-4)
+
+
+@pytest.mark.parametrize("seed, with_runway, drag", [(1, False, 78.54387995539936), (5, True, 303.07477147307276)])
+def test_auto_scale_wing_starts(seed, with_runway, drag):
+    """
+    Two starts of the wing tutorial (`tutorial/wing-optimization.ipynb`, each guess times a random factor in [0.5, 2]) that
+    dividing each constraint by its size alone lost (`Infeasible_Problem_Detected`): the weight equality, so divided, weighed
+    little against the objective, which IPOPT brought to a slope of 100. `auto_scale` shrinks the objective to slope 1.
+    """
+    factors = onp.exp(onp.random.default_rng(seed).uniform(onp.log(0.5), onp.log(2), 4))
+    density, viscosity, weight_without_wing = 1.23, 1.78e-5, 4940
+    opti = asb.Opti()
+    aspect_ratio, area, airspeed, weight = [
+        opti.variable(init_guess=guess * factor, log_transform=True, upper_bound=100 if i == 2 else None)
+        for i, (guess, factor) in enumerate(zip([10, 10, 50, 7000], factors))
+    ]
+    chord = (area / aspect_ratio) ** 0.5
+    pressure = 0.5 * density * airspeed**2
+    CL = weight / (pressure * area)
+    Re = density * airspeed * chord / viscosity
+    friction = 2.05 * 1.2 * 0.074 / Re**0.2 if with_runway else 2 * 1.328 / Re**0.5
+    drag_now = pressure * area * (friction + CL**2 / (np.pi * 0.95 * aspect_ratio))
+    spar = 8.71e-5 * 3.8 * aspect_ratio**1.5 / 0.12
+    opti.subject_to(CL <= 1.2)
+    opti.subject_to(weight == weight_without_wing + 45.24 * area + spar * (weight_without_wing * weight * area) ** 0.5)
+    if with_runway:
+        drag_now = drag_now + pressure * 0.031
+        opti.subject_to((2 * weight / (density * area * 1.5)) ** 0.5 <= 22)
+    opti.minimize(drag_now)
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol(drag_now) == pytest.approx(drag, rel=1e-6)
+
+
+@pytest.mark.parametrize("guess", [0, 1e-12])
+def test_auto_scale_flat_equality(guess):
+    """
+    `x**2 - 4 == 0` is flat at x = 1e-12: by its slope alone, its size was 2e-12, and the solve failed. An equality's size is
+    at least its value at the start, 4, which it must change to its limit.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=guess, scale=1)
+    opti.subject_to(x**2 - 4 == 0)
+    opti.minimize((x - 3) ** 2)
+    assert opti.solve(verbose=False, auto_scale=True)(x) == pytest.approx(2)
+
+
+def test_auto_scale_row_without_slope():
+    """
+    From a = b = 0, `a * b == 1e3` has no slope: nothing says the size of its changes, so it stays as written. (Divided by its
+    limit, the solve failed.)
+    """
+    opti = asb.Opti()
+    a, b = opti.variable(), opti.variable()
+    opti.subject_to([a * b == 1e3, b >= 0])
+    opti.minimize(a**2 + b**2)
+    assert opti.solve(verbose=False, auto_scale=True)([a, b]) == pytest.approx([1e3**0.5] * 2)
+
+
+def _problem_of_many_sizes(by_hand=False):
+    """
+    Constraints of sizes 4e-6 to 5e6, one with a `scale`, an equality, a log-transformed variable and a free one; or, `by_hand`,
+    with the scales that `auto_scale` gives them.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, n_vars=3)
+    y = opti.variable(init_guess=2, log_transform=True)
+    z = opti.variable(scale=1e3 if by_hand else None)  # Free: no scale, a guess of 0
+    p = opti.parameter(1e3)
+    duals = [
+        opti.subject_to(1e6 * (x[0] + x[1]) <= 5e6, scale=5e6 if by_hand else None),
+        opti.subject_to(1e-6 * x[2] <= 4e-6, scale=4e-6 if by_hand else None),
+        opti.subject_to(y * x[0] == 6, scale=6 if by_hand else 10),
+        opti.subject_to(z >= p, scale=1e3 if by_hand else None),
+    ]
+    opti.minimize(np.sum((x - np.array([3, 4, 5])) ** 2) + (y - 2) ** 2 + z**2 / 1e6)
+    return opti, [x, y, z], duals, p
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"exact_hessian": False}, {"detect_simple_bounds": True}, {"behavior_on_failure": "return_best"}],
+)
+def test_auto_scale_keeps_your_units(settings):
+    """
+    With `auto_scale`, the optimum, the dual variables and what a callback sees are those of the problem scaled by hand, in
+    your units, also with approximated second derivatives, simple bounds, and "return_best". (Without either, the solve
+    meets `1e-6 * x[2] <= 4e-6` only to 1e-8, at x[2] = 4.01.) A warm start from the solution takes no step.
+    """
+    opti, variables, duals, _ = _problem_of_many_sizes(by_hand=True)
+    expected = opti.solve(verbose=False)([*variables, *duals])
+    opti, variables, duals, _ = _problem_of_many_sizes()
+    seen = []
+    sol = opti.solve(verbose=False, auto_scale=True, callback=lambda i: seen.append(opti.debug(variables[2])), **settings)
+    assert sol.stats()["success"]
+    for a, b in zip(sol([*variables, *duals]), expected):
+        assert a == pytest.approx(b, rel=1e-6)
+    assert sol(duals[1]) == pytest.approx(2e6, rel=1e-6)  # -d(f) / d(limit), with x[2] = limit / 1e-6
+    assert seen[-1] == pytest.approx(sol(variables[2]))
+    again = opti.solve(verbose=False, auto_scale=True, warm_start=sol, **settings)
+    assert again.stats()["iter_count"] <= 2
+    assert again(variables[2]) == pytest.approx(1e3, rel=1e-8)
+
+
+def test_auto_scale_solves_again_without_building(tmp_path):
+    """
+    The sizes are parameters of the solve: with other parameter values, it doesn't build the problem again. A checkpoint is
+    in your units.
+    """
+    opti, variables, _, p = _problem_of_many_sizes()
+    opti.solve(verbose=False, auto_scale=True)
+    engine = opti._engine
+    sol = opti.solve({p: 1e5}, verbose=False, auto_scale=True)
+    assert opti._engine is engine
+    assert sol(variables[2]) == pytest.approx(1e5)
+    path = tmp_path / "checkpoint.npz"
+    sol = opti.solve(verbose=False, auto_scale=True, checkpoint=path)
+    saved = onp.load(path)
+    [name] = [name for name in saved["variables"] if name.startswith("z")]
+    assert saved[name] == pytest.approx(1e3)
+
+
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda x: (c for c in x)])
 def test_constraints_in_any_container(container):
     """Those from a generator used to be dropped without a message."""
@@ -616,6 +760,25 @@ def test_held_choices_are_made_where_the_solver_starts():
         opti.solve(verbose=False)
 
 
+def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
+    """Each solve checks them at its solution: with the function of the solve before, until `subject_to()`."""
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    assert hold(lambda y, z: y < z, 2 * x, x + 3, message="whether 2x is less than x + 3")
+    opti.minimize((x - 2) ** 2)
+    opti.solve(verbose=False)
+    [function] = [kept[-1] for kept in opti._evaluators.values()]
+    opti.solve(verbose=False)
+    assert [kept[-1] for kept in opti._evaluators.values()] == [function]
+    opti.subject_to(x >= 4)
+    assert not opti._evaluators
+    with pytest.warns(UserWarning, match="whether 2x is less than x \\+ 3"):
+        assert opti.solve(verbose=False)(x) == pytest.approx(4)  # Where the choice is the other one
+    assert len(opti._evaluators) == 1
+
+
 def test_set_value_of_a_variable():
     """It would only change the initial guess."""
     opti = asb.Opti()
@@ -627,6 +790,32 @@ def test_set_value_of_a_variable():
 def test_an_opti_cannot_be_copied():
     with pytest.raises(TypeError, match="Make the problem again"):
         copy.copy(asb.Opti())
+
+
+def test_variables_of_another_opti():
+    """The error says whether their `Opti` is another one, or no longer exists, as when a function dropped it."""
+    import gc
+
+    other = asb.Opti()
+    x = other.variable(init_guess=1)
+    opti = asb.Opti()
+    opti.minimize(x**2)
+    with pytest.raises(ValueError, match=r"variables of another `Opti`: .*Substitute its solution"):
+        opti.solve(verbose=False)
+    del other
+    gc.collect()
+    opti.minimize(x**2 + 1)
+    with pytest.raises(ValueError, match=r"variables of an `Opti` that no longer exists: .*`sol\(airplane\)`"):
+        opti.solve(verbose=False)
+
+    # Parameters are named as such
+    other = asb.Opti()
+    p, y = other.parameter(value=2), other.variable(init_guess=1)
+    for objective, kind in [(p**2, "parameters"), ((p * y) ** 2, "variables and parameters")]:
+        opti = asb.Opti()
+        opti.minimize(objective)
+        with pytest.raises(ValueError, match=rf"depends on {kind} of another `Opti`: "):
+            opti.solve(verbose=False)
 
 
 ### `Opti.solve()`
@@ -990,6 +1179,234 @@ def test_warm_start_from_a_problem_with_other_scales():
         assert get_initial_guess(other, y) == pytest.approx(sol(x))
         if not log_transform:  # The derivative of x**2 at 2, for the scaled bound
             assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
+
+
+def make_rosenbrock(n=6):
+    """A problem whose iterates of L-BFGS are not monotone: at iteration 8, the objective is twice that at 7."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.zeros(n))
+    opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
+    opti.subject_to(np.sum(x**2) <= 1.5)
+    return opti, x
+
+
+@pytest.mark.parametrize("n, max_iter, tolerance", [(6, 8, None), (2, 20, 1e-3)])
+def test_return_best(n, max_iter, tolerance):
+    """A solve that wanders returns its feasible iterate of least objective, from IPOPT's own iterates."""
+    opti, x = make_rosenbrock(n)
+    iterates = []
+
+    def record(iteration):
+        g, lbg, ubg = (onp.ravel(opti.debug(a)) for a in (opti.g, opti.lbg, opti.ubg))
+        violation = max(0.0, onp.max(onp.fmax(lbg - g, g - ubg)))
+        iterates.append((float(opti.debug(opti.f)), violation, opti.debug(x)))
+
+    settings = dict(verbose=False, exact_hessian=False, max_iter=max_iter)
+    with pytest.warns(UserWarning, match="Optimization failed. Returning last solution"):
+        last = opti.solve(callback=record, behavior_on_failure="return_last", **settings)
+    feasible = [i for i, (_, violation, _) in enumerate(iterates) if violation <= (tolerance or 1e-4)]
+    best = min(feasible, key=lambda i: iterates[i][0])
+    assert best < max_iter  # The last one is worse, or infeasible
+
+    with pytest.warns(UserWarning, match=f"Returning the best iterate, of iteration {best}"):
+        sol = opti.solve(behavior_on_failure="return_best", feasibility_tolerance=tolerance, **settings)
+    assert sol.stats()["best_iteration"] == best
+    assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
+    assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
+    assert sol.violation["scaled"] <= (tolerance or 1e-4)
+    assert opti.debug(x) == pytest.approx(sol(x))
+
+    # A solve that succeeds returns its solution, also with "return_best"
+    sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+    assert sol.stats()["success"] and "best_iteration" not in sol.stats()
+
+
+def test_return_best_without_a_feasible_iterate():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    opti.subject_to([x >= 10, x <= 5])
+    opti.minimize(x)
+    with pytest.warns(UserWarning, match="no other iterate was feasible"):
+        sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+    assert "best_iteration" not in sol.stats() and sol.violation["value"] > 1
+    with pytest.raises(ValueError, match="return_best"):
+        opti.solve(verbose=False, feasibility_tolerance=1e-3)
+
+
+def test_acceptable():
+    """IPOPT's acceptable stop, in AeroSandbox's terms; `options` overrides it."""
+    opti, x = make_rosenbrock(2)
+    n = opti.solve(verbose=False).stats()["iter_count"]
+    stats = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1)).stats()
+    assert stats["return_status"] == "Solved_To_Acceptable_Level" and stats["success"]
+    assert stats["iter_count"] < n
+    sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1), options={"ipopt.acceptable_iter": 0})
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    with pytest.raises(ValueError, match="iterations"):
+        opti.solve(verbose=False, acceptable=dict(iteration=1))
+
+
+def test_warm_start_from_a_solution():
+    """With the duals and small bound pushes: few iterations, and the duals only for this solve."""
+    N = 50
+    time = np.linspace(0, 1, N)
+    opti = asb.Opti()
+    distance = opti.parameter(1)
+    x = opti.variable(init_guess=time)
+    v = opti.variable(init_guess=1, n_vars=N)
+    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-5, upper_bound=5)
+    opti.constrain_derivative(v, x, with_respect_to=time)
+    opti.constrain_derivative(a, v, with_respect_to=time)
+    opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
+    opti.minimize(np.mean(a**2))
+    sol = opti.solve(verbose=False)
+    n_cold = sol.stats()["iter_count"]
+
+    assert opti.solve(verbose=False, warm_start=sol).stats()["iter_count"] <= 1
+    opti.set_initial_from_sol(sol, initialize_duals=True)
+    n_duals = opti.solve({distance: 1.001}, verbose=False).stats()["iter_count"]
+    opti.set_initial_from_sol(sol)
+    warm = opti.solve({distance: 1.001}, verbose=False, warm_start=sol)
+    assert warm(x[-1]) == pytest.approx(1.001)
+    assert warm.stats()["iter_count"] <= n_duals < n_cold
+    assert not opti._warm_start_duals  # As before this solve
+
+
+def test_warm_starts_keep_the_solver(new_solvers):
+    """The settings of a warm start are the same from any solution, so the solver is not built again."""
+    opti, x = make_rosenbrock(6)
+    roughs = []
+    for max_iter in (5, 8):
+        with pytest.warns(UserWarning, match="Optimization failed"):
+            roughs.append(opti.solve(verbose=False, exact_hessian=False, max_iter=max_iter, behavior_on_failure="return_last"))  # fmt: skip
+    n_solvers = len(new_solvers)
+    polished = [opti.solve(verbose=False, warm_start=rough) for rough in roughs]
+    assert len(new_solvers) == n_solvers + 1
+    assert all(sol.stats()["success"] for sol in polished)
+
+
+def test_a_checkpoint_that_cannot_be_saved_does_not_stop_the_solve(tmp_path, monkeypatch):
+    """As on Windows, while another program has the checkpoint open: a warning, no temporary file, and the optimum."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=3.0)
+    opti.minimize((x - 1) ** 2)
+
+    def locked(*args, **kwargs):
+        raise PermissionError("[WinError 5] Access is denied")
+
+    monkeypatch.setattr(os, "replace", locked)
+    with pytest.warns(UserWarning, match="The checkpoint is not saved.*the solve goes on"):
+        sol = opti.solve(verbose=False, checkpoint=tmp_path / "run.npz", checkpoint_every=1)
+    assert sol(x) == pytest.approx(1)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_checkpoints(tmp_path):
+    """Every k-th iterate and the last, by variable, with the duals, in a file that a new `Opti` resumes from."""
+
+    def make_problem():
+        opti = asb.Opti()
+        x = opti.variable(init_guess=[2.0, 3.0], scale=1.7)
+        y = opti.variable(init_guess=5.0, log_transform=True)
+        opti.subject_to([x[0] * x[1] >= y, y >= 1.3])
+        opti.minimize(np.sum(x**2) + y**2)
+        return opti, x, y
+
+    opti, x, y = make_problem()
+    path = tmp_path / "run.npz"
+    iterates = {}
+
+    def record(i):
+        iterates[i] = opti.debug([opti.x, x, y, opti.lam_g]) + [int(onp.load(path)["iteration"])]
+
+    sol = opti.solve(verbose=False, checkpoint=path, checkpoint_every=3, callback=record)
+    n = sol.stats()["iter_count"]
+    assert [iterates[i][4] for i in range(n + 1)] == [3 * (i // 3) for i in range(n + 1)]
+    with onp.load(path) as file:  # Closed again, as Windows replaces no file that is open
+        saved = {name: file[name] for name in file.files}
+    assert int(saved["iteration"]) == n  # The last iterate, too
+    line = make_problem.__code__.co_firstlineno
+    x_key, y_key = f"x (test_opti.py:{line + 2})", f"y (test_opti.py:{line + 3})"
+    assert saved["variables"].tolist() == [x_key, y_key]
+    assert saved["constraints"].tolist() == [f"x[0] * x[1] >= y (test_opti.py:{line + 4})", f"y >= 1.3 (test_opti.py:{line + 4})"]
+    assert set(saved) == {"iteration", "variables", "constraints", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
+    assert saved[x_key] == pytest.approx(iterates[n][1], rel=1e-15)
+    assert saved[y_key] == pytest.approx(iterates[n][2], rel=1e-14)
+    assert onp.array_equal(saved[x_key + " [solver]"], iterates[n][0][:2])
+    assert onp.array_equal(saved["duals [solver]"], iterates[n][3]) and saved["dual sizes"].tolist() == [1, 1]
+    assert list(tmp_path.iterdir()) == [path]  # No temporary file is left
+
+    ### A new `Opti` resumes from the same variables and duals, bit for bit
+    other, *_ = make_problem()
+    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    assert onp.array_equal(other.initial()(other.x), iterates[n][0])
+    assert onp.array_equal(other.initial()(other.lam_g), iterates[n][3])
+    assert other.solve(verbose=False)(other.x) == pytest.approx(sol(opti.x))
+    other.set_initial_from_checkpoint(path)  # The variables only
+    opti.set_initial(opti.x, iterates[n][0])
+    assert onp.array_equal(other.solve(verbose=False)(other.x), opti.solve(verbose=False)(opti.x))
+
+    ### A failed solve saves where it stopped
+    failing, *_ = make_problem()
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        failing.solve(verbose=False, max_iter=2, checkpoint=path, checkpoint_every=3, behavior_on_failure="return_last")
+    assert int(onp.load(path)["iteration"]) == 2
+
+    ### Other labels, as after an edit above the variables: by their order and shapes, with a warning
+    def edited_problem(constraints=True):
+        opti = asb.Opti()
+        # A line more
+        x = opti.variable(init_guess=[2.0, 3.0], scale=1.7)
+        y = opti.variable(init_guess=5.0, log_transform=True)
+        if constraints:
+            opti.subject_to({"product": x[0] * x[1] >= y, "least": y >= 1.3})
+        return opti, x, y
+
+    edited, x_edited, _ = edited_problem()
+    with pytest.warns(UserWarning, match=r"taken in the order in which they were made.*`x \(test_opti.py:\d+\)` as"):
+        edited.set_initial_from_checkpoint(path)
+    assert edited.initial()(x_edited) == pytest.approx(onp.load(path)[x_key], rel=1e-15)
+
+    ### Neither by name nor by order: an error that says what differs
+    third = asb.Opti()
+    third.variable(init_guess=[1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
+        third.set_initial_from_checkpoint(path)
+    with pytest.raises(ValueError, match="does not fit"):
+        asb.Opti().set_initial_from_checkpoint(path)
+    with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product \(test_opti.py:\d+\)`"):
+        edited.set_initial_from_checkpoint(path, initialize_primals=False, initialize_duals=True)
+    assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])
+
+    ### Nothing changes if anything does not fit: here, the constraints
+    unconstrained, x_unconstrained, _ = edited_problem(constraints=False)
+    with pytest.raises(ValueError, match="does not fit.*constraints"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Of the variables, which fit by their order
+        unconstrained.set_initial_from_checkpoint(path, initialize_duals=True)
+    assert get_initial_guess(unconstrained, x_unconstrained) == pytest.approx([2, 3])
+
+
+def test_jacobian():
+    """Of a built expression, by a variable in its units, by a parameter, or by `opti.x`, as the solver sees it."""
+    opti = asb.Opti()
+    with pytest.raises(ValueError, match="use none"):
+        opti.jacobian(3.0)
+    x = opti.variable(init_guess=[1.0, 2.0], scale=10)
+    y = opti.variable(init_guess=3.0, log_transform=True)
+    p = opti.parameter(4.0)
+    opti.subject_to([x[0] * x[1] >= p, y >= 1])
+    point = opti.initial()
+    assert point(opti.jacobian(np.sum(x**2) * p, x)) == pytest.approx([8, 16])
+    assert point(opti.jacobian(y**2, y)) == pytest.approx(6)
+    assert point(opti.jacobian(x * y, p)) == pytest.approx([0, 0])
+    assert np.shape(opti.jacobian(x * p, p)) == (2,)
+    assert point(opti.jacobian(x[0] * p, p)) == pytest.approx(1)
+    jacobian = point(opti.jacobian(opti.g))  # By `opti.x`: x / 10 and log(y) / its scale
+    assert jacobian.shape == (opti.ng, opti.nx)
+    assert onp.allclose(jacobian[0, :2] / point(opti.jacobian(opti.g, x))[0], 10)
+    assert point(opti.jacobian(3.0, x)) == pytest.approx([0, 0])
+    with pytest.raises(TypeError, match="opti.x"):
+        opti.jacobian(y, x[0])
 
 
 ### `Opti.solve_sweep()`

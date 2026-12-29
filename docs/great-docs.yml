@@ -521,6 +521,7 @@ reference:
         - Trim
         - get_modes
         - get_linearized_dynamics
+        - get_characteristic_polynomials
         - {name: DynamicsPointMass1DHorizontal, include_inherited: true}
         - {name: DynamicsPointMass1DVertical, include_inherited: true}
         - {name: DynamicsPointMass2DCartesian, include_inherited: true}
@@ -611,6 +612,7 @@ reference:
         - manufacturing.Notes
         - manufacturing.BoardPlan
         - manufacturing.DrawingPackage
+        - manufacturing.DrawingStyle
         - manufacturing.Sheet
         - manufacturing.TitleBlock
         - manufacturing.View

@@ -9,7 +9,8 @@ vertex by vertex: the k-th point of the kerfed root outline with the k-th point 
 and trailing edges match by construction, and so do two different airfoils at the ends. There is no matching by arc
 length, which would depart from AeroSandbox's surface where the two outlines are not similar.
 
-Inputs are in SI units (m, m/s); the files are in mm.
+Inputs are in SI units (m, m/s); the files are in mm, whatever the units of the drawings (`mfg.DrawingStyle`): they are
+machine files, and machines and their software take mm.
 """
 
 from __future__ import annotations

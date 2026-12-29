@@ -404,7 +404,7 @@ def test_output_types():
     Scalar inputs give floats. Vectors of variables work in `get_modes()`, but raise a
     clear error in `get_linearized_dynamics()`.
     """
-    inputs = make_random_airplanes(1, seed=4)
+    inputs: dict[str, Any] = make_random_airplanes(1, seed=4)
     inputs = dict(
         airplane=asb.Airplane(s_ref=10, c_ref=1, b_ref=10, wings=[]),
         op_point=asb.OperatingPoint(velocity=20),
@@ -413,12 +413,73 @@ def test_output_types():
     )
     for mode in asb.get_modes(**inputs).values():
         assert all(isinstance(value, float) for value in mode.values())
+    assert asb.get_characteristic_polynomials(**inputs)["lateral"].shape == (5,)
 
     velocity = asb.Opti().variable(init_guess=np.array([10, 20]))
     inputs["op_point"] = asb.OperatingPoint(velocity=velocity)
     assert asb.get_modes(**inputs)["spiral"]["eigenvalue_real"].shape == (2,)
     dynamics = asb.get_linearized_dynamics(**inputs)
     assert dynamics["A_lateral"].shape == (2, 4, 4)
+    polynomials = asb.get_characteristic_polynomials(**inputs)
+    assert polynomials["lateral"].shape == (5, 2)
+    assert np.polyval(polynomials["lateral"], 0.1).shape == (2,)
+
+
+def test_characteristic_polynomials_give_the_modes():
+    """
+    For 2,000 random airplanes, the coefficients are those of `np.poly()` of the matrices, and each eigenvalue of
+    `get_modes()` is a root.
+    """
+    N = 2000
+    inputs = make_random_airplanes(N, seed=5)
+    polynomials = asb.get_characteristic_polynomials(**inputs)
+    dynamics = asb.get_linearized_dynamics(**inputs)
+    for name in ("longitudinal", "lateral"):
+        A = dynamics["A_" + name]
+        exact = onp.stack([onp.poly(A_i) for A_i in A], axis=1)
+        size = onp.abs(onp.linalg.eigvals(A)).max(axis=1)
+        assert polynomials[name].shape == (5, N)
+        assert np.all(
+            np.abs(polynomials[name] - exact) <= 1e-8 * size ** onp.arange(5)[:, None]
+        )
+
+    for name, mode in asb.get_modes(**inputs).items():
+        p = polynomials[
+            "longitudinal" if name in ("phugoid", "short_period") else "lateral"
+        ]
+        terms = p * eigenvalue(mode) ** onp.arange(4, -1, -1)[:, None]
+        assert np.all(
+            np.abs(np.sum(terms, axis=0)) <= 1e-5 * np.sum(np.abs(terms), axis=0)
+        ), name
+
+
+def test_spiral_constraint_by_the_characteristic_polynomial():
+    """
+    The constraint of the docstring of `get_characteristic_polynomials()`: with the least dihedral effect at which the
+    spiral is no faster than sigma, the spiral is sigma.
+    """
+    aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cma=-0.683, Cmadot=-4.36)
+    aero |= dict(Cmq=-9.96, CYb=-0.514, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
+    aero |= dict(CYr=0, Clr=0.107, Cnr=-0.125)
+    inputs: dict = dict(
+        airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+        op_point=asb.OperatingPoint(velocity=53.6),
+        mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+    )
+    sigma = -0.005  # A time constant of at most 200 s
+    opti = asb.Opti()
+    Clb: Any = opti.variable(init_guess=-0.074)
+    polynomial = asb.get_characteristic_polynomials(
+        **inputs, aero=aero | dict(Clb=Clb)
+    )["lateral"]
+    opti.minimize(Clb**2)
+    opti.subject_to(np.polyval(polynomial, sigma) >= 0)
+    sol = opti.solve(verbose=False)
+
+    assert -0.074 < sol(Clb) < 0
+    modes = asb.get_modes(**inputs, aero=aero | dict(Clb=sol(Clb)))
+    assert modes["spiral"]["eigenvalue_real"] == pytest.approx(sigma, rel=1e-5)
+    assert modes["roll_subsidence"]["eigenvalue_real"] < sigma
 
 
 def test_modes_with_only_the_required_derivatives():
@@ -612,8 +673,8 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     """
     From a statically unstable initial guess, the slow pair splits between the short period and
     the phugoid on the way to stability, so the pairs that the initial guess names are gone: NaN,
-    and not a wrong number, and the solve warns of it. Two complex pairs that almost coincide are
-    factored right.
+    and not a wrong number, and the solve warns of it. The characteristic polynomial and its
+    derivative are right there. Two complex pairs that almost coincide are factored right.
     """
     aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
     aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
@@ -626,6 +687,9 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     opti = asb.Opti()
     Cma: Any = opti.variable(init_guess=0.3)
     held = asb.get_modes(**inputs, aero=aero | dict(Cma=Cma))
+    polynomial = asb.get_characteristic_polynomials(
+        **inputs, aero=aero | dict(Cma=Cma)
+    )["longitudinal"]
     opti.subject_to(Cma == -0.683)
     with pytest.warns(UserWarning, match="short period and the phugoid") as warnings:
         sol = opti.solve(verbose=False)
@@ -637,6 +701,17 @@ def test_modes_are_nan_where_their_pairing_is_gone():
             assert np.isfinite(exact[name][key])
     assert sol(held["dutch_roll"]["damping_ratio"]) == pytest.approx(
         exact["dutch_roll"]["damping_ratio"]
+    )
+
+    def exact_polynomial(Cma):
+        A = asb.get_linearized_dynamics(**inputs, aero=aero | dict(Cma=Cma))
+        return onp.poly(A["A_longitudinal"])
+
+    assert sol(polynomial) == pytest.approx(exact_polynomial(-0.683), rel=1e-8)
+    h = 1e-3  # The coefficients are linear in Cma
+    slope = (exact_polynomial(-0.683 + h) - exact_polynomial(-0.683 - h)) / (2 * h)
+    assert sol(opti.jacobian(polynomial, Cma)) == pytest.approx(
+        slope, rel=1e-6, abs=1e-6 * onp.abs(slope).max()
     )
 
     ### Two complex pairs, 1e-6 apart
@@ -653,6 +728,39 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     factors = _factor_characteristic_polynomial(a, *_decide_factors(a)[:2])
     for p, q in factors:
         assert (p, q) == pytest.approx((2, 5), rel=1e-4) or np.isnan(p)
+
+
+def test_modes_are_finite_while_their_pairing_holds():
+    """
+    The lateral modes of a glider, named where its Dutch roll, -1 +- 4j, lies between its roll subsidence, -20, and its
+    spiral, -0.01. Where the Dutch roll moves, they stay finite (they were NaN where its frequency rose above 4.4 rad/s),
+    and are NaN only near where it would become real beyond the spiral, where the pairing would jump.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    roll, spiral = -20.0, -0.01
+
+    def coefficients(dutch_roll):
+        p1, q1 = -2 * dutch_roll.real, onp.abs(dutch_roll) ** 2
+        p2, q2 = -(roll + spiral), roll * spiral
+        return p1 + p2, q1 + q2 + p1 * p2, p1 * q2 + p2 * q1, q1 * q2
+
+    held = _decide_factors(coefficients(onp.array(-1 + 4j)), roll)[:2]
+    a, b = onp.meshgrid([-5, -1, -0.1, 0.3, 1], onp.linspace(0.2, 10, 50))
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(
+        coefficients(a + 1j * b), *held
+    )
+
+    is_finite = (a <= spiral) | (b**2 >= (a - roll) * (a - spiral))
+    assert np.all(np.isfinite(p1) == is_finite)
+    assert 0.2 < is_finite.mean() < 0.95
+    assert p1[is_finite] == pytest.approx(-2 * a[is_finite], rel=1e-7)
+    assert q1[is_finite] == pytest.approx((a**2 + b**2)[is_finite], rel=1e-7)
+    assert p2[is_finite] == pytest.approx(-(roll + spiral), rel=1e-7)
+    assert q2[is_finite] == pytest.approx(roll * spiral, rel=1e-7)
 
 
 def test_modes_are_named_where_the_solver_starts():

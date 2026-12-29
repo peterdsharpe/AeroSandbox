@@ -4,6 +4,14 @@ from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _compute_chordwise_leg_loads,
+    _get_points_on_strip,
+)
+from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
+    AirfoilWithMoment,
+    AirfoilWithoutMoment,
+)
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 import casadi as cas
 import pytest
@@ -1563,6 +1571,27 @@ def test_wing_with_a_step_and_a_tail():
     )
 
 
+def test_wings_on_each_other_are_one_block():
+    """In an optimization, the wings act on each other through the Trefftz plane of `AirplaneWake`, which has no vortex
+    cores, so no solid-core block is called (with `WingWake`'s horseshoes, there was one for all pairs of wings); the
+    lift is that of numbers."""
+
+    def run(scale):
+        airplane = make_wing_and_tail(4, 0.5, scale=scale)
+        return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)).run()
+
+    opti = asb.Opti()
+    scale = opti.variable(init_guess=1.1)
+    aero = run(scale)
+    expression = opti.casadi(aero["CL"])
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    calls = [f.instruction_MX(k).which_function().name() for k in range(f.n_instructions()) if f.instruction_id(k) == cas.OP_CALL]
+    assert calls.count("solid_core_factor") == 0
+    opti.subject_to(scale == 1)
+    sol = opti.solve(verbose=False)
+    assert sol(aero["CL"]) == pytest.approx(run(1.0)["CL"], rel=1e-12)
+
+
 def test_gradients_of_an_airplane_with_two_wings():
     """The gradients with respect to the operating point and the geometry must equal finite differences."""
 
@@ -1916,6 +1945,104 @@ def test_rate_derivatives_of_a_tapered_wing():
     assert aero["Clp"] == pytest.approx(-0.4130, rel=0.05)
     assert aero["Cnp"] == pytest.approx(-0.0520, rel=0.33)
     assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
+
+
+def level_turn(bank_deg, velocity, alpha_deg):
+    """The body rates of a steady, level turn, with the pitch angle at the angle of attack [rad/s]."""
+    rate = 9.81 * np.tand(bank_deg) / velocity
+    return dict(
+        p=-rate * np.sind(alpha_deg),
+        q=rate * np.sind(bank_deg) * np.cosd(alpha_deg),
+        r=rate * np.cosd(bank_deg) * np.cosd(alpha_deg),
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [
+        asb.AeroBuildup,
+        functools.partial(asb.LiftingLine, spanwise_resolution=2),
+        functools.partial(asb.NonlinearLiftingLine, spanwise_resolution=2),
+    ],
+    ids=["AeroBuildup", "LiftingLine", "NonlinearLiftingLine"],
+)
+@pytest.mark.parametrize(
+    "rates",
+    [{}, dict(q=0.5), level_turn(45, velocity=20, alpha_deg=4)],
+    ids=["straight", "loop", "turn"],
+)
+@pytest.mark.parametrize("flap", [10, -10], ids=["cambered", "reflexed"])
+def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
+    """
+    In rotation, the power that the airplane gives the air, D V - omega . M, is that of the forces of its strips alone
+    (lift and profile drag), each with the velocity of the air where it acts: the air does no work on their pitching
+    moments, as on a section in steady rotation (Lamb, Hydrodynamics, ch. VI). These forces are those of the same
+    airplane whose sections have no moment, and so is its power, to rounding. (`AeroBuildup`'s strips keep couples
+    of their own, whose forces its loads hold, so there only the power of the airplanes with and without moments is
+    compared.)
+
+    This assumes the rate model of these analyses: a section meets the rotation as the flow that it gives at one
+    point (two for the angle of attack of the lifting lines), and its lift and drag don't depend on its moment. In
+    straight flight, the moments change no force, bit for bit.
+    """
+
+    def run(Airfoil):
+        airplane = make_wing_airplane(
+            aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, flap=flap
+        )
+        for xsec in airplane.parts[0].xsecs:
+            xsec.airfoil = Airfoil("naca0012")
+        analysis = Analysis(airplane, op_point)
+        return analysis, analysis.run()
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, **rates)
+    (_, with_moments), (twin, without_moments) = (
+        run(AirfoilWithMoment),
+        run(AirfoilWithoutMoment),
+    )
+    # Moments that matter: nose-down with the flap down, nose-up with the flap up (reflex)
+    assert (without_moments["Cm"] - with_moments["Cm"]) * np.sign(flap) > 0.02
+    if not rates:
+        assert np.array_equal(with_moments["F_g"], without_moments["F_g"])
+        return
+
+    rotation_g = np.array([-op_point.p, op_point.q, -op_point.r])
+
+    def power_over_airspeed(aero):  # [N]
+        return aero["D"] - rotation_g @ np.array(aero["M_g"]) / op_point.velocity
+
+    assert power_over_airspeed(with_moments) == pytest.approx(
+        power_over_airspeed(without_moments), rel=1e-9
+    )
+
+    # The power of the forces alone. In `AeroBuildup`, a strip in rotation keeps two couples even without the airfoil's
+    # moment: that of its trailing legs on the wing, and the camber moment of the rotation (thin-airfoil theory). Each has
+    # its force, F . u = omega . C (the legs' net force, and the drag on the moment), which its sectional loads hold, so
+    # that their power is not that of these loads alone.
+    if Analysis is not asb.AeroBuildup:
+        # The force on each panel acts at its center, but that on its chordwise legs at their middles, where it is
+        # normal to the flow, and so has no power: take it out.
+        trailing_edges = [
+            _get_points_on_strip(1, front, back, twin._wake_direction)
+            for front, back in (
+                (twin.front_left_vertices, twin.back_left_vertices),
+                (twin.front_right_vertices, twin.back_right_vertices),
+            )
+        ]
+        leg_forces, _ = _compute_chordwise_leg_loads(
+            op_point=twin.op_point,
+            xyz_ref=twin.xyz_ref,
+            left_vortex_vertices=twin.left_vortex_vertices,
+            right_vortex_vertices=twin.right_vortex_vertices,
+            left_trailing_edge_vertices=trailing_edges[0],
+            right_trailing_edge_vertices=trailing_edges[1],
+            vortex_strengths=np.reshape(twin.vortex_strengths, (-1, 1)),
+        )
+        forces = twin.forces_geometry - np.concatenate(leg_forces, axis=1)
+        power = np.sum(forces * twin.freestream_velocities)
+        assert power_over_airspeed(with_moments) == pytest.approx(
+            power / op_point.velocity, rel=1e-9
+        )
 
 
 @pytest.mark.parametrize(
@@ -4117,7 +4244,8 @@ def test_added_velocity_of_a_rotation():
     The field of a rotation, `omega x (r - xyz_ref)`, gives each strip the angles and speed of the rotation rates, also at
     its three-quarter chord point and on its trailing legs, and so the same loads, except for those that follow the wind
     without the rotation: the Reynolds and Mach numbers, which an airfoil of thin-airfoil theory and an incompressible
-    fluid leave out here, and the direction of the induced drag, which follows the field but not the rates. The
+    fluid leave out here, the direction of the induced drag, which follows the field but not the rates, and the drag on
+    the strips' moments, which only the rotation gives (along each strip's flow). The
     circulations, and so the induced drag of the wake, are the same to rounding. The loads differ by the friction of the strips' drag in spanwise flow,
     0.148 Re^-0.2, whose Reynolds number follows the field (4.6e-7 of the largest load; 0 with the Reynolds number of the
     freestream there).
@@ -4129,7 +4257,8 @@ def test_added_velocity_of_a_rotation():
             return {
                 "CL": np.pi * np.sin(2 * alpha),
                 "CD": 0.01 + 0 * alpha,
-                "CM": -0.05,
+                # No moment: in rotation, a moment gets a force that the field does not give
+                "CM": 0 * alpha,
             }
 
     airfoil = ThinAirfoil("naca2412")
@@ -4164,12 +4293,28 @@ def test_added_velocity_of_a_rotation():
         asb.OperatingPoint(**state),
         added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
     ).run()
+    # The rotation also gives each strip's moment (here the camber moment of the rotation itself) its drag, which the
+    # field does not: a force along the strip's local flow u, at the strip
+    velocity_g = np.array(
+        asb.OperatingPoint(**state).convert_axes(-20, 0, 0, from_axes="wind", to_axes="geometry")
+    )
     for wing, expected_wing in zip(
         aero["wing_aero_components"], expected["wing_aero_components"]
     ):  # Without the induced drag
-        for key, tolerance in (("F_g", 1e-6), ("M_g", 1e-6), ("sectional_circulations", 1e-12)):
+        moment_drag = []
+        for (force, xyz), (expected_force, _) in zip(wing.sectional_loads, expected_wing.sectional_loads):
+            u = velocity_g + np.cross(xyz, -rotation)
+            u = u / np.linalg.norm(u)
+            moment_drag.append((np.array(expected_force) - np.array(force)) @ u * u)
+        moment_drag = np.array(moment_drag)
+        assert np.max(np.abs(moment_drag)) > 1e-6 * np.max(np.abs(expected_wing.F_g))  # Beyond the tolerance below
+        for key, tolerance, added in (
+            ("F_g", 1e-6, np.sum(moment_drag, axis=0)),
+            ("M_g", 1e-6, np.sum(np.cross([xyz for _, xyz in wing.sectional_loads], moment_drag), axis=0)),
+            ("sectional_circulations", 1e-12, 0),
+        ):
             value, expected_value = (
-                np.array(getattr(wing, key)),
+                np.array(getattr(wing, key)) + added,
                 np.array(getattr(expected_wing, key)),
             )
             assert value == pytest.approx(
@@ -4355,6 +4500,7 @@ def test_symmetric_wing_drawn_on_either_side_with_a_tail():
 def test_wing_from_tip_to_tip_in_every_library(library, request):
     """A wing that crosses the plane of symmetry, of one airfoil: arrays of PyTorch and JAX, which a tree gives each
     cross-section its own copy of, give NumPy's results (before, they left one strip on both halves: CD +2.4%)."""
+    pytest.importorskip(library)  # Before the objects are made, so that they are its trees
     airfoil = asb.Airfoil("naca2412")
     wing = asb.Wing(
         xsecs=[

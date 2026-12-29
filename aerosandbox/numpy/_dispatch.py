@@ -84,6 +84,12 @@ def _module(library: str | None) -> types.ModuleType:
 
 # These take a list of arrays as their first argument
 JOINS = {"stack", "concatenate", "concat", "vstack", "hstack", "dstack", "column_stack"}
+# These only move elements (and add zeros, as `np.diag`)
+MOVES = set(
+    "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
+    "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
+    "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
+)
 
 
 def with_list_first(name: str, args: tuple, kwargs: dict) -> tuple:

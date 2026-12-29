@@ -33,6 +33,20 @@ def _smooth_step(q: Vectorizable) -> Vectorizable:
     )
 
 
+def _log_smooth_step(q: Vectorizable) -> Vectorizable:
+    """
+    Return the logarithm of `_smooth_step()`, -inf where that is 0: -1 / q - log(exp(-1 / q) + exp(-1 / (1 - q))). The
+    sum in the logarithm is at least 2 / e^2, so its derivatives stay finite where the step is tiny, and its square
+    underflows.
+    """
+    inside = (q > _EDGE) & (q < 1 - _EDGE)
+    q_inside = np.where(inside, q, 0.5)
+    lower, upper = -1 / q_inside, -1 / (1 - q_inside)
+    return np.where(
+        inside, lower - np.log(np.exp(lower) + np.exp(upper)), np.where(q > 0.5, 0, -np.inf)
+    )
+
+
 def _get_solid_core_factor(
     distance_squared: Vectorizable,
     radius: Vectorizable | tuple[Vectorizable, ...],
@@ -57,7 +71,7 @@ def _get_solid_core_factor(
     `_times_solid_core_factor()`). In an optimization, it is one block with exact derivatives, see `_SolidCore`.
     """
     radii = radius if isinstance(radius, tuple) else (radius,)
-    scales = [1 / r**2 for r in radii]
+    scales = [_get_scale(r) for r in radii]
     if not np.is_number([distance_squared, *scales]):
         if np.library_of([distance_squared, *scales]) == "unsolved":
             return _get_factor_of_unknowns(distance_squared, scales)
@@ -68,22 +82,37 @@ def _get_solid_core_factor(
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
     q = onp.multiply(distance_squared, largest)
-    if onp.min(q, initial=onp.inf) >= 1 - _EDGE:  # Also False if some q is NaN
+    is_beyond = q >= 1 - _EDGE
+    if onp.all(is_beyond):  # Also False if some q is NaN
         return _NO_CORE
-    inside = ~(q >= 1 - _EDGE)
     # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
-    factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
-    if onp.any(inside):
-        d2 = onp.broadcast_to(distance_squared, inside.shape)[inside]
-        product = 1
-        for c in scales:
-            q = onp.multiply(d2, c if onp.ndim(c) == 0 else onp.broadcast_to(c, inside.shape)[inside])
-            product = product * (1 - _smooth_step(q))
-        factor[inside] = 1 - product
+    factor = onp.ones(onp.shape(q), onp.result_type(distance_squared, *scales, onp.int64))
+    # The indices of the points inside, found once (a mask for a single number). (`flatnonzero()` is several times faster
+    # than `nonzero()` on a matrix.)
+    inside = onp.unravel_index(onp.flatnonzero(~is_beyond), factor.shape) if factor.ndim else ~is_beyond
+    d2 = onp.broadcast_to(distance_squared, factor.shape)[inside]
+    q = onp.stack(  # [radius, point], with one smooth step for all
+        [onp.multiply(d2, c if onp.ndim(c) == 0 else onp.broadcast_to(c, factor.shape)[inside]) for c in scales]
+    )
+    product = 1
+    for step in _smooth_step(q):
+        product = product * (1 - step)
+    factor[inside] = 1 - product
     return factor
 
 
 _NO_CORE = 1.0
+
+
+def _get_scale(radius: Vectorizable) -> Vectorizable:
+    """
+    Return 1 / radius^2, which is 0 for an infinite radius. With derivatives, the radius is swapped for 1 there first,
+    as the derivatives of the square, 2 * radius, would be infinite, and times those of 1 / x, 0, give NaN.
+    """
+    if np.is_number(radius):
+        return 1 / radius**2
+    is_finite = radius < np.inf
+    return np.where(is_finite, 1 / np.where(is_finite, radius, 1) ** 2, 0)
 
 
 def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -> Vectorizable:
@@ -501,10 +530,15 @@ def calculate_induced_velocity_horseshoe(
     if bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
-        a_dot_leg = norm_a**2 - a_dot_b
-        leg_squared = a_dot_leg + norm_b**2 - a_dot_b
-        # The leg can be a point. A smaller number would give infinite derivatives in single precision
-        t = np.clip(a_dot_leg / (leg_squared + 1e-18), 0, 1)
+        # From the leg itself, its squared length cancels nothing. |a|^2 - 2 a.b + |b|^2 cancels to noise, 0 or below,
+        # where the leg is shorter than sqrt(eps) times the distance to it: 3e-4 in single precision, as a short strip
+        # seen from the other end of a wing.
+        leg_x, leg_y, leg_z = a_x - b_x, a_y - b_y, a_z - b_z
+        a_dot_leg = a_x * leg_x + a_y * leg_y + a_z * leg_z
+        leg_squared = leg_x**2 + leg_y**2 + leg_z**2
+        # The leg can be a point, as a wing's bridge across a gap of zero at its root: there, any t is right. A tiny
+        # number in place of its squared length made second derivatives NaN in single precision (1 / tiny^3).
+        t = np.clip(a_dot_leg / np.where(leg_squared > 0, leg_squared, 1), 0, 1)
         term1 = _times_solid_core_factor(
             term1,
             np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),

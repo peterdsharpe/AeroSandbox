@@ -90,7 +90,11 @@ _CLASSES_THAT_RUN_PROGRAMS = ("AVL", "MSES", "XFoil")
 
 
 def _get_classes() -> dict[str, type]:
-    """Return all classes of AeroSandbox objects that are part of AeroSandbox, by qualified name."""
+    """
+    Return all classes of AeroSandbox objects that are part of AeroSandbox, by qualified name: those of its modules,
+    not of its tests (a module in a `test_...` package, or a class made inside a function), which come and go with the
+    tests a process happens to run.
+    """
     from aerosandbox.common import AeroSandboxObject
 
     for module in _OTHER_MODULES:
@@ -99,7 +103,12 @@ def _get_classes() -> dict[str, type]:
     classes = {}
 
     def add(cls):
-        if cls.__module__.split(".")[0] == "aerosandbox":
+        parts = cls.__module__.split(".")
+        if (
+            parts[0] == "aerosandbox"
+            and not any(part.startswith("test_") or part == "conftest" for part in parts)
+            and "<locals>" not in cls.__qualname__
+        ):
             classes[cls.__qualname__] = cls
         for subclass in cls.__subclasses__():
             add(subclass)

@@ -2,6 +2,7 @@ import warnings
 from typing import Any
 
 import casadi as cas
+import numpy as onp
 import pytest
 
 import aerosandbox as asb
@@ -11,7 +12,13 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
 )
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _log_smooth_step,
+    _smooth_step,
+)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _combine,
+    _combine_logarithms,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
@@ -1386,6 +1393,192 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     assert expected["Cma"] == pytest.approx(-3.5, abs=1e-8)
     for key in ("CLa", "CYb", "Cnb", "Cmq", "x_np"):
         assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
+
+
+@pytest.mark.parametrize("beta", [0, 2])
+def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(beta):
+    """
+    The layout of the guide `design-to-parts`: the fin's root is joined to the stabilizer's, so that the lifting lines
+    are straightened near the joint. Far from it, the weights of that are tiny Gaussians, whose second derivatives were
+    NaN in an `Opti` (`Invalid_Number_Detected`), with the wing's chord a variable. The solution is that of numbers.
+    """
+    foil, tail_foil = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
+
+    def make_airplane(chord):
+        def wing(name, xsecs, **kwargs):
+            return asb.Wing(
+                name=name,
+                xsecs=[
+                    asb.WingXSec(xyz_le=xyz, chord=c, twist_deg=twist, airfoil=af)
+                    for xyz, c, twist, af in xsecs
+                ],
+                **kwargs,
+            )
+
+        return asb.Airplane(
+            wings=[
+                wing(
+                    "Wing",
+                    [([0, 0, 0], chord, 2, foil), ([0.075 * chord, 0.75, 0.03], 0.7 * chord, 0, foil)],
+                    symmetric=True,
+                ),
+                wing(
+                    "Stabilizer",
+                    [([0.7, 0, 0], 0.1, 0, tail_foil), ([0.72, 0.2, 0], 0.07, 0, tail_foil)],
+                    symmetric=True,
+                ),
+                wing("Fin", [([0.7, 0, 0], 0.11, 0, tail_foil), ([0.75, 0, 0.14], 0.07, 0, tail_foil)]),
+            ]
+        )
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=beta)
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)
+    opti.subject_to(chord == 0.149)
+    aero = asb.NonlinearLiftingLine(airplane=make_airplane(chord), op_point=op_point).run()
+    sol = opti.solve(verbose=False)
+    expected = asb.NonlinearLiftingLine(airplane=make_airplane(0.149), op_point=op_point).run()
+    assert sol(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-6)
+
+
+def test_gradients_in_single_precision_with_a_joint_far_from_a_wing():
+    """
+    Where a winglet joins the wing, the tail is far from the joint: the closeness of all its strips to it underflows in
+    single precision. The mean place of its lifting line there, by that closeness, is taken by its logarithm, without a
+    floor. The lift and its gradient by the wingspan are those of double precision.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_CL(span):
+        winglet = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, span / 2, 0], chord=0.25, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[0.1, span / 2, 0.2], chord=0.1, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[*make_wing_and_tail_airplane(wing_span=span).wings, winglet])
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        span = torch.tensor(2.0, dtype=dtype, requires_grad=True)
+        CL = get_CL(span)
+        (slope,) = torch.autograd.grad(CL, span)
+        results[dtype] = float(CL), float(slope)
+    assert onp.isfinite(results[torch.float32]).all()
+    assert results[torch.float32] == pytest.approx(results[torch.float64], rel=1e-4)
+    assert results[torch.float64][0] == pytest.approx(get_CL(2.0), rel=1e-12)
+
+
+def test_second_derivatives_with_two_wings_in_pytorch():
+    """
+    The bound vortices of another wing have no core at the strip's edges: an infinite radius, whose 1 / radius^2 made
+    PyTorch's second derivatives NaN (2 * radius times 0). They are finite, and those of CasADi.
+    """
+    torch = pytest.importorskip("torch")
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=2)
+
+    def get_aero(x):
+        airplane = make_wing_and_tail_airplane(wing_span=x[0], tail_span=x[1])
+        aero = asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+        return np.stack([aero["CL"], aero["Cn"]])
+
+    hessian = torch.func.hessian(get_aero)(torch.tensor([2.0, 0.6], dtype=torch.float64))
+    opti = asb.Opti()
+    x = opti.parameter(value=[2.0, 0.6])
+    expected = opti.value(opti.jacobian(opti.jacobian(get_aero(x), x), x))
+    assert torch.isfinite(hessian).all()
+    for i in range(2):  # CL, Cn
+        assert hessian[i].numpy() == pytest.approx(expected[i], rel=1e-8, abs=1e-8 * onp.abs(expected[i]).max())
+
+
+@pytest.mark.parametrize(
+    "analysis", [asb.LiftingLine, asb.NonlinearLiftingLine, asb.VortexLatticeMethod, asb.AeroBuildup]
+)
+def test_single_precision_with_forward_derivatives(analysis):
+    """
+    In single precision, the results and their derivatives by the span and the angle of attack, from `torch.func.jacfwd()`,
+    are those of double precision. There, PyTorch made the derivatives of a number (a tensor of no axes) times a float
+    double, and then failed to multiply matrices of both.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_aero(x):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=x[1], beta_deg=2)
+        aero = analysis(make_wing_and_tail_airplane(wing_span=x[0]), op_point).run()
+        return np.stack([aero["CL"], aero["CD"], aero["Cm"], aero["Cn"]])
+
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        x = torch.tensor([2.0, 4.0], dtype=dtype)
+        values, slopes = get_aero(x), torch.func.jacfwd(get_aero)(x)
+        assert values.dtype == slopes.dtype == dtype
+        results[dtype] = values.double().numpy(), slopes.double().numpy()
+    for single, double in zip(results[torch.float32], results[torch.float64]):
+        assert single == pytest.approx(double, rel=1e-4, abs=1e-4 * onp.abs(double).max())
+
+
+def test_a_joint_that_opens_has_no_kink():
+    """
+    A winglet moves outboard from the wingtip by a gap, as an optimizer may move it. The lift is C1 there: its slope
+    is continuous where the joint opens, and the second derivative is finite (it was NaN in PyTorch), and that of
+    finite differences of the slope in the open joint. (The squared distance to a strip is C1 only, so the second
+    derivative steps at 0.)
+    """
+    torch = pytest.importorskip("torch")
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
+
+    def get_CL(gap):
+        winglet = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, 1 + gap, 0], chord=0.25, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[0.1, 1.05 + gap, 0.2], chord=0.1, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[*make_wing_and_tail_airplane().wings, winglet])
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    def get_slope(gap):
+        gap = torch.tensor(gap, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(gap), gap)
+        return float(slope)
+
+    assert get_slope(1e-7) == pytest.approx(get_slope(-1e-7), rel=1e-5)
+    for gap in (0.0, 0.003):  # Closed, and open by a quarter of the joint's radius
+        curvature = float(torch.func.hessian(get_CL)(torch.tensor(gap, dtype=torch.float64)))
+        assert onp.isfinite(curvature)
+    step = 1e-5
+    assert curvature == pytest.approx((get_slope(gap + step) - get_slope(gap - step)) / (2 * step), rel=1e-4)
+
+
+@pytest.mark.parametrize("q", [0.5, 0.003, 0.002, 0.0016])
+def test_combine_of_tiny_smooth_steps_has_second_derivatives(q):
+    """
+    Far from a joint, the smooth steps that say whether the lifting lines there are offset are tiny (below 1e-150 at
+    q = 0.002), and their squares underflow: `_combine()` of their sums had NaN second derivatives in PyTorch. By their
+    logarithms, these are finite and those of CasADi, and the value is that of `_combine()` where that has one.
+    """
+    torch = pytest.importorskip("torch")
+    factors = onp.array([1, 0.7, 0.5])
+
+    def combine(c):
+        logarithms = _log_smooth_step(np.array([k * q * c for k in factors]))
+        return _combine_logarithms([logarithms, logarithms - np.log(2)])  # Steps S and S / 2
+
+    c = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+    (slope,) = torch.autograd.grad(combine(c), c, create_graph=True)
+    (curvature,) = torch.autograd.grad(slope, c)
+    opti = asb.Opti()
+    c = opti.parameter(value=1.0)
+    expected = opti.value(opti.jacobian(opti.jacobian(combine(c), c), c))
+    assert float(curvature) == pytest.approx(expected, rel=1e-8)
+    assert 0 < expected < 1
+    steps = _smooth_step(factors * q)
+    if steps.sum() ** 2 > 0:  # Where the squares don't underflow
+        assert combine(1.0) == pytest.approx(_combine([*steps, *steps / 2]), rel=1e-12)
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():

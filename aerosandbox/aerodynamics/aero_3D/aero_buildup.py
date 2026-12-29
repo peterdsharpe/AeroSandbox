@@ -584,7 +584,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - Wings: lift, profile drag, wave drag and pitching moment of each section, from the airfoil's aerodynamics
       (NeuralFoil) at the local flow angle, Reynolds number and Mach number, corrected for the finite span. Control
-      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates.
+      surfaces, sweep, dihedral (including V-tails), and roll, pitch and yaw rates. In rotation, each section's force
+      gets omega . C / |u| along its local flow u, C being its pitching moment: a section in steady rotation gives the
+      air no power through its moment (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI;
+      in thin-airfoil theory a drag of (q c / U) Cm). Without it, turns and loops would get power that no flow pays
+      for. 'D_profile' includes this drag, so in rotation it can be negative.
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane of a wake that
       carries the loads of the strips, so twist, taper and control surfaces change it.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail. A tailplane acts as an end
@@ -755,7 +759,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             the mean of the field along its axis, and its crossflow at the wings takes the field at their strips. So a
             uniform field gives the same loads as the same change of the freestream, to rounding, and the rotation acts
             like the field `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except in the Reynolds and Mach
-            numbers and in the direction of the induced drag, which follow the freestream. The wakes, which give the
+            numbers and in the direction of the induced drag, which follow the freestream, and in the drag on the
+            sections' moments, which only a rotation of the airplane gives. The wakes, which give the
             downwash on the other wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are
             those of `op_point`. The stability derivatives hold the field fixed. The incidence that the field adds is
             spread along the span by the wake's lifting line, as other incidences are: by its load shape for the loads
@@ -896,7 +901,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
-            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag
+            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag, and in
+              rotation the drag on the sections' moments (see above), which can make it negative
             - 'D_induced', the induced drag [N]
             - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
             - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
@@ -2147,6 +2153,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             of_strips(strips.bound_vortex_dot_chord)[:, None] * omega
             - dot(omega, xg)[:, None] * bound_vortex
         )
+        # So the legs' couple does no work in a rotation: F_legs . u = omega . (their couple below). Neither may the
+        # airfoil's pitching moment C = M p, about the pitch axis p: a section in steady rotation gives the air no power
+        # (F . u = omega . C, Lamb's Hydrodynamics ch. VI), so its force has omega . C / |u| along its flow u.
+        D_moment = M * dot(omega, of_strips(strips.pitch_axis)) / speed
         if self.added_velocity is not None:
             # The field's velocities at the two legs differ by Delta v, which is cross(s, omega) |s| in a rotation, so the
             # force is rho Gamma l cross(Delta v, x), with |s| = span / cos(sweep), the length of the bound vortex
@@ -2218,7 +2228,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # of the trailing vortices is cross(s, cross(V, x)) = V (s . x) - x (s . V).
         F_g = (
             F_lift
-            + (D_friction + D_pressure_per_nu)[:, None] * vel_dir_g
+            + (D_friction + D_pressure_per_nu + D_moment)[:, None] * vel_dir_g
             + F_legs
             + F_induced_side
         )
