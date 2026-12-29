@@ -87,7 +87,7 @@ airplane = asb.Airplane(name="Glider", parts=[wing, stabilizer, fin, pod])
 
 ### A sizing model of the wing's structure [kg]: ribs, spar caps, and D-box skin
 mean_chord = wing.area() / (2 * half_span)
-rib_area = 0.7 * 0.12 * mean_chord**2  # Of a 12% thick airfoil
+rib_area = 0.7 * foil.max_thickness() * mean_chord**2  # Of the airfoil
 model = {
     "rib": 2 * len(stations) * rib_area * balsa.thickness * balsa.density,
     # Two halves, two sides, 1.5 strips on average
@@ -209,6 +209,14 @@ for stock in {s.name: s for s in (balsa, thin)}.values():  # Each stock once
     mfg.write_dxf(sheets, folder / f"{name}.dxf")
     used = np.mean([sheet.fraction_used() for sheet in sheets])
     print(f"{stock.name}: sheets as sold: {len(sheets)}, {used:.0%} used")
+```
+
+For a strip, `mfg.nest()` lays its parts end to end along the lengths as sold, a saw's kerf apart, so the count is what to buy:
+
+```{python}
+for stock in {s.name: s for s in (carbon, square, flat)}.values():
+    lengths = mfg.nest(glider.volumes, stock)
+    print(f"{stock.name}: lengths of {stock.sold_as * 1000:.0f} mm to buy: {len(lengths)}")
 ```
 
 ```{python}
