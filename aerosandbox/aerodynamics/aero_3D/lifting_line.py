@@ -88,6 +88,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     it includes profile drag, wave drag, stall, control surfaces, and rotation rates. Fuselages have the
     same forces as in `AeroBuildup`. Propulsors are left out.
 
+    In rotation, each section's force gets omega . C / |u| along its flow u (that of the freestream and the
+    rotation), C being its pitching moment: a section in steady rotation gives the air no power through its moment
+    (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI; in thin-airfoil theory a drag of
+    (q c / U) Cm). Without it, turns and loops would get power that no flow pays for. The profile drag includes this
+    force, so in rotation it can be negative. At rates of q c / (2 V) above about 0.5, as near zero airspeed, the
+    force grows without bound: such flows are outside the range of a strip model.
+
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
@@ -945,27 +952,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)
         moment_inviscid_geometry = np.sum(moments_inviscid_geometry, axis=0)
 
-        if self.verbose:
-            print("Calculating profile forces and moments...")
-        # Like the lift and moment coefficients, those of drag are based on the speed of the freestream.
-        # (With the local speed, the drag would grow without limit next to a strong trailing vortex.)
-        forces_profile_geometry = (
-            0.5
-            * self.op_point.atmosphere.density()
-            * tall(np.sum(freestream_velocities**2, axis=1))
-            * velocities
-            / tall(velocity_magnitudes)
-            * tall(CDs)
-            * tall(areas)
-        )
-
-        moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
-            forces_profile_geometry,
-        )
-        force_profile_geometry = np.sum(forces_profile_geometry, axis=0)
-        moment_profile_geometry = np.sum(moments_profile_geometry, axis=0)
-
         # Compute pitching moment
 
         bound_leg_YZ = np.concatenate(  # Same as vortex_bound_leg, but with x-components zeroed out.
@@ -982,6 +968,38 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             * bound_leg_YZ
         )
         moment_pitching_geometry = np.sum(moments_pitching_geometry, axis=0)
+
+        if self.verbose:
+            print("Calculating profile forces and moments...")
+        # Like the lift and moment coefficients, those of drag are based on the speed of the freestream.
+        # (With the local speed, the drag would grow without limit next to a strong trailing vortex.)
+        forces_profile_geometry = (
+            0.5
+            * self.op_point.atmosphere.density()
+            * tall(np.sum(freestream_velocities**2, axis=1))
+            * velocities
+            / tall(velocity_magnitudes)
+            * tall(CDs)
+            * tall(areas)
+        )
+        # In rotation, the air does no work on a section's moment C (see the class's docstring), so its force has
+        # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
+        rotation_g = (-self.op_point.p, self.op_point.q, -self.op_point.r)
+        couple_powers = sum(
+            w * moments_pitching_geometry[:, i] for i, w in enumerate(rotation_g)
+        )
+        forces_profile_geometry = (
+            forces_profile_geometry
+            + freestream_velocities
+            * tall(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
+        )
+
+        moments_profile_geometry = np.cross(
+            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
+            forces_profile_geometry,
+        )
+        force_profile_geometry = np.sum(forces_profile_geometry, axis=0)
+        moment_profile_geometry = np.sum(moments_profile_geometry, axis=0)
 
         if self.verbose:
             print("Calculating total forces and moments...")

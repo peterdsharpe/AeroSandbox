@@ -81,7 +81,7 @@ Here is what the results mean:
 
 - **`L`, `D`, and `Y`** are lift, drag, and side force in newtons. `l_b`, `m_b`, and `n_b` are the rolling, pitching, and yawing moments in newton meters.
 - **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the first wing in the list.
-- **`D_induced`** is the drag that comes with lift. **`D_profile`** is the rest: friction, pressure drag, and the drag of shock waves, which is also given alone as `D_wave`.
+- **`D_induced`** is the drag that comes with lift. **`D_profile`** is the rest: friction, pressure drag, and the drag of shock waves, which is also given alone as `D_wave`. In a turn or a pull-up it also includes the drag on the sections' pitching moments, which keeps the rotation from gaining power from them (a section in steady rotation does no work on the air), so it can be negative.
 - **`analysis_confidence`** goes from 0 to 1. The data of the airfoils come from [NeuralFoil](airfoil-polars.qmd), a neural network, and this is its confidence in the airfoil that it trusts least. A low value usually means that a part of the airplane is stalled.
 
 The setting `model_size` chooses the size of that network. The default, `"xsmall"`, is the fastest. For small or slow airplanes with Reynolds numbers below about 200,000, such as this one, `"medium"` is more accurate.
