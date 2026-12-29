@@ -2701,31 +2701,29 @@ class Wing(AeroSandboxObject):
             return (directions, has_span), frames
         skin = (xyz_le, *frames)
         if self.symmetric or self._seam is not None:  # `_root_cut()`, its decision of numbers
-            index = onp.arange(n)
-            nearer = onp.abs(xyz_le[-1, 1]) - onp.abs(xyz_le[0, 1])  # `_root_is_last()`
-            if self._seam is not None:
+            nearer = abs(xyz_le[-1, 1]) - abs(xyz_le[0, 1])  # `_root_is_last()`
+            if self._seam is not None:  # The cross-sections cut, start:stop, as `_root_cut()` gives them
                 root, section = self._seam, sections[sections >= self._seam][0]
-                at_root = (index >= root) & (index <= section)
+                start, stop = int(root), int(section) + 1  # (an int, as `_root_cut()` gives it)
             elif (
                 xyz_le[-1, 2] - xyz_le[0, 2] < 0
-                if onp.abs(nearer) <= 8 * onp.finfo(float).eps * onp.max(onp.abs(xyz_le))
+                if abs(nearer) <= 8 * onp.finfo(float).eps * onp.abs(xyz_le).max()
                 else nearer < 0
             ):
                 root, section = n - 1, sections[-1]
-                at_root = index > section
+                start, stop = section + 1, n
             else:
                 root, section = 0, sections[0]
-                at_root = index <= section
-            y, tolerance = xyz_le[:, 1], 1e-3 * onp.max(chords)
-            on_plane = self._seam is not None or (onp.abs(y[root]) < tolerance) & ~onp.all(onp.abs(y) < tolerance)
+                start, stop = 0, section + 1
+            y, tolerance = xyz_le[:, 1], 1e-3 * chords.max()
+            on_plane = self._seam is not None or (abs(y[root]) < tolerance) & ~(onp.abs(y) < tolerance).all()
             if on_plane & (directions[section, 1] != 0):  # Cut: as `_skin_frames()` does it
                 if self._seam is None:
                     x_root, z_root, span = xg, zg, yg[root]
                 else:
                     span = sign * directions[section]
                     x_root, z_root = _twist_axes_of_numbers(0 * yg + span, twist)
-                start, stop = onp.flatnonzero(at_root)[[0, -1]] + [0, 1]
-                moved = onp.stack([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]])
+                moved = onp.array([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]])  # (`numpy.stack()`)
                 moved = (moved - moved[..., 1:2] * (span / onp.where(span[1] == 0, 1, span[1]))[None, :]) * _XZ
                 normal = 0 * yg[start:stop] + _NORMAL
                 skin = tuple(
