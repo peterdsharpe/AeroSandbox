@@ -2916,7 +2916,8 @@ class Opti:
         constraint by a variable (in units of its `scale`, and without its bounds), and of a
         constraint or the objective by any variable. Near 1 is best. IPOPT shrinks
         derivatives over 100 by itself, but enlarges none: there, set the `scale` of the
-        variable (`Opti.variable()`) or of the constraint (`Opti.subject_to()`).
+        variable (`Opti.variable()`) or of the constraint (`Opti.subject_to()`), or try
+        `solve(auto_scale=True)`, whose sizes and units the report ends with.
 
         Parameters
         ----------
@@ -2933,7 +2934,10 @@ class Opti:
             "variables" and "constraints" (the objective among them): each a list of up to 5
             dictionaries with the keys "name" (its description, with the element furthest from 1)
             and "size" (that element's largest derivative), then up to 5 whose derivatives are all
-            zero at the initial guess, with a "size" of 0.
+            zero at the initial guess, with a "size" of 0. Its key "auto_scale" says what
+            `solve(auto_scale=True)` would do, in the same form: "constraints", the 5 whose sizes
+            (by which it divides them) are furthest from 1, and "variables", up to 5 of those
+            that it gives a unit (the "size"), the furthest from 1 first.
 
         Examples
         --------
@@ -3231,12 +3235,14 @@ class Opti:
         ]
         lines += ["    " + row for row in _format_table(rows, "<><")]
         if len(row_sizes):
+            smallest, largest = _onp.min(row_sizes), _onp.max(row_sizes)
+            span = f"span {smallest:.0e} to {largest:.0e}" if f"{smallest:.0e}" != f"{largest:.0e}" else f"are {largest:.0e}"
             lines += [
                 "",
                 (
                     "With `opti.solve(auto_scale=True)`, each constraint is divided by its size: the larger of its "
-                    "steepest slope at the initial guess (per unit of the variables) and its limit. Here the sizes span "
-                    f"{_onp.min(row_sizes):.0e} to {_onp.max(row_sizes):.0e}; furthest from 1:"
+                    f"steepest slope at the initial guess (per unit of the variables) and its limit. Here the sizes {span}; "
+                    "furthest from 1:"
                 ),
             ]
             rows = [(f"{entry['size']:.0e}", entry["name"]) for entry in auto_scale["constraints"]]

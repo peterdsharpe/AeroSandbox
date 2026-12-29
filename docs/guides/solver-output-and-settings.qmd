@@ -99,6 +99,7 @@ The most useful settings are arguments of `opti.solve()`:
 | `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. They hold only for this solve. To change an input for good, use `opti.set_value()`. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
 | `callback` | `None` | A function that is called at each iteration (see below). |
 | `options` | `None` | Any other option of IPOPT or CasADi, passed to them unchanged: the escape hatch, for what the arguments here don't cover. |
+| `auto_scale` | `False` | `True` scales the problem for the solver at the start of each solve (see [below](#sec-solvers-auto-scale)). |
 
 Here, we allow three iterations only:
 
@@ -119,6 +120,12 @@ precise = opti.solve(tolerance=1e-12, verbose=False)
 
 print(precise.stats()["iter_count"], "iterations instead of", stats["iter_count"])
 ```
+
+### Let AeroSandbox scale the problem {#sec-solvers-auto-scale}
+
+With `opti.solve(auto_scale=True)`, AeroSandbox divides each constraint by its size at the initial guess: the larger of its steepest slope, per unit of the variables' scales, and its limit. A variable declared with no `scale`, a guess of 0 and no `log_transform` gets a unit from its constraints. The objective is only ever shrunk, to a slope of 1. IPOPT's own scaling never enlarges small slopes, so this matters most for constraints of tiny slopes, and for variables without a guess. [Scaling](scaling.qmd#sec-auto-scale) shows when it helps.
+
+It changes what `tolerance` means for constraints: each is met within about 10⁻⁸ of its own size, not of 1. A stress limit of 380 MPa may then be off by 4 Pa, and a limit of 10⁻⁶ is met to 10⁻¹⁴. The results, the dual variables, `sol.violation` and `feasibility_tolerance` stay in your units, as without it. The default stays `False`.
 
 ## Follow a solve with a callback
 

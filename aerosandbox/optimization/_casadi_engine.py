@@ -1472,14 +1472,16 @@ class _AutoScale:
         else:
             self.x = x
         self.f, self.parameters = f, cas.vertcat(*symbols)
+        self.pattern: list[np.ndarray] | None = None  # The entries of the Jacobian: rows, columns
         self.columns = [c * factors[int(i) : int(j)] for c, i, j in zip(columns, ends, ends[1:])]
 
     def start(self, jacobian: cas.Function, x0: np.ndarray, p: np.ndarray, lower, upper, bounds: "_SimpleBounds | None") -> None:
         """Choose the units and the factors at the start of a solve, where `x0` and `p` are the problem's own."""
         self.units, self.factors = np.ones(len(self.units)), np.ones(len(self.factors))
         _, slopes = jacobian(x0, self.with_factors(_flat(p)))
-        slopes = cas.DM(slopes)
-        rows, columns = (np.array(i, int) for i in slopes.sparsity().get_triplet())
+        if self.pattern is None:  # The same in each solve
+            self.pattern = [np.array(i, int) for i in jacobian.sparsity_out(1).get_triplet()]
+        rows, columns = self.pattern
         limits = np.zeros(len(self.factors))
         for side in (lower, upper):
             side = np.abs(_flat(side))
@@ -1490,7 +1492,7 @@ class _AutoScale:
             for side in (np.abs(bounds.lbx), np.abs(bounds.ubx)):
                 largest_bounds = np.maximum(largest_bounds, np.where(np.isfinite(side), side, 0))
         units, sizes = plan_scaling(
-            rows, columns, np.array(slopes.nonzeros(), float), limits, self.is_free, self.variable_of, largest_bounds
+            rows, columns, np.array(cas.DM(slopes).nonzeros(), float), limits, self.is_free, self.variable_of, largest_bounds
         )
         self.units, self.factors = units, 1 / sizes
 

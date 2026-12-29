@@ -123,7 +123,7 @@ A scale for a constraint matters most where its derivatives are small, since IPO
 In problems with many variables, bad scaling costs time, and it can stop a solve early. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
 
 ```{python}
-def solve_rocket(guesses, scales=(None, None, None, None)):
+def solve_rocket(guesses, scales=(None, None, None, None), **settings):
     opti = asb.Opti()
     n = 100  # Points in time
     altitude, velocity, mass, thrust = [  # m, m/s, kg, N
@@ -140,7 +140,7 @@ def solve_rocket(guesses, scales=(None, None, None, None)):
         mass >= 0, thrust >= 0,
     ])
     opti.minimize(-mass[-1])
-    sol = opti.solve(verbose=False)
+    sol = opti.solve(verbose=False, **settings)
     stats = sol.stats()
     return stats["iter_count"], stats["return_status"], sol(mass[-1])
 ```
@@ -165,6 +165,25 @@ propellant = 500e3 - from_zero[2], 500e3 - with_scales[2]  # kg
 ```
 
 With scales, the solve finds the best flight in `{python} with_scales[0]` iterations, and with realistic guesses in `{python} with_guesses[0]`: these give a good start and good scales at once. From the same guesses of zero, but without scales, the solve stops early, at a worse flight that burns `{python} f"{propellant[0]:,.0f}"` kg of propellant, `{python} f"{propellant[0] / propellant[1] - 1:.0%}"` more than the `{python} f"{propellant[1]:,.0f}"` kg necessary. Only its status shows this: `{python} from_zero[1]` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
+
+## Let AeroSandbox scale the problem {#sec-auto-scale}
+
+`opti.solve(auto_scale=True)` scales the problem by itself, at the start of each solve, from the derivatives at the initial guess. The rocket from the same guesses of zero, without scales:
+
+```{python}
+iterations, status, final_mass = solve_rocket(guesses=(0, 0, 500e3, 0), auto_scale=True)
+print(f"{iterations} iterations, {final_mass:,.0f} kg left, {status}")
+```
+
+It does three things:
+
+- **Each constraint is divided by its size:** the larger of its steepest slope, per unit of the variables' scales, and its limit. Every slope is then at most 1, also those far below 1, which IPOPT does not enlarge.
+- **A variable declared with no `scale`, a guess of 0 and no `log_transform` gets a unit**, since nothing else says its size: from its bounds, such as 100 km for the altitude from `altitude[-1] == 100e3`, or else the change that moves some constraint by its size, such as about 5e5 N for the thrust. Every other variable keeps its scale.
+- **The objective is only ever shrunk,** to a slope of at most 1.
+
+Try it when a solve fails, stops at `Solved_To_Acceptable_Level`, or takes many iterations, and the constraints differ in size by orders of magnitude. `print(opti.check())` ends with what it would do: the constraints whose sizes are furthest from 1, and the units that it would give. It costs one evaluation of the derivatives per solve, and a solve with other parameter values or a warm start doesn't build the problem again. It is no substitute for a guess where nothing constrains a variable: the battery above, with no constraint on its energy, gets no unit, and stays at zero.
+
+With it, a constraint counts as met within the tolerance of its own size, not absolutely: a stress limit of 380 MPa may be off by about 4 Pa, and a limit of 10⁻⁶ is met to about 10⁻¹⁴. The results, the dual variables and `sol.violation` stay in your units. The default stays `False`, for now: on some problems it takes more iterations, and its optima can differ in the last digits.
 
 ## What to scale, and how
 
