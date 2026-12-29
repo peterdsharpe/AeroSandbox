@@ -1117,13 +1117,14 @@ def test_checkpoints(tmp_path):
     sol = opti.solve(verbose=False, checkpoint=path, checkpoint_every=3, callback=record)
     n = sol.stats()["iter_count"]
     assert [iterates[i][4] for i in range(n + 1)] == [3 * (i // 3) for i in range(n + 1)]
-    saved = onp.load(path)
+    with onp.load(path) as file:  # Closed again, as Windows replaces no file that is open
+        saved = {name: file[name] for name in file.files}
     assert int(saved["iteration"]) == n  # The last iterate, too
     line = make_problem.__code__.co_firstlineno
     x_key, y_key = f"x (test_opti.py:{line + 2})", f"y (test_opti.py:{line + 3})"
     assert saved["variables"].tolist() == [x_key, y_key]
     assert saved["constraints"].tolist() == [f"x[0] * x[1] >= y (test_opti.py:{line + 4})", f"y >= 1.3 (test_opti.py:{line + 4})"]
-    assert set(saved.files) == {"iteration", "variables", "constraints", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
+    assert set(saved) == {"iteration", "variables", "constraints", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
     assert saved[x_key] == pytest.approx(iterates[n][1], rel=1e-15)
     assert saved[y_key] == pytest.approx(iterates[n][2], rel=1e-14)
     assert onp.array_equal(saved[x_key + " [solver]"], iterates[n][0][:2])

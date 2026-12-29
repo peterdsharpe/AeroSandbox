@@ -3408,7 +3408,14 @@ class Opti:
             _onp.savez(file, **arrays)
             file.flush()
             os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
-        os.replace(temporary, path)  # At once: a file is either the old one or the new one
+        try:
+            os.replace(temporary, path)  # At once: a file is either the old one or the new one
+        except OSError as error:  # Such as on Windows, while another program has the old file open
+            import warnings
+
+            temporary.unlink(missing_ok=True)
+            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
+            return
         try:  # And the new name on the disk, where the system can open a folder (not Windows)
             folder = os.open(path.parent, os.O_RDONLY)
         except OSError:
