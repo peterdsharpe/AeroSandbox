@@ -1572,9 +1572,12 @@ class Opti:
 
         Examples
         --------
-        >>> opti.require("static margin", lambda op: static_margin(op), lower=0.05,
-        >>>              at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
-        >>>              check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)))
+        >>> opti = asb.Opti()
+        >>> S = opti.variable(init_guess=1, lower_bound=0.01)  # Wing area of a 20 N airplane
+        >>> opti.minimize(S)
+        >>> opti.require("lift coefficient", lambda op: 20 / (op.dynamic_pressure() * S), upper=1.2,
+        >>>              at=asb.OperatingPoint(velocity=np.array([8, 12])),
+        >>>              check_over=asb.OperatingPoint(velocity=np.linspace(8, 20, 50)))
         >>> sol = opti.solve()
         >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
         """
@@ -5115,10 +5118,16 @@ class OptiSol:
 
         Examples
         --------
+        >>> import tempfile
+        >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
+        >>> opti = asb.Opti()
+        >>> span = opti.variable(init_guess=10, lower_bound=1)
+        >>> drag = span + 400 / span  # Profile drag grows with the span, induced drag shrinks
+        >>> opti.minimize(drag)
         >>> sol = opti.solve()
-        >>> sol.save(f"runs/{name}.npz", inputs={"hours_weight": 0.005, "start": "runs/base.npz"},
-        ...          outputs={"span": span, "sink_rate": sink_rate})
-        >>> table = asb.load_records("runs/*.npz")  # One row per run
+        >>> sol.save(f"{folder}/base.npz", inputs={"weight": 20, "start": "guess"},
+        ...          outputs={"span": span, "drag": drag})
+        >>> table = asb.load_records(f"{folder}/*.npz")  # One row per run
         """
         import datetime
 
