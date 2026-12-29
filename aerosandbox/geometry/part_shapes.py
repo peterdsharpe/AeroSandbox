@@ -896,12 +896,15 @@ class FormedSheet(AeroSandboxObject):
         k, m, _ = rings.shape
         faces = []
         q = onp.arange(m)
+        # Each face's quad split as the mid-surface's, from point i + 1 of a station to point i of the next (the first
+        # face runs forward in the ring, the second back), so that a sheet over another (a film over a D-box) splits
+        # their shared face alike; each end's quad from the first face's point here to the second face's at the next
+        # station (the end where the ring closes too), so that a neighbor sharing the end (a plank) splits it alike
+        flip = (q < m // 2 - 1) | (q == m - 1)
         for r in range(k - 1):
             a, b = r * m + q, r * m + (q + 1) % m
             first, second = onp.stack([a, b + m, b], 1), onp.stack([a, a + m, b + m], 1)
-            # Each end's quad split from the first face's point here to the second face's at the next station (the end
-            # where the ring closes too), so that a neighbor sharing the end (a plank) splits it alike
-            first[-1], second[-1] = [a[-1], a[-1] + m, b[-1]], [b[-1], a[-1] + m, b[-1] + m]
+            first[flip], second[flip] = onp.stack([a, a + m, b], 1)[flip], onp.stack([b, a + m, b + m], 1)[flip]
             faces += [first, second]
         fan = onp.arange(1, m - 1)
         faces += [onp.stack([0 * fan, fan, fan + 1], 1), onp.stack([0 * fan + (k - 1) * m, fan + 1 + (k - 1) * m, fan + (k - 1) * m], 1)]
