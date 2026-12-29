@@ -1,6 +1,6 @@
 import warnings
 from collections.abc import Callable
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from types import SimpleNamespace
 from typing import Literal
 
@@ -110,17 +110,16 @@ def _get_closeness(
         The sections of the wing, from `_get_sections()`: the place is as close to the wing as to any of them, by
         `_unite()`, without a dip where it passes from one section to the next. Or a list of such lists, one for each
         side of a symmetric wing: these combine by `_combine()`, so that a place that both sides see alike, such as a
-        fin at the root, counts once.
+        fin at the root, counts once. (All sections are measured together, in one array.)
     compare_chords : bool
         If True, the two chords must overlap, too. If False, this looks along the x-axis, and only sees the gap in the
         y-z plane.
     """
+    sizes = None  # Of the groups that are not empty
     if sections and isinstance(sections[0], list):  # Groups: the two sides of a symmetric wing, which see alike
-        return _combine(
-            _get_closeness(place, group, compare_chords)
-            for group in sections
-            if isinstance(group, list) and group
-        )
+        groups = [group for group in sections if isinstance(group, list) and group]
+        sizes = [len(group) for group in groups]
+        sections = [section for group in groups for section in group]
     if not sections:
         return 0.0
     x, y, z, chord = place
@@ -133,19 +132,42 @@ def _get_closeness(
     t = np.clip(along, 0, 1)
     gap_squared = (y - y_a - t * dy) ** 2 + (z - z_a - t * dz) ** 2
 
-    closeness = 1 - _smooth_step(gap_squared / (0.1 * chord + 1e-6) ** 2)
-    if compare_chords:
+    gap_ratio = gap_squared / (0.1 * chord + 1e-6) ** 2
+    if not compare_chords:
+        closeness = 1 - _smooth_step(gap_ratio)
+    else:
         x_there = x_a + along * (x_b - x_a)
         chord_there = chord_a + along * (chord_b - chord_a)
         # About the smaller chord, but positive and smooth: the harmonic mean with the mean chord of the section
         scale = 2 * chord * (chord_a + chord_b) / (2 * chord + chord_a + chord_b + 1e-12) + 1e-6  # [m]
+        smoothing = (0.1 * scale) ** 2
 
         def get_extreme(a, b, sign):  # The larger (1) or smaller (-1): smooth, within 5% of the scale where a = b
-            return (a + b) / 2 + sign * ((a - b) ** 2 + (0.1 * scale) ** 2) ** 0.5 / 2
+            return (a + b) / 2 + sign * ((a - b) ** 2 + smoothing) ** 0.5 / 2
 
         overlap = get_extreme(x + chord, x_there + chord_there, -1) - get_extreme(x, x_there, 1)
-        closeness = closeness * _smooth_step(10 * overlap / scale)
-    return _unite(closeness[i] for i in range(len(sections)))
+        # Both smooth steps at once: of the gap, and of the overlap
+        steps = _smooth_step(np.stack(np.broadcast_arrays(gap_ratio, 10 * overlap / scale)))
+        closeness = (1 - steps[0]) * steps[1]
+    if sizes is None:
+        return _unite(closeness[i] for i in range(len(sections)))
+    starts = [0, *accumulate(sizes)]
+    return _combine(_unite(closeness[i] for i in range(a, b)) for a, b in pairwise(starts))
+
+
+def _get_joined(
+    end: tuple[Vectorizable, ...],
+    further: tuple[Vectorizable, ...],
+    sections: list[list[tuple[Vectorizable, ...]]],
+) -> Vectorizable:
+    """
+    Get how well an end of a wing, with a place further along it from `_get_ends()`, is joined to another wing, from its
+    sections (see `_SpanwiseLoads._start_lattice()`). Where the end is not close at all, a number, this is 0 at once.
+    """
+    closeness = _get_closeness(end, sections)
+    if np.is_number(closeness) and np.ndim(closeness) == 0 and closeness == 0:
+        return closeness
+    return closeness * (1 - _get_closeness(further, sections, False))
 
 
 def _get_gaps(
@@ -233,6 +255,9 @@ def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
             sign = _get_known_value(np.sign(y))  # Also in a batch of different sizes
         return 0 if sign is None else int(np.all(sign > 0)) - int(np.all(sign < 0))
 
+    halves = list(range(len(wings)))
+    if sum(not wing.symmetric for wing in wings) < 2:  # No two wings can be halves
+        return tuple(halves)
     ends = [
         (i, wing.symmetric, (x, side * y, z, chord), side * further[1])
         for i, wing in enumerate(wings)
@@ -241,7 +266,7 @@ def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
     ]
     ends = [(*end[:3], get_side(end[3])) for end in ends if _coincide(end[2][1:2], (0,))]
     ends = [end for end in ends if end[3] != 0]
-    halves, paired = list(range(len(wings))), set()
+    paired = set()
     for _, _, place, _ in ends:
         meeting = [(i, symmetric, side) for i, symmetric, there, side in ends if _coincide(place, there)]
         if len(meeting) == 2 and not any(symmetric for _, symmetric, _ in meeting):
@@ -378,25 +403,21 @@ class _SpanwiseLoads:
         self._joints = []
         wings = self.airplane.wings
         self._halves = _find_halves(wings)
+        sections_of = {}  # Of each wing and side, found once (a plain dict, which `torch.compile` reads)
         for i, wing in enumerate(wings):
             others = []  # The sections of all wings that this one may be joined to
             for j, other in enumerate(wings):
                 sides = (1, -1) if wing.symmetric or other.symmetric else (1,)
-                others.append(
-                    [_get_sections(other, (side,)) for side in (sides[1:] if i == j else sides)]
-                )
+                for side in sides[1:] if i == j else sides:
+                    if (j, side) not in sections_of:
+                        sections_of[j, side] = _get_sections(other, (side,))
+                others.append([sections_of[j, side] for side in (sides[1:] if i == j else sides)])
             self._joints.append(
                 [
                     (
                         end,
                         further,
-                        np.array(
-                            [
-                                _get_closeness(end, sections)
-                                * (1 - _get_closeness(further, sections, False))
-                                for sections in others
-                            ]
-                        ),
+                        np.array([_get_joined(end, further, sections) for sections in others]),
                     )
                     for end, further in _get_ends(wing)
                 ]

@@ -2956,6 +2956,7 @@ def test_symmetric_wing_drawn_on_either_side_with_a_tail():
 def test_wing_from_tip_to_tip_in_every_library(library, request):
     """A wing that crosses the plane of symmetry, of one airfoil: arrays of PyTorch and JAX, which a tree gives each
     cross-section its own copy of, give NumPy's results (before, they left one strip on both halves: CD +2.4%)."""
+    pytest.importorskip(library)  # Before the objects are made, so that they are its trees
     airfoil = asb.Airfoil("naca2412")
     wing = asb.Wing(
         xsecs=[

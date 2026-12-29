@@ -68,18 +68,22 @@ def _get_solid_core_factor(
     for c in scales[1:]:
         largest = onp.maximum(largest, c)
     q = onp.multiply(distance_squared, largest)
-    if onp.min(q, initial=onp.inf) >= 1 - _EDGE:  # Also False if some q is NaN
+    is_beyond = q >= 1 - _EDGE
+    if onp.all(is_beyond):  # Also False if some q is NaN
         return _NO_CORE
-    inside = ~(q >= 1 - _EDGE)
     # In the formula's precision: its last step is a `where` with the integers of `_smooth_step()`
-    factor = onp.ones(inside.shape, onp.result_type(distance_squared, *scales, onp.int64))
-    if onp.any(inside):
-        d2 = onp.broadcast_to(distance_squared, inside.shape)[inside]
-        product = 1
-        for c in scales:
-            q = onp.multiply(d2, c if onp.ndim(c) == 0 else onp.broadcast_to(c, inside.shape)[inside])
-            product = product * (1 - _smooth_step(q))
-        factor[inside] = 1 - product
+    factor = onp.ones(onp.shape(q), onp.result_type(distance_squared, *scales, onp.int64))
+    # The indices of the points inside, found once (a mask for a single number). (`flatnonzero()` is several times faster
+    # than `nonzero()` on a matrix.)
+    inside = onp.unravel_index(onp.flatnonzero(~is_beyond), factor.shape) if factor.ndim else ~is_beyond
+    d2 = onp.broadcast_to(distance_squared, factor.shape)[inside]
+    q = onp.stack(  # [radius, point], with one smooth step for all
+        [onp.multiply(d2, c if onp.ndim(c) == 0 else onp.broadcast_to(c, factor.shape)[inside]) for c in scales]
+    )
+    product = 1
+    for step in _smooth_step(q):
+        product = product * (1 - step)
+    factor[inside] = 1 - product
     return factor
 
 
