@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -30,6 +30,7 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
     convert_like,
+    factorize,
     gradient_of,
     solve_sparse,
 )
@@ -1572,9 +1573,12 @@ class Opti:
 
         Examples
         --------
-        >>> opti.require("static margin", lambda op: static_margin(op), lower=0.05,
-        >>>              at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
-        >>>              check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)))
+        >>> opti = asb.Opti()
+        >>> S = opti.variable(init_guess=1, lower_bound=0.01)  # Wing area of a 20 N airplane
+        >>> opti.minimize(S)
+        >>> opti.require("lift coefficient", lambda op: 20 / (op.dynamic_pressure() * S), upper=1.2,
+        >>>              at=asb.OperatingPoint(velocity=np.array([8, 12])),
+        >>>              check_over=asb.OperatingPoint(velocity=np.linspace(8, 20, 50)))
         >>> sol = opti.solve()
         >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
         """
@@ -4741,6 +4745,68 @@ _TYPES_WITHOUT_VARIABLES = (
 )
 
 
+def _get_unknowns(problem: Problem) -> tuple[list, bool, list[Unsolved]]:
+    """
+    Return the constraints whose equations hold at a solution (see `OptiSol._differentiate()`), whether it is an optimum,
+    and the unknowns that these equations determine: the variables, and the duals of these constraints if it is.
+    """
+    equalities = [c for c in problem.constraints if c.lower is c.upper]
+    n = sum(x.size for x in problem.variables)
+    # Without an objective, the equations alone determine the solution, if there are as many as variables
+    is_optimum = (
+        _depends_on_variables(problem.f) or sum(c.g.size for c in equalities) != n
+    )
+    if not is_optimum:
+        return equalities, False, problem.variables
+    constraints = problem.constraints
+    return constraints, True, [*problem.variables, *(c.dual for c in constraints)]
+
+
+def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tuple:
+    """
+    Return the equations that hold at a solution (see `OptiSol._differentiate()`) as formulas: the Lagrangian (None if
+    this is not an optimum); the conditions on the constraints; the left sides of all equations that are not always zero,
+    with their rows (the entries of the gradient of the Lagrangian that may not be, then the conditions); and the rows,
+    columns and entries of their Jacobian by the unknowns of `_get_unknowns()`.
+    """
+    variables = problem.variables
+    n = sum(x.size for x in variables)
+    g, lower, upper, dual = (
+        _flatten([getattr(c, name) for c in constraints])
+        for name in ("g", "lower", "upper", "dual")
+    )
+    m = np.size(g)
+    g_rows, g_columns, slopes = _get_engine().jacobian(g, variables)
+    if not is_optimum:
+        conditions = g - lower
+        return None, conditions, conditions, _onp.arange(m), g_rows, g_columns, slopes
+    lagrangian = problem.f + np.sum(dual * g)
+    is_equality = np.array(
+        [c.lower is c.upper for c in constraints for _ in range(c.g.size)], bool
+    )
+    limit = np.where((dual > 0) | (lower == -np.inf), upper, lower)
+    has_limit = np.abs(limit) < np.inf
+    limit = np.where(has_limit, limit, 0)
+    # IPOPT moves each limit outwards by this much
+    limit = limit + 1e-8 * np.maximum(1, np.abs(limit)) * np.sign(dual)
+    distance = np.where(has_limit, g - limit, 1)
+    pull = np.where(is_equality, 1, np.where(has_limit, dual, 0))
+    # `dual * distance`, or `distance` for an equation, or `dual` if there is no limit
+    conditions = np.where(is_equality | has_limit, pull, dual) * distance
+    _, x_rows, gradient = _get_engine().jacobian(np.reshape(lagrangian, 1), variables)
+    i, x_columns, curvatures = _get_engine().jacobian(gradient, variables)
+    diagonal = n + np.arange(m)
+    rows = np.concatenate([x_rows[i], g_columns, n + g_rows, diagonal])
+    columns = np.concatenate([x_columns, n + g_rows, g_columns, diagonal])
+    diagonal_entries = np.where(is_equality, 0, distance)
+    entries = np.concatenate(
+        [curvatures, slopes, pull[g_rows] * slopes, diagonal_entries]
+    )
+    residuals = np.concatenate([gradient, conditions])
+    residual_rows = _onp.concatenate([x_rows, n + _onp.arange(m)])
+    return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
+
+
 class MultistartResult(list):
     """
     What `Opti.solve_multistart()` found: the distinct local optima, as a list of their solutions, the best one first; and
@@ -5115,10 +5181,16 @@ class OptiSol:
 
         Examples
         --------
+        >>> import tempfile
+        >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
+        >>> opti = asb.Opti()
+        >>> span = opti.variable(init_guess=10, lower_bound=1)
+        >>> drag = span + 400 / span  # Profile drag grows with the span, induced drag shrinks
+        >>> opti.minimize(drag)
         >>> sol = opti.solve()
-        >>> sol.save(f"runs/{name}.npz", inputs={"hours_weight": 0.005, "start": "runs/base.npz"},
-        ...          outputs={"span": span, "sink_rate": sink_rate})
-        >>> table = asb.load_records("runs/*.npz")  # One row per run
+        >>> sol.save(f"{folder}/base.npz", inputs={"weight": 20, "start": "guess"},
+        ...          outputs={"span": span, "drag": drag})
+        >>> table = asb.load_records(f"{folder}/*.npz")  # One row per run
         """
         import datetime
 
@@ -5213,57 +5285,16 @@ class OptiSol:
             return {}
 
         ### Write the equations as formulas, and find out where their Jacobian has entries
-        variables, constraints = problem.variables, problem.constraints
-        equalities = [c for c in constraints if c.lower is c.upper]
+        variables = problem.variables
         n = sum(x.size for x in variables)
-        # Without an objective, the equations alone determine the solution, if there are as many as variables
-        is_optimum = (
-            _depends_on_variables(problem.f) or sum(c.g.size for c in equalities) != n
-        )
-        if not is_optimum:
-            constraints = equalities
-        unknowns = (
-            [*variables, *(c.dual for c in constraints)] if is_optimum else variables
-        )
+        constraints, is_optimum, unknowns = _get_unknowns(problem)
         if not traced and not any(map(np.needs_derivatives, like)):
             return tensors | {
                 x.node: convert_like(self.values[x.node], like) for x in unknowns
             }
-
-        g, lower, upper, dual = (
-            _flatten([getattr(c, name) for c in constraints])
-            for name in ("g", "lower", "upper", "dual")
+        lagrangian, conditions, _, _, rows, columns, entries = _get_equations(
+            problem, constraints, is_optimum
         )
-        m = np.size(g)
-        g_rows, g_columns, slopes = _get_engine().jacobian(g, variables)
-        if is_optimum:
-            lagrangian = problem.f + np.sum(dual * g)
-            is_equality = np.array(
-                [c.lower is c.upper for c in constraints for _ in range(c.g.size)], bool
-            )
-            limit = np.where((dual > 0) | (lower == -np.inf), upper, lower)
-            has_limit = np.abs(limit) < np.inf
-            limit = np.where(has_limit, limit, 0)
-            # IPOPT moves each limit outwards by this much
-            limit = limit + 1e-8 * np.maximum(1, np.abs(limit)) * np.sign(dual)
-            distance = np.where(has_limit, g - limit, 1)
-            pull = np.where(is_equality, 1, np.where(has_limit, dual, 0))
-            # `dual * distance`, or `distance` for an equation, or `dual` if there is no limit
-            conditions = np.where(is_equality | has_limit, pull, dual) * distance
-            _, x_rows, gradient = _get_engine().jacobian(
-                np.reshape(lagrangian, 1), variables
-            )
-            i, x_columns, curvatures = _get_engine().jacobian(gradient, variables)
-            diagonal = n + np.arange(m)
-            rows = np.concatenate([x_rows[i], g_columns, n + g_rows, diagonal])
-            columns = np.concatenate([x_columns, n + g_rows, g_columns, diagonal])
-            diagonal_entries = np.where(is_equality, 0, distance)
-            entries = np.concatenate(
-                [curvatures, slopes, pull[g_rows] * slopes, diagonal_entries]
-            )
-        else:
-            conditions, entries = g - lower, slopes
-            rows, columns = g_rows, g_columns
 
         ### Solve, if this is still to do, and evaluate the Jacobian
         def linearize(sol: OptiSol) -> tuple[np.ndarray, np.ndarray]:
@@ -5317,6 +5348,54 @@ class OptiSol:
             solution = solution - solve_sparse(rows, columns, entries_there, changes)
         return {**tensors, **split(unknowns, solution)}
 
+    def _total_derivatives(
+        self, problem: Problem, of: Unsolved | np.ndarray, by: list[Unsolved]
+    ) -> np.ndarray:
+        """
+        Return the derivatives of the vector `of` at this solution by the inputs `by` of `problem`, with the solution moving
+        along, as a matrix: one row for each element of `of`, one column for each element of `by`, one after the other.
+
+        By the implicit function theorem, they follow from one sparse solve with the Jacobian of the equations that hold at
+        the solution (see `_differentiate()`), which has numbers here. These equations decide no active set. For fewer rows
+        than columns, the solve is with the transposed Jacobian.
+        """
+        result = _onp.zeros((np.size(of), sum(x.size for x in by)))
+        if type(of) is not Unsolved:
+            return result
+        constraints, is_optimum, unknowns = _get_unknowns(problem)
+        _, _, residuals, residual_rows, rows, columns, entries = _get_equations(
+            problem, constraints, is_optimum
+        )
+        engine = _get_engine()
+        residuals_by, of_by_unknowns, of_by = (
+            engine.jacobian(y, x)
+            for y, x in ((residuals, by), (of, unknowns), (of, by))
+        )
+        numbers = engine.evaluate(
+            [entries, *(part[2] for part in (residuals_by, of_by_unknowns, of_by))],
+            self.values,
+        )
+        size = sum(x.size for x in unknowns)
+        factors = factorize(rows, columns, numbers[0])
+        if factors.shape != (size, size):
+            raise ValueError(
+                "The solution has no unique derivatives: the equations that hold there do not determine it."
+            )
+
+        def matrix(rows, columns, entries, shape):
+            dense = _onp.zeros(shape)
+            _onp.add.at(dense, (rows, columns), entries)
+            return dense
+
+        changes = matrix(
+            residual_rows[residuals_by[0]], residuals_by[1], numbers[1], (size, result.shape[1])
+        )  # fmt: skip
+        slopes = matrix(*of_by_unknowns[:2], numbers[2], (result.shape[0], size))
+        result += matrix(*of_by[:2], numbers[3], result.shape)
+        if result.shape[0] <= result.shape[1]:
+            return result - factors.solve(slopes.T, trans="T").T @ changes
+        return result - slopes @ factors.solve(changes)
+
     @functools.cached_property
     def _solved_problem(self) -> Problem[_Constraint]:
         if not self.stats()["success"]:
@@ -5331,9 +5410,21 @@ class OptiSol:
         """
         The derivatives of the optimal objective with respect to the parameters that the problem depends on.
         """
+        parameters = self._solved_problem.parameters
+        gradient = self._objective_derivatives(self._solved_problem, parameters)
+        ends = np.cumsum(np.array([p.size for p in parameters], dtype=int))
+        return {
+            p.node: part.reshape(p.shape)
+            for p, part in zip(parameters, np.split(gradient, ends[:-1]))
+        }
+
+    def _objective_derivatives(self, problem: Problem, by: list[Unsolved]) -> np.ndarray:
+        """
+        Return the derivatives of the optimal objective (as the user wrote it) by the inputs `by` of `problem`, at this
+        solution, with the solution moving along, as one vector.
+        """
         # This is the gradient of the Lagrangian, f + lam * (g - bound), where the bound is the one that is active: the
         # upper one if lam > 0, and the lower one if lam < 0. Bounds that are numbers don't matter, and can be infinite.
-        problem = self._solved_problem
         lagrangian = np.reshape(problem.f, 1)
         for c in problem.constraints:
             lagrangian = lagrangian + np.sum(c.dual * c.g)
@@ -5342,19 +5433,11 @@ class OptiSol:
             if type(c.lower) is Unsolved:
                 lagrangian = lagrangian - np.sum(np.minimum(c.dual, 0) * c.lower)
 
-        parameters = problem.parameters
-        gradient = np.zeros(sum(p.size for p in parameters))
-        if type(lagrangian) is Unsolved and parameters:
-            _, columns, entries = _get_engine().jacobian(lagrangian, parameters)
+        gradient = np.zeros(sum(x.size for x in by))
+        if type(lagrangian) is Unsolved and by:
+            _, columns, entries = _get_engine().jacobian(lagrangian, by)
             gradient[columns] = self._get_numbers(entries)
-        if self._maximize:
-            gradient = -gradient
-
-        ends = np.cumsum(np.array([p.size for p in parameters], dtype=int))
-        return {
-            p.node: part.reshape(p.shape)
-            for p, part in zip(parameters, np.split(gradient, ends[:-1]))
-        }
+        return -gradient if self._maximize else gradient
 
     @functools.cached_property
     def _objective(self) -> float:
@@ -5658,37 +5741,51 @@ class OptiSol:
             opti._adding_refused_by = None
 
     def sensitivity(
-        self, parameter: Unsolved, normalized: bool = False
+        self,
+        parameter: Unsolved | Sequence[Unsolved],
+        normalized: bool = False,
+        *,
+        of: Vectorizable | None = None,
     ) -> float | np.ndarray:
         """
-        Return how much the optimal objective changes with a parameter: d(objective) / d(parameter).
+        Return how much the optimum changes with a parameter: d(of) / d(parameter), by default of the objective.
 
         This is the total derivative: it accounts for the optimizer re-optimizing the design
-        for the new parameter value. It takes no additional solves, since it follows from the
-        solution's dual variables (it is the gradient of the Lagrangian).
+        for the new parameter value. For the objective, it takes no additional solves, since it
+        follows from the solution's dual variables (it is the gradient of the Lagrangian). For
+        anything else (`of`), it takes one linear solve with the Jacobian of the equations that
+        hold at the optimum (the KKT conditions), and still no solve of the problem.
 
         It is a local derivative. In particular, it cannot tell that a constraint that is
         loose now would become active a little further on. If you double a parameter, solve
-        again. It is also not unique if constraints that are tight repeat each other.
+        again. If constraints that are tight repeat each other, their dual variables, and so
+        the split of the price between them, are not unique; d(of) / d(parameter) is, as long
+        as the equations at the optimum determine the design. If they don't, `of` raises a
+        ValueError.
 
         Parameters
         ----------
-        parameter : Unsolved
+        parameter : Unsolved | Sequence[Unsolved]
             A parameter, as returned by `Opti.parameter()`, or a frozen variable (see
             `Opti.variable()`). For a frozen variable, this says what it would be worth to
-            un-freeze it.
+            un-freeze it. Or a list of parameters of the same shape, which count as one array
+            with a first axis for the list.
         normalized : bool
-            If True, returns the percent change of the objective per percent change of the
-            parameter, d(objective) / |objective| / (d(parameter) / parameter). For a
-            positive objective, this is d(ln(objective)) / d(ln(parameter)).
+            If True, returns the percent change of `of` per percent change of the
+            parameter, d(of) / |of| / (d(parameter) / parameter). For a positive `of`, this is
+            d(ln(of)) / d(ln(parameter)).
+        of : Vectorizable | None
+            What changes: any expression of the variables and parameters, such as a variable or
+            an output of the model, or a list of them (as one array, as `np.stack()` makes it).
+            By default, the objective, as you gave it to `Opti.minimize()` or `Opti.maximize()`.
 
         Returns
         -------
         float | np.ndarray
-            The sensitivity, in units of the objective per unit of the parameter (or
-            dimensionless, if `normalized`). Has the same shape as the parameter. Positive if
-            an increase of the parameter increases the objective, both for `Opti.minimize()`
-            and `Opti.maximize()`.
+            The sensitivity, in units of `of` per unit of the parameter (or dimensionless, if
+            `normalized`). Has the shape of `of` (none for the objective), and then that of the
+            parameter. Positive if an increase of the parameter increases `of`; for the
+            objective, both for `Opti.minimize()` and `Opti.maximize()`.
 
         Examples
         --------
@@ -5700,34 +5797,157 @@ class OptiSol:
         >>> sol = opti.solve()
         >>> sol.sensitivity(x_min)  # The optimum is x_min ** 2, so this is 2 * x_min = 6.
         >>> sol.sensitivity(x_min, normalized=True)  # 2, since the optimum scales with x_min ** 2.
+        >>> sol.sensitivity(x_min, of=x)  # 1, since the optimal x is x_min.
         """
-        gradients = self._parameter_sensitivities
-        if type(parameter) is not Unsolved or parameter.node not in {
-            p.symbol.node for p in self.opti._parameters
-        }:
+        is_list = isinstance(parameter, (list, tuple))
+        parameters: list[Unsolved] = list(cast(Sequence[Unsolved], parameter)) if is_list else [cast(Unsolved, parameter)]
+        known = {p.symbol.node for p in self.opti._parameters}
+        if not all(type(p) is Unsolved and p.node in known for p in parameters):
             raise ValueError(
                 "`parameter` must be exactly what `Opti.parameter()` returned (or a variable that this problem "
                 "froze, with the default `freeze_style`), and not a variable, a number, or an expression of it.\n"
-                "For one element of a vector parameter `p`, use `sol.sensitivity(p)[i]`."
+                "For one element of a vector parameter `p`, use `sol.sensitivity(p)[i]`. For an expression, see "
+                "`sol.sensitivity_to()`."
             )
-        sensitivity = gradients.get(parameter.node, np.zeros(parameter.shape))
+        if len({p.shape for p in parameters}) > 1:
+            raise ValueError("The parameters of a list must have the same shape.")
+        shape = (len(parameters),) * is_list + parameters[0].shape
+        values = _onp.reshape([self.values[p.node] for p in parameters], shape) if normalized else None
+        if of is None:
+            gradients = self._parameter_sensitivities
+            sensitivity = _onp.reshape(
+                [gradients.get(p.node, _onp.zeros(p.shape)) for p in parameters], shape
+            )
+            return self._as_sensitivity(sensitivity, None, values, normalized)
+        of = as_array(of)
+        sensitivity = self._total_derivatives(self._solved_problem, np.ravel(of), parameters)
+        sensitivity = sensitivity.reshape(np.shape(of) + shape)
+        size = self._get_numbers(of) if normalized else None
+        return self._as_sensitivity(sensitivity, size, values, normalized)
+
+    def sensitivity_to(
+        self,
+        expression: Vectorizable,
+        *,
+        of: Vectorizable | None = None,
+        normalized: bool = False,
+    ) -> float | np.ndarray:
+        """
+        Return how much the optimum changes with an amount added to an expression of the model, such as any added drag:
+        d(of) / d(added), by default of the objective. The model stays as it is.
+
+        The amount is added where the expression was made, to the array that `expression` is, so that every step that
+        uses this array, directly or through other steps, sees `expression + added`: all its uses in the objective, in the
+        constraints and their limits, and in `of`. Arrays computed apart from it don't see it, even if they have the same
+        value. So it matters which one you pick: for any added drag, pick the total drag that goes into the balance of
+        forces, rather than one term of it, or a copy for a plot. Steps that use the array only through derivatives that
+        were taken in CasADi before (`np.jacobian_columns()`, as for stability derivatives) don't see it either.
+
+        Otherwise, this is as `OptiSol.sensitivity()`: a total derivative, with the design optimized again, and local.
+        It takes no solve of the problem, and for the objective, it follows from the dual variables alone.
+
+        Parameters
+        ----------
+        expression : Vectorizable
+            An array of the model that the problem (or `of`) uses, such as a force, a mass or a power.
+        of : Vectorizable | None
+            What changes, as in `OptiSol.sensitivity()`; by default, the objective.
+        normalized : bool
+            If True, returns the percent change of `of` per percent added to the expression,
+            d(of) / |of| / (d(added) / expression).
+
+        Returns
+        -------
+        float | np.ndarray
+            The sensitivity, in units of `of` per unit of the expression (or dimensionless, if
+            `normalized`). Has the shape of `of` (none for the objective), and then that of
+            the expression.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=1)
+        >>> drag = 1 / x
+        >>> opti.minimize(x + 4 * drag ** 2)  # At the optimum, x = 2 and drag = 0.5.
+        >>> sol = opti.solve()
+        >>> sol.sensitivity_to(drag)  # 8 * drag = 4: what any added drag costs.
+        >>> sol.sensitivity_to(drag, of=x)  # 4 / 3: the optimal x grows with the added drag.
+        """
+        problem = self._solved_problem
+        expression = as_array(expression)
+        if not isinstance(expression, Unsolved):
+            raise ValueError(
+                "`expression` must be an array that the model computed from the variables or parameters, not a number."
+            )
+        added = _unsolved.make_fixed(_onp.zeros(expression.shape), "added")
+        arrays = [problem.f, *[a for c in problem.constraints for a in (c.g, c.lower, c.upper)]]
+        outputs = [] if of is None else [as_array(of)]
+        new = _unsolved.with_added([*arrays, *outputs], expression.node, added)
+        if all(
+            type(a) is not Unsolved or a.node is b.node
+            for a, b in zip([*arrays, *outputs], new)
+        ):
+            raise ValueError(
+                "Neither the problem nor `of` uses `expression`, so adding to it changes nothing. Pick the array that "
+                "the model computed and used, not one computed apart, or after the solve."
+            )
+        f, *sides = new[: len(arrays)]
+        constraints = []
+        for i, c in enumerate(problem.constraints):
+            g, lower, upper = sides[3 * i : 3 * i + 3]
+            upper = lower if c.upper is c.lower else upper  # (An equality)
+            constraints.append(replace(c, g=g, lower=lower, upper=upper))
+        changed = replace(problem, f=f, constraints=constraints)
+        value = self._get_numbers(expression) if normalized else None
+        if of is None:
+            sensitivity = self._objective_derivatives(changed, [added])
+            sensitivity = _onp.reshape(sensitivity, expression.shape)
+            return self._as_sensitivity(sensitivity, None, value, normalized)
+        [of] = new[len(arrays) :]
+        sensitivity = self._total_derivatives(changed, np.ravel(of), [added])
+        sensitivity = sensitivity.reshape(np.shape(of) + expression.shape)
+        size = self._get_numbers(outputs[0]) if normalized else None
+        return self._as_sensitivity(sensitivity, size, value, normalized)
+
+    def _as_sensitivity(
+        self, sensitivity: np.ndarray, of: Any, inputs: Any, normalized: bool
+    ) -> float | np.ndarray:
+        """
+        Return a sensitivity of the value `of` (None for the objective) by inputs of these values, normalized if asked, as
+        a number if it is one.
+        """
         if normalized:
-            if self._objective == 0:
+            if of is None and self._objective == 0:
                 raise ValueError(
                     "The objective is zero at the optimum, so its relative change is undefined. Use "
                     "`normalized=False`."
                 )
-            sensitivity = (
-                sensitivity * self.values[parameter.node] / abs(self._objective)
-            )
-        return float(sensitivity) if parameter.ndim == 0 else sensitivity
+            if of is not None and _onp.any(_onp.asarray(of) == 0):
+                raise ValueError(
+                    "`of` is zero at the optimum, so its relative change is undefined. Use `normalized=False`."
+                )
+            size = abs(self._objective) if of is None else _onp.abs(of)
+            size = _onp.reshape(size, _onp.shape(size) + (1,) * _onp.ndim(inputs))
+            sensitivity = sensitivity * inputs / size
+        return float(sensitivity) if _onp.ndim(sensitivity) == 0 else sensitivity
 
-    def sensitivity_report(self) -> _Report:
+    def sensitivity_report(
+        self, of: Sequence[Vectorizable] | dict[str, Vectorizable] | None = None
+    ) -> _Report:
         """
         Summarize what drives the optimum: its sensitivity to every parameter, and its tight constraints.
 
         This takes no additional solves. See `OptiSol.sensitivity()` for how to read the
         sensitivities, and for their limits.
+
+        Parameters
+        ----------
+        of : Sequence[Vectorizable] | dict[str, Vectorizable] | None
+            The results whose sensitivities to the parameters the report gives, one column for
+            each, such as the objective and the takeoff weight: a list, or a dictionary of
+            them by name. In a list, a variable or a parameter has its own name, and others
+            their place, "of[1]". By default, only the objective. The tight constraints are
+            always those of the objective.
 
         Returns
         -------
@@ -5740,7 +5960,12 @@ class OptiSol:
             * "parameters": A list with one dictionary per parameter, the most important ones
               first, with the keys "parameter" (its name), "location" (where it was declared),
               "frozen" (whether it is a frozen variable), "value", "sensitivity", and
-              "normalized" (see `OptiSol.sensitivity()`).
+              "normalized" (see `OptiSol.sensitivity()`), of the objective. With `of`, also "of":
+              a dictionary with one item for each result, by its name, each a dictionary with the
+              keys "sensitivity" and "normalized" (NaN where the result is zero); the most
+              important parameters are then those of the first result.
+
+            * "of": The names of the results, with `of`.
 
             * "constraints": A list with one dictionary per constraint, as written in the
               code, the most important ones first, with the keys "constraint", "location",
@@ -5780,6 +6005,45 @@ class OptiSol:
                 }
             )
 
+        ### The sensitivities of other results, one column for each
+        names: list[str] = []
+        if of is not None:
+
+            def name(y, i: int) -> str:
+                node = getattr(as_array(y), "node", None)
+                for x in [*self.opti._variables, *self.opti._parameters]:
+                    if node is not None and node in (x.symbol.node, getattr(x.array, "node", None)):
+                        return x.name or _describe_declaration(x.declaration)[0]
+                return f"of[{i}]"
+
+            if isinstance(of, dict):
+                outputs = of
+            else:
+                outputs = {name(y, i): y for i, y in enumerate(of)}
+                if len(outputs) < len(of):
+                    raise ValueError(
+                        "Two results in `of` have the same name, so they would share a column. Give them names: "
+                        '`of={"span": span, "span squared": span ** 2}`.'
+                    )
+            names, arrays = list(outputs), [as_array(y) for y in outputs.values()]
+            symbols = [p.symbol for p in self.opti._parameters[: len(parameters)]]
+            matrix = self._total_derivatives(problem, _flatten(arrays), symbols)
+            values = self._get_numbers(arrays)
+            row_ends = _onp.cumsum([np.size(y) for y in arrays])
+            column_ends = _onp.cumsum([p.size for p in symbols])
+            for entry, p, end in zip(parameters, symbols, column_ends):
+                entry["of"] = {}
+                for result, y, value, row_end in zip(names, arrays, values, row_ends):
+                    part = matrix[row_end - np.size(y) : row_end, end - p.size : end]
+                    part = part.reshape(np.shape(y) + p.shape)
+                    size = _onp.reshape(_onp.abs(value), np.shape(y) + (1,) * p.ndim)
+                    with _onp.errstate(divide="ignore", invalid="ignore"):
+                        normalized = _onp.where(size == 0, _onp.nan, part * entry["value"] / size)
+                    entry["of"][result] = {
+                        key: float(x) if x.ndim == 0 else x
+                        for key, x in (("sensitivity", part), ("normalized", normalized))
+                    }
+
         ### Constraints
         g, lbg, ubg = self._get_constraints()
         limits = self.opti._get_constraint_limits(problem, self)
@@ -5815,7 +6079,8 @@ class OptiSol:
 
         ### Put the most important ones first, and those whose importance is unknown (NaN) last.
         def importance(entry: dict) -> float:
-            total = abs(np.sum(entry["normalized"]))
+            normalized = entry["of"][names[0]]["normalized"] if names and "of" in entry else entry["normalized"]
+            total = abs(np.sum(normalized))
             return -1 if np.isnan(total) else total
 
         parameters.sort(key=importance, reverse=True)
@@ -5832,7 +6097,22 @@ class OptiSol:
             f"Objective: {objective:.6g} ({'maximized' if self._maximize else 'minimized'})"
         ]
 
-        if parameters:
+        if parameters and names:
+            rows = [("Parameters:", *names, "value", "")]
+            for entry in parameters[:max_rows]:
+                is_scalar = np.size(entry["value"]) == 1
+                rows.append(
+                    (
+                        f"  {entry['parameter']}" + (" (frozen)" if entry["frozen"] else ""),
+                        *[f"{float(np.ravel(s)[0]):+.3g}" if np.size(s) == 1 else "" for s in (r["sensitivity"] for r in entry["of"].values())],
+                        f"{np.ravel(entry['value'])[0]:.4g}" if is_scalar else f"[{np.size(entry['value'])} values]",
+                        entry["location"],
+                    )
+                )  # fmt: skip
+            lines += ["", *_format_table(rows, "<" + ">" * (len(names) + 1) + "<")]
+            if len(parameters) > max_rows:
+                lines.append(f"  ... and {len(parameters) - max_rows} more")
+        elif parameters:
             rows = [("Parameters:", "% per %", "per unit", "value", "")]
             for entry in parameters[:max_rows]:
                 is_scalar = np.size(entry["value"]) == 1
@@ -5876,11 +6156,21 @@ class OptiSol:
                 f"Loose constraints: {len(constraints) - len(tight)} of {len(constraints)}",
             ]
 
-        if parameters or tight:
+        if parameters and names:
             lines += [
                 "",
-                '"% per %": how many percent the objective changes if you change the parameter, or the',
-                "limit of the constraint, by 1% and optimize again. Valid for small changes only.",
+                "Each column: how much this result changes per unit of the parameter, if you change the",
+                "parameter and optimize again. Valid for small changes only.",
+            ]
+        if (parameters and not names) or tight:
+            what = "the limit of the constraint," if names else "the parameter, or the limit of the constraint,"
+            lines += [
+                "",
+                *textwrap.wrap(
+                    f'"% per %": how many percent the objective changes if you change {what} by 1% and optimize '
+                    "again. Valid for small changes only.",
+                    91,
+                ),
             ]
             if any(np.isnan(entry["normalized"]) for entry in tight):
                 lines.append('"-": this is undefined, since the limit is zero.')
@@ -5890,6 +6180,7 @@ class OptiSol:
             objective=objective,
             parameters=parameters,
             constraints=constraints,
+            **({"of": names} if of is not None else {}),
         )
 
     def show_infeasibilities(self, tol: float = 1e-3) -> None:

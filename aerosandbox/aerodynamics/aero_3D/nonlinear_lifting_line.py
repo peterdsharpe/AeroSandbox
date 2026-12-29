@@ -80,7 +80,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
     model.
 
-    It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
+    It takes a batch of operating points of any shape, and then each result has the shape of the batch. It solves one
+    point after the other: `LiftingLine` solves a batch at once, which is much faster.
 
     The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
     a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,

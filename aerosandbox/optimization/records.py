@@ -45,7 +45,15 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
 
     Examples
     --------
-    >>> table = asb.load_records("runs/*.npz")
+    >>> import tempfile
+    >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
+    >>> for weight in [10, 20, 40]:
+    ...     opti = asb.Opti()
+    ...     span = opti.variable(init_guess=10, lower_bound=1)
+    ...     opti.minimize(span + weight**2 / span)
+    ...     sol = opti.solve(verbose=False)
+    ...     sol.save(f"{folder}/weight_{weight}.npz", inputs={"weight": weight}, outputs={"span": span})
+    >>> table = asb.load_records(f"{folder}/*.npz")
     >>> table[table["stats", "success"].eq(True)].sort_values(("stats", "objective"))  # The best runs first
     """
     import pandas as pd
