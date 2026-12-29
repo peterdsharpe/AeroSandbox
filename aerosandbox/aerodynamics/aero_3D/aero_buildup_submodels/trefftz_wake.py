@@ -2404,13 +2404,13 @@ class _Wake:
                     if symmetric:
                         stacked, drawn, own = S_R @ stacked, S_R @ drawn, S_R
                     moved = 0.5 * stacked * _line_velocity(points, left, right, receiving_normal)
-                    if seen is not None:
-                        # Only as far as the wings touch, as the rest of their terms: where the junction's weight goes to 0,
-                        # the wings fall into two groups, which see each other by section 3 alone (with the moved term kept
-                        # on the panel's own column there, the other sheet counted twice: the fins side by side jumped
-                        # from 9.131 to 9.658 N in D as their gap passed the junction's band, coinc22)
-                        moved = moved * seen
-                    bound = bound - moved + tall(np.sum(moved * drawn, axis=1)) * own
+                    # The own column takes it only as far as the wings touch, as the other's column does (`N * seen`
+                    # below), so that equal loads see no change at any weight: where the junction's weight goes to 0, the
+                    # wings fall into two groups, which see each other by section 3 alone (with the moved term kept on the
+                    # panel's own column there, the other sheet counted twice: the fins side by side jumped from 9.131 to
+                    # 9.658 N in D as their gap passed the junction's band, coinc22)
+                    moved_own = moved if seen is None else moved * seen
+                    bound = bound - moved + tall(np.sum(moved_own * drawn, axis=1)) * own
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
             if tee_moves:
                 vertex_offsets = onp.cumsum([0] + [panels[i].D.shape[0] for i in members])

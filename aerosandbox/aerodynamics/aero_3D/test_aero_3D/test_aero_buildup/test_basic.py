@@ -4208,7 +4208,7 @@ def test_vee_of_two_wings_is_the_vee_of_one():
     af = asb.Airfoil("naca0010")
     op = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
     fin = lambda y: asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, y, 1], chord=0.5, airfoil=af)])
-    for half_angle in (0.1, 0.23, 0.25, 1.0, 5.0):
+    for half_angle in (1e-8, 0.1, 0.23, 0.25, 1.0, 5.0):
         t = math.tan(math.radians(half_angle))
         a = asb.AeroBuildup(asb.Airplane(wings=[fin(t), fin(-t)], s_ref=1, c_ref=0.5, b_ref=1), op).run()
         one = asb.Wing(symmetric=True, xsecs=fin(t).xsecs)
