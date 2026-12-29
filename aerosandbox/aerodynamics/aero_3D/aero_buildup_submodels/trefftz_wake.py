@@ -1062,6 +1062,83 @@ def _line_velocity(points: Array, left: Array, right: Array, normals: Array) -> 
     return sum(sxr[c] * tall(normals[:, c]) for c in range(3)) / (2 * np.pi * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + 1e-16))
 
 
+def _plate_potential(X: Array, Y: Array) -> tuple[Array, Array]:
+    """
+    L(zeta) = 2 / (1 + S) + ln(zeta (1 + S)^2), with S as in `_plate_kernels`, as (Re L, Im L), for Y > 0: an
+    antiderivative of the plate's I_0 = 2 / (zeta (1 + S)) in zeta (dL / dzeta = I_0, from S^2 = 1 - 1 / zeta), so that
+    the mean of the plate's field over a stretch of a line parallel to the plate is a difference of L. Off the plate
+    (Y > 0), L is C-infinity; its arguments are taken by half angles, which are finite there.
+    """
+    r1 = (X**2 + Y**2) ** 0.5
+    r2 = ((X - 1) ** 2 + Y**2) ** 0.5
+    N = r1 * r2 + X * (X - 1) + Y**2
+    P = (N / 2) ** 0.5 / r1
+    Q = Y / (r1 * (2 * N) ** 0.5)
+    m = (1 + P) ** 2 + Q**2  # |1 + S|^2
+    re = 2 * (1 + P) / m + np.log(r1) + np.log(m)
+    im = -2 * Q / m + 2 * np.arctan(Y / (r1 + X)) + 2 * np.arctan(Q / (1 + P))
+    return re, im
+
+
+def _near_bound(
+    points: Array, normals: Array, columns: tuple[Array, Array, Array], rows: tuple[Array, Array, Array], pairs: onp.ndarray
+) -> tuple[Array, Array, Array] | None:
+    """
+    For the Weissinger solve of a group (`_Wake`): where the bound leg of another panel j (`columns`: the legs' left and
+    right ends and chords; of another wing or side, or of the same side folded back over the row) passes a row's
+    3/4-chord point (`points`, with their `normals`; `rows`: the rows' own legs) nearer than the row's own bound leg does
+    (c_i / 2, the distance of Weissinger's own 2D term), the concentrated vortex there is replaced, by the weight
+    w = `_flat_step(1 - rho^2)`, by j's chordwise load as a flat plate (Birnbaum's, `_plate_kernels`). rho is the distance
+    from the leg in units of c_i / 2: in the plane normal to it, and beyond its ends also along it (rounded within c_i / 2
+    of them by `_hinge`), so that a point beyond a leg's end keeps the leg as it is (the chord's step of a wing).
+
+    The plate is received over the row's rear half (the mean of its field over [c_i / 2, c_i], centred on the 3/4-chord
+    point, by `_plate_potential`: for a linear wash it is the value at the point, as Weissinger's is), with the gap
+    across j's plane widened to (Y^2 + e^2)^(1/2), e = (c_i / 2) (1 - rho^2) the depth inside. So the field is that of
+    the sheet, bounded at any stagger and gap (the concentrated vortex's wash grows as 1 / rho, sheet27's N1a), and
+    C-infinity also where the sheets pass through each other (the mutual wash of two thin sheets has a kink across them,
+    |Y|, `_plate_kernels`; with e > 0 wherever w > 0 there is none). Where w = 0 (rho >= 1: the other panels of a
+    straight wing, whose quarter-chord line is the row's own, aligned lattices, two sheets that coincide, a V at any
+    angle) the line stays, bit for bit, and w is flat there with all its derivatives, which also covers e's going to 0
+    (polynomially) at rho = 1.
+
+    Returns, for (rows x columns), (w, the plate's 2D field along the normals, the end factor of j's leg at the point at
+    the same widened distance), or None where no leg is that near.
+    """
+    left, right, chord = columns
+    frames = _plate_frames(left, right, chord)
+    s, e1, e2, c_n = frames[3:6], frames[6:9], frames[9:12], wide(frames[12])
+    radius = tall(_plate_frames(*rows)[12] / 2)
+    r = [tall(points[:, c]) - wide(left[:, c]) for c in range(3)]
+    along_chord = sum(r[c] * wide(e1[c]) for c in range(3))  # From j's leg, along its chord and across its plane
+    across = sum(r[c] * wide(e2[c]) for c in range(3))
+    # The distance from j's leg (the segment: beyond its ends, also the distance along it, rounded within c_i / 2 of
+    # them by `_hinge`), so that a point beyond the leg's end, off its line, keeps the leg as it is
+    length = sum(wide((right[:, c] - left[:, c]) * s[c]) for c in range(3))
+    along = sum(r[c] * wide(s[c]) for c in range(3))
+    beyond = _hinge(-along, radius) ** 2 + _hinge(along - length, radius) ** 2
+    rho2 = (along_chord**2 + across**2 + beyond) / radius**2
+    weight = _flat_step(1 - rho2) * pairs
+    if _is_zero_here(weight):
+        return None
+    inside = weight > 0
+    depth2 = np.where(inside, radius**2 * (1 - rho2) ** 2, radius**2)  # (Elsewhere a stand-in, finite: w is 0 there)
+    gap = (across**2 + depth2) ** 0.5
+    # In chords of j (normal to its leg), from its leading edge; the row's rear half is X +- delta
+    X, Y = along_chord / c_n + 0.25, gap / c_n
+    delta = tall(rows[2]) / wide(chord) / 4
+    upper, lower = _plate_potential(X + delta, Y), _plate_potential(X - delta, Y)
+    K = [(upper[c] - lower[c]) / (2 * delta) for c in range(2)]
+    n1 = sum(tall(normals[:, c]) * wide(e1[c]) for c in range(3))
+    n2 = sum(tall(normals[:, c]) * wide(e2[c]) for c in range(3))
+    # The chordwise velocity is odd across j's plane: of the side the point is on
+    plate = (n2 * K[0] + n1 * K[1] * across / gap) / (2 * onp.pi * c_n)
+    # The end factor (cos a - cos b) / 2 of j's leg at the point, at the widened distance
+    B = along_chord**2 + gap**2
+    F = (along / (along**2 + B) ** 0.5 - (along - length) / ((along - length) ** 2 + B) ** 0.5) / 2
+    return weight, plate, F
+
+
 def _regularized(M: Array, N: Array) -> Array:
     """
     M plus 1e-9 times the diagonal of N (each panel's influence on itself). The equal or opposite loads of a symmetric wing
@@ -2678,6 +2755,25 @@ class _Wake:
                 rows_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             columns_of = onp.concatenate([onp.full(panels[i].n, m) for m, i in enumerate(members)])
             bound = _bound_velocity(points, left, right, 1e-8, receiving_normal)
+            # Pairs of panels on different wings or sides (not bridges)
+            sides = onp.concatenate([_panel_sides(panels[i]) * (onp.asarray(panels[i].is_bridge) == 0) for i in members])
+            apart = (columns_of[:, None] != columns_of[None, :]) | (sides[:, None] != sides[None, :])
+            apart = apart * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
+            # Another wing's or side's bound leg nearer a row's 3/4-chord point than the row's own (`_near_bound`): as far as it
+            # is, its 2D field is that of its chordwise load as a plate, and the end factor at the same widened distance
+            # (Of every pair of panels but a panel and itself, also within one wing and side: a part of a wing folded over
+            # it, as a winglet past vertical, then takes it as the same part drawn as its own wing)
+            near = None
+            others = (1 - onp.eye(n_p)) * (sides[:, None] != 0) * (sides[None, :] != 0)
+            if onp.any(others):
+                rows_apart = S_R @ others if symmetric else others
+                rows_legs = (S_R @ left, S_R @ right, S_R @ chord) if symmetric else (left, right, chord)
+                no_pairs = lambda pairs: 1.0 * ~onp.any(pairs, axis=0)  # (Bridges, of no chord: 1, and no weight)
+                legs = (left, right, chord + no_pairs(rows_apart))
+                near = _near_bound(points, receiving_normal, legs, rows_legs[:2] + (rows_legs[2] + no_pairs(rows_apart.T),), rows_apart)
+            if near is not None:
+                w_near, plate_near, F_near = near
+                bound = (1 - w_near) * bound + w_near * F_near * plate_near
             # The weights of the pairs of wings in this group: 1 where they touch, 0 where they are apart; and of the pairs of
             # rows and panels (None where all are 1)
             of_pairs = [[junction[i][j] for j in members] for i in members]
@@ -2695,9 +2791,6 @@ class _Wake:
             # full, so the matrix stays regular however close they are.
             # (A bridge, of no width, has no pairs: a symmetric wing's has side 0, and so do the bridges of a half drawn
             # as its own wing, `junction_bridges`, which would otherwise divide by their width of 0 in `_stacked`)
-            sides = onp.concatenate([_panel_sides(panels[i]) * (onp.asarray(panels[i].is_bridge) == 0) for i in members])
-            apart = (columns_of[:, None] != columns_of[None, :]) | (sides[:, None] != sides[None, :])
-            apart = apart * (sides[:, None] != 0) * (sides[None, :] != 0) * 1.0
             if onp.any(apart):
                 legs = (left, right, joined("middles", members), chord)
                 stacked = _stacked(legs, legs, apart)
@@ -2708,7 +2801,10 @@ class _Wake:
                     own = onp.eye(n_p)
                     if symmetric:
                         stacked, drawn, own = S_R @ stacked, S_R @ drawn, S_R
-                    moved = 0.5 * stacked * _line_velocity(points, left, right, receiving_normal)
+                    line_2d = _line_velocity(points, left, right, receiving_normal)
+                    if near is not None:
+                        line_2d = (1 - w_near) * line_2d + w_near * plate_near
+                    moved = 0.5 * stacked * line_2d
                     # The own column takes it only as far as the wings touch, as the other's column does (`N * seen`
                     # below), so that equal loads see no change at any weight: where the junction's weight goes to 0, the
                     # wings fall into two groups, which see each other by section 3 alone (with the moved term kept on the

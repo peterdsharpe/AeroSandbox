@@ -4321,6 +4321,24 @@ def test_fins_side_by_side_through_the_edge_of_their_junction():
     assert max(abs(b - a) for a, b in zip(D, D[1:])) < 0.01 * D[0]
 
 
+def test_staggered_close_sheets_against_a_converged_vortex_lattice():
+    """
+    Fins 1% of the chord apart, one staggered by x (lane sheetA29, sheet27's N1a): where the bound leg of one passed the
+    other's 3/4-chord point, its wash there grew as 1 / distance (to 25 times the fin's own 2D term), the fin's 3D factor
+    became negative and its power 0.2 NaN, from x = 0.17 to 0.36. As the plate of its chordwise load there
+    (`_near_bound`): finite, and the side force within 6% of a vortex lattice converged along the chord (20 x 100 and
+    20 x 200 panels per fin agree to 5e-5: -0.07441 at x = 0.2, -0.07710 at x = 0.3).
+    """
+    af = asb.Airfoil("naca0010")
+    fin = lambda x, y: asb.Wing(xsecs=[asb.WingXSec(xyz_le=[x, y, z], chord=0.5, airfoil=af) for z in (0, 1)])
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+    for x, CY_lattice in ((0.2, -0.07441), (0.3, -0.07710)):
+        airplane = asb.Airplane(wings=[fin(x, 0.0025), fin(0, -0.0025)], xyz_ref=[0.125, 0, 0], s_ref=1, c_ref=0.5, b_ref=1)
+        results = asb.AeroBuildup(airplane, op).run()
+        assert all(float(results[key]) == float(results[key]) for key in ("CL", "CD", "CY", "Cn"))
+        assert float(results["CY"]) == pytest.approx(CY_lattice, rel=0.06)
+
+
 def test_biplane_against_a_converged_vortex_lattice():
     """
     Two stacked rectangles (aspect ratio 8, chord 1) a quarter chord apart: each sees the other's bound vorticity as a
