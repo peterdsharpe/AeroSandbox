@@ -498,6 +498,16 @@ def test_black_box_sparsity_with_jacobian():
             with pytest.raises(RuntimeError, match=r"output 0 by input x\[1\] of 1.0, but `sparsity` says that it is zero"):
                 derivatives([1.0, 2.0, 3.0])
 
+    # A traced pattern has no entries for a constant, so its derivatives from `jacobian` are not checked. They used to be.
+    wrapped: Any = black_box(
+        lambda x, a: a * x**2, n_in=[3, 1], n_out=3, jacobian=lambda x, a: (np.diag(2 * a * x), x**2), sparsity="nan"
+    )
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(3))
+    opti.minimize(np.sum(wrapped(x, 2.0) - 2 * x))
+    np.testing.assert_allclose(opti.solve(verbose=False)(x), 0.5, atol=1e-8)
+    np.testing.assert_array_equal(wrapped.sparsity, np.eye(3, 4, dtype=bool))
+
 
 def test_black_box_sparsity_traced_by_nan():
     """

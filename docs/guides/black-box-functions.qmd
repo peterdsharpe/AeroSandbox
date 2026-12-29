@@ -203,10 +203,10 @@ The result is the same, with far fewer calls. With `sparsity="nan"`, the wrapper
 print(wrapped_code.sparsity[:4, :6].astype(int))
 ```
 
-You can also give the pattern as a boolean array of shape `(n_out, n_in)`. Some things to know:
+You can also give the pattern as a boolean array of shape `(n_out, total length of the inputs)`, with the inputs in their order. Some things to know:
 
-- **Constants are not traced.** An input that is a number in the call, such as a flag, gets the pattern for its value. A call with another value gets its own.
-- **A wrong pattern gives wrong derivatives.** With `jacobian=`, each call checks that no derivative lies outside the pattern. Finite differences can't check this. A pattern found at the initial guess can miss a branch that the code takes only elsewhere, so use it for codes whose branches depend on constants only.
+- **Constants are not traced.** An input that is a number in the call, such as a flag, gets the pattern for its value. A call with another value gets its own. A parameter of `Opti` is not a constant: it is traced at its value when you call the box, and a branch on it counts as a branch elsewhere, also after `opti.set_value()`.
+- **A wrong pattern gives wrong derivatives.** With `jacobian=`, each call checks that no derivative lies outside the pattern. Finite differences can't check this. A pattern found at the initial guess can miss a branch that the code takes only elsewhere, so use it for codes whose branches depend on constants only. Inside `opti.solve()`, such an error stops the solve with the status `Invalid_Number_Detected`, and its message is printed above it.
 - **A code that raises an error for NaN** gets a dense column for that input. A program that may hang on NaN needs a time limit of its own, such as `timeout=` of `subprocess.run()`.
 - Finding the pattern costs about five calls for each input, once.
 

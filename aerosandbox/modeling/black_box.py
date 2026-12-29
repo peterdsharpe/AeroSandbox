@@ -131,7 +131,10 @@ def black_box(
           where a NaN takes the else branch). This costs about five calls for each input, once
           for each set of values of the inputs that are constants, such as flags: those get the
           pattern of the values they take, and no entries in it. Outside of an optimization,
-          and for an initial guess that is not finite, the pattern is dense.
+          and for an initial guess that is not finite, the pattern is dense. A parameter of
+          `Opti` is not a constant: it is traced at its value when the box is called, and a
+          branch on it counts as a branch away from the initial guess, also after
+          `opti.set_value()`.
 
         Finite differences then need one step for each group of inputs that no output shares,
         not for each input: for a banded Jacobian, a few instead of hundreds, and second
@@ -224,7 +227,7 @@ def black_box(
     if library is not None:
         operation = _differentiable_operation(function, lengths, n_out, library)
 
-        def call(inputs):
+        def call(inputs: list) -> Vectorizable:
             items = [(length,) if length > 1 else () for length in lengths]
             batch = np.broadcast_shapes(
                 *[np.shape(x)[: np.ndim(x) - len(i)] for x, i in zip(inputs, items)]
@@ -275,9 +278,10 @@ def black_box(
     class _Jacobian(cas.Callback):
         """The derivatives of a `BlackBox`, in the form that CasADi asks for. With a pattern, they are checked against it."""
 
-        def __init__(self, name, pattern: np.ndarray | None = None):
+        def __init__(self, name, pattern: np.ndarray | None = None, checked: np.ndarray | None = None):
             cas.Callback.__init__(self)
             self.pattern = pattern
+            self.checked = _numpy.ones(starts[-1], bool) if checked is None else checked  # The inputs to check
             self.construct(name, options)
 
         def get_n_in(self):
@@ -333,7 +337,7 @@ def black_box(
             if self.pattern is None:
                 return results
             J = _numpy.hstack([r.full() for r in results])
-            outside = _numpy.argwhere((J != 0) & ~self.pattern)
+            outside = _numpy.argwhere((J != 0) & ~self.pattern & self.checked)
             if len(outside) > 0:
                 i, j = outside[0]
                 raise ValueError(
@@ -343,11 +347,11 @@ def black_box(
             return [cas.project(r, self.get_sparsity_out(i)) for i, r in enumerate(results)]
 
     class BlackBox(cas.Callback):
-        def __init__(self, pattern: np.ndarray | None = None):
+        def __init__(self, pattern: np.ndarray | None = None, checked: np.ndarray | None = None):
             cas.Callback.__init__(self)
             # Which outputs depend on which inputs, if not all on all. CasADi's finite differences then move the inputs
-            # of each colour together.
-            self.pattern = pattern
+            # of each colour together. `jacobian` is checked against it for the inputs that are `checked` (all by default).
+            self.pattern, self.checked = pattern, checked
             self.construct(self.__class__.__name__, options if jacobian is None else {})
 
         # Number of inputs and outputs
@@ -386,7 +390,7 @@ def black_box(
             return jacobian is not None
 
         def get_jacobian(self, name, inames, onames, opts):
-            _callbacks.append(_Jacobian(name, self.pattern))
+            _callbacks.append(_Jacobian(name, self.pattern, self.checked))
             return _callbacks[-1]
 
     class _WithFixedStep(cas.Callback):
@@ -448,9 +452,9 @@ def black_box(
                 name, args, [x * size for x in derivatives], inames, onames, opts
             )
 
-    def make(pattern: np.ndarray | None) -> cas.Function:
+    def make(pattern: np.ndarray | None, checked: np.ndarray | None = None) -> cas.Function:
         """Return a function of CasADi for the black box, with all arguments as positional arguments."""
-        box = BlackBox(pattern)
+        box = BlackBox(pattern, checked)
         if fd_step is None:  # CasADi's default is so small that large variables need the larger steps
             _callbacks.append(box)
             return box
@@ -505,7 +509,7 @@ def black_box(
         found[:, ~_numpy.isin(_numpy.arange(len(x)), columns)] = False  # Nothing is differentiated by a constant
         return found
 
-    def call(inputs):
+    def call(inputs: list) -> Vectorizable:
         if not isinstance(sparsity, str) or _dispatch.library_of(inputs) != "unsolved":
             return operation(*inputs)
         is_constant = [type(x) is not _unsolved.Unsolved for x in inputs]
@@ -515,7 +519,9 @@ def black_box(
         key = tuple(_numpy.asarray(v, float).tobytes() if c else None for v, c in zip(values, is_constant))
         if key not in traced:
             found = trace(values, is_constant)
-            traced[key] = make_operation(make(found))
+            # The derivatives by constants are not traced, so `jacobian` is not checked there
+            checked = _numpy.repeat(_numpy.logical_not(is_constant), lengths)
+            traced[key] = make_operation(make(found, checked))
             wrapped.sparsity = found if wrapped.sparsity is None else wrapped.sparsity | found
         return traced[key](*inputs)
 
