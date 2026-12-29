@@ -241,10 +241,8 @@ class _WingPanels:
         # Whether a wing with `symmetric=False` runs from one side to the other: True, False, or unknown (it depends on
         # variables). If it may, the wake has the finer panels of two halves.
         two_halves = p["has_two_halves"]
-        # The root's leading edge in y, the direction of its chord, and its signed gap (`wing_strips._root_gap`; `_junctions`)
-        self.root_leading_edge_y = wing.xsecs[0].xyz_le[1]
+        # The root's signed gap (`wing_strips._root_gap`) and chord (`_junctions`)
         self.root_gap = p["root_gap"]
-        self.root_chord_direction_y = p["frames"][0][0, 1]
         self.root_chord = chords[0]
         may_have_two_halves = two_halves is not False
         n_strips = len(strips["side"])
@@ -1235,6 +1233,74 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels", at_its_ends: bool
     return 1 - np.prod(1 - weight)
 
 
+def _has_gap(root_gap: Scalar, root_chord: Scalar) -> Scalar:
+    """
+    Of a symmetric wing, whether there is a gap between both sides at its root (beyond 1 % of its chord, fully beyond 2
+    %): otherwise its circulation goes on into the other side. The gap g is signed, negative where the halves overlap
+    (`wing_strips._root_gap`), and the weight takes g |g|, so overlaps are joined; its kink at 0 lies where the step is
+    flat to all orders. Where the weight is 0 at the values (`_is_zero_here`, held), as for a root on the plane of
+    symmetry, it is the number 0, in every library: the formula's value there, with its derivatives.
+    """
+    weight = _smooth_step((root_gap * np.abs(root_gap) / (0.01 * root_chord) ** 2 - 1) / 3)
+    return 0.0 if _is_zero_here(weight) else weight
+
+def _gap_cover(i: int, wings: list[Wing], wing_properties: list[dict]) -> Scalar:
+    """
+    How far other wings fill the root gap of symmetric wing i, from 0 to 1, times the weight of there being a gap
+    (`_has_gap`): whether their quarter-chord lines run across the gap's middle, on the plane of symmetry, where a body
+    would carry the lift across it. Each section of another wing counts by whether its ends lie on both sides of the
+    middle along the gap (from the left root's quarter-chord point to the right one's, in the y-z plane; a step rounded
+    within 1% of the root's chord, `_flat_step`, the band in which `_touching` joins an end to a line), times the cosine
+    of the angle between them (a fin across the gap fills none of it), times how near it lies to the gap's line,
+    `_flat_step(1 - d^2 / c^2)` with d the distance of its middle from that line (across it, and along x) and c the mean
+    chord of both (`_stacked`'s scale of a bound vortex's near field); over the wings by their union, as `_junctions`
+    joins weights. C-infinity in the geometry.
+
+    The bridge across a root gap stands for lift that a body carries across it; where another surface runs across the
+    gap, there is no such body, and the roots are ends, as for the same wing's halves drawn on one side each (`_Wake`).
+    (By the middle, not by the fraction of the gap covered: an inner wing beyond whose tips the gap is open, as an outer
+    panel drawn as its own wing, leaves no body in the gap either.)
+    """
+    wing, p = wings[i], wing_properties[i]
+    if not wing.symmetric:
+        return 0.0
+    gap = _has_gap(p["root_gap"], p["chords"][0])
+    if _is_zero_here(gap):
+        return 0.0
+    b = p["quarter_chords"][0]
+    a = b * np.array([1.0, -1.0, 1.0])  # The gap's ends, the left root's and the right root's
+    d_y, d_z = b[1] - a[1], b[2] - a[2]
+    root_chord = p["chords"][0]
+    length2 = d_y**2 + d_z**2 + (1e-6 * root_chord) ** 2  # (Finite where there is no gap, whose weight is 0 then)
+    width = 0.01 * root_chord / length2**0.5  # 1% of the root's chord, in fractions of the gap's length
+    beyond = lambda t: _flat_step((t - 0.5 + width) / (2 * width))  # Beyond the middle: 0, 1, and 1/2 on it
+    covered = []
+    for j, (other, q) in enumerate(zip(wings, wing_properties)):
+        if j == i:
+            continue
+        qc, chords = q["quarter_chords"], q["chords"]
+        sides = [qc] + ([qc * np.array([1.0, -1.0, 1.0])] if other.symmetric else [])
+        value = 0.0
+        for line in sides:  # Each side's sections, from one cross-section to the next
+            left, right = line[:-1], line[1:]
+            middles, chord = (left + right) / 2, (chords[:-1] + chords[1:]) / 2
+            t_l, t_r = [((e[:, 1] - a[1]) * d_y + (e[:, 2] - a[2]) * d_z) / length2 for e in (left, right)]
+            span2 = ((right[:, 1] - left[:, 1]) ** 2 + (right[:, 2] - left[:, 2]) ** 2) / length2
+            cosine = (t_r - t_l) / (span2 + 1e-30) ** 0.5
+            r = [middles[:, c] - (a[c] + b[c]) / 2 for c in range(3)]
+            along2 = (r[1] * d_y + r[2] * d_z) ** 2 / length2
+            near = _flat_step(1 - (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 - along2) / ((chord + root_chord) / 2) ** 2)
+            value = value + np.sum((beyond(t_r) - beyond(t_l)) * cosine * near)
+        if not _is_zero_here(value):
+            covered.append(value)
+    if not covered:
+        return 0.0
+    result = 1 - covered[0]
+    for value in covered[1:]:
+        result = result * (1 - value)
+    return gap * (1 - result)
+
+
 def _junctions(
     panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None
 ) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list]:
@@ -1281,18 +1347,11 @@ def _junctions(
             result = result * (1 - v)
         return 1 - result
 
-    # A symmetric wing's root is an end only where there is a gap between both sides (beyond 1 % of its chord, fully
-    # beyond 2 %): otherwise its circulation goes on into the other side. The gap g is signed, negative where the halves
-    # overlap (`wing_strips._root_gap`), and the weight takes g |g|, so overlaps are joined; its kink at 0 lies where the
-    # step is flat to all orders. This is 0 for any chord where y_le = 0 and |x_y| <= 0.04, as plain numbers tell: the
-    # formula's value there, with its derivatives, also if the chord is a variable.
+    # A symmetric wing's root is an end only where there is a gap between both sides (`_has_gap`)
     def has_gap(pn: _WingPanels) -> Scalar:
         if pn.bridge_row is None:
             return 0.0
-        y_le, x_y = pn.root_leading_edge_y, pn.root_chord_direction_y
-        if np.is_number(y_le) and np.is_number(x_y) and y_le == 0 and abs(x_y) <= 0.04:
-            return 0.0
-        return _smooth_step((pn.root_gap * np.abs(pn.root_gap) / (0.01 * pn.root_chord) ** 2 - 1) / 3)
+        return _has_gap(pn.root_gap, pn.root_chord)
 
     gaps = [has_gap(pn) for pn in panels]
     touch = [
@@ -2206,6 +2265,8 @@ class _Wake:
             _WingPanels(w, p, s, n_per_side, split, h, c, sn, (tees or {}).get(i))
             for i, (w, p, s, h, c, sn) in enumerate(zip(wings, wing_properties, strips_list, halves, chained, snaps))
         ]
+        # Of each symmetric wing: how far other surfaces fill its root gap (`_gap_cover`), where its roots are ends
+        covers = [_gap_cover(i, wings, wing_properties) for i in range(len(wings))]
         n_wings = len(panels)
         x_hat = np.array([1.0, 0.0, 0.0])
 
@@ -2263,6 +2324,15 @@ class _Wake:
                     b.sheet_b = moved(b.sheet_b, tip_b, w * (a.middles[last] - b.vertices[tip_b]))
                     root = 0 if side == 0 else k_b + 1
                     b.sheet_b = moved(b.sheet_b, root, w * (b.vertices[root] - b.middles[2 * k_b]))
+        # A root that is an end by the cover of its gap (`_gap_cover`) sheds its vortex there: its sheet runs from the
+        # first panel's middle to the root, not on across the gap to the bridge's middle, by the cover (as a chain's
+        # root that is a tip, above), where no chain has moved it already
+        for pn, cover, c in zip(panels, covers, chained):
+            if not _is_zero_here(cover):
+                k = (pn.n - 1) // 2
+                for root in (0, k + 1):
+                    change = cover * (1 - c) * (pn.vertices[root] - pn.middles[2 * k])
+                    pn.sheet_b = pn.sheet_b + tall(np.eye(np.shape(pn.sheet_b)[0])[root]) * wide(change)
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
         self.groups, junction, root_touch, outside, gaps, tee, tee_ends = _junctions(panels, ends_outside, half_pairs, chain_list)
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
@@ -2284,13 +2354,18 @@ class _Wake:
             vertex = (0 if m == 0 else (pn_j.n - 1) // 2 + 1) if pn_j.bridge_row is not None else (0 if m == 0 else pn_j.n_real)
             side = None if pn_j.bridge_row is None else (1 if m == 0 else -1)  # Of a symmetric wing: its right or left root
             tee_moves.setdefault((i, j), []).append((vertex, weight, *_tee_weights(pn_j.vertices[vertex], panels[i]), side))
-        for pn, touches, gap in zip(panels, root_touch, gaps):
+        for pn, touches, gap, cover in zip(panels, root_touch, gaps, covers):
             if pn.bridge_row is not None:
                 # The fade with the dihedral is for a gap only. Without one, the root is no end, whatever the dihedral: the
                 # bridge carries all of the roots' mean circulation, so that the trailing vorticity at the root is that of
                 # the jump between both roots, spread along both sides, as for the same wing drawn from tip to tip (with
                 # a part of it at each root, the sheets of both sides would carry opposite vorticity in a V).
                 pn.bridge_share = 1.0 if _is_zero_here(gap) else 1 - gap * (1 - pn.bridge_share)
+                # A gap that other surfaces fill (`_gap_cover`) has no body across it: there the root is an end, also
+                # for the wing alone (whose load, with the group's ratio, is its 3D factor), so that the factor goes on
+                # smoothly where the wings come apart
+                if not _is_zero_here(cover):
+                    pn.bridge_share = pn.bridge_share * (1 - cover)
             pn.bridge_share_alone = getattr(pn, "bridge_share", 0.0)  # Only symmetric wings have a bridge
             if pn.bridge_row is not None and not _is_zero_here(touches):
                 # A root that joins another wing sheds its circulation into it: no bridge across the gap

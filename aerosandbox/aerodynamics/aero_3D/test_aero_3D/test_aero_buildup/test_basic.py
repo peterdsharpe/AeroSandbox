@@ -4326,6 +4326,32 @@ def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
         assert CL(0.5 * gap_in_chords) == pytest.approx(vlm, rel=0.1), gap_in_chords
 
 
+def test_outer_panel_just_beyond_an_inner_wings_tip():
+    """
+    The drawing above, with a gap of 2% of the chord, just beyond the band in which both join: the inner wing runs across
+    the outer one's root gap, where no body carries the outer one's lift, so its roots are ends (`_gap_cover`), as in a
+    vortex lattice: CL 0.39339 at 24 x 8 panels. (With the bridge across the gap, CL was 0.347, and it fell from the
+    joined 0.469 within 0.6% of the chord.) And C1 where the outer panel passes through the inner one's plane: the roots'
+    trailing sheets end at the roots, not across the gap.
+    """
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4)
+
+    def CL(gap, z=0.0):
+        inner = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, 1, 0], chord=0.5, airfoil=af)])
+        outer = asb.Wing(
+            symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 1 + gap, z], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, 1.6 + gap, z], chord=0.4, airfoil=af)]
+        )
+        airplane = asb.Airplane(wings=[inner, outer], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=3.2)
+        return float(asb.AeroBuildup(airplane, op).run()["CL"])
+
+    assert CL(0.01) == pytest.approx(0.39339, rel=0.05)
+    h = 1e-5
+    at = CL(0.02)
+    up, down = (CL(0.02, h) - at) / h, (at - CL(0.02, -h)) / h
+    assert abs(up - down) < 1e-3, (up, down)  # (A kink of 0.63 /m had the slopes at -0.31 and +0.31)
+
+
 def test_vee_through_90_degrees_of_dihedral():
     """
     The halves of a V near 90 degrees of dihedral lie on each other: smooth through 90 degrees, scanned one-sidedly
