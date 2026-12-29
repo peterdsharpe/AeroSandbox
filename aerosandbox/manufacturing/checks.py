@@ -633,27 +633,29 @@ def _volume_and_area(manifold) -> tuple[float, float]:
 def _thickest(overlap, meshes: list, within: float) -> float:
     """
     How thick an overlap of two parts is at its thickest [mm]: the most that a vertex of it lies from either part's
-    surface (each lies on one of them, and across the overlap from the other). Against the triangles near the overlap
-    (within `within` [mm] of its bounding box) first, which settles it at or below `within`; above it, against all.
+    surface (each lies on one of them, and across the overlap from the other). Its vertices in groups along the overlap,
+    each against the triangles within `within` [mm] of its own bounding box first, which settles it at or below
+    `within`; above it, against all.
     """
     from aerosandbox.geometry.parts import Mesh
 
     points = onp.asarray(overlap.to_mesh().vert_properties, dtype=float)[:, :3]
     if len(points) == 0:
         return 0.0
-    low, high = points.min(axis=0) - within, points.max(axis=0) + within
+    points = points[onp.argsort(points[:, int(onp.argmax(onp.ptp(points, axis=0)))])]  # Along the overlap
+    boxes = [(p[f].min(axis=1), p[f].max(axis=1)) for p, f in meshes]  # Of each triangle
 
     def farthest(near: bool) -> float:
         found = 0.0
-        for p, f in meshes:
-            corners = p[f]  # (m, 3, 3)
-            if near:
-                f = f[onp.all((corners.min(axis=1) <= high) & (corners.max(axis=1) >= low), axis=1)]
-            if len(f) == 0:
-                return onp.inf
-            mesh = Mesh(p, f)
-            for start in range(0, len(points), 64):  # Bounded memory: (points, triangles, 3) at a time
-                found = max(found, float(onp.max(onp.abs(mesh.signed_distance(points[start : start + 64])))))
+        for start in range(0, len(points), 64):  # Bounded memory: (points, triangles, 3) at a time
+            group = points[start : start + 64]
+            low, high = group.min(axis=0) - within, group.max(axis=0) + within
+            for (p, f), (lo, hi) in zip(meshes, boxes):
+                if near:
+                    f = f[onp.all((lo <= high) & (hi >= low), axis=1)]
+                if len(f) == 0:
+                    return onp.inf
+                found = max(found, float(onp.max(onp.abs(Mesh(p, f).signed_distance(group)))))
         return found
 
     found = farthest(True)

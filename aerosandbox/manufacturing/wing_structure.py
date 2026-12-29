@@ -45,6 +45,8 @@ _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judg
 _INSIDE = 1e-5  # How far its parts reach out of the wing's surface [m], as `WingStructure` states (`mfg.check()` reads it)
 _SAME_FRACTION = 1e-9  # Span fractions closer than this are one station (rounding, as linspace's 0.6000000000000001 and 0.6)
 _REPEATED = 1e-9  # Points of a rib's outline closer than this [m] are one (judged: far below any size of a part)
+_END_ROUNDING = 1e-9  # [m] A cover's end that reaches into a rib's inset by less than this (2 x area / perimeter of the overlap)
+# does so by rounding, and the rib is not cut to it (judged: far below any size of a part, far above float64 rounding)
 _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a rib, which give the skin's rulings there
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _SLICE_TOLERANCE = 1e-9  # [m] A piece's centers are fitted to its slanted slices when a refit moves none by more
@@ -1547,8 +1549,9 @@ class _Build:
     def _cover_ends(self, st: _Station, span_fraction: float, thickness: float) -> list:
         """
         Where the covers' ends lie between the faces of a rib of this `thickness` at station `st`, seen in its plane,
-        those that reach into the rib's inset by more than `_REPEATED` (2 x area / perimeter of the overlap): of each stretch over the rib's bay, the convex
-        hull of each end's last edge, between the rulings of its faces' points (as its `FormedSheet` is ruled). The
+        those that reach into the rib's inset by more than `_END_ROUNDING` (2 x area / perimeter of the overlap): of each
+        stretch over the rib's bay, the convex hull of each end's last edge, between the rulings of its faces' points (as
+        its `FormedSheet` is ruled). The
         inset's step where a cover ends is square to its edge in the rib's plane, as the cover's end is in the planes
         of its stations; where those planes are not parallel (at a symmetric wing's root with dihedral), the ruled end
         between them leaves the step (by 0.013 mm on a V-tail at 35 degrees).
@@ -1574,7 +1577,7 @@ class _Build:
                             hull.append(st.to_plane(p0 + s[:, None] * (q0 - p0)))
                         hull = shapely.MultiPoint(onp.concatenate(hull)).convex_hull
                         overlap = body.intersection(hull)
-                        if overlap.length > 0 and 2 * overlap.area / overlap.length > _REPEATED:  # Its depth, of a thin one
+                        if overlap.length > 0 and 2 * overlap.area / overlap.length > _END_ROUNDING:  # Its depth, of a thin one
                             out.append(hull)
         return out
 
