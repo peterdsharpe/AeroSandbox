@@ -207,7 +207,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             angle of attack of each section is that at 3/4 of its chord, and its Reynolds number, Mach number and
             dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
             same change of the freestream, and the rotation acts like the field
-            `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`. The trailing vortices keep their direction
+            `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except for the force on the sections' moments,
+            which only a rotation of the airplane gives. The trailing vortices keep their direction
             (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, meet
             the mean of the field along their axes, as there. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
@@ -897,7 +898,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             * tall(areas)
         )
         # In rotation, the air does no work on a section's moment C (see the class's docstring), so its force has
-        # omega . C / |u| along its flow u, that of the freestream and the rotation.
+        # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
         rotation_g = (-self.op_point.p, self.op_point.q, -self.op_point.r)
         couple_powers = sum(
             w * moments_pitching_geometry[:, i] for i, w in enumerate(rotation_g)
@@ -905,7 +906,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         forces_profile_geometry = (
             forces_profile_geometry
             + freestream_velocities
-            * tall(couple_powers / np.sum(freestream_velocities**2, axis=1))
+            * tall(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
         )
 
         moments_profile_geometry = np.cross(

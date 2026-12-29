@@ -367,7 +367,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             fuselage meets the mean of the field along its axis. So a uniform field gives the same loads as the same
             change of the freestream. The rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)` in the angles and the speed of each strip, but
-            not in its Reynolds number, Mach number and induced drag. The wakes, which give the downwash on the other
+            not in its Reynolds number, Mach number and induced drag, nor in the drag on its moment, which only a rotation
+            of the airplane gives. The wakes, which give the downwash on the other
             wings, keep their geometry, and the coefficients, the wind axes and `D_profile` are those of `op_point`.
             The stability derivatives hold the field fixed. Each strip meets the field on its own: the lift that it adds
             to a strip does not spread to the strips beside it, as in `VortexLatticeMethod` and `LiftingLine`, and the

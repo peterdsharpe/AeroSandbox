@@ -675,7 +675,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             * tall(areas)
         )
         # In rotation, the air does no work on a section's moment C (see `LiftingLine`), so its force has
-        # omega . C / |u| along its flow u, that of the freestream and the rotation.
+        # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
         rotation_g = (-self.op_point.p, self.op_point.q, -self.op_point.r)
         couple_powers = sum(
             w * moments_pitching_geometry[:, i] for i, w in enumerate(rotation_g)
@@ -683,7 +683,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         forces_profile_geometry = (
             forces_profile_geometry
             + freestream_velocities
-            * tall(couple_powers / np.sum(freestream_velocities**2, axis=1))
+            * tall(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
         )
 
         moments_profile_geometry = np.cross(

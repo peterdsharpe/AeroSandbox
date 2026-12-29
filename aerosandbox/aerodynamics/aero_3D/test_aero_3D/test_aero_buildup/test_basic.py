@@ -2865,7 +2865,7 @@ def test_added_velocity_of_a_rotation():
             return {
                 "CL": np.pi * np.sin(2 * alpha),
                 "CD": 0.01 + 0 * alpha,
-                "CM": -0.05,
+                "CM": 0 * alpha,  # In rotation, a moment gets a force that the field does not give
             }
 
     airfoil = ThinAirfoil("naca2412")
