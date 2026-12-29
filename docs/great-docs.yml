@@ -113,6 +113,7 @@ reference:
       contents:
         - Opti
         - OptiSol
+        - optimization.MultistartResult
         - load_records
 
     - title: Geometry
