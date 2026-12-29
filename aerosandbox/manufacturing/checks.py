@@ -359,7 +359,7 @@ def _outside_of_sections(wing: "Wing", rings: list[onp.ndarray], kept: onp.ndarr
 def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
     """
     The outlines of a rib's jig tabs (`mfg.JigTabs`), as (its `JigTabs`, its x/c, a shapely polygon in the rib's own
-    axes' (x, y), and the y of the section's lowest point in its strip): each tab's strip of the chord, from below the
+    axes' (x, y), and the x of its center line there): each tab's strip of the chord, from below the
     board up to the section's mean line, as `WingStructure` cuts it; [] for other shapes.
     """
     import shapely
@@ -387,11 +387,10 @@ def _tab_outlines(volume: "Volume", wing: "Wing", tabs: list) -> list:
                 continue
             top = (cut.bounds[1] + cut.bounds[3]) / 2
             w = tab.width / 2 + _SAME
-            floor = shapely.Polygon(section).intersection(shapely.box(u - w, -1e3, u + w, 1e3)).bounds[1]  # Its lowest
-            corners = onp.array([(u - w, top - 1e3), (u + w, top - 1e3), (u + w, top), (u - w, top), (u, floor)])
+            corners = onp.array([(u - w, top - 1e3), (u + w, top - 1e3), (u + w, top), (u - w, top), (u, top)])
             points = (origin + corners[:, :1] * frame_axes[:, 0] + corners[:, 1:] * frame_axes[:, 2]) * flip
             local = ((points - xyz) @ axes)[:, :2]
-            out.append((tab, x, shapely.Polygon(local[:4]), float(local[4, 1])))
+            out.append((tab, x, shapely.Polygon(local[:4]), float(local[4, 0])))
     return out
 
 
@@ -433,8 +432,9 @@ def _tab_heights(structure, own: list, outlines: list, out: list) -> None:
     Each jig tab of a structure's ribs (its placed volumes `own`, each with its `_tab_outlines()`) ends on its building
     board: the lowest point of the tab at z = `datum_z` of its wing's axes, to `WingStructure`'s tolerance ("sizing
     model": its height against the board's).
-    A piece of a rib with no tab in a tab's strip (none of it below the section there: the rib's piece does not reach
-    the tab's x/c, where `WingStructure` leaves the tab out) is found only where it reaches below the board.
+    By `WingStructure`'s rule, a rib has a tab where it reaches the tab's center line (its pieces, split at a hinge,
+    each take their part of it), so the pieces of a rib that does not (it ends ahead of the tab's x/c, as an aileron's
+    sliver before a thick trailing edge) are found only where they reach below the board.
     """
     import shapely
 
@@ -443,22 +443,36 @@ def _tab_heights(structure, own: list, outlines: list, out: list) -> None:
 
     xyz = onp.zeros(3) if structure._xyz is None else onp.asarray(structure._xyz, dtype=float)
     axes = onp.eye(3) if structure._axes is None else onp.asarray(structure._axes, dtype=float)
+
+    def rib(volume) -> tuple:  # The pieces of a rib share its frame
+        frame = [onp.zeros(3) if volume._xyz is None else volume._xyz, onp.eye(3) if volume._axes is None else volume._axes]
+        return tuple(onp.round(onp.concatenate([onp.ravel(onp.asarray(x, dtype=float)) for x in frame]), 9))
+
+    spans: dict[tuple, list] = {}  # The extent of each rib along its chord, over its pieces
+    for volume, found in zip(own, outlines):
+        if found:
+            low, _, high, _ = shapely.Polygon(volume.shape.outline).bounds
+            spans.setdefault(rib(volume), []).append((low, high))
     for volume, name, found in zip(own, _names(own), outlines):
         if not found:
             continue
-        points = onp.asarray(volume.mesh()[0], dtype=float)
+        low = min(a for a, _ in spans[rib(volume)])
+        high = max(b for _, b in spans[rib(volume)])
         v_xyz = onp.zeros(3) if volume._xyz is None else onp.asarray(volume._xyz, dtype=float)
         v_axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
-        local = ((points - v_xyz) @ v_axes)[:, :2]
         flip = onp.array([1.0, -1.0, 1.0]) if volume._mirrored else onp.ones(3)
-        z = ((points * flip - xyz) @ axes)[:, 2]  # In the wing's axes
-        for tab, x, outline, floor in found:
-            on = shapely.covers(outline, shapely.points(local))
-            if not onp.any(on):
+        shape = volume.shape
+        piece = shapely.Polygon(shape.outline, list(shape.holes))
+        for tab, x, outline, middle in found:
+            flat = shapely.get_coordinates(piece.intersection(outline))  # Its outline in the tab's strip
+            if len(flat) == 0:
                 continue
-            off = float(onp.min(z[on])) - float(tab.datum_z)
-            tabbed = onp.any(local[on, 1] < floor - _INSIDE)  # A tab, below the section
-            if abs(off) > _INSIDE and (tabbed or off < 0):
+            faces = shape.thickness * onp.array([-0.5, 0.5])
+            local = onp.concatenate([onp.column_stack([flat, onp.full(len(flat), h)]) for h in faces])
+            z = (((v_xyz + local @ v_axes.T) * flip - xyz) @ axes)[:, 2]  # In the wing's axes
+            off = float(onp.min(z)) - float(tab.datum_z)
+            tabbed = low <= middle <= high  # Its rib reaches the tab's center line
+            if (tabbed and abs(off) > _INSIDE) or off < -_INSIDE:
                 out.append(Finding(name, "sizing model",
                                    f"its jig tab at x/c {x:g} ends {1e3 * abs(off):.3f} mm {'above' if off > 0 else 'below'} "
                                    f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
@@ -639,7 +653,7 @@ def _stock_sizes(parts: list, out: list) -> None:
     the strip), a rod's or tube's diameters; and the length of stock that a strip, rod or tube takes against a length
     as sold."""
     from aerosandbox.geometry.part_shapes import Extrusion, FormedSheet, Sweep
-    from aerosandbox.manufacturing.outputs.cut_files import _lengths, _stock_length
+    from aerosandbox.manufacturing.outputs.cut_files import _TOLERANCE, _lengths, _stock_length
 
     for volume, name in parts:
         stock, shape = volume.stock, volume.shape
@@ -647,7 +661,7 @@ def _stock_sizes(parts: list, out: list) -> None:
             continue
         sold = _lengths(stock)
         taken = _stock_length(shape) if isinstance(shape, Sweep) and sold is not None else 0.0
-        if sold is not None and taken - sold[0] > _SAME:
+        if sold is not None and taken - sold[0] > _TOLERANCE:  # As `mfg.nest()`
             what = (f"it takes {1e3 * taken:.1f} mm of its stock '{stock.name}', longer than a length of it as sold, "
                     f"{1e3 * sold[0]:.1f} mm: join it from pieces, or use a longer stock")
             out.append(Finding(name, "sizing model", what, 1e3 * (taken - sold[0]), "mm"))

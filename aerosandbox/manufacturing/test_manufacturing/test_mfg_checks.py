@@ -152,20 +152,27 @@ def test_check_jig_tabs_only_are_out_of_the_skin():
     assert found == pytest.approx(1e-3 - FILM.thickness, rel=1e-6)  # Under the film
 
 
-@pytest.mark.parametrize("change, amount", [(-1e-3, -1.0), (5e-3, 5.0)])
+@pytest.mark.parametrize("change, amount", [(-1e-3, -1.0), (5e-3, 5.0), (None, None)])
 def test_check_jig_tabs_end_on_their_board(monkeypatch, change, amount):
-    """Tabs 1 mm too long (through the board) or 5 mm short (off it): each found by how much [mm]."""
+    """Tabs 1 mm too long (through the board) or 5 mm short (off it): each found by how much [mm]; a rear tab not built
+    (None): each rib that reaches its x/c, by its height above the board there."""
     from aerosandbox.manufacturing.wing_structure import JigTabs, _Build
 
     tabs = mfg.JigTabs(datum_z=-0.02)
     build = _Build._tabs
 
     def wrong(self, st, given, body, thickness):
+        if change is None:
+            return build(self, st, JigTabs(given.datum_z, given.width, given.x_over_c[:1]), body, thickness)
         return build(self, st, JigTabs(given.datum_z + change, given.width, given.x_over_c), body, thickness)
 
     monkeypatch.setattr(_Build, "_tabs", wrong)
     found = [f for f in mfg.check(_glider(tabs=tabs)) if "jig tab" in f.what]
     assert found and all(f.check == "sizing model" for f in found)
+    if change is None:
+        assert {f.what.split(" ends")[0] for f in found} == {"its jig tab at x/c 0.75"}
+        assert min(f.amount for f in found) > 5  # [mm]: tabs 12 to 20 mm tall
+        return
     assert [f.amount for f in found] == pytest.approx([amount] * len(found), abs=1e-6)
 
 

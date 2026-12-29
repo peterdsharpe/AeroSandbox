@@ -688,28 +688,21 @@ class FormedSheet(AeroSandboxObject):
         The normal (k, 3) of the plane that each section lies in, where its faces' points lie too, so that the sheet
         ends exactly on a given plane (a web's section is a line, which lies in many). None (the default): the plane
         through each section's points, or for a straight one, the one across the span. The mass does not depend on it.
-    ends : tuple | None
-        (before, after): the points (k, 3) of the sheet that it is cut from just before its sections' first points and
-        after their last (either None), such as a plank's neighbors': there its faces end mitered with the edges to
-        them, as the whole sheet's faces lie, so that neighbors share one face. None (the default): square to its own
-        edges. The mass does not depend on it.
     faces : array-like | None
-        The two faces' points (2, k, n, 3) [m], one per point of the sections, as `normals` and `ends` would give them,
-        for a piece cut from a larger sheet whose faces were made whole: a plank of a cover whose faces were freed of
-        the folds that their offset makes round a nose sharper than the sheet's thickness. None (the default): the
-        mid-surface moved by thickness / 2 to each side. The mass does not depend on it.
+        The two faces' points (2, k, n, 3) [m], one per point of the sections, where they are not the mid-surface's
+        offsets: a cover's, the offsets of the wing's outline (freed of the folds that they make round a nose sharper
+        than the sheet's thickness), which a plank takes its part of, so that neighbors share their seam's face. None
+        (the default): the mid-surface moved by thickness / 2 to each side. The mass does not depend on it.
     """
 
     normals = None  # The sections' own planes, also for a `FormedSheet` saved before they could be given
-    ends = None  # Square, also for a `FormedSheet` saved before they could be mitered
     faces = None  # From the sections, also for a `FormedSheet` saved before they could be given
 
     def __init__(
-        self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, ends=None,
-        faces=None,
-    ):  # fmt: skip
+        self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, faces=None
+    ):
         what = "`asb.FormedSheet`"
-        numbers_only([sections, thickness, overlap, grain_deg, normals, ends, faces], what)
+        numbers_only([sections, thickness, overlap, grain_deg, normals, faces], what)
         sections = onp.asarray(sections, dtype=float)
         if sections.ndim != 3 or sections.shape[0] < 2 or sections.shape[1] < 2 or sections.shape[2] != 3:
             raise ValueError(f"A `FormedSheet` needs sections of shape (k, n, 3), k, n >= 2, not {sections.shape}.")
@@ -723,10 +716,6 @@ class FormedSheet(AeroSandboxObject):
             self.normals = onp.asarray(normals, dtype=float)
             if self.normals.shape != (sections.shape[0], 3):
                 raise ValueError(f"A `FormedSheet` needs a normal (k, 3) for each section, not {self.normals.shape}.")
-        if ends is not None:
-            self.ends = tuple(None if e is None else onp.asarray(e, dtype=float) for e in ends)
-            if len(self.ends) != 2 or any(e is not None and e.shape != (sections.shape[0], 3) for e in self.ends):
-                raise ValueError("A `FormedSheet`'s `ends` are (before, after), each None or a point (k, 3) per section.")
         if faces is not None:
             self.faces = onp.asarray(faces, dtype=float)
             if self.faces.shape != (2, *sections.shape):
@@ -858,20 +847,12 @@ class FormedSheet(AeroSandboxObject):
         """
         The two faces' points (2, k, n, 3): each section moved in its own plane by -thickness / 2 and +thickness / 2 from
         the mid-surface, measured along the surface's normal (so by (thickness / 2) / cos across a plane at an angle to
-        the surface, such as the end of a swept panel), mitered at its corners (at most 4 times as far at a cusp), and at its ends with `ends`.
-        Its `faces`, where given.
+        the surface, such as the end of a swept panel), mitered at its corners (at most 4 times as far at a cusp), square
+        to its own edges at its ends; or its `faces`, where given.
         """
         if self.faces is not None:
             return self.faces
         s, half = self.sections, self.thickness / 2
-        before, after = (None, None) if self.ends is None else self.ends
-        first, last = int(before is not None), int(after is not None)  # Points added to each section, then left out
-        parts = [s]
-        if before is not None:
-            parts.insert(0, before[:, None])
-        if after is not None:
-            parts.append(after[:, None])
-        s = onp.concatenate(parts, axis=1)
         rulings = onp.gradient(s, axis=0)
         faces = []
         for j in range(len(s)):
@@ -902,8 +883,7 @@ class FormedSheet(AeroSandboxObject):
             length = onp.linalg.norm(move, axis=1, keepdims=True)
             limit = 4 * onp.maximum(d_a, d_b)[:, None]
             faces.append(move * onp.minimum(1, limit / onp.maximum(length, 1e-300)))
-        move = onp.array(faces)[:, first : s.shape[1] - last]
-        s = s[:, first : s.shape[1] - last]
+        move = onp.array(faces)
         return onp.stack([s - move, s + move])
 
     def _rings(self) -> onp.ndarray:

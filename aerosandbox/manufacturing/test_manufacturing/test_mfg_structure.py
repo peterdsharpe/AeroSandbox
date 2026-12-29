@@ -7,7 +7,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
-from aerosandbox.manufacturing.wing_structure import _Build, _size
+from aerosandbox.manufacturing.wing_structure import _INSIDE, _Build, _size
 
 shapely = pytest.importorskip("shapely")
 
@@ -472,21 +472,33 @@ def test_structure_sheet_round_a_nose_sharper_than_its_offset():
 
 def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold():
     """Its inner face lies a whole thickness in (0.8 mm, over naca0004's nose radius of 0.35 mm): no loop in either
-    face, so its mesh and B-rep are valid solids (planks too: a seam at the nose); so for sd7037 at a chord of 0.08 m.
+    face, so its mesh and B-rep are valid solids (planks too: a seam at the nose), as thick as the sheet (cut on a chord
+    across the loop, 1.9 t at the nose), and clear of the ribs; so for sd7037, e387 and sd7003 at a chord of 0.08 m.
     """
-    for airfoil, chords in ((asb.Airfoil("naca0004"), (0.2, 0.15)), (asb.Airfoil("sd7037"), (0.08, 0.056))):
-        wing = _wing(airfoil, chords=chords)
-        wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3))])]
-        covers = [v for v in asb.Airplane(parts=[wing]).volumes[::2] if v.group == "skin"]
+    t = _size(THIN, "thickness")
+    cases = [("naca0004", (0.2, 0.15)), ("sd7037", (0.08, 0.056)), ("e387", (0.08, 0.056)), ("sd7003", (0.08, 0.056)),
+             ("sd7037", (0.15, 0.1))]  # fmt: skip
+    for airfoil, chords in cases:
+        wing = _wing(asb.Airfoil(airfoil), chords=chords)
+        wing.parts = [mfg.WingStructure(items=[mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
+        airplane = asb.Airplane(parts=[wing])
+        covers = [v for v in airplane.volumes[::2] if v.group == "skin"]
         assert covers
         for volume in covers:
-            for face in volume._get_shape()._sides():
-                for points in face:  # At each station, in its plane
-                    centered = points - points.mean(axis=0)
-                    flat = centered @ onp.linalg.svd(centered)[2][:2].T
-                    assert shapely.LineString(flat).is_simple, volume.name
+            for inner, outer in zip(*volume._get_shape()._sides()):  # At each station, in its plane
+                center = inner.mean(axis=0)
+                axes = onp.linalg.svd(onp.concatenate([inner, outer]) - center)[2][:2].T
+                inner, outer = (shapely.LineString((p - center) @ axes) for p in (inner, outer))
+                assert inner.is_simple and outer.is_simple, volume.name
+                thickness = [outer.distance(shapely.Point(p)) for p in inner.coords[1:-1]]  # Ends and seams: mitered
+                assert t - _INSIDE <= min(thickness) and max(thickness) <= t + _INSIDE, (airfoil, volume.name)  # To 0.01 mm
             if importlib.util.find_spec("cadquery") is not None:
                 assert volume._get_shape()._solid().isValid(), volume.name
+        # Clear of the ribs; but for sd7037 at 0.15 m, the ribs between the stations meet the face 0.03 mm deep (0.013
+        # mm^3): there the face is ruled between the stations' faces, and the ribs' inset is that station's own offset
+        has = all(importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d"))
+        if has and chords[0] < 0.15:
+            assert list(mfg.check(airplane)) == [], (airfoil, chords)
 
 
 def test_structure_full_skin_ends_where_its_stations_covers_meet():
@@ -631,9 +643,9 @@ def test_structure_webs_wider_than_their_sheet_in_pieces():
     """A web's piece between ribs 150 mm apart, its grain across the span, comes in 3 even pieces from 3 in sheets
     (74.2 mm each, less the margins), edge-glued in a shared plane: they nest, and weigh what the whole does."""
 
-    def webs(stock):
+    def webs(stock, grain_deg=90.0):
         structure = mfg.WingStructure(items=[
-            mfg.Ribs(onp.linspace(0, 1, 6), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(stock),
+            mfg.Ribs(onp.linspace(0, 1, 6), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(stock, grain_deg=grain_deg),
         ])  # fmt: skip
         wing = _wing(asb.Airfoil("sd7037"), chords=(0.2, 0.12), span=0.75)
         wing.parts = [structure]
@@ -655,6 +667,9 @@ def test_structure_webs_wider_than_their_sheet_in_pieces():
     assert sum(s.surface_area() for s in first) == pytest.approx(whole[0].shape.surface_area(), rel=1e-8)
     mass = sum(v.mass_properties().mass for v in pieces)
     assert mass == pytest.approx(sum(v.mass_properties().mass for v in whole), rel=1e-8)
+    # Its grain along the span, and taller than a 10 mm sheet: no cut along the span helps, so one piece per bay
+    narrow = mfg.Stock("narrow", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.01), grain="length")
+    assert len(webs(narrow, grain_deg=0.0)) == 2 * 5
 
 
 def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():

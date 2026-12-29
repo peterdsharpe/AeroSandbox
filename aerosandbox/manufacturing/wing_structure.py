@@ -51,7 +51,6 @@ _BIG = 1e3  # [m], larger than any wing, for half-planes
 _HOLE_POINTS = 32  # Points of a round hole's polygon, which contains the circle
 _PLANK_ALLOWANCE = 2e-3  # [m] Planks of a cover are this much narrower than their sheets: 1 mm at each edge, for the
 # margins of a cut file (`mfg.nest(margin=)`, by default its gap, 0.5 mm) (judged)
-_MOST_PIECES = 100  # A web's piece between two ribs is cut into at most this many to fit its sheets (judged)
 
 # Groups of parts that are meant to touch (glue lines), for the checks of interference
 TOUCHING = (
@@ -267,8 +266,8 @@ class Skin(AeroSandboxObject):
     cross-sections (and a control surface's ends), formed to its mid-surface; the ribs move in under it only there.
     A cover wider than its stock's sheets as sold (`stock.sold_as`, less 2 mm for the cut file's margins) is cut along
     its rulings into spanwise planks, edge-glued, as few as fit and as even as they go: each its own part, such as
-    "skin 1.1 plank 2", with an exact flat pattern. The whole cover's faces, freed of the folds that their offset makes
-    round a nose sharper than the sheet's thickness, are cut with it, so that a seam there leaves no fold in a plank.
+    "skin 1.1 plank 2", with an exact flat pattern. The whole cover's faces, the outline's offsets cut where they cross
+    themselves round a nose sharper than the sheet's thickness, are cut with it, so that a seam there leaves no fold.
     """
 
     _group = "skin"
@@ -398,12 +397,14 @@ def _ended(chain: onp.ndarray, xc: onp.ndarray, close: float) -> onp.ndarray:
     return out
 
 
-def _without_loops(chain: onp.ndarray) -> onp.ndarray:
+def _without_loops(chain: onp.ndarray, corner: int | None = None) -> onp.ndarray:
     """
     An open polyline (n, 2) without the loops that an offset makes where it moves in further than the outline's radius
-    of curvature (a sheet thicker than a sharp nose's radius): the points of each loop, the widest first, move onto
-    the straight line between the points before and after it, so the polyline keeps its points, which match from
-    station to station.
+    of curvature (a sheet thicker than a sharp nose's radius): it is cut where it crosses itself, as the offset of a
+    region is, and the points of each loop, the widest first, move onto the path from the point before it to the
+    crossing (where its point `corner` goes, such as the leading edge's, the same at every station, if it is in the
+    loop; else its point nearest the crossing) and on to the point after it, so the polyline keeps its points, which
+    match from station to station.
     """
     for _ in range(len(chain)):  # Each pass removes a loop
         a, b = chain[:-1], chain[1:]
@@ -421,9 +422,14 @@ def _without_loops(chain: onp.ndarray) -> onp.ndarray:
         i, j = i[keep], j[keep]
         widest = int(onp.argmax(j - i))
         first, last = int(i[widest]), int(j[widest]) + 1  # Points first + 1 to last - 1 are in the loop
+        crossing = a[first] + s[first, last - 1] * d[first]  # Of segments first and last - 1
+        nearest = first + 1 + int(onp.argmin(onp.linalg.norm(chain[first + 1 : last] - crossing, axis=1)))
+        at = corner if corner is not None and first < corner < last else nearest
+        k = onp.arange(first + 1, last)[:, None]  # Evenly from the point before to the crossing, then to the point after
+        to, on = (k - first) / (at - first), (k - at) / (last - at)
+        moved = onp.where(k <= at, (1 - to) * chain[first] + to * crossing, (1 - on) * crossing + on * chain[last])
         chain = chain.copy()
-        share = onp.linspace(0, 1, last - first + 1)[1:-1, None]
-        chain[first + 1 : last] = (1 - share) * chain[first] + share * chain[last]
+        chain[first + 1 : last] = moved
     return chain
 
 
@@ -657,8 +663,9 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
     """
     A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
     by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
-    here equal in span. Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
-    and in planes between theirs, which its neighbor shares.
+    here equal in span; one piece, the whole, if even its ends are wider than that (the cut files say so). Each
+    piece's (sections, normals), its ends between the given ones on the piece's ruled surface, and in planes between
+    theirs, which its neighbor shares.
     """
     from aerosandbox.geometry.part_shapes import FormedSheet
 
@@ -675,8 +682,12 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
         flat = FormedSheet(piece, 1.0)._unrolled().reshape(2, 2, 2)
         return float(onp.ptp(flat.reshape(-1, 2) @ _across_grain(flat, 0, grain_deg)))
 
+    flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, 2, 2)
+    ends = onp.abs((flat[:, 1] - flat[:, 0]) @ _across_grain(flat, 0, grain_deg))  # Across the grain, at no span
+    if limit is None or onp.max(ends) >= limit:
+        return cut(1)
     m = 1
-    while limit is not None and m < _MOST_PIECES and max(width(p) for p, _ in cut(m)) > limit:
+    while max(width(p) for p, _ in cut(m)) > limit:
         m += 1
     return cut(m)
 
@@ -1137,9 +1148,9 @@ class _Build:
                 found = self._split_at((a + b) / 2, strictly=True)
                 for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b)):
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
-                    sections = onp.array([self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)])
+                    lines = onp.array([self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)])
+                    sections, faces = lines[:, 0], lines[:, 1:].transpose(1, 0, 2, 3)  # The faces: (2, 2, n, 3)
                     thickness = _size(cover.stock, "thickness")
-                    faces = self._faces(FormedSheet(sections, thickness, grain_deg=cover.grain_deg), (a, b))
                     planks = _planks(sections, cover.stock, cover.grain_deg)
                     for p, (first, last) in enumerate(planks):
                         shape = FormedSheet(
@@ -1154,23 +1165,6 @@ class _Build:
                             group=cover._group,
                         )
                         (moving[found[0].name] if moves else groups.setdefault(group, [])).append(volume)
-
-    def _faces(self, whole, bay) -> onp.ndarray:
-        """
-        The faces (2, 2, n, 3) of a whole cover in a bay (a `FormedSheet`), each freed of its loops at each station
-        (`_without_loops()`), before it is cut into planks: where the mid-surface has corners round a nose sharper than
-        the sheet's thickness, the inner face folds, and a plank's seam may cut the fold. Its points stay where no loop
-        is.
-        """
-        faces = onp.array(whole._sides())
-        for face in faces:
-            for j, f in enumerate(bay):
-                st = self.station(f)
-                flat = st.to_plane(face[j])
-                freed = _without_loops(flat)
-                moved = onp.any(freed != flat, axis=1)
-                face[j, moved] = st.to_3d(freed[moved])
-        return faces
 
     def _stretches(self, cover, found, bay):
         """The stretches of a cover in a bay: (name, kind "upper" / "lower" / "wrap", x0, x1, whether it moves)."""
@@ -1189,26 +1183,38 @@ class _Build:
         return [(f" {s}", s, x0, hinge, False) for s in sides] + out
 
     def _stretch(self, st, cover, kind, x0, x1, cuts):
-        """A cover's mid-surface over a stretch at a station, in the wing's axes (n, 3): the stretch of the outline moved
-        in by the covers outside it and half its own thickness, mitered at every point, so that its points match the
-        outline's."""
-        _, points, xc, _, distances, _, _ = self.inset(st, cuts, outside_of=cover)
+        """
+        A cover's mid-surface and its two faces over a stretch at a station, in the wing's axes (3, n, 3): the stretch
+        of the outline moved in by the covers outside it and half its own thickness (its inner face: the whole; its
+        outer face: none), mitered at every point, so that its points match the outline's, as the ribs' insets are. Each
+        is freed of the loop that it makes round a nose sharper than its offset (`_without_loops()`), as the ribs' insets
+        are cut where they cross.
+        """
+        _, points, xc, _, distances, edge_of, _ = self.inset(st, cuts, outside_of=cover)
+        half = _size(cover.stock, "thickness") / 2 * st.factor[edge_of]
         i_le = int(onp.argmin(xc))
         clipped = onp.clip(xc, 0.0, 1.0)  # As `_covers_edge()`
         within = (clipped >= x0 - 1e-12) & (clipped <= x1 + 1e-12)
         upper = [i for i in _Station.chain("upper", len(xc), i_le, st.closed) if within[i]]
         lower = [i for i in _Station.chain("lower", len(xc), i_le, st.closed) if within[i]]
         chain = upper + lower[1:] if kind == "wrap" else (upper if kind == "upper" else lower)
-        # Ring edge chain[k] joins chain[k] to chain[k + 1]; the ends move square to their own edges
-        middle = _offset(points[chain], distances[chain[:-1]], closed=False)
-        if x1 >= 1:  # To the trailing edge: it ends where the covers' insides meet there, at this station
-            close = self.inner_polygon(st).bounds[2] / st.chord
-            at = middle[:, 0] / st.chord  # The mid-surface's own x/c (u / c), so its end lands on the meeting point
-            if kind != "lower":  # The upper side's end comes first
-                middle[::-1] = _ended(middle[::-1], at[::-1], close)
-            if kind != "upper":
-                middle = _ended(middle, at, close)
-        return st.to_3d(_without_loops(middle))  # After the ends, so that only a fold round the nose is a loop
+        # The mid-surface, the inner face, the outer face; ring edge chain[i] joins chain[i] to chain[i + 1], and the ends
+        # move square to their own edges
+        lines = [_offset(points[chain], (distances + k * half)[chain[:-1]], closed=False) for k in (0, 1, -1)]
+        if x1 >= 1:  # To the trailing edge: the mid-surface ends where the covers' insides meet there, at this station
+            ends = [self.inner_polygon(st).bounds[2] / st.chord] * 2
+            for sign, line in zip((0, 1, -1), lines):  # The mid-surface first
+                if sign:  # The faces end where the mid-surface's end, square to it, does
+                    square = _offset(lines[0], sign * half[chain[:-1]], closed=False)
+                    ends = [square[0, 0] / st.chord, square[-1, 0] / st.chord]
+                at = line[:, 0] / st.chord  # Its own x/c (u / c)
+                if kind != "lower":  # The upper side's end comes first
+                    line[::-1] = _ended(line[::-1], at[::-1], ends[0])
+                if kind != "upper":
+                    line[:] = _ended(line, at, ends[1])
+        # After the ends, so that only a fold round the nose is a loop
+        nose = len(upper) - 1 if kind == "wrap" else None  # The leading edge's point, in the chain
+        return st.to_3d(onp.array([_without_loops(line, nose) for line in lines]))
 
     def _edge_fractions(self, forward: bool) -> onp.ndarray:
         return self._paths(1.0) if forward else self._bays()
