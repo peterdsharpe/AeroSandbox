@@ -2,6 +2,7 @@ import warnings
 from typing import Any
 
 import casadi as cas
+import numpy as onp
 import pytest
 
 import aerosandbox as asb
@@ -12,7 +13,6 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
-    _combine,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
@@ -1434,18 +1434,35 @@ def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(be
     assert sol(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-6)
 
 
-def test_combine_has_second_derivatives_where_its_values_are_tiny():
+def test_gradients_in_single_precision_with_a_joint_far_from_a_wing():
     """
-    `_combine()` divides by the sum of its values. Its second derivatives divide by the square of that sum, which
-    underflowed for a sum below 1e-154, and gave NaN; such values count as 0 there. For numbers, they count as before.
+    Where a winglet joins the wing, the tail is far from the joint: the closeness of all its strips to it underflows in
+    single precision. The mean place of its lifting line there, by that closeness, is taken by its logarithm, without a
+    floor. The lift and its gradient by the wingspan are those of double precision.
     """
-    opti = asb.Opti()
-    x = opti.variable(init_guess=1.1)
-    opti.subject_to(x == 1)
-    opti.minimize(1e170 * _combine([np.exp(-400 * x), np.exp(-450 * x)]))
-    assert opti.solve(verbose=False)(x) == pytest.approx(1)
-    values = [np.exp(-400.0), np.exp(-450.0)]
-    assert _combine(values) == (values[0] ** 2 + values[1] ** 2) / (values[0] + values[1])
+    torch = pytest.importorskip("torch")
+
+    def get_CL(span):
+        winglet = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, span / 2, 0], chord=0.25, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[0.1, span / 2, 0.2], chord=0.1, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[*make_wing_and_tail_airplane(wing_span=span).wings, winglet])
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        span = torch.tensor(2.0, dtype=dtype, requires_grad=True)
+        CL = get_CL(span)
+        (slope,) = torch.autograd.grad(CL, span)
+        results[dtype] = float(CL), float(slope)
+    assert onp.isfinite(results[torch.float32]).all()
+    assert results[torch.float32] == pytest.approx(results[torch.float64], rel=1e-4)
+    assert results[torch.float64][0] == pytest.approx(get_CL(2.0), rel=1e-12)
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
