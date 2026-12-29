@@ -1,11 +1,14 @@
 """A wing's structure as parts (`mfg.WingStructure`): insets, notches, layer schedules, formed sheets, splits, masses."""
 
+import importlib.util
+
 import numpy as onp
 import pytest
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
-from aerosandbox.manufacturing.wing_structure import _Build, _size
+from aerosandbox.manufacturing.checks import _ruled_departure
+from aerosandbox.manufacturing.wing_structure import _INSIDE, _Build, _rotation_frame, _size
 
 shapely = pytest.importorskip("shapely")
 
@@ -468,6 +471,60 @@ def test_structure_sheet_round_a_nose_sharper_than_its_offset():
         assert _worst_outside(airplane.wings[0], volume) < 1e-5, volume.name
 
 
+def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold(monkeypatch):
+    """Its inner face lies a whole thickness in (0.8 mm, over naca0004's nose radius of 0.35 mm): no loop in either
+    face, so its mesh and B-rep are valid solids (planks too: a seam at the nose), as thick as the sheet (each loop cut
+    at its crossing), and clear of the ribs, but for what the ruled face departs from their insets between the stations
+    (`_ruled_departure()`, of each cover piece and rib: for sd7037 at 0.15 m, up to 0.04 mm at the ribs between the
+    stations, none at those on them); so for sd7037, e387 and sd7003 at a chord of 0.08 m. A rib moved 0.05 mm into
+    the skin, past its departure, is found: on sd7037 at 0.15 m, and on naca2412, whose offsets never cross.
+    """
+    t = _size(THIN, "thickness")
+    cases = [("naca0004", (0.2, 0.15)), ("sd7037", (0.08, 0.056)), ("e387", (0.08, 0.056)), ("sd7003", (0.08, 0.056)),
+             ("sd7037", (0.15, 0.1)), ("naca2412", (0.2, 0.15))]  # fmt: skip
+    for airfoil, chords in cases:
+        wing = _wing(asb.Airfoil(airfoil), chords=chords)
+        wing.parts = [mfg.WingStructure(items=[mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Skin(THIN, chord=(0, 0.3))])]
+        airplane = asb.Airplane(parts=[wing])
+        covers = [v for v in airplane.volumes[::2] if v.group == "skin"]
+        assert covers
+        for volume in covers:
+            for inner, outer in zip(*volume._get_shape()._sides()):  # At each station, in its plane
+                center = inner.mean(axis=0)
+                axes = onp.linalg.svd(onp.concatenate([inner, outer]) - center)[2][:2].T
+                inner, outer = (shapely.LineString((p - center) @ axes) for p in (inner, outer))
+                assert inner.is_simple and outer.is_simple, volume.name
+                thickness = [outer.distance(shapely.Point(p)) for p in inner.coords[1:-1]]  # Ends and seams: mitered
+                assert t - _INSIDE <= min(thickness) and max(thickness) <= t + _INSIDE, (airfoil, volume.name)  # To 0.01 mm
+            if importlib.util.find_spec("cadquery") is not None:
+                assert volume._get_shape()._solid().isValid(), volume.name
+        if all(importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")):
+            assert list(mfg.check(airplane)) == [], (airfoil, chords)
+            structure = next(p for p in airplane._placed().parts if hasattr(p, "_placed_volumes"))
+            departures = _ruled_departure(structure)  # [m], by (cover, rib), of the ribs between the stations
+            assert {r for _, r in departures} == {2, 3}
+            if airfoil == "naca2412":
+                assert set(departures.values()) == {0.0}
+            if airfoil == "naca2412" or chords[0] == 0.15:  # A rib moved 0.05 mm up into the skin, past its departure
+                departure = max(d for (_, r), d in departures.items() if r == 2)
+                assert (departure > 0.01e-3) == (airfoil == "sd7037"), departure
+                made = _Build._rib_volume
+
+                def forward(self, st, piece, item, name):
+                    volume = made(self, st, piece, item, name)
+                    if name != "rib 2":
+                        return volume
+                    axes = onp.stack([st.axes[:, 0], st.axes[:, 2], -st.axes[:, 1]], axis=1)
+                    frame = _rotation_frame(st.origin + (departure + 0.05e-3) * st.axes[:, 2], axes)
+                    return asb.Volume(name=name, shape=volume.shape, stock=volume.stock, group="rib", frame=frame)
+
+                monkeypatch.setattr(_Build, "_rib_volume", forward)
+                wing.parts = [mfg.WingStructure(items=list(wing.parts[0].items))]
+                found = [f for f in mfg.check(asb.Airplane(parts=[wing])) if f.check == "interference"]
+                assert found and all("rib 2" in f.part for f in found)
+                monkeypatch.undo()
+
+
 def test_structure_full_skin_ends_where_its_stations_covers_meet():
     """On a tapered wing, each station's skin ends at that station's meeting point, not at the narrowest's."""
     wing = _wing(asb.Airfoil("naca2412"), chords=(0.25, 0.12))
@@ -606,6 +663,45 @@ def test_structure_planks_meet_on_one_mitered_face():
     assert seam[0] == pytest.approx(onp.linalg.norm(first.sections[1, -1] - first.sections[0, -1]), rel=1e-12)
 
 
+def test_structure_webs_wider_than_their_sheet_in_pieces():
+    """A web's piece between ribs 150 mm apart, its grain across the span, comes in 3 even pieces from 3 in sheets
+    (74.2 mm each, less the margins), edge-glued in a shared plane: they nest, and weigh what the whole does."""
+
+    def webs(stock, grain_deg=90.0):
+        structure = mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 6), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON)]), mfg.ShearWeb(stock, grain_deg=grain_deg),
+        ])  # fmt: skip
+        wing = _wing(asb.Airfoil("sd7037"), chords=(0.2, 0.12), span=0.75)
+        wing.parts = [structure]
+        return [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "shear_web"]
+
+    wide = mfg.Stock("balsa 1/32, wide", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.5), grain="length")
+    whole, pieces = webs(wide), webs(THIN)
+    assert len(whole) == 2 * 5 and len(pieces) == 2 * 5 * 3
+    names = [v.name for v in pieces[::2]]
+    assert names[:4] == [f"shear web 1.1 piece {p}" for p in (1, 2, 3)] + ["shear web 1.2 piece 1"]
+    for sheet in mfg.nest(pieces, THIN):  # Across a sheet, with its grain along the sheet's
+        for part in sheet.parts:
+            assert onp.ptp(part.outline[:, 1]) <= 0.0762 - 2e-3 + 1e-12
+    first = [v.shape for v in pieces[::2][:3]]
+    for a, b in zip(first[:-1], first[1:]):  # Each joint one line, in one plane, and one face
+        assert onp.array_equal(a.sections[1], b.sections[0]) and onp.array_equal(a.normals[1], b.normals[0])
+        assert onp.allclose(a._sides()[:, 1], b._sides()[:, 0], rtol=0, atol=1e-15)
+    # The same ruled surface: a bay's quad, slightly twisted (the caps follow the tapered covers), in finer triangles
+    assert sum(s.surface_area() for s in first) == pytest.approx(whole[0].shape.surface_area(), rel=1e-8)
+    mass = sum(v.mass_properties().mass for v in pieces)
+    assert mass == pytest.approx(sum(v.mass_properties().mass for v in whole), rel=1e-8)
+    # Its grain along the span, and taller than a 10 mm sheet: no cut along the span helps, so one piece per bay
+    narrow = mfg.Stock("narrow", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.01), grain="length")
+    assert len(webs(narrow, grain_deg=0.0)) == 2 * 5
+    # At 45 degrees on a 12 mm sheet: a bay too tall for it stays one piece, the others in as many as fit, each fitting
+    narrow = mfg.Stock("narrow", "sheet", THIN.density, thickness=THIN.thickness, sold_as=(1.0, 0.012), grain="length")
+    slanted = webs(narrow, grain_deg=45.0)
+    split = [v for v in slanted if " piece " in v.name]
+    assert len({v.name.split(" piece ")[0] for v in slanted}) == 5 and 0 < len(split) < len(slanted)
+    mfg.nest(split, narrow)
+
+
 def test_structure_root_rib_of_halves_that_meet_stays_off_its_mirror_image():
     """With dihedral, the root rib's outer face lies on the plane of symmetry, never across it."""
     for airfoil, dihedral in [(HEXAGON, 0.05), (asb.Airfoil("sd7037"), 0.04)]:
@@ -676,28 +772,113 @@ STOCK_ENDS_CASES = ["V-tail", "polyhedral", "winglet", "ribs at 5 degrees"]
 def test_structure_stock_ends_on_the_end_planes(case):
     """
     Caps, webs, edge stock and spars, cut at their bays' end planes, never cross the plane of symmetry into their mirror
-    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m; but where
-    a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink), by up to its slant (`_slant()`),
-    the known limit until its slanted slice is fitted.
+    images (with square ends, a V-tail's leading edge did by 1.26 mm), and lie inside the surface to 1e-5 m, also
+    where a piece meets its end plane at a large angle (a V-tail's root, a winglet's kink): each is fitted by its
+    slanted slice there (with its square section fitted instead, the V-tail's trailing edge reached 0.28 mm out).
     """
-    from aerosandbox.manufacturing.wing_structure import _slant
-
     airplane = _stock_ends_case(case)
     placed = airplane.wings[0]
     kinds = ("spar_cap", "shear_web", "leading_edge", "trailing_edge", "spar")
     volumes = [v for v in airplane.volumes if v.group in kinds]
     assert {v.group for v in volumes} == set(kinds)
-    slanted = []
     for volume in volumes:
-        outside = _worst_outside(placed, volume)
-        if case in ("V-tail", "winglet") and volume.group != "shear_web":
-            assert outside <= 1e-5 + _slant(volume.shape, str(volume.group)), volume.name
-            slanted.append(outside)
-        else:
-            assert outside <= 1e-5, volume.name
+        assert _worst_outside(placed, volume) <= 1e-5, volume.name
         y = volume.mesh()[0][:, 1]
         assert (y.max() <= 1e-12) if volume._mirrored else (y.min() >= -1e-12), volume.name
-    assert not slanted or max(slanted) > 1e-4  # Today's limit (0.1 to 0.5 mm): a fit of the slanted slice shows here
+
+
+@pytest.mark.parametrize("case", ["V-tail 60", "twist 5 over 50 mm"])
+def test_structure_cap_layers_stack_face_on_face(case):
+    """
+    A layer ending at 0.6 takes the height direction of the one below it, so their faces are parallel and it lies on
+    it across its width at both ends (with its own ends' normals, it was rolled 3.7 degrees on a V-tail at 60
+    degrees, one edge 0.2 mm off).
+    """
+    if case == "V-tail 60":
+        foil, xsecs, twists = asb.Airfoil("naca0010"), [([0, 0, 0], 0.16), ([0.06, 0.15, 0.3 * onp.sin(onp.radians(60))], 0.12)], (0, 0)
+    else:
+        foil, xsecs, twists = asb.Airfoil("naca2412"), [([0, 0, 0], 0.2), ([0, 0.05, 0], 0.2)], (0, 5)
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=foil) for (xyz, chord), twist in zip(xsecs, twists)
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        (second,) = [v.shape for v in caps if f"{side} layer 2." in v.name]
+        _, up, _ = first._frames()[0][2]
+        across2, up2, _ = second._frames()[0][2]
+        assert abs(float(up @ up2)) == pytest.approx(1, abs=1e-12)  # Parallel faces
+        w, t = second.section
+        face = first.path[0] + up * first.section[1] / 2  # Layer 1's inner face
+        corners = [p + across2 * x - up2 * t / 2 for p in second.path for x in (-w / 2, w / 2)]
+        assert [float((c - face) @ up) for c in corners] == pytest.approx([0.0] * 4, abs=1e-8)  # On it, edge to edge
+
+
+@pytest.mark.parametrize("dihedral", [45, 60])
+def test_structure_rods_of_a_cap_lie_side_by_side(dihedral):
+    """
+    A cap's further rods lie along the first rod's pieces, in their frames: parallel to it, their axes one diameter
+    apart, touching and not overlapping (each fitted along its own direction, neighbors overlapped by 20.8 um on a
+    V-tail at 45 degrees).
+    """
+    rod = mfg.STOCKS["carbon rod 2 mm"]
+    d = _size(rod, "diameter")
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(rod), mfg.Layer(rod, ends_at=0.6), mfg.Layer(rod, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    tip = [0.06, 0.3 * onp.cos(onp.radians(dihedral)), 0.3 * onp.sin(onp.radians(dihedral))]
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=asb.Airfoil("naca0012")) for xyz, chord in [([0, 0, 0], 0.16), (tip, 0.12)]
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        _, _, along = first._frames()[0][2]
+        for k in (2, 3):  # Aft of it, and forward
+            (rod_k,) = [v.shape for v in caps if f"{side} layer {k}." in v.name]
+            assert float(along @ rod_k._frames()[0][2][2]) == pytest.approx(1, abs=1e-12)
+            for p in rod_k.path:
+                offset = (p - first.path[0]) - ((p - first.path[0]) @ along) * along
+                assert onp.linalg.norm(offset) == pytest.approx(d, abs=1e-8)  # Touching, not overlapping
+
+
+def test_structure_fit_of_slanted_slices_settles_in_few_rounds(monkeypatch):
+    """
+    Each piece's centers are a fixed point of fitting them to its slices, which contracts by about size / (length
+    cos^2): on a V-tail at 35 degrees and a winglet, it settles to 1e-9 m within 5 rounds (with 1 round, it raises).
+    A straight, unswept wing's pieces are square to their planes, and keep the square fit, bit for bit.
+    """
+    from aerosandbox.manufacturing import wing_structure as ws
+
+    for case in ("V-tail", "winglet"):
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 5)
+        assert _stock_ends_case(case).volumes
+        monkeypatch.setattr(ws, "_SLICE_ROUNDS", 1)
+        with pytest.raises(RuntimeError, match="did not settle"):
+            _stock_ends_case(case).volumes
+    monkeypatch.undo()
+
+    def straight():
+        wing = _wing(asb.Airfoil("naca2412"))
+        wing.parts = [mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+            mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE),
+        ])]  # fmt: skip
+        return [(v.name, v.mesh()[0]) for v in asb.Airplane(parts=[wing]).volumes]
+
+    fitted = straight()
+    monkeypatch.setattr(_Build, "_fitted", lambda self, fractions, ups, place: onp.array(
+        [self.station(f).to_3d(place(self.station(f), f, None)) for f in fractions]
+    ))  # fmt: skip
+    square = straight()
+    assert [name for name, _ in fitted] == [name for name, _ in square]
+    assert all(onp.array_equal(a, b) for (_, a), (_, b) in zip(fitted, square))
 
 
 @pytest.mark.parametrize("case", STOCK_ENDS_CASES)
@@ -713,10 +894,12 @@ def test_structure_web_joints_lie_in_their_ribs_mid_planes(case):
     for f in build._paths(1.0, build._stack_ends()):  # The end planes, kinks, and where the caps' layers end
         planes.append((build.station(f).origin, build.station(f).normal))
     webs = [v for v in airplane.volumes if v.group == "shear_web" and not v._mirrored]
+    bays: dict = {}  # A bay's pieces (a web wider than its sheet comes in pieces, joined in planes of their own)
     for web in webs:
-        points = web.mesh()[0]
-        for ring in (points[:4], points[4:]):  # Each end's two faces, at its two points
-            assert min(onp.max(onp.abs((ring - p) @ n)) for p, n in planes) <= 1e-9, web.name
+        bays.setdefault(web.name.split(" piece ")[0], []).append(web.mesh()[0])
+    for name, pieces in bays.items():
+        for ring in (pieces[0][:4], pieces[-1][4:]):  # Each end's two faces, at its two points
+            assert min(onp.max(onp.abs((ring - p) @ n)) for p, n in planes) <= 1e-9, name
 @pytest.mark.parametrize("case", ["swept 15", "swept 30", "V-tail"])
 def test_structure_ribs_clear_their_stock_at_an_angle(case):
     """
@@ -777,7 +960,7 @@ def test_structure_stations_that_differ_by_rounding_are_one():
         mfg.ShearWeb(THIN),
     ])]  # fmt: skip
     webs = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "shear_web" and not v._mirrored]
-    assert len(webs) == 5
+    assert len({v.name.split(" piece ")[0] for v in webs}) == 5  # Bays (each in pieces that fit a 3 in sheet)
     for web in webs:
         assert onp.all(onp.isfinite(web.mesh()[0])) and web.shape.surface_area() > 1e-4
 

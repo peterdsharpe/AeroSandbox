@@ -237,8 +237,34 @@ def test_nest_turns_a_part_by_90_degrees_only_without_grain():
     with pytest.raises(ValueError, match=r"'strip' is 250\.0 x 20\.0 mm.*100\.0 x 300\.0 mm"):
         mfg.nest([strip], grained)
     with pytest.raises(ValueError, match="sold in sheets"):
-        mfg.nest([strip], mfg.STOCKS["carbon rod 1 mm"])
-    assert mfg.nest([strip], BALSA) == []  # No parts of that stock
+        mfg.nest([strip], mfg.STOCKS["EPS foam 20 kg/m^3"])  # In blocks
+    assert mfg.nest([strip], BALSA) == [] == mfg.nest([strip], mfg.STOCKS["carbon rod 1 mm"])  # No parts of that stock
+
+
+def test_nest_strips_end_to_end_on_lengths_as_sold():
+    """Pieces of a strip sold in 1 m lengths go end to end, a gap apart, the longest first, each on the first length
+    where it fits; a cut end takes its reach more; a piece longer than a length raises."""
+    carbon = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
+
+    def piece(name, length, end_normal=None):
+        strip = asb.Sweep((3e-3, 0.3e-3), [[0, 0, 0], [0, length, 0]], end_normal=end_normal)
+        return asb.Volume(name=name, stock=carbon, shape=strip)
+
+    cut = [1.0, 1.0, 0.0]  # 45 degrees across the strip's width: 1.5 mm more
+    volumes = [piece("a", 0.3), piece("b", 0.6), piece("c", 0.5, end_normal=cut), piece("d", 0.3), piece("rib", 0.1)]
+    volumes[-1].stock = BALSA
+    lengths = mfg.nest(volumes, carbon, gap=GAP)
+    assert len(lengths) == 2  # The number to buy
+    assert [[p.name for p in s.parts] for s in lengths] == [["b", "a"], ["c", "d"]]
+    for sheet in lengths:
+        assert sheet.size == (1.0, 3e-3)
+        ends = [(p.outline[:, 0].min(), p.outline[:, 0].max()) for p in sheet.parts]
+        assert ends[0][0] == 0 and ends[-1][1] <= 1.0
+        assert all(b[0] - a[1] == pytest.approx(GAP, abs=1e-15) for a, b in zip(ends[:-1], ends[1:]))
+        assert all(onp.ptp(p.outline[:, 1]) == pytest.approx(3e-3) for p in sheet.parts)
+    assert onp.ptp(lengths[1].parts[0].outline[:, 0]) == pytest.approx(0.5 + 1.5e-3, rel=1e-12)
+    with pytest.raises(ValueError, match=r"'long' takes 1200\.0 mm of 'carbon strip 0\.3 x 3 mm', .* 1000\.0 mm"):
+        mfg.nest([piece("long", 1.2)], carbon)
 
 
 def test_nest_needs_numbers():
