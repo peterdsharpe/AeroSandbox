@@ -691,6 +691,37 @@ def test_structure_stock_ends_on_the_end_planes(case):
         assert (y.max() <= 1e-12) if volume._mirrored else (y.min() >= -1e-12), volume.name
 
 
+@pytest.mark.parametrize("case", ["V-tail 60", "twist 5 over 50 mm"])
+def test_structure_cap_layers_stack_face_on_face(case):
+    """
+    A layer ending at 0.6 takes the height direction of the one below it, so their faces are parallel and it lies on
+    it across its width at both ends (with its own ends' normals, it was rolled 3.7 degrees on a V-tail at 60
+    degrees, one edge 0.2 mm off).
+    """
+    if case == "V-tail 60":
+        foil, xsecs, twists = asb.Airfoil("naca0010"), [([0, 0, 0], 0.16), ([0.06, 0.15, 0.3 * onp.sin(onp.radians(60))], 0.12)], (0, 0)
+    else:
+        foil, xsecs, twists = asb.Airfoil("naca2412"), [([0, 0, 0], 0.2), ([0, 0.05, 0], 0.2)], (0, 5)
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA), mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]),
+        mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=foil) for (xyz, chord), twist in zip(xsecs, twists)
+    ])  # fmt: skip
+    caps = [v for v in asb.Airplane(parts=[wing]).volumes if v.group == "spar_cap" and not v._mirrored]
+    for side in ("upper", "lower"):
+        (first,) = [v.shape for v in caps if f"{side} layer 1." in v.name]
+        (second,) = [v.shape for v in caps if f"{side} layer 2." in v.name]
+        _, up, _ = first._frames()[0][2]
+        across2, up2, _ = second._frames()[0][2]
+        assert abs(float(up @ up2)) == pytest.approx(1, abs=1e-12)  # Parallel faces
+        w, t = second.section
+        face = first.path[0] + up * first.section[1] / 2  # Layer 1's inner face
+        corners = [p + across2 * x - up2 * t / 2 for p in second.path for x in (-w / 2, w / 2)]
+        assert [float((c - face) @ up) for c in corners] == pytest.approx([0.0] * 4, abs=1e-8)  # On it, edge to edge
+
+
 def test_structure_fit_of_slanted_slices_settles_in_few_rounds(monkeypatch):
     """
     Each piece's centers are a fixed point of fitting them to its slices, which contracts by about size / (length

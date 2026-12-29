@@ -829,6 +829,11 @@ class _Build:
         return point + normal * (height if abs(reach - height) * onp.linalg.norm(normal) <= _SLICE_TOLERANCE else reach)
 
     @staticmethod
+    def _below_up(pieces, start: float, end: float) -> onp.ndarray:
+        """The height direction of the piece of `pieces` (from, to, `Sweep`) under the bay from `start` to `end`."""
+        return next(shape._frames()[0][2][1] for a, b, shape in pieces if a <= start and end <= b)
+
+    @staticmethod
     def _faces(pieces, span_fraction: float, height: float) -> list:
         """The planes (a point, the normal, and the piece's direction) `height` along the height of each of the `pieces`
         (from, to, `Sweep`) that reach this span fraction, from its path."""
@@ -888,23 +893,26 @@ class _Build:
                 for k, layer in enumerate(cap.layers):
                     fractions = self._paths(layer.ends_at)
                     normals = [self.station(f).direction_3d(self.on_cover(self.station(f), side, cap.x_over_c)[2]) for f in fractions]
+                    # Each bay's height: the covers' normals, or a strip on another, that one's (so their faces are parallel)
+                    ups = self._bay_ups(normals) if under is None else [self._below_up(under[0], a, b) for a, b in zip(fractions[:-1], fractions[1:])]
                     if cap._rods():  # The layer's center from the point on the cap's place, along its slice's axes
                         d, slot = _size(layer.stock, "diameter"), cap._slots()[k]
                         layout = lambda point, across, up, d=d, slot=slot: point + across * slot * d + up * d / 2
                     else:  # Square: stacked by thickness; fitted: on the layer below's pieces (`_on_layer()`)
                         height = below + _size(layer.stock, "thickness") / 2
                         layout = lambda point, across, up, height=height: point + up * height
-                    place = lambda st, f, slices, side=side, cap=cap, layout=layout, under=under, layer=layer: self._cap_center(
-                        st, side, cap, f, slices, layout, under, _size(layer.stock, "thickness") / 2
+                    half = 0.0 if cap._rods() else _size(layer.stock, "thickness") / 2  # Used only on a strip below
+                    place = lambda st, f, slices, side=side, cap=cap, layout=layout, under=under, half=half: self._cap_center(
+                        st, side, cap, f, slices, layout, under, half
                     )
-                    centers = self._fitted(fractions, normals, place)
+                    centers = self._fitted(fractions, ups, place)
                     if cap._rods():
                         section = _size(layer.stock, "diameter")
                     else:
                         section = (cap.width if cap.width is not None else _size(layer.stock, "width"), _size(layer.stock, "thickness"))
                         below += _size(layer.stock, "thickness")
                     ends = [self.station(f).normal for f in fractions]
-                    shapes = self._straight_pieces(section, centers, normals, ends)
+                    shapes = self._straight_pieces(section, centers, ups, ends)
                     spans = [(fractions[j], fractions[j + 1]) for j in range(len(centers) - 1) if onp.any(centers[j + 1] != centers[j])]
                     self._layers[id(cap), side, k] = [(*span, shape) for span, shape in zip(spans, shapes)]
                     if not cap._rods():
@@ -941,13 +949,14 @@ class _Build:
 
     def _fitted(self, fractions, ups, place) -> onp.ndarray:
         """
-        The centers (k, 3) of a chain of straight pieces through the stations at `fractions`, each piece's height along
-        the mean of its ends' `ups` (as `_straight_pieces()`): each center is `place(station, fraction, slices)` (u, v),
+        The centers (k, 3) of a chain of straight pieces through the stations at `fractions`, piece j's height along
+        `ups[j]` (as `_straight_pieces()`): each center is `place(station, fraction, slices)` (u, v),
         fitted to the slices (`_slice()`) of the pieces that end there. As a slice depends on its piece's direction,
         and that on the centers, a fixed point: from the fit as if the planes cut the pieces square (slices None), each
         round fits the centers to the slices of the pieces between the last round's; the centers are accepted when a
         round moves none by more than `_SLICE_TOLERANCE` (so pieces square to their planes keep the square fit), in at
-        most `_SLICE_ROUNDS` rounds, else it raises.
+        most `_SLICE_ROUNDS` rounds, else it raises (each round contracts the moves by about size / (length cos^2): at
+        most 0.05 measured, and 6 rounds at most, at a winglet's 90-degree kink; 10 leaves room for that).
         """
         stations = [self.station(f) for f in fractions]
         centers = onp.array([st.to_3d(place(st, f, None)) for st, f in zip(stations, fractions)])
@@ -959,7 +968,7 @@ class _Build:
                 if length == 0:  # No piece (as `_straight_pieces()`)
                     continue
                 for i in (j, j + 1):
-                    slices[i].append(_slice(stations[i], along / length, (ups[j] + ups[j + 1]) / 2))
+                    slices[i].append(_slice(stations[i], along / length, ups[j]))
             new = onp.array([st.to_3d(place(st, f, s or None)) for st, f, s in zip(stations, fractions, slices)])
             if onp.max(onp.linalg.norm(new - centers, axis=1)) <= _SLICE_TOLERANCE:
                 return centers
@@ -970,14 +979,19 @@ class _Build:
         )
 
     @staticmethod
+    def _bay_ups(ups) -> list:
+        """Each bay's height direction: the mean of its two stations' `ups`."""
+        return [(ups[j] + ups[j + 1]) / 2 for j in range(len(ups) - 1)]
+
+    @staticmethod
     def _straight_pieces(section, centers, ups, ends) -> list:
-        """A `Sweep` from each center to the next, its height along the mean of the two `ups` (a `Sweep` keeps one
-        direction of its height, so that a piece per bay follows the wing's dihedral and twist from bay to bay), cut at
-        each end by the plane of the normal `ends` there (the bay's end planes, on which the centers lie)."""
+        """A `Sweep` from each center to the next, piece j's height along `ups[j]` (a `Sweep` keeps one direction of
+        its height, so that a piece per bay follows the wing's dihedral and twist from bay to bay), cut at each end by
+        the plane of the normal `ends` there (the bay's end planes, on which the centers lie)."""
         from aerosandbox.geometry.part_shapes import Sweep
 
         return [
-            Sweep(section=section, path=onp.array(centers[j : j + 2]), up=(ups[j] + ups[j + 1]) / 2, start_normal=ends[j], end_normal=ends[j + 1])
+            Sweep(section=section, path=onp.array(centers[j : j + 2]), up=ups[j], start_normal=ends[j], end_normal=ends[j + 1])
             for j in range(len(centers) - 1)
             if onp.any(centers[j + 1] != centers[j])
         ]  # fmt: skip
@@ -1111,7 +1125,7 @@ class _Build:
         if key not in self._centers:
             w, h = _size(item.stock, "width"), _size(item.stock, "thickness")
             fractions = self._edge_fractions(forward)
-            ups = [self.station(f).direction_3d([0.0, 1.0]) for f in fractions]
+            ups = self._bay_ups([self.station(f).direction_3d([0.0, 1.0]) for f in fractions])
             self._centers[key] = self._fitted(fractions, ups, lambda st, f, slices: self._fit(st, w, h, forward, slices))
         return self._centers[key]
 
@@ -1121,12 +1135,12 @@ class _Build:
             for item in items:
                 fractions = self._edge_fractions(forward)
                 centers = self._edge_centers(item, forward)
-                ups = [self.station(f).direction_3d([0.0, 1.0]) for f in fractions]
+                ups = self._bay_ups([self.station(f).direction_3d([0.0, 1.0]) for f in fractions])
                 ends = [self.station(f).normal for f in fractions]
                 section = (_size(item.stock, "width"), _size(item.stock, "thickness"))
                 for j, (a, b) in enumerate(zip(fractions[:-1], fractions[1:])):
                     found = None if forward else self._split_at((a + b) / 2, True)
-                    shape = self._straight_pieces(section, centers[j : j + 2], ups[j : j + 2], ends[j : j + 2])[0]
+                    shape = self._straight_pieces(section, centers[j : j + 2], ups[j : j + 1], ends[j : j + 2])[0]
                     volume = self.Volume(
                         name=(f"{found[0].name} " if found else "") + f"{name} {j + 1}", shape=shape, stock=item.stock, group=group
                     )

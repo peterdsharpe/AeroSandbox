@@ -252,15 +252,17 @@ def _slanted(case: str) -> asb.Airplane:
     if case.startswith("glider"):
         return _glider(sweep_deg=float(case.split()[-1]))
     foil = asb.Airfoil("naca2412")
-    cap = mfg.SparCap(0.3, [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)], width=0.02 if case == "swept 40" else None)
+    strip = mfg.STOCKS["carbon rod 2 mm"] if case == "rods V-tail 45" else CARBON  # Rods side by side, or strips stacked
+    cap = mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=0.6)], width=0.02 if case == "swept 40" else None)
     items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), cap, mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)),
              mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE)]  # fmt: skip
     twists = [0.0, 0.0, 0.0]
     if case == "swept 40":  # With a cap 20 mm wide
         xsecs = [([0, 0, 0], 0.3), ([0.6 * onp.tan(onp.radians(40)), 0.6, 0.0], 0.18)]
-    elif case == "V-tail 35":
-        foil = asb.Airfoil("naca0010")
-        xsecs = [([0, 0, 0], 0.16), ([0.06, 0.3 * onp.cos(onp.radians(35)), 0.3 * onp.sin(onp.radians(35))], 0.12)]
+    elif case.startswith("V-tail") or case == "rods V-tail 45":
+        dihedral = onp.radians(float(case.split()[-1]))
+        foil = asb.Airfoil("naca0010" if case == "V-tail 35" else "naca0012")
+        xsecs = [([0, 0, 0], 0.16), ([0.06, 0.3 * onp.cos(dihedral), 0.3 * onp.sin(dihedral)], 0.12)]
     elif case == "winglet":
         xsecs = [([0, 0, 0], 0.2), ([0.03, 0.5, 0.02], 0.16), ([0.09, 0.52, 0.12], 0.12)]
     else:  # The drawing sheets' glider: tapered, twisted, with dihedral, its cap on the D-box's end, and jig tabs
@@ -273,7 +275,7 @@ def _slanted(case: str) -> asb.Airplane:
     return asb.Airplane(parts=[wing])
 
 
-@pytest.mark.parametrize("case", ["glider swept 15", "glider swept 30", "swept 40", "V-tail 35", "winglet", "sheets glider"])
+@pytest.mark.parametrize("case", ["glider swept 15", "glider swept 30", "swept 40", "V-tail 35", "rods V-tail 45", "winglet", "sheets glider"])
 def test_check_finds_no_slanted_piece_out_of_the_skin_but_a_moved_one(case):
     """
     Caps and edge stock are fitted by their slanted slices, so none reaches out of the skin, with no allowance for
