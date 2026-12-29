@@ -203,10 +203,6 @@ class _Curvatures(NamedTuple):
 
     D2: onp.ndarray
 
-    @property
-    def nbytes(self) -> int:
-        return self.D2.nbytes
-
     def hessian(self, g: onp.ndarray) -> onp.ndarray:
         """The Hessian [row, active input, active input] of the sum of g [row, 1] times the factors."""
         return self.D2[..., 0] * g[:, 0, None, None]
