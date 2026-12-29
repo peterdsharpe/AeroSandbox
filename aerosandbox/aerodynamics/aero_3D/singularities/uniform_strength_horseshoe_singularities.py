@@ -33,6 +33,20 @@ def _smooth_step(q: Vectorizable) -> Vectorizable:
     )
 
 
+def _log_smooth_step(q: Vectorizable) -> Vectorizable:
+    """
+    Return the logarithm of `_smooth_step()`, -inf where that is 0: -1 / q - log(exp(-1 / q) + exp(-1 / (1 - q))). The
+    sum in the logarithm is at least 2 / e^2, so its derivatives stay finite where the step is tiny, and its square
+    underflows.
+    """
+    inside = (q > _EDGE) & (q < 1 - _EDGE)
+    q_inside = np.where(inside, q, 0.5)
+    lower, upper = -1 / q_inside, -1 / (1 - q_inside)
+    return np.where(
+        inside, lower - np.log(np.exp(lower) + np.exp(upper)), np.where(q > 0.5, 0, -np.inf)
+    )
+
+
 def _get_solid_core_factor(
     distance_squared: Vectorizable,
     radius: Vectorizable | tuple[Vectorizable, ...],
@@ -57,7 +71,7 @@ def _get_solid_core_factor(
     `_times_solid_core_factor()`). In an optimization, it is one block with exact derivatives, see `_SolidCore`.
     """
     radii = radius if isinstance(radius, tuple) else (radius,)
-    scales = [1 / r**2 for r in radii]
+    scales = [_get_scale(r) for r in radii]
     if not np.is_number([distance_squared, *scales]):
         if np.library_of([distance_squared, *scales]) == "unsolved":
             return _get_factor_of_unknowns(distance_squared, scales)
@@ -88,6 +102,17 @@ def _get_solid_core_factor(
 
 
 _NO_CORE = 1.0
+
+
+def _get_scale(radius: Vectorizable) -> Vectorizable:
+    """
+    Return 1 / radius^2, which is 0 for an infinite radius. With derivatives, the radius is swapped for 1 there first,
+    as the derivatives of the square, 2 * radius, would be infinite, and times those of 1 / x, 0, give NaN.
+    """
+    if np.is_number(radius):
+        return 1 / radius**2
+    is_finite = radius < np.inf
+    return np.where(is_finite, 1 / np.where(is_finite, radius, 1) ** 2, 0)
 
 
 def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -> Vectorizable:

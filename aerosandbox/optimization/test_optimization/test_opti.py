@@ -664,6 +664,15 @@ def test_variables_of_another_opti():
     with pytest.raises(ValueError, match=r"variables of an `Opti` that no longer exists: .*`sol\(airplane\)`"):
         opti.solve(verbose=False)
 
+    # Parameters are named as such
+    other = asb.Opti()
+    p, y = other.parameter(value=2), other.variable(init_guess=1)
+    for objective, kind in [(p**2, "parameters"), ((p * y) ** 2, "variables and parameters")]:
+        opti = asb.Opti()
+        opti.minimize(objective)
+        with pytest.raises(ValueError, match=rf"depends on {kind} of another `Opti`: "):
+            opti.solve(verbose=False)
+
 
 ### `Opti.solve()`
 

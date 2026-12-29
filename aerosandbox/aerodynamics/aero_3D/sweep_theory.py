@@ -2,7 +2,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
-    _smooth_step,
+    _log_smooth_step,
 )
 from aerosandbox.geometry import ControlSurface
 from aerosandbox.numpy.typing import Vectorizable
@@ -28,19 +28,40 @@ def _unite(values) -> Vectorizable:
     return 1 - product
 
 
-def _combine(values, squares=None) -> Vectorizable:
+def _combine(values) -> Vectorizable:
     """
     Combine numbers from 0 to 1 that say the same thing, seen twice, such as how close a fin at the root is to each half of
     a symmetric wing, or a joint seen from both wings, into one: the sum of their squares over their sum (a Lehmer mean).
     Where one is much larger than the others, it is about that one, as their maximum is; where several are equal, it is
     exactly their value, so that a wing drawn as two halves gives what the whole one gives; zeros do not count. Unlike the
-    maximum, it is smooth where two of them cross. With `squares`, the values are sums of numbers, and `squares` the sums
-    of their squares.
+    maximum, it is smooth where two of them cross.
+
+    Its second derivatives are about 1 / (their sum), and overflow where all are below about 1e-154; for such values,
+    use `_combine_logarithms()`.
     """
     values = list(values)
     total = sum(values)
-    total_of_squares = sum(squares) if squares is not None else sum(value**2 for value in values)
+    total_of_squares = sum(value**2 for value in values)
     return np.where(total > 0, total_of_squares / np.where(total > 0, total, 1), 0)
+
+
+def _combine_logarithms(logarithms) -> Vectorizable:
+    """
+    The `_combine()` of all entries of these arrays together, given by their logarithms (-inf for 0): exp(s) times the
+    sum of exp(2 (l - s)) over that of exp(l - s), with s the largest logarithm. That is the same for any s, so a hard
+    maximum is smooth there; both sums are then at least 1, so that the derivatives stay finite where all values are
+    tiny, and their squares underflow. Where all are 0, so is the result.
+    """
+    logarithms = list(logarithms)
+    shift = np.max(logarithms[0])
+    for array in logarithms[1:]:
+        shift = np.fmax(shift, np.max(array))
+    total = sum(np.sum(_shifted_exp(array, shift)) for array in logarithms)
+    total_of_squares = sum(np.sum(_shifted_exp(2 * array, 2 * shift)) for array in logarithms)
+    is_any = total > 0
+    return np.where(
+        is_any, np.exp(np.where(is_any, shift, 0)) * total_of_squares / np.where(is_any, total, 1), 0
+    )
 
 
 def _shifted_exp(logarithms: Vectorizable, shift: Vectorizable) -> Vectorizable:
@@ -288,15 +309,15 @@ def _find_nearby_parts_of_lifting_lines(
         # point toward both of its ends, each by the part of the strip on that side: so for a strip that ends at the joint,
         # the cosine is exact, and the side of no length has none, without dividing by its length.
         span_lengths = (spans[:, 1] ** 2 + spans[:, 2] ** 2) ** 0.5
-        steps = []
+        log_steps = []  # Far from the joint, the steps are tiny, and their squares underflow
         for vertices in (left_vortex_vertices, right_vortex_vertices):
             dy, dz = [vertices[:, k] - closest_points[:, k] for k in (1, 2)]
             cosines = (dy * direction[0] + dz * direction[1]) / span_lengths
-            steps.append(_smooth_step(2 * closeness * cosines))
+            log_steps.append(_log_smooth_step(2 * closeness * cosines))
         has_offset = sum(
-            (wing_indices == i) * _combine([np.sum(step * (wing_indices == i)) for step in steps], squares)
+            (wing_indices == i)
+            * _combine_logarithms(np.where(wing_indices == i, log_step, -np.inf) for log_step in log_steps)
             for i in others
-            for squares in [[np.sum(step**2 * (wing_indices == i)) for step in steps]]
         )
 
         def pair(quantity):

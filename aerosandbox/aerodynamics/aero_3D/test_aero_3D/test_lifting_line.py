@@ -12,7 +12,13 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
 )
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _log_smooth_step,
+    _smooth_step,
+)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _combine,
+    _combine_logarithms,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
@@ -1463,6 +1469,55 @@ def test_gradients_in_single_precision_with_a_joint_far_from_a_wing():
     assert onp.isfinite(results[torch.float32]).all()
     assert results[torch.float32] == pytest.approx(results[torch.float64], rel=1e-4)
     assert results[torch.float64][0] == pytest.approx(get_CL(2.0), rel=1e-12)
+
+
+def test_second_derivatives_with_two_wings_in_pytorch():
+    """
+    The bound vortices of another wing have no core at the strip's edges: an infinite radius, whose 1 / radius^2 made
+    PyTorch's second derivatives NaN (2 * radius times 0). They are finite, and those of CasADi.
+    """
+    torch = pytest.importorskip("torch")
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=2)
+
+    def get_aero(x):
+        airplane = make_wing_and_tail_airplane(wing_span=x[0], tail_span=x[1])
+        aero = asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+        return np.stack([aero["CL"], aero["Cn"]])
+
+    hessian = torch.func.hessian(get_aero)(torch.tensor([2.0, 0.6], dtype=torch.float64))
+    opti = asb.Opti()
+    x = opti.parameter(value=[2.0, 0.6])
+    expected = opti.value(opti.jacobian(opti.jacobian(get_aero(x), x), x))
+    assert torch.isfinite(hessian).all()
+    for i in range(2):  # CL, Cn
+        assert hessian[i].numpy() == pytest.approx(expected[i], rel=1e-8, abs=1e-8 * onp.abs(expected[i]).max())
+
+
+@pytest.mark.parametrize("q", [0.5, 0.003, 0.002, 0.0016])
+def test_combine_of_tiny_smooth_steps_has_second_derivatives(q):
+    """
+    Far from a joint, the smooth steps that say whether the lifting lines there are offset are tiny (below 1e-150 at
+    q = 0.002), and their squares underflow: `_combine()` of their sums had NaN second derivatives in PyTorch. By their
+    logarithms, these are finite and those of CasADi, and the value is that of `_combine()` where that has one.
+    """
+    torch = pytest.importorskip("torch")
+    factors = onp.array([1, 0.7, 0.5])
+
+    def combine(c):
+        logarithms = _log_smooth_step(np.array([k * q * c for k in factors]))
+        return _combine_logarithms([logarithms, logarithms - np.log(2)])  # Steps S and S / 2
+
+    c = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+    (slope,) = torch.autograd.grad(combine(c), c, create_graph=True)
+    (curvature,) = torch.autograd.grad(slope, c)
+    opti = asb.Opti()
+    c = opti.parameter(value=1.0)
+    expected = opti.value(opti.jacobian(opti.jacobian(combine(c), c), c))
+    assert float(curvature) == pytest.approx(expected, rel=1e-8)
+    assert 0 < expected < 1
+    steps = _smooth_step(factors * q)
+    if steps.sum() ** 2 > 0:  # Where the squares don't underflow
+        assert combine(1.0) == pytest.approx(_combine([*steps, *steps / 2]), rel=1e-12)
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():

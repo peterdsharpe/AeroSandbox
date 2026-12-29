@@ -1635,12 +1635,15 @@ class Opti:
                     "(`opti=`)."
                 )
                 for kind, is_kind, ending in [
-                    ("variables of an `Opti` that no longer exists", lambda owner: owner is None, advice),
-                    ("variables of another `Opti`", lambda owner: owner is not None and owner is not self, advice),
+                    ("{} of an `Opti` that no longer exists", lambda owner: owner is None, advice),
+                    ("{} of another `Opti`", lambda owner: owner is not None and owner is not self, advice),
                     ("something that does not belong to this `Opti`", lambda owner: owner is self, ""),
                 ]:
                     chosen = [x for x, owner in zip(foreign, owners) if is_kind(owner)]
                     if chosen:
+                        are_variables = {x.node.is_variable for x in chosen}
+                        names = {True: "variables", False: "parameters"}
+                        kind = kind.format(" and ".join(names[b] for b in (True, False) if b in are_variables))
                         raise ValueError(
                             f"The objective or a constraint depends on {kind}: " + ", ".join(map(repr, chosen)) + ending
                         )
