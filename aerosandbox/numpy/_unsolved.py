@@ -75,6 +75,7 @@ class Node:
         kwargs: dict | None = None,
         name: str | None = None,
         translation=None,
+        inputs: list | None = None,
     ):
         self.value, self.fn, self.args, self.kwargs = value, fn, args, kwargs or {}
         self.name = name
@@ -82,7 +83,8 @@ class Node:
         # Whether this is a variable of an `Opti`, and the library if it is an array of PyTorch or JAX. Both pass on to what
         # depends on it.
         self.is_variable, self.library = False, None
-        self.inputs = tuple(nodes_of([self.args, self.kwargs]))
+        # (`inputs`, if given, are those nodes, found by the caller already)
+        self.inputs = tuple(nodes_of([self.args, self.kwargs]) if inputs is None else inputs)
         for node in self.inputs:
             self.is_variable |= node.is_variable
             self.library = self.library or node.library
@@ -366,9 +368,45 @@ def as_array(x):
     return record(np.stack, items) if is_unsolved(items) else np.array(items)
 
 
-def _check_shapes(args):
+# Types of arguments that are neither containers nor arrays of a library, nor nodes: the walks below take them at once
+_LEAVES = {float, int, bool, np.float64, np.ndarray, str, slice, type(None), type(Ellipsis)}
+
+
+def _values_and_nodes(x, inputs: list) -> tuple:
+    """Return `value_of(x)` and `node_of(x)`, and add the nodes that `x` contains to `inputs` in their order, in one walk."""
+    kind = type(x)
+    if kind is Unsolved:
+        inputs.append(x.node)
+        return x.node.value, x.node
+    if kind in _LEAVES:
+        return x, _node_or_copy(x)
+    if kind is Node:
+        inputs.append(x)
+        return x, x
+    if isinstance(x, (list, tuple)):
+        values, nodes = [], []
+        for i in x:  # (Arrays and numbers at once: they are most items)
+            if type(i) is Unsolved:
+                value, node = i.node.value, i.node
+                inputs.append(node)
+            elif type(i) in _LEAVES:
+                value, node = i, _node_or_copy(i)
+            else:
+                value, node = _values_and_nodes(i, inputs)
+            values.append(value)
+            nodes.append(node)
+        if hasattr(x, "_fields"):
+            return kind(*values), kind(*nodes)
+        return kind(values), kind(nodes)
+    if isinstance(x, dict):
+        pairs = {k: _values_and_nodes(v, inputs) for k, v in x.items()}
+        return {k: v for k, (v, _) in pairs.items()}, {k: n for k, (_, n) in pairs.items()}
+    return x, _node_or_copy(x)
+
+
+def _check_shapes(values):
     """Raise an error for a column and a vector of the same length, which CasADi's matrices took element by element."""
-    shapes = [np.shape(x) for x in value_of(args)]
+    shapes = [x.shape if type(x) is np.ndarray else np.shape(x) for x in values]
     for column in shapes:
         if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
             n = column[0]
@@ -404,6 +442,36 @@ def _key(x):
     return object()  # Equal to nothing else
 
 
+def _with_tensors_and_key(x) -> tuple:
+    """Return `tree(record_tensor, x)` and its `_key()`, in one walk."""
+    kind = type(x)
+    if kind is Unsolved:
+        return x, x.node
+    if kind in _LEAVES:
+        return x, _key(x)
+    if isinstance(x, (list, tuple)):
+        items, key = [], [kind]
+        for i in x:  # (Arrays and numbers at once: they are most items)
+            if type(i) is Unsolved:
+                items.append(i)
+                key.append(i.node)
+            elif type(i) in _LEAVES:
+                items.append(i)
+                key.append(_key(i))
+            else:
+                i, k = _with_tensors_and_key(i)
+                items.append(i)
+                key.append(k)
+        return kind(*items) if hasattr(x, "_fields") else kind(items), tuple(key)
+    if isinstance(x, dict):
+        pairs = {k: _with_tensors_and_key(v) for k, v in x.items()}
+        return {k: v for k, (v, _) in pairs.items()}, tuple((k, key) for k, (_, key) in pairs.items())
+    if _libraries[kind] in ("torch", "jax"):
+        x = record_tensor(x)
+        return x, x.node
+    return x, _key(x)
+
+
 def record_tensor(x):
     """Return an array of PyTorch or JAX as an input that knows its value. Anything else stays."""
     if _libraries[type(x)] not in ("torch", "jax"):
@@ -428,8 +496,9 @@ def record(fn, *args, **kwargs):
     args = _dispatch.with_list_first(fn.__name__, args, kwargs)
     if not args and kwargs:  # As in `np.sum(a=x)`
         args = (kwargs.pop(next(iter(inspect.signature(fn).parameters))),)
-    args, kwargs = tree(record_tensor, args), tree(record_tensor, kwargs)
-    key = fn, _key(args), _key(kwargs)
+    args, args_key = _with_tensors_and_key(args)
+    kwargs, kwargs_key = _with_tensors_and_key(kwargs) if kwargs else ({}, ())
+    key = fn, args_key, kwargs_key
     node = _steps.get(key)
     if node is None:
         result = _record_new(fn, args, kwargs)
@@ -477,22 +546,25 @@ def _record_new(fn, args, kwargs):
         result = COMPOSITES[fn](*args, **kwargs)
         if result is not NotImplemented:
             return result
-    if fn is np.concatenate and any(np.ndim(x) == 0 for x in value_of(args[0])):
+    inputs = []
+    values, args = _values_and_nodes(args, inputs)
+    kwvalues, kwargs = _values_and_nodes(kwargs, inputs) if kwargs else ({}, {})
+    if fn is np.concatenate and any(np.ndim(x) == 0 for x in values[0]):
         raise ValueError(
             "`np.concatenate()` joins arrays, but got a single number. Put it into a list: `np.concatenate([[s], x])`."
         )
     if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
-        _check_shapes(args)
+        _check_shapes(values)
     with np.errstate(all="ignore"):
         try:
-            value = fn(*value_of(args), **value_of(kwargs))
+            value = fn(*values, **kwvalues)
         except np.linalg.LinAlgError:  # Singular at the initial guess
-            matrix, *others = value_of(args)
+            matrix, *others = values
             regular = np.broadcast_to(np.eye(*np.shape(matrix)[-2:]), np.shape(matrix))
             value = fn(regular, *others) * np.nan
     if fn in ONLY_SHAPE:
         return value
-    return Node(value, fn, node_of(args), node_of(kwargs))
+    return Node(value, fn, args, kwargs, inputs=inputs)
 
 
 def make_input(value, name: str) -> Unsolved:
@@ -1065,16 +1137,20 @@ def nodes_of(x) -> list[Node]:
 
 def in_order(outputs, is_done=lambda node: False) -> list:
     """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
-    order, seen, stack = [], set(), [(n, False) for n in nodes_of(outputs)]
+    order, seen = [], set()
+    stack: list[Any] = nodes_of(outputs)  # Nodes to visit, and below each `_READY` the node whose inputs are above it
     while stack:
-        node, ready = stack.pop()
-        if ready:
-            order.append(node)
+        node = stack.pop()
+        if node is _READY:  # The node below it has all that it needs
+            order.append(stack.pop())
         elif node not in seen and not is_done(node):
             seen.add(node)
-            stack.append((node, True))
-            stack.extend((n, False) for n in node.inputs)
+            stack += (node, _READY)
+            stack += node.inputs
     return order
+
+
+_READY = object()  # Of `in_order()`
 
 
 def get_inputs(outputs) -> list[Unsolved]:

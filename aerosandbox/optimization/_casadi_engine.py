@@ -88,11 +88,16 @@ def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     return _make_jacobian(columns, x, is_reverse, n_directions)
 
 
-def _choose_modes(columns: list[cas.MX], x: cas.MX) -> tuple[np.ndarray, Callable[[np.ndarray, bool], int]]:
-    """Return which rows `_get_jacobian()` takes in reverse mode, and a function that counts the directions of some rows."""
+def _choose_modes(
+    columns: list[cas.MX], x: cas.MX, steps: cas.Function | None = None
+) -> tuple[np.ndarray, Callable[[np.ndarray, bool], int]]:
+    """
+    Return which rows `_get_jacobian()` takes in reverse mode, and a function that counts the directions of some rows.
+    `steps`, if given, is `_block.function_of()` the columns and possibly more expressions after them.
+    """
     g = cas.vertcat(*columns)
     pattern = cas.jacobian_sparsity(g, x)
-    has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns), bool), [c.numel() for c in columns])
+    has_derivatives = np.repeat(np.array(_block.contain_derivatives(columns, steps), bool), [c.numel() for c in columns])
     rows, entry_columns = (np.array(i, int) for i in pattern.get_triplet())
     n_entries = np.bincount(rows, minlength=g.numel())
     every_column = range(pattern.size2())
@@ -305,7 +310,7 @@ def _constant(x):
 
 def _shape(x):
     x = x.value if type(x) is u.Node else x
-    return x.shape if type(x) is np.ndarray else np.shape(x)
+    return x.shape if isinstance(x, (np.ndarray, np.generic)) else np.shape(x)
 
 
 # For the steps whose results have zeros from those of constants: the result with these as CasADi's structural zeros
@@ -322,15 +327,20 @@ def _known_zeros(x):
     return _zeros.get(x, x.translation)
 
 
+def _all(x) -> bool:
+    """`np.all(x)`, in less time for a number, which most arguments of steps are."""
+    return bool(x) if type(x) in (float, int, bool, np.float64, np.bool_) else bool(np.all(x))
+
+
 def _has_known_zeros(node) -> bool:
     """Return whether the result of a step can have zeros from those of constants: from its arrays, or from numbers."""
-    if any(n in _zeros for n in (u.nodes_of(node.args) if node.kwargs else node.inputs)):
+    if _zeros and any(n in _zeros for n in (u.nodes_of(node.args) if node.kwargs else node.inputs)):
         return True
     name, args = node.fn.__name__, node.args
-    numbers = args[0] if name in u._dispatch.JOINS else args[2:] if node.fn is u.put else args
-    if name not in u._dispatch.JOINS | {"put", "multiply", "divide", "where", "matmul"}:
+    if name not in WITH_NUMBERS_ZEROS:
         return False
-    return any(type(x) is not u.Node and not np.all(x) for x in numbers)
+    numbers = args[0] if name in u._dispatch.JOINS else args[2:] if node.fn is u.put else args
+    return any(type(x) is not u.Node and not _all(x) for x in numbers)
 
 
 def _matrix(x):
@@ -348,7 +358,7 @@ def _matrix(x):
 
 def flatten(x):
     """Return a matrix of CasADi as a column, in the order of NumPy."""
-    return _vec(x if 1 in x.shape else x.T)
+    return _vec(x if x.size1() == 1 or x.size2() == 1 else x.T)
 
 
 # Each call of CasADi's functions with an `MX` takes some ten microseconds, mostly to find out which of its versions to take.
@@ -392,7 +402,7 @@ def _product(f, *factors, keep=False):
     is that of known zeros (see `_zeros`).
     """
     columns = [c for _, c in factors]
-    sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not np.all(x) else c for x, c in factors]  # fmt: skip
+    sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not _all(x) else c for x, c in factors]  # fmt: skip
     product = f(*sparse)
     return product if keep or all(map(operator.is_, sparse, columns)) else cas.densify(product)
 
@@ -408,6 +418,10 @@ KEEP_ZEROS = set(
 
 
 QUOTIENTS = {"divide", "fmod", "remainder", "floor_divide"}
+# The steps whose results can have known zeros from the zeros of numbers among their arguments (see `_has_known_zeros()`), and
+# all steps whose translations can keep known zeros (see `_translate()`)
+WITH_NUMBERS_ZEROS = u._dispatch.JOINS | {"put", "multiply", "divide", "where", "matmul"}
+SPARSE_STEPS = MOVES_AND_JOINS | KEEP_ZEROS | {"sum", "broadcast_to", "matmul"}
 
 
 def _keeps_zeros(name, args) -> bool:
@@ -417,7 +431,7 @@ def _keeps_zeros(name, args) -> bool:
     # Zero times infinity or NaN, as from constants, is NaN. (The values of unsolved arrays are those of the first guess.)
     values = [x.value if type(x) is u.Node else x for x in args]
     if name == "multiply":
-        return all(np.all(np.isfinite(v)) for v in values)
+        return all(_all(np.isfinite(v)) for v in values)
     if name == "divide":  # The same for zero over zero or NaN
         x, y = args
         return type(x) is u.Node and not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
@@ -440,7 +454,7 @@ def _spread(x, shape, sparse=False):
     if type(x) is u.Node and math.prod(own) == 1:
         return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
-        return cas.DM(1, 1) if sparse and not np.all(x) else _constant(x)
+        return cas.DM(1, 1) if sparse and not _all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
 
 
@@ -494,6 +508,8 @@ def _broadcast(x, shape=None, sparse=False):
 
 def _take(column, numbers):
     """Return some elements of a column."""
+    if len(numbers) == 1:  # (As below, in less time)
+        return _vec(column[int(numbers[0]) : int(numbers[0]) + 1 : 1])
     n = column.numel()
     step = int(numbers[1]) if len(numbers) == n > 1 else 0
     if step > 1 and n % step == 0 and not _is_short(*sorted([step, n // step])):
@@ -794,7 +810,7 @@ def _translate(node, sparse=False):
     """
     fn, args, kwargs = node.fn, node.args, node.kwargs
     name = fn.__name__
-    if sparse and not (name in MOVES_AND_JOINS | KEEP_ZEROS | {"sum", "broadcast_to", "matmul"}):
+    if sparse and name not in SPARSE_STEPS:
         return None
     if isinstance(fn, u.Operation):
         get = functools.partial(
@@ -807,7 +823,7 @@ def _translate(node, sparse=False):
         and isinstance(args[0].value, (list, tuple))
     ):
         return (_known_zeros(args[0]) if sparse else args[0].translation)[args[1]]
-    unknown = kwargs.keys() - {"axis", "keepdims", "dtype"}
+    unknown = kwargs.keys() - {"axis", "keepdims", "dtype"} if kwargs else ()
     if (unknown or len(args) > 3) and name in ELEMENTWISE | REDUCTIONS:
         raise NotImplementedError(
             f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
@@ -1583,7 +1599,8 @@ class CasadiEngine(Engine):
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp = {"x": x, "p": p, "f": f, "g": g}
         # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
-        self._runs = _block.count_calls(cas.veccat(f, g)), approximation != "limited-memory"
+        steps = _block.function_of([*columns, f])  # (Once for both uses: making it takes long for a large problem.)
+        self._runs = _block.count_calls(steps), approximation != "limited-memory"
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
             # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
@@ -1596,7 +1613,7 @@ class CasadiEngine(Engine):
                 if _has_steps_with_one_number(g):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
             else:
-                is_reverse, n_directions = _choose_modes(columns, x)
+                is_reverse, n_directions = _choose_modes(columns, x, steps)
                 if is_reverse.any():
                     jacobian = _make_jacobian(columns, x, is_reverse, n_directions)
                     all_options["jac_g"] = cas.Function("nlp_jac_g", [x, p], [g, jacobian], ["x", "p"], ["g", "jac_g_x"])
