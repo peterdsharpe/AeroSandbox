@@ -14,6 +14,7 @@ from typing import (
 )
 import ast
 import copy
+import dis
 import functools
 import inspect
 import json
@@ -277,36 +278,49 @@ class _AddsToProblem(RuntimeError):
 _FUNCTIONS = (types.FunctionType, types.MethodType, functools.partial)
 
 
-def _with_values(f: Any, point: "OptiSol", copies: dict | None = None) -> Any:
+def _loaded_globals(code: types.CodeType) -> set[str]:
+    """The names that some code loads as globals, also in the functions and comprehensions defined in it."""
+    names, codes = set(), [code]
+    while codes:
+        code = codes.pop()
+        for instruction in dis.get_instructions(code):
+            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
+                names.add(instruction.argval)
+        codes.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
+    return names
+
+
+def _rebind(f: Any, convert: Callable[[Any], Any], copies: dict | None = None) -> Any:
     """
-    Return a function that computes with the values of a point instead of the unknowns: `point(x)` (`OptiSol.value()`)
-    of everything that `f` refers to, its closure, its defaults and the globals that its code reads, and the same for
-    the functions among these.
+    Return a copy of a function that refers to `convert(x)` of each object `x` that `f` refers to: in its closure, its
+    defaults and the globals that its code loads, and so for the functions among these and the methods of objects
+    with `__call__()`. Objects that `convert()` can't give a value (`NoValueYet`), such as the variables of another
+    `Opti`, stay as they are. With `convert=lambda x: x`, this is what `f` refers to now, kept from later changes.
     """
     copies = {} if copies is None else copies
     if id(f) in copies:
-        return copies[id(f)]
-    copies[id(f)] = f  # Until its copy exists: a function that refers to itself, through its globals, keeps itself
+        return copies[id(f)][1]
+    # Until its copy exists, a function that refers to itself (through its globals) keeps itself. (With the original,
+    # which stays alive, so that its id is no other object's.)
+    copies[id(f)] = f, f
 
     def value(x: Any) -> Any:
         if isinstance(x, _FUNCTIONS):
-            return _with_values(x, point, copies)
+            return _rebind(x, convert, copies)
         if isinstance(x, (types.ModuleType, type, types.BuiltinFunctionType, Opti, OptiSol)):
             return x
-        return point(x)
+        try:
+            return convert(x)
+        except _unsolved.NoValueYet:
+            return x
 
     if isinstance(f, types.MethodType):
         new = types.MethodType(value(f.__func__), value(f.__self__))
     elif isinstance(f, functools.partial):
         new = functools.partial(value(f.func), *value(f.args), **value(f.keywords))
     elif isinstance(f, types.FunctionType):
-        names, codes = set(), [f.__code__]
-        while codes:  # The names that it reads, also in the functions and comprehensions defined in it
-            code = codes.pop()
-            names.update(code.co_names)
-            codes.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
         namespace = dict(f.__globals__)
-        for name in names & namespace.keys():
+        for name in _loaded_globals(f.__code__) & namespace.keys():
             namespace[name] = value(namespace[name])
         cells = []
         for cell in f.__closure__ or ():
@@ -316,9 +330,9 @@ def _with_values(f: Any, point: "OptiSol", copies: dict | None = None) -> Any:
                 cells.append(cell)
         new = types.FunctionType(f.__code__, namespace, f.__name__, value(f.__defaults__), tuple(cells))
         new.__kwdefaults__ = value(f.__kwdefaults__)
-    else:
-        new = point(f)  # An object with `__call__()`: its attributes
-    copies[id(f)] = new
+    else:  # An object with `__call__()`: that method, of its object
+        new = value(types.MethodType(type(f).__call__, f))
+    copies[id(f)] = f, new
     return new
 
 
@@ -1357,8 +1371,9 @@ class Opti:
             raise _AddsToProblem(
                 f"Requirement {self._adding_refused_by!r}: its function, run with the solution's numbers at the points "
                 "checked, still adds variables or constraints to this problem, as an analysis of the design's variables "
-                "does (`Trim`). It reaches them through something that `sol()` can't replace, such as an attribute of a "
-                "module: pass them to it through its closure, its defaults or the globals of its own module."
+                "does (`Trim`). It reaches them through something that `sol()` can't replace: an attribute of a "
+                "module, or a global read by a method of another object or by a function stored in an object. Pass "
+                "them to it through its closure, its defaults or the globals of its own module."
             )
 
     def require(
@@ -1400,7 +1415,10 @@ class Opti:
             [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
             grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with numbers, the
             values of the solution, so a `Trim` in it trims the solved design with numbers. If not given, the report
-            checks the points `at`, from the solution itself.
+            checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
+            loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
+            The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
+            error if not.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
             point as met if its margin, divided by this, is within the solver's feasibility tolerance.
@@ -1441,7 +1459,7 @@ class Opti:
         self._requirements.append(
             _Requirement(
                 name=name,
-                f=f,
+                f=_rebind(f, lambda x: x),  # What it refers to now, also if a loop changes a variable that it reads
                 bounds=(lower, upper, equal),
                 quantity=quantity,
                 dual=dual,
@@ -4905,7 +4923,7 @@ class OptiSol:
                     "margin": float(margin.flat[worst]),
                     "worst_point": point or None,
                     "worst_index": _get_index(worst, shape) if shape else None,
-                    "multiplier": dual,
+                    "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
                     "reason": reason,
                     "location": _describe_declaration(r.declaration)[1],
                 }
@@ -4959,13 +4977,29 @@ class OptiSol:
         such as those without a trim, are missed, with the first reason, and the others are checked.
         """
         point = OptiSol(self.opti, self.values)  # Numbers, also if this point has derivatives
-        f = _with_values(requirement.f, point)
+        f = _rebind(requirement.f, point)
         opti = self.opti
         opti._adding_refused_by = requirement.name
         try:
+            # It must give the solve's own values where the solve enforces it: otherwise it reads something that
+            # changed since `require()`, in place or through a module, and its margins would be wrong.
+            if requirement.at is not None:
+                again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
+                solved = _onp.asarray(point(requirement.quantity), dtype=float)
+                size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
+                with _onp.errstate(invalid="ignore"):
+                    differs = _onp.abs(again - solved) > self._feasibility_tolerance * size
+                if _onp.shape(again) != _onp.shape(solved) or _onp.any(differs | (_onp.isnan(again) != _onp.isnan(solved))):
+                    raise ValueError(
+                        f"Requirement {requirement.name!r}: run with the solution's numbers, its function gives other "
+                        f"values at `at` than the solve has there ({again} instead of {solved}), so it would check "
+                        "another quantity. It reads something that changed since `require()`, such as an object "
+                        "changed in place, or an attribute of a module. Give it what it needs through its closure, its "
+                        "defaults (`lambda op, k=k: ...`) or its globals, and don't change these afterwards."
+                    )
             try:
                 return point(f(points)), None
-            except _AddsToProblem:
+            except (_AddsToProblem, _unsolved.NoValueYet):
                 raise
             except Exception as error:
                 reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
@@ -4977,7 +5011,7 @@ class OptiSol:
             for i in range(n):
                 try:
                     values.append(_onp.asarray(point(f(point_at(points, i, n))), dtype=float))
-                except _AddsToProblem:
+                except (_AddsToProblem, _unsolved.NoValueYet):
                     raise
                 except Exception as error:
                     values.append(None)

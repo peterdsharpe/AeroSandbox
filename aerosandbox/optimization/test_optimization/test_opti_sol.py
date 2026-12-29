@@ -550,3 +550,36 @@ def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
     with pytest.raises(RuntimeError, match="still adds variables or constraints"):
         sol.requirements()
     assert (opti.nx, opti.ng) == n
+
+
+# Globals of the next test: a variable of another `Opti`, named as an attribute that a requirement reads, and one that
+# a requirement's code names but never reaches
+velocity = asb.Opti().variable(init_guess=1.0)
+UNREACHED = asb.Opti().variable(init_guess=1.0)
+
+
+def test_requirements_check_what_the_solve_enforced():
+    """Functions made in a loop check their own step; globals they don't load, or can't value, stay; changes are found."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize(x**2)
+    held, checked = onp.array([1.0]), onp.linspace(1, 2, 5)
+    for k in (1.0, 3.0):  # Each function reads `k` when the report runs, but checks the `k` of its `require()`
+        opti.require(f"k={k}", lambda V: x * V * k, lower=1, at=held, check_over=checked)
+    points = asb.OperatingPoint(velocity=checked)
+    opti.require("attribute", lambda op: x * op.velocity, lower=1, at=points[:1], check_over=points)
+    opti.require("unreached", lambda V: x * V if V is not None else UNREACHED, lower=1, at=held, check_over=checked)
+    opti.require("band", lambda: x + 2, lower=3.5, upper=5)  # Binds below, alone
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(1.5)
+    report = sol.requirements()
+    assert report["margin"] == pytest.approx([0.5, 3.5, 0.5, 0.5, 0], abs=1e-6)
+    assert report["multiplier"][4] == pytest.approx(3, rel=1e-6)  # Positive, as for `lower=` alone: 2 x
+
+    # What a function refers to, changed in place after `require()`: it would check another quantity
+    factors = {"k": 1.0}
+    opti.require("in place", lambda V: x * V * factors["k"], lower=1, at=held, check_over=checked)
+    sol = opti.solve(verbose=False)
+    factors["k"] = 3.0
+    with pytest.raises(ValueError, match="other values at `at`"):
+        sol.requirements()

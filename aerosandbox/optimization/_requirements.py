@@ -111,7 +111,7 @@ class RequirementsReport:
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
-      positive where they bind; with both bounds, a lower one that binds gives a negative number; for `equal`, it is
+      positive where they bind (also with both bounds); for `equal`, it is
       -d(objective) / d(equal). None for a requirement without variables.
     * "location": where it was declared.
 
