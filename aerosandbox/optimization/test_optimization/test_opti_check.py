@@ -210,8 +210,9 @@ def test_check_shows_what_auto_scale_does():
     opti = asb.Opti()
     x = opti.variable(init_guess=0.5)
     thrust = opti.variable()
+    spare = opti.variable()  # Nothing gives it a unit: only the objective has it
     opti.subject_to([1e-9 * x**2 <= 1e-9, thrust >= 5e5, x <= 10])
-    opti.minimize(-x + thrust / 1e6)
+    opti.minimize(-x + thrust / 1e6 + spare**2)
     report = opti.check()
     sizes = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["constraints"]]
     assert sizes == [
@@ -219,11 +220,12 @@ def test_check_shows_what_auto_scale_does():
         ("`thrust >= 500000.0`", pytest.approx(5e5)),
         ("`x <= 10`", pytest.approx(10)),
     ]
-    [unit] = report["auto_scale"]["variables"]
-    assert unit["name"].startswith("`thrust`") and unit["size"] == pytest.approx(5e5)
+    units = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["variables"]]
+    assert units == [("`thrust`", pytest.approx(5e5)), ("`spare`", 1)]
+    assert "no scale  `spare`" in str(report)
     assert "auto_scale=True" in str(report)
     sol = opti.solve(verbose=False, auto_scale=True)
-    assert sol([x, thrust]) == pytest.approx([1, 5e5])
+    assert sol([x, thrust, spare]) == pytest.approx([1, 5e5, 0])
 
 
 def test_check_finds_nothing_in_good_problems():

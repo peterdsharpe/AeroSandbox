@@ -67,28 +67,34 @@ def plan_scaling(
     is_free: np.ndarray,
     variable_of: np.ndarray,
     bounds: np.ndarray | None = None,
+    values: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     The rule of `Opti.solve(auto_scale=True)`: return the unit of each element of the variables, and the size of each
     constraint (row), from the derivatives of the rows by the elements at the start (`rows`, `columns`, `slopes`: the
     entries of the Jacobian), the largest finite |limit| of each row (0 if none), and of each element whether it is free
     (its variable has no `scale`, a guess of 0 and no log transform, so nothing says its size), its variable, and the
-    largest finite |bound| of each element that is a bound of the solver's own (0 if none).
+    largest finite |bound| of each element that is a bound of the solver's own (0 if none), and of each row |g| at the start
+    if it is an equality (0 otherwise).
 
     * A free element's unit is the largest |limit| / |slope| of the rows of it alone, and its bound; else the smallest row
-      size / |slope| of the other rows: the change that moves some row by its size. A free variable takes the largest
-      unit of its elements. Every other element keeps its unit of 1.
-    * A row's size is the larger of its steepest slope, per unit of the elements, and its |limit|; 1 where both are 0.
+      size / |slope| of the other rows (by slopes and limits alone): the change that moves some row by its size. A free
+      variable takes the largest unit of its elements. Every other element keeps its unit of 1.
+    * A row's size is the largest of its steepest slope, per unit of the elements, its |limit|, and for an equality its
+      |g| at the start: an equality must change from that value to its limit, so its numbers are at least that large,
+      however flat it is at the start (as `x**2 == 4` at x = 1e-12 is). A row with no slope at the start says nothing
+      about the size of its changes, so it stays as it is: its size is 1.
     """
     slopes = np.abs(slopes)
+    floor = limits if values is None else np.maximum(limits, values)
 
-    def get_sizes(units: np.ndarray) -> np.ndarray:
+    def get_sizes(units: np.ndarray, floor: np.ndarray) -> np.ndarray:
         steepest = np.zeros(len(limits))
         np.maximum.at(steepest, rows, slopes * units[columns])
-        return _positive(np.maximum(steepest, limits))
+        return np.where(steepest > 0, _positive(np.maximum(steepest, floor)), 1.0)
 
     units = np.ones(len(is_free))
-    sizes = get_sizes(units)
+    sizes = get_sizes(units, limits)  # (Units come from these: from the slopes and limits alone)
     if np.any(is_free):
         is_used = (slopes > 0) & np.isfinite(slopes) & is_free[columns]
         is_alone = (np.bincount(rows[slopes > 0], minlength=len(limits)) == 1)[rows]
@@ -104,8 +110,7 @@ def plan_scaling(
         largest = np.zeros(np.max(variable_of, initial=-1) + 1)
         np.maximum.at(largest, variable_of[is_free], each[is_free])
         units[is_free] = _positive(largest[variable_of[is_free]])
-        sizes = get_sizes(units)
-    return units, sizes
+    return units, get_sizes(units, floor)
 
 
 class Engine:

@@ -485,6 +485,31 @@ def test_auto_scale_wing_starts(seed, with_runway, drag):
     assert sol(drag_now) == pytest.approx(drag, rel=1e-6)
 
 
+@pytest.mark.parametrize("guess", [0, 1e-12])
+def test_auto_scale_flat_equality(guess):
+    """
+    `x**2 - 4 == 0` is flat at x = 1e-12: by its slope alone, its size was 2e-12, and the solve failed. An equality's size is
+    at least its value at the start, 4, which it must change to its limit.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=guess, scale=1)
+    opti.subject_to(x**2 - 4 == 0)
+    opti.minimize((x - 3) ** 2)
+    assert opti.solve(verbose=False, auto_scale=True)(x) == pytest.approx(2)
+
+
+def test_auto_scale_row_without_slope():
+    """
+    From a = b = 0, `a * b == 1e3` has no slope: nothing says the size of its changes, so it stays as written. (Divided by its
+    limit, the solve failed.)
+    """
+    opti = asb.Opti()
+    a, b = opti.variable(), opti.variable()
+    opti.subject_to([a * b == 1e3, b >= 0])
+    opti.minimize(a**2 + b**2)
+    assert opti.solve(verbose=False, auto_scale=True)([a, b]) == pytest.approx([1e3**0.5] * 2)
+
+
 def _problem_of_many_sizes(by_hand=False):
     """
     Constraints of sizes 4e-6 to 5e6, one with a `scale`, an equality, a log-transformed variable and a free one; or, `by_hand`,

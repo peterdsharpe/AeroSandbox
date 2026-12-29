@@ -1374,9 +1374,9 @@ def _get_value(node: u.Node, values: Values) -> np.ndarray:
     return values[node]
 
 
-def _to_numpy(x: cas.DM) -> np.ndarray:
+def _to_numpy(x: cas.DM | np.ndarray) -> np.ndarray:
     """The numbers of a matrix of CasADi, as a 2-D array. (Not `x.full()`: it calls `x.toarray()`, and gives None if Ctrl-C stops that.)"""
-    return np.asarray(x.toarray())
+    return x if isinstance(x, np.ndarray) else np.asarray(x.toarray())  # (`_AutoScale.from_solver()` gives arrays.)
 
 
 def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
@@ -1473,26 +1473,31 @@ class _AutoScale:
             self.x = x
         self.f, self.parameters = f, cas.vertcat(*symbols)
         self.pattern: list[np.ndarray] | None = None  # The entries of the Jacobian: rows, columns
+        self.evaluate: Any = None  # A function of x and p: g and those entries, made with the pattern
         self.columns = [c * factors[int(i) : int(j)] for c, i, j in zip(columns, ends, ends[1:])]
 
     def start(self, jacobian: cas.Function, x0: np.ndarray, p: np.ndarray, lower, upper, bounds: "_SimpleBounds | None") -> None:
         """Choose the units and the factors at the start of a solve, where `x0` and `p` are the problem's own."""
         self.units, self.factors = np.ones(len(self.units)), np.ones(len(self.factors))
-        _, slopes = jacobian(x0, self.with_factors(_flat(p)))
-        if self.pattern is None:  # The same in each solve
-            self.pattern = [np.array(i, int) for i in jacobian.sparsity_out(1).get_triplet()]
+        if self.pattern is None:  # The same in each solve: g, and the entries of the Jacobian as one dense column
+            x, q = (cas.MX.sym(name, jacobian.size1_in(i)) for i, name in enumerate("xp"))
+            g, slopes = jacobian(x, q)
+            self.pattern = [np.array(i, int) for i in slopes.sparsity().get_triplet()]
+            self.evaluate = cas.Function("auto_scale_start", [x, q], [g, slopes.nz[:]])
         rows, columns = self.pattern
+        values, entries = (_to_numpy(y).ravel() for y in self.evaluate(x0, self.with_factors(_flat(p))))
+        lower, upper = _flat(lower), _flat(upper)
         limits = np.zeros(len(self.factors))
         for side in (lower, upper):
-            side = np.abs(_flat(side))
-            limits = np.maximum(limits, np.where(np.isfinite(side), side, 0))
+            limits = np.maximum(limits, np.where(np.isfinite(side), np.abs(side), 0))
         largest_bounds = None
         if bounds is not None:
             largest_bounds = np.zeros(len(self.units))
             for side in (np.abs(bounds.lbx), np.abs(bounds.ubx)):
                 largest_bounds = np.maximum(largest_bounds, np.where(np.isfinite(side), side, 0))
+        is_equality = lower == upper
         units, sizes = plan_scaling(
-            rows, columns, np.array(cas.DM(slopes).nonzeros(), float), limits, self.is_free, self.variable_of, largest_bounds
+            rows, columns, entries, limits, self.is_free, self.variable_of, largest_bounds, np.where(is_equality, np.abs(values), 0)
         )
         self.units, self.factors = units, 1 / sizes
 
@@ -1510,8 +1515,13 @@ class _AutoScale:
     def from_solver(self, results: dict) -> dict:
         """IPOPT's results or iterate in the problem's own units."""
         k, d = self.units, self.factors
-        changes = {"x": k, "lam_x": 1 / k, "g": 1 / d, "lam_g": d}
-        return {key: cas.DM(_to_numpy(value).ravel() * changes[key]) if key in changes else value for key, value in results.items()}  # fmt: skip
+        return {
+            **results,  # (`f` and `lam_p`, unchanged)
+            "x": _to_numpy(results["x"]).ravel() * self.units,
+            "lam_x": _to_numpy(results["lam_x"]).ravel() / self.units,
+            "g": _to_numpy(results["g"]).ravel() / self.factors,
+            "lam_g": _to_numpy(results["lam_g"]).ravel() * self.factors,
+        }
 
 
 def _load_smf() -> dict:

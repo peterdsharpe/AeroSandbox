@@ -1907,9 +1907,11 @@ class Opti:
               last; `sol.violation` gives its largest violation, and `opti.debug` is this point, too.
         feasibility_tolerance : float | None
             [Optional] For "return_best" only (otherwise, giving it is an error): the largest
-            violation of a constraint that an iterate may have, in the solver's units, which are
-            the units of `opti.g`: each constraint divided by its `scale`. By default, the solver's
-            own, IPOPT's `constr_viol_tol` (1e-4). `sol.violation["scaled"]` is in the same units.
+            violation of a constraint that an iterate may have, in the units of `opti.g`: each
+            constraint divided by its `scale`, also with `auto_scale` (whose own sizes the solver
+            sees, not this). So with `auto_scale`, an iterate that IPOPT finds feasible may still
+            exceed it on a large constraint. By default, IPOPT's `constr_viol_tol` (1e-4).
+            `sol.violation["scaled"]` is in the same units.
         acceptable : dict[str, float] | None
             [Optional] When the solver may stop short of `tolerance`, at an "acceptable" point:
             once this many iterations in a row met all of these looser tolerances. The return
@@ -3003,7 +3005,7 @@ class Opti:
         initial = self.initial()
         initial_x = initial(x)
         values, lbg, ubg, derivatives = evaluate_model(initial)
-        initial_derivatives = derivatives
+        initial_values, initial_derivatives = values, derivatives
         # The derivatives as IPOPT sees them. By default (its `nlp_scaling_method` "gradient-based"), it divides each row
         # whose largest derivative at the initial guess is over 100 by that, over 100, so that it becomes 100.
         sizes = np.where(np.isfinite(derivatives), np.abs(derivatives), np.nan)
@@ -3148,7 +3150,8 @@ class Opti:
         variable_of = _onp.repeat(_onp.arange(len(lengths), dtype=int), lengths)
         is_free = _onp.array(self._free_variables(), bool)[variable_of]
         units, row_sizes = plan_scaling(
-            entry_rows[is_row] - 1, entry_columns[is_row], initial_derivatives[is_row], limits, is_free, variable_of
+            entry_rows[is_row] - 1, entry_columns[is_row], initial_derivatives[is_row], limits, is_free, variable_of,
+            values=_onp.where(lbg[1:] == ubg[1:], _onp.abs(initial_values[1:]), 0),
         )
         auto_scale = {
             "constraints": rank(
@@ -3250,9 +3253,13 @@ class Opti:
         if auto_scale["variables"]:
             lines += [
                 "",
-                "It gives these variables, declared with no `scale`, a guess of 0 and no log transform, the unit:",
+                "It gives these variables, declared with no `scale`, a guess of 0 and no log transform, the unit "
+                '("no scale": nothing gives it one; give it a `scale` or a guess):',
             ]
-            rows = [(f"{entry['size']:.0e}", entry["name"]) for entry in auto_scale["variables"]]
+            rows = [
+                (f"{entry['size']:.0e}" if entry["size"] != 1 else "no scale", entry["name"])
+                for entry in auto_scale["variables"]
+            ]
             lines += ["    " + row for row in _format_table(rows, "><")]
 
         return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale)
