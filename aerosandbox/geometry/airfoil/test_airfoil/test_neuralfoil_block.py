@@ -677,6 +677,31 @@ def test_memory():
     assert len(_block.newest_runs.inputs) == 0
 
 
+def test_a_callback_reuses_its_function_and_the_runs():
+    """
+    `opti.debug(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
+    solver's runs at the iterate stay for it, and its last values are those of `sol(...)`. The solve is the same.
+    """
+    opti, _, _, aero = make_problem()
+    opti.subject_to(aero["CL"] >= 0.8)
+    values, functions, n_runs = [], [], []
+
+    def callback(i):
+        values.append(opti.debug([opti.x, opti.g, opti.f, aero["CD"]]))
+        functions.append([kept[-1] for kept in _casadi_engine._evaluators.values()])
+        n_runs.append(len(_block.newest_runs.inputs))
+
+    sol = opti.solve(verbose=False, exact_hessian=False, callback=callback)
+    assert len(values) == sol.stats()["iter_count"] + 1 > 3
+    new = [f for made in functions[1:] for f in made if not any(f is g for g in functions[0])]
+    assert new == []
+    assert min(n_runs) > 0
+    assert len(_block.newest_runs.inputs) == 0
+    for got, expected in zip(values[-1], sol([opti.x, opti.g, opti.f, aero["CD"]])):
+        np.testing.assert_array_equal(got, expected)
+    np.testing.assert_array_equal(opti.solve(verbose=False, exact_hessian=False)(opti.x), sol(opti.x))
+
+
 def test_neuralfoil_itself_takes_variables():
     """
     NeuralFoil has a way of its own for CasADi's matrices, whose shapes differ. A variable must not pass for one, also
