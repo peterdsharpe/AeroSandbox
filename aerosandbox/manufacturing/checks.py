@@ -164,6 +164,7 @@ def check(
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
     broken = {names[i] for i in invalid}
     judged = []  # (part, name, its wing, its jig tabs' outlines) for the check of the skin
+    ruled: dict[str, float] = {}  # Each cover's ruled departure from the ribs' insets (`_ruled_departure()`) [m]
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
@@ -173,10 +174,12 @@ def check(
             judged += [(v, n, wing, o) for v, n, o in zip(own, _names(own), outlines) if n not in broken]
             _splits(structure, wing, out)
             _tab_heights(structure, own, outlines, out)
+            departure = _ruled_departure(structure)
+            ruled.update({n: departure for v, n in zip(own, _names(own)) if v.group in _COVERS})
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
         tabbed = {n: outlines for _, n, _, outlines in judged if outlines}
-        _interference(good, out, tabbed)
+        _interference(good, out, tabbed, ruled)
     _stock_sizes(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
@@ -478,6 +481,39 @@ def _tab_heights(structure, own: list, outlines: list, out: list) -> None:
                                    f"its building board (z = {tab.datum_z:g} m)", 1e3 * off, "mm"))  # fmt: skip
 
 
+def _ruled_departure(structure) -> float:
+    """
+    How far a structure's covers' inner faces, ruled between their bays' stations, depart from the ribs' insets [m]: at
+    each rib between a bay's stations, the largest distance from a point of the exact inset there (the outline offset
+    by the covers, cut where it crosses itself, as the ribs are cut) to the ruled face in the rib's plane. About 0 but
+    where an offset crosses itself round a nose sharper than its thickness: the curve of the crossing is not straight
+    (see `mfg.Skin`).
+    """
+    import shapely
+
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    build = _Build(structure, structure._wing)
+    ribs = [build._rib_plane(item, f) for item in build.ribs for f in item.stations]
+    bays = build._bays()
+    worst = 0.0
+    for cover in build.covers:
+        for a, b in zip(bays[:-1], bays[1:]):
+            between = [(f, plane) for f, plane in ribs if a < f < b]
+            if not between:
+                continue
+            for _, kind, x0, x1, _ in build._stretches(cover, build._split_at((a + b) / 2, strictly=True), (a, b)):
+                cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
+                p0, p1 = (build._stretch(build.station(f), cover, kind, x0, x1, cuts)[1] for f in (a, b))
+                for f, plane in between:
+                    st = build.station(f, plane)
+                    s = ((st.origin - p0) @ st.normal) / ((p1 - p0) @ st.normal)  # Where each ruling meets the plane
+                    face = shapely.LineString(st.to_plane(p0 + s[:, None] * (p1 - p0)))
+                    exact = st.to_plane(build._stretch(st, cover, kind, x0, x1, cuts)[1])
+                    worst = max(worst, float(onp.max(shapely.distance(face, shapely.points(exact)))))
+    return worst
+
+
 def _inside(judged: list, out: list) -> None:
     """
     Each part of a wing's structure (a structure's parts, and parts of its kinds hung in a wing's `parts`), against the
@@ -549,14 +585,15 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
-def _interference(parts: list, out: list, tabbed: dict | None = None) -> None:
+def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dict | None = None) -> None:
     """
     Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
     surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
     its place by `mfg.WingStructure`'s stated tolerance, 0 for other parts. A rib's jig
     tabs (`tabbed`: its name -> their `_tab_outlines()`) come off before it is covered, so against a cover they are not
-    measured (`_without_tabs()`).
+    measured (`_without_tabs()`). A cover against a rib may reach further by its ruled face's departure from the ribs'
+    insets (`ruled`: its name -> `_ruled_departure()` [m]).
     """
     import manifold3d
 
@@ -595,7 +632,9 @@ def _interference(parts: list, out: list, tabbed: dict | None = None) -> None:
         assert ma is not None and mb is not None
         overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
         depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
-        allowed = 1e3 * (_THIN + reach[i] + reach[j])
+        groups = {a.group: name_a, b.group: name_b}
+        departure = (ruled or {}).get(groups.get("skin", groups.get("film", "")), 0.0) if "rib" in groups else 0.0
+        allowed = 1e3 * (_THIN + reach[i] + reach[j] + departure)
         if depth > allowed:
             out.append(Finding(f"{name_a} / {name_b}", "interference",
                                f"'{name_a}' and '{name_b}' overlap by {overlap:.3f} mm^3, {depth:.3f} mm deep (2 x "

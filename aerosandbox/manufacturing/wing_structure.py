@@ -268,6 +268,10 @@ class Skin(AeroSandboxObject):
     its rulings into spanwise planks, edge-glued, as few as fit and as even as they go: each its own part, such as
     "skin 1.1 plank 2", with an exact flat pattern. The whole cover's faces, the outline's offsets cut where they cross
     themselves round a nose sharper than the sheet's thickness, are cut with it, so that a seam there leaves no fold.
+    Between the stations its faces are ruled; where an offset crosses itself round such a nose, the curve of the
+    crossing is not straight, so the inner face departs from the inset of a rib between the stations (by up to 0.043 mm
+    under sd7037's nose at a chord of 0.15 m, with 1/32 in balsa): `mfg.check()` measures that departure and allows it
+    in the covers' contact with the ribs.
     """
 
     _group = "skin"
@@ -663,9 +667,9 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
     """
     A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
     by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
-    here equal in span; one piece, the whole, if even its ends are wider than that (the cut files say so). Each
-    piece's (sections, normals), its ends between the given ones on the piece's ruled surface, and in planes between
-    theirs, which its neighbor shares.
+    here equal in span, their number in closed form; one piece, the whole, if even its ends are wider than that (the
+    cut files say so). Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
+    and in planes between theirs, which its neighbor shares.
     """
     from aerosandbox.geometry.part_shapes import FormedSheet
 
@@ -678,18 +682,15 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
         planes /= onp.linalg.norm(planes, axis=1, keepdims=True)
         return [(ends[k : k + 2], planes[k : k + 2]) for k in range(m)]
 
-    def width(piece) -> float:
-        flat = FormedSheet(piece, 1.0)._unrolled().reshape(2, 2, 2)
-        return float(onp.ptp(flat.reshape(-1, 2) @ _across_grain(flat, 0, grain_deg)))
-
+    # Across the grain, in its flat pattern (station, point): each end's extent, its height's, and each edge's along the
+    # span; a piece of 1 / m of the span is at most ends + edges / m wide
     flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, 2, 2)
-    ends = onp.abs((flat[:, 1] - flat[:, 0]) @ _across_grain(flat, 0, grain_deg))  # Across the grain, at no span
-    if limit is None or onp.max(ends) >= limit:
+    across = _across_grain(flat, 0, grain_deg)
+    ends = float(onp.max(onp.abs((flat[:, 1] - flat[:, 0]) @ across)))
+    edges = float(onp.max(onp.abs((flat[1] - flat[0]) @ across)))
+    if limit is None or ends >= limit:  # No piece fits: one, which the cut files say is too wide
         return cut(1)
-    m = 1
-    while max(width(p) for p, _ in cut(m)) > limit:
-        m += 1
-    return cut(m)
+    return cut(max(1, int(onp.ceil(edges / (limit - ends)))))
 
 
 def _signed_area(points: onp.ndarray) -> float:
@@ -1525,7 +1526,9 @@ class WingStructure(AeroSandboxObject):
     point, settled to 1e-9 m (`_fitted()`), and a station where two pieces meet has one center, inside both. So the
     caps and edge stock lie inside to 1e-5 m, at their stations; between them, a straight piece's edges are chords of
     the skin (in a twisted bay, that leaves its rulings: below 1e-7 m at 2 degrees). A spar is centered between the
-    covers, its round slice not fitted to them.
+    covers, its round slice not fitted to them. The covers' inner faces are ruled between their stations, so round a
+    nose sharper than their thickness they depart from the insets of the ribs between the stations (see `Skin`), by
+    what `mfg.check()` measures and allows in their contact.
 
     Parameters
     ----------

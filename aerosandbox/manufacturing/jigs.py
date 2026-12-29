@@ -374,8 +374,6 @@ class _Ribs:
     """The ribs of a wing's structures, built with and without their tabs, and the caps and edge strips at a station."""
 
     def __init__(self, wing: "Wing"):
-        import shapely
-
         from aerosandbox.geometry.parts import _walk
         from aerosandbox.manufacturing.wing_structure import Ribs, WingStructure, _Build
 
