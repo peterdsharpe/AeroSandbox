@@ -177,7 +177,7 @@ print(f"{iterations} iterations, {final_mass:,.0f} kg left, {status}")
 
 It does three things:
 
-- **Each constraint is divided by its size:** the larger of its steepest slope, per unit of the variables' scales, and its limit. Every slope is then at most 1, also those far below 1, which IPOPT does not enlarge.
+- **Each constraint is divided by its size:** the largest of its steepest slope, per unit of the variables' scales, its limit, and for an equality its value at the start, which it must change to its limit (so `x**2 == 4` is not enlarged where it is flat, at x near 0). Every slope is then at most 1, also those far below 1, which IPOPT does not enlarge. A constraint with no slope at the start stays as written.
 - **A variable declared with no `scale`, a guess of 0 and no `log_transform` gets a unit**, since nothing else says its size: from its bounds, such as 100 km for the altitude from `altitude[-1] == 100e3`, or else the change that moves some constraint by its size, such as about 5e5 N for the thrust. Every other variable keeps its scale.
 - **The objective is only ever shrunk,** to a slope of at most 1.
 

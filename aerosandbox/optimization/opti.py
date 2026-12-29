@@ -1971,10 +1971,10 @@ class Opti:
             [Optional] If True, AeroSandbox scales the problem for the solver itself, at the start
             of each solve, from the derivatives at the initial guess:
 
-            * Each constraint (each element) is divided by its size: the larger of its steepest
-              slope, per unit of the variables' `scale`, and its limit. This brings every
-              constraint's slope to at most 1, also those far below 1, which IPOPT's own scaling
-              never enlarges.
+            * Each constraint (each element) is divided by its size: the largest of its steepest
+              slope, per unit of the variables' `scale`, its limit, and for an equality its value
+              at the start. This brings every constraint's slope to at most 1, also those far below
+              1, which IPOPT's own scaling never enlarges. One with no slope at the start stays.
             * A variable declared with no `scale`, an initial guess of 0 and no `log_transform`,
               about whose size nothing is known, gets a unit: from its bounds (constraints on it
               alone), else the change that moves some constraint by its size. Other variables
