@@ -108,10 +108,27 @@ def _node_widths(nodes: Array) -> Array:
     return 0.5 / (inverse[:-1] + inverse[1:])
 
 
-def _hat_weights(x: Array, nodes: Array, clamp: bool = False) -> Array:
+def _planform_widths(nodes: Array, edges: Array, middles: Array) -> Array:
+    """
+    For `_hat_weights` of a wing's geometry (its quarter-chord line and chord): the half-width of the rounding at each
+    cross-section between the ends, from the planform alone, so that a cross-section on a straight part of the wing,
+    which adds no kink, changes nothing (layout30 section 4: with `_node_widths`, it narrowed the rounding at the real
+    kink beside it). It is `_node_widths`' quarter of the harmonic mean of the two intervals beside the node, with each
+    interval replaced by the wake's local panel width there (of the panels' `edges`, interpolated between their
+    `middles`), shortened (harmonically) by the distance to the wing's end on its side: so the rounding stays within
+    half of that distance, and a short section at an end, however steep, has a bounded rounding beside it. The nodes
+    run from 0 to 1.
+    """
+    inner = nodes[1:-1]
+    local = _hat_weights(inner, middles, clamp=True) @ (edges[1:] - edges[:-1])
+    return 0.5 / (2 / local + 1 / (inner - nodes[0]) + 1 / (nodes[-1] - inner))
+
+
+def _hat_weights(x: Array, nodes: Array, clamp: bool = False, widths: Array | None = None) -> Array:
     """
     Matrix W with which W @ values interpolates through (nodes, values): linearly, with the kink at each node rounded
-    within `_node_widths` by `_hinge`, so that W is C-infinity in x and in the nodes (Peter, 2026-12-27: no kinks), and
+    within `_node_widths` by `_hinge` (or within `widths`, given for the nodes between the first and the last, without
+    `clamp`), so that W is C-infinity in x and in the nodes (Peter, 2026-12-27: no kinks), and
     exact at the nodes and outside
     the roundings (the middle half of equal intervals). Inside a rounding a weight can be slightly below 0 (`_hinge`
     dips to -0.064 w at -0.27 w); sums and first moments stay exact. Beyond the first and last node, it extends the first and
@@ -130,34 +147,49 @@ def _hat_weights(x: Array, nodes: Array, clamp: bool = False) -> Array:
         return wide(eye[0]) + _hinge(tall(x) - wide(nodes), wide(_node_widths(nodes))) @ changes
     W = wide(eye[0]) + (tall(x) - nodes[0]) @ steps[:1]
     if m > 2:
-        W = W + _hinge(tall(x) - wide(nodes[1:-1]), wide(_node_widths(nodes)[1:-1])) @ (steps[1:] - steps[:-1])
+        widths = _node_widths(nodes)[1:-1] if widths is None else widths
+        W = W + _hinge(tall(x) - wide(nodes[1:-1]), wide(widths)) @ (steps[1:] - steps[:-1])
     return W
 
 
-def _hat_means(lower: Array, upper: Array, at: Array, nodes: Array) -> Array:
+def _section_shares(start: Array, end: Array, outer: Array, edges: Array, at: Array) -> tuple[Array, Array]:
     """
-    Matrix M with which M @ values is, for each interval [lower, upper] (a panel), the mean over it of what
-    `_hat_weights(x, nodes)` interpolates, moved to the point `at` inside it by its mean slope there: mean + (at - middle)
-    (f(upper) - f(lower)) / (upper - lower). So every node counts by how much of the interval its hats cover, and a linear
-    function of x gives its value at `at` exactly, as `_hat_weights(at, nodes)` does; its rows add up to 1. (Sampled at
-    `at` alone, nodes closer together than the intervals got almost no weight.) The mean of each hinge is that of
-    max(x - x_j, 0) outside its rounding, from the antiderivative x hinge(x) / 2: C-infinity, as the hinges are.
+    Of strips that stand at the two Gauss points of their sections [start, end] (`outer` 1 or -1), and panels between
+    the edges (0 to 1): the two maps between them that see each section's load as the line through its two strips,
+    f = sum of f_s phi_s, phi_s = 1/2 + outer sqrt(3) (y - middle) / (end - start), and so do not depend on how a wing
+    is split into sections where that load is straight (a collinear cross-section changes nothing).
+    - shares (strips x panels): the integral of phi_s over the panel. So each section keeps the total and the first
+      moment of the panels' loads over it, for any number of sections and panels.
+    - forward (panels x strips): the mean of f over the panel, moved to the point `at` inside it by its slope from its
+      first moment about the panel's middle (12 moment / width^3): exact for a load linear over the panel.
+    Integrals over the part of a section beyond each edge e, of 1, (y - e) and (y - e)^2, from R(x) = max(x, 0),
+    max(x, 0)^2 / 2 and max(x, 0)^3 / 3 at the section's ends, with R rounded at the edges between the ends of the wing
+    as `_hat_weights` rounds its nodes (`_hinge`): C-infinity, exact where an end of a section is on an edge or in the
+    middle half of a panel, and the shares of each section and of each panel still add up exactly. (No section's end
+    lies beyond the ends of the wing, 0 and 1.)
     """
-    m = np.length(nodes)
-    eye = np.eye(m)
-    steps = (eye[1:] - eye[:-1]) / tall(nodes[1:] - nodes[:-1])
-    width = upper - lower
-    middle = (lower + upper) / 2
-    M = wide(eye[0]) + (tall(middle) - nodes[0]) @ steps[:1]
-    k = np.length(upper)
-    if m > 2:
-        x = tall(np.concatenate([upper, lower])) - wide(nodes[1:-1])
-        antiderivative = x * _hinge(x, wide(_node_widths(nodes)[1:-1])) / 2
-        means = (antiderivative[:k] - antiderivative[k:]) / tall(width)
-        M = M + means @ (steps[1:] - steps[:-1])
-    at_ends = _hat_weights(np.concatenate([upper, lower]), nodes)
-    slope = (at_ends[:k] - at_ends[k:]) / tall(width)
-    return M + tall(at - middle) * slope
+    middle, slope = tall((start + end) / 2), tall(outer * 3**0.5 / (end - start))
+    inner, widths = wide(edges[1:-1]), wide(_node_widths(edges)[1:-1])
+    I0 = I1 = I2 = 0
+    for x, sign in ((tall(end), 1), (tall(start), -1)):
+        hinge, d, zero = _hinge(x - inner, widths), x - edges[0], 0 * x
+        I0 = I0 + sign * np.concatenate([d, hinge, zero], axis=1)
+        I1 = I1 + sign * np.concatenate([d**2 / 2, (x - inner) * hinge / 2, zero], axis=1)
+        I2 = I2 + sign * np.concatenate([d**3 / 3, (x - inner) ** 2 * hinge / 3, zero], axis=1)
+    e = wide(edges)
+    beyond = 0.5 * I0 + slope * (I1 + (e - middle) * I0)
+    shares = beyond[:, :-1] - beyond[:, 1:]
+    # Of (y - m) phi, about each panel's middle m, beyond its left and its right edge
+    m, width = wide((edges[:-1] + edges[1:]) / 2), wide(edges[1:] - edges[:-1])
+
+    def moment_beyond(e, I0, I1, I2):
+        return 0.5 * (I1 + (e - m) * I0) + slope * (I2 + (2 * e - m - middle) * I1 + (e - m) * (e - middle) * I0)
+
+    moments = moment_beyond(e[:, :-1], I0[:, :-1], I1[:, :-1], I2[:, :-1]) - moment_beyond(
+        e[:, 1:], I0[:, 1:], I1[:, 1:], I2[:, 1:]
+    )
+    forward = (shares / width + (wide(at) - m) * 12 * moments / width**3).T
+    return shares, forward
 
 
 def _stack(values: list, like: Array) -> Array:
@@ -348,12 +380,17 @@ class _WingPanels:
             edge_positions = positions[0] + (positions[-1] - positions[0]) * fractions
             middle_positions = positions[0] + (positions[-1] - positions[0]) * middle_fractions
             # On the quarter-chord line, through its corners rounded as `_hat_weights` has them (C-infinity in where the
-            # cross-sections are). A step in the chord (a section without a span) is a step of the line as well.
+            # cross-sections are), within widths of the planform (`_planform_widths`), so that collinear cross-sections
+            # change nothing. A step in the chord (a section without a span) is a step of the line as well.
+            rounded = lambda x, nodes: _hat_weights(
+                x, nodes,
+                widths=_planform_widths(nodes, edge_positions, middle_positions) if np.length(nodes) > 2 else None,
+            )
             if mid is not None:
                 parts = [onp.arange(mid + 1), onp.arange(mid, n_xsecs)]
                 on_line = lambda x, v: np.concatenate(
                     [
-                        _hat_weights(x[rows], positions[nodes]) @ _placement(nodes, n_xsecs).T
+                        rounded(x[rows], positions[nodes]) @ _placement(nodes, n_xsecs).T
                         for rows, nodes in zip((onp.flatnonzero(v <= 0.5), onp.flatnonzero(v > 0.5)), parts)
                     ],
                     axis=0,
@@ -361,7 +398,7 @@ class _WingPanels:
                 at_edges, at_middles = on_line(edge_positions, u_0), on_line(middle_positions, middle_u_0)
             else:
                 at = np.concatenate([edge_positions, middle_positions])
-                at_edges_and_middles = _hat_weights(at, positions) if all_spans else interpolation_matrix(at, positions)
+                at_edges_and_middles = rounded(at, positions) if all_spans else interpolation_matrix(at, positions)
                 at_edges, at_middles = at_edges_and_middles[: k + 1], at_edges_and_middles[k + 1 :]
             edges = at_edges @ qc
             middles, chord = at_middles @ qc, at_middles @ chords
@@ -487,10 +524,12 @@ class _WingPanels:
                 return np.concatenate(W, axis=0)
 
         if not self.n_splits:  # Today's weights: each side (or half) apart, over all its strips
+            # The panels' means of the sections' lines through their strips (`_section_shares`)
+            shares, forward = _section_shares(
+                strip_start, strip_end, onp.asarray(strips["outer"]), edge_positions, middle_positions
+            )
             if wing.symmetric:
-                columns = onp.flatnonzero(strips["side"] == 1)
-                hat = _hat_means(edge_positions[:-1], edge_positions[1:], middle_positions, strip_positions[columns])
-                of_sides = [hat @ _placement(onp.flatnonzero(strips["side"] == s), n_strips).T for s in (1, -1)]
+                of_sides = [forward * wide((onp.asarray(strips["side"]) == s) * 1.0) for s in (1, -1)]
             else:
                 whole = [(onp.arange(k), onp.arange(n_strips))]
                 if may_have_two_halves:  # Strips are ordered by section, and the middle is a cross-section
@@ -498,12 +537,10 @@ class _WingPanels:
                     halves = [(onp.arange(k // 2), onp.arange(h)), (onp.arange(k // 2, k), onp.arange(h, n_strips))]
 
                 def today_of(groups: list) -> Array:
-                    return sum(
-                        _placement(rows, k)
-                        @ _hat_means(edge_positions[rows], edge_positions[rows + 1], middle_positions[rows], strip_positions[columns])
-                        @ _placement(columns, n_strips).T
-                        for rows, columns in groups
-                    )
+                    mask = onp.zeros((k, n_strips))
+                    for rows, columns in groups:
+                        mask[onp.ix_(rows, columns)] = 1.0
+                    return forward * mask
 
                 if two_halves is True:
                     weights = today_of(halves)
@@ -565,8 +602,8 @@ class _WingPanels:
         # section's middle. So each section keeps the total and the first moment of the panels' loads over it, for any
         # number of sections and panels.
         start, end = strip_start, strip_end
-        moment_factor = tall(strips["outer"] * 3**0.5 / (end - start))
         if self.n_splits:
+            moment_factor = tall(strips["outer"] * 3**0.5 / (end - start))
             # The section's ends are vertices, and its other vertices lie between them: no end of a section ever crosses
             # an edge, so the maximum and minimum below never switch
             a = np.maximum(tall(start), wide(edge_positions[:-1]))
@@ -575,24 +612,7 @@ class _WingPanels:
             # the section's length)
             overlap = (b - a) * (0.5 + (a + b - tall(start + end)) * moment_factor / 2)
         else:
-            # The same, as sums over the panels' edges: of the length beyond each edge e that the section has, R(end - e)
-            # - R(start - e) with R(x) = max(x, 0), and of its moment, from Q(x) = max(x, 0)^2 / 2. A section's end
-            # crosses edges where the geometry changes, so R and Q are rounded at the edges between the ends of the wing
-            # as `_hat_weights` rounds its nodes (`_hinge`): C-infinity, exact where an end of a section is on an edge or
-            # in the middle half of a panel, and the shares of each section and of each panel still add up exactly.
-            # (No section's end lies beyond the ends of the wing, 0 and 1.)
-            section_middle = tall((start + end) / 2)
-            inner = wide(edge_positions[1:-1])
-            widths = wide(_node_widths(edge_positions)[1:-1])
-            beyond, moment = [], []
-            for x, sign in ((tall(end), 1), (tall(start), -1)):
-                hinge = _hinge(x - inner, widths)
-                R = np.concatenate([x - edge_positions[0], hinge, 0 * x], axis=1)
-                Q = np.concatenate([(x - edge_positions[0]) ** 2 / 2, (x - inner) * hinge / 2, 0 * x], axis=1)
-                beyond.append(sign * R)
-                moment.append(sign * Q)
-            beyond, moment = beyond[0] + beyond[1], moment[0] + moment[1] + (wide(edge_positions) - section_middle) * (beyond[0] + beyond[1])
-            overlap = 0.5 * (beyond[:, :-1] - beyond[:, 1:]) + moment_factor * (moment[:, :-1] - moment[:, 1:])
+            overlap = shares  # The same, as sums over the panels' edges (`_section_shares`, above)
         overlap = overlap * length
         if wing.symmetric:
             on_right = tall(onp.asarray(strips["side"]) == 1) * 1.0

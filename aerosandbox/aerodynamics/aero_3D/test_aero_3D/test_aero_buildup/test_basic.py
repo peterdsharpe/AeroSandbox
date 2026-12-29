@@ -1407,50 +1407,96 @@ def test_canard_wash_on_a_wing_drawn_in_sections():
     strip is its mean over the strip's half of its section: so the strips tile the wing, and the wash next to the tip
     vortices counts once, wherever the sections end. (Over intervals centered on the strips' Gauss points, the drawings'
     x_np spread over 0.036 chords, and one section put it 0.033 chords ahead of AVL.) Each of the lifting line's panels
-    takes the mean incidence of the strips under it (`trefftz_wake._hat_means`): sampled at the panels' points, the strips
+    takes the mean incidence of the strips under it (`trefftz_wake._section_shares`): sampled at the panels' points, the strips
     of a wing in 8 sections got almost no weight in its lift, and x_np was 0.03 chords further ahead.
     """
     assert [_x_np_of_canard_and_wing_in_sections(n) for n in (1, 2, 4, 8)] == pytest.approx([-0.5517] * 4, abs=0.02)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The drawings in 1, 2, 4 and 8 sections spread by 0.0063 in x_np (xsmall; 0.007 at medium), from 0.029 "
-    "(0.032) before each panel took the mean incidence of its strips. What is left is not traced: it comes before that "
-    "fix, with and without W, and the drawing that stands apart is n = 2 at xsmall (-0.5671 against -0.5608 to -0.5641) "
-    "but n = 1 at medium (-0.5365 against -0.5411 to -0.5431); candidates are the two strips per section, with the wash "
-    "of the canard's tip vortices over each strip's half of its section, and their transfer to the panels",
-)
 def test_canard_wash_on_a_wing_drawn_in_sections_does_not_depend_on_the_drawing():
     """The x_np of `test_canard_wash_on_a_wing_drawn_in_sections` is the same, within 0.006 chords, however many sections
-    the wing is drawn in: the same wing."""
+    the wing is drawn in: the same wing. (The drawings spread by 0.0063 while the panels took the strips' loads
+    interpolated between the strips; by 0.0041 with each section's load as the line through its strips,
+    `trefftz_wake._section_shares`.)"""
     x_np = [_x_np_of_canard_and_wing_in_sections(n) for n in (1, 2, 4, 8)]
     assert max(x_np) - min(x_np) < 0.006
 
 
-def test_panels_take_the_mean_incidence_of_the_strips_under_them():
+def test_panels_take_the_mean_of_each_sections_load():
     """
-    Each panel of the wake's lifting line takes the incidence of the strips under it as its mean over the panel's width,
-    moved to the panel's point by its mean slope there (`trefftz_wake._hat_means`): so a linear incidence gives its
-    value at the point, as sampling there did, and every strip counts by how much of the panel it covers. Sampled at the
-    point alone, a panel over 4 strips gave two of them no weight at all. Against the mean of the linear interpolation by
-    a fine trapezoidal rule, with the panels' edges outside the roundings of the nodes (`_hat_weights`).
+    Each panel of the wake's lifting line takes the mean over its width of the strips' load, seen in each section as the
+    line through its two strips (`trefftz_wake._section_shares`), moved to the panel's point by its slope from its first
+    moment: so a load linear along the wing gives its value at the point, a section split in two where its load is
+    straight changes nothing, and every section counts by how much of the panel it covers. Against a fine trapezoidal
+    rule of the sections' lines, with the panels' edges outside the roundings at the edges.
     """
-    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _hat_means, _hat_weights
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _section_shares
 
-    nodes = np.array([0.0, 0.11, 0.2, 0.26, 0.33, 0.5, 0.71, 0.8, 1.0])  # Strips, closer than the panels
+    def strips_of(ends):
+        start, end = np.repeat(ends[:-1], 2), np.repeat(ends[1:], 2)
+        outer = np.tile([-1.0, 1.0], len(ends) - 1)
+        return start, end, outer, start + (0.5 + outer / 12**0.5) * (end - start)
+
+    ends = np.array([0.0, 0.11, 0.2, 0.45, 0.8, 1.0])  # Sections, closer than the panels, their ends off the roundings
     edges = np.array([0.0, 0.3, 0.62, 1.0])
     at = np.array([0.18, 0.47, 0.9])  # The panels' points, off their middles
-    M = _hat_means(edges[:-1], edges[1:], at, nodes)
-    assert np.sum(M, axis=1) == pytest.approx(1, abs=1e-14)
-    assert M @ (2 - 3 * nodes) == pytest.approx(2 - 3 * at, abs=1e-14)
+    start, end, outer, position = strips_of(ends)
+    shares, forward = _section_shares(start, end, outer, edges, at)
+    assert np.sum(forward, axis=1) == pytest.approx(1, abs=1e-14)
+    assert forward @ (2 - 3 * position) == pytest.approx(2 - 3 * at, abs=1e-14)
+    assert np.sum(shares, axis=1) == pytest.approx((end - start) / 2, abs=1e-14)
+    load = np.sin(7 * position) + (position > 0.45)  # Not straight, and with a step at a cross-section
     for i in range(3):
-        x = np.linspace(edges[i], edges[i + 1], 20001)
-        W = np.stack([np.interp(x, nodes, row) for row in np.eye(len(nodes))], axis=1)
-        mean = np.sum((W[1:] + W[:-1]) / 2, axis=0) / (len(x) - 1)
-        slope = (W[-1] - W[0]) / (edges[i + 1] - edges[i])
-        assert M[i] == pytest.approx(mean + (at[i] - (edges[i] + edges[i + 1]) / 2) * slope, abs=1e-6)
-    assert np.sum(_hat_weights(at, nodes)[0] == 0) >= 2 and np.all(M[0][:4] > 0.05)
+        x = np.linspace(edges[i], edges[i + 1], 200001)
+        k = np.clip(np.searchsorted(ends, x, side="right") - 1, 0, len(ends) - 2)
+        a, b = load[2 * k], load[2 * k + 1]
+        middle, length = (ends[k] + ends[k + 1]) / 2, ends[k + 1] - ends[k]
+        f = (a + b) / 2 + (b - a) * (x - middle) * 3**0.5 / length
+        width, m = edges[i + 1] - edges[i], (edges[i] + edges[i + 1]) / 2
+        mean = np.trapezoid(f, x) / width
+        moment = np.trapezoid(f * (x - m), x)
+        # (The trapezoidal rule is off by about 1e-6 at the step)
+        assert forward[i] @ load == pytest.approx(mean + (at[i] - m) * 12 * moment / width**3, abs=1e-5)
+    # A section split where its load is straight: the same panels' loads
+    straight = 1 + 2 * position + (position > 0.45)
+    split_ends = np.insert(ends, 4, 0.6)
+    s_start, s_end, s_outer, s_position = strips_of(split_ends)
+    _, split_forward = _section_shares(s_start, s_end, s_outer, edges, at)
+    assert split_forward @ (1 + 2 * s_position + (s_position > 0.45)) == pytest.approx(forward @ straight, abs=1e-14)
+
+
+@pytest.mark.parametrize("insert", [(1, 0.5), (2, 0.4)])
+def test_collinear_cross_sections_change_nothing(insert):
+    """
+    The same wing, drawn with one more cross-section on a straight part of it, gives the same results (2pi sections, at
+    an angle of attack, where each section's load is straight): Feather's notched V-tail laid flat (vtail29), with a
+    cross-section in the jump of its chord or outboard. The corners of the quarter-chord line and of the chord are
+    rounded within widths of the planform (`trefftz_wake._planform_widths`), and the panels take each section's load as
+    the line through its strips (`_section_shares`). (With the rounding within the neighbouring sections, and the
+    panels' loads interpolated between the strips, the lift moved by 4e-3; layout30 section 4.)
+    """
+
+    class TwoPiAirfoil(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            CL = 2 * np.pi * np.radians(alpha_deg)
+            return {"CL": CL, "CD": 0 * CL, "CM": 0 * CL}
+
+    span = np.sinspace(0, 0.201, 6, reverse_spacing=True)
+    chords = np.array([0.0006, 0.0059, 0.2945, 0.2432, 0.2514, 0.0125])
+    points = np.stack([-0.58 * chords, span, 0 * span], axis=1)
+    i, t = insert
+    drawings = [(points, chords), (np.insert(points, i + 1, points[i] + t * (points[i + 1] - points[i]), axis=0),
+                                   np.insert(chords, i + 1, chords[i] + t * (chords[i + 1] - chords[i])))]  # fmt: skip
+    results = []
+    for p, c in drawings:
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=TwoPiAirfoil("naca0003")) for xyz, chord in zip(p, c)],
+        )
+        airplane = asb.Airplane(wings=[wing], s_ref=0.06, c_ref=0.15, b_ref=0.4, xyz_ref=[0.1, 0, 0])
+        results.append(asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=10, alpha_deg=4)).run())
+    for key in ("CL", "CD", "Cm"):
+        assert float(results[1][key]) == pytest.approx(float(results[0][key]), rel=1e-9)
 
 
 def test_mean_ln_between_sheets_far_apart():
