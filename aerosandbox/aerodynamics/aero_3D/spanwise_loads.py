@@ -754,8 +754,8 @@ class _SpanwiseLoads:
         dict[str, Vectorizable | list[Vectorizable]]
             A dictionary of arrays with one value for each of the wing's N strips, from the root to the
             tip. If the operating point is vectorized, with length K, then all quantities that depend on
-            it have the shape (N, K). Only `VortexLatticeMethod` takes such a batch. The others take a
-            batch of one, whose axes come last, such as (N, 1). For other batches, get the loads of one
+            it have the shape (N, K). Only `VortexLatticeMethod` and `LiftingLine` take such a batch. The
+            others take a batch of one, whose axes come last, such as (N, 1). For other batches, get the loads of one
             operating point at a time.
 
             At the control point of each strip, on the reference axis. (This point is close to the middle
@@ -805,7 +805,7 @@ class _SpanwiseLoads:
         """
         # A batch that `run()` itself doesn't take: a batch of one ran at its single point
         shape = self.op_point._batch_shape()
-        if len(shape) > type(self).run._batch_axes:
+        if len(shape) > type(self).run._batch_axes(self):
             if np.prod(shape) > 1:
                 raise ValueError(
                     f"{type(self).__name__}.get_spanwise_loads() can't take a batch of operating points of shape "
@@ -869,6 +869,8 @@ class _SpanwiseLoads:
         def sum_over_strips(vectors):
             if not _is_vectorized(self.op_point):
                 vectors = _components(vectors)
+            elif not isinstance(vectors, list):  # Of shape (K, N, 3), as in `LiftingLine`
+                vectors = [np.transpose(vectors[..., i]) for i in range(3)]
             return self._sum_over_strips(vectors, strips)
 
         forces = sum_over_strips(self.forces_geometry)
@@ -983,11 +985,14 @@ class _SpanwiseLoads:
         if include_stall_margin:
             CL_max, stall_alpha = self._compute_CL_max(strips)
             margin = CL_max - lift_per_span / force_unit
-            if hasattr(self, "alphas_deg"):
+            alphas = getattr(self, "alphas_deg", None)
+            if alphas is not None:
                 # In the lifting lines, the lift falls again beyond the stall. In a vortex lattice, it grows on. The
                 # margin is then that of the section's own lift, from the look-up that gives CL_max and stall_alpha:
                 # zero at the stall, with a slope of zero, so that its sign flips there with a continuous slope.
-                alpha = np.reshape(self.alphas_deg[strips.start : strips.stop], (-1, 1))
+                alpha = np.transpose(
+                    np.reshape(alphas[..., strips.start : strips.stop], (-1, n))
+                )
                 look_up, _ = self._get_section_aerodynamics(
                     strips,
                     Re=np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T,

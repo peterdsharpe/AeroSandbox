@@ -260,8 +260,7 @@ At 4°, the two agree. At 16°, the lift of the VLM still climbs, while the lift
 - **The maximum lift coefficient** is only as good as the data of the airfoil, so it is often 10 to 30% too high. Past the maximum, the results are rough.
 - **At low Reynolds numbers,** below about 200,000, pass `model_size="medium"`, as above. The default is `"small"`.
 - **Convergence:** if the lift of the strips does not converge, `run()` warns you. This also happens at transonic speeds. Inside an optimization, it cannot warn. So run it once more with the numbers of the solution.
-- **Don't let an optimizer search for the maximum lift** with this method. One strip after another stalls, so the lift goes up and down in small steps, and the optimizer gets stuck in them. Take the maximum of a sweep like the one above, or use [`high_lift_wing()`](high-lift-and-post-stall.qmd).
-- **One operating point at a time.** Use a loop, as above.
+- **Don't let an optimizer search for the maximum lift** with this method. One strip after another stalls, so the lift goes up and down in small steps, and the optimizer gets stuck in them. Take the maximum of a sweep like the one below, or use [`high_lift_wing()`](high-lift-and-post-stall.qmd).
 
 `asb.NonlinearLiftingLine` solves the same balance in another way: as constraints of an optimization problem. It leaves out fuselages, takes seconds rather than a fraction of a second, and near the stall it sometimes finds no solution. Start with `LiftingLine`. Use the nonlinear one as a check, or give it the variables of your own problem, so that the design and the flow are solved together.
 
@@ -270,6 +269,23 @@ for method in (asb.LiftingLine, asb.NonlinearLiftingLine):
     aero = method(glider, op_point, spanwise_resolution=4).run()
     print(method.__name__, f"CL = {aero['CL']:.3f}, CD = {aero['CD']:.4f}")
 ```
+
+### Many operating points in one call
+
+Give the operating point arrays, as for the VLM and `AeroBuildup`. Each result then has the shape of the array:
+
+```{python}
+alphas = np.linspace(-4, 16, 21)  # degrees
+sweep = asb.LiftingLine(
+    glider, asb.OperatingPoint(velocity=10, alpha_deg=alphas), model_size="medium"
+).run()
+
+best = np.argmax(sweep["CL"])
+print(f"Maximum CL: {sweep['CL'][best]:.2f} at {alphas[best]:.0f}°")
+print(f"Best L/D: {np.max(sweep['CL'] / sweep['CD']):.1f}")
+```
+
+The points are solved together, each with its own Newton steps, so they give the numbers of one run for each point. NeuralFoil runs once for all strips of all points, so this is much faster than a loop: for this glider, with the default `model_size`, 100 points take 0.4 s, and 1.6 s in a loop (on one core of a server). If some points do not converge, the warning says which ones. Any shape works, such as a grid of angles of attack and sideslip, `alpha_deg=alphas[:, None]` and `beta_deg=np.array([0, 5])`, which gives results of shape (21, 2). In an optimization, the variables can be arrays, too.
 
 ## Optimize the shape of a wing
 
