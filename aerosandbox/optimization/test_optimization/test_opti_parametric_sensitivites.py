@@ -466,6 +466,21 @@ def test_sensitivity_of_any_result_with_an_equality():
     assert sol.sensitivity(p, of=y) == pytest.approx(0.3, rel=1e-8)
 
 
+def test_sensitivity_of_any_result_with_repeated_tight_constraints():
+    """Their duals split the price in no unique way, but the design, and so its derivative, is unique."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    p = opti.parameter(2)
+    opti.subject_to([x >= p, x >= p, 2 * x >= 2 * p])
+    f = x**2
+    opti.minimize(f)
+    sol = opti.solve(verbose=False)
+    assert sol.sensitivity(p, of=x) == pytest.approx(1, rel=1e-6)
+    assert sol.sensitivity_to(f, of=x) == pytest.approx(0, abs=1e-6)
+    with pytest.raises(TypeError):
+        sol.sensitivity(p, False, x)  # ty: ignore[too-many-positional-arguments]  # On purpose: `of` is a keyword
+
+
 @pytest.mark.parametrize("detect_simple_bounds", [False, True])
 def test_sensitivity_of_any_result_simpleac(detect_simple_bounds):
     """Many tight inequalities, a bound with a parameter, and log-transformed variables."""
@@ -485,16 +500,22 @@ def test_sensitivity_of_any_result_simpleac(detect_simple_bounds):
     assert report["of"] == ["Fuel weight", "Wing area"]
     for entry in report["parameters"]:
         parameter = p[entry["parameter"]]
-        assert entry["sensitivity"] == pytest.approx(
+        # Those of the objective stay as without `of`
+        assert entry["sensitivity"] == sol.sensitivity(parameter)
+        assert entry["normalized"] == sol.sensitivity(parameter, normalized=True)
+        results = entry["of"]
+        assert [results[name]["sensitivity"] for name in report["of"]] == pytest.approx(
             list(sol.sensitivity(parameter, of=[W_f, S]))
         )
-        assert entry["normalized"][1] == pytest.approx(
+        assert results["Wing area"]["normalized"] == pytest.approx(
             sol.sensitivity(parameter, of=S, normalized=True)
         )
     assert report["parameters"][0]["parameter"] == "V_min"
     text = str(report)
     assert "Fuel weight" in text and "Wing area" in text
     assert sol.sensitivity_report(of=[W_f, 2 * S])["of"] == ["W_f", "of[1]"]
+    with pytest.raises(ValueError, match="same name"):
+        sol.sensitivity_report(of=[W_f, W_f])
 
 
 def test_sensitivity_to_an_expression():

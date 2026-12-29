@@ -258,7 +258,7 @@ print(f"Sensitivity:      {sol.sensitivity(battery_energy, of=mass):.6f} kg per 
 - They hold for small changes. They do not know that another constraint may become tight on the way.
 - A dual variable from `subject_to()` has no sign. For an inequality, the direction is clear, since a tighter limit never helps. For an equality, use `sol.sensitivity()`, which has a sign.
 - Dual variables have the units of your objective. If you minimize the power in kilowatts, prices are in kilowatts, too.
-- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary. The sensitivity of another result then has no unique value, and `of=` raises an error.
+- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary. The sensitivity of another result still has one value, as long as the equations at the optimum determine the design; if they don't, `of=` raises an error.
 
 ::: {.callout-note collapse="true"}
 ## Why this costs no further solve

@@ -5693,6 +5693,7 @@ class OptiSol:
         self,
         parameter: Unsolved | Sequence[Unsolved],
         normalized: bool = False,
+        *,
         of: Vectorizable | None = None,
     ) -> float | np.ndarray:
         """
@@ -5706,8 +5707,10 @@ class OptiSol:
 
         It is a local derivative. In particular, it cannot tell that a constraint that is
         loose now would become active a little further on. If you double a parameter, solve
-        again. It is also not unique if constraints that are tight repeat each other; with
-        `of`, that raises a ValueError.
+        again. If constraints that are tight repeat each other, their dual variables, and so
+        the split of the price between them, are not unique; d(of) / d(parameter) is, as long
+        as the equations at the optimum determine the design. If they don't, `of` raises a
+        ValueError.
 
         Parameters
         ----------
@@ -5774,6 +5777,7 @@ class OptiSol:
     def sensitivity_to(
         self,
         expression: Vectorizable,
+        *,
         of: Vectorizable | None = None,
         normalized: bool = False,
     ) -> float | np.ndarray:
@@ -5905,9 +5909,10 @@ class OptiSol:
             * "parameters": A list with one dictionary per parameter, the most important ones
               first, with the keys "parameter" (its name), "location" (where it was declared),
               "frozen" (whether it is a frozen variable), "value", "sensitivity", and
-              "normalized" (see `OptiSol.sensitivity()`). With `of`, the latter two are lists,
-              one item for each result ("normalized" NaN where a result is zero), and the most
-              important parameters are those of the first result.
+              "normalized" (see `OptiSol.sensitivity()`), of the objective. With `of`, also "of":
+              a dictionary with one item for each result, by its name, each a dictionary with the
+              keys "sensitivity" and "normalized" (NaN where the result is zero); the most
+              important parameters are then those of the first result.
 
             * "of": The names of the results, with `of`.
 
@@ -5960,7 +5965,15 @@ class OptiSol:
                         return x.name or _describe_declaration(x.declaration)[0]
                 return f"of[{i}]"
 
-            outputs = of if isinstance(of, dict) else {name(y, i): y for i, y in enumerate(of)}
+            if isinstance(of, dict):
+                outputs = of
+            else:
+                outputs = {name(y, i): y for i, y in enumerate(of)}
+                if len(outputs) < len(of):
+                    raise ValueError(
+                        "Two results in `of` have the same name, so they would share a column. Give them names: "
+                        '`of={"span": span, "span squared": span ** 2}`.'
+                    )
             names, arrays = list(outputs), [as_array(y) for y in outputs.values()]
             symbols = [p.symbol for p in self.opti._parameters[: len(parameters)]]
             matrix = self._total_derivatives(problem, _flatten(arrays), symbols)
@@ -5968,15 +5981,17 @@ class OptiSol:
             row_ends = _onp.cumsum([np.size(y) for y in arrays])
             column_ends = _onp.cumsum([p.size for p in symbols])
             for entry, p, end in zip(parameters, symbols, column_ends):
-                entry["sensitivity"], entry["normalized"] = [], []
-                for y, value, row_end in zip(arrays, values, row_ends):
+                entry["of"] = {}
+                for result, y, value, row_end in zip(names, arrays, values, row_ends):
                     part = matrix[row_end - np.size(y) : row_end, end - p.size : end]
                     part = part.reshape(np.shape(y) + p.shape)
                     size = _onp.reshape(_onp.abs(value), np.shape(y) + (1,) * p.ndim)
                     with _onp.errstate(divide="ignore", invalid="ignore"):
                         normalized = _onp.where(size == 0, _onp.nan, part * entry["value"] / size)
-                    for key, x in (("sensitivity", part), ("normalized", normalized)):
-                        entry[key].append(float(x) if x.ndim == 0 else x)
+                    entry["of"][result] = {
+                        key: float(x) if x.ndim == 0 else x
+                        for key, x in (("sensitivity", part), ("normalized", normalized))
+                    }
 
         ### Constraints
         g, lbg, ubg = self._get_constraints()
@@ -6013,8 +6028,8 @@ class OptiSol:
 
         ### Put the most important ones first, and those whose importance is unknown (NaN) last.
         def importance(entry: dict) -> float:
-            normalized = entry["normalized"]
-            total = abs(np.sum(normalized[0] if type(normalized) is list else normalized))
+            normalized = entry["of"][names[0]]["normalized"] if names and "of" in entry else entry["normalized"]
+            total = abs(np.sum(normalized))
             return -1 if np.isnan(total) else total
 
         parameters.sort(key=importance, reverse=True)
@@ -6038,7 +6053,7 @@ class OptiSol:
                 rows.append(
                     (
                         f"  {entry['parameter']}" + (" (frozen)" if entry["frozen"] else ""),
-                        *[f"{float(np.ravel(s)[0]):+.3g}" if np.size(s) == 1 else "" for s in entry["sensitivity"]],
+                        *[f"{float(np.ravel(s)[0]):+.3g}" if np.size(s) == 1 else "" for s in (r["sensitivity"] for r in entry["of"].values())],
                         f"{np.ravel(entry['value'])[0]:.4g}" if is_scalar else f"[{np.size(entry['value'])} values]",
                         entry["location"],
                     )
