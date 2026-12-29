@@ -3474,9 +3474,11 @@ def _section_vectors(frames: tuple, chords) -> tuple:
     scales. So where only the chords are unknowns (of an `Opti`), those of the axes are numbers.
     """
     xyz_le, xg, _, zg = frames
-    a = np.stack([xg[:-1], zg[:-1], xyz_le[1:] - xyz_le[:-1], xg[1:], zg[1:]], axis=1)
+    vectors = [xg[:-1], zg[:-1], xyz_le[1:] - xyz_le[:-1], xg[1:], zg[1:]]
+    numbers = np.is_number(vectors)
+    a = onp.array(vectors).transpose(1, 0, 2) if numbers else np.stack(vectors, axis=1)  # (`numpy.stack()`)
     scales = np.where(_SCALED, chords[onp.arange(np.shape(xg)[0] - 1)[:, None] + _ENDS], 1.0)
-    if np.is_number(a):  # Numbers: in one array operation, the same products to rounding
+    if numbers:  # In one array operation, the same products to rounding
         t = a[:, _TRIPLE_INDICES]  # (section, triple, vector, xyz)
         dets = onp.einsum("sti,stj,stk,ijk->st", t[:, :, 0], t[:, :, 1], t[:, :, 2], _LEVI_CIVITA)
     else:
