@@ -23,7 +23,7 @@ operating point costs a few products of small matrices. The lifting-line solve o
 import functools
 import itertools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 
 import numpy as onp
@@ -214,6 +214,25 @@ def _is_zero_here(weight: ArrayLike) -> bool:
         weight,
         message="whether a weight of structure in AeroBuildup's wake (a fold, wings that join) is 0",
     )
+
+
+def _states(choices: Sequence[Sequence[tuple[Scalar, object]]]) -> list[tuple[Scalar, list]]:
+    """
+    The states of structure of several choices made apart, which a model blends: each choice is a list of its options
+    (weight, option), whose weights add up to 1 and are flat where they are 0 or 1 (`_smooth_step`). A state takes one
+    option of each choice, by the product of their weights; options whose weight is 0 here (`_is_zero_here`, held) are
+    left out, and a choice left with one option takes it by the weight 1. The model solves each state with its weights of
+    structure exactly 0 or 1 and blends the solutions by the states' weights, never with a partial weight in its
+    equations, where one end may be singular (the halves' bridge, the group's totals): so it is each state's own model in
+    value and slope where every weight is 0 or 1, and C-infinity between.
+    """
+    states: list[tuple[Scalar, list]] = [(1.0, [])]
+    for options in choices:
+        options = [(w, option) for w, option in options if not _is_zero_here(w)]
+        if len(options) == 1:
+            options = [(1.0, options[0][1])]
+        states = [(c * w, [*state, option]) for c, state in states for w, option in options]
+    return states
 
 
 def _placement(indices: onp.ndarray, n: int) -> onp.ndarray:
@@ -1053,6 +1072,45 @@ def _regularized(M: Array, N: Array) -> Array:
     return M + 1e-9 * N * np.eye(np.shape(N)[0])
 
 
+def _modes_and_totals(
+    G: Array, of_strip: onp.ndarray, of_panel: onp.ndarray, strips: tuple, panels: tuple, T: Array | None = None, sizes: onp.ndarray | None = None
+) -> tuple[Array, Array]:
+    """
+    `_Wake`'s R of a group of m wings (the parts for the strips' loads and their strip-theory loads, `R_a`, `R_b`): the
+    lifting line's loads G given the totals of the loads of a uniform angle upward and sideways, of each wing and the
+    wings that it touches by T (m x m; None for one wing). `of_strip`, `of_panel` put each strip and panel in its wing;
+    `strips` are (c, n_y, n_z, span) of the strips, `panels` (width, normal) of the panels. With `sizes`, T is the m x k
+    membership of the wings in k blocks of those sizes: the same as the blocks' ones (m x m) with the regularization
+    below, in exact arithmetic (the m equal modes of a block are one mode with 1 / size of the regularization), but
+    regular in any precision.
+    """
+    c, n_y, n_z, span = strips
+    width, normal = panels
+    m = onp.shape(of_strip)[1]
+    if T is not None:
+        of_strip, of_panel = of_strip @ T, of_panel @ T
+    k = onp.shape(of_strip)[1]
+    U = G @ np.concatenate([of_strip * tall(c * n_z), of_strip * tall(c * n_y)], axis=1)
+    P = np.concatenate([(of_panel * tall(width * normal[:, 2])).T, (of_panel * tall(width * normal[:, 1])).T], axis=0)
+    Q = np.concatenate([(of_strip * tall(span * n_z)).T, (of_strip * tall(span * n_y)).T], axis=0)
+    PU = P @ U
+    # A wing in one plane has no sideways load: a tiny multiple of the identity keeps this invertible then, and changes
+    # nothing else
+    if m == 1:
+        PU = PU + 1e-9 * (PU[0, 0] + PU[1, 1]) * np.eye(2)
+        det = PU[0, 0] * PU[1, 1] - PU[0, 1] * PU[1, 0]
+        inverse = np.stack([np.stack([PU[1, 1], -PU[0, 1]]), np.stack([-PU[1, 0], PU[0, 0]])]) / det
+        A = U @ inverse
+    else:
+        diagonal = np.sum(PU * np.eye(2 * k), axis=1)
+        trace = diagonal[:k] + diagonal[k:]
+        if sizes is not None:
+            trace = trace / sizes
+        PU = PU + np.eye(2 * k) * tall(1e-9 * np.concatenate([trace, trace]))
+        A = np.linalg.solve(PU.T, U.T).T
+    return A @ Q, G - A @ (P @ G)
+
+
 def _smooth_step(t: Array) -> Array:
     """0 below 0, 1 above 1, and `_flat_step` between: C-infinity, and flat at both ends (it was 3 t^2 - 2 t^3, C1)."""
     return _flat_step(t)
@@ -1307,7 +1365,7 @@ def _gap_cover(i: int, wings: list[Wing], wing_properties: list[dict]) -> Scalar
 
 def _junctions(
     panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None
-) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list]:
+) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list, list[list[Scalar]]]:
     """
     Which wings touch each other (a fin on a tail, a wing drawn as several wings), from the geometry, without branches
     on its values. A wing touches another if one of its ends (the quarter-chord points of its first and last
@@ -1320,7 +1378,9 @@ def _junctions(
     pieces is one group); for each wing, whether its root touches another wing (a symmetric wing then has no
     bridge across its root); the `outside` of each wing (below); the gap at the root of each symmetric wing; and of each
     pair (i, j), how far an end of i lies on j between j's ends (a T: a fin on a tail); and the same for each end of i
-    (`tee_ends[i][j][m]`, its first and last end; a symmetric wing's root on its right, then on its left side).
+    (`tee_ends[i][j][m]`, its first and last end; a symmetric wing's root on its right, then on its left side); and the
+    weight of each pair before the chains (that the two touch, `edges`), of which `_Wake`'s modes and totals take their
+    states (`_states`).
 
     `ends_outside` has, for each wing on one side, how far its first and last cross-sections lie outside of the fuselages
     (1 outside, 0 deep inside; None for none). Inside of a fuselage there is neither wing: the fuselage, not the other
@@ -1410,6 +1470,7 @@ def _junctions(
     for (i, j), w in (half_pairs or {}).items():  # The halves of a wing drawn as two are joined where they meet, by w
         if panels[i].bridge_row is None and panels[j].bridge_row is None and not are_known_to_be_equal(weights[i][j], 1.0):
             weights[i][j] = weights[j][i] = union([weights[i][j], w])
+    edges = weights
     # Over chains of touching wings: after n - 1 rounds, every chain is in
     for _ in range(n - 1):
         weights = [
@@ -1442,7 +1503,7 @@ def _junctions(
     groups = {}
     for i in range(n):
         groups.setdefault(find(i), []).append(i)
-    return list(groups.values()), weights, root_touch, outside, gaps, tee, tee_ends
+    return list(groups.values()), weights, root_touch, outside, gaps, tee, tee_ends, edges
 
 
 # Folds between two sections in the y-z plane up to the first angle keep today's panels (which give such wings as before);
@@ -2440,7 +2501,7 @@ class _Wake:
                     change = cover * (1 - c) * (pn.vertices[root] - pn.middles[2 * k])
                     pn.sheet_b = pn.sheet_b + tall(np.eye(np.shape(pn.sheet_b)[0])[root]) * wide(change)
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
-        self.groups, junction, root_touch, outside, gaps, tee, tee_ends = _junctions(panels, ends_outside, half_pairs, chain_list)
+        self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges = _junctions(panels, ends_outside, half_pairs, chain_list)
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
         # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes
         # instead; with moved vortices only (an end next to a root, or a tip), this wake goes on with them
@@ -3006,30 +3067,41 @@ class _Wake:
                             block * wide(incidence),
                         )
             # The modes and totals are those of each wing and the wings that it touches: so a group of touching wings
-            # has those of the group (its m equal modes add up to the group's, whatever the regularization below), and
-            # a group whose wings are apart (weight 0) gives the same as each wing alone.
+            # has those of the group (its m equal modes add up to the group's, whatever the regularization in
+            # `_modes_and_totals`), and a group whose wings are apart (weight 0) gives the same as each wing alone.
             m = len(members)
-            of_strip = _placement(onp.concatenate([onp.full(len(strips_list[i]["side"]), a) for a, i in enumerate(members)]), m).T
-            of_panel = _placement(columns_of, m).T
+            own_strip = _placement(onp.concatenate([onp.full(len(strips_list[i]["side"]), a) for a, i in enumerate(members)]), m).T
+            own_panel = _placement(columns_of, m).T
+            of_group = (G, own_strip, own_panel, (c, n_y, n_z, span), (width, normal))
+            # With T the weights that the wings touch, these are Tᵀ (M y - r) = 0 for the loads' modes y = T c: so M y = r,
+            # each wing's own totals, for every invertible T, and the group's only where T is 1 throughout (singular, kept
+            # invertible by the regularization). A weight in T would jump there, smoothed by the regularization
+            # into a bell of 2e-4 m (sheet27 §1.4). So the totals are a blend of the states of the pairs' weights before
+            # the chains (`_junctions`' edges, `_states`), each state's wings in blocks that keep each block's totals. (Under
+            # `jax.jit()` or `torch.vmap()`, where no weight has a value, every state is built.)
+            partitions: dict = {}  # Of each partition of the members into blocks (the first member of each's block): its weight
             if m > 1:
-                of_strip, of_panel = of_strip @ touching, of_panel @ touching
-            U = G @ np.concatenate([of_strip * tall(c * n_z), of_strip * tall(c * n_y)], axis=1)
-            P = np.concatenate([(of_panel * tall(width * normal[:, 2])).T, (of_panel * tall(width * normal[:, 1])).T], axis=0)
-            Q = np.concatenate([(of_strip * tall(span * n_z)).T, (of_strip * tall(span * n_y)).T], axis=0)
-            PU = P @ U
-            # A wing in one plane has no sideways load: a tiny multiple of the identity keeps this invertible then, and
-            # changes nothing else
-            if m == 1:
-                PU = PU + 1e-9 * (PU[0, 0] + PU[1, 1]) * np.eye(2)
-                det = PU[0, 0] * PU[1, 1] - PU[0, 1] * PU[1, 0]
-                inverse = np.stack([np.stack([PU[1, 1], -PU[0, 1]]), np.stack([-PU[1, 0], PU[0, 0]])]) / det
-                A = U @ inverse
-            else:
-                diagonal = np.sum(PU * np.eye(2 * m), axis=1)
-                trace = diagonal[:m] + diagonal[m:]
-                PU = PU + np.eye(2 * m) * tall(1e-9 * np.concatenate([trace, trace]))
-                A = np.linalg.solve(PU.T, U.T).T
-            R_a, R_b = A @ Q, G - A @ (P @ G)
+                edge_pairs = [(a, b) for a in range(m) for b in range(a + 1, m)]
+                choices = [[(1 - edges[members[a]][members[b]], False), (edges[members[a]][members[b]], True)] for a, b in edge_pairs]
+                for c_state, on_edges in _states(choices):
+                    labels = list(range(m))
+                    for (a, b), on_edge in zip(edge_pairs, on_edges):
+                        if on_edge:
+                            labels = [labels[a] if k == labels[b] else k for k in labels]
+                    partition = tuple(labels.index(k) for k in labels)  # (The same partition, however its labels came)
+                    partitions[partition] = c_state if partition not in partitions else partitions[partition] + c_state
+            if len(partitions) > 1:
+                of_states = []
+                for partition, c_state in partitions.items():
+                    heads = sorted(set(partition))
+                    membership = onp.array([[1.0 if partition[a] == b else 0.0 for b in heads] for a in range(m)])
+                    of_states.append((c_state, _modes_and_totals(*of_group, T=membership, sizes=onp.sum(membership, axis=0))))
+                (c_0, (R_a, R_b)), *rest = of_states
+                R_a, R_b = c_0 * R_a, c_0 * R_b
+                for c_state, (a_s, b_s) in rest:
+                    R_a, R_b = R_a + c_state * a_s, R_b + c_state * b_s
+            else:  # Every weight is 0 or 1 here
+                R_a, R_b = _modes_and_totals(*of_group, T=touching if m > 1 else None)
             R_of_groups.append(np.concatenate([R_a, R_b], axis=1))
             offset_p = 0
             for i in members:

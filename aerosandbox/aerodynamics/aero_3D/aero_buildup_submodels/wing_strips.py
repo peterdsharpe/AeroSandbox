@@ -19,6 +19,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
     _is_zero_here,
     _smooth_step,
     _soft_abs,
+    _states,
     _touching,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -590,15 +591,14 @@ class WingStrips:
                     chained[j] = chained[j] + w
                     links.append((i, j, w, reverse, folds[reverse]))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
-        # The states: of several pairs, every combination, by the product of their weights
-        states: list = [(1.0, {})]
+        # The states (`_states`): of each pair, off or each way on; of several pairs, every combination
+        choices = []
         for ways in partial.values():
             off = 1.0
             for _, w in ways:
                 off = off - w
-            options = [(off, {way: 0.0 for way, _ in ways})] if not _is_zero_here(off) else []
-            options += [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways]
-            states = [(c * c_way, {**state, **of_way}) for c, state in states for c_way, of_way in options]
+            choices.append([(off, {way: 0.0 for way, _ in ways})] + [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways])
+        states = [(c, {way: w for of_way in options for way, w in of_way.items()}) for c, options in _states(choices)]
         self.pair_states = states
         # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
         # links meet at the fin from both ends) pair nothing, also where these weights are tensors or variables
@@ -940,11 +940,13 @@ def _two_halves(wing: Wing) -> bool | Array:
     beyond 2% of the mean of its end chords from it, and `_flat_step` between 1% and 2% (the branch's tolerance for a point on that
     plane, as in `_pair_halves`). So an end that crosses the plane makes no jump between the wing of two halves and the
     wing on one side (Peter, 2026-12-27: no kinks, nor jumps). False for a symmetric wing, and for one known to be on one
-    side, and True if the weight is known to be 1; the formulas of both are blended by it (`_blend`) otherwise.
+    side, and True if the weight is known to be 1; the formulas of both are blended by it (`_blend`) otherwise. The
+    answer given to a copy of the wing for one state (`Wing._has_two_halves_given`, `AeroBuildup`'s blend of both, which
+    analyzes a wing of numbers or of an optimization in each state instead) is exactly that answer.
     """
     known = wing._has_two_halves()
-    if known is False:
-        return False
+    if known is False or wing._has_two_halves_given is not None:  # (A state of `AeroBuildup`'s blend: exactly that)
+        return known
     y_a, y_b = wing.xsecs[0].xyz_le[1], wing.xsecs[-1].xyz_le[1]
     tolerance = _tolerance(stack_attribute(wing.xsecs, "chord"))
     beyond = lambda y: _flat_step(y / tolerance - 1)

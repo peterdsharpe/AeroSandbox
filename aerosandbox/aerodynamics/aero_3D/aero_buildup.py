@@ -42,6 +42,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
     _hinge,
     _node_widths,
     _soft_abs,
+    _states,
     _touching,
 )
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import interpolation_matrix
@@ -451,10 +452,42 @@ def _onset_flow(
     ]
 
 
+def _two_halves_states(wings: list[Wing]) -> list[tuple[Scalar, list[Wing]]] | None:
+    """
+    The states of the wings given from tip to tip whose end lies near the plane of symmetry (`_two_halves`' weight w,
+    from 1% to 2% of the chord), each by its weight (`_states`): a wing on one side, by 1 - w, and a wing of two halves,
+    by w, as copies of the wings with that answer of `Wing._has_two_halves()` given. The two have different strips (the
+    middle cross-section that `_split_middle_section` adds) and wakes, so a wing in one structure with w in its
+    formulas jumped where its end crossed the plane, by 0.35% in CD (struct27, N4). None where every wing is in the
+    state that its own structure gives. Without values (`jax.jit()`), the structure is the wing's own, with w in its
+    formulas (`_two_halves`).
+    """
+    choices: list[list[tuple[Scalar, bool | None]]] = []
+    for wing in wings:
+        weight = _two_halves(wing) if wing._has_two_halves() is True and wing._has_two_halves_given is None else False
+        choices.append([(1.0, None)] if isinstance(weight, bool) else [(1 - weight, False), (weight, True)])
+    states = _states(choices)
+    if len(states) == 1 and False not in states[0][1]:
+        return None
+    of_states = []
+    for c, given in states:
+        copies = []
+        for wing, answer in zip(wings, given):
+            if answer is not None:
+                wing = wing.copy()
+                wing._has_two_halves_given = answer
+            copies.append(wing)
+        of_states.append((c, copies))
+    return of_states
+
+
 def _blended_components(states: list[tuple[Scalar, list]]) -> list:
     """
-    The wings' components from their analyses in each state of the pairs of halves (`WingStrips.pair_states`), each by
-    its weight c (they add up to 1): every value of each component is the sum of c times that state's.
+    The wings' components from their analyses in each state of their structure (`_states`: the pairs of halves,
+    `WingStrips.pair_states`; a wing's end near the plane of symmetry, `_two_halves_states`), each by its weight c (they
+    add up to 1): every value of each component is the sum of c times that state's. Of a wing whose states have other
+    strips, the strips are those of all states, the loads of each (forces, induced drags and turns) by its state's c,
+    so that their sums and moments are the blend's.
     """
 
     def blend(values: list) -> object:
@@ -465,11 +498,27 @@ def _blended_components(states: list[tuple[Scalar, list]]) -> list:
             return type(first)(blend([v[k] for v in values]) for k in range(len(first)))
         return sum(c * v for (c, _), v in zip(states, values))
 
+    def of_all_strips(key: str, values: list) -> object:
+        if values[0] is None:
+            return None
+        if key == "_added_velocities":
+            return np.concatenate(values, axis=0)
+        strips: list = []
+        for (c, _), of_state in zip(states, values):
+            if key == "sectional_loads":
+                strips += [(c * F, xyz) for F, xyz in of_state]
+            else:
+                strips += [c * x for x in of_state] if key in ("sectional_D_induced", "_induced_turns") else list(of_state)
+        return strips
+
     components = []
     for parts in zip(*(of_state for _, of_state in states)):
         component = copy.copy(parts[0])
+        other_strips = len({len(part.sectional_loads) for part in parts}) > 1
         for key in vars(component):
-            setattr(component, key, blend([getattr(part, key) for part in parts]))
+            values = [getattr(part, key) for part in parts]
+            sectional = key.startswith("sectional_") or key in ("_added_velocities", "_induced_turns")
+            setattr(component, key, of_all_strips(key, values) if other_strips and sectional else blend(values))
         components.append(component)
     return components
 
@@ -1510,6 +1559,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         op_point = self.op_point
         if strips is None:
+            states = _two_halves_states(wings)
+            if states is not None:  # A blend of the analyses of each state of the wings' structure, by its weight
+                return _blended_components([(c, self._wings_aerodynamics(of_state)) for c, of_state in states])
             strips = self._get_wing_strips(wings)
         strips = cast(WingStrips, strips)  # As there are wings
         if len(strips.pair_states) > 1:  # A blend of the analyses of each state of the pairs of halves, by its weight

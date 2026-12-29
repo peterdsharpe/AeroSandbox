@@ -245,6 +245,9 @@ class Wing(AeroSandboxObject):
     _x_axis = None
     # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
     _span_sign_given = None
+    # The answer of `_has_two_halves()` that an analysis gives a copy of the wing, for one state of its structure (as
+    # `AeroBuildup` blends those of a wing whose end is near the plane of symmetry); None: from its sections.
+    _has_two_halves_given: bool | None = None
     # Of a body of `_get_bodies()` from tip to tip: the index of the cross-section where its halves meet; else None.
     _seam: int | None = None
 
@@ -2819,6 +2822,8 @@ class Wing(AeroSandboxObject):
         """
         if self.symmetric:
             return False
+        if self._has_two_halves_given is not None:
+            return self._has_two_halves_given
         # Below a small negative number, so that a fin with rounding errors in y has one half
         product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
         crosses = product < -1e-16

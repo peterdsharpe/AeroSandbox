@@ -4426,3 +4426,54 @@ def test_halves_partly_paired_are_a_blend_of_both_ends(half_angle):
     for gap in (0.007, 0.0075, 0.008, 0.0085, 0.009):
         value = run(gap)
         assert onp.all((value >= low - 0.5 * size) & (value <= high + 0.5 * size)), (gap, value, ends)
+
+
+def test_winglet_leaving_a_tip_through_the_junctions_band_is_smooth():
+    """
+    A winglet drawn as its own Wing, moved along x off the main wing's tip, leaves it through the junction's band: the
+    group's totals (`trefftz_wake._Wake`'s modes and totals) are the blend of those of the wings apart and joined
+    (`_states`), not one solve with the weight in it. (There, every weight below 1 gave each wing its own totals, and the
+    regularization smoothed the jump at 1 into a bell 2e-4 m wide, where CD rose by 3e-4 and Cn fell by 12%: sheet27's
+    N8.)
+    """
+    import numpy as onp
+
+    af = asb.Airfoil("naca0010")
+    xsec = lambda xyz, chord: asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=af)
+
+    def run(dx):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[xsec([0, 0, 0], 1.0), xsec([0, 4, 0], 1.0)]),
+            asb.Wing(symmetric=True, xsecs=[xsec([dx, 4, 0], 1.0), xsec([0.5 + dx, 4.2, 1.0], 0.5)]),
+        ]
+        r = asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+        return onp.array([float(r["CD"]), float(r["Cn"])])
+
+    values = onp.array([run(dx) for dx in (1.0748, 1.075, 1.0752, 1.0754, 1.0756)])
+    steps = onp.abs(onp.diff(values, axis=0)).max(axis=0)
+    assert steps[0] < 3e-5 and steps[1] < 2e-5, steps
+
+
+def test_wing_end_through_the_plane_of_symmetry_does_not_jump():
+    """
+    A wing given from tip to tip, one end moved through y = 0: where its weight of two halves (`_two_halves`) is 0, it is
+    the wing on one side; in the band (1-2% of the chord across the plane), the blend of the analyses of both
+    (`aero_buildup._two_halves_states`). So it is the same at y = -1e-12 m as at 0. (Before, its strips and wake were
+    those of two halves as soon as the end crossed the plane, with the weight 0 in their formulas: CD jumped by 0.45%,
+    struct27's N4.)
+    """
+    af = asb.Airfoil("naca0010")
+
+    def run(y):
+        wing = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1.0, airfoil=af), asb.WingXSec(xyz_le=[0, 4, 0.1], chord=0.8, airfoil=af)])
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=4, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+
+    on, across = run(0.0), run(-1e-12)
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(across[key]) == pytest.approx(float(on[key]), rel=1e-9, abs=1e-12), key
