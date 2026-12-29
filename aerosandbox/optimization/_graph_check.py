@@ -4,6 +4,7 @@ can kink or jump, and constraints that repeat others or that others imply. The n
 `check()`; the source lines from `_unsolved.sources`, which keeps them only for these steps.
 """
 
+import dataclasses
 import functools
 import operator
 import os
@@ -174,9 +175,16 @@ class Switch:
     kind: str  # "kink", "jump", or "where"
     switch: Any = None  # A vector, or None if this cannot say how far it is (`np.max()` of an array)
     comparison: Node | None = None
+    # For `np.where()`: the arrays that its result is a function of, which `check()` differentiates by the variables, and
+    # that result: that of the function of NumPy that it is in, such as `np.logaddexp()`, or None for its own two choices
+    # (`inputs`, swapped by `logical_not` if `is_negated`). Without `inputs`, its condition joins several comparisons.
+    inputs: list = field(default_factory=list)
+    input_nodes: list = field(default_factory=list)  # Of the function that it is in, whose `np.ravel()` are `inputs`
+    output: Node | None = None
+    is_negated: bool = False
     rule: str = "sign"  # "sign", "integer" (the nearest integer), or "columns" (the closest of the last axis)
     columns: int = 1
-    rows: list = field(default_factory=list)  # Where `switch` is among the engine's rows
+    rows: list = field(default_factory=list)  # Where `switch` and the `inputs` are among the engine's rows
 
     @property
     def is_known(self) -> bool:
@@ -229,8 +237,19 @@ def find_switches(outputs: list) -> list[Switch]:
         if fn is onp.where:
             condition, a, b = node.args
             if type(condition) is Node and condition in booleans:
+                entry = _unsolved.composite_outputs.get(node)
+                output = None if entry is None else entry[0]()
                 for comparison in comparisons_in(condition):
-                    add("where", difference(comparison, shape), comparison=comparison)
+                    if output is not None and entry is not None:
+                        inputs = [np.ravel(Unsolved(i)) for i in entry[1]]
+                        add("where", difference(comparison, shape), comparison=comparison, inputs=inputs, output=output,
+                            input_nodes=list(entry[1]))
+                    elif condition is comparison or (condition.fn in (onp.logical_not, onp.invert) and condition.args[0] is comparison):
+                        inputs = [np.ravel(_array(np.asarray(x) * 1.0 if type(x) is not Node else x, shape)) for x in (a, b)]
+                        add("where", difference(comparison, shape), comparison=comparison, inputs=inputs,
+                            is_negated=condition is not comparison)
+                    else:
+                        add("where", difference(comparison, shape), comparison=comparison)
         elif fn in _COMPARISONS:
             if node in values_of:
                 add("jump", difference(node, shape))
@@ -262,7 +281,7 @@ def _rows_of(switches: list[Switch]) -> list:
     arrays, start = [], 0
     for s in switches:
         s.rows = []
-        for x in [s.switch] if s.switch is not None else []:
+        for x in ([s.switch] if s.switch is not None else []) + s.inputs:
             n = int(onp.size(_unsolved.value_of(x)))
             s.rows.append(onp.arange(start, start + n))
             arrays.append(x)
@@ -326,12 +345,15 @@ def _distances(s: Switch, numbers: onp.ndarray, jacobian) -> onp.ndarray:
 def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, tolerance: float, engine) -> str | None:
     """
     How the two sides of a `np.where()` meet where its switch is, near this element's point: "smooth" with the same value
-    and slope, else "kink" or "jump". Newton steps along the switch function's gradient move there, as long as each at
-    least halves it. There, it compares the where's result (or that of the function of NumPy that it is in, such as
-    `np.logaddexp()`) with this element of the comparison True and False, by the values and the exact derivatives. They
-    agree if they differ by at most the solver's tolerance, relative to their sizes. None if it cannot reach the switch.
+    and slope, else "kink" or "jump"; None if it cannot reach the switch, or if its condition joins several comparisons.
+    Newton steps along the switch function's gradient move there, as long as each at least halves it. There, it compares
+    the where's two choices, or the result of the function of NumPy that it is in (such as `np.logaddexp()`) with this
+    element of the comparison True and False, by their values and exact derivatives by the variables. They agree if they
+    differ by at most the solver's tolerance, relative to their sizes.
     """
-    [row] = (r[element] for r in s.rows)
+    if not s.inputs:
+        return None
+    row = s.rows[0][element]
     best = None
     for _ in range(64):  # (Each step at least halves the switch function: far more steps than a float has digits.)
         numbers, jacobian = evaluator(values)
@@ -341,80 +363,85 @@ def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, toler
             break
         if best is not None and abs(numbers[row]) > abs(best[0]) / 2:
             break
-        best = numbers[row], size, values
+        best = numbers[row], size, numbers, jacobian
         if numbers[row] == 0:
             break
         values = evaluator.moved(values, -numbers[row] * slope / size)
     if best is None or abs(best[0]) / onp.sqrt(best[1]) > tolerance:
         return None
-    values = best[2]
+    _, _, numbers, jacobian = best
 
-    ### The result with this element of the comparison True, and False, and the other ones as they are
-    comparison = s.comparison
-    assert comparison is not None
-    output = composite_output(s.node)
-    shape = onp.shape(comparison.value)
-    [now] = _unsolved.evaluate([Unsolved(comparison)], values)
-    place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(shape), onp.shape(s.node.value)).ravel()[element]
-    inputs = {i.node: i for i in _unsolved.get_inputs([Unsolved(output)])}
-    sides = []
-    for side in (True, False):
-        forced = onp.array(now, dtype=bool).copy()
-        forced.flat[place] = side
-        [result] = _unsolved.evaluate([Unsolved(output)], {**inputs, comparison: forced.reshape(shape)})
-        sides.append(np.ravel(result * 1.0))
-    rows, columns, at = engine.jacobian_at(np.concatenate(sides), evaluator.variables)
-    numbers, entries = at(values)
-    n = len(numbers) // 2
-    from scipy import sparse
+    if s.output is None:  # The two choices of the where itself
+        sides = [r[element] for r in s.rows[1:]][:: -1 if s.is_negated else 1]
+        side_values, slopes = numbers[sides], jacobian[sides].toarray()
+    else:  # The result of the function that it is in, by its inputs, times their derivatives by the variables
+        from scipy import sparse
 
-    jacobian = sparse.csr_array((entries, (rows, columns)), shape=(2 * n, int(sum(onp.size(v.node.value) for v in evaluator.variables))))
-    jacobian = jacobian.toarray()
-    gaps = onp.abs(numbers[:n] - numbers[n:])
-    slope_gaps = onp.sqrt(onp.sum((jacobian[:n] - jacobian[n:]) ** 2, axis=1))
-    lengths = onp.sqrt(onp.sum(jacobian**2, axis=1))
+        comparison = s.comparison
+        assert comparison is not None
+        rows = onp.concatenate(s.rows[1:])
+        nodes = s.input_nodes
+        shapes = [onp.shape(n.value) for n in nodes]
+        parts = onp.split(numbers[rows], onp.cumsum([onp.size(x.node.value) for x in s.inputs])[:-1])
+        known = {n: onp.reshape(p, shape) for n, p, shape in zip(nodes, parts, shapes)}
+        [now] = _unsolved.evaluate([Unsolved(comparison)], known)
+        shape = onp.shape(comparison.value)
+        place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(shape), onp.shape(s.node.value)).ravel()[element]
+        stand_ins = [_unsolved.make_input(known[n], "input") for n in nodes]
+        results = []
+        for side in (True, False):
+            forced = onp.array(now, dtype=bool).reshape(shape).copy()
+            forced.flat[place] = side
+            [result] = _unsolved.evaluate([Unsolved(s.output)], {**dict(zip(nodes, stand_ins)), comparison: forced})
+            results.append(np.ravel(result * 1.0))
+        local_rows, local_columns, at = engine.jacobian_at(np.concatenate(results), stand_ins)
+        side_values, entries = at({x.node: known[n] for x, n in zip(stand_ins, nodes)})
+        local = sparse.csr_array((entries, (local_rows, local_columns)), shape=(len(side_values), len(rows)))
+        slopes = (local @ jacobian[rows]).toarray()
+    n = len(side_values) // 2
+    gaps = onp.abs(side_values[:n] - side_values[n:])
+    slope_gaps = onp.sqrt(onp.sum((slopes[:n] - slopes[n:]) ** 2, axis=1))
+    lengths = onp.sqrt(onp.sum(slopes**2, axis=1))
     lengths = onp.fmax(lengths[:n], lengths[n:])
-    if not onp.all(onp.isfinite(numbers)):
+    if not onp.all(onp.isfinite(side_values)):
         return "jump"
     if not onp.all(onp.isfinite(lengths)):
         return "kink"
-    if onp.any(gaps > tolerance * onp.fmax(onp.fmax(onp.abs(numbers[:n]), onp.abs(numbers[n:])), lengths)):
+    sizes = onp.fmax(onp.fmax(onp.abs(side_values[:n]), onp.abs(side_values[n:])), lengths)
+    if onp.any(gaps > tolerance * sizes):
         return "jump"
     if onp.any(slope_gaps > tolerance * lengths):
         return "kink"
     return "smooth"
 
 
-def composite_output(node: Node) -> Node:
-    """The result of the function of NumPy that a step is in, such as `np.logaddexp()`, or else the step itself."""
-    reference = _unsolved.composite_outputs.get(node)
-    output = None if reference is None else reference()
-    return node if output is None else output
+def _join_by_line(
+    s: Switch, values: dict, variables: list, tolerance: float, engine, cache: dict, element: int | None = None
+) -> str | None:
+    """
+    `_join_of()` for a `np.where()`, once for each line of code (as `cache` keeps it): at the element nearest to its
+    switch, by the values at the initial guess, unless `element` is given. Only this where's rows are evaluated.
+    """
+    name = s.describe()
+    if name not in cache:
+        own = dataclasses.replace(s, rows=[])
+        evaluator = make_evaluator([own], variables, engine) if s.inputs else None
+        if evaluator is not None and element is None:
+            distance, element = judge([own], evaluator, values)[own]
+            evaluator = evaluator if onp.isfinite(distance) else None
+        cache[name] = None if evaluator is None else _join_of(own, int(element or 0), values, evaluator, tolerance, engine)
+    return cache[name]
 
 
-def judge(
-    switches: list[Switch], evaluator: _Evaluator | None, values: dict, tolerance: float, everywhere: bool, engine
-) -> dict[Switch, tuple[float, str | None]]:
-    """
-    Return the distance from the point to each switch (that of its nearest element, NaN if it cannot say), and how a
-    `np.where()` joins there (see `_join_of()`; None for the others). With `everywhere=False`, only for the user's
-    `np.where()`s.
-    """
-    if evaluator is None:
-        return {s: (onp.nan, None) for s in switches}
+def judge(switches: list[Switch], evaluator: _Evaluator, values: dict) -> dict[Switch, tuple[float, int]]:
+    """Return how far the point is from each switch, and from which element (by `_distances()`; NaN if it cannot say)."""
     numbers, jacobian = evaluator(values)
     judged = {}
     for s in switches:
-        if not everywhere and (s.kind != "where" or s.source.is_library):
-            continue
         distances = _distances(s, numbers, jacobian)
         finite = onp.flatnonzero(onp.isfinite(distances))
-        if not len(finite):
-            judged[s] = (onp.nan, None)
-            continue
-        element = int(finite[onp.argmin(distances[finite])])
-        smooth = _join_of(s, element, values, evaluator, tolerance, engine) if s.kind == "where" else None
-        judged[s] = (float(distances[element]), smooth)
+        element = int(finite[onp.argmin(distances[finite])]) if len(finite) else 0
+        judged[s] = (float(distances[element]) if len(finite) else onp.nan, element)
     return judged
 
 
@@ -424,7 +451,7 @@ class _Found:
 
     switches: list[Switch]
     evaluator: _Evaluator | None = None
-    has_evaluator: bool = False
+    joins: dict = field(default_factory=dict)  # By line, at the initial guess: see `_join_by_line()`
 
 
 def report_switches(
@@ -433,35 +460,42 @@ def report_switches(
     """
     Return, for `check()`, the user's steps that kink or jump (each described, with "a kink" or "a jump"), the library's
     known kinks, and, at the point `at` if given, up to 5 steps that kink or jump, the nearest first. `cache` keeps the
-    switches and their function until the problem changes.
+    switches, and what it found at the initial guess, until the problem changes.
     """
     found = cache.get("check switches")
     if not isinstance(found, _Found):
         found = cache["check switches"] = _Found(find_switches(outputs))
     switches = found.switches
-    is_tested = any(s.kind == "where" and not s.source.is_library for s in switches)
-    if not found.has_evaluator and (is_tested or (at is not None and switches)):
-        found.evaluator, found.has_evaluator = make_evaluator(switches, variables, engine), True
-    judged = judge(switches, found.evaluator, initial, tolerance, False, engine)
-    kinks = [
-        f"{s.describe()}, a {judged[s][1] if s.kind == 'where' else s.kind}"
+    joins = {
+        s: _join_by_line(s, initial, variables, tolerance, engine, found.joins)
         for s in switches
-        if not s.source.is_library and (s.kind != "where" or judged[s][1] in ("kink", "jump"))
+        if s.kind == "where" and not s.source.is_library
+    }
+    kinks = [
+        f"{s.describe()}, a {joins[s] if s.kind == 'where' else s.kind}"
+        for s in switches
+        if not s.source.is_library and (s.kind != "where" or joins[s] in ("kink", "jump"))
     ]
     known = list(dict.fromkeys(s.describe() for s in switches if s.is_known))
-    if at is None:
-        return kinks, known, None
-    judged = judge(switches, found.evaluator, at, tolerance, True, engine)
-    ranked = sorted(
-        (distance, i, s, join)
-        for i, (s, (distance, join)) in enumerate(judged.items())
-        if onp.isfinite(distance) and (s.kind != "where" or join in ("kink", "jump"))
-    )
+    if at is None or not switches:
+        return kinks, known, None if at is None else []
+    if found.evaluator is None:
+        found.evaluator = make_evaluator(switches, variables, engine)
+    assert found.evaluator is not None
+    judged = judge(switches, found.evaluator, at)
     nearest: list[dict] = []
-    for distance, _, s, join in ranked:
-        if s.describe() not in [e["name"] for e in nearest]:
-            nearest.append({"name": s.describe(), "distance": distance, "kind": join or s.kind, "is_on": distance <= tolerance})
-    return kinks, known, nearest[:5]
+    there: dict = {}  # How each line's `np.where()` joins near this point
+    for distance, _, s in sorted((d, i, s) for i, (s, (d, _)) in enumerate(judged.items()) if onp.isfinite(d)):
+        name = s.describe()
+        if len(nearest) == 5 or name in [e["name"] for e in nearest]:
+            continue
+        kind = s.kind
+        if kind == "where":
+            kind = _join_by_line(s, at, variables, tolerance, engine, there, judged[s][1])
+            if kind not in ("kink", "jump"):
+                continue
+        nearest.append({"name": name, "distance": distance, "kind": kind, "is_on": distance <= tolerance})
+    return kinks, known, nearest
 
 
 ##### Constraints that repeat others, or that others imply

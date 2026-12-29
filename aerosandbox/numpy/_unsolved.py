@@ -552,8 +552,9 @@ def _record_new(fn, args, kwargs):
             _within.pop()
         if _inside and not _within:  # The steps of `sources` in it belong to its result
             if type(result) is Unsolved:
+                inputs = tuple(nodes_of([args, kwargs]))
                 for node in _inside:
-                    composite_outputs[node] = weakref.ref(result.node)
+                    composite_outputs[node] = weakref.ref(result.node), inputs
             _inside.clear()
         if result is not NotImplemented:
             return result
@@ -596,8 +597,8 @@ sources: "weakref.WeakKeyDictionary[Node, Source]" = weakref.WeakKeyDictionary()
 _errors: list = []  # The floating-point errors of the step that is being computed
 _within: list = []  # The functions of `COMPOSITES` that are running, the outermost first
 _inside: list = []  # The steps of `sources` that the outermost of them recorded so far
-# For the steps of `sources` in a function of `COMPOSITES`, its result, which `opti.check()` tests as a whole
-composite_outputs: "weakref.WeakKeyDictionary[Node, weakref.ref]" = weakref.WeakKeyDictionary()
+# For the steps of `sources` in a function of `COMPOSITES`, its result, which `opti.check()` tests as a whole, and its inputs
+composite_outputs: "weakref.WeakKeyDictionary[Node, tuple[weakref.ref, tuple]]" = weakref.WeakKeyDictionary()
 _NUMPY_FOLDERS = (os.path.dirname(__file__) + os.sep, os.path.dirname(np.__file__) + os.sep)
 # The modules of `aerosandbox.numpy` that only pass calls on. Its others have functions of their own, such as `np.softmax()`,
 # whose steps are the library's.
