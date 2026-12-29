@@ -1493,6 +1493,66 @@ def test_second_derivatives_with_two_wings_in_pytorch():
         assert hessian[i].numpy() == pytest.approx(expected[i], rel=1e-8, abs=1e-8 * onp.abs(expected[i]).max())
 
 
+@pytest.mark.parametrize(
+    "analysis", [asb.LiftingLine, asb.NonlinearLiftingLine, asb.VortexLatticeMethod, asb.AeroBuildup]
+)
+def test_single_precision_with_forward_derivatives(analysis):
+    """
+    In single precision, the results and their derivatives by the span and the angle of attack, from `torch.func.jacfwd()`,
+    are those of double precision. There, PyTorch made the derivatives of a number (a tensor of no axes) times a float
+    double, and then failed to multiply matrices of both.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_aero(x):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=x[1], beta_deg=2)
+        aero = analysis(make_wing_and_tail_airplane(wing_span=x[0]), op_point).run()
+        return np.stack([aero["CL"], aero["CD"], aero["Cm"], aero["Cn"]])
+
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        x = torch.tensor([2.0, 4.0], dtype=dtype)
+        values, slopes = get_aero(x), torch.func.jacfwd(get_aero)(x)
+        assert values.dtype == slopes.dtype == dtype
+        results[dtype] = values.double().numpy(), slopes.double().numpy()
+    for single, double in zip(results[torch.float32], results[torch.float64]):
+        assert single == pytest.approx(double, rel=1e-4, abs=1e-4 * onp.abs(double).max())
+
+
+def test_a_joint_that_opens_has_no_kink():
+    """
+    A winglet moves outboard from the wingtip by a gap, as an optimizer may move it. The lift is C1 there: its slope
+    is continuous where the joint opens, and the second derivative is finite (it was NaN in PyTorch), and that of
+    finite differences of the slope in the open joint. (The squared distance to a strip is C1 only, so the second
+    derivative steps at 0.)
+    """
+    torch = pytest.importorskip("torch")
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
+
+    def get_CL(gap):
+        winglet = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, 1 + gap, 0], chord=0.25, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[0.1, 1.05 + gap, 0.2], chord=0.1, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[*make_wing_and_tail_airplane().wings, winglet])
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    def get_slope(gap):
+        gap = torch.tensor(gap, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(get_CL(gap), gap)
+        return float(slope)
+
+    assert get_slope(1e-7) == pytest.approx(get_slope(-1e-7), rel=1e-5)
+    for gap in (0.0, 0.003):  # Closed, and open by a quarter of the joint's radius
+        curvature = float(torch.func.hessian(get_CL)(torch.tensor(gap, dtype=torch.float64)))
+        assert onp.isfinite(curvature)
+    step = 1e-5
+    assert curvature == pytest.approx((get_slope(gap + step) - get_slope(gap - step)) / (2 * step), rel=1e-4)
+
+
 @pytest.mark.parametrize("q", [0.5, 0.003, 0.002, 0.0016])
 def test_combine_of_tiny_smooth_steps_has_second_derivatives(q):
     """

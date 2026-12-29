@@ -287,7 +287,8 @@ def _find_nearby_parts_of_lifting_lines(
         squared_distances = (closest_points[:, 1] - y) ** 2 + (
             closest_points[:, 2] - z
         ) ** 2
-        log_closeness = -squared_distances / (0.05 * chord + 1e-6) ** 2
+        squared_radius = (0.05 * chord + 1e-6) ** 2  # Of the joint
+        log_closeness = -squared_distances / squared_radius
         closeness = np.exp(log_closeness)
         x = closest_points @ wake_direction
 
@@ -326,10 +327,11 @@ def _find_nearby_parts_of_lifting_lines(
                 _tall(quantity), _wide(is_on_wing)
             )
 
-        distances = (squared_distances + 1e-30) ** 0.5
+        # The distance of each strip from the joint, along the lifting line through it: d far from the joint, but
+        # d^2 / (d^2 + r^2)^(1/2), with r the joint's radius above, so that it has no kink where the joint opens, as d has
+        distances = squared_distances / (squared_distances + squared_radius) ** 0.5
         joined_pairs = pair(is_joined)
         exponents = -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
-        weights_here = joined_pairs * np.exp(exponents)
         is_paired = joined_pairs > 0
         log_weights_here = np.where(
             is_paired, np.log(np.where(is_paired, joined_pairs, 1)) + exponents, -np.inf
@@ -345,8 +347,13 @@ def _find_nearby_parts_of_lifting_lines(
         offsets = np.where(
             total > 0, (old * offsets + new * offsets_here) / np.where(total > 0, total, 1), 0
         )
-        weights = np.fmax(weights, weights_here)
-        log_weights = shift
+        # The weight is the Lehmer mean of the two (as in `_combine()`), by their logarithms: the same where only one
+        # counts, or both are equal, as where two joints coincide, and smooth where they cross, as their maximum is not
+        total_of_weights = _shifted_exp(log_weights, shift) + _shifted_exp(log_weights_here, shift)
+        is_any = total_of_weights > 0
+        mean = np.where(is_any, total / np.where(is_any, total_of_weights, 1), 0)  # From 1/2 to 1, or 0
+        weights = np.exp(np.where(is_any, shift, 0)) * mean
+        log_weights = np.where(is_any, shift + np.log(np.where(is_any, mean, 1)), -np.inf)
 
     return weights, offsets
 
