@@ -773,25 +773,49 @@ _not_loaded = [library for library in _REGISTER if library not in sys.modules]
 
 
 def _make(cls: type):
-    """
-    Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
-    `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
-    """
-    # A lookup by name, not a test against all of `sys.modules`: `torch.compile` then guards on these names only, not on
-    # the number of modules, which grows while it compiles (one recompile per call)
-    for library in _not_loaded:
-        if library in sys.modules:
-            _register_libraries_loaded_since()
-            break
+    """Return a new object of a class, without calling `__init__()`, as `load()` and `copy()` do."""
     return object.__new__(cls)
 
 
 def _register_libraries_loaded_since() -> None:
-    """Register all classes with JAX or PyTorch if it was imported since AeroSandbox; see `AeroSandboxObject.__new__()`."""
+    """Register all classes with JAX or PyTorch if it was imported since AeroSandbox; see `_RegisterWhenImported`."""
     for library in _not_loaded[:]:
         if sys.modules.get(library) is not None:
             _register(library, _all_classes(AeroSandboxObject))
             _not_loaded.remove(library)
+
+
+class _RegisterWhenImported:
+    """
+    First in `sys.meta_path`: finds JAX or PyTorch as Python would, and when one of them is imported after AeroSandbox,
+    registers all classes with it once its `__init__` has run, so that objects made before are its trees too. Python has
+    no other hook after an import. Classes made later register themselves, in `AeroSandboxObject.__init_subclass__()`.
+    """
+
+    def find_spec(self, name, path=None, target=None):
+        if name not in _not_loaded:
+            return None
+        finders = (
+            f for f in sys.meta_path if f is not self and hasattr(f, "find_spec")
+        )
+        spec = next(
+            filter(None, (f.find_spec(name, path, target) for f in finders)), None
+        )
+        loader = getattr(spec, "loader", None)
+        if not hasattr(loader, "exec_module") or not hasattr(loader, "__dict__"):
+            return spec
+
+        def exec_and_register(module):
+            del loader.exec_module  # Its own again
+            loader.exec_module(module)
+            _register_libraries_loaded_since()
+
+        loader.exec_module = exec_and_register  # This spec's own loader
+        return spec
+
+
+if _not_loaded:
+    sys.meta_path.insert(0, _RegisterWhenImported())
 
 
 class _Default:
