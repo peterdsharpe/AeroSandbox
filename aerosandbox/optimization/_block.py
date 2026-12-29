@@ -76,13 +76,16 @@ class _NewestRuns(threading.local):
     The results of the models at the inputs of the current point. The optimizer asks for values, Jacobian and Hessian at
     one point, one by one. A value call computes what the solve will ask for next, guessed from the last points: while
     `eager`, it runs with slopes, else it takes the values alone (of a model with `values_alone`), which a Jacobian
-    continues with slopes. A value call marks the new results "unused". A derivative call (a Jacobian, a Hessian, or a
-    block with directions) at marked results sets `eager` and clears the marks of all inputs; results that leave the
-    newest `calls` inputs (below) still marked, which no derivative followed, clear `eager`. So, with either Hessian,
-    accepted steps take no split run, except the first after a rejected trial. A line search's trials after the first
-    rejected one take values alone, but for the inputs that come before the first trial's leave the newest `calls`: none
-    where the problem has as many calls as distinct inputs at a point, else up to the difference (Feather: 31, of 180
-    calls and 149 inputs). Sweeps stay for the Hessian with the exact one only (`exact_hessian`, which a solve sets).
+    continues with slopes. A value call marks its new results "unused". A derivative call at marked results clears their
+    mark and sets `eager`: a Jacobian, a Hessian, or a block with directions, also one inside the constraints (as for a
+    stability derivative). Results that leave the newest `calls` inputs (below) still marked clear `eager`. Where a
+    problem has as many calls as distinct inputs at a point, as the solar seaplane, accepted steps take no split run but
+    the first after a rejected trial, and only a line search's first rejected trial runs with slopes. With more calls
+    (Feather: 180 for 149 inputs), a trial after a rejected one runs with slopes until the first trial's results leave
+    (31 inputs), and marks of a rejected trial that leave during the next accepted point split the rest of its runs.
+    (Clearing all marks at each derivative call would avoid that, but the blocks with directions inside Feather's
+    constraints then keep `eager` on: 8.6 s per L-BFGS iteration instead of 4.2.) Sweeps stay for the Hessian with the
+    exact one only (`exact_hessian`, which a solve sets).
 
     One evaluation at a point asks for at most as many inputs as it has calls of blocks (`calls`, which a solve sets). A
     solve keeps the runs of two points, the current one and the one before, to which IPOPT goes back after a rejected
@@ -125,8 +128,6 @@ class _NewestRuns(threading.local):
             results["unused"] = True
         elif call == "derivatives" and results.pop("unused", False):
             self.eager = True
-            for other in self.inputs.values():
-                other.pop("unused", None)
         self.inputs[key] = results
         return results
 
