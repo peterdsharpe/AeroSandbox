@@ -327,6 +327,11 @@ def _known_zeros(x):
     return _zeros.get(x, x.translation)
 
 
+def _all(x) -> bool:
+    """`np.all(x)`, in less time for a number, which most arguments of steps are."""
+    return bool(x) if type(x) in (float, int, bool, np.float64, np.bool_) else bool(np.all(x))
+
+
 def _has_known_zeros(node) -> bool:
     """Return whether the result of a step can have zeros from those of constants: from its arrays, or from numbers."""
     if _zeros and any(n in _zeros for n in (u.nodes_of(node.args) if node.kwargs else node.inputs)):
@@ -335,7 +340,7 @@ def _has_known_zeros(node) -> bool:
     if name not in WITH_NUMBERS_ZEROS:
         return False
     numbers = args[0] if name in u._dispatch.JOINS else args[2:] if node.fn is u.put else args
-    return any(type(x) is not u.Node and not np.all(x) for x in numbers)
+    return any(type(x) is not u.Node and not _all(x) for x in numbers)
 
 
 def _matrix(x):
@@ -397,7 +402,7 @@ def _product(f, *factors, keep=False):
     is that of known zeros (see `_zeros`).
     """
     columns = [c for _, c in factors]
-    sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not np.all(x) else c for x, c in factors]  # fmt: skip
+    sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not _all(x) else c for x, c in factors]  # fmt: skip
     product = f(*sparse)
     return product if keep or all(map(operator.is_, sparse, columns)) else cas.densify(product)
 
@@ -426,7 +431,7 @@ def _keeps_zeros(name, args) -> bool:
     # Zero times infinity or NaN, as from constants, is NaN. (The values of unsolved arrays are those of the first guess.)
     values = [x.value if type(x) is u.Node else x for x in args]
     if name == "multiply":
-        return all(np.all(np.isfinite(v)) for v in values)
+        return all(_all(np.isfinite(v)) for v in values)
     if name == "divide":  # The same for zero over zero or NaN
         x, y = args
         return type(x) is u.Node and not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
@@ -449,7 +454,7 @@ def _spread(x, shape, sparse=False):
     if type(x) is u.Node and math.prod(own) == 1:
         return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
     if math.prod(own) == 1:
-        return cas.DM(1, 1) if sparse and not np.all(x) else _constant(x)
+        return cas.DM(1, 1) if sparse and not _all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
 
 
@@ -503,6 +508,8 @@ def _broadcast(x, shape=None, sparse=False):
 
 def _take(column, numbers):
     """Return some elements of a column."""
+    if len(numbers) == 1:  # (As below, in less time)
+        return _vec(column[int(numbers[0]) : int(numbers[0]) + 1 : 1])
     n = column.numel()
     step = int(numbers[1]) if len(numbers) == n > 1 else 0
     if step > 1 and n % step == 0 and not _is_short(*sorted([step, n // step])):

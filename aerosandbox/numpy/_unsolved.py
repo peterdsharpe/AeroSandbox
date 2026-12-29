@@ -1137,7 +1137,8 @@ def nodes_of(x) -> list[Node]:
 
 def in_order(outputs, is_done=lambda node: False) -> list:
     """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
-    order, seen, stack = [], set(), nodes_of(outputs)
+    order, seen = [], set()
+    stack: list[Any] = nodes_of(outputs)  # Nodes to visit, and below each `_READY` the node whose inputs are above it
     while stack:
         node = stack.pop()
         if node is _READY:  # The node below it has all that it needs

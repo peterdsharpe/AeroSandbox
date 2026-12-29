@@ -308,6 +308,8 @@ def apply(model, inputs: list) -> cas.MX:
             return cas.vec(cas.repmat(x, 1, n)) if x.numel() == 1 < n else x
         if isinstance(x, cas.DM):
             return cas.vec(x) * cas.DM.ones(n)
+        if type(x) in (float, int, np.float64):  # (The same, in less time)
+            return cas.DM([float(x)] * n)
         return cas.DM(np.broadcast_to(np.ravel(x, "F"), n).astype(float).tolist())
 
     X = cas.horzcat(*map(column, inputs))
