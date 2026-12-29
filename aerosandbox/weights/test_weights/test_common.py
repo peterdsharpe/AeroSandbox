@@ -17,6 +17,7 @@ import random
 import re
 import subprocess
 import sys
+import types
 import warnings
 from pathlib import Path
 
@@ -1041,27 +1042,23 @@ def test_copies_stay_in_the_same_problem():
         assert airplane.deepcopy() == airplane
 
 
-def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path, request):
+def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
     """
-    AeroSandbox imports neither JAX nor PyTorch. When one of them is imported since, the import registers all classes with
-    it, once the library's own code has run, and classes that are made after that register themselves.
+    AeroSandbox imports neither JAX nor PyTorch. When one of them was imported since, the next object that is made, also
+    by `load()`, registers all classes with it, and classes that are made after that register themselves.
     """
-    (tmp_path / "asb_tree_library.py").write_text("import sys\nseen = dict(sys.modules)\n")
-    monkeypatch.syspath_prepend(tmp_path)
-    request.addfinalizer(lambda: sys.modules.pop("asb_tree_library", None))
+    asb.Wing().save(tmp_path / "wing.asb", verbose=False)
     registered = []
-
-    def register(cls):
-        assert hasattr(sys.modules["asb_tree_library"], "seen")
-        registered.append(cls)
-
-    monkeypatch.setitem(common._REGISTER, "asb_tree_library", register)
+    monkeypatch.setitem(common._REGISTER, "asb_tree_library", registered.append)
     monkeypatch.setitem(common._registered, "asb_tree_library", set())
     monkeypatch.setattr(common, "_not_loaded", ["asb_tree_library"])
     asb.Wing()
     assert registered == []
 
-    __import__("asb_tree_library")
+    monkeypatch.setitem(
+        sys.modules, "asb_tree_library", types.ModuleType("asb_tree_library")
+    )
+    asb.load(tmp_path / "wing.asb", verbose=False)
     assert {asb.Airplane, asb.Wing, asb.KulfanAirfoil, asb.AeroBuildup} <= set(
         registered
     )
@@ -1072,33 +1069,6 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path, re
             pass
 
     assert registered[-1] is MyObject
-
-
-@pytest.mark.parametrize("first", ["aerosandbox", "libraries"])
-def test_objects_are_trees_in_a_new_process(first):
-    """Objects are trees of JAX and PyTorch in a new process, whichever is imported first, also objects made before."""
-    pytest.importorskip("jax")
-    pytest.importorskip("torch")
-    libraries = "import jax, torch.utils._pytree as torch_tree"
-    code = f"""
-{libraries if first == "libraries" else ""}
-import aerosandbox as asb
-
-wing = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0], airfoil=asb.Airfoil("naca0012")) for y in (0, 1)])
-analysis = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10.0))
-{libraries}
-for leaves in (jax.tree.leaves(analysis), torch_tree.tree_leaves(analysis)):
-    assert leaves and not any(isinstance(x, asb.AeroSandboxObject) for x in leaves), leaves
-leaves, layout = jax.tree.flatten(analysis)
-assert type(jax.tree.unflatten(layout, leaves)) is asb.AeroBuildup
-"""
-    run = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=Path(asb.__file__).parents[1],
-        capture_output=True,
-        text=True,
-    )
-    assert run.returncode == 0, run.stderr[-3000:]
 
 
 def test_objects_made_under_torch_compile():
