@@ -1863,7 +1863,7 @@ class CasadiEngine(Engine):
         [column] = _get_columns([y])
         derivatives = _get_jacobian([column], _get_symbols(x))
         rows, columns = (np.array(i, dtype=int) for i in derivatives.sparsity().get_triplet())
-        symbols = cas.symvar(cas.veccat(column, derivatives))
+        symbols = cas.symvar(column)  # (Those of the derivatives are among them, and far slower to find.)
         nodes = [_inputs.get(hash(symbol)) for symbol in symbols]
         function = cas.Function("jacobian_at", symbols, [column, derivatives.nz[:]])
 
@@ -1878,6 +1878,39 @@ class CasadiEngine(Engine):
             return [_to_numpy(result).ravel() for result in results]
 
         return rows, columns, at
+
+    def own_jacobian_at(self) -> tuple | None:
+        """
+        `jacobian_at()` of the objective and the constraints, one below the other, by the variables, from the solver's own
+        gradient and Jacobian, so that nothing is built; None if `g` lacks the simple bounds.
+        """
+        if self._bounds is not None or not self.problem.constraints:
+            return None
+        gradient, jacobian = (self._solver.get_function(name) for name in ("nlp_grad_f", "nlp_jac_g"))
+        order = np.arange(jacobian.size1_out(0)) if self._order is None else self._order  # The element of `opti.g` in each row
+        g_rows, g_columns = (np.array(i, int) for i in jacobian.sparsity_out(1).get_triplet())
+        f_columns = np.array(gradient.jac_sparsity(0, 0).get_triplet()[1], int)  # (Its gradient is stored dense.)
+        rows = np.concatenate([np.zeros(len(f_columns), int), order[g_rows] + 1])
+        columns = np.concatenate([f_columns, g_columns])
+        sort = np.lexsort((rows, columns))  # As `jacobian_at()`'s, by column
+        n_scaling = 0 if self._scaling is None else self._scaling.parameters.numel()
+
+        def at(values: Values) -> list[np.ndarray]:
+            for x in [*self.problem.variables, *self.problem.parameters]:
+                if not (x.node in values or x.node.library or u.is_fixed(x.node)):
+                    raise u.NoValueYet(u.NO_VALUE_HERE.format(x.node.name))
+            x, p = (_to_vector(arrays, values) for arrays in (self.problem.variables, self.problem.parameters))
+            point = [cas.DM(x), cas.DM(np.concatenate([p, np.ones(n_scaling)]))]  # Units and row factors of 1: the problem's own
+            try:
+                (f, f_entries), (g, g_entries) = gradient.call(point), jacobian.call(point)
+            finally:
+                _block.forget_runs()
+            y = np.empty(len(order) + 1)
+            y[0], y[1 + order] = float(f), _to_numpy(g).ravel()
+            entries = [_to_numpy(cas.densify(f_entries)).ravel()[f_columns], np.array(g_entries.nonzeros(), float)]
+            return [y, np.concatenate(entries)[sort]]
+
+        return rows[sort], columns[sort], at
 
     @staticmethod
     def jacobian_columns(y: u.Unsolved, x: u.Unsolved) -> list:

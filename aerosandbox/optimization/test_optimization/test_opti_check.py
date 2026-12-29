@@ -250,3 +250,41 @@ def test_check_finds_nothing_in_good_problems():
     opti.subject_to([x**2 == 4, x >= 0])
     assert opti.check()["problems"] == []
     assert opti.solve(verbose=False)(x) == pytest.approx(2)
+
+
+def make_with_parameters() -> asb.Opti:
+    """With parameters, log-transformed variables, and constraints that an engine puts into another order."""
+    opti = asb.Opti()
+    p = opti.parameter(3)
+    x = opti.variable(init_guess=1, lower_bound=p)
+    y = opti.variable(init_guess=2, log_transform=True, upper_bound=p, n_vars=3)
+    opti.subject_to([x * y[0] >= 1, y[1] == p / 2, np.stack([x * y, y**2], axis=-1) <= 20])
+    opti.minimize(x + np.sum(1 / y))
+    return opti
+
+
+@pytest.mark.parametrize("make", [lambda: make_brachistochrone(cartesian=True), make_with_parameters])
+@pytest.mark.parametrize("auto_scale", [False, True])
+def test_check_builds_nothing_again(monkeypatch, make, auto_scale):
+    """
+    A second check() reuses its Jacobian. After a solve, it takes the solver's own, with the same numbers, bit for bit. A new
+    constraint builds again.
+    """
+    from aerosandbox.optimization._casadi_engine import CasadiEngine as engine
+    built, jacobian_at = [], engine.jacobian_at
+    monkeypatch.setattr(engine, "jacobian_at", staticmethod(lambda *args: built.append(1) or jacobian_at(*args)))
+    opti = make()
+    first = opti.check()
+    assert opti.check() == first and len(built) == 1
+
+    opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last", auto_scale=auto_scale)
+    kept, own = opti._evaluators["check"], opti._engine.own_jacobian_at()
+    for a, b in zip(kept[:2], own[:2]):
+        onp.testing.assert_array_equal(a, b)
+    for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
+        onp.testing.assert_array_equal(a, b)
+    assert opti.check() == first and str(opti.check()) == str(first) and len(built) == 1
+
+    opti.subject_to(opti._variables[0].symbol <= 1e3)
+    opti.check()
+    assert len(built) == 2

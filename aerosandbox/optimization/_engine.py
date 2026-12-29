@@ -166,3 +166,10 @@ class Engine:
         values of the vector and of these entries there. It is made once, so that each point costs one evaluation.
         """
         raise NotImplementedError
+
+    def own_jacobian_at(self) -> tuple | None:
+        """
+        `jacobian_at()` of the objective and the constraints, one below the other, by the variables, from what this engine
+        already has, if it can, without building anything; otherwise None.
+        """
+        return None
