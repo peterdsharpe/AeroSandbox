@@ -530,16 +530,12 @@ def calculate_induced_velocity_horseshoe(
     if bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
-        if real and _precision(bound) > onp.finfo(float).eps:
-            # |a|^2 - 2 a.b + |b|^2 cancels to noise, 0 or below, where the leg is shorter than sqrt(eps) times the
-            # distance to it: 3e-4 in single precision, as a short strip seen from the other end of a wing. From the leg
-            # itself, its squared length cancels nothing. (In double precision, as before, to keep its results.)
-            leg_x, leg_y, leg_z = a_x - b_x, a_y - b_y, a_z - b_z
-            a_dot_leg = a_x * leg_x + a_y * leg_y + a_z * leg_z
-            leg_squared = leg_x**2 + leg_y**2 + leg_z**2
-        else:
-            a_dot_leg = norm_a**2 - a_dot_b
-            leg_squared = a_dot_leg + norm_b**2 - a_dot_b
+        # From the leg itself, its squared length cancels nothing. |a|^2 - 2 a.b + |b|^2 cancels to noise, 0 or below,
+        # where the leg is shorter than sqrt(eps) times the distance to it: 3e-4 in single precision, as a short strip
+        # seen from the other end of a wing.
+        leg_x, leg_y, leg_z = a_x - b_x, a_y - b_y, a_z - b_z
+        a_dot_leg = a_x * leg_x + a_y * leg_y + a_z * leg_z
+        leg_squared = leg_x**2 + leg_y**2 + leg_z**2
         # The leg can be a point, as a wing's bridge across a gap of zero at its root: there, any t is right. A tiny
         # number in place of its squared length made second derivatives NaN in single precision (1 / tiny^3).
         t = np.clip(a_dot_leg / np.where(leg_squared > 0, leg_squared, 1), 0, 1)
