@@ -1,1 +1,1 @@
-from aerosandbox.optimization.opti import Opti, OptiSol
+from aerosandbox.optimization.opti import MultistartResult, Opti, OptiSol

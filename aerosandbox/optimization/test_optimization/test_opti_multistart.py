@@ -134,3 +134,102 @@ def test_multistart_prints_nothing(capfd):
     opti.minimize(x + np.log(x - 1) ** 2)
     assert opti.solve_multistart(n_starts=5, spread=2, verbose=False)
     assert capfd.readouterr() == ("", "")
+
+
+def two_basins():
+    """Minima at x = -2.03 (the best) and 1.97, with a hump between them at x = 0.03."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize((x**2 - 4) ** 2 + x)
+    return opti, x
+
+
+def test_multistart_from_given_starts(tmp_path):
+    """Starts of one's own: a solution, a checkpoint and initial guesses by variable. The result says what each did."""
+    opti, x = two_basins()
+    worse = opti.solve(verbose=False)
+    assert worse(x) == pytest.approx(1.97, abs=0.01)
+    opti.set_initial(x, -3)
+    opti.solve(verbose=False, checkpoint=tmp_path / "start.npz")  # Where it ends: the best optimum
+    opti.set_initial(x, 1)
+
+    result = opti.solve_multistart(n_starts=0, starts=[worse, tmp_path / "start.npz", {x: -1.5}, {x: 3}], verbose=False)
+    assert [sol(x) for sol in result] == pytest.approx([-2.03, 1.97], abs=0.01)
+    assert result.counts == [2, 2]
+    assert [run["start"] for run in result.runs] == ["given 1", "given 2", "given 3", "given 4"]
+    assert [run["optimum"] for run in result.runs] == [1, 0, 0, 1]
+    assert all(run["status"] == "Solve_Succeeded" and run["success"] for run in result.runs)
+    assert [run["objective"] for run in result.runs] == pytest.approx([result[i](opti.f) for i in (1, 0, 0, 1)])
+    assert result.runs[0]["iterations"] == 0  # It starts at that optimum
+    assert all(run["violation"] == 0 for run in result.runs)
+    text = str(result)
+    assert "4 of 4 solves converged, to 2 local optima" in text
+    assert f"best {result[0](opti.f):.6g}, median " in text and f"worst {result[1](opti.f):.6g}." in text
+    assert "given 2  Solve_Succeeded" in text
+    assert opti.initial()(x) == 1
+
+    # The generated ones come after the initial guess and the given ones
+    result = opti.solve_multistart(n_starts=3, starts=[{x: -2}], verbose=False)
+    assert [run["start"] for run in result.runs] == ["initial guess", "given 1", "Sobol' 1", "Sobol' 2"]
+    with pytest.raises(TypeError, match="A start is"):
+        opti.solve_multistart(starts=[-2.0])
+    with pytest.raises(ValueError, match="some start"):
+        opti.solve_multistart(n_starts=0)
+
+
+def test_multistart_starts_within_the_bounds():
+    """
+    Sobol' points fill the box of a variable with both bounds, also in the logarithm of a log-transformed one, and
+    shift a variable without them by `spread`, within the one bound it has.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0, lower_bound=-1, upper_bound=3, scale=1)
+    y = opti.variable(init_guess=1, log_transform=True, lower_bound=0.01, upper_bound=100)
+    z = opti.variable(init_guess=np.array([1, 2]), upper_bound=2.5)
+    opti.minimize(x**2 + np.log(y) ** 2 + np.sum((z - 1) ** 2))
+    starts = []
+    opti.solve_multistart(
+        n_starts=64,
+        spread=1,
+        verbose=False,
+        solve_kwargs={"callback": lambda i: i == 0 and starts.append(opti.debug([x, y, z]))},
+    )
+    xs, ys, zs = (np.array([start[k] for start in starts]) for k in range(3))
+    assert len(starts) == 64
+    assert np.all((-1 <= xs) & (xs <= 3)) and xs.min() < -0.9 and xs.max() > 2.9
+    assert np.all((0.01 <= ys) & (ys <= 100)) and ys.min() < 0.02 and ys.max() > 50
+    assert np.mean(np.log10(ys) < 0) == pytest.approx(0.5, abs=0.05)  # Uniform in the logarithm
+    # Shifted by up to the scale, 1.5, both elements together, and not above the upper bound
+    assert np.all(zs <= 2.5) and np.any(zs[:, 1] == 2.5) and zs[:, 0].min() < -0.4
+    is_inside = zs[:, 1] < 2.5
+    assert zs[is_inside, 1] - zs[is_inside, 0] == pytest.approx(np.ones(np.sum(is_inside)))
+
+
+def test_multistart_tells_close_optima_apart():
+    """
+    Two optima 0.15% apart, both at a sharp minimum: the solver's tolerance tells them apart, which a fixed 0.1% of the
+    value did not.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, scale=1)
+    opti.minimize(((x - 1) * (x - 1.0015)) ** 2 / 0.0015**4 + 0.1 * x)
+    sols = opti.solve_multistart(spread=0.01, verbose=False)
+    assert [sol(x) for sol in sols] == pytest.approx([1, 1.0015], abs=1e-4)
+
+
+def test_multistart_in_processes():
+    """Processes, each of which builds the solver once, give the solutions of one process."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    y = opti.variable(init_guess=0.5)
+    opti.minimize((4 - 2.1 * x**2 + x**4 / 3) * x**2 + x * y + (-4 + 4 * y**2) * y**2)
+    serial = opti.solve_multistart(spread=3, verbose=False)
+    parallel = opti.solve_multistart(spread=3, verbose=False, processes=3)
+    assert len(parallel) == len(serial) == 6
+    assert parallel.counts == serial.counts
+    for one, other in zip(parallel, serial):
+        assert one([x, y]) == pytest.approx(other([x, y]), abs=1e-10)
+        assert one.stats()["iter_count"] == other.stats()["iter_count"]
+        assert one(opti.f) == pytest.approx(other(opti.f), abs=1e-12)
+    assert [run["iterations"] for run in parallel.runs] == [run["iterations"] for run in serial.runs]
+    assert opti.initial()([x, y]) == [1, 0.5]

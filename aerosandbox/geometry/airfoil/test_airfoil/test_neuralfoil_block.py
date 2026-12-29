@@ -595,6 +595,11 @@ def test_optimization(monkeypatch):
     assert sweep[1](alpha) == pytest.approx(alpha_opt, rel=1e-7)
     for sol in opti.solve_multistart(n_starts=2, verbose=False):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+    # The block works in processes that start as copies of this one, also those that build the solver again
+    opti, alpha, _, aero = make_problem()
+    for sol in opti.solve_multistart(n_starts=3, spread=0.1, verbose=False, processes=2):
+        assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+        assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-6)
 
 
 @pytest.fixture

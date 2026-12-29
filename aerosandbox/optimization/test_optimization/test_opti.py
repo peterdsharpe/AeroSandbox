@@ -1457,6 +1457,73 @@ def test_solve_sweep_with_options():
     assert n_continued[0] == n[0] and n_continued[2] < n[2]
 
 
+def test_solve_sweep_continues_with_the_duals():
+    """Each solve of a sweep with continuation starts from the variables and the duals of the one before."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(5))
+    p = opti.parameter(1)
+    opti.subject_to([np.sum(x) >= p, x >= 0.1 * p, x[0] <= 2 * x[1]])
+    opti.minimize(np.sum(x**2 * np.arange(1, 6)))
+    values = np.linspace(1, 2, 8)
+    sols = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
+    warm = [sol.stats()["iter_count"] for sol in sols]
+
+    primal = []  # From the variables alone, as before
+    opti.set_initial(x, np.ones(5))
+    for value in values:
+        sol = opti.solve({p: value}, verbose=False)
+        opti.set_initial_from_sol(sol)
+        primal.append(sol.stats()["iter_count"])
+        # (Where `x[0] <= 2 * x[1]` is only just active, the solutions differ by up to the square root of the tolerance.)
+        assert sol(opti.f) == pytest.approx(sols[len(primal) - 1](opti.f), rel=1e-7)
+    assert warm[0] == primal[0]
+    assert sum(warm[1:]) < 0.7 * sum(primal[1:])
+
+
+def two_basins_sweep():
+    """
+    Minima near x = -2 and 2, of which the one at -2 is better for p > 0. From the guess 0.3, the solver goes towards
+    the worse one for p < 4.7, where the slope at the guess points that way.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.3, scale=1)
+    p = opti.parameter(1)
+    opti.minimize((x**2 - 4) ** 2 + p * x)
+    return opti, x, p
+
+
+def test_solve_sweep_solves_again_from_a_better_neighbour(capsys):
+    """A run that ends in a worse optimum than a neighbour's design gives there is solved again from that design."""
+    opti, x, p = two_basins_sweep()
+    values = np.array([8, 6, 3, 2, 1])
+    alone = opti.solve_sweep({p: values}, verbose=False, check_neighbours=False)
+    assert [sol(x) > 0 for sol in alone] == [False, False, True, True, True]
+
+    sols = opti.solve_sweep({p: values})
+    assert all(sol(x) < 0 for sol in sols)
+    assert [sol(opti.f) for sol in sols] == pytest.approx([sol(opti.f) for sol in alone][:2] + [
+        min(f) for f in [[(y**2 - 4) ** 2 + v * y for y in onp.linspace(-3, 0, 30001)] for v in (3, 2, 1)]
+    ], abs=1e-6)
+    # Each from the one before it, which is better there
+    assert [sol.stats().get("resolved_from") for sol in sols] == [None, None, (1,), (2,), (3,)]
+    output = capsys.readouterr().out
+    assert "Run 3/5 again, from run 2" in output
+    assert "Solved 3 runs again from a neighbour's design" in output
+    assert opti.initial()(x) == 0.3
+
+
+
+def test_solve_sweep_solves_a_failed_run_again_from_a_neighbour():
+    """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbour's design."""
+    opti, x, p = two_basins_sweep()
+    opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
+    alone = opti.solve_sweep({p: np.array([8, 14])}, verbose=False, check_neighbours=False)
+    assert alone[0](x) < 0 and alone[1] is None
+    sols = opti.solve_sweep({p: np.array([8, 14])}, verbose=False)
+    assert sols[0](x) == pytest.approx(alone[0](x))
+    assert sols[1].stats()["resolved_from"] == (0,) and sols[1](x) < -2
+
+
 def test_solve_sweep_without_numpy_warnings():
     """
     IPOPT may try points where a constraint is infinite, also in a solve that succeeds. This gave the
