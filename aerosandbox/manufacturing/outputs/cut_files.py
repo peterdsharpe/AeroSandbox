@@ -93,7 +93,8 @@ class NestedPart:
 
 class StockSheet:
     """
-    One sheet of a stock as sold (`stock.sold_as`: its length, along x, and its width), with the parts nested on it.
+    One sheet of a stock as sold (`stock.sold_as`: its length, along x, and its width), with the parts nested on it; or
+    one length of a stock sold in lengths (a strip, rod or tube: `sold_as` its length, and its width or diameter).
     """
 
     def __init__(self, stock: "Stock", parts: list[NestedPart]):
@@ -114,12 +115,31 @@ class StockSheet:
         return sum(part.shape.area() for part in self.parts) / (length * width)
 
 
+def _lengths(stock: "Stock") -> tuple[float, float] | None:
+    """(The length, the width or diameter) [m] of a stock sold in lengths (a strip, rod or tube: `sold_as` is its
+    length); None for another stock."""
+    across = stock.width if stock.width is not None else stock.diameter
+    if isinstance(stock.sold_as, (int, float)) and across is not None:
+        return float(stock.sold_as), float(across)
+    return None
+
+
+def _stock_length(shape) -> float:
+    """How long a piece of its stock a `Sweep` is cut from [m]: its path, and as far as its cut ends reach past its
+    ends' points."""
+    pieces = shape._pieces()
+    return shape.length() + shape._reach(pieces[0][3][0]) + shape._reach(pieces[-1][3][1])
+
+
 def _sheet_size(stock: "Stock") -> tuple[float, float]:
     size = stock.sold_as
+    lengths = _lengths(stock)
+    if lengths is not None:
+        return lengths
     if not isinstance(size, (tuple, list)) or len(size) != 2:
         raise ValueError(
-            f"Cut files need a stock sold in sheets, whose `sold_as` is (length, width), but '{stock.name}' is sold as "
-            f"{size!r}."
+            f"Cut files need a stock sold in sheets, whose `sold_as` is (length, width), or in lengths of a width or "
+            f"diameter, whose `sold_as` is the length, but '{stock.name}' is sold as {size!r}."
         )
     return float(size[0]), float(size[1])
 
@@ -158,6 +178,11 @@ def nest(
     degrees; one without turns them by 0, 90, 180 or 270 degrees. A part larger than the sheet in every turn raises a
     ValueError that gives its name and size: split it, turn its grain, or use a larger stock.
 
+    A stock sold in lengths (a strip, rod or tube, whose `sold_as` is its length) takes its `asb.Sweep` parts end to
+    end along its lengths, `gap` apart (the saw's kerf), by first-fit decreasing: each part as a rectangle as long as
+    the stock it is cut from (its path, and its cut ends' reach) and as wide as the stock. A part longer than a length
+    raises a ValueError. So `len(nest(...))` is the number of sheets or lengths to buy.
+
     Each sheet's free places are found on a raster of about `_CELLS` cells and checked exactly; from the first clear
     one, the part slides toward the sheet's side, then toward its start, as far as it stays `gap` from the others
     (exactly, to 1e-9 m). The result depends only on the parts and the stock.
@@ -191,6 +216,8 @@ def nest(
     margin = gap if margin is None else margin
     if not (gap >= 0 and margin >= 0):
         raise ValueError(f"The gap and the margin must be zero or more, not {gap} and {margin}.")
+    if _lengths(stock) is not None:
+        return _nest_lengths(volumes, stock, gap)
     length, width = _sheet_size(stock)
     if stock.grain is not None and stock.grain not in _GRAIN_DEG:
         raise ValueError(f"A sheet's grain runs along its {' or '.join(_GRAIN_DEG)}, not {stock.grain!r}.")
@@ -233,6 +260,39 @@ def nest(
             sheets.append(sheet)
         sheet.add(NestedPart(name, shape, found[0]), found[1])
     return [StockSheet(stock, sheet.parts) for sheet in sheets]
+
+
+def _nest_lengths(volumes: list["Volume"], stock: "Stock", gap: float) -> list[StockSheet]:
+    """`nest()` of a stock sold in lengths: its `Sweep` parts end to end, the longest first, each on the first length
+    where it fits."""
+    from aerosandbox.geometry.part_shapes import Extrusion, Sweep
+    from aerosandbox.manufacturing.outputs.cad import _names
+
+    length, width = _sheet_size(stock)
+    pieces = []
+    for volume, name in zip(volumes, _names(volumes)):
+        shape = volume._get_shape()
+        if (volume.stock is stock or (volume.stock is not None and volume.stock == stock)) and isinstance(shape, Sweep):
+            needed = _stock_length(shape)
+            if needed > length + _TOLERANCE:
+                raise ValueError(
+                    f"The part '{name}' takes {needed * 1e3:.1f} mm of '{stock.name}', longer than a length of it as "
+                    f"sold, {length * 1e3:.1f} mm. Join it from pieces, or use a longer stock."
+                )
+            pieces.append((name, needed))
+    ends: list[float] = []  # Where the last part of each length ends [m]
+    parts: list[list[NestedPart]] = []
+    thickness = width if stock.thickness is None else float(stock.thickness)  # A rod's: its diameter
+    for name, needed in sorted(pieces, key=lambda p: -p[1]):
+        k = next((k for k, end in enumerate(ends) if end + gap + needed <= length + _TOLERANCE), None)
+        if k is None:  # A new length
+            k = len(ends)
+            ends.append(-gap)
+            parts.append([])
+        rectangle = Extrusion([[0, -width / 2], [needed, -width / 2], [needed, width / 2], [0, width / 2]], thickness)
+        parts[k].append(NestedPart(name, rectangle, _moved(ends[k] + gap, width / 2)))
+        ends[k] += gap + needed
+    return [StockSheet(stock, p) for p in parts]
 
 
 class _Sheet:

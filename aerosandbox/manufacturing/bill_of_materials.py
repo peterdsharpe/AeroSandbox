@@ -35,6 +35,9 @@ class BillOfMaterials:
 
     Its rows are dictionaries (`bom.rows`, or `for row in bom`); `bom["total mass [kg]"]` is a column; `str(bom)` is a
     table; `to_csv()` writes one.
+
+    It counts parts, not stock: the sheets and lengths to buy come from `mfg.nest()`, for every stock (`len()` of its
+    result), which places the parts on them.
     """
 
     def __init__(self, rows: list[dict[str, Any]]):

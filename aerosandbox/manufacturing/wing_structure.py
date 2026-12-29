@@ -96,7 +96,8 @@ class JigTabs(AeroSandboxObject):
     """
     Tabs on each rib, from its lower edge down to a flat building board, the plane z = `datum_z` of the wing's axes, so
     that a twisted wing builds on a flat board: the lower edge of each tab's lower face stands on it. Each reaches up
-    into the rib to its mean line.
+    into the rib to its mean line, and stays between the rib's ends (at its edge stock, which it would overlap). A
+    tab whose center the rib does not reach is left out.
 
     Parameters
     ----------
@@ -242,10 +243,12 @@ class ShearWeb(AeroSandboxObject):
     A shear web between the first `SparCap`'s upper and lower stacks (their inner faces), of sheet `stock`, its grain at
     `grain_deg` from the span; it cuts each rib into a nose and a tail. A `FormedSheet` between each two stations where
     the wing or the stacks change, and between neighboring ribs: a piece per rib bay, as builders fit them, so that a web
-    with its grain across the span (the default) comes from a sheet as sold. Each piece ends in its rib's own mid-plane
-    (the plane the rib is cut in, also for ribs at an angle), so that two pieces meet inside the rib's slot without a
-    gap; at the wing's ends, and where the stacks change, it ends in the section's plane (at the ends, the end plane,
-    which the end rib's outer face lies on).
+    with its grain across the span (the default) comes from a sheet as sold; a bay wider across the grain than the
+    stock's sheets (less 2 mm, as for planks) in even pieces along the span, edge-glued, each its own part, such as
+    "shear web 1.2 piece 1", their joints in planes between the bay's end planes. Each bay ends in its rib's own
+    mid-plane (the plane the rib is cut in, also for ribs at an angle), so that two bays' pieces meet inside the rib's
+    slot without a gap; at the wing's ends, and where the stacks change, it ends in the section's plane (at the ends,
+    the end plane, which the end rib's outer face lies on).
     """
 
     def __init__(self, stock: "Stock", between: str = "caps", grain_deg: float = 90.0):
@@ -263,7 +266,12 @@ class Skin(AeroSandboxObject):
     cross-sections (and a control surface's ends), formed to its mid-surface; the ribs move in under it only there.
     A cover wider than its stock's sheets as sold (`stock.sold_as`, less 2 mm for the cut file's margins) is cut along
     its rulings into spanwise planks, edge-glued, as few as fit and as even as they go: each its own part, such as
-    "skin 1.1 plank 2", with an exact flat pattern.
+    "skin 1.1 plank 2", with an exact flat pattern. The whole cover's faces, the outline's offsets cut where they cross
+    themselves round a nose sharper than the sheet's thickness, are cut with it, so that a seam there leaves no fold.
+    Between the stations its faces are ruled; where an offset crosses itself round such a nose, the curve of the
+    crossing is not straight, so the inner face departs from the inset of a rib between the stations (by up to 0.043 mm
+    under sd7037's nose at a chord of 0.15 m, with 1/32 in balsa): `mfg.check()` measures that departure and allows it
+    in the covers' contact with the ribs.
     """
 
     _group = "skin"
@@ -393,32 +401,40 @@ def _ended(chain: onp.ndarray, xc: onp.ndarray, close: float) -> onp.ndarray:
     return out
 
 
-def _without_loops(chain: onp.ndarray) -> onp.ndarray:
+def _without_loops(chain: onp.ndarray, corner: int | None = None) -> onp.ndarray:
     """
-    An open polyline (n, 2) without the loop that an offset makes where it moves in further than the outline's radius
-    of curvature (a sheet thicker than a sharp nose's radius): the points of the widest loop move onto the straight
-    line between the points before and after it, so the polyline keeps its points, which match from station to
-    station.
+    An open polyline (n, 2) without the loops that an offset makes where it moves in further than the outline's radius
+    of curvature (a sheet thicker than a sharp nose's radius): it is cut where it crosses itself, as the offset of a
+    region is, and the points of each loop, the widest first, move onto the path from the point before it to the
+    crossing (where its point `corner` goes, such as the leading edge's, the same at every station, if it is in the
+    loop; else its point nearest the crossing) and on to the point after it, so the polyline keeps its points, which
+    match from station to station.
     """
-    a, b = chain[:-1], chain[1:]
-    d = b - a
-    # Segments i and j cross where a_i + s d_i = a_j + r d_j, 0 <= s, r <= 1
-    cross = d[:, None, 0] * d[None, :, 1] - d[:, None, 1] * d[None, :, 0]
-    w = a[None, :, :] - a[:, None, :]
-    with onp.errstate(divide="ignore", invalid="ignore"):
-        s = (w[..., 0] * d[None, :, 1] - w[..., 1] * d[None, :, 0]) / cross
-        r = (w[..., 0] * d[:, None, 1] - w[..., 1] * d[:, None, 0]) / cross
-    i, j = onp.nonzero((cross != 0) & (s >= 0) & (s <= 1) & (r >= 0) & (r <= 1))
-    keep = j >= i + 2
-    if not onp.any(keep):
-        return chain
-    i, j = i[keep], j[keep]
-    widest = int(onp.argmax(j - i))
-    first, last = int(i[widest]), int(j[widest]) + 1  # Points first + 1 to last - 1 are in the loop
-    out = chain.copy()
-    share = onp.linspace(0, 1, last - first + 1)[1:-1, None]
-    out[first + 1 : last] = (1 - share) * chain[first] + share * chain[last]
-    return out
+    for _ in range(len(chain)):  # Each pass removes a loop
+        a, b = chain[:-1], chain[1:]
+        d = b - a
+        # Segments i and j cross where a_i + s d_i = a_j + r d_j, 0 <= s, r <= 1
+        cross = d[:, None, 0] * d[None, :, 1] - d[:, None, 1] * d[None, :, 0]
+        w = a[None, :, :] - a[:, None, :]
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            s = (w[..., 0] * d[None, :, 1] - w[..., 1] * d[None, :, 0]) / cross
+            r = (w[..., 0] * d[:, None, 1] - w[..., 1] * d[:, None, 0]) / cross
+        i, j = onp.nonzero((cross != 0) & (s >= 0) & (s <= 1) & (r >= 0) & (r <= 1))
+        keep = j >= i + 2
+        if not onp.any(keep):
+            break
+        i, j = i[keep], j[keep]
+        widest = int(onp.argmax(j - i))
+        first, last = int(i[widest]), int(j[widest]) + 1  # Points first + 1 to last - 1 are in the loop
+        crossing = a[first] + s[first, last - 1] * d[first]  # Of segments first and last - 1
+        nearest = first + 1 + int(onp.argmin(onp.linalg.norm(chain[first + 1 : last] - crossing, axis=1)))
+        at = corner if corner is not None and first < corner < last else nearest
+        k = onp.arange(first + 1, last)[:, None]  # Evenly from the point before to the crossing, then to the point after
+        to, on = (k - first) / (at - first), (k - at) / (last - at)
+        moved = onp.where(k <= at, (1 - to) * chain[first] + to * crossing, (1 - on) * crossing + on * chain[last])
+        chain = chain.copy()
+        chain[first + 1 : last] = moved
+    return chain
 
 
 def _largest(geometry):
@@ -589,29 +605,42 @@ class _Station:
         return onp.array(points), xc, sides, onp.array(edge_of)
 
 
-def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple[onp.ndarray, tuple | None]]:
+def _across_grain(flat: onp.ndarray, i: int, grain_deg: float) -> onp.ndarray:
+    """The direction across the grain (at `grain_deg` from the span) of a flat pattern (2, n, 2) cut from ruling i
+    (from its first station to its second, its own pattern's span)."""
+    span = (flat[1, i] - flat[0, i]) / onp.linalg.norm(flat[1, i] - flat[0, i])
+    g = onp.radians(grain_deg)
+    return onp.array([-span[1], span[0]]) * onp.cos(g) - span * onp.sin(g)
+
+
+def _sheet_width(stock: "Stock") -> float | None:
+    """How wide a piece of a stock sold in sheets may be across the grain [m]: the sheet's width less
+    `_PLANK_ALLOWANCE`; None for a stock without a sheet size."""
+    size = stock.sold_as
+    if not isinstance(size, (tuple, list)) or len(size) != 2:
+        return None
+    return float(size[1]) - _PLANK_ALLOWANCE
+
+
+def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple[int, int]]:
     """
-    A cover's mid-surface between two stations (2, n, 3), cut along its rulings into spanwise planks, each its own
-    sections (2, m, 3) and its neighbors' points next to it (`FormedSheet(ends=)`, so that a seam's faces are mitered as
-    the whole cover's, one face shared), neighbors sharing the ruling of their seam: as few as fit across the grain (at `grain_deg` from
-    the span) in the width of the stock's sheets as sold less `_PLANK_ALLOWANCE`, and as even as they go (the widest as
-    narrow as it can be). One plank, the whole, if it fits, or if the stock has no sheet size. A plank of one strip
-    between two rulings that is still wider is kept (the cut files say so).
+    A cover's mid-surface between two stations (2, n, 3), cut along its rulings into spanwise planks, each the rulings
+    (first, last) of its sections, neighbors sharing the ruling of their seam: as few as fit across the grain (at
+    `grain_deg` from the span) in the width of the stock's sheets as sold less `_PLANK_ALLOWANCE`, and as even as they
+    go (the widest as narrow as it can be). One plank, the whole, if it fits, or if the stock has no sheet size. A plank
+    of one strip between two rulings that is still wider is kept (the cut files say so).
     """
     from aerosandbox.geometry.part_shapes import FormedSheet
 
-    size = stock.sold_as
-    if not isinstance(size, (tuple, list)) or len(size) != 2:
-        return [(sections, None)]
     n = sections.shape[1]
+    limit = _sheet_width(stock)
+    if limit is None:
+        return [(0, n - 1)]
     flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, n, 2)  # Each plank's own pattern is a rigid copy of its part
 
     def widths(i: int) -> onp.ndarray:
         """Across the grain, of the planks from ruling i to each ruling after it (and itself)."""
-        span = (flat[1, i] - flat[0, i]) / onp.linalg.norm(flat[1, i] - flat[0, i])  # Its own pattern's u axis
-        g = onp.radians(grain_deg)
-        across = onp.array([-span[1], span[0]]) * onp.cos(g) - span * onp.sin(g)
-        projected = flat[:, i:] @ across
+        projected = flat[:, i:] @ _across_grain(flat, i, grain_deg)
         return onp.maximum.accumulate(projected.max(axis=0)) - onp.minimum.accumulate(projected.min(axis=0))
 
     def seams(limit: float) -> list[int]:
@@ -621,7 +650,6 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tup
             out.append(out[-1] + max(int(fits[-1]) if len(fits) else 0, 1))
         return out
 
-    limit = float(size[1]) - _PLANK_ALLOWANCE
     found = seams(limit)
     if len(found) > 2:  # Even: the least limit that needs no more planks
         low = 0.0
@@ -632,12 +660,39 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tup
             else:
                 low = middle
         found = seams(limit)
-    if len(found) == 2:
-        return [(sections, None)]
-    return [
-        (sections[:, a : b + 1], (sections[:, a - 1] if a > 0 else None, sections[:, b + 1] if b < n - 1 else None))
-        for a, b in zip(found[:-1], found[1:])
-    ]
+    return list(zip(found[:-1], found[1:]))
+
+
+def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple]:
+    """
+    A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
+    by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
+    here equal in span, their number in closed form: ceil(edges / (limit - ends)), with the bay's edges and ends
+    across the grain and the sheet's usable width `limit`, so a sheet only just wider across the grain than the ends
+    (a 12 mm sheet at 45 degrees) gives many narrow pieces, but never more than that; one piece, the whole, if even its
+    ends are wider than that (the cut files say so). Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
+    and in planes between theirs, which its neighbor shares.
+    """
+    from aerosandbox.geometry.part_shapes import FormedSheet
+
+    limit = _sheet_width(stock)
+
+    def cut(m: int) -> list[tuple]:
+        s = onp.linspace(0, 1, m + 1)[:, None, None]
+        ends = (1 - s) * sections[0] + s * sections[1]
+        planes = (1 - s[:, 0]) * normals[0] + s[:, 0] * normals[1]
+        planes /= onp.linalg.norm(planes, axis=1, keepdims=True)
+        return [(ends[k : k + 2], planes[k : k + 2]) for k in range(m)]
+
+    # Across the grain, in its flat pattern (station, point): each end's extent, its height's, and each edge's along the
+    # span; a piece of 1 / m of the span is at most ends + edges / m wide
+    flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, 2, 2)
+    across = _across_grain(flat, 0, grain_deg)
+    ends = float(onp.max(onp.abs((flat[:, 1] - flat[:, 0]) @ across)))
+    edges = float(onp.max(onp.abs((flat[1] - flat[0]) @ across)))
+    if limit is None or ends >= limit:  # No piece fits: one, which the cut files say is too wide
+        return cut(1)
+    return cut(max(1, int(onp.ceil(edges / (limit - ends)))))
 
 
 def _signed_area(points: onp.ndarray) -> float:
@@ -1071,11 +1126,14 @@ class _Build:
                     top = self._stack_inner(st, cap, "upper", b, _size(web.stock, "thickness"))
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
-                shape = FormedSheet(onp.array(sections), _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=normals)
-                self._web_shapes.append(shape)
-                groups.setdefault("shear webs", []).append(
-                    self.Volume(name=f"shear web {w + 1}.{j + 1}", shape=shape, stock=web.stock, group="shear_web")
-                )
+                pieces = _web_pieces(onp.array(sections), onp.array(normals), web.stock, web.grain_deg)
+                for p, (piece, ends) in enumerate(pieces):
+                    shape = FormedSheet(piece, _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=ends)
+                    self._web_shapes.append(shape)
+                    name = f"shear web {w + 1}.{j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else "")
+                    groups.setdefault("shear webs", []).append(
+                        self.Volume(name=name, shape=shape, stock=web.stock, group="shear_web")
+                    )
 
     def _bays(self) -> onp.ndarray:
         ends = [f for panels in self.hinges for a, b, _ in panels for f in (a, b)]
@@ -1093,10 +1151,15 @@ class _Build:
                 found = self._split_at((a + b) / 2, strictly=True)
                 for name, kind, x0, x1, moves in self._stretches(cover, found, (a, b)):
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
-                    sections = [self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)]
-                    planks = _planks(onp.array(sections), cover.stock, cover.grain_deg)
-                    for p, (plank, ends) in enumerate(planks):
-                        shape = FormedSheet(plank, _size(cover.stock, "thickness"), grain_deg=cover.grain_deg, ends=ends)
+                    lines = onp.array([self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)])
+                    sections, faces = lines[:, 0], lines[:, 1:].transpose(1, 0, 2, 3)  # The faces: (2, 2, n, 3)
+                    thickness = _size(cover.stock, "thickness")
+                    planks = _planks(sections, cover.stock, cover.grain_deg)
+                    for p, (first, last) in enumerate(planks):
+                        shape = FormedSheet(
+                            sections[:, first : last + 1], thickness, grain_deg=cover.grain_deg,
+                            faces=faces[:, :, first : last + 1],
+                        )  # fmt: skip
                         volume = self.Volume(
                             name=f"{'' if not moves else found[0].name + ' '}{cover._group} {c + 1}.{j + 1}{name}"
                             + (f" plank {p + 1}" if len(planks) > 1 else ""),
@@ -1123,26 +1186,38 @@ class _Build:
         return [(f" {s}", s, x0, hinge, False) for s in sides] + out
 
     def _stretch(self, st, cover, kind, x0, x1, cuts):
-        """A cover's mid-surface over a stretch at a station, in the wing's axes (n, 3): the stretch of the outline moved
-        in by the covers outside it and half its own thickness, mitered at every point, so that its points match the
-        outline's."""
-        _, points, xc, _, distances, _, _ = self.inset(st, cuts, outside_of=cover)
+        """
+        A cover's mid-surface and its two faces over a stretch at a station, in the wing's axes (3, n, 3): the stretch
+        of the outline moved in by the covers outside it and half its own thickness (its inner face: the whole; its
+        outer face: none), mitered at every point, so that its points match the outline's, as the ribs' insets are. Each
+        is freed of the loop that it makes round a nose sharper than its offset (`_without_loops()`), as the ribs' insets
+        are cut where they cross.
+        """
+        _, points, xc, _, distances, edge_of, _ = self.inset(st, cuts, outside_of=cover)
+        half = _size(cover.stock, "thickness") / 2 * st.factor[edge_of]
         i_le = int(onp.argmin(xc))
         clipped = onp.clip(xc, 0.0, 1.0)  # As `_covers_edge()`
         within = (clipped >= x0 - 1e-12) & (clipped <= x1 + 1e-12)
         upper = [i for i in _Station.chain("upper", len(xc), i_le, st.closed) if within[i]]
         lower = [i for i in _Station.chain("lower", len(xc), i_le, st.closed) if within[i]]
         chain = upper + lower[1:] if kind == "wrap" else (upper if kind == "upper" else lower)
-        # Ring edge chain[k] joins chain[k] to chain[k + 1]; the ends move square to their own edges
-        middle = _offset(points[chain], distances[chain[:-1]], closed=False)
-        if x1 >= 1:  # To the trailing edge: it ends where the covers' insides meet there, at this station
-            close = self.inner_polygon(st).bounds[2] / st.chord
-            at = middle[:, 0] / st.chord  # The mid-surface's own x/c (u / c), so its end lands on the meeting point
-            if kind != "lower":  # The upper side's end comes first
-                middle[::-1] = _ended(middle[::-1], at[::-1], close)
-            if kind != "upper":
-                middle = _ended(middle, at, close)
-        return st.to_3d(_without_loops(middle))  # After the ends, so that only a fold round the nose is a loop
+        # The mid-surface, the inner face, the outer face; ring edge chain[i] joins chain[i] to chain[i + 1], and the ends
+        # move square to their own edges
+        lines = [_offset(points[chain], (distances + k * half)[chain[:-1]], closed=False) for k in (0, 1, -1)]
+        if x1 >= 1:  # To the trailing edge: the mid-surface ends where the covers' insides meet there, at this station
+            ends = [self.inner_polygon(st).bounds[2] / st.chord] * 2
+            for sign, line in zip((0, 1, -1), lines):  # The mid-surface first
+                if sign:  # The faces end where the mid-surface's end, square to it, does
+                    square = _offset(lines[0], sign * half[chain[:-1]], closed=False)
+                    ends = [square[0, 0] / st.chord, square[-1, 0] / st.chord]
+                at = line[:, 0] / st.chord  # Its own x/c (u / c)
+                if kind != "lower":  # The upper side's end comes first
+                    line[::-1] = _ended(line[::-1], at[::-1], ends[0])
+                if kind != "upper":
+                    line[:] = _ended(line, at, ends[1])
+        # After the ends, so that only a fold round the nose is a loop
+        nose = len(upper) - 1 if kind == "wrap" else None  # The leading edge's point, in the chain
+        return st.to_3d(onp.array([_without_loops(line, nose) for line in lines]))
 
     def _edge_fractions(self, forward: bool) -> onp.ndarray:
         return self._paths(1.0) if forward else self._bays()
@@ -1380,13 +1455,14 @@ class _Build:
         a20, a22 = st.axes[2, 0], st.axes[2, 2]
         lift = thickness / 2 * abs(st.normal[2])  # So that the lower face's edge stands on the board, where it leans
         datum = lambda u: (tabs.datum_z + lift - st.origin[2] - a20 * u) / a22
+        start, _, end, _ = body.bounds  # The rib's ends, at its edge stock: a tab stays between them
         out = []
         for x in tabs.x_over_c:
             u = x * st.chord
             extent = _vertical_extent(body, u)
             if extent is None or datum(u) >= extent[0]:
                 continue
-            u0, u1 = u - tabs.width / 2, u + tabs.width / 2
+            u0, u1 = max(u - tabs.width / 2, start), min(u + tabs.width / 2, end)
             top = sum(extent) / 2
             out.append(shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, top), (u0, top)]))
         return shapely.union_all(out) if out else shapely.Polygon()
@@ -1452,7 +1528,9 @@ class WingStructure(AeroSandboxObject):
     point, settled to 1e-9 m (`_fitted()`), and a station where two pieces meet has one center, inside both. So the
     caps and edge stock lie inside to 1e-5 m, at their stations; between them, a straight piece's edges are chords of
     the skin (in a twisted bay, that leaves its rulings: below 1e-7 m at 2 degrees). A spar is centered between the
-    covers, its round slice not fitted to them.
+    covers, its round slice not fitted to them. The covers' inner faces are ruled between their stations, so round a
+    nose sharper than their thickness they depart from the insets of the ribs between the stations (see `Skin`), by
+    what `mfg.check()` measures and allows in their contact.
 
     Parameters
     ----------
