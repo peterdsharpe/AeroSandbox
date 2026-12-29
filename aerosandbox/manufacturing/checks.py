@@ -630,10 +630,43 @@ def _volume_and_area(manifold) -> tuple[float, float]:
     return float(manifold.get_volume()), float(manifold.get_surface_area())
 
 
+def _thickest(overlap, meshes: list, within: float) -> float:
+    """
+    How thick an overlap of two parts is at its thickest [mm]: the most that a vertex of it lies from either part's
+    surface (each lies on one of them, and across the overlap from the other). Its vertices in groups along the overlap,
+    each against the triangles within `within` [mm] of its own bounding box first, which settles it at or below
+    `within`; above it, against all.
+    """
+    from aerosandbox.geometry.parts import Mesh
+
+    points = onp.asarray(overlap.to_mesh().vert_properties, dtype=float)[:, :3]
+    if len(points) == 0:
+        return 0.0
+    points = points[onp.argsort(points[:, int(onp.argmax(onp.ptp(points, axis=0)))])]  # Along the overlap
+    boxes = [(p[f].min(axis=1), p[f].max(axis=1)) for p, f in meshes]  # Of each triangle
+
+    def farthest(near: bool) -> float:
+        found = 0.0
+        for start in range(0, len(points), 64):  # Bounded memory: (points, triangles, 3) at a time
+            group = points[start : start + 64]
+            low, high = group.min(axis=0) - within, group.max(axis=0) + within
+            for (p, f), (lo, hi) in zip(meshes, boxes):
+                if near:
+                    f = f[onp.all((lo <= high) & (hi >= low), axis=1)]
+                if len(f) == 0:
+                    return onp.inf
+                found = max(found, float(onp.max(onp.abs(Mesh(p, f).signed_distance(group)))))
+        return found
+
+    found = farthest(True)
+    return found if found <= within else farthest(False)
+
+
 def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dict | None = None) -> None:
     """
     Overlaps of parts: bounding boxes first, then the volume of each overlap and its depth (2 x its volume / its
-    surface, the thickness of a thin one). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
+    surface, the thickness of a thin one; where that is within a contact, the thickest point, `_thickest()`, as a
+    wedge reads half its depth by it). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: an
     overlap is a contact while its depth is within 0.001 mm plus how far each of the two parts' kinds may reach out of
     its place by `mfg.WingStructure`'s stated tolerance, 0 for other parts. A rib's jig
     tabs (`tabbed`: its name -> their `_tab_outlines()`) come off before it is covered, so against a cover they are not
@@ -694,8 +727,9 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
             continue
         ma, mb = made[0][0], made[1][0]
         assert ma is not None and mb is not None
-        overlap, area = _volume_and_area(ma ^ mb)  # [mm^3], [mm^2]
-        depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap, its thickness [mm]
+        both = ma ^ mb
+        overlap, area = _volume_and_area(both)  # [mm^3], [mm^2]
+        depth = 2 * overlap / area if area > 0 else 0.0  # Of a thin overlap of even thickness, its thickness [mm]
         groups = {a.group: name_a, b.group: name_b}
         departure = 0.0
         cover = groups.get("skin", groups.get("film"))
@@ -704,10 +738,12 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
             part = cover.split(" (mirror)")[0]
             departure = ruled.get((part, int(number.group(1))), 0.0)
         allowed = 1e3 * (_THIN + reach[i] + reach[j] + departure)
+        if 0 < overlap and depth <= allowed:  # A wedge reads half its depth so: its thickest point
+            depth = max(depth, _thickest(both, [(1e3 * (m[0] - shift), m[1]) for m in (mesh_a, mesh_b)], allowed))
         if depth > allowed:
             out.append(Finding(f"{name_a} / {name_b}", "interference",
                                f"'{name_a}' and '{name_b}' overlap by {overlap:.3f} mm^3, {depth:.3f} mm deep (2 x "
-                               f"volume / surface; a contact of their kinds within {allowed:.3f} mm)", overlap, "mm^3"))  # fmt: skip
+                               f"volume / surface, or its thickest point; a contact of their kinds within {allowed:.3f} mm)", overlap, "mm^3"))  # fmt: skip
 
 
 ##### The sizing model
