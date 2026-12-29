@@ -201,6 +201,31 @@ def test_check_ranks_scales():
     assert "constraints  1e-03  `0.001 * x <= 1`" in str(opti.check())
 
 
+def test_check_shows_what_auto_scale_does():
+    """
+    The constraints whose sizes are furthest from 1, the widest first, and the units of free variables. Of `1e-9 * x**2 <=
+    1e-9`, the size is its limit, larger than its slope of 5e-10; thrust, free, takes its unit from its bound. Divided by its
+    size, the first one holds: x is 1, where without it the solve stopped at 3.3, as in the scaling guide.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    thrust = opti.variable()
+    opti.subject_to([1e-9 * x**2 <= 1e-9, thrust >= 5e5, x <= 10])
+    opti.minimize(-x + thrust / 1e6)
+    report = opti.check()
+    sizes = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["constraints"]]
+    assert sizes == [
+        ("`1e-09 * x ** 2 <= 1e-09`", pytest.approx(1e-9)),
+        ("`thrust >= 500000.0`", pytest.approx(5e5)),
+        ("`x <= 10`", pytest.approx(10)),
+    ]
+    [unit] = report["auto_scale"]["variables"]
+    assert unit["name"].startswith("`thrust`") and unit["size"] == pytest.approx(5e5)
+    assert "auto_scale=True" in str(report)
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol([x, thrust]) == pytest.approx([1, 5e5])
+
+
 def test_check_finds_nothing_in_good_problems():
     ### With all types of constraints, and with parameters
     opti = asb.Opti()

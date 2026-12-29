@@ -38,6 +38,7 @@ from aerosandbox.optimization._engine import (
     Problem,
     Values,
     load_casadi_engine,
+    plan_scaling,
 )
 from aerosandbox.tools import inspect_tools
 
@@ -207,6 +208,8 @@ class _Input:
     # The next ones are for variables: x = scale * symbol, or x = exp(scale * symbol)
     scale: Unsolved | np.ndarray | float = 1
     is_log: bool = False
+    # Nothing says its size: declared with no `scale`, a guess of 0 and no log transform (`solve(auto_scale=True)`)
+    is_free: bool = False
     array: Unsolved | None = None  # x
     # The initial guess of the symbol, if JAX knows it only later
     traced_value: Any = None
@@ -912,6 +915,7 @@ class Opti:
             raise ValueError(
                 "If you are initializing a log-transformed variable, the initial guess(es) must all be positive."
             )
+        is_free = scale is None and not log_transform and not np.any(init_guess)
         if scale is None:
             # The solver then sees numbers of order 1. For the logarithm, this is so whatever the units are.
             scale = init_guess if log_transform else np.mean(np.fabs(init_guess)) or 1
@@ -927,6 +931,7 @@ class Opti:
             var, log_var, log_scale = self._add_variable(
                 init_guess, scale, log_transform, declaration
             )
+            self._variables[-1].is_free = bool(is_free)
             if traced_guess is not None:
                 _, to_symbol = self._stores[var.node]
                 self._variables[-1].traced_value = to_symbol(
@@ -1801,6 +1806,7 @@ class Opti:
         warm_start: "OptiSol | None" = None,
         checkpoint: str | Path | None = None,
         checkpoint_every: int = 25,
+        auto_scale: bool = False,
     ) -> "OptiSol":
         """
         Solve the optimization problem with IPOPT.
@@ -1959,6 +1965,28 @@ class Opti:
             file, so that an interrupted write or a crash leaves the last complete one.
         checkpoint_every : int
             [Optional] How many iterations apart the checkpoints are.
+        auto_scale : bool
+            [Optional] If True, AeroSandbox scales the problem for the solver itself, at the start
+            of each solve, from the derivatives at the initial guess:
+
+            * Each constraint (each element) is divided by its size: the larger of its steepest
+              slope, per unit of the variables' `scale`, and its limit. This brings every
+              constraint's slope to at most 1, also those far below 1, which IPOPT's own scaling
+              never enlarges.
+            * A variable declared with no `scale`, an initial guess of 0 and no `log_transform`,
+              about whose size nothing is known, gets a unit: from its bounds (constraints on it
+              alone), else the change that moves some constraint by its size. Other variables
+              keep their `scale`.
+            * The objective is only ever shrunk, to a slope of at most 1.
+
+            Try it when a solve fails or stops at "Solved_To_Acceptable_Level" on a problem
+            whose constraints differ in size by orders of magnitude, or with variables declared
+            without a guess. `print(opti.check())` shows what it would do. A constraint then
+            counts as met within `tolerance` of its own size, not absolutely: a stress limit of
+            380e6 Pa may be off by 1e-8 of that, 4 Pa. Results, the dual variables, `sol.violation`
+            and `feasibility_tolerance` stay in your units, as without it. The sizes are numbers
+            of each solve, so a solve with other parameter values or a warm start doesn't build
+            the problem again. It costs one evaluation of the constraints' derivatives per solve.
 
         Returns
         -------
@@ -2022,6 +2050,8 @@ class Opti:
             "expand": expand,
             "options": engine_options,
             "keep_best": keep_best,
+            # For each variable, whether nothing says its size
+            "auto_scale": self._free_variables() if auto_scale else None,
         }
         start = self.initial().values
         for p in self._problem.parameters:
@@ -2077,6 +2107,11 @@ class Opti:
                 self, {**start, **traced}, has_derivatives=True, run_later=run
             )
         return run(start)
+
+    def _free_variables(self) -> tuple[bool, ...]:
+        """Of each variable of the problem, whether it is free (see `_Input.is_free`)."""
+        is_free = {i.symbol.node: i.is_free for i in self._variables}
+        return tuple(is_free[v.node] for v in self._problem.variables)
 
     def _run(
         self,
@@ -2964,6 +2999,7 @@ class Opti:
         initial = self.initial()
         initial_x = initial(x)
         values, lbg, ubg, derivatives = evaluate_model(initial)
+        initial_derivatives = derivatives
         # The derivatives as IPOPT sees them. By default (its `nlp_scaling_method` "gradient-based"), it divides each row
         # whose largest derivative at the initial guess is over 100 by that, over 100, so that it becomes 100.
         sizes = np.where(np.isfinite(derivatives), np.abs(derivatives), np.nan)
@@ -3098,6 +3134,35 @@ class Opti:
             ),
         }
 
+        ### What `solve(auto_scale=True)` would do here (see `plan_scaling()`)
+        is_row = entry_rows > 0
+        with np.errstate(invalid="ignore"):
+            limits = _onp.fmax(
+                *(_onp.where(_onp.isfinite(side), _onp.abs(side), 0) for side in (lbg[1:], ubg[1:]))
+            )
+        lengths = [v.size for v in variables]
+        variable_of = _onp.repeat(_onp.arange(len(lengths), dtype=int), lengths)
+        is_free = _onp.array(self._free_variables(), bool)[variable_of]
+        units, row_sizes = plan_scaling(
+            entry_rows[is_row] - 1, entry_columns[is_row], initial_derivatives[is_row], limits, is_free, variable_of
+        )
+        auto_scale = {
+            "constraints": rank(
+                row_sizes,
+                [c.g.size for c in constraints],
+                lambda i, elements: _describe_elements(
+                    *self._describe_constraint(constraints[i]), elements, constraints[i].g.shape
+                ),
+            ),
+            "variables": rank(
+                _onp.where(is_free, units, _onp.nan),
+                lengths,
+                lambda i, elements: _describe_elements(
+                    *_describe_declaration(declarations[variables[i].node]), elements, variables[i].shape
+                ),
+            ),
+        }
+
         with_effect, end = set(), 0
         for symbol in problem.variables:
             start, end = end, end + symbol.size
@@ -3165,8 +3230,26 @@ class Opti:
             for i, entry in enumerate(scales[kind])
         ]
         lines += ["    " + row for row in _format_table(rows, "<><")]
+        if len(row_sizes):
+            lines += [
+                "",
+                (
+                    "With `opti.solve(auto_scale=True)`, each constraint is divided by its size: the larger of its "
+                    "steepest slope at the initial guess (per unit of the variables) and its limit. Here the sizes span "
+                    f"{_onp.min(row_sizes):.0e} to {_onp.max(row_sizes):.0e}; furthest from 1:"
+                ),
+            ]
+            rows = [(f"{entry['size']:.0e}", entry["name"]) for entry in auto_scale["constraints"]]
+            lines += ["    " + row for row in _format_table(rows, "><")]
+        if auto_scale["variables"]:
+            lines += [
+                "",
+                "It gives these variables, declared with no `scale`, a guess of 0 and no log transform, the unit:",
+            ]
+            rows = [(f"{entry['size']:.0e}", entry["name"]) for entry in auto_scale["variables"]]
+            lines += ["    " + row for row in _format_table(rows, "><")]
 
-        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales)
+        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale)
 
     @overload
     def find_variable_declaration(

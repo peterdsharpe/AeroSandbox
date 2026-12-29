@@ -41,7 +41,7 @@ import numpy as np
 
 from aerosandbox.numpy import _unsolved as u
 from aerosandbox.optimization import _block
-from aerosandbox.optimization._engine import Engine, Problem, Values
+from aerosandbox.optimization._engine import Engine, Problem, Values, plan_scaling
 
 # Users can use NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
 if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode() == 0:
@@ -1446,6 +1446,72 @@ class _Best:
             self.point = [x, *(_to_numpy(results[k]).ravel() for k in ("lam_g", "lam_x"))]
 
 
+def _flat(x: cas.DM | np.ndarray) -> np.ndarray:
+    return _to_numpy(x).ravel() if isinstance(x, cas.DM) else np.ravel(x)
+
+
+class _AutoScale:
+    """
+    `auto_scale`: IPOPT solves for `x / units`, with each row of `g` divided by its size, both from the Jacobian at the start of
+    each solve (see `plan_scaling()`). They are parameters of the problem, appended to `p`, so that a solve doesn't build it
+    again. Units are only for the elements of free variables; if there are none, `x` stays IPOPT's own.
+    """
+
+    def __init__(self, variables: list[u.Unsolved], is_free: Sequence[bool], x: cas.MX, f: cas.MX, columns: list[cas.MX]):
+        sizes = [v.size for v in variables]
+        self.variable_of = np.repeat(np.arange(len(sizes), dtype=int), sizes)
+        self.is_free = np.asarray(is_free, bool)[self.variable_of]
+        ends = np.cumsum([0, *(c.numel() for c in columns)])
+        self.units, self.factors = np.ones(x.numel()), np.ones(ends[-1])  # Of the solve
+        factors = cas.MX.sym("row_factors", int(ends[-1]))
+        symbols = [factors]
+        if self.is_free.any():
+            units, self.x = cas.MX.sym("units", x.numel()), cas.MX.sym("x", x.numel())
+            [f, *columns] = cas.substitute([f, *columns], [x], [units * self.x])
+            symbols.insert(0, units)
+        else:
+            self.x = x
+        self.f, self.parameters = f, cas.vertcat(*symbols)
+        self.columns = [c * factors[int(i) : int(j)] for c, i, j in zip(columns, ends, ends[1:])]
+
+    def start(self, jacobian: cas.Function, x0: np.ndarray, p: np.ndarray, lower, upper, bounds: "_SimpleBounds | None") -> None:
+        """Choose the units and the factors at the start of a solve, where `x0` and `p` are the problem's own."""
+        self.units, self.factors = np.ones(len(self.units)), np.ones(len(self.factors))
+        _, slopes = jacobian(x0, self.with_factors(_flat(p)))
+        slopes = cas.DM(slopes)
+        rows, columns = (np.array(i, int) for i in slopes.sparsity().get_triplet())
+        limits = np.zeros(len(self.factors))
+        for side in (lower, upper):
+            side = np.abs(_flat(side))
+            limits = np.maximum(limits, np.where(np.isfinite(side), side, 0))
+        largest_bounds = None
+        if bounds is not None:
+            largest_bounds = np.zeros(len(self.units))
+            for side in (np.abs(bounds.lbx), np.abs(bounds.ubx)):
+                largest_bounds = np.maximum(largest_bounds, np.where(np.isfinite(side), side, 0))
+        units, sizes = plan_scaling(
+            rows, columns, np.array(slopes.nonzeros(), float), limits, self.is_free, self.variable_of, largest_bounds
+        )
+        self.units, self.factors = units, 1 / sizes
+
+    def with_factors(self, p: np.ndarray) -> np.ndarray:
+        """The parameters of the scaled problem."""
+        return np.concatenate([p, *([self.units] if self.is_free.any() else []), self.factors])
+
+    def to_solver(self, arguments: dict) -> dict:
+        """IPOPT's arguments from the problem's own."""
+        k, d = self.units, self.factors
+        changes = {"x0": 1 / k, "lbx": 1 / k, "ubx": 1 / k, "lam_x0": k, "lbg": d, "ubg": d, "lam_g0": 1 / d}
+        scaled = {key: _flat(value) * changes[key] if key in changes else value for key, value in arguments.items()}
+        return {**scaled, "p": self.with_factors(_flat(arguments["p"]))}
+
+    def from_solver(self, results: dict) -> dict:
+        """IPOPT's results or iterate in the problem's own units."""
+        k, d = self.units, self.factors
+        changes = {"x": k, "lam_x": 1 / k, "g": 1 / d, "lam_g": d}
+        return {key: cas.DM(_to_numpy(value).ravel() * changes[key]) if key in changes else value for key, value in results.items()}  # fmt: skip
+
+
 def _load_smf() -> dict:
     """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't work."""
     try:
@@ -1514,7 +1580,9 @@ class CasadiEngine(Engine):
         expand: bool = False,
         options: dict | None = None,
         keep_best: float | None = None,
+        auto_scale: Sequence[bool] | None = None,
     ):
+        """`auto_scale`: for each variable, whether it is free (see `plan_scaling()`), or None for no scaling of our own."""
         self.problem, constraints = problem, problem.constraints
         self._keep_best = keep_best  # The largest violation of an iterate that a failed solve may return
         self._duals = [c.dual for c in constraints]
@@ -1543,6 +1611,11 @@ class CasadiEngine(Engine):
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
         [f] = _get_columns([problem.f])
+        self._scaling = None
+        if auto_scale is not None:
+            self._scaling = _AutoScale(problem.variables, auto_scale, x, f, columns)
+            x, f, columns = self._scaling.x, self._scaling.f, self._scaling.columns
+            g, p = _join(columns), cas.vertcat(p, self._scaling.parameters)
 
         options = options or {}
         all_options = {
@@ -1558,6 +1631,8 @@ class CasadiEngine(Engine):
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
         }
+        if auto_scale is not None:  # The objective only shrunk, to the rows' slopes. (IPOPT multiplies `obj_scaling_factor` with its own.)
+            all_options["ipopt.nlp_scaling_max_gradient"] = 1.0
         if not exact_hessian:
             all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
@@ -1646,6 +1721,8 @@ class CasadiEngine(Engine):
             self._callback.iteration, self._callback.error = 0, None
 
             def on_iteration(iteration: int, results: dict) -> None:
+                if self._scaling is not None:
+                    results = self._scaling.from_solver(results)
                 if best is not None:
                     best.see(iteration, results)
                 if callback is not None:
@@ -1666,6 +1743,10 @@ class CasadiEngine(Engine):
         kept, (runs.calls, runs.exact_hessian) = (runs.calls, runs.exact_hessian), self._runs
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
+            if self._scaling is not None:
+                jacobian = self._solver.get_function("nlp_jac_g")
+                self._scaling.start(jacobian, arguments["x0"], p, lower, upper, self._bounds)
+                arguments = self._scaling.to_solver(arguments)
             result = solver(**arguments)
             stats = solver.stats()
             if linear_solver == "smf" and stats["return_status"] in _FOR_MUMPS:
@@ -1700,6 +1781,8 @@ class CasadiEngine(Engine):
         stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
+        if self._scaling is not None:
+            result = self._scaling.from_solver(result)
         point = [result["x"], result["lam_g"], result["lam_x"]]
         if best is not None and not stats["success"] and best.point is not None:
             # The best iterate, unless the last one is as good: feasible, and of an objective at most as large

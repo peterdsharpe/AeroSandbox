@@ -55,6 +55,59 @@ class Problem(Generic[_C]):
     constraints: list[_C] = field(default_factory=list)
 
 
+def _positive(sizes: np.ndarray) -> np.ndarray:
+    return np.where((sizes > 0) & np.isfinite(sizes), sizes, 1.0)
+
+
+def plan_scaling(
+    rows: np.ndarray,
+    columns: np.ndarray,
+    slopes: np.ndarray,
+    limits: np.ndarray,
+    is_free: np.ndarray,
+    variable_of: np.ndarray,
+    bounds: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    The rule of `Opti.solve(auto_scale=True)`: return the unit of each element of the variables, and the size of each
+    constraint (row), from the derivatives of the rows by the elements at the start (`rows`, `columns`, `slopes`: the
+    entries of the Jacobian), the largest finite |limit| of each row (0 if none), and of each element whether it is free
+    (its variable has no `scale`, a guess of 0 and no log transform, so nothing says its size), its variable, and the
+    largest finite |bound| of each element that is a bound of the solver's own (0 if none).
+
+    * A free element's unit is the largest |limit| / |slope| of the rows of it alone, and its bound; else the smallest row
+      size / |slope| of the other rows: the change that moves some row by its size. A free variable takes the largest
+      unit of its elements. Every other element keeps its unit of 1.
+    * A row's size is the larger of its steepest slope, per unit of the elements, and its |limit|; 1 where both are 0.
+    """
+    slopes = np.abs(slopes)
+
+    def get_sizes(units: np.ndarray) -> np.ndarray:
+        steepest = np.zeros(len(limits))
+        np.maximum.at(steepest, rows, slopes * units[columns])
+        return _positive(np.maximum(steepest, limits))
+
+    units = np.ones(len(is_free))
+    sizes = get_sizes(units)
+    if np.any(is_free):
+        is_used = (slopes > 0) & np.isfinite(slopes) & is_free[columns]
+        is_alone = (np.bincount(rows[slopes > 0], minlength=len(limits)) == 1)[rows]
+        from_bounds = np.zeros(len(is_free)) if bounds is None else np.array(bounds, float)
+        k = is_used & is_alone
+        np.maximum.at(from_bounds, columns[k], limits[rows[k]] / slopes[k])
+        from_rows = np.full(len(is_free), np.inf)
+        k = is_used & ~is_alone
+        np.minimum.at(from_rows, columns[k], sizes[rows[k]] / slopes[k])
+        each = np.where(
+            (from_bounds > 0) & np.isfinite(from_bounds), from_bounds, np.where(np.isfinite(from_rows), from_rows, 1.0)
+        )
+        largest = np.zeros(np.max(variable_of, initial=-1) + 1)
+        np.maximum.at(largest, variable_of[is_free], each[is_free])
+        units[is_free] = _positive(largest[variable_of[is_free]])
+        sizes = get_sizes(units)
+    return units, sizes
+
+
 class Engine:
     """
     Solves one `Problem`, as often as needed, for other parameters or from other initial guesses.
