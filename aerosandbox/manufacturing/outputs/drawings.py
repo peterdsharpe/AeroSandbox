@@ -2107,11 +2107,11 @@ def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], 
 class BoardPlan:
     """
     The building board of a wing at 1:1 (`mfg.jigs.for_structure()`), seen from above, its leading edge up: the comb
-    rails as they lie on the board, with their pockets for the ribs' tabs; the cradles and incidence gauges as they
-    stand on it (their footprints, both faces); and with `wing`, its outline (gray, dashed) and its ribs' stations,
-    with their numbers. Tiled across
-    sheets, with registration marks, where the board is larger than the paper. Each rail's outline as drawn is kept in
-    `drawn` (as for `PartsAtScale`), its length in `dimensions`.
+    rails as they lie on the board, with their pockets for the ribs' tabs; the cradles, incidence gauges and web
+    squares as they stand on it (their footprints, both faces); dashed, the rests and joining jigs, used once the tabs
+    are off, each with its station y; and with `wing`, its outline (gray, dashed) and its ribs' stations, with their
+    numbers. Tiled across sheets, with registration marks, where the board is larger than the paper. Each rail's outline
+    as drawn is kept in `drawn` (as for `PartsAtScale`), its length in `dimensions`.
 
     Parameters
     ----------
@@ -2135,7 +2135,10 @@ class BoardPlan:
         from aerosandbox.geometry.parts import Volume, _placed_parts
 
         jigs = self.jigs
-        plates = _placed_parts([*jigs.cradles, *jigs.rails, *[g.volume for g in jigs.gauges]], Volume)
+        joining = [*jigs.rests, *jigs.joining]  # Used once the tabs are off: dashed, each with its station
+        plates = _placed_parts([*jigs.cradles, *jigs.rails, *[g.volume for g in jigs.gauges], *jigs.web_squares, *joining],
+                               Volume)  # fmt: skip
+        later = {v.group for v in joining}
         ribs: list = []
         if self.wing is not None:
             wing = _wing_of(package.airplane, self.wing)
@@ -2175,7 +2178,7 @@ class BoardPlan:
                         sheet.line(moved(_in_axes(volume, onp.column_stack([ring, onp.zeros(len(ring))]))), lw=_THIN)
                 else:  # Standing on it: both faces' outlines, seen from above
                     for face in _faces(volume):
-                        sheet.line(moved(face), lw=_THIN)
+                        sheet.line(moved(face), lw=_THIN, ls=(0, (4, 2)) if volume.group in later else "-")
             for volume in plates:
                 faces = onp.concatenate([moved(face) for face in _faces(volume)])
                 c = faces.mean(axis=0)
@@ -2183,8 +2186,12 @@ class BoardPlan:
                 if volume.group != "rail":
                     heights = [faces[:, 1].max() + 3.0, faces[:, 1].min() - 3.0,
                                *[faces[:, 1].max() - d for d in (8.0, 16.0, 24.0, 32.0, 40.0, 48.0)]]
-                    if room.text([[c[0] + 3.0, y] for y in heights], volume.name, size=_TABLE_FONT, ha="left") is None:
-                        room.text([[c[0] - 3.0, y] for y in heights], volume.name, size=_TABLE_FONT, ha="right")
+                    label = volume.name
+                    if volume.group in later:  # Where it goes once the tabs are off: its plane's station, as a rib's
+                        label += f" (to join), y = {round(1e3 * float(volume._xyz[1]), 1) + 0.0:.1f} mm"
+                        heights = [c[1] + d for d in (0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0)] + heights  # Beside it
+                    if room.text([[c[0] + 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="left") is None:
+                        room.text([[c[0] - 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="right")
             for number, face in numbers.items():
                 room.text([[face[:, 0].mean(), face[:, 1].max() + 2.5 + 3.5 * r] for r in range(3)], f"rib {number}",
                           size=_TABLE_FONT, va="bottom")
@@ -2209,7 +2216,8 @@ class BoardPlan:
                         self.drawn.append((len(out), volume.name, ring, window))
             left, bottom = sheet.content[0], tiles.bottom + 1.0
             sheet.text((left, bottom - 2.0), "BOARD SEEN FROM ABOVE, LEADING EDGE UP; THE OTHER HALF'S IS ITS MIRROR "
-                       "IMAGE. RAILS LIE ON THE BOARD; CRADLES AND GAUGES STAND ON IT. JOIN TILES AT THE CROSSES.",
+                       "IMAGE. RAILS LIE ON THE BOARD; CRADLES, GAUGES AND SQUARES STAND ON IT; DASHED: TO JOIN THE HALVES. "
+                       "JOIN TILES AT THE CROSSES.",
                        size=_TABLE_FONT, va="top")
             out.append(sheet)
         return out

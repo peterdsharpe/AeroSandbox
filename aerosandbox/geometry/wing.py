@@ -1269,10 +1269,14 @@ class Wing(AeroSandboxObject):
         Return the exact cross-section of the wing's surface at a station along its span: for a rib, a template or a
         check of a CAD model.
 
-        The surface is that of `mesh_body()`, `volume()` and `signed_distance()`: the airfoils' own points (joined at
-        the union of their x/c, see `_outline_coordinates()`), on straight rulings between the cross-sections for
-        `loft="straight"`, and on the smooth loft's curves for `loft="smooth"` (see `aerosandbox.geometry._loft`), cut
-        at the root of a symmetric wing by its plane of symmetry. Each point of the section lies on the ruling (or the
+        The surface is the polygon loft of `volume()` and of the parts of `aerosandbox.manufacturing` (its ribs, skins
+        and jigs): the airfoils' own points (joined at the union of their x/c, see `_outline_coordinates()`), with
+        straight lines between them, on straight rulings between the cross-sections for `loft="straight"`, and on the
+        smooth loft's curves for `loft="smooth"` (see `aerosandbox.geometry._loft`), cut at the root of a symmetric
+        wing by its plane of symmetry. `signed_distance()` follows the splines through the airfoils' points instead
+        (and `mesh_body()` draws the airfoils at its own resolution): the two surfaces meet at the airfoils' points and
+        differ between them by at most the airfoil's chord error there, the distance of its spline from the straight
+        line between two neighboring points (0.11 mm at the nose of sd7037, of 61 points, at a 0.15 m chord). Each point of the section lies on the ruling (or the
         curve) of one point of the airfoils, so the section has their points, in their order (from the trailing edge
         over the upper side), and is exact to rounding. It is the shape without control deflections: across a control
         surface, the section is that of the undeflected wing, which has no hinge line.
