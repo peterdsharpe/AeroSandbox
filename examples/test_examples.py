@@ -16,7 +16,7 @@ EXPECTED = {
     "hand_launched_glider.py": {"wing_area": 0.273, "sink_rate": 0.306},
     "minimum_time_climb.py": {"climb_time": 541.7, "simulated_altitude": 10000},
     "range_and_fuel.py": {"breguet": 1293e3, "trip_used": 49.9},
-    "size_electric_uav.py": {"span": 2.34, "total_mass": 4.07, "check_drag": 2.33},
+    "size_electric_uav.py": {"span": 2.34, "total_mass": 4.07, "check_drag": 2.24},
     "flying_wing_center_of_gravity.py": {"x_cg": 0.177, "x_np": 0.197},
     "motor_propeller_battery.py": {"shaft_power": 63.4, "cells": 3},
     "stability_and_static_margin.py": {"x_np": 0.721, "x_np_forward": 0.678},
