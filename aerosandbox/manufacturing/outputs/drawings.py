@@ -126,6 +126,12 @@ class DrawingStyle:
     (ribs in a plan, the cut parts of a section), parts at 1:1 (to cut or trace along), dimensions, extension lines and
     leaders, hidden lines (dashed) and center lines (dash-dot); "fine" (0.1) for hatches and grain.
 
+    What is seen: where parts are drawn over one another (the three-view, a wing's plan, the building board), what
+    each view shows is computed exactly, within 0.1 mm on the paper of the parts' polygon meshes, whatever their order:
+    a stabilizer through a fuselage shows only outside it. `hidden_lines` adds what other parts hide, as thin dashed
+    lines (ASME Y14.2); a `fill_opacity` below 1 draws the parts as translucent solids, each area in the one color of the
+    parts there composited in depth order, so that what lies inside or behind shows through.
+
     Parameters
     ----------
     units : str
@@ -138,6 +144,10 @@ class DrawingStyle:
         as Matplotlib's hatches ("///", "xx", ".."); None: plain.
     line_widths : dict
         Widths [mm] of "heavy", "outline", "thin" and "fine" lines.
+    hidden_lines : bool
+        Whether to draw what other parts hide, dashed (default: only what is seen).
+    fill_opacity : float
+        The opacity of the parts' fills, in (0, 1]: 1 (the default), opaque; below, see-through.
 
     >>> import aerosandbox.manufacturing as mfg
     >>> style = mfg.DrawingStyle(units="m", colors={"battery": "#ccbbee"})
@@ -153,10 +163,14 @@ class DrawingStyle:
     colors: dict[str, str | None] = field(default_factory=dict)
     patterns: dict[str, str | None] = field(default_factory=dict)
     line_widths: dict[str, float] = field(default_factory=dict)
+    hidden_lines: bool = False  # What the drawings show by default: only what is seen (Peter chooses)
+    fill_opacity: float = 1.0
 
     def __post_init__(self) -> None:
         if self.units not in _UNITS:
             raise ValueError(f"`units` is one of {_UNITS}, not {self.units!r}.")
+        if not 0 < self.fill_opacity <= 1:
+            raise ValueError(f"`fill_opacity` is in (0, 1], not {self.fill_opacity!r}.")
         unknown = set(self.line_widths) - set(self.LINE_WIDTHS)
         if unknown:
             raise ValueError(f"`line_widths` has the keys {list(self.LINE_WIDTHS)}, not {sorted(unknown)}.")
@@ -742,7 +756,6 @@ class DrawingPackage:
         self.paper = paper
         self.design_id = design_id if design_id is not None else _git_hash()
         self.style = style if style is not None else DrawingStyle()
-        self._footprints: dict = {}  # Of parts seen from a direction (`_footprint()`), for its sheets
         self._resolved: dict = {}  # The style of its sheets of a whole airplane, by `id()`
         self.sheets: list[Sheet] = []
 
@@ -811,36 +824,6 @@ def _fuselage_skin(fuselage: "Fuselage", n: int = 72) -> onp.ndarray:
     return onp.stack(outlines, axis=1)
 
 
-def _outline(
-    points: onp.ndarray, view: View, ends: tuple[bool, bool] = (True, True)
-) -> tuple[list[onp.ndarray], list[onp.ndarray]]:
-    """
-    The faces and the visible outline of a loft between closed sections, (point, xsec, xyz), in a view: the quads
-    and end caps as sheet polygons [mm], and as segments the silhouette, where the projected quads turn over, and the
-    end sections (those of `ends`).
-    """
-    p = view(points)  # (point, xsec, 2)
-    a, b = p, onp.roll(p, -1, axis=0)  # Each point and the next around the section
-    quads = onp.stack([a[:, :-1], b[:, :-1], b[:, 1:], a[:, 1:]], axis=2)  # (point, section, 4, 2)
-    d1, d2 = quads[:, :, 2] - quads[:, :, 0], quads[:, :, 3] - quads[:, :, 1]
-    area = 0.5 * (d1[..., 0] * d2[..., 1] - d1[..., 1] * d2[..., 0])
-    size = onp.ptp(p.reshape(-1, 2), axis=0).max() + 1e-300
-    side = onp.sign(onp.where(onp.abs(area) > 1e-9 * size**2, area, 0))
-    segments = []
-    turns = side != onp.roll(side, 1, axis=0)  # Between quad j-1 and j, along the ruling of point j
-    for j, i in zip(*onp.nonzero(turns)):
-        segments.append(p[j, i : i + 2])
-    if p.shape[1] > 2:
-        turns = side[:, 1:] != side[:, :-1]  # Across an inner section
-        for j, i in zip(*onp.nonzero(turns)):
-            segments.append(onp.stack([a[j, i + 1], b[j, i + 1]]))
-    for i, end in zip((0, -1), ends):
-        if end:
-            segments.append(onp.concatenate([p[:, i], p[:1, i]]))
-    faces = list(quads.reshape(-1, 4, 2)) + [p[:, 0], p[:, -1]]
-    return faces, segments
-
-
 def _sampled(polyline: Any, step: float = 0.4) -> onp.ndarray:
     """Points along a polyline (n, 2) [mm], at most `step` apart."""
     polyline = onp.asarray(polyline, dtype=float)
@@ -853,100 +836,155 @@ def _sampled(polyline: Any, step: float = 0.4) -> onp.ndarray:
     return a[segment] + t[:, None] * d[segment]
 
 
-def _covered(triangles: onp.ndarray, polygons: Sequence[onp.ndarray] = ()) -> list[tuple[onp.ndarray, bool]]:
+_DUPLICATE = 0.3  # [mm] A hidden line this near a line drawn, or a longer hidden line, is left out: none doubles up
+
+
+def _composite(colors: Sequence[str | None], opacity: float) -> Any:
     """
-    What triangles (n, 3, 2) and simple polygons (m, 2) [mm] cover together, as the rings of their union, each with
-    whether it is a hole. Triangles seen edge on are left out.
+    The one color of an area where solids of `colors` (nearest first; None: white) lie over one another, each of
+    `opacity`, on white paper: the nearest's at opacity 1, else composited from the farthest forward.
+    """
+    from matplotlib.colors import to_hex, to_rgb
+
+    if opacity >= 1:
+        return colors[0] or "white"
+    rgb = onp.ones(3)
+    for color in reversed(colors):
+        rgb = opacity * onp.asarray(to_rgb(color or "white")) + (1 - opacity) * rgb
+    return to_hex((float(rgb[0]), float(rgb[1]), float(rgb[2])))
+
+
+def _region_patch(regions: Sequence[Any], color: Any, zorder: float, shift: Any = (0.0, 0.0)) -> Any:
+    """One patch of disjoint (multi)polygons [mm] with their holes, moved by `shift` [mm], filled in `color`."""
+    import shapely
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path
+
+    verts, codes = [], []
+    for region in regions:
+        for g in getattr(region, "geoms", [region]):
+            if g.is_empty:
+                continue
+            g = shapely.geometry.polygon.orient(g, 1.0)  # Holes wound against the outline: nonzero fills leave them
+            for ring in [g.exterior, *g.interiors]:
+                xy = onp.asarray(ring.coords) + onp.asarray(shift)
+                verts += [xy, xy[:1]]
+                codes += [[Path.MOVETO] + [Path.LINETO] * (len(xy) - 1) + [Path.CLOSEPOLY]]
+    if not verts:
+        return None
+    path = Path(onp.concatenate(verts), onp.concatenate(codes).astype(Path.code_type))
+    return _exact(PathPatch(path, facecolor=color, edgecolor=color, lw=0.3, zorder=zorder))
+
+
+def _dashed(pieces: Sequence[onp.ndarray], drawn: Sequence[onp.ndarray], step: float = 0.1) -> list[onp.ndarray]:
+    """
+    Hidden pieces (polylines [mm]) as polylines joined where they meet, without what lies within `_DUPLICATE` of a
+    line drawn or of a longer hidden line, tested at points `step` [mm] apart: so that a hidden line behind a seen one,
+    as a far wing's behind the near one, does not double it.
     """
     import shapely
 
-    d1, d2 = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
-    seen = onp.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) > 1e-9
-    pieces = list(shapely.polygons(triangles[seen]))
-    pieces += [shapely.make_valid(shapely.Polygon(p)) for p in polygons if len(p) >= 3]
-    area = shapely.union_all(pieces)
-    rings = []
-    for piece in getattr(area, "geoms", [area]):
-        if piece.geom_type == "Polygon" and not piece.is_empty:
-            rings.append((onp.asarray(piece.exterior.coords), False))
-            rings += [(onp.asarray(r.coords), True) for r in piece.interiors]
-    return rings
+    if not len(pieces):
+        return []
+    merged = shapely.line_merge(shapely.union_all([shapely.LineString(p) for p in pieces], grid_size=1e-6))
+    from aerosandbox.manufacturing.outputs._visibility import _polylines
+
+    lines = sorted(_polylines(merged), key=lambda xy: -float(onp.linalg.norm(onp.diff(xy, axis=0), axis=1).sum()))
+    if not lines:
+        return []
+    samples = [_sampled(xy, step) for xy in lines]
+    which = onp.repeat(onp.arange(len(samples)), [len(s) for s in samples])
+    points = shapely.points(onp.concatenate(samples))
+    bad = onp.zeros(len(points), bool)
+    if len(drawn):
+        i, _ = shapely.STRtree([shapely.LineString(p) for p in drawn]).query(points, predicate="dwithin", distance=_DUPLICATE)
+        bad[i] = True
+    a, b = shapely.STRtree(points).query(points, predicate="dwithin", distance=_DUPLICATE)
+    bad[a[which[b] < which[a]]] = True  # Near a longer hidden line
+    out = []
+    for k, s in enumerate(samples):
+        keep = ~bad[which == k]
+        edges = onp.flatnonzero(onp.diff(onp.r_[0, keep.astype(int), 0]))
+        for i0, i1 in zip(edges[::2], edges[1::2]):
+            run = s[i0:i1]
+            if len(run) >= 2 and onp.linalg.norm(onp.diff(run, axis=0), axis=1).sum() > 0.5:
+                out.append(run)
+    return out
 
 
-def _bands(points: onp.ndarray, view: View) -> list[onp.ndarray]:
+def _draw_scene(sheet: Sheet, scene: Any, zones: bool = True, zorder: float = 1.0) -> list[onp.ndarray]:
     """
-    Polygons [mm] that cover what a loft between closed sections (point, xsec, xyz) covers in a view: its end sections,
-    and between each two sections, each run of quads that face one way (the other way's cover the same, but where a
-    line of sight leaves through an end), as one band.
+    Draw what a scene (`_visibility.Scene`) shows, none of it over another, so that the order does not matter: each
+    area in its one color (`_composite()`), the seen outlines heavy, the outlines of the solids' `zones` (with `zones`)
+    thin where seen, and with the style's `hidden_lines`, what other solids hide, thin and dashed. Returns the seen
+    outlines' points [mm].
     """
-    p = view(points)  # (point, xsec, 2)
-    n = p.shape[0]
-    a, b = p, onp.roll(p, -1, axis=0)
-    d1, d2 = b[:, 1:] - a[:, :-1], a[:, 1:] - b[:, :-1]  # The diagonals of each quad
-    area = d1[..., 0] * d2[..., 1] - d1[..., 1] * d2[..., 0]
-    bands = [p[:, 0], p[:, -1]]
-    for i in range(p.shape[1] - 1):
-        front = area[:, i] > 0
-        if front.all() or not front.any():  # A band all round, between its sections: the outer one covers it
-            bands += [p[:, i], p[:, i + 1]]
-            continue
-        start = int(onp.argmin(front))  # A quad that is not in a run, to start after
-        j = 0
-        while j < n:
-            k = (start + j) % n
-            if not front[k]:
-                j += 1
-                continue
-            run = []
-            while j < n and front[(start + j) % n]:
-                run.append((start + j) % n)
-                j += 1
-            ring = run + [(run[-1] + 1) % n]
-            bands.append(onp.concatenate([p[ring, i], p[ring[::-1], i + 1]]))
-    return bands
+    from matplotlib.collections import LineCollection
+
+    style = sheet.style
+    _fill_scene(sheet, _scene_fills(scene, style, zones), zorder)
+    seen = list(scene.seen)
+    thin, thin_hidden = [], []
+    for b, solid in enumerate(scene.solids if zones else []):
+        for polygon, _ in solid.zones:
+            s, h = scene.on(b, onp.concatenate([polygon, polygon[:1]]))
+            thin += s
+            thin_hidden += h
+    if style.hidden_lines:
+        hidden = _dashed(list(scene.hidden) + thin_hidden, seen + thin)
+        if hidden:
+            sheet.ax.add_artist(_exact(LineCollection(hidden, colors=_INK, linewidths=sheet.lw("thin"),
+                                                      linestyles=[_HIDDEN], zorder=zorder + 0.8, capstyle="butt")))
+    if thin:
+        sheet.ax.add_artist(_exact(LineCollection(thin, colors=_INK, linewidths=sheet.lw("thin"), zorder=zorder + 0.9)))
+    if seen:
+        sheet.ax.add_artist(_exact(LineCollection(seen, colors=_INK, linewidths=sheet.lw("heavy"), zorder=zorder + 1,
+                                                  capstyle="round", joinstyle="round")))
+    return [_sampled(s) for s in seen]
 
 
-def _silhouette(polygons: list[onp.ndarray]) -> list[onp.ndarray]:
-    """The outline of what polygons (n, 2) [mm] cover together: the rings of their union."""
-    return [ring for ring, _ in _covered(onp.zeros((0, 3, 2)), polygons)]
+def _scene_fills(scene: Any, style: DrawingStyle, zones: bool = True) -> list[tuple[Any, list]]:
+    """A scene's areas by their one color (`_composite()`): [(color, [(multi)polygon [mm], ...])]."""
+    by_color: dict = {}
+    for region, colors in scene.layers(zones):
+        by_color.setdefault(_composite(colors, style.fill_opacity), []).append(region)
+    return list(by_color.items())
 
 
-def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin], fills: Sequence[str | None],
-                overlays: Sequence[list[tuple[onp.ndarray, str | None]]] = (),
-                bodies: Sequence[int] = (), spans: Sequence[onp.ndarray | None] = ()) -> list[onp.ndarray]:
-    """
-    Draw lofts in a view, the nearer over the farther: faces in their `fills` (None: white), heavy black outlines; and
-    over each loft's faces, its `overlays` (polygons (n, 3) [m] and their fills, such as a control surface's area), each
-    with a thin outline. The outlines are where the faces turn over and the ends; for a body (`bodies`: its number for
-    each loft, such as both halves of a wing) seen edge on, within 60 degrees of a loft's `spans` (its direction from
-    its first section to its last, unit), where turning faces miss some, also the outline of what its lofts cover,
-    drawn with its nearest loft. Returns the outlines' points.
-    """
-    from matplotlib.collections import LineCollection, PolyCollection
+def _fill_scene(sheet: Sheet, fills: list[tuple[Any, list]], zorder: float, shift: Any = (0.0, 0.0)) -> None:
+    """Fill a scene's areas (`_scene_fills()`), moved by `shift` [mm]."""
+    for color, regions in fills:
+        patch = _region_patch(regions, color, zorder, shift)
+        if patch is not None:
+            sheet.ax.add_artist(patch)
 
-    order = sorted(range(len(skins)), key=lambda k: float(onp.mean(skins[k][0] @ view.toward)))
-    drawn = [_outline(points, view, ends) for points, ends in skins]
-    body = list(bodies) if len(bodies) == len(skins) else list(range(len(skins)))
-    nearest = {body[k]: k for k in order}  # The last of each body in the order
-    edge_on = {body[k] for k, span in enumerate(spans) if span is not None and abs(float(span @ view.toward)) > 0.5}
-    outlines = {b: _silhouette([band for k in range(len(skins)) if body[k] == b for band in _bands(skins[k][0], view)])
-                for b in edge_on}
-    points: list[onp.ndarray] = []
-    for rank, k in enumerate(order):
-        faces, segments = drawn[k]
-        if nearest[body[k]] == k and body[k] in outlines:
-            segments = segments + outlines[body[k]]
-        z = 1 + rank * 0.01
-        fill = fills[k] or "white"
-        _exact(sheet.ax.add_collection(PolyCollection(faces, facecolors=fill, edgecolors=fill, linewidths=0.3,
-                                                      zorder=z), autolim=False))
-        for polygon, color in (overlays[k] if k < len(overlays) else []):
-            sheet.fill(view(polygon), color, edge=_INK, lw=sheet.lw("thin"), zorder=z + 0.003)
-        _exact(sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=sheet.lw("heavy"),
-                                                      zorder=z + 0.005, capstyle="round", joinstyle="round"),
-                                       autolim=False))
-        points.extend(_sampled(segment) for segment in segments)
-    return points
+
+def _segments(ring: onp.ndarray) -> onp.ndarray:
+    """The segments (n - 1, 2, d) of a polyline (n, d)."""
+    return onp.stack([ring[:-1], ring[1:]], axis=1)
+
+
+def _draw_pieces(sheet: Sheet, pieces: Any, lw: float, zorder: float, color: str = _INK,
+                 dashed: bool = False, shift: Any = (0.0, 0.0), window: tuple[float, ...] | None = None) -> None:
+    """Draw polylines (n, 2) [mm] (dashed: as hidden lines), moved by `shift` [mm], those that meet `window` (x0, x1,
+    y0, y1) [mm]."""
+    from matplotlib.collections import LineCollection
+
+    pieces = [onp.asarray(p, dtype=float) + onp.asarray(shift) for p in pieces]
+    if window is not None:
+        pieces = [p for p in pieces if _meets(p, window)]
+    if pieces:
+        sheet.ax.add_artist(_exact(LineCollection(pieces, colors=color, linewidths=lw, zorder=zorder,
+                                                  linestyles=[_HIDDEN] if dashed else ["-"],
+                                                  capstyle="butt" if dashed else "round")))
+
+
+def _part_scene(volumes: Sequence["Volume"], view: View, style: DrawingStyle) -> Any:
+    """The scene (`_visibility.Scene`) of placed parts in a view, each a solid of its mesh in its kind's color."""
+    from aerosandbox.manufacturing.outputs._visibility import Scene, Solid
+
+    solids = [Solid.of_mesh(*v.mesh(), fill=style.color(v.group, v.name), name=v.name) for v in volumes]
+    return Scene(view, solids, see_through=style.fill_opacity < 1) if solids else None
 
 
 def _control_surface_areas(wing: "Wing", style: DrawingStyle) -> list[tuple[onp.ndarray, str | None]]:
@@ -1068,23 +1106,9 @@ class ThreeView:
         sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=self.design_id, style=style)
         sheet.title_block.name = airplane.name or "Airplane"
         self._style = style
-        wings = list(airplane.wings)
-        skins, fills, areas, bodies, spans = [], [], [], [], []
-        for b, wing in enumerate(wings):
-            own = _control_surface_areas(wing, style)
-            for half, skin in enumerate(_wing_skins(wing)):
-                skins.append(skin)
-                bodies.append(b)
-                span = skin[0][0, -1] - skin[0][0, 0]  # Its first point's, root to tip
-                spans.append(span / (onp.linalg.norm(span) + 1e-300))
-                fills.append(style.color("wing", wing.name))
-                areas.append(own if half == 0 else [(p * onp.array([1.0, -1.0, 1.0]), c) for p, c in own])
-        for b, fuselage in enumerate(airplane.fuselages, start=len(wings)):
-            skins.append((_fuselage_skin(fuselage), (True, True)))
-            bodies.append(b)
-            spans.append(None)
-            fills.append(style.color("fuselage", fuselage.name))
-            areas.append([])
+        wings = self._wings = list(airplane.wings)
+        lofts = [_wing_skins(wing) for wing in wings] + [[(_fuselage_skin(f), (True, True))] for f in airplane.fuselages]
+        skins = [skin for body in lofts for skin in body]
         if not skins:
             sheet.close()
             raise ValueError("The airplane has no wings or fuselages to draw.")
@@ -1138,8 +1162,17 @@ class ThreeView:
         top_view = View("top", (0, -1, 0), (1, 0, 0), n, (x_front, y_top))
         side = View("side", (1, 0, 0), (0, 0, 1), n, (x_side, y_front))
         self.views = {"front": front, "top": top_view, "side": side}
-        self._outlines = {name: _draw_parts(sheet, view, skins, fills, areas if name == "top" else (), bodies, spans)
-                          for name, view in self.views.items()}
+        from aerosandbox.manufacturing.outputs._visibility import Scene, Solid
+
+        solids = []  # Each wing (both halves) and each fuselage a solid, its control surfaces' areas on it
+        for body, wing in zip(lofts, wings):
+            own = _control_surface_areas(wing, style)
+            mirrored = [(p * onp.array([1.0, -1.0, 1.0]), c) for p, c in own] if wing.symmetric else []
+            solids.append(Solid.of_lofts(body, k, style.color("wing", wing.name), own + mirrored, wing.name or ""))
+        for body, fuselage in zip(lofts[len(wings):], airplane.fuselages):
+            solids.append(Solid.of_lofts(body, k, style.color("fuselage", fuselage.name), (), fuselage.name or ""))
+        self._scenes = {name: Scene(view, solids, see_through=style.fill_opacity < 1) for name, view in self.views.items()}
+        self._outlines = {name: _draw_scene(sheet, scene, zones=name == "top") for name, scene in self._scenes.items()}
         self._captions: list[tuple[float, float, float, float]] = []
 
         ### The views' names
@@ -1279,7 +1312,9 @@ class ThreeView:
             mac, mac_le = _mac(wing)
             mac_le = mac_le * onp.array([1, side_sign, 1])
             ends_mac = top(onp.array([mac_le, mac_le + mac * onp.array([1.0, 0, 0])]))
-            sheet.line(ends_mac, color=_INK, lw=sheet.lw("thin"), zorder=16, ls=_CENTER)
+            b = next(j for j, w in enumerate(self._wings) if w is wing)  # Seen where its wing is
+            for piece in self._scenes["top"].on(b, onp.array([mac_le, mac_le + mac * onp.array([1.0, 0, 0])]))[0]:
+                sheet.line(piece, color=_INK, lw=sheet.lw("thin"), zorder=16, ls=_CENTER)
             sheet.text(ends_mac[1] + onp.array([0, 1.5]), f"MAC {u.text(mac)}", ha="center", va="bottom", size=6)
             # Just ahead of the wing, but for the front wing, below the whole view (ahead of the nose)
             front_wing = all(le[:, 0].min() <= w._compute_points(0.0)[:, 0].min() for w in flat)
@@ -1418,39 +1453,6 @@ def _faces(volume: "Volume") -> list[onp.ndarray]:
         return []
     ring = onp.concatenate([shape.outline, shape.outline[:1]])
     return [_in_axes(volume, onp.column_stack([ring, onp.full(len(ring), z)])) for z in (-shape.thickness / 2, shape.thickness / 2)]
-
-
-def _footprint(volume: "Volume", view: View, cache: dict | None = None) -> list[tuple[onp.ndarray, bool]]:
-    """
-    A part's area as seen in a view, as the rings [mm] of `_covered()`: of a flat part, exactly (its faces, and the
-    bands of its sides that face one way); of another, the convex hull of its mesh (a part of one bay: a strip, a
-    skin's plank, a web). Kept in `cache` (a package's) at 1:1, by the part's name and place and the view's direction,
-    for every sheet that draws it from there.
-    """
-    import shapely
-
-    key = (volume.name, onp.asarray(volume._xyz).tobytes(), onp.asarray(volume._axes).tobytes(),
-           view.right.tobytes(), view.up.tobytes())
-    if cache is None or key not in cache:
-        unit = View(view.name, view.right.tolist(), view.up.tolist(), 1.0)  # At 1:1, from the origin
-        faces = _faces(volume)
-        if faces:
-            rings = _covered(onp.zeros((0, 3, 2)), _bands(onp.stack([faces[0][:-1], faces[1][:-1]], axis=1), unit))
-        else:
-            hull = shapely.MultiPoint(unit(onp.asarray(volume.mesh()[0], dtype=float).reshape(-1, 3))).convex_hull
-            rings = [(onp.asarray(hull.exterior.coords), False)] if hull.geom_type == "Polygon" else []
-        if cache is None:
-            cache = {}
-        cache[key] = rings
-    return [(view.origin + ring / view.scale, hole) for ring, hole in cache[key]]
-
-
-def _fill_rings(sheet: Sheet, rings: list[tuple[onp.ndarray, bool]], color: str | None, zorder: float,
-                shift: Any = (0.0, 0.0)) -> None:
-    """Fill an area's rings (of `_footprint()`), moved by `shift` [mm], in `color`, its holes white."""
-    if color is not None:
-        for ring, hole in rings:
-            sheet.fill(ring + onp.asarray(shift), "white" if hole else color, zorder=zorder + 0.01 * hole)
 
 
 def _key(sheet: Sheet, room: "_Room", xy: _Point, title: str, kinds: dict[str, tuple[str | None, str | None]]) -> float:
@@ -1837,28 +1839,35 @@ class WingPlan:
         room.lines(drawn)
         dims: list[Dimension] = []
 
-        ### The parts' areas seen from above in their kinds' colors (not the film, which covers all), the control
-        ### surfaces' under them
+        ### The parts' areas seen from above in their kinds' colors, each where it is seen: the structure's over its
+        ### skin's (a cover, drawn under it), not the film (which covers all); the control surfaces' under them
         style = u
         kinds: dict[str, tuple[str | None, str | None]] = {}
         for polygon, color in _control_surface_areas(wing, style):
             sheet.fill(view(polygon), color, zorder=2)
             kinds.setdefault("control_surface", (color, None))
         volumes = _volumes_of(wing)
-        for volume in volumes:
-            if volume.group in (None, "film"):
-                continue
-            color = style.color(volume.group, volume.name)
-            _fill_rings(sheet, _footprint(volume, view, package._footprints), color, 4 if volume.group == "rib" else 3)
-            kinds.setdefault(volume.group, (style.color(volume.group), None))
+        parts = [v for v in volumes if v.group not in (None, "film", "skin")]
+        covers = [v for v in volumes if v.group == "skin"]
+        under, scene = _part_scene(covers, view, style), _part_scene(parts, view, style)
+        for z, drawn_scene in ((2.5, under), (3, scene)):
+            if drawn_scene is not None:
+                _fill_scene(sheet, _scene_fills(drawn_scene, style), z)
+        for volume in covers + parts:
+            kinds.setdefault(str(volume.group), (style.color(volume.group), None))
 
-        ### The ribs, spar caps, spars and edge stock
+        ### The ribs (both faces, where seen; with `hidden_lines`, dashed where other parts hide them), spar caps,
+        ### spars and edge stock (their center lines)
         numbers: dict[int, list[onp.ndarray]] = {}
         for volume in volumes:
             group = volume.group
             if group == "rib":
+                b = next(j for j, v in enumerate(parts) if v is volume)
                 for face in _faces(volume):
-                    sheet.line(view(face), lw=sheet.lw("thin"))
+                    seen, hidden = scene.lines_on(b, _segments(face))
+                    _draw_pieces(sheet, seen, sheet.lw("thin"), 10)
+                    if style.hidden_lines:
+                        _draw_pieces(sheet, _dashed(hidden, list(seen)), sheet.lw("thin"), 9.9, dashed=True)
                     room.lines(view(face))
                 number = _rib_number(volume.name)
                 if number is not None:
@@ -2666,8 +2675,25 @@ class BoardPlan:
             self.dimensions.append(Dimension(f"{rail.name}: length", u.value(onp.ptp(outline, axis=0).max()), u.unit,
                                              f"the outline of '{rail.name}': its longer extent", "board"))
         rails = [v for v in plates if v.group == "rail"]
-        areas = {id(v): _footprint(v, view, package._footprints) for v in [*ribs, *plates]
-                 if v.group != "rail" and v.group not in later}
+        # What is seen from above of the ribs and the jigs on the board (not those used later), each where it is seen:
+        # their areas, and their edges (a rail's outline and pockets, a standing jig's faces, a rib's face)
+        present = [*ribs, *[v for v in plates if v.group not in later]]
+        scene = _part_scene(present, view, u)
+        fills = _scene_fills(scene, u) if scene is not None else []
+        edges: dict[int, tuple[Any, Any]] = {}
+        for b, volume in enumerate(present):
+            if volume.group == "rail":
+                shape = volume._get_shape()
+                rings = [_in_axes(volume, onp.column_stack([r, onp.full(len(r), shape.thickness / 2)]))
+                         for r in (shape.outline, *shape.holes)]
+                rings = [onp.concatenate([r, r[:1]]) for r in rings]
+            else:
+                rings = _faces(volume)[:1] if volume.group == "rib" else _faces(volume)
+            seen, hidden = scene.lines_on(b, onp.concatenate([_segments(r) for r in rings]))
+            if volume.group == "rail":  # Whole, a template at 1:1: dashed where a rib or a jig over it hides it
+                edges[id(volume)] = (seen, list(hidden))
+            else:
+                edges[id(volume)] = (seen, _dashed(hidden, list(seen)) if u.hidden_lines else [])
 
         def draw(sheet: Sheet, shift: onp.ndarray, marks: list, window: tuple) -> None:
             moved = _plan_view(1, shift)
@@ -2677,34 +2703,22 @@ class BoardPlan:
                 sheet.line(moved(self.outline), color=_DIM, lw=sheet.lw("thin"), ls=(0, (6, 2)), zorder=3)
                 room.lines(moved(self.outline))
             style = sheet.style
-            for volume in ribs:  # Context: in their color, thin and gray
-                face = moved(_faces(volume)[0])
-                if not _meets(face, window):
-                    continue
-                _fill_rings(sheet, areas[id(volume)], style.color(volume.group, volume.name), 3.5, shift)
-                sheet.line(face, color=_DIM, lw=sheet.lw("thin"), zorder=4)
+            _fill_scene(sheet, fills, 3.5, shift)
+            for volume in present:  # Ribs as context, thin and gray; the jigs in outline width
+                seen, hidden = edges[id(volume)]
+                rib = volume.group == "rib"
+                lw, color = (sheet.lw("thin"), _DIM) if rib else (sheet.lw("outline"), _INK)
+                _draw_pieces(sheet, seen, lw, 4 if rib else 10, color, shift=shift, window=window)
+                _draw_pieces(sheet, hidden, sheet.lw("thin"), 9.9, color, dashed=True, shift=shift, window=window)
             numbers: dict[int, onp.ndarray] = {}
             for volume in ribs:
                 number = _rib_number(volume.name)
                 if number is not None:
                     numbers.setdefault(number, moved(_faces(volume)[0]))
-            for volume in plates:
-                if not _meets(onp.concatenate([moved(face) for face in _faces(volume)]), window):
-                    continue
-                shape = volume._get_shape()
-                color = style.color(volume.group, volume.name)
-                if volume.group == "rail":  # Lying on the board: its true outline, and its pockets
-                    flat = lambda ring: moved(_in_axes(volume, onp.column_stack([ring, onp.zeros(len(ring))])))  # noqa: E731
-                    sheet.fill(flat(shape.outline), color, zorder=5)
-                    for hole in shape.holes:
-                        sheet.fill(flat(hole), "white", zorder=5.5)
-                    for ring in [shape.outline, *shape.holes]:
-                        sheet.line(flat(onp.concatenate([ring, ring[:1]])))
-                else:  # Standing on it: both faces' outlines, seen from above; filled, but those used later
-                    if volume.group not in later:
-                        _fill_rings(sheet, areas[id(volume)], color, 5, shift)
+            for volume in plates:  # Used later: both faces' outlines, dashed, over the rest
+                if volume.group in later and _meets(onp.concatenate([moved(f) for f in _faces(volume)]), window):
                     for face in _faces(volume):
-                        sheet.line(moved(face), ls=_HIDDEN if volume.group in later else "-")
+                        sheet.line(moved(face), ls=_HIDDEN)
             for volume in plates:
                 faces = onp.concatenate([moved(face) for face in _faces(volume)])
                 c = faces.mean(axis=0)

@@ -656,6 +656,8 @@ def test_tiles_have_a_check_scale_and_the_board_the_wing_s_outline(drawn):
 
 
 def test_no_tile_is_blank_and_the_board_takes_six_sheets(drawn):
+    from matplotlib.collections import LineCollection
+
     package, counts = drawn["package"], drawn["counts"]
     start = sum(list(counts.values())[:4])
     assert counts["board"] <= 6
@@ -666,6 +668,7 @@ def test_no_tile_is_blank_and_the_board_takes_six_sheets(drawn):
         for x0, x1, y0, y1 in sheet._windows:
             inner = (x0 + 0.5, x1 - 0.5, y0 + 0.5, y1 - 0.5)  # Not its frame
             drawn_lines = [line.get_xydata() for line in sheet.ax.lines if line.get_zorder() != 30]
+            drawn_lines += [p for c in sheet.ax.collections if isinstance(c, LineCollection) for p in c.get_segments()]
             assert any(((inner[0] < p[:, 0]) & (p[:, 0] < inner[1]) & (inner[2] < p[:, 1]) & (p[:, 1] < inner[3])).any()
                        for p in drawn_lines), sheet.title_block.title
 
@@ -881,3 +884,174 @@ def test_three_view_of_a_big_airplane_fits_on_letter_and_lists_equal_values_once
     label = next(t for t in sheet.ax.texts if t.get_text() == "6.00°")
     assert label.get_position()[1] > title.get_position()[1]  # Not below the view's name
     sheet.close()
+
+
+##### What each view shows (`_visibility`): exact, whatever the draw order
+
+
+def _tail_through_fuselage(z_tail: float = 0.03) -> asb.Airplane:
+    """Peter's case (2026-12-29): a stabilizer through a fuselage, just above its axis, and a fin through its top."""
+    s = asb.Airfoil("naca0010")
+    return asb.Airplane(name="Tail", wings=[
+        asb.Wing(name="Stabilizer", symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[0.8, 0, z_tail], chord=0.2, airfoil=s),
+            asb.WingXSec(xyz_le=[0.9, 0.35, z_tail], chord=0.1, airfoil=s)]),
+        asb.Wing(name="Fin", xsecs=[
+            asb.WingXSec(xyz_le=[0.8, 0, 0], chord=0.2, airfoil=s),
+            asb.WingXSec(xyz_le=[0.9, 0, 0.3], chord=0.1, airfoil=s)]),
+    ], fuselages=[asb.Fuselage(name="Fuselage", xsecs=[
+        asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r) for x, r in [(0, 0), (0.15, 0.1), (1.05, 0.1), (1.1, 0.05)]])])
+
+
+def _topmost_color(sheet, xy) -> str | None:
+    """The fill that a sheet shows at a point [mm]: of the topmost patch or polygon there, as "#rrggbb"."""
+    from matplotlib.collections import PolyCollection
+    from matplotlib.colors import to_hex
+    from matplotlib.patches import Patch
+
+    found = []
+    for artist in sheet.ax.get_children():
+        if isinstance(artist, Patch) and artist.get_facecolor()[3] > 0:
+            path = artist.get_patch_transform().transform_path(artist.get_path())
+            if path.contains_point(xy):
+                found.append((artist.get_zorder(), to_hex(artist.get_facecolor())))
+        elif isinstance(artist, PolyCollection):
+            colors = artist.get_facecolor()
+            for i, path in enumerate(artist.get_paths()):
+                if path.contains_point(xy):
+                    found.append((artist.get_zorder(), to_hex(colors[i % len(colors)])))
+    return max(found, key=lambda f: f[0])[1] if found else None
+
+
+def _dashed_lines(sheet) -> list:
+    """The dashed lines of a sheet's line collections."""
+    from matplotlib.collections import LineCollection
+
+    return [c for c in sheet.ax.collections if isinstance(c, LineCollection) and c.get_linestyle()[0][1] is not None]
+
+
+def test_a_stabilizer_through_a_fuselage_shows_only_outside_it():
+    """Peter's case: from above, the fuselage hides the stabilizer's root, though the stabilizer's mean point is
+    above the fuselage's (as a painter's algorithm per part ordered them); the fin through its top shows above it."""
+    view = mfg.ThreeView(_tail_through_fuselage())
+    sheet = view.draw()
+    style = mfg.DrawingStyle()
+    fuselage, wing = str(style.color("fuselage")).lower(), str(style.color("wing")).lower()
+    top, side = view.views["top"], view.views["side"]
+    assert _topmost_color(sheet, top([0.9, 0.05, 0.03])) == fuselage  # Its root, inside the fuselage
+    assert _topmost_color(sheet, top([0.95, 0.25, 0.03])) == wing  # Outboard of the fuselage
+    assert _topmost_color(sheet, side([0.9, 0.0, 0.07])) == fuselage  # The fin's root, inside it
+    assert _topmost_color(sheet, side([0.95, 0.0, 0.2])) == wing
+    assert _dashed_lines(sheet) == []  # Only what is seen, by default
+    sheet.close()
+
+
+def test_hidden_lines_and_see_through_are_options():
+    """`hidden_lines` dashes the stabilizer's root inside the fuselage; `fill_opacity` composites the fuselage over the
+    stabilizer there, in one exact color; a lone wing's far half, behind its near half in the side view, adds none."""
+    from aerosandbox.manufacturing.outputs.drawings import _composite
+
+    style = mfg.DrawingStyle(hidden_lines=True, fill_opacity=0.5)
+    view = mfg.ThreeView(_tail_through_fuselage(), style=style)
+    sheet = view.draw()
+    assert _dashed_lines(sheet)
+    root = _topmost_color(sheet, view.views["top"]([0.9, 0.05, 0.03]))
+    assert root == _composite([style.color("fuselage"), style.color("wing")], 0.5)
+    sheet.close()
+    lone = asb.Airplane(name="Wing", wings=[_v_tail_airplane().wings[0]])
+    sheet = mfg.ThreeView(lone, style=mfg.DrawingStyle(hidden_lines=True)).draw()
+    assert _dashed_lines(sheet) == []  # Hidden only by its own solid, in every view
+    sheet.close()
+    with pytest.raises(ValueError, match="fill_opacity"):
+        mfg.DrawingStyle(fill_opacity=0)
+
+
+def _depth_buffer(scene, px: float) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """The solid nearest at each pixel center (px [mm] apart) of a scene's triangles, and the pixels' centers."""
+    uv = scene.uv
+    lo, hi = uv.reshape(-1, 2).min(axis=0), uv.reshape(-1, 2).max(axis=0)
+    X, Y = onp.meshgrid(*(lo[k] + (onp.arange(int((hi[k] - lo[k]) / px) + 1) + 0.5) * px for k in range(2)))
+    depth, body = onp.full(X.shape, -onp.inf), onp.full(X.shape, -1)
+    for k, t in enumerate(uv):
+        (u0, v0), (u1, v1), (u2, v2) = t
+        i0, j0 = onp.maximum(onp.floor((t.min(axis=0) - lo) / px).astype(int), 0)
+        i1, j1 = onp.ceil((t.max(axis=0) - lo) / px).astype(int) + 1
+        x, y = X[j0:j1, i0:i1], Y[j0:j1, i0:i1]
+        det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0)
+        a = ((x - u0) * (v2 - v0) - (u2 - u0) * (y - v0)) / det
+        b = ((u1 - u0) * (y - v0) - (x - u0) * (v1 - v0)) / det
+        z = scene.pa[k] * x + scene.pb[k] * y + scene.pc[k]
+        nearer = (a >= 0) & (b >= 0) & (a + b <= 1) & (z > depth[j0:j1, i0:i1])
+        depth[j0:j1, i0:i1][nearer], body[j0:j1, i0:i1][nearer] = z[nearer], scene.owner[k]
+    return body, X, Y
+
+
+@pytest.mark.parametrize("make", [_tail_through_fuselage, _v_tail_airplane])
+def test_each_view_shows_what_a_depth_buffer_does(make):
+    """What each solid shows in each view, against a depth buffer of the same triangles at 0.1 mm: at most 0.1% of
+    the pixels differ, each within a pixel of an edge between what solids show; and the faces depart from the polygon
+    lofts by at most the tolerance at the drawing's scale (0.1 mm on paper)."""
+    import shapely
+
+    from aerosandbox.manufacturing.outputs import _visibility as vis
+    from aerosandbox.manufacturing.outputs.drawings import _wing_skins
+
+    airplane = make()
+    view = mfg.ThreeView(airplane)
+    sheet = view.draw()
+    sheet.close()
+    px = 0.1
+    for name, scene in view._scenes.items():
+        body, X, Y = _depth_buffer(scene, px)
+        exact = onp.full(X.shape, -1)
+        for b in range(len(scene.solids)):
+            exact[shapely.contains_xy(scene.visible(b), X, Y)] = b
+        wrong = exact != body
+        assert wrong.sum() <= 1e-3 * (body >= 0).sum(), name
+        if wrong.any():
+            edges = shapely.union_all([shapely.boundary(scene.visible(b)) for b in range(len(scene.solids))])
+            assert shapely.distance(edges, shapely.points(X[wrong], Y[wrong])).max() <= px, name
+    mm_per_m = view.views["top"].mm_per_m
+    for wing in airplane.wings:
+        for points, _ in _wing_skins(wing):
+            simple = points[vis._kept(points, vis._SIMPLIFY / mm_per_m)]
+            assert vis._warp(vis._refined(simple, (vis.TOLERANCE - vis._SIMPLIFY) / mm_per_m)) * mm_per_m <= \
+                vis.TOLERANCE - vis._SIMPLIFY + 1e-12
+            a, b = simple, onp.roll(simple, -1, axis=0)  # Each point dropped lies near its section's ring as kept
+            for i in range(points.shape[1]):
+                p, q, ab = points[:, None, i], a[None, :, i], b[None, :, i] - a[None, :, i]
+                t = onp.clip(onp.sum((p - q) * ab, axis=-1) / onp.maximum(onp.sum(ab * ab, axis=-1), 1e-300), 0, 1)
+                far = onp.linalg.norm(p - q - t[..., None] * ab, axis=-1).min(axis=1).max()
+                assert far * mm_per_m <= vis._SIMPLIFY + 1e-9
+
+
+def test_a_twisted_loft_is_split_until_its_quads_are_within_the_tolerance():
+    """A quad's diagonal departs from the bilinear quad by |p00 + p11 - p10 - p01| / 4: sections are added along the
+    rulings (on the loft) until that is within the tolerance."""
+    from aerosandbox.manufacturing.outputs._visibility import _refined, _warp
+
+    theta = onp.linspace(0, 2 * onp.pi, 9)[:-1]
+    ring = onp.stack([onp.cos(theta), onp.zeros_like(theta), 0.1 * onp.sin(theta)], axis=-1)
+    turned = ring @ onp.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]], dtype=float).T + [0, 1, 0]  # 90 degrees about y
+    loft = onp.stack([ring, turned], axis=1)
+    assert _warp(loft) > 0.1
+    refined = _refined(loft, 1e-3)
+    assert _warp(refined) <= 1e-3 and onp.allclose(refined[:, [0, -1]], loft)
+
+
+def test_wing_plan_shows_a_spar_cap_over_the_rib_it_crosses(drawn):
+    """On the wing's plan, the spar cap in a rib's notch is seen over the rib, which a fixed order drew over it."""
+    from aerosandbox.manufacturing.outputs.drawings import _in_axes, _rib_number, _volumes_of
+
+    plan = drawn["sources"]["plan"]
+    sheet = drawn["package"].sheets[drawn["counts"]["three-view"]]
+    wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")
+    volumes = _volumes_of(wing)
+    rib = next(v for v in volumes if v.group == "rib" and _rib_number(v.name) == 3)
+    cap = max((v for v in volumes if v.group == "spar_cap"), key=lambda v: float(_in_axes(v, v._get_shape().path)[:, 2].max()))
+    y = float(onp.mean(rib.mesh()[0][:, 1]))
+    path = _in_axes(cap, cap._get_shape().path)
+    x, z = (float(onp.interp(y, path[:, 1], path[:, k])) for k in (0, 2))
+    style = mfg.DrawingStyle()
+    assert _topmost_color(sheet, plan.view([x, y, z])) == str(style.color("spar_cap")).lower()
+    assert _topmost_color(sheet, plan.view([x - 0.01, y, z])) == str(style.color("rib")).lower()
