@@ -41,7 +41,7 @@ from aerosandbox.optimization._engine import (
     load_casadi_engine,
     plan_scaling,
 )
-from aerosandbox.optimization._requirements import RequirementsReport, point_inputs
+from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
 from aerosandbox.tools import inspect_tools
 
 
@@ -248,30 +248,78 @@ class _Requirement:
     """A requirement, as given to `Opti.require()`."""
 
     name: str
-    margins: list  # Of each comparison at the points checked: positive where it holds, in the units of its sides
-    duals: list  # Of each comparison at the points where it is enforced, as `subject_to()` returns them
-    points: Any  # The points checked
+    f: Callable[..., Any]
+    bounds: tuple  # (lower, upper, equal), None where not given
+    quantity: Any  # `f(at)`
+    dual: Any  # As `subject_to()` returns it
+    at: Any
+    check_over: Any
     argument: str  # The name of the function's argument, for points that are an array
     scale: Any  # As given to `subject_to()`
     declaration: tuple  # (filename, lineno, code_context)
 
 
-def _get_margin(comparison: Any) -> Unsolved:
+def _get_margin(quantity, lower, upper, equal):
     """
-    Return how far a comparison holds, in the units of its sides: positive where it does. For an equality, minus the
-    distance between its sides.
+    Return how far a quantity is inside its bounds, in its units: positive where it is. For `equal`, minus the distance.
+    All are numbers, and a NaN stays one.
     """
-    comparison = as_array(comparison)
-    if type(comparison) is not Unsolved or comparison.dtype != bool:
-        raise TypeError(
-            "A requirement is a comparison of expressions of the problem, such as `static_margin(op) >= 0.05`, or a "
-            f"list of them, not {comparison!r}."
-        )
-    if _has_two_parts(comparison):
-        lower, upper = (_get_margin(Unsolved(part)) for part in comparison.node.args)
-        return np.minimum(lower, upper)
-    kind, left, right = _get_sides(comparison)
-    return right - left if kind == "<=" else -np.abs(right - left)
+    if equal is not None:
+        return -_onp.abs(quantity - equal)
+    margins = ([] if lower is None else [quantity - lower]) + ([] if upper is None else [upper - quantity])
+    return functools.reduce(_onp.minimum, margins)
+
+
+class _AddsToProblem(RuntimeError):
+    """A requirement's function, run at the points checked, would add variables or constraints to the problem."""
+
+
+_FUNCTIONS = (types.FunctionType, types.MethodType, functools.partial)
+
+
+def _with_values(f: Any, point: "OptiSol", copies: dict | None = None) -> Any:
+    """
+    Return a function that computes with the values of a point instead of the unknowns: `point(x)` (`OptiSol.value()`)
+    of everything that `f` refers to, its closure, its defaults and the globals that its code reads, and the same for
+    the functions among these.
+    """
+    copies = {} if copies is None else copies
+    if id(f) in copies:
+        return copies[id(f)]
+    copies[id(f)] = f  # Until its copy exists: a function that refers to itself, through its globals, keeps itself
+
+    def value(x: Any) -> Any:
+        if isinstance(x, _FUNCTIONS):
+            return _with_values(x, point, copies)
+        if isinstance(x, (types.ModuleType, type, types.BuiltinFunctionType, Opti, OptiSol)):
+            return x
+        return point(x)
+
+    if isinstance(f, types.MethodType):
+        new = types.MethodType(value(f.__func__), value(f.__self__))
+    elif isinstance(f, functools.partial):
+        new = functools.partial(value(f.func), *value(f.args), **value(f.keywords))
+    elif isinstance(f, types.FunctionType):
+        names, codes = set(), [f.__code__]
+        while codes:  # The names that it reads, also in the functions and comprehensions defined in it
+            code = codes.pop()
+            names.update(code.co_names)
+            codes.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
+        namespace = dict(f.__globals__)
+        for name in names & namespace.keys():
+            namespace[name] = value(namespace[name])
+        cells = []
+        for cell in f.__closure__ or ():
+            try:
+                cells.append(types.CellType(value(cell.cell_contents)))
+            except ValueError:  # Empty
+                cells.append(cell)
+        new = types.FunctionType(f.__code__, namespace, f.__name__, value(f.__defaults__), tuple(cells))
+        new.__kwdefaults__ = value(f.__kwdefaults__)
+    else:
+        new = point(f)  # An object with `__call__()`: its attributes
+    copies[id(f)] = new
+    return new
 
 
 def _is_tight(price, slack, limit, objective: float):
@@ -678,6 +726,7 @@ class Opti:
         self._parametric_constraints = []
         self._named_duals: dict[str, Any] = {}  # What `subject_to(..., name=...)` returned, by the name
         self._requirements: list[_Requirement] = []  # See `require()`
+        self._adding_refused_by: str | None = None  # The requirement checked now, see `OptiSol.requirements()`
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
@@ -900,6 +949,7 @@ class Opti:
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`, which works in the same places.)
         """
+        self._refuse_while_checking()
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -1185,6 +1235,7 @@ class Opti:
             is a list, returns a list of dual variables, and for a dictionary, a dictionary of them.
             (None for a constraint without variables.)
         """
+        self._refuse_while_checking()
         ### Name each constraint of a dictionary by its key. (A loop, as for lists below.)
         if isinstance(constraint, dict):
             if name is not None:
@@ -1300,21 +1351,35 @@ class Opti:
             )
         return None  # dual of an always-true constraint doesn't make sense to evaluate.
 
+    def _refuse_while_checking(self) -> None:
+        """Raise an error if a requirement is checked now, which must add nothing to the problem."""
+        if self._adding_refused_by is not None:
+            raise _AddsToProblem(
+                f"Requirement {self._adding_refused_by!r}: its function, run with the solution's numbers at the points "
+                "checked, still adds variables or constraints to this problem, as an analysis of the design's variables "
+                "does (`Trim`). It reaches them through something that `sol()` can't replace, such as an attribute of a "
+                "module: pass them to it through its closure, its defaults or the globals of its own module."
+            )
+
     def require(
         self,
         name: str,
         f: Callable[..., Any],
+        lower: Vectorizable | None = None,
+        upper: Vectorizable | None = None,
+        equal: Vectorizable | None = None,
         at: Any = None,
         check_over: Any = None,
         scale: Vectorizable | None = None,
     ) -> Any:
         """
-        Hold a requirement at some points, such as operating points, and check it at more of them after the solve.
+        Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
+        solve.
 
-        The solve enforces `f(at)` as constraints named `name`, as `subject_to(f(at), name=name)` does. After it,
-        `sol.requirements()` evaluates `f(check_over)` with the solution's values, and says whether the requirement
-        holds there and where it holds least: a design may meet a requirement at the points where it is enforced, and
-        miss it between them.
+        The solve enforces `lower <= f(at) <= upper` (or `f(at) == equal`) as a constraint named `name`, as
+        `subject_to(..., name=name)` does. After it, `sol.requirements()` runs `f(check_over)` with the solution's
+        numbers, and says whether the quantity is within its bounds there, and where it is least so: a design may meet
+        a requirement at the points where it is enforced, and miss it between them.
 
         Parameters
         ----------
@@ -1322,84 +1387,53 @@ class Opti:
             The requirement's name, such as "static margin", which the reports show, as the `name` of
             `subject_to()` (`opti.dual(name)`, `sol.violation`, `sol.sensitivity_report()`).
         f : Callable[..., Any]
-            A function of the points that returns a comparison, such as `static_margin(op) >= 0.05`, an equality
-            or `opti.bounded()`, or a list of these. It may use the variables and parameters of this problem.
+            A function of the points that returns the quantity, such as `lambda op: static_margin(op)`, one value
+            per point. It may use the variables and parameters of this problem, and analyses that solve, such as
+            `asb.Trim`.
+        lower, upper, equal : Vectorizable | None
+            The bounds: `lower`, `upper`, both, or `equal` alone. Numbers, parameters or expressions, or arrays
+            that broadcast to the quantity.
         at : Any
             The points where the solve enforces it: anything that `f` takes, such as an `OperatingPoint` whose
             inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
         check_over : Any
             [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
-            grid of speeds. `f(check_over)` is built here, with the model, but it adds nothing to the problem, and
-            the solver doesn't see it: if `f` would add variables or constraints there, as a `Trim` of the design's
-            variables does, this raises a ValueError. Then hold the trimmed quantity at `at`, and check it over more
-            points by trimming the solved design with numbers: `asb.Trim(airplane=sol(airplane), ...)`. If not
-            given, the report checks the points `at`.
+            grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with numbers, the
+            values of the solution, so a `Trim` in it trims the solved design with numbers. If not given, the report
+            checks the points `at`, from the solution itself.
         scale : Vectorizable | None
-            [Optional] As for `subject_to()`: the size of a change of the comparison that matters. The report
-            counts a point as met if its margin, divided by this, is within the solver's feasibility tolerance. An
-            array must broadcast to the requirement's shape at the points checked, too.
+            [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
+            point as met if its margin, divided by this, is within the solver's feasibility tolerance.
 
         Returns
         -------
         Any
-            The dual variable of the requirement at the points `at`, as `subject_to()` returns it (a list, for a
-            list of comparisons).
+            The dual variable of the requirement at the points `at`, as `subject_to()` returns it.
 
         Examples
         --------
-        >>> opti.require("static margin", lambda op: static_margin(op) >= 0.05,
+        >>> opti.require("static margin", lambda op: static_margin(op), lower=0.05,
         >>>              at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
         >>>              check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)))
         >>> sol = opti.solve()
         >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
         """
+        given = [bound for bound, value in (("lower", lower), ("upper", upper), ("equal", equal)) if value is not None]
+        if given not in (["lower"], ["upper"], ["lower", "upper"], ["equal"]):
+            raise TypeError(f"Give a requirement `lower=`, `upper=`, both, or `equal=` alone, not {given or 'none'}.")
         if at is None and check_over is not None:
             raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
         declaration = self._get_declaration(2)
-
-        def evaluate(points: Any) -> Any:
-            comparisons = f() if points is None else f(points)
-            return list(comparisons) if isinstance(comparisons, Iterator) else comparisons
-
-        def sizes() -> tuple:
-            parts = [self._variables, self._parameters, self._constraints, self._parametric_constraints]
-            return tuple(map(len, parts)), {k: len(v) for k, v in self.variables_categorized.items()}
-
-        before = sizes()
-        enforced = evaluate(at)
-        held = sizes()
-        checked = enforced if check_over is None else evaluate(check_over)
-        if sizes() != held:
-            # The points checked would join the solve (as a `Trim` of the design's variables does): undo all of this call
-            (n_variables, n_parameters, n_constraints, n_parametric), categories = before
-            del self._variables[n_variables:], self._parameters[n_parameters:]
-            del self._constraints[n_constraints:], self._parametric_constraints[n_parametric:]
-            for key in list(self.variables_categorized):
-                if key in categories:
-                    del self.variables_categorized[key][categories[key] :]
-                else:
-                    del self.variables_categorized[key]
-            self._change_problem()
-            raise ValueError(
-                f"Requirement {name!r}: `f(check_over)` adds variables or constraints to the problem, as a `Trim` or "
-                "another implicit analysis of the design's variables does, so the points checked would join the solve. "
-                "Hold the requirement at `at` only, and check the solved design with numbers after the solve, such as "
-                "`asb.Trim(airplane=sol(airplane), op_point=..., mass_props=sol(mass_props), controls=[...])`."
-            )
-        is_list = isinstance(enforced, (list, tuple))
-        margins = [_get_margin(c) for c in (checked if is_list else [checked])]
-        if scale is not None:
-            for margin in margins:
-                try:
-                    is_fitting = np.broadcast_shapes(np.shape(scale), margin.shape) == margin.shape
-                except ValueError:
-                    is_fitting = False
-                if not is_fitting:
-                    raise ValueError(
-                        f"`scale` has the shape {np.shape(scale)}, which doesn't broadcast to that of the requirement "
-                        f"at the points checked, {margin.shape}: give one number, or an array that fits both."
-                    )
-        duals = self.subject_to(enforced, scale=scale, name=name, _stacklevel=2)
+        quantity = f() if at is None else f(at)
+        if equal is not None:
+            constraint = quantity == equal
+        elif upper is None:
+            constraint = quantity >= lower
+        elif lower is None:
+            constraint = quantity <= upper
+        else:
+            constraint = self.bounded(lower, quantity, upper)
+        dual = self.subject_to(constraint, scale=scale, name=name, _stacklevel=2)
         try:
             argument = next(iter(inspect.signature(f).parameters))
         except (StopIteration, TypeError, ValueError):
@@ -1407,15 +1441,18 @@ class Opti:
         self._requirements.append(
             _Requirement(
                 name=name,
-                margins=margins,
-                duals=list(duals) if is_list else [duals],
-                points=at if check_over is None else check_over,
+                f=f,
+                bounds=(lower, upper, equal),
+                quantity=quantity,
+                dual=dual,
+                at=at,
+                check_over=check_over,
                 argument=argument,
                 scale=scale,
                 declaration=declaration,
             )
         )
-        return duals
+        return dual
 
     def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
         """
@@ -1607,6 +1644,7 @@ class Opti:
         Unsolved
             The parameter itself, an array with the shape of `value`. Use it as a NumPy array.
         """
+        self._refuse_while_checking()
         shape = np.shape(value) if n_params is None else (n_params,)
         return self._add_parameter(
             _spread(value, shape), self._get_declaration(_stacklevel + 1), name
@@ -4804,21 +4842,23 @@ class OptiSol:
         Report each requirement of `Opti.require()`, met or missed, where it holds least, and its multiplier, and then
         every binding inequality and every bound of a variable that is hit, with its multiplier.
 
-        This evaluates the requirements over their points `check_over` with the values of this point: plain numbers,
-        with no further solve. It works at any point, such as a failed solve's or `opti.initial()`.
+        This runs the function of each requirement at its points `check_over` with the numbers of this point, the
+        values of its variables and parameters in the function's closure, defaults and globals (`sol()` of each, as
+        `OptiSol.value()` gives them), so nothing joins the problem, and a `Trim` there trims with numbers. If the
+        function fails, it runs at each point alone, and the points where it fails are missed, with the reason. It
+        works at any point, such as a failed solve's or `opti.initial()`.
 
         Parameters
         ----------
         feasibility_tolerance : float | None
             [Optional] How far a point may be outside a limit and still count as met, in the units of `opti.g`: those
-            of the comparison divided by its `scale`, as for `solve(feasibility_tolerance=...)`. By default, the
+            of the quantity divided by its `scale`, as for `solve(feasibility_tolerance=...)`. By default, the
             solver's own (IPOPT's `constr_viol_tol`, 1e-4 unless the solve's `options` changed it).
 
         Returns
         -------
         RequirementsReport
-            A table that prints readably, with a row for each requirement (each comparison, for a list of them) and
-            each binding constraint or bound; equalities other than requirements are not listed, since all of them
+            A table that prints readably, with a row for each requirement and each binding constraint or bound; equalities other than requirements are not listed, since all of them
             bind. A constraint is binding where its multiplier, relative to the objective, is larger than its distance
             to the limit, both relative to the size of the limit, as in `sensitivity_report()`. Its columns, as
             `report.rows`, `report["margin"]` or `report.to_pandas()`: see `RequirementsReport`.
@@ -4828,40 +4868,48 @@ class OptiSol:
 
         ### The requirements, at the points checked
         for r in self._requirements:
-            margins, duals = self._get_numbers([r.margins, r.duals])
-            scale = 1.0 if r.scale is None else _onp.asarray(self._get_numbers(r.scale), dtype=float)
-            inputs = point_inputs(r.points, r.argument)
-            values = dict(zip(inputs, self._get_numbers(list(inputs.values()))))
-            location = _describe_declaration(r.declaration)[1]
-            for i, (margin, dual) in enumerate(zip(margins, duals)):
-                margin = _onp.asarray(margin, dtype=float)
+            lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
+            reason = None
+            if r.check_over is None:  # The points where the solve enforces it
+                points, quantity = self._get_numbers([r.at, r.quantity])
+            else:
+                points = self._get_numbers(r.check_over)
+                quantity, reason = self._run_with_numbers(r, points)
+            with _onp.errstate(invalid="ignore"):
+                margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
                 shape = margin.shape
-                with _onp.errstate(invalid="ignore"):
-                    scaled = _onp.ravel(margin / _onp.broadcast_to(scale, shape))
-                scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
-                worst = int(_onp.argmin(scaled))
-                index = _onp.unravel_index(worst, shape)
-                # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates
-                # of an airplane among the points, are not inputs of a point.
-                point = {}
-                for name, value in values.items():
-                    try:
-                        if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
-                            point[name] = float(_onp.broadcast_to(value, shape)[index])
-                    except (ValueError, TypeError):
-                        pass
-                rows.append(
-                    {
-                        "name": _name_in_list(r.name, i if len(margins) > 1 else None),
-                        "kind": "requirement",
-                        "met": bool(scaled[worst] >= -tolerance),
-                        "margin": float(margin.flat[worst]),
-                        "worst_point": point or None,
-                        "worst_index": _get_index(worst, shape) if shape else None,
-                        "multiplier": dual,
-                        "location": location,
-                    }
-                )
+                try:
+                    scaled = _onp.ravel(margin / _onp.broadcast_to(1.0 if scale is None else scale, shape))
+                except ValueError:
+                    raise ValueError(
+                        f"Requirement {r.name!r}: its `scale`, of the shape {_onp.shape(scale)}, doesn't broadcast to "
+                        f"its quantity at the points checked, of the shape {shape}."
+                    ) from None
+            scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
+            worst = int(_onp.argmin(scaled))
+            index = _onp.unravel_index(worst, shape)
+            # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates of
+            # an airplane among the points, are not inputs of a point.
+            point = {}
+            for name, value in point_inputs(points, r.argument).items():
+                try:
+                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
+                        point[name] = float(_onp.broadcast_to(value, shape)[index])
+                except (ValueError, TypeError):
+                    pass
+            rows.append(
+                {
+                    "name": r.name,
+                    "kind": "requirement",
+                    "met": bool(scaled[worst] >= -tolerance),
+                    "margin": float(margin.flat[worst]),
+                    "worst_point": point or None,
+                    "worst_index": _get_index(worst, shape) if shape else None,
+                    "multiplier": dual,
+                    "reason": reason,
+                    "location": _describe_declaration(r.declaration)[1],
+                }
+            )
 
         ### The binding inequalities and bounds, other than the requirements
         problem = self.problem
@@ -4898,10 +4946,48 @@ class OptiSol:
                     "worst_point": None,
                     "worst_index": _get_index(worst, c.g.shape) if c.g.shape else None,
                     "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
+                    "reason": None,
                     "location": location,
                 }
             )
         return RequirementsReport(rows, tolerance)
+
+    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
+        """
+        Return a requirement's quantity at some points, and why it is missing where it is (NaN there): its function run
+        with the numbers of this point. If it fails, it runs at each point alone, so that the points where it fails,
+        such as those without a trim, are missed, with the first reason, and the others are checked.
+        """
+        point = OptiSol(self.opti, self.values)  # Numbers, also if this point has derivatives
+        f = _with_values(requirement.f, point)
+        opti = self.opti
+        opti._adding_refused_by = requirement.name
+        try:
+            try:
+                return point(f(points)), None
+            except _AddsToProblem:
+                raise
+            except Exception as error:
+                reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
+                n = points_count(points)
+                if n is None or n < 2:
+                    return _onp.nan, reason
+            values: list = []
+            reason = None
+            for i in range(n):
+                try:
+                    values.append(_onp.asarray(point(f(point_at(points, i, n))), dtype=float))
+                except _AddsToProblem:
+                    raise
+                except Exception as error:
+                    values.append(None)
+                    if reason is None:
+                        message = str(error).splitlines()[0] if str(error) else ""
+                        reason = f"at point {i}: {type(error).__name__}: {message}"
+            shape = next((_onp.shape(v) for v in values if v is not None), ())
+            return _onp.stack([_onp.full(shape, _onp.nan) if v is None else v for v in values]), reason
+        finally:
+            opti._adding_refused_by = None
 
     def sensitivity(
         self, parameter: Unsolved, normalized: bool = False

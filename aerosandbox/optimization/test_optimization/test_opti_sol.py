@@ -3,6 +3,7 @@
 import copy
 import subprocess
 import sys
+import types
 import weakref
 from collections import namedtuple
 from dataclasses import dataclass
@@ -368,7 +369,8 @@ def make_glider(held_at: onp.ndarray, **require: Any) -> tuple[asb.Opti, Any]:
 
     opti.require(
         "static margin",
-        lambda op: static_margin(op) >= 0.05,
+        static_margin,
+        lower=0.05,
         at=asb.OperatingPoint(velocity=held_at),
         check_over=asb.OperatingPoint(velocity=CHECKED),
         **require,
@@ -379,6 +381,7 @@ def make_glider(held_at: onp.ndarray, **require: Any) -> tuple[asb.Opti, Any]:
 def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
     """The margin held at 3 speeds, missed between them: the report says where, by how much, and its multiplier."""
     opti, tail_volume = make_glider(V0 * onp.array([0.9, 1.4, 2.0]))
+    assert (opti.nx, opti.ng) == (3, 7)  # The 50 speeds checked add nothing: 3 for the requirement, 4 others
     sol = opti.solve(verbose=False)
     assert sol(tail_volume) == pytest.approx(0.55 / 1.04)  # Binding at 1.4 V0
     margins = sol(tail_volume) * (1 + (CHECKED / V0 - 1.2) ** 2) - 0.55
@@ -389,9 +392,9 @@ def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
     assert requirement["name"] == "static margin" and requirement["kind"] == "requirement"
     assert not requirement["met"] and report.missed == ["static margin"]
     assert requirement["margin"] == pytest.approx(margins[worst]) and margins[worst] < -0.02
-    assert requirement["worst_index"] == worst
+    assert requirement["worst_index"] == worst and requirement["reason"] is None
     assert requirement["worst_point"] == {"velocity": pytest.approx(CHECKED[worst])}
-    # d(objective) / d(limit), per unit of static margin: only 1.4 V0 binds, and there tail_volume = limit / 1.04
+    # d(objective) / d(lower), per unit of static margin: only 1.4 V0 binds, and there tail_volume = lower / 1.04
     assert requirement["multiplier"] == pytest.approx([0, 1 / 1.04, 0], abs=1e-7)
     assert requirement["location"].startswith("test_opti_sol.py:")
 
@@ -425,65 +428,125 @@ def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
     assert sol.requirements().missed == []
 
 
-def test_requirements_of_several_comparisons_and_of_dictionaries():
-    """A function may return several comparisons, of points in a dictionary, or take none; the table goes to pandas."""
+def test_requirements_with_any_bounds_and_points():
+    """Bounds below, above, on both sides or equal; points in a dictionary, with an airplane, or none; to pandas."""
     opti = asb.Opti()
     x = opti.variable(init_guess=1.0)
     y = opti.variable(init_guess=1.0)
     opti.minimize((x - 2) ** 2 + y**2)
-    held = {"V": onp.array([1.0, 3.0]), "n": 1.0}
-    checked = {"V": onp.linspace(1, 3, 21), "n": 1.0}
-    opti.require("envelope", lambda p: [x * p["V"] <= 2 * p["n"], y >= p["V"] - 2], at=held, check_over=checked)
-    opti.require("y", lambda: y <= 5)
+    airplane = asb.Airplane(wings=[asb.Wing(xsecs=[asb.WingXSec([0, 0, 0], 1.0), asb.WingXSec([0, 1, 0], 1.0)])])
+    held = {"V": onp.array([1.0, 3.0]), "airplane": airplane}
+    # Arrays of other shapes among the points, such as the airplane's coordinates, are no inputs of a point
+    checked = {"V": onp.linspace(1, 3, 21), "c": onp.array([1.0, 2.0, 3.0]), "airplane": airplane}
+    opti.require("speed", lambda p: x * p["V"] * p["airplane"].wings[0].span(), upper=2, at=held, check_over=checked)
+    opti.require("climb", lambda p: y - p["V"], lower=-2, at=held, check_over=checked)
+    opti.require("y", lambda: y, upper=5)
+    opti.require("band", lambda: x, lower=0, upper=1)
     sol = opti.solve(verbose=False)
     assert sol(x) == pytest.approx(2 / 3) and sol(y) == pytest.approx(1)
 
     report = sol.requirements()
-    assert report["name"] == ["envelope[0]", "envelope[1]", "y"]
-    assert report["met"] == [True, True, True]
-    assert report["margin"] == pytest.approx([0, 0, 4], abs=1e-7)
+    assert report["name"] == ["speed", "climb", "y", "band"]
+    assert report["met"] == [True, True, True, True]
+    assert report["margin"] == pytest.approx([0, 0, 4, 1 / 3], abs=1e-7)
     assert report["worst_point"][:2] == [{"V": 3}, {"V": 3}]  # Only the inputs that differ from point to point
-    assert report["worst_index"] == [20, 20, None]
-    # d(objective) / d(limit) at V = 3: x = limit / 3, so -2 (x - 2) / 3 = 8/9; and y = limit, so 2 y = 2
+    assert report["worst_index"] == [20, 20, None, None]
+    # d(objective) / d(bound) at V = 3: x = upper / 3, so -2 (x - 2) / 3 = 8/9; and y = lower + 3, so 2 y = 2
     assert report["multiplier"][0] == pytest.approx([0, 8 / 9], abs=1e-7)
     assert report["multiplier"][1] == pytest.approx([0, 2], abs=1e-7)
-    assert report["multiplier"][2] == pytest.approx(0, abs=1e-7)
+    assert report["multiplier"][2:] == pytest.approx([0, 0], abs=1e-7)
 
     pd = pytest.importorskip("pandas")
     table = report.to_pandas()
-    assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"]
+    assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    with pytest.raises(TypeError, match="comparison"):
-        opti.require("not a comparison", lambda: x + 1)
+    for bounds in ({}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}):
+        with pytest.raises(TypeError, match="lower="):
+            opti.require("bad", lambda: x, **bounds)
 
-    # Points that hold arrays of other shapes, such as an airplane's coordinates, still give the worst point
-    airplane = asb.Airplane(wings=[asb.Wing(xsecs=[asb.WingXSec([0, 0, 0], 1.0), asb.WingXSec([0, 1, 0], 1.0)])])
-    over = {"V": onp.linspace(1, 3, 5), "c": onp.array([1.0, 2.0, 3.0]), "airplane": airplane}
-    opti.require("with an airplane", lambda p: x * p["V"] <= 2, at={"V": 3.0}, check_over=over)
-    row = opti.solve(verbose=False).requirements().rows[-1]
-    assert row["name"] == "with an airplane" and row["worst_point"] == {"V": 3} and row["worst_index"] == 4
-
-
-def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
-    """If `f(check_over)` would add unknowns, as a `Trim` of the design does, nothing joins the problem."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=1.0)
-    opti.minimize(x**2)
-
-    def f(points):
-        unknown = opti.variable(init_guess=onp.zeros_like(points))  # As an implicit analysis makes
-        return [unknown == x * points, unknown >= 1]
-
-    with pytest.raises(ValueError, match="adds variables or constraints"):
-        opti.require("implicit", f, at=onp.array([1.0, 2.0]), check_over=onp.linspace(1, 2, 5))
-    assert (opti.nx, opti.ng) == (1, 0)
-    with pytest.raises(ValueError, match="broadcast"):
-        opti.require("scale", lambda v: x * v >= 1, at=onp.ones(2), check_over=onp.ones(5), scale=onp.ones(2))
-    opti.require("implicit", f, at=onp.array([1.0, 2.0]))  # Held at `at` only, it works
-    sol = opti.solve(verbose=False)
-    assert sol(x) == pytest.approx(1) and sol.requirements()["met"] == [True, True]
+    x = opti.variable(init_guess=0.0)
+    opti.minimize((x - 3) ** 2)
+    opti.require("x", lambda: x, equal=1)
+    row = opti.solve(verbose=False).requirements().rows[0]
+    assert row["margin"] == pytest.approx(0, abs=1e-7)
+    assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal) = -2 (1 - 3)
 
     # The tolerance is that of the solve that made the point, not of a later one
     loose = opti.solve(verbose=False, options={"ipopt.constr_viol_tol": 1e-2})
     opti.solve(verbose=False)
     assert loose.requirements().tolerance == 1e-2
+
+
+def make_trimmed_glider(check_over: onp.ndarray | None) -> tuple[asb.Opti, Any, Any, Any]:
+    """An airplane whose center of gravity goes as far aft as a static margin of 0.05, per trim, allows."""
+    def xsec(xyz_le, chord, airfoil, **control_surface):
+        surfaces = [asb.ControlSurface(**control_surface)] if control_surface else []
+        return asb.WingXSec(xyz_le, chord, airfoil=asb.Airfoil(airfoil), control_surfaces=surfaces)
+
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(symmetric=True, xsecs=[xsec([0, 0, 0], 0.25, "naca2412"), xsec([0.04, 1, 0.06], 0.15, "naca2412")]),
+            asb.Wing(
+                symmetric=True,
+                xsecs=[xsec([0.9, 0, 0.1], 0.15, "naca0010", name="Elevator"), xsec([0.93, 0.3, 0.1], 0.1, "naca0010")],
+            ),
+        ]
+    )
+    opti = asb.Opti()
+    x_cg = opti.variable(init_guess=0.05, lower_bound=-0.2, upper_bound=0.4)
+    mass_props = asb.MassProperties(mass=1.5, x_cg=x_cg, Iyy=0.12)
+    opti.maximize(x_cg)
+    opti.require(
+        "static margin",
+        lambda op: asb.Trim(airplane, op, mass_props, controls=["Elevator"]).static_margin,
+        lower=0.05,
+        at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])),
+        check_over=None if check_over is None else asb.OperatingPoint(velocity=check_over),
+    )
+    return opti, x_cg, airplane, mass_props
+
+
+def test_requirements_trim_with_numbers_at_the_points_checked():
+    """A `Trim` in the function trims in the problem at `at`, and with numbers at `check_over`, which joins nothing."""
+    speeds = onp.linspace(8, 25, 6)
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(speeds)
+    held_only = make_trimmed_glider(None)[0]
+    assert (opti.nx, opti.ng) == (held_only.nx, held_only.ng)  # The trims of `at` only
+    sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[0]
+    trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=speeds), sol(mass_props), controls=["Elevator"])
+    margins = onp.asarray(trims.static_margin) - 0.05
+    assert row["met"] and row["reason"] is None
+    assert row["margin"] == pytest.approx(margins.min(), abs=1e-6)
+    assert row["worst_index"] == int(onp.argmin(margins))
+
+    # A speed checked without a trim (too slow) is missed, with its reason; the solve is the same
+    solved_x_cg = sol(x_cg)
+    opti, x_cg, *_ = make_trimmed_glider(onp.concatenate([[2.0], speeds]))
+    slow = opti.solve(verbose=False)
+    assert slow(x_cg) == pytest.approx(solved_x_cg, rel=1e-6)
+    row = slow.requirements().rows[0]
+    assert not row["met"] and onp.isnan(row["margin"]) and row["worst_index"] == 0
+    assert row["reason"].startswith("at point 0: TrimError")
+
+
+def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
+    """If the function, run with numbers, still reaches the problem's unknowns and would add to it, that's an error."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize(x**2)
+    holder = types.SimpleNamespace(opti=opti)
+
+    def f(points):
+        unknown = holder.opti.variable(init_guess=onp.zeros_like(points))  # As an implicit analysis makes
+        holder.opti.subject_to(unknown == x * points)
+        return unknown
+
+    opti.require("implicit", f, lower=1, at=onp.array([1.0, 2.0]), check_over=onp.linspace(1, 2, 5))
+    n = (opti.nx, opti.ng)
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(1)
+    with pytest.raises(RuntimeError, match="still adds variables or constraints"):
+        sol.requirements()
+    assert (opti.nx, opti.ng) == n

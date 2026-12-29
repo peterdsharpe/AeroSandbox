@@ -16,6 +16,7 @@ _COLUMNS = (
     "worst_point",
     "worst_index",
     "multiplier",
+    "reason",
     "location",
 )
 
@@ -51,6 +52,32 @@ def point_inputs(points: Any, name: str) -> dict[str, Any]:
     return found
 
 
+def _is_batch(x: Any) -> bool:
+    return isinstance(x, (_onp.ndarray, list, tuple)) and _onp.ndim(x) > 0
+
+
+def points_count(points: Any) -> int | None:
+    """
+    Return how many points there are along the first axis: the length of an array or an `OperatingPoint`, or of the
+    first array of a dictionary. None if this is one point.
+    """
+    if isinstance(points, dict):
+        return next((len(v) for v in points.values() if _is_batch(v)), None)
+    if isinstance(points, _onp.ndarray):
+        return len(points) if points.ndim else None
+    try:
+        return len(points)
+    except TypeError:
+        return None
+
+
+def point_at(points: Any, i: int, n: int) -> Any:
+    """Return the point `i` of `n`: for a dictionary, its arrays of that length indexed, and the rest as it is."""
+    if isinstance(points, dict):
+        return {k: v[i] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
+    return points[i]
+
+
 def _text(x: Any) -> str:
     """A number, or the largest of an array of them and its index, in a few characters."""
     if x is None:
@@ -68,21 +95,24 @@ class RequirementsReport:
     The report of `OptiSol.requirements()`: a row for each requirement of `Opti.require()`, then one for each binding
     inequality and each bound of a variable that is hit, with the columns:
 
-    * "name": the requirement's name (`name[i]` for the comparison `i` of several), or the constraint's `name`, or
-      its code; for a bound, the variable and "(lower bound)" or "(upper bound)".
+    * "name": the requirement's name, or the constraint's `name`, or its code; for a bound, the variable and
+      "(lower bound)" or "(upper bound)".
     * "kind": "requirement", "constraint" or "bound".
     * "met": whether it holds at every point, to the solver's feasibility tolerance (see `OptiSol.requirements()`).
-    * "margin": how far the worst point is inside the limit, in the units of the comparison as written: negative if
-      it is missed, by that much. For an equality, minus the largest distance between its sides.
+    * "margin": how far the worst point is inside the limit, in the units of the quantity (of the constraint as
+      written): negative if it is missed, by that much; NaN where the quantity is missing. For `equal`, minus the
+      largest distance.
     * "worst_point": for a requirement, the inputs of the worst point checked that differ from point to point, such
       as `{"velocity": 11.9}`; otherwise None.
     * "worst_index": the index of the worst point among those checked (of the worst element, for a constraint), or
       None if there is only one.
+    * "reason": why the quantity is missing at some points (NaN there, and missed), such as a `TrimError` where
+      there is no trim: the first point's error. Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
-      where it isn't binding. Written as `left <= right` or `left == right`, it is d(objective) / d(left), which is
-      -d(objective) / d(right): for `x + p == 1`, minus the derivative by the 1. None for a requirement without
-      variables.
+      where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
+      positive where they bind; with both bounds, a lower one that binds gives a negative number; for `equal`, it is
+      -d(objective) / d(equal). None for a requirement without variables.
     * "location": where it was declared.
 
     Its rows are dictionaries (`report.rows`, or `for row in report`), `report["margin"]` is a column, `print(report)`
@@ -139,6 +169,7 @@ class RequirementsReport:
                     (f"  {row['name']}", status, _text(row["margin"]), worst(row), _text(row["multiplier"]), row["location"])
                 )
             lines += _format_table(rows, "<<><><")
+            lines += [f"  {row['name']}: {row['reason']}" for row in requirements if row["reason"]]
         if binding:
             rows = [("Binding constraints and bounds hit:", "margin", "multiplier", "")]
             for row in binding:
@@ -147,7 +178,7 @@ class RequirementsReport:
             lines += ["", *_format_table(rows, "<>><")]
         lines += [
             "",
-            '"margin": how far the worst point is inside the limit, in its units (negative: missed).',
+            '"margin": how far the worst point is inside the limit, in its units; below 0: missed.',
             '"multiplier": what tightening the limit by one of its units costs the objective.',
         ]
         return "\n".join(lines)
