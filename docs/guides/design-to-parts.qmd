@@ -296,7 +296,7 @@ package.save(folder / "glider.pdf")
 print(f"{len(package.sheets)} sheets")
 ```
 
-Each kind of part has its own light color on every sheet, and a section's cuts are hatched by their material. `mfg.DrawingStyle` holds these choices with the units and line widths, and takes yours: `mfg.DrawingPackage(glider, style=mfg.DrawingStyle(units="m", colors={"battery": "#ccbbee"}))` draws in m and gives the parts of the group "battery" that color. Drawings that are larger than the paper, such as the ribs at 1:1, are tiled across sheets with registration marks. Three of the sheets:
+Each kind of part has its own light color on every sheet, and a section's cuts are hatched by their material. `mfg.DrawingStyle` holds these choices with the units and line widths, and takes yours: `mfg.DrawingPackage(glider, style=mfg.DrawingStyle(units="m", colors={"battery": "#ccbbee"}))` draws in m and gives the parts of the group "battery" that color. Each view shows exactly what is seen where parts pass through one another, and what they hide as dashed lines, such as the wing's carry-through inside the fuselage; [`mfg.DrawingStyle`](../reference/manufacturing.DrawingStyle.html)`(hidden_lines=False)` draws only what is seen, and `fill_opacity=0.5` draws the parts see-through. Drawings that are larger than the paper, such as the ribs at 1:1, are tiled across sheets with registration marks. Three of the sheets:
 
 ```{python}
 #| label: fig-mfg-plan
