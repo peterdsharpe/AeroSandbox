@@ -455,3 +455,35 @@ def test_requirements_of_several_comparisons_and_of_dictionaries():
 
     with pytest.raises(TypeError, match="comparison"):
         opti.require("not a comparison", lambda: x + 1)
+
+    # Points that hold arrays of other shapes, such as an airplane's coordinates, still give the worst point
+    airplane = asb.Airplane(wings=[asb.Wing(xsecs=[asb.WingXSec([0, 0, 0], 1.0), asb.WingXSec([0, 1, 0], 1.0)])])
+    over = {"V": onp.linspace(1, 3, 5), "c": onp.array([1.0, 2.0, 3.0]), "airplane": airplane}
+    opti.require("with an airplane", lambda p: x * p["V"] <= 2, at={"V": 3.0}, check_over=over)
+    row = opti.solve(verbose=False).requirements().rows[-1]
+    assert row["name"] == "with an airplane" and row["worst_point"] == {"V": 3} and row["worst_index"] == 4
+
+
+def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
+    """If `f(check_over)` would add unknowns, as a `Trim` of the design does, nothing joins the problem."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize(x**2)
+
+    def f(points):
+        unknown = opti.variable(init_guess=onp.zeros_like(points))  # As an implicit analysis makes
+        return [unknown == x * points, unknown >= 1]
+
+    with pytest.raises(ValueError, match="adds variables or constraints"):
+        opti.require("implicit", f, at=onp.array([1.0, 2.0]), check_over=onp.linspace(1, 2, 5))
+    assert (opti.nx, opti.ng) == (1, 0)
+    with pytest.raises(ValueError, match="broadcast"):
+        opti.require("scale", lambda v: x * v >= 1, at=onp.ones(2), check_over=onp.ones(5), scale=onp.ones(2))
+    opti.require("implicit", f, at=onp.array([1.0, 2.0]))  # Held at `at` only, it works
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(1) and sol.requirements()["met"] == [True, True]
+
+    # The tolerance is that of the solve that made the point, not of a later one
+    loose = opti.solve(verbose=False, options={"ipopt.constr_viol_tol": 1e-2})
+    opti.solve(verbose=False)
+    assert loose.requirements().tolerance == 1e-2

@@ -1329,11 +1329,15 @@ class Opti:
             inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
         check_over : Any
             [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
-            grid of speeds. `f(check_over)` is built here, with the model, but the solver doesn't see it. If not
+            grid of speeds. `f(check_over)` is built here, with the model, but it adds nothing to the problem, and
+            the solver doesn't see it: if `f` would add variables or constraints there, as a `Trim` of the design's
+            variables does, this raises a ValueError. Then hold the trimmed quantity at `at`, and check it over more
+            points by trimming the solved design with numbers: `asb.Trim(airplane=sol(airplane), ...)`. If not
             given, the report checks the points `at`.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the comparison that matters. The report
-            counts a point as met if its margin, divided by this, is within the solver's feasibility tolerance.
+            counts a point as met if its margin, divided by this, is within the solver's feasibility tolerance. An
+            array must broadcast to the requirement's shape at the points checked, too.
 
         Returns
         -------
@@ -1357,10 +1361,44 @@ class Opti:
             comparisons = f() if points is None else f(points)
             return list(comparisons) if isinstance(comparisons, Iterator) else comparisons
 
+        def sizes() -> tuple:
+            parts = [self._variables, self._parameters, self._constraints, self._parametric_constraints]
+            return tuple(map(len, parts)), {k: len(v) for k, v in self.variables_categorized.items()}
+
+        before = sizes()
         enforced = evaluate(at)
+        held = sizes()
         checked = enforced if check_over is None else evaluate(check_over)
+        if sizes() != held:
+            # The points checked would join the solve (as a `Trim` of the design's variables does): undo all of this call
+            (n_variables, n_parameters, n_constraints, n_parametric), categories = before
+            del self._variables[n_variables:], self._parameters[n_parameters:]
+            del self._constraints[n_constraints:], self._parametric_constraints[n_parametric:]
+            for key in list(self.variables_categorized):
+                if key in categories:
+                    del self.variables_categorized[key][categories[key] :]
+                else:
+                    del self.variables_categorized[key]
+            self._change_problem()
+            raise ValueError(
+                f"Requirement {name!r}: `f(check_over)` adds variables or constraints to the problem, as a `Trim` or "
+                "another implicit analysis of the design's variables does, so the points checked would join the solve. "
+                "Hold the requirement at `at` only, and check the solved design with numbers after the solve, such as "
+                "`asb.Trim(airplane=sol(airplane), op_point=..., mass_props=sol(mass_props), controls=[...])`."
+            )
         is_list = isinstance(enforced, (list, tuple))
         margins = [_get_margin(c) for c in (checked if is_list else [checked])]
+        if scale is not None:
+            for margin in margins:
+                try:
+                    is_fitting = np.broadcast_shapes(np.shape(scale), margin.shape) == margin.shape
+                except ValueError:
+                    is_fitting = False
+                if not is_fitting:
+                    raise ValueError(
+                        f"`scale` has the shape {np.shape(scale)}, which doesn't broadcast to that of the requirement "
+                        f"at the points checked, {margin.shape}: give one number, or an array that fits both."
+                    )
         duals = self.subject_to(enforced, scale=scale, name=name, _stacklevel=2)
         try:
             argument = next(iter(inspect.signature(f).parameters))
@@ -4255,6 +4293,9 @@ class OptiSol:
         self._stats = stats
         self._problem = opti._problem_so_far
         self._requirements = list(opti._requirements)
+        # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
+        options = cast(dict, (opti._engine_settings or {}).get("options") or {})
+        self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
         self._maximize = opti._maximize
         self._has_derivatives = has_derivatives
         self._run_later = run_later
@@ -4782,10 +4823,7 @@ class OptiSol:
             to the limit, both relative to the size of the limit, as in `sensitivity_report()`. Its columns, as
             `report.rows`, `report["margin"]` or `report.to_pandas()`: see `RequirementsReport`.
         """
-        if feasibility_tolerance is None:
-            options = cast(dict, (self.opti._engine_settings or {}).get("options") or {})
-            feasibility_tolerance = options.get("ipopt.constr_viol_tol", 1e-4)
-        tolerance = float(cast(float, feasibility_tolerance))
+        tolerance = float(self._feasibility_tolerance if feasibility_tolerance is None else feasibility_tolerance)
         rows: list[dict[str, Any]] = []
 
         ### The requirements, at the points checked
@@ -4803,11 +4841,15 @@ class OptiSol:
                 scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
                 worst = int(_onp.argmin(scaled))
                 index = _onp.unravel_index(worst, shape)
-                point = {
-                    name: float(_onp.broadcast_to(value, shape)[index])
-                    for name, value in values.items()
-                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape
-                }
+                # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates
+                # of an airplane among the points, are not inputs of a point.
+                point = {}
+                for name, value in values.items():
+                    try:
+                        if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
+                            point[name] = float(_onp.broadcast_to(value, shape)[index])
+                    except (ValueError, TypeError):
+                        pass
                 rows.append(
                     {
                         "name": _name_in_list(r.name, i if len(margins) > 1 else None),

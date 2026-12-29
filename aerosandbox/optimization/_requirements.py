@@ -80,7 +80,9 @@ class RequirementsReport:
       None if there is only one.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
-      where it isn't binding; for an equality, its sign says which way. None for a requirement without variables.
+      where it isn't binding. Written as `left <= right` or `left == right`, it is d(objective) / d(left), which is
+      -d(objective) / d(right): for `x + p == 1`, minus the derivative by the 1. None for a requirement without
+      variables.
     * "location": where it was declared.
 
     Its rows are dictionaries (`report.rows`, or `for row in report`), `report["margin"]` is a column, `print(report)`
