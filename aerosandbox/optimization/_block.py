@@ -74,11 +74,11 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 class _NewestRuns(threading.local):
     """
     The results of the models at the inputs of the current point. The optimizer asks for values, Jacobian and Hessian at
-    one point, one by one. A value call computes what the solve will ask for next, which follows from its Hessian
-    (`exact_hessian`, which a solve sets): with the exact Hessian, the values of a point are mostly followed by its
-    Jacobian and Hessian, so a value call runs with slopes and keeps the sweep. With L-BFGS, whose line searches ask for
-    values at points that they mostly reject, a value call takes the values alone (of a model with `values_alone`), a
-    Jacobian continues that run with slopes, and no run keeps its sweep.
+    one point, one by one. A value call computes what the solve will ask for next, guessed from the last point: it runs
+    with slopes (`eager`) exactly when a Jacobian followed the last value call at its point, as at an accepted step, and
+    else, after a rejected trial of a line search, takes the values alone (of a model with `values_alone`), which a
+    Jacobian continues with slopes. So a line search wastes at most one run with slopes, and accepted steps take no split
+    run, with either Hessian. Sweeps stay for the Hessian with the exact one only (`exact_hessian`, which a solve sets).
 
     One evaluation at a point asks for at most as many inputs as it has calls of blocks (`calls`, which a solve sets). A
     solve keeps the runs of two points, the current one and the one before, to which IPOPT goes back after a rejected
@@ -95,13 +95,17 @@ class _NewestRuns(threading.local):
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
         # Set by a solve, see above: the most inputs kept (None for all, until `forget_runs()`), and its Hessian
         self.calls, self.exact_hessian = None, True
+        self.eager = True  # Whether a Jacobian followed the last value call, see above
 
     def takes_values_alone(self, model) -> bool:
         """Whether a value call takes the values alone, see above."""
-        return not self.exact_hessian and getattr(model, "values_alone", False)
+        return not self.eager and getattr(model, "values_alone", False)
 
-    def at(self, X, n, model, active) -> dict:
-        """The results at these inputs, now the most recently used."""
+    def at(self, X, n, model, active, call: str | None = None) -> dict:
+        """
+        The results at these inputs, now the most recently used. The `call` that asks for them, "values" or "derivatives",
+        tells whether a Jacobian followed a value call (see above): a value call's new results are "unused" until one does.
+        """
         key = (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
         results = self.inputs.pop(key, None)
         if results is None:
@@ -109,8 +113,14 @@ class _NewestRuns(threading.local):
             if self.calls is not None and self.inputs and len(self.inputs) >= self.calls:
                 oldest = next(iter(self.inputs))
                 self.before[oldest] = _without_sweeps(self.inputs.pop(oldest))
+                if self.before[oldest].pop("unused", False):  # No Jacobian followed the values at its point
+                    self.eager = False
                 if len(self.before) > self.calls:
                     del self.before[next(iter(self.before))]
+        if call == "values" and not results:
+            results["unused"] = True
+        elif call == "derivatives" and results.pop("unused", False):
+            self.eager = True
         self.inputs[key] = results
         return results
 
@@ -138,9 +148,9 @@ class _NewestRuns(threading.local):
             results["run"] = tuple(outputs), sweep if self.exact_hessian or needs_sweep else None
         return results["run"]
 
-    def get_tensors(self, X, n, model, active) -> tuple:
+    def get_tensors(self, X, n, model, active, call: str | None = "derivatives") -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
-        results = self.at(X, n, model, active)
+        results = self.at(X, n, model, active, call)
         if "tensors" not in results:
             with np.errstate(all="ignore"):
                 results["tensors"] = model.tensors(X, n, active)
@@ -149,7 +159,7 @@ class _NewestRuns(threading.local):
 
     def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
-        results, key = self.at(X, n, model, active), directions.tobytes()
+        results, key = self.at(X, n, model, active, "derivatives"), directions.tobytes()
         if key not in results:
             with np.errstate(all="ignore"):
                 results[key] = model.jets(X, n, active, directions)
@@ -184,6 +194,7 @@ def forget_runs():
     newest_runs.inputs.clear()
     newest_runs.before.clear()
     newest_runs.with_tensors.clear()
+    newest_runs.eager = True
 
 
 def count_calls(expression: cas.MX) -> int:
@@ -403,15 +414,16 @@ class _Block(cas.Callback):
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
-            values_alone = not self.is_gradient and self.n_directions == 0 and newest_runs.takes_values_alone(model)
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run. Values
             # alone (see `_NewestRuns`) take neither, unless they are known.
             # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
             X = bytes(arg[0])
-            tensors = newest_runs.at(X, *self.key).get("tensors")
+            is_values = not self.is_gradient and self.n_directions == 0
+            tensors = newest_runs.at(X, *self.key, "values" if is_values else "derivatives").get("tensors")
+            values_alone = is_values and newest_runs.takes_values_alone(model)
             if tensors is None and self.key in newest_runs.with_tensors and not values_alone:
-                tensors = newest_runs.get_tensors(X, *self.key)
+                tensors = newest_runs.get_tensors(X, *self.key, call=None)
             rows = []
             if tensors is not None:
                 Y, J, D2, _, *rows = tensors

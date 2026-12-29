@@ -343,8 +343,8 @@ def test_values_then_jacobian(monkeypatch):
     CL = naca2412.get_aero_from_neuralfoil(alpha_deg=x[0] + np.arange(3.0), Re=1e6 * x[1], model_size="xsmall")["CL"]
     values, jacobian = (cas.Function("f", [x], [cas.densify(e)]) for e in (CL, cas.jacobian(CL, x)))
     results = []
-    for exact_hessian in (False, True):
-        monkeypatch.setattr(_block.newest_runs, "exact_hessian", exact_hessian)
+    for eager in (False, True):
+        monkeypatch.setattr(_block.newest_runs, "eager", eager)
         results.append([np.array(f([3.0, 0.5])) for f in (values, jacobian, values)])
         _block.forget_runs()
     assert len(actives) == 2 and actives[0] == () and len(actives[1]) == 2

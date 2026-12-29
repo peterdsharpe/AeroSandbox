@@ -243,6 +243,13 @@ def test_runs_of_one_point(monkeypatch):
     runs.at(b"e", 1, model, (0,))
     assert [key[0] for key in runs.before] == [b"c", b"d"] and [key[0] for key in runs.inputs] == [b"b", b"e"]
 
+    # Value calls run with slopes while a Jacobian follows them at their point
+    _block.forget_runs()
+    monkeypatch.setattr(runs, "calls", 1)
+    for X, call in ((b"a", "values"), (b"a", "derivatives"), (b"b", "values"), (b"c", "values"), (b"c", "derivatives")):
+        runs.at(X, 1, model, (0,), call)
+        assert runs.eager == (X != b"c" or call == "derivatives")  # b's values, without a Jacobian, went at c
+
 
 def test_is_in_optimization():
     """Only inputs with symbols of an `Opti` become blocks: not numbers, nor the user's own graphs."""
