@@ -42,10 +42,12 @@ dependencies = [
     # 0.4.5 has the steps of NeuralFoil's block (`neuralfoil._casadi_block`),
     # which 5.0's block runs; 0.4.8 has a confidence that leads an optimizer
     # out of airfoils whose sides cross, also near the leading edge; 0.4.9
-    # runs the steps faster, with the same results. No upper limit:
+    # runs the steps faster, with the same results, and 0.4.10 encodes and
+    # decodes 1.2x faster, so that 5.0 is as fast as 4.5.0. (At run time 5.0
+    # accepts 0.4.9, whose results are the same.) No upper limit:
     # NeuralFoil keeps the steps' protocol through 0.4.x, and from 0.5 on,
     # 5.0 finds this at run time and uses NeuralFoil's own functions instead.
-    "neuralfoil>=0.4.9",
+    "neuralfoil>=0.4.10",
     "numpy>=2.2.0",  # 2.0 and 2.1 lack np.unstack() or the __module__ of ufuncs, which 5.0 uses
     "pandas>=2.2.2",
     "scipy>=1.15.0",
