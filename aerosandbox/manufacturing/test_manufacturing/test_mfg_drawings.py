@@ -178,6 +178,44 @@ def test_package_pages_and_title_block(tmp_path):
     package.close()
 
 
+def test_design_id_runs_git_once_per_drawing(tmp_path, monkeypatch):
+    """The default design id is the git hash of the folder at each drawing ("-dirty" once a file changed), looked up
+    once per sheet; a package's sheets and a given id run no git."""
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("no git")
+    run = subprocess.run
+    git = lambda *args: run(  # noqa: E731
+        ["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (tmp_path / "a.txt").write_text("a")
+    git("add", "a.txt")
+    git("-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "a")
+    head = git("rev-parse", "--short", "HEAD")
+    runs = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: runs.append(args[0]) or run(args, **kwargs))
+    monkeypatch.chdir(tmp_path)
+    airplane = _v_tail_airplane()
+    package = mfg.DrawingPackage(airplane, design_id="abc123")
+    package.add(mfg.ThreeView())
+    package.save(tmp_path / "package.pdf")
+    package.close()
+    assert runs == []
+    for expected in (head, head + "-dirty"):
+        sheet = mfg.ThreeView().draw(airplane)
+        assert f"DESIGN {expected}" in {t.get_text() for t in sheet.ax.texts}
+        sheet.close()
+        (tmp_path / "a.txt").write_text("b")
+    assert runs == ["git"] * 4  # status and rev-parse, once per sheet
+    sheet = mfg.Sheet()
+    sheet.title_block.design_id = "mine"  # Set before it is drawn: kept
+    sheet._draw_title_block()
+    assert "DESIGN mine" in {t.get_text() for t in sheet.ax.texts}
+    sheet.close()
+
+
 def test_extension_lines_lie_under_the_object():
     """Extension lines start a gap off their points, under every face (zorder >= 1) and outline (10): where one runs
     along the object, as a section's depth does from its lowest point, the object hides it."""

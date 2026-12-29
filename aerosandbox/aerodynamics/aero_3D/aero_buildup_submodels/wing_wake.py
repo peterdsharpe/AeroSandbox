@@ -1,3 +1,5 @@
+from itertools import accumulate
+
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
@@ -12,6 +14,27 @@ def tall(array):
 
 def wide(array):
     return np.reshape(array, (1, -1))
+
+
+def velocity_influences(pairs: list[tuple["WingWake", "WingWake"]]) -> list[list]:
+    """
+    `a.velocity_influence(b)` for each pair (a, b) of wings, from one call of `calculate_induced_velocity_horseshoe()`
+    with the points and vortices of all pairs, entry by entry: in an optimization, the cores of all are one block,
+    which costs as much to call as one for each pair.
+    """
+    arguments = [a._horseshoe_arguments(b) for a, b in pairs]
+    shapes = [(np.length(a.centers), np.length(b.left)) for a, b in pairs]
+    joined = {
+        key: np.concatenate([np.ravel(np.broadcast_to(args[key], shape)) for args, shape in zip(arguments, shapes)])
+        for key in arguments[0]
+    }
+    velocities = calculate_induced_velocity_horseshoe(**joined, vortex_core_radius=1e-8)
+    ends = list(accumulate(rows * columns for rows, columns in shapes))
+    return [
+        [a.averaging @ np.reshape(velocity[end - rows * columns : end], (rows, columns)) @ b.distribution
+         for velocity in velocities]
+        for (a, b), (rows, columns), end in zip(pairs, shapes, ends)
+    ]
 
 
 def interpolation_matrix(x, nodes):
@@ -162,8 +185,12 @@ class WingWake:
         -------
         A list with a matrix M [1/m] for each of the x, y, and z components (in geometry axes), with the strips of
         this wing as rows, and those of the other wing as columns. The velocity, averaged over the quarter-chord line
-        of each section, is `M @ circulation_other`.
+        of each section, is `M @ circulation_other`. For several pairs of wings, see `velocity_influences()`.
         """
+        return velocity_influences([(self, other)])[0]
+
+    def _horseshoe_arguments(self, other: "WingWake") -> dict:
+        """The arguments of `calculate_induced_velocity_horseshoe()` for `velocity_influence()`."""
         # In a real wing, the bound vorticity is spread over the chord. So, as in `LiftingLine`, another wing that passes
         # close to it sees a line vortex with a core of about a quarter of the chord.
         bound_core_radius = (
@@ -177,18 +204,15 @@ class WingWake:
                 [bound_core_radius, np.inf * np.ones((np.length(self.chords), 1))],
                 axis=1,
             )
-        velocities = calculate_induced_velocity_horseshoe(
-            *[tall(self.centers[:, i]) for i in range(3)],
-            *[wide(other.left[:, i]) for i in range(3)],
-            *[wide(other.right[:, i]) for i in range(3)],
-            vortex_core_radius=1e-8,
+        fields = dict(zip(["x_field", "y_field", "z_field"], [tall(self.centers[:, i]) for i in range(3)]))
+        lefts = dict(zip(["x_left", "y_left", "z_left"], [wide(other.left[:, i]) for i in range(3)]))
+        rights = dict(zip(["x_right", "y_right", "z_right"], [wide(other.right[:, i]) for i in range(3)]))
+        return dict(
+            **fields, **lefts, **rights,
             # As in `LiftingLine`, for trailing vortices that pass close to another wing
             trailing_vortex_core_radius=0.01 * other.mean_width,
             bound_solid_core_radius=bound_core_radius,
         )
-        return [
-            self.averaging @ velocity @ other.distribution for velocity in velocities
-        ]
 
     def drag_influence(self, other: "WingWake"):
         """
