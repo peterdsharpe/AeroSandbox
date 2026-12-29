@@ -327,8 +327,9 @@ def test_values_alone():
 
 def test_values_then_jacobian(monkeypatch):
     """
-    With L-BFGS, values take a run without slopes, and the Jacobian at the same point continues it. With the exact
-    Hessian, values take a run with slopes, which the Jacobian reuses. Both give the same numbers.
+    Without `eager` runs (after a rejected trial, see `_NewestRuns`), values take a run without slopes, and the Jacobian
+    at the same point continues it. With them, values take a run with slopes, which the Jacobian reuses. Both give the
+    same numbers.
     """
     actives, run = [], _neuralfoil_block._NeuralFoil.run
 

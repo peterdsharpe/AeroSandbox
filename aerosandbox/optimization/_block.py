@@ -74,11 +74,15 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 class _NewestRuns(threading.local):
     """
     The results of the models at the inputs of the current point. The optimizer asks for values, Jacobian and Hessian at
-    one point, one by one. A value call computes what the solve will ask for next, guessed from the last point: it runs
-    with slopes (`eager`) exactly when a Jacobian followed the last value call at its point, as at an accepted step, and
-    else, after a rejected trial of a line search, takes the values alone (of a model with `values_alone`), which a
-    Jacobian continues with slopes. So a line search wastes at most one run with slopes, and accepted steps take no split
-    run, with either Hessian. Sweeps stay for the Hessian with the exact one only (`exact_hessian`, which a solve sets).
+    one point, one by one. A value call computes what the solve will ask for next, guessed from the last points: while
+    `eager`, it runs with slopes, else it takes the values alone (of a model with `values_alone`), which a Jacobian
+    continues with slopes. A value call marks the new results "unused". A derivative call (a Jacobian, a Hessian, or a
+    block with directions) at marked results sets `eager` and clears the marks of all inputs; results that leave the
+    newest `calls` inputs (below) still marked, which no derivative followed, clear `eager`. So, with either Hessian,
+    accepted steps take no split run, except the first after a rejected trial. A line search's trials after the first
+    rejected one take values alone, but for the inputs that come before the first trial's leave the newest `calls`: none
+    where the problem has as many calls as distinct inputs at a point, else up to the difference (Feather: 31, of 180
+    calls and 149 inputs). Sweeps stay for the Hessian with the exact one only (`exact_hessian`, which a solve sets).
 
     One evaluation at a point asks for at most as many inputs as it has calls of blocks (`calls`, which a solve sets). A
     solve keeps the runs of two points, the current one and the one before, to which IPOPT goes back after a rejected
@@ -121,6 +125,8 @@ class _NewestRuns(threading.local):
             results["unused"] = True
         elif call == "derivatives" and results.pop("unused", False):
             self.eager = True
+            for other in self.inputs.values():
+                other.pop("unused", None)
         self.inputs[key] = results
         return results
 

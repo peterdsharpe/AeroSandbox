@@ -249,6 +249,12 @@ def test_runs_of_one_point(monkeypatch):
     for X, call in ((b"a", "values"), (b"a", "derivatives"), (b"b", "values"), (b"c", "values"), (b"c", "derivatives")):
         runs.at(X, 1, model, (0,), call)
         assert runs.eager == (X != b"c" or call == "derivatives")  # b's values, without a Jacobian, went at c
+    # A Jacobian clears the marks of all inputs: values that another trial left before it do not clear `eager`
+    _block.forget_runs()
+    monkeypatch.setattr(runs, "calls", 2)
+    for X, call in ((b"a", "values"), (b"b", "values"), (b"a", "derivatives"), (b"c", "values")):
+        runs.at(X, 1, model, (0,), call)
+    assert runs.eager
 
 
 def test_is_in_optimization():
