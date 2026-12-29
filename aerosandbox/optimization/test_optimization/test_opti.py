@@ -1137,6 +1137,29 @@ def test_solver_is_kept_between_solves(new_solvers):
     assert opti.solve(verbose=False)(x) == pytest.approx(7)
 
 
+@pytest.mark.parametrize("settings", [{}, {"auto_scale": True, "callback": lambda i: None}])
+def test_what_depends_on_parameters_alone_is_computed_once_for_each_solve(new_solvers, settings):
+    """The solver gets it as more parameters, computed from each solve's own, also with `auto_scale` and a callback."""
+    opti = asb.Opti()
+    p = opti.parameter(1.0)
+    x = opti.variable(init_guess=3.0)
+    opti.subject_to(x >= np.sin(p) * np.cosh(p))
+    opti.minimize(x**2 + np.exp(p) * x)
+    for value in (0.5, 2.0):  # It follows the parameter, and so do the sensitivities.
+        h = onp.sin(value) * onp.cosh(value)
+        sol = opti.solve({p: value}, verbose=False, **settings)
+        assert sol(x) == pytest.approx(h)
+        slope = onp.cos(value) * onp.cosh(value) + onp.sin(value) * onp.sinh(value)
+        assert sol.sensitivity(p) == pytest.approx((2 * h + onp.exp(value)) * slope + onp.exp(value) * h)
+    assert len(new_solvers) == 1
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    for name in ("nlp_f", "nlp_g"):
+        function = engine._solver.get_function(name)
+        steps = {function.instruction_id(k) for k in range(function.n_instructions())}
+        assert not steps & {cas.OP_SIN, cas.OP_COSH, cas.OP_EXP}
+
+
 @pytest.mark.parametrize("initialize_duals", [False, True])
 def test_warm_start(initialize_duals):
     """Starting from a solution should save iterations, and more so if IPOPT starts from its dual variables, too."""
@@ -1606,7 +1629,7 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
         )
 
 
-@pytest.mark.parametrize("where", ["solver", "callback", "black box"])
+@pytest.mark.parametrize("where", ["solver", "callback", "black box", "black box of the parameter alone"])
 def test_ctrl_c_stops_a_sweep(where):
     """With Ctrl-C, Python raises a `KeyboardInterrupt`. It must not count as one failed run of many."""
     opti = asb.Opti()
@@ -1618,6 +1641,10 @@ def test_ctrl_c_stops_a_sweep(where):
         f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(
             x[0]
         )
+        is_solving.append(True)
+    if where == "black box of the parameter alone":  # Computed once per solve, outside IPOPT
+        is_solving = []
+        f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(p)
         is_solving.append(True)
     opti.minimize(f)
     # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
@@ -1640,6 +1667,36 @@ def test_ctrl_c_stops_a_sweep(where):
     finally:
         timer.cancel()
         signal.signal(signal.SIGINT, handler)
+
+
+def test_error_of_a_black_box_of_the_parameters_alone(capfd):
+    """
+    It is computed once per solve, outside IPOPT. If it fails, the solve fails as with a black box of the variables, with
+    the same status, `return_last`'s point, failed starts, and the error printed.
+    """
+    results = []
+    for of_parameter in (False, True):
+        opti = asb.Opti()
+        p = opti.parameter(1.0)
+        x = opti.variable(init_guess=1.0)
+        is_solving = []
+
+        def box(y):
+            if is_solving:
+                raise ValueError("The box failed.")
+            return y
+
+        opti.minimize((x - 2) ** 2 + asb.black_box(box)(p if of_parameter else x))
+        is_solving.append(True)
+        with pytest.raises(RuntimeError) as error:
+            opti.solve(verbose=False)
+        assert (getattr(opti._engine, "_parametric", None) is not None) == of_parameter
+        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        with pytest.raises(RuntimeError) as failed:
+            opti.solve_multistart(n_starts=2, verbose=False)
+        assert "The box failed." in capfd.readouterr().err
+        results.append((type(error.value), str(error.value), sol.stats()["return_status"], sol(x), str(failed.value)))
+    assert results[0] == results[1]
 
 
 def test_ctrl_c_while_reading_the_solution(monkeypatch):

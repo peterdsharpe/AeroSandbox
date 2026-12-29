@@ -32,6 +32,7 @@ import operator
 import os
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from typing import Any, Callable, Sequence
@@ -1571,6 +1572,16 @@ def _get_smf_options() -> dict:
 _FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected"}
 
 
+def _raise_if_interrupted(error: Exception) -> None:
+    """Raise a `KeyboardInterrupt` if Ctrl-C caused this error of CasADi."""
+    # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
+    cause: BaseException = error
+    while cause.__cause__ is not None:
+        cause = cause.__cause__
+    if isinstance(cause, KeyboardInterrupt) or str(error).rstrip().endswith("KeyboardInterrupt"):
+        raise KeyboardInterrupt from None
+
+
 class CasadiEngine(Engine):
     """Solves problems with IPOPT, with derivatives from CasADi."""
 
@@ -1620,6 +1631,16 @@ class CasadiEngine(Engine):
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
         [f] = _get_columns([problem.f])
+        # What depends on the parameters alone, such as the wake of a fixed geometry, is computed once for each solve, not at
+        # each evaluation: the solver gets it as more parameters, after the problem's own (and before `auto_scale`'s). The
+        # steps are the same, and so are values and derivatives.
+        self._parametric: cas.Function | None = None
+        if p.numel():
+            [f, *columns], symbols, parametric = cas.extract_parametric([f, *columns], p)
+            if symbols:
+                self._parametric = cas.Function("parametric", [p], parametric)
+                p = cas.veccat(p, *symbols)
+            g = _join(columns)
         self._scaling = None
         if auto_scale is not None:
             self._scaling = _AutoScale(problem.variables, auto_scale, x, f, columns)
@@ -1719,6 +1740,26 @@ class CasadiEngine(Engine):
                 raise NotImplementedError(message[start:]) from None
             raise
 
+    def _with_parametric(self, p: np.ndarray, for_solver: bool = False) -> np.ndarray:
+        """
+        The solver's parameters (but `auto_scale`'s) from the problem's own: they, and what depends on them alone. If that
+        fails `for_solver`, NaN for those, so that IPOPT stops as where it computes them itself, with the error printed.
+        """
+        if self._parametric is None:
+            return p
+        try:
+            parts = self._parametric.call([cas.DM(p)])
+        except (SystemError, RuntimeError) as error:
+            _raise_if_interrupted(error)
+            if not for_solver:
+                raise
+            traceback.print_exception(error)
+            n = sum(self._parametric.numel_out(i) for i in range(self._parametric.n_out()))
+            return np.concatenate([p, np.full(n, np.nan)])
+        finally:
+            _block.forget_runs()
+        return np.concatenate([p, *(_to_numpy(part).ravel(order="F") for part in parts)])
+
     def solve(self, start: Values, callback=None) -> tuple[Values, dict]:
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
@@ -1743,6 +1784,7 @@ class CasadiEngine(Engine):
                     callback(iteration, self._get_values(results["x"], results["lam_g"], results["lam_x"]))
 
             self._callback.function = on_iteration
+        p = self._with_parametric(p, for_solver=True)
         arguments = {
             "x0": _to_vector(self.problem.variables, start),
             "lam_g0": lam_g0,
@@ -1773,14 +1815,7 @@ class CasadiEngine(Engine):
                     result = solver(**arguments)
                     stats = solver.stats()
         except (SystemError, RuntimeError) as error:
-            # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
-            cause = error
-            while cause.__cause__ is not None:
-                cause = cause.__cause__
-            if isinstance(cause, KeyboardInterrupt) or (
-                str(error).rstrip().endswith("KeyboardInterrupt")
-            ):
-                raise KeyboardInterrupt from None
+            _raise_if_interrupted(error)
             raise
         finally:
             _block.forget_runs()
@@ -1910,7 +1945,8 @@ class CasadiEngine(Engine):
                 if not (x.node in values or x.node.library or u.is_fixed(x.node)):
                     raise u.NoValueYet(u.NO_VALUE_HERE.format(x.node.name))
             x, p = (_to_vector(arrays, values) for arrays in (self.problem.variables, self.problem.parameters))
-            point = [cas.DM(x), cas.DM(np.concatenate([p, np.ones(n_scaling)]))]  # Units and row factors of 1: the problem's own
+            p = np.concatenate([self._with_parametric(p), np.ones(n_scaling)])  # Units and row factors of 1: the problem's own
+            point = [cas.DM(x), cas.DM(p)]
             try:
                 (f, f_entries), (g, g_entries) = gradient.call(point), jacobian.call(point)
             finally:
