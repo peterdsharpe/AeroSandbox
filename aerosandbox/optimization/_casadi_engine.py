@@ -1206,6 +1206,11 @@ def solve_ode(
 
 ##### The engine
 
+# During a solve, the function of the arrays last evaluated together, by the node of the first (and those of all of them and
+# of their inputs, as weak references): asked for again, as in a callback in each iteration, they need no new graph. A solve
+# forgets them when it ends.
+_evaluators = weakref.WeakKeyDictionary()
+
 
 def _get_columns(arrays: Sequence) -> list[cas.MX]:
     _plan_sweeps([x for x in arrays if type(x) is u.Unsolved])
@@ -1635,6 +1640,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            _evaluators.clear()
             runs.calls, runs.exact_hessian = kept
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
@@ -1657,20 +1663,34 @@ class CasadiEngine(Engine):
 
     @staticmethod
     def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:
-        columns = _get_columns(arrays)
-        symbols = cas.symvar(_join(columns))
-        inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
+        nodes = [x.node if type(x) is u.Unsolved else None for x in arrays]
+        in_solve = _block.newest_runs.calls is not None  # Whose runs at the current point a callback reuses
+        key = nodes[0] if in_solve and nodes and None not in nodes else None
+        kept = _evaluators.get(key) if key is not None else None
+        if kept is not None and [ref() for ref in kept[0]] == nodes:
+            _, columns, symbols, refs, function = kept
+            inputs = [ref() for ref in refs]
+        else:
+            columns = _get_columns(arrays)
+            symbols = cas.symvar(_join(columns))
+            inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
+            function = None
         for symbol, node in zip(symbols, inputs):
             if node is None or not (node in values or node.library or u.is_fixed(node)):
                 name = symbol.name() if node is None else node.name
                 raise u.NoValueYet(u.NO_VALUE_HERE.format(name))
-        function = cas.Function("evaluate", symbols, columns)
+        if function is None:
+            function = cas.Function("evaluate", symbols, columns)
+            if key is not None:
+                refs = [weakref.ref(n) for n in inputs]
+                _evaluators[key] = [weakref.ref(n) for n in nodes], columns, symbols, refs, function
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs if node is not None]  # (All, see above)
         results = function.call(points)
-        _block.forget_runs()
+        if not in_solve:
+            _block.forget_runs()
         return [
-            _to_numpy(result).reshape(np.shape(x)).copy()
-            for result, x in zip(results, arrays)
+            _to_numpy(result).reshape(_shape(x if node is None else node)).copy()
+            for result, x, node in zip(results, arrays, nodes)
         ]
 
     @staticmethod

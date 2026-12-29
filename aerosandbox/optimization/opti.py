@@ -621,6 +621,7 @@ class Opti:
         self._problem_so_far = (
             None  # The `Problem`, until the user adds something to it
         )
+        self._wholes = {}  # Its `x`, `g` and others, see `_whole()`
         self._engine = self._engine_settings = (
             None  # Kept, so that solving again does not differentiate again
         )
@@ -1517,6 +1518,19 @@ class Opti:
     def _change_problem(self) -> None:
         self._problem_so_far = self._engine = None
         self._is_solved = False
+        self._wholes = {}
+
+    def _whole(self, name: str, arrays: Callable[[], Sequence]) -> Unsolved | np.ndarray:
+        """
+        Return all elements of some arrays of the problem, one after the other: until the problem changes, arrays of the
+        same node, so that evaluating it again, as a callback does in each iteration, needs no new graph.
+        """
+        if name not in self._wholes:
+            whole = _flatten(arrays())
+            if not is_unsolved(whole):
+                return whole  # NumPy's, which the user may change
+            self._wholes[name] = whole
+        return Unsolved(self._wholes[name].node)  # Its own: `x[0] = 1` or `x.fill(1)` changes only it
 
     @property
     def _problem(self) -> Problem[_Constraint]:
@@ -1544,26 +1558,26 @@ class Opti:
             )
         return self._problem_so_far
 
-    x = property(lambda self: _flatten(self._problem.variables), doc="All variables that the problem depends on, as the solver sees them: scaled.")  # fmt: skip
+    x = property(lambda self: self._whole("x", lambda: self._problem.variables), doc="All variables that the problem depends on, as the solver sees them: scaled.")  # fmt: skip
     p = property(
-        lambda self: _flatten(self._problem.parameters),
+        lambda self: self._whole("p", lambda: self._problem.parameters),
         doc="All parameters that the problem depends on.",
     )
     f = property(lambda self: self._problem.f, doc="What the solver minimizes.")
     g = property(
-        lambda self: _flatten([c.g for c in self._constraints]),
+        lambda self: self._whole("g", lambda: [c.g for c in self._constraints]),
         doc="All constraints: `lbg <= g <= ubg`.",
     )
     lbg = property(
-        lambda self: _flatten([c.lower for c in self._constraints]),
+        lambda self: self._whole("lbg", lambda: [c.lower for c in self._constraints]),
         doc="The lower limits of `g`.",
     )
     ubg = property(
-        lambda self: _flatten([c.upper for c in self._constraints]),
+        lambda self: self._whole("ubg", lambda: [c.upper for c in self._constraints]),
         doc="The upper limits of `g`.",
     )
     lam_g = property(
-        lambda self: _flatten([c.dual for c in self._constraints]),
+        lambda self: self._whole("lam_g", lambda: [c.dual for c in self._constraints]),
         doc="The dual variables of `g`.",
     )
     nx = property(
