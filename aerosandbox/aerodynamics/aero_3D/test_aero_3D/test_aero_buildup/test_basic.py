@@ -4361,3 +4361,31 @@ def test_vee_of_two_wings_is_the_vee_of_one():
         b = asb.AeroBuildup(asb.Airplane(wings=[one], s_ref=1, c_ref=0.5, b_ref=1), op).run()
         for k in ("L", "Y", "D", "l_b", "m_b", "n_b"):
             assert float(a[k]) == pytest.approx(float(b[k]), rel=1e-9, abs=1e-9 * abs(float(b["Y"]))), (half_angle, k)
+
+
+@pytest.mark.parametrize("half_angle", [5.0, 0.03])
+def test_halves_partly_paired_are_a_blend_of_both_ends(half_angle):
+    """
+    Two fins whose roots come apart through the junctions' band (1-2 % of the chord between them) are partly the halves
+    of one wing: the analyses of both states blended (`WingStrips._pair_halves`), so the side force and drag stay
+    between those at the ends of the band. (With the weight in the equations, a V at 5 degrees had 4.5 times the ends'
+    difference more side force, and couple24's fins at 0.03 degrees of splay 4.8 times, contact26's N3.)
+    """
+    import math
+
+    import numpy as onp
+
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+    t = math.tan(math.radians(half_angle))
+    fin = lambda y, dy: asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, y + dy, 1], chord=0.5, airfoil=af)])
+
+    def run(gap):
+        r = asb.AeroBuildup(asb.Airplane(wings=[fin(gap / 2, t), fin(-gap / 2, -t)], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+        return onp.array([float(r["Y"]), float(r["D"])])
+
+    ends = onp.array([run(0.0), run(0.02)])
+    low, high, size = ends.min(axis=0), ends.max(axis=0), onp.abs(ends[1] - ends[0])
+    for gap in (0.007, 0.0075, 0.008, 0.0085, 0.009):
+        value = run(gap)
+        assert onp.all((value >= low - 0.5 * size) & (value <= high + 0.5 * size)), (gap, value, ends)

@@ -451,6 +451,29 @@ def _onset_flow(
     ]
 
 
+def _blended_components(states: list[tuple[Scalar, list]]) -> list:
+    """
+    The wings' components from their analyses in each state of the pairs of halves (`WingStrips.pair_states`), each by
+    its weight c (they add up to 1): every value of each component is the sum of c times that state's.
+    """
+
+    def blend(values: list) -> object:
+        first = values[0]
+        if first is None or isinstance(first, (str, OperatingPoint)) or all(v is first for v in values):
+            return first
+        if isinstance(first, (list, tuple)):
+            return type(first)(blend([v[k] for v in values]) for k in range(len(first)))
+        return sum(c * v for (c, _), v in zip(states, values))
+
+    components = []
+    for parts in zip(*(of_state for _, of_state in states)):
+        component = copy.copy(parts[0])
+        for key in vars(component):
+            setattr(component, key, blend([getattr(part, key) for part in parts]))
+        components.append(component)
+    return components
+
+
 def _sum_induced_drag(
     D: list,
     sectional_loads: list,
@@ -1247,15 +1270,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             component.M_g = component.M_g + as_vectors(M_g)
         return component
 
-    def _get_wing_strips(self, wings: list[Wing]) -> WingStrips | None:
-        """Compute the geometry that `_wings_aerodynamics()` needs."""
+    def _get_wing_strips(self, wings: list[Wing], pair_force: dict | None = None) -> WingStrips | None:
+        """Compute the geometry that `_wings_aerodynamics()` needs; with `pair_force`, in that state of the pairs of halves
+        (`WingStrips.pair_states`). Where a pair is partly the halves of one wing, the strips have `states`: of each state,
+        its weight and its strips."""
         if len(wings) == 0:
             return None
         fuselage_xsecs = [fuselage._stack_xsecs() for fuselage in self.airplane.fuselages]
         # A wing given from tip to tip counts as a wing on both sides, by `_is_wing_on_both_sides`, and the rest as a fin.
         fins = [None if wing.symmetric else self._fins_on_fuselages(wing, fuselage_xsecs) for wing in wings]
         # A half of a wing drawn as two (`WingStrips.pair_totals`, t) counts as a wing on both sides by t, and as a fin by 1 - t
-        halves, junctions = WingStrips.pair_totals(wings) if fuselage_xsecs else ([0.0] * len(wings), [])
+        halves, junctions = WingStrips.pair_totals(wings, pair_force) if fuselage_xsecs else ([0.0] * len(wings), [])
         self._junctions_of_halves = [(wings[i], end, w) for i, end, w in junctions]
         fins = [
             fin if fin is None or are_known_to_be_equal(t, 0.0)
@@ -1267,7 +1292,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             wings,
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],
             ends_outside=[None if fin is None else fin[2] for fin in fins],
+            pair_force=pair_force,
         )
+        if len(strips.pair_states) > 1:
+            # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)
+            natural = self._halves, self._junctions_of_halves
+            strips.states = [(c, self._get_wing_strips(wings, pair_force=state)) for c, state in strips.pair_states]
+            self._halves, self._junctions_of_halves = natural
+            return strips
         # `WingStrips` weighs the end plate of a wing from tip to tip by itself; here, the lift carried over and the sidewash.
         fins = [
             fin if fin is None or wing._has_two_halves() is False
@@ -1480,6 +1512,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         if strips is None:
             strips = self._get_wing_strips(wings)
         strips = cast(WingStrips, strips)  # As there are wings
+        if len(strips.pair_states) > 1:  # A blend of the analyses of each state of the pairs of halves, by its weight
+            return _blended_components([(c, self._wings_aerodynamics(wings, s)) for c, s in strips.states])
         density = op_point.atmosphere.density()
         mach = op_point.mach()
         Re_per_length = op_point.reynolds(1)

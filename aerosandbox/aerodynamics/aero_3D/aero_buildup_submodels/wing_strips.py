@@ -62,8 +62,10 @@ class WingStrips:
     carried_lift_offset: Array
     fin_sidewash: Array
     body_crossflow: Array
+    # Of a pair partly the halves of one wing (`_pair_halves`): each state's weight and the strips in it
+    states: list[tuple[Scalar, "WingStrips | None"]]
 
-    def __init__(self, wings: list[Wing], end_plate_factors: list, ends_outside: list | None = None):
+    def __init__(self, wings: list[Wing], end_plate_factors: list, ends_outside: list | None = None, pair_force: dict | None = None):
         """
         Compute the geometry of the strips.
 
@@ -76,6 +78,8 @@ class WingStrips:
             are not symmetric.
         ends_outside : list, optional
             For each wing, how far its first and last cross-sections lie outside of the fuselages (`AirplaneWake`), or None.
+        pair_force : dict, optional
+            The weights of the ways that pairs of halves meet, in place of their own: one state of `pair_states`.
         """
         wings = [_split_middle_section(wing) for wing in wings]
         wing_properties = [
@@ -233,7 +237,12 @@ class WingStrips:
 
         ### The wake model of all wings: induced drag and influence on each other. See `AirplaneWake`.
         self.counts = [1.0] * len(wings)
-        after_wake = self._pair_halves(wings, wing_properties, strips, end_plate_factors)
+        self.pair_states = [(1.0, {})]  # Set by `_pair_halves`
+        after_wake = self._pair_halves(wings, wing_properties, strips, end_plate_factors, force=pair_force or {})
+        if len(self.pair_states) > 1:  # `AeroBuildup` analyzes the wings in each state instead
+            self.coupling = None  # (And no `wake`)
+            self.needs_all_points = self.is_symmetric = False
+            return
         self.wake = AirplaneWake(
             wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0],
             pairs=after_wake and after_wake[2],
@@ -385,7 +394,7 @@ class WingStrips:
         }
 
     @staticmethod
-    def pair_totals(wings: list[Wing]) -> tuple[list, list]:
+    def pair_totals(wings: list[Wing], force: dict | None = None) -> tuple[list, list]:
         """
         Of each wing, how far it is a half of a wing drawn as two (`_pair_halves`: the sum of its pair weights), from the
         geometry alone, 0 for every wing if no two may pair; and each pair once, as (i, the end of i at the junction, w). For `AeroBuildup`, which treats a wing on one side on a
@@ -402,10 +411,10 @@ class WingStrips:
         probe.other_side = None
         probe.AR_equal = probe.AR_opposite = probe.aerodynamic_center = probe.xg = 0.0
         probe.oswalds_efficiencies = probe.spans_effective = [0.0] * n
-        result = probe._pair_halves(wings, properties, strips, [1.0] * n, totals_only=True)
+        result = probe._pair_halves(wings, properties, strips, [1.0] * n, totals_only=True, force=force or {})
         return ([0.0] * n, []) if result is None else result
 
-    def _pair_halves(self, wings: list[Wing], wing_properties: list[dict], strips: list[dict], end_plate_factors: list, totals_only: bool = False):
+    def _pair_halves(self, wings: list[Wing], wing_properties: list[dict], strips: list[dict], end_plate_factors: list, totals_only: bool = False, force: dict | None = None):
         """
         Two wings on one side each that meet at the plane of symmetry (a wing drawn as a right and a left panel) are the
         halves of one wing, as one drawn from tip to tip: by the C1 weight w of that, the strips of each are paired with
@@ -419,7 +428,17 @@ class WingStrips:
         Sets the properties of the strips, and returns None if no wings may pair, else the weights of each wing's first and
         last ends being a root (for the spacing of its wake's panels, `AirplaneWake`) and the function that sets the
         wake's ratios and spreads once the wake is there.
+
+        A pair that is partly the halves of one wing (0 < w < 1) is a blend of the states that it may be in, not one model
+        with w in its equations: its junction off (two wings, with the weight 1 - the sum of w of the ways that its halves
+        may meet, which add up to at most 1) or each way on (one wing), by w. `pair_states` has each state's weight and
+        its weights of the ways ((i, j, whether i starts at the junction), i < j), which `force` sets (`AeroBuildup`
+        analyzes the wings in each state and blends the results). With w in the equations, the split of the loads into
+        those equal and opposite on both sides, the bridge between the halves (w times the mean of both roots'
+        circulation) and the wake's junction were each a mix of both models: a V of two Wings 1.6 % of the chord apart at
+        its roots had 19 % more side force than both ends of the band, couple24's fins 50 % more (contact26, pair27).
         """
+        force = {} if force is None else force
         n = len(wings)
         one_sided = [not w.symmetric and p["has_two_halves"] is False for w, p in zip(wings, wing_properties)]
         # Symmetric wings whose root may lie away from the plane of symmetry (a winglet drawn as its own wing): such a
@@ -459,6 +478,7 @@ class WingStrips:
             g, c = _root_gap(p["leading_edges"][:, 1], end), p["chords"][end]
             return _smooth_step((4 - g * np.abs(g) / (0.01 * c) ** 2) / 3)
 
+        partial: dict = {}  # Of each pair: its ways that meet partly, with their w
         mean_y = [np.mean(s["aerodynamic_center"][:, 1]) for s in strips]
         sizes = [sl.stop - sl.start for sl in self.slices]
         blocks = [[None] * n for _ in range(n)]
@@ -504,6 +524,11 @@ class WingStrips:
                     (w_1, xi - pi[0], (pj[-1] - xj)[::-1], True),
                     (w_2, pi[-1] - xi, xj - pj[0], False),
                 ):
+                    way = (i, j, flip) if i < j else (j, i, not flip)
+                    if way in force:
+                        w = force[way]
+                    elif i < j and not (_is_zero_here(w) or _is_zero_here(1 - w)) and len(x) == len(nodes):
+                        partial.setdefault((i, j), []).append((way, w))
                     # Only halves with as many strips pair (a structural condition): the k-th strip from the junction of
                     # one with the k-th of the other, whatever their spans. So the pairing is constant, a mirror image's strip
                     # for each strip; interpolation at the mirrored distance would have a kink in the geometry wherever a
@@ -565,12 +590,24 @@ class WingStrips:
                     chained[j] = chained[j] + w
                     links.append((i, j, w, reverse, folds[reverse]))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
+        # The states: of several pairs, every combination, by the product of their weights
+        states: list = [(1.0, {})]
+        for ways in partial.values():
+            off = 1.0
+            for _, w in ways:
+                off = off - w
+            options = [(off, {way: 0.0 for way, _ in ways})] if not _is_zero_here(off) else []
+            options += [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways]
+            states = [(c * c_way, {**state, **of_way}) for c, state in states for c_way, of_way in options]
+        self.pair_states = states
         # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
         # links meet at the fin from both ends) pair nothing, also where these weights are tensors or variables
         if all(_is_zero_here(t) for t in total):
             return None
         if totals_only:
             return total, junctions
+        if len(states) > 1:
+            return None
         for i in range(n):
             # Each wing's own block (the mirror images of a symmetric wing's strips)
             identity = (np.eye(self.n_strips)[self.mirror] if self.other_side is None else self.other_side)[self.slices[i], self.slices[i]]

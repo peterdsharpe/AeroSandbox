@@ -1344,6 +1344,9 @@ def _junctions(
     for i, j, w, reverse in chains or []:  # Two symmetric wings tip to tip (`WingStrips._pair_halves`) also touch
         if reverse:
             weights[i][j] = weights[j][i] = union([weights[i][j], w])
+    for (i, j), w in (half_pairs or {}).items():  # The halves of a wing drawn as two are joined where they meet, by w
+        if panels[i].bridge_row is None and panels[j].bridge_row is None and not are_known_to_be_equal(weights[i][j], 1.0):
+            weights[i][j] = weights[j][i] = union([weights[i][j], w])
     # Over chains of touching wings: after n - 1 rounds, every chain is in
     for _ in range(n - 1):
         weights = [
