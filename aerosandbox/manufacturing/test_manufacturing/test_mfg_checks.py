@@ -198,6 +198,31 @@ def test_check_jig_tabs_beside_a_thick_trailing_edge():
     assert list(mfg.check(airplane)) == []
 
 
+def test_check_measures_a_sliver_in_a_tab_strip_it_has_no_tab_of():
+    """
+    The guide's glider on naca2412 at a 0.08 m root: the aileron's rib at the tip, a 0.5 mm^2 sliver between the hinge's
+    bevel and the trailing edge's strip, ends ahead of the tab at x/c 0.8, so it has none there, though it lies wholly
+    in that tab's strip, below the mean line. It is measured against the film as it is (the check raised: nothing was
+    left of it without the tab).
+    """
+    pytest.importorskip("manifold3d")
+    foil, chord = asb.Airfoil("naca2412"), 0.08
+    flat = mfg.Stock("balsa strip 1.5 x 6 mm", "strip", density=160, thickness=1.5e-3, width=6e-3, sold_as=0.914, grain="length")
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs([0, 1], BALSA, tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))), mfg.TrailingEdge(flat),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30), mfg.Film(FILM),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chord, twist_deg=2, airfoil=foil,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
+        asb.WingXSec(xyz_le=[0.075 * chord, 0.75, 0.03], chord=0.7 * chord, airfoil=foil),
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    sliver = next(v for v in airplane.volumes if v.name == "Aileron rib 2")
+    assert onp.ptp(onp.asarray(sliver.shape.outline)[:, 0]) < 1e-3
+    assert not [f for f in mfg.check(airplane) if "Aileron rib 2" in f.part]
+
+
 def test_check_reports_a_mesh_that_is_no_manifold(monkeypatch):
     """A mesh that manifold3d can't take (it raises) is a finding that names the part, not an error."""
     pytest.importorskip("manifold3d")
