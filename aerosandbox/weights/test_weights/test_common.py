@@ -419,8 +419,10 @@ _NOT_OBJECTS = {
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "PartsAtScale",
     "Problem",
+    "Scene",  # What a drawing's view shows (manufacturing/outputs/_visibility.py), made again from the parts
     "SectionView",
     "Sheet",
+    "Solid",  # A part's faces in a view, for `Scene`
     "SparSchedule",
     "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
     "ThickenedEdge",  # In an OuterSurface
