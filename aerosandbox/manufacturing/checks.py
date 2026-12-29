@@ -21,7 +21,7 @@ The checks, each a `Finding.check`:
   volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's, and the
   length of stock that a strip, rod or tube takes against a length of it as sold (`mfg.nest()` raises for it); and each
   rib's split at a control surface's hinge against the airplane's wing's `ControlSurface` there, on both sides, and
-  the spars at the hinge, at their ends, against it too.
+  the spars at the hinge, at their ends, against it too, and their thickness between their sections.
 - "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
   circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
@@ -808,7 +808,8 @@ def _splits(structure, wing: "Wing", out: list) -> None:
     of it, on its front face, which leans aft by `bevel_deg` from the hinge's side (see `mfg.ControlSurfaceSplit`).
     With the split's spars, the rib's pieces end at the spars' faces where they lie in the rib instead, and each spar,
     at both its ends, has its face on the gap there: the false spar's aft face at the hinge point, the front spar's
-    front face `gap` aft of it, leaning by the bevel.
+    front face `gap` aft of it, leaning by the bevel; and its thickness in the middle between each two of its sections
+    is its stock's.
     """
     import aerosandbox.numpy as np
     from aerosandbox.geometry.part_shapes import Extrusion
@@ -929,6 +930,18 @@ def _splits(structure, wing: "Wing", out: list) -> None:
             off = face[:, 0] - lean * (face[:, 1] - v_h) - (u_h + (split.gap if moves else 0.0))
             if onp.max(onp.abs(off)) > abs(worst):
                 worst, at_end = float(off[onp.argmax(onp.abs(off))]), j + 1
+        # Its thickness between its sections, normal to the sheet: the aft face's edges' middles from the front face's
+        # plane there (through its edges' middles, along the rulings)
+        thick = []
+        for j in range(sides.shape[1] - 1):
+            middle = (sides[:, j] + sides[:, j + 1]) / 2  # (face, point, xyz)
+            n = onp.cross(middle[0, 1] - middle[0, 0], (sides[:, j + 1] - sides[:, j]).mean(axis=(0, 1)))
+            thick += list(onp.abs((middle[1] - middle[0, 0]) @ n) / onp.linalg.norm(n))
+        off_t = max(thick, key=lambda x: abs(x - volume.shape.thickness), default=volume.shape.thickness) - volume.shape.thickness
+        if abs(off_t) > _SAME:
+            out.append(Finding(name, "sizing model", f"between its sections it is {1e3 * (volume.shape.thickness + off_t):.4f} "
+                                                     f"mm thick, where its stock is {1e3 * volume.shape.thickness:.4f} mm",
+                               1e3 * off_t, "mm"))  # fmt: skip
         if hinge is not None and abs(worst) > _SAME:
             kind = "front face" if moves else "aft face"
             at = f"{1e3 * split.gap:.3f} mm aft of the hinge" if moves else "the hinge point"

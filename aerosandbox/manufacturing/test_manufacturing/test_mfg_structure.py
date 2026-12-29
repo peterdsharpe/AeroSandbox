@@ -186,9 +186,11 @@ def test_structure_aileron_splits_at_its_hinge_over_its_sections():
 
 
 def _crossing(line, origin, normal):
-    """Where a straight line (2, 3) crosses a plane."""
-    s = (origin - line[0]) @ normal / ((line[1] - line[0]) @ normal)
-    return line[0] + s * (line[1] - line[0])
+    """Where a polyline (k, 3), straight between its points, crosses a plane."""
+    d = (line - origin) @ normal
+    j = int(onp.flatnonzero(d[:-1] * d[1:] <= 0)[0])
+    s = d[j] / (d[j] - d[j + 1])
+    return line[j] + s * (line[j + 1] - line[j])
 
 
 def test_structure_hinge_spars_close_the_ribs_ends_at_the_gap():
@@ -229,8 +231,8 @@ def test_structure_hinge_spars_close_the_ribs_ends_at_the_gap():
         n = onp.cross(b - a, c - a)
         n /= onp.linalg.norm(n)
         assert onp.max(onp.abs((faces[0].reshape(-1, 3) - a) @ n)) < 1e-12
-        assert onp.abs((faces[1].reshape(-1, 3) - a) @ n) == pytest.approx([t] * 4, abs=1e-12)
-        for k, f in enumerate((f0, f1)):
+        assert onp.abs((faces[1].reshape(-1, 3) - a) @ n) == pytest.approx([t] * faces[1, ..., 0].size, abs=1e-12)
+        for k, f in ((0, f0), (-1, f1)):
             st = build.station(f)
             uv = st.to_plane(faces[:, k])  # (face, point, (u, v))
             lower, xc = st.side("lower")
@@ -258,6 +260,31 @@ def test_structure_hinge_spars_close_the_ribs_ends_at_the_gap():
             else:
                 assert onp.max(outline[:, 0]) == pytest.approx(onp.min(points[:, 0]), abs=1e-9)
     assert swept  # The fit of the faces to the thickness was needed
+
+
+def test_structure_hinge_spars_have_sections_where_their_bay_twists():
+    """Swept 60 degrees, twisted -8, tapered 0.4: within the bay, the spars get sections, each one's faces exact
+    (`_spar_faces()`), until their straight pieces lie within 0.25 um of the faces between them. So their long edges
+    stay inside the wing (they reached 98 um out of it without sections), and the mesh's volume is the flat pattern's,
+    to 1e-3 (0.7% less without sections, at 30 degrees of sweep)."""
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]
+    wing = _wing(asb.Airfoil("naca2412"), sweep_deg=60, chords=(0.2, 0.08), twist_deg=-8, surfaces=surfaces)
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.Film(FILM), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=BALSA),
+    ])  # fmt: skip
+    groups = {g.name: g.parts for g in structure._parts_in(wing)}
+    spars = [v for parts in groups.values() for v in parts if v.group == "hinge_spar"]
+    assert len(spars) >= 2
+    for spar in spars:
+        faces = spar.shape._sides()  # (face, station, point, xyz)
+        assert faces.shape[1] > 2, spar.name
+        edges = onp.concatenate([onp.linspace(faces[:, j], faces[:, j + 1], 21) for j in range(faces.shape[1] - 1)])
+        assert onp.max(wing.signed_distance(edges.reshape(-1, 3))) < 1e-9, spar.name  # Inside, or on the tip's plane
+        points, triangles = spar.shape.mesh()
+        a, b, c = (points[triangles[:, k]] for k in range(3))
+        volume = abs(onp.sum(a * onp.cross(b, c)) / 6)
+        assert volume == pytest.approx(spar.shape.volume(), rel=1e-3), spar.name
 
 
 @pytest.mark.parametrize("span", [0.5, 1.0])

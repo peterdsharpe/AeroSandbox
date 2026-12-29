@@ -49,6 +49,9 @@ _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a r
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _SLICE_TOLERANCE = 1e-9  # [m] A piece's centers are fitted to its slanted slices when a refit moves none by more
 _SLICE_ROUNDS = 10  # The most rounds of that fit (each contracts by about size / (length cos^2): 0.03 to 0.05)
+_SPAR_TOLERANCE = 2.5e-7  # [m] A spar at a hinge has sections until its straight pieces depart from its faces by no
+# more than this (judged: a quarter of the 0.001 mm by which `mfg.check()` measures its thickness, so that the two faces'
+# departures stay within that)
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 _HOLE_POINTS = 32  # Points of a round hole's polygon, which contains the circle
 _PLANK_ALLOWANCE = 2e-3  # [m] Planks of a cover are this much narrower than their sheets: 1 mm at each edge, for the
@@ -324,10 +327,14 @@ class ControlSurfaceSplit(AeroSandboxObject):
     aft face at the hinge point; on the surface's side its front spar ("Aileron front spar 2", in the surface's group),
     its front face where the moving ribs started, leaning with the bevel. Each is a `FormedSheet` per bay of the wing,
     its grain along the span, its ends in the bay's end planes, as the edge stock's are; in a plane at an angle to it
-    (sweep, a twisted bay), its faces are its thickness / cos apart, so that it is as thick as its stock. The ribs end
-    at the spar's face where it lies between their faces, so they are shorter by its thickness. A spar longer or wider
-    than its stock's sheets comes in pieces along the span, as a shear web does ("... piece 1"). Their kind is
-    "hinge_spar".
+    (sweep, a twisted bay), its faces are its thickness / cos apart, so that it is as thick as its stock. Where its
+    faces are not straight along the span (a twisted bay, a swept hinge), it has sections within the bay, as many as
+    keep its straight pieces within 0.25 um of its faces, on the covers' insides, and its thickness in the middle
+    between two sections within 0.001 mm of its stock's, which `mfg.check()` measures (across its mesh's triangles, up
+    to 0.4% less on a bay swept 30 degrees and twisted 4). The ribs end at the spar's face where it lies between their faces, so
+    they are shorter by its thickness, and any other rib it meets (one just past the split's end) is cut where it lies
+    in it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
+    piece 1"). Their kind is "hinge_spar".
 
     Parameters
     ----------
@@ -683,17 +690,16 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tup
     return list(zip(found[:-1], found[1:]))
 
 
-def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", grain_deg: float, faces=None) -> list[tuple]:
+def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple]:
     """
     A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
     by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
     here equal in span, their number in closed form: ceil(edges / (limit - ends)), with the bay's edges and ends
     across the grain and the sheet's usable width `limit`, so a sheet only just wider across the grain than the ends
     (a 12 mm sheet at 45 degrees) gives many narrow pieces, but never more than that; one piece, the whole, if even its
-    ends are wider than that (the cut files say so). So too along the grain, in the sheet's usable length (a spar at
-    a hinge, its grain along the span). Each piece's (sections, normals, faces), its ends between the given ones on
-    the piece's ruled surface (and its `faces` (2, 2, 2, 3), if given, else None), and in planes between theirs, which
-    its neighbor shares.
+    ends are wider than that (the cut files say so). So too along the grain, in the sheet's usable length (a web with
+    its grain along the span, a spar at a hinge). Each piece's (sections, normals), its ends between the given ones on
+    the piece's ruled surface, and in planes between theirs, which its neighbor shares.
     """
     from aerosandbox.geometry.part_shapes import FormedSheet
 
@@ -702,9 +708,7 @@ def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", gra
         ends = (1 - s) * sections[0] + s * sections[1]
         planes = (1 - s[:, 0]) * normals[0] + s[:, 0] * normals[1]
         planes /= onp.linalg.norm(planes, axis=1, keepdims=True)
-        sides = None if faces is None else (1 - s[:, None]) * faces[:, 0] + s[:, None] * faces[:, 1]  # (m + 1, 2, 2, 3)
-        return [(ends[k : k + 2], planes[k : k + 2], None if sides is None else sides[k : k + 2].transpose(1, 0, 2, 3))
-                for k in range(m)]  # fmt: skip
+        return [(ends[k : k + 2], planes[k : k + 2]) for k in range(m)]
 
     # Across (and along) the grain, in its flat pattern (station, point): each end's extent, its height's, and each
     # edge's along the span; a piece of 1 / m of the span is at most ends + edges / m wide (long)
@@ -1171,7 +1175,7 @@ class _Build:
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 pieces = _web_pieces(onp.array(sections), onp.array(normals), web.stock, web.grain_deg)
-                for p, (piece, ends, _) in enumerate(pieces):
+                for p, (piece, ends) in enumerate(pieces):
                     shape = FormedSheet(piece, _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=ends)
                     self._web_shapes.append(shape)
                     name = f"shear web {w + 1}.{j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else "")
@@ -1295,8 +1299,8 @@ class _Build:
                     (moving[found[0].name] if found else groups.setdefault(name + " stock", [])).append(volume)
 
     def _hinge_spars(self, groups, moving):
-        """Each split's spars at its hinge (`ControlSurfaceSplit`), one per bay of each of its panels, in pieces that fit
-        their sheets (`_web_pieces()`)."""
+        """Each split's spars at its hinge (`ControlSurfaceSplit`), per bay of each of its panels: in pieces that fit
+        their sheets (by `_web_pieces()`'s count, even in span), each with the sections that `_spar_sections()` needs."""
         from aerosandbox.geometry.part_shapes import FormedSheet
 
         bays = self._bays()
@@ -1304,33 +1308,62 @@ class _Build:
             spar = split.spar
             if spar is None:
                 continue
+            t = _size(spar, "thickness")
             for a, b, hinge in panels:
                 j = int(onp.argmin(onp.abs(bays - a)))  # Its bay's number, as its skins' and edge stock's
-                stations = [self.station(f) for f in (a, b)]
-                normals = onp.array([st.normal for st in stations])
+                normals = onp.array([self.station(f).normal for f in (a, b)])
                 for moves, name in ((False, "false spar"), (True, "front spar")):
-                    faces = self._spar_faces(stations, split, hinge, moves, _size(spar, "thickness"))
-                    pieces = _web_pieces(faces.mean(axis=0), normals, spar, 0.0, faces)
-                    for p, (piece, ends, sides) in enumerate(pieces):
-                        shape = FormedSheet(piece, _size(spar, "thickness"), normals=ends, faces=sides)
+                    count = len(_web_pieces(self._spar_faces([a, b], split, hinge, moves, t).mean(axis=0), normals, spar, 0.0))
+                    ends = onp.linspace(a, b, count + 1)
+                    for p in range(count):
+                        fractions, faces = self._spar_sections(ends[p], ends[p + 1], split, hinge, moves, t)
+                        shape = FormedSheet(faces.mean(axis=0), t, normals=[self.station(f).normal for f in fractions], faces=faces)
                         self._stock_shapes.setdefault((id(split), moves), []).append(shape)
                         volume = self.Volume(
-                            name=f"{split.name} {name} {j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else ""),
+                            name=f"{split.name} {name} {j + 1}" + (f" piece {p + 1}" if count > 1 else ""),
                             shape=shape, stock=spar, group="hinge_spar",
                         )  # fmt: skip
                         (moving[split.name] if moves else groups.setdefault("false spars", [])).append(volume)
 
-    def _spar_faces(self, stations, split: ControlSurfaceSplit, hinge: float, moves: bool, t: float) -> onp.ndarray:
+    def _spar_sections(self, a: float, b: float, split: ControlSurfaceSplit, hinge: float, moves: bool, t: float):
         """
-        The faces (front, aft) of a split's spar over a bay, at its two stations, each from the covers' inside on the
-        lower side to the upper's (2, 2, 2, 3): the false spar's (not `moves`) aft face square to the chord at the hinge
-        point, the front spar's front face on the line where the moving ribs start (`gap` aft of it, leaning by the
-        bevel). Its other face lies parallel, the sheet's thickness t from it normal to the sheet: in the station's plane,
-        t / |m . n| from it, with m the face's normal in the plane and n the sheet's (as `FormedSheet` offsets its
-        faces); as n depends on the faces, a fixed point, settled to `_SLICE_TOLERANCE`.
+        The span fractions of a spar piece's sections from `a` to `b`, and its faces there (`_spar_faces()`): a section
+        in the middle of each stretch whose straight pieces depart from the faces there (each face's long edges, where
+        they cross that station's plane) by more than `_SPAR_TOLERANCE`, until none does. So a twisted or swept bay's
+        spar follows the covers' insides and keeps its thickness between its sections, to that tolerance (the
+        departure falls as 1 / sections^2).
+        """
+        fractions = [a, b]
+        while True:
+            middles = [(f + g) / 2 for f, g in zip(fractions[:-1], fractions[1:]) if g - f > 2 * _SAME_FRACTION]
+            trial = sorted([*fractions, *middles])
+            faces = self._spar_faces(trial, split, hinge, moves, t)
+            kept = list(fractions)
+            for k in range(1, len(trial) - 1):
+                if trial[k] not in middles:
+                    continue
+                st = self.station(trial[k])
+                before, here, after = faces[:, k - 1], faces[:, k], faces[:, k + 1]  # (face, point, xyz)
+                s = ((st.origin - before) @ st.normal) / ((after - before) @ st.normal)
+                if onp.max(onp.linalg.norm(before + s[..., None] * (after - before) - here, axis=-1)) > _SPAR_TOLERANCE:
+                    kept.append(trial[k])
+            if len(kept) == len(fractions):
+                return fractions, self._spar_faces(fractions, split, hinge, moves, t)
+            fractions = sorted(kept)
+
+    def _spar_faces(self, fractions, split: ControlSurfaceSplit, hinge: float, moves: bool, t: float) -> onp.ndarray:
+        """
+        The faces (front, aft) of a split's spar at the sections of these span fractions, each from the covers' inside
+        on the lower side to the upper's (2, k, 2, 3): the false spar's (not `moves`) aft face square to the chord at the
+        hinge point, the front spar's front face on the line where the moving ribs start (`gap` aft of it, leaning by the
+        bevel). Its other face lies parallel, the sheet's thickness t from it normal to the sheet: in the station's
+        plane, t / |m . n| from it, with m the face's normal in the plane and n the sheet's, from its mid-surface's edge
+        and rulings (as `FormedSheet` offsets its faces); as n depends on the faces, a fixed point, settled to
+        `_SLICE_TOLERANCE`.
         """
         import shapely
 
+        stations = [self.station(f) for f in fractions]
         lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1) if moves else 0.0
         lines = []  # Per station: the face on the gap, as (its u at the hinge's height, that height)
         for st in stations:
@@ -1347,7 +1380,7 @@ class _Build:
                 raise ValueError(f"The spar at the hinge of '{split.name}' does not fit in the section at {st.span_fraction}.")
             return st.to_3d(found[[onp.argmin(found[:, 1]), onp.argmax(found[:, 1])]])
 
-        apart = [t * onp.hypot(1.0, lean)] * 2  # Along u, at the hinge's height, as if the plane cut it square
+        apart = [t * onp.hypot(1.0, lean)] * len(stations)  # Along u, at the hinge's height, as if the plane cut it square
         faces = None
         for _ in range(_SLICE_ROUNDS):
             new = []
@@ -1360,9 +1393,9 @@ class _Build:
                 return new
             faces = new
             middle = faces.mean(axis=0)  # The mid-surface, as `FormedSheet` offsets it: n from its edge and rulings
-            ruling = (middle[1] - middle[0]).mean(axis=0)
+            rulings = onp.gradient(middle, axis=0).mean(axis=1)
             for k, st in enumerate(stations):
-                n = onp.cross(middle[k, 1] - middle[k, 0], ruling)
+                n = onp.cross(middle[k, 1] - middle[k, 0], rulings[k])
                 apart[k] = t / abs(st.direction_3d(m) @ n / onp.linalg.norm(n)) * onp.hypot(1.0, lean)
         raise RuntimeError(
             f"The spar at the hinge of '{split.name}' on '{self.wing.name}' did not settle to {_SLICE_TOLERANCE:g} m in "
@@ -1473,8 +1506,16 @@ class _Build:
                         hole = shapely.Point(u, sum(extent) / 2).buffer(item.lightening_hole_size * (extent[1] - extent[0]) / 2, quad_segs=_HOLE_POINTS // 4)
                         if body.contains(hole):
                             body = body.difference(hole)
-                pieces = [("", p, False) for p in _pieces(body)]
                 found = self._split_at(f)
+                for split in self.splits:  # A spar it meets past its split's end (or of another split) cuts it too
+                    for moves in (False, True):
+                        if found is not None and split is found[0]:
+                            break
+                        lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1) * moves
+                        along = onp.array([lean, 1.0]) / onp.hypot(lean, 1.0) * _GROW  # Along its faces, through the rib
+                        for p in inside((id(split), moves)):
+                            body = body.difference(shapely.MultiPoint(onp.concatenate([p, p + along, p - along])).convex_hull)
+                pieces = [("", p, False) for p in _pieces(body)]
                 if found is not None:
                     spars = [inside((id(found[0]), moves)) for moves in (False, True)]
                     pieces = [x for _, p, _ in pieces for x in self._hinge_cut(st, p, *found, spars)]
@@ -1580,7 +1621,10 @@ class _Build:
         """
         A rib's piece, cut at the hinge: [(label, piece, moves)]. With the split's spars (`spars`: the false spar's and
         the front spar's points between the rib's faces, `_in_rib()`), the fixed part ends at the false spar's front
-        face and the moving part starts at the front spar's aft face, where they lie in the rib.
+        face and the moving part starts at the front spar's aft face, where they lie in the rib: each cut is a straight
+        line through the spar's farthest point there, so where the spar meets the rib at an angle that varies across
+        its depth (a twisted or tapered bay), the rib touches it at that point and leaves a wedge-shaped gap elsewhere
+        (5 to 19 um on the test wings), never an overlap.
         """
         import shapely
 

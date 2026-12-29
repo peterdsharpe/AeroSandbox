@@ -489,6 +489,48 @@ def test_check_passes_hinge_spars(case):
     assert list(mfg.check(airplane)) == []
 
 
+def test_check_measures_a_twisted_hinge_spar_s_thickness(monkeypatch):
+    """Swept 30 degrees, twisted -4: the spars have sections within the bay, which keep them their stock's thickness
+    between them (no findings); built without (a tolerance of 1 m), `mfg.check()` finds each thinner there."""
+    from aerosandbox.manufacturing import wing_structure
+
+    make = lambda: _glider(items=_with_hinge_spars(bevel_deg=30), airfoil=asb.Airfoil("naca2412"), sweep_deg=30,
+                           twist_deg=-4, chords=(0.2, 0.12))  # fmt: skip
+    airplane = make()
+    assert all(v.shape.sections.shape[0] > 2 for v in airplane.volumes if v.group == "hinge_spar")
+    assert list(mfg.check(airplane)) == []
+    monkeypatch.setattr(wing_structure, "_SPAR_TOLERANCE", 1.0)
+    found = [f for f in mfg.check(make()) if "thick" in f.what]
+    assert {f.part for f in found} == {"Aileron false spar 1", "Aileron front spar 1"}
+    assert all(f.amount < -1e-3 for f in found), found
+
+
+def test_check_a_rib_just_past_a_split_s_end_is_cut_by_its_spars():
+    """An aileron on the outer panel only, and a rib 0.5 mm inboard of its end, into which both spars' ends reach: the
+    spars cut it where they lie in it (it overlapped both by 0.243 mm), so nothing overlaps."""
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.72)]
+
+    def make(stations):
+        structure = mfg.WingStructure(items=[
+            mfg.Ribs(stations, BALSA), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=BALSA),
+        ])  # fmt: skip
+        wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=asb.Airfoil("naca2412")),
+            asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.18, airfoil=asb.Airfoil("naca2412"), control_surfaces=surfaces),
+            asb.WingXSec(xyz_le=[0, 0.5, 0], chord=0.13, twist_deg=-3, airfoil=asb.Airfoil("naca2412")),
+        ])  # fmt: skip
+        return structure, wing
+
+    f1 = float(_Build(*make([0, 1]))._bays()[1])
+    _, wing = make([0.0, 0.3, f1 - 0.5e-3 / 0.5, 0.8, 1.0])
+    airplane = asb.Airplane(parts=[wing])
+    assert {v.name for v in airplane.volumes if v.name.startswith("rib 3")} >= {"rib 3 piece 1", "rib 3 piece 3"}
+    assert list(mfg.check(airplane)) == []
+
+
 def test_check_finds_a_hinge_spar_moved_by_0_05_mm(monkeypatch):
     """Both spars at the hinge built 0.05 mm aft of their places (the ribs cut to them): each found at its face on the
     gap, by 0.05 mm, and nothing else."""
