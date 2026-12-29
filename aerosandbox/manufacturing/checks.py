@@ -20,7 +20,8 @@ The checks, each a `Finding.check`:
 - "sizing model": each wing's faceted B-rep (CadQuery) at its cross-sections against `wing.section_at()`, and its
   volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's, and the
   length of stock that a strip, rod or tube takes against a length of it as sold (`mfg.nest()` raises for it); and each
-  rib's split at a control surface's hinge against the airplane's wing's `ControlSurface` there, on both sides.
+  rib's split at a control surface's hinge against the airplane's wing's `ControlSurface` there, on both sides, and
+  the spars at the hinge, at their ends, against it too, and their thickness between their sections.
 - "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
   circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
@@ -51,7 +52,7 @@ _SAME = 1e-6  # Sizes closer than this [m] (0.001 mm) are the same (judged: roun
 _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged: OCC's adaptive integration)
 _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contacts (judged: float32 rounding of the meshes)
 _CHUNK = 2000  # Points per call of a signed distance, to bound its memory
-_STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar")
+_STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar", "hinge_spar")
 _COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 
 CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing")
@@ -805,11 +806,15 @@ def _splits(structure, wing: "Wing", out: list) -> None:
     Each rib's split at a control surface's hinge, against that `ControlSurface` of the wing at the structure's place,
     on both sides: the aftmost fixed piece of the rib ends at the hinge point, and each moving piece starts `gap` aft
     of it, on its front face, which leans aft by `bevel_deg` from the hinge's side (see `mfg.ControlSurfaceSplit`).
+    With the split's spars, the rib's pieces end at the spars' faces where they lie in the rib instead, and each spar,
+    at both its ends, has its face on the gap there: the false spar's aft face at the hinge point, the front spar's
+    front face `gap` aft of it, leaning by the bevel; and its thickness in the middle between each two of its sections
+    is its stock's.
     """
     import aerosandbox.numpy as np
     from aerosandbox.geometry.part_shapes import Extrusion
     from aerosandbox.manufacturing.outputs.cad import _names
-    from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
+    from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit, _between
 
     splits = [item for item in structure.items if isinstance(item, ControlSurfaceSplit)]
     if not splits:
@@ -818,17 +823,27 @@ def _splits(structure, wing: "Wing", out: list) -> None:
     xyz_le = onp.array([onp.asarray(np.asarray(x.xyz_le), dtype=float) for x in wing.xsecs])
     airfoil_xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]
     ribs: dict[tuple, list] = {}  # The pieces of each rib, by its plane
+    spars = []  # The spars at the hinges, not their mirror images
     for volume, name in zip(volumes, _names(volumes)):
-        axes = onp.asarray(volume._axes, dtype=float)
+        axes = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)  # None: not moved
         if volume.group == "rib" and isinstance(volume.shape, Extrusion) and onp.linalg.det(axes) > 0:
             key = tuple(onp.round(onp.concatenate([onp.asarray(volume._xyz, dtype=float), axes.ravel()]), 9))
             ribs.setdefault(key, []).append((volume, name))
+        if volume.group == "hinge_spar" and onp.linalg.det(axes) > 0:
+            spars.append((volume, name))
+
+    def panel(middle, normal) -> int:
+        """The panel of the wing that a point lies in, by the planes of its cross-sections (of this normal)."""
+        return int(onp.clip(onp.max(onp.flatnonzero((xyz_le - middle) @ normal <= 1e-12), initial=0), 0, len(wing.xsecs) - 2))
+
+    def hinge_of(split, k):
+        return next((float(cs.hinge_point) for cs in wing.xsecs[k].control_surfaces if cs.name == split.name), None)
+
     for pieces in ribs.values():
         first = pieces[0][0]
         origin, axes = onp.asarray(first._xyz, dtype=float), onp.asarray(first._axes, dtype=float)
         normal = -axes[:, 2]  # The rib's axes are its section's (u, v, -normal)
-        height = (xyz_le - origin) @ normal
-        k = int(onp.clip(onp.max(onp.flatnonzero(height <= 1e-12), initial=0), 0, len(wing.xsecs) - 2))
+        k = panel(origin, normal)
         try:
             polygon, frame = wing.section_at(plane=(origin, normal))
         except ValueError:
@@ -839,7 +854,7 @@ def _splits(structure, wing: "Wing", out: list) -> None:
         chord = float(onp.ptp(points[:, 0]))
         xc = airfoil_xc if len(airfoil_xc) == len(points) else (points[:, 0] - points[:, 0].min()) / chord
         for split in splits:
-            hinge = next((float(cs.hinge_point) for cs in wing.xsecs[k].control_surfaces if cs.name == split.name), None)
+            hinge = hinge_of(split, k)
             moving = [(v, n) for v, n in pieces if n.startswith(f"{split.name} rib")]
             fixed = [(v, n) for v, n in pieces if not n.startswith(f"{split.name} rib")]
             if hinge is None:
@@ -849,25 +864,90 @@ def _splits(structure, wing: "Wing", out: list) -> None:
                 continue
             u_h, v_h = _hinge_point(uv, xc, hinge, split.hinge)
             where = f"the hinge of '{split.name}' at x/c = {hinge:.4f}"
+            lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1)
+            # Where the split's spars lie in the rib, in its (u, v): the false spar's, the front spar's
+            half = float(first.shape.thickness) / 2
+            inside = [
+                [((_between([v.mesh()], origin, normal, half) - origin) @ axes)[:, :2] for v, n in spars
+                 if n.startswith(f"{split.name} {kind}")]
+                for kind in ("false spar", "front spar")
+            ]  # fmt: skip
+            inside = [[p for p in found if len(p)] for found in inside]
+            end, where_end = u_h, where
+            if inside[0]:  # As `WingStructure` cuts it: at the least u of the false spar in the rib
+                end = min(float(onp.min(p[:, 0])) for p in inside[0])
+                where_end = f"the front face of the false spar of '{split.name}'"
+            start, where_start = u_h + split.gap, f"{where} and its gap of {1e3 * split.gap:.3f} mm"
+            if inside[1]:  # At the front spar's aft face in the rib, its line leaning by the bevel
+                start = max(float(onp.max(p[:, 0] - lean * (p[:, 1] - v_h))) for p in inside[1])
+                where_start = f"the aft face of the front spar of '{split.name}'"
             if fixed:
                 ends = [float(onp.max(onp.asarray(v.shape.outline, dtype=float)[:, 0])) for v, _ in fixed]
-                aft = max(ends) - u_h
+                aft = max(ends) - end
                 if abs(aft) > _SAME:
                     out.append(Finding(fixed[int(onp.argmax(ends))][1], "sizing model",
-                                       f"it ends {1e3 * abs(aft):.3f} mm {'aft' if aft > 0 else 'ahead'} of {where}",
+                                       f"it ends {1e3 * abs(aft):.3f} mm {'aft' if aft > 0 else 'ahead'} of {where_end}",
                                        1e3 * aft, "mm"))  # fmt: skip
-            lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1)
             for volume, name in moving:
                 outline = onp.asarray(volume.shape.outline, dtype=float)
                 # Where its front face, a line leaning by the bevel, crosses the hinge's height: the least of each point's
                 # u moved along that line to that height (points aft of the face give more)
-                start = float(onp.min(outline[:, 0] - lean * (outline[:, 1] - v_h)))
-                ahead = u_h + split.gap - start
+                ahead = start - float(onp.min(outline[:, 0] - lean * (outline[:, 1] - v_h)))
                 if abs(ahead) > _SAME:
                     out.append(Finding(name, "sizing model",
                                        f"it moves with '{split.name}', and starts {1e3 * abs(ahead):.3f} mm "
-                                       f"{'ahead' if ahead > 0 else 'aft'} of {where} and its gap of "
-                                       f"{1e3 * split.gap:.3f} mm", 1e3 * ahead, "mm"))  # fmt: skip
+                                       f"{'ahead' if ahead > 0 else 'aft'} of {where_start}", 1e3 * ahead, "mm"))  # fmt: skip
+    for volume, name in spars:  # Each spar's face on the gap, at its ends
+        split = next((s for s in splits if name.startswith(f"{s.name} ")), None)
+        if split is None:
+            continue
+        moves = name.startswith(f"{split.name} front spar")
+        turn = onp.eye(3) if volume._axes is None else onp.asarray(volume._axes, dtype=float)
+        sides = onp.asarray(volume.shape._sides(), dtype=float) @ turn.T  # (face, station, point, xyz)
+        sides = sides if volume._xyz is None else onp.asarray(volume._xyz, dtype=float) + sides
+        planes = onp.asarray(volume.shape.normals, dtype=float) @ turn.T
+        lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1) if moves else 0.0
+        worst, hinge, at_end = 0.0, None, 0  # Its face's largest distance from where it should be, at either end
+        for j in range(sides.shape[1]):
+            origin = sides[:, j].mean(axis=(0, 1))
+            normal = planes[j] / onp.linalg.norm(planes[j])
+            try:
+                polygon, frame = wing.section_at(plane=(origin, normal))
+            except ValueError:
+                continue  # Outside the wing: the check of the skin says so
+            f_origin, f_axes = _pose_axes(frame)
+            points = onp.asarray(polygon.coordinates, dtype=float)
+            uv = points[:, [0, 1]]
+            chord = float(onp.ptp(points[:, 0]))
+            xc = airfoil_xc if len(airfoil_xc) == len(points) else (points[:, 0] - points[:, 0].min()) / chord
+            hinge = hinge_of(split, panel(sides.mean(axis=(0, 1, 2)), normal))  # The panel its middle lies in
+            if hinge is None:
+                out.append(Finding(name, "sizing model", f"it lies at the hinge of '{split.name}', which the wing "
+                                                         f"'{wing.name}' has not here", 0.0, "mm"))  # fmt: skip
+                break
+            u_h, v_h = _hinge_point(uv, xc, hinge, split.hinge)
+            face = ((sides[1 if not moves else 0, j] - f_origin) @ f_axes)[:, [0, 2]]  # On the gap: aft, or front
+            off = face[:, 0] - lean * (face[:, 1] - v_h) - (u_h + (split.gap if moves else 0.0))
+            if onp.max(onp.abs(off)) > abs(worst):
+                worst, at_end = float(off[onp.argmax(onp.abs(off))]), j + 1
+        # Its thickness between its sections, normal to the sheet: the aft face's edges' middles from the front face's
+        # plane there (through its edges' middles, along the rulings)
+        thick = []
+        for j in range(sides.shape[1] - 1):
+            middle = (sides[:, j] + sides[:, j + 1]) / 2  # (face, point, xyz)
+            n = onp.cross(middle[0, 1] - middle[0, 0], (sides[:, j + 1] - sides[:, j]).mean(axis=(0, 1)))
+            thick += list(onp.abs((middle[1] - middle[0, 0]) @ n) / onp.linalg.norm(n))
+        off_t = max(thick, key=lambda x: abs(x - volume.shape.thickness), default=volume.shape.thickness) - volume.shape.thickness
+        if abs(off_t) > _SAME:
+            out.append(Finding(name, "sizing model", f"between its sections it is {1e3 * (volume.shape.thickness + off_t):.4f} "
+                                                     f"mm thick, where its stock is {1e3 * volume.shape.thickness:.4f} mm",
+                               1e3 * off_t, "mm"))  # fmt: skip
+        if hinge is not None and abs(worst) > _SAME:
+            kind = "front face" if moves else "aft face"
+            at = f"{1e3 * split.gap:.3f} mm aft of the hinge" if moves else "the hinge point"
+            out.append(Finding(name, "sizing model",
+                               f"its {kind} lies {1e3 * abs(worst):.3f} mm {'aft' if worst > 0 else 'ahead'} of {at} of "
+                               f"'{split.name}' at x/c = {hinge:.4f}, at its end {at_end}", 1e3 * worst, "mm"))  # fmt: skip
 
 
 ##### A structure built for a wing the airplane no longer has

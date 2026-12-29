@@ -454,6 +454,102 @@ def test_check_wrong_split():
         assert _of(findings, "structure's wing") == []  # The same shape
 
 
+def _with_hinge_spars(**split):
+    return [
+        mfg.Ribs(stations=onp.linspace(0, 1, 5), stock=BALSA, tabs=mfg.JigTabs(datum_z=-0.03, x_over_c=(0.2, 0.8))),
+        mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON)]), mfg.ShearWeb(THIN), mfg.Skin(THIN, chord=(0, 0.3)),
+        mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit(split.pop("name", "Aileron"), gap=1e-3, spar=BALSA, **split),
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", ["hexagon", "swept, tapered, twisted", "V-tail with a ruddervator"])
+def test_check_passes_hinge_spars(case):
+    """The spars at a hinge (`ControlSurfaceSplit(spar=)`), with the ribs' jig tabs: no findings, on a swept, tapered,
+    twisted wing too, and on a V-tail whose ruddervator hinges on its upper side."""
+    if case == "hexagon":
+        airplane = _glider(items=_with_hinge_spars(bevel_deg=30))
+    elif case == "swept, tapered, twisted":
+        airplane = _glider(items=_with_hinge_spars(bevel_deg=30), airfoil=asb.Airfoil("naca2412"), sweep_deg=10,
+                           twist_deg=-2, chords=(0.2, 0.14))  # fmt: skip
+    else:
+        foil = asb.Airfoil("naca0012")
+        structure = mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Ruddervator", gap=1e-3, bevel_deg=20, hinge="upper", spar=BALSA),
+        ])  # fmt: skip
+        tail = asb.Wing(name="V-tail", symmetric=True, parts=[structure], xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.16, airfoil=foil,
+                         control_surfaces=[asb.ControlSurface("Ruddervator", symmetric=False, hinge_point=0.7)]),
+            asb.WingXSec(xyz_le=[0.05, 0.25 * onp.cos(onp.radians(35)), 0.25 * onp.sin(onp.radians(35))], chord=0.11,
+                         airfoil=foil),
+        ])  # fmt: skip
+        airplane = asb.Airplane(name="V-tail", parts=[tail])
+    assert {v.group for v in airplane.volumes} >= {"hinge_spar", "rib"}
+    assert list(mfg.check(airplane)) == []
+
+
+def test_check_measures_a_twisted_hinge_spar_s_thickness(monkeypatch):
+    """Swept 30 degrees, twisted -4: the spars have sections within the bay, which keep them their stock's thickness
+    between them (no findings); built without (a tolerance of 1 m), `mfg.check()` finds each thinner there."""
+    from aerosandbox.manufacturing import wing_structure
+
+    make = lambda: _glider(items=_with_hinge_spars(bevel_deg=30), airfoil=asb.Airfoil("naca2412"), sweep_deg=30,
+                           twist_deg=-4, chords=(0.2, 0.12))  # fmt: skip
+    airplane = make()
+    assert all(v.shape.sections.shape[0] > 2 for v in airplane.volumes if v.group == "hinge_spar")
+    assert list(mfg.check(airplane)) == []
+    monkeypatch.setattr(wing_structure, "_SPAR_TOLERANCE", 1.0)
+    found = [f for f in mfg.check(make()) if "thick" in f.what]
+    assert {f.part for f in found} == {"Aileron false spar 1", "Aileron front spar 1"}
+    assert all(f.amount < -1e-3 for f in found), found
+
+
+def test_check_finds_a_rib_reaching_into_a_split_s_span():
+    """An aileron on the outer panel only, and a rib 0.5 mm inboard of its end, which reaches 0.3 mm into the aileron's
+    span: it is not cut (it would jam the aileron), so `mfg.check()` finds both spars' ends in it, 0.243 mm deep, in
+    both halves; nothing else."""
+    pytest.importorskip("manifold3d")  # Which measures the overlaps
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.72)]
+
+    def make(stations):
+        structure = mfg.WingStructure(items=[
+            mfg.Ribs(stations, BALSA), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+            mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=BALSA),
+        ])  # fmt: skip
+        wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=asb.Airfoil("naca2412")),
+            asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.18, airfoil=asb.Airfoil("naca2412"), control_surfaces=surfaces),
+            asb.WingXSec(xyz_le=[0, 0.5, 0], chord=0.13, twist_deg=-3, airfoil=asb.Airfoil("naca2412")),
+        ])  # fmt: skip
+        return structure, wing
+
+    f1 = float(_Build(*make([0, 1]))._bays()[1])
+    _, wing = make([0.0, 0.3, f1 - 0.5e-3 / 0.5, 0.8, 1.0])
+    airplane = asb.Airplane(parts=[wing])
+    found = mfg.check(airplane)
+    assert sorted(f.part for f in found) == [
+        "Aileron false spar 2 (mirror) / rib 3 (mirror)", "Aileron false spar 2 / rib 3",
+        "rib 3 (mirror) / Aileron front spar 2 (mirror)", "rib 3 / Aileron front spar 2",
+    ]  # fmt: skip
+    assert {f.check for f in found} == {"interference"} and all("0.24" in f.what for f in found), found
+
+
+def test_check_finds_a_hinge_spar_moved_by_0_05_mm(monkeypatch):
+    """Both spars at the hinge built 0.05 mm aft of their places (the ribs cut to them): each found at its face on the
+    gap, by 0.05 mm, and nothing else."""
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    faces = _Build._spar_faces
+    monkeypatch.setattr(_Build, "_spar_faces", lambda self, *a: faces(self, *a) + onp.array([5e-5, 0, 0]))
+    found = mfg.check(_glider(items=_with_hinge_spars(bevel_deg=30)))
+    assert [(f.part, f.check) for f in found] == [("Aileron false spar 1", "sizing model"), ("Aileron front spar 1", "sizing model")]
+    assert [f.amount for f in found] == pytest.approx([0.05, 0.05], abs=1e-9)
+    assert "aft face lies 0.050 mm aft of the hinge point of 'Aileron'" in found[0].what
+
+
 def test_check_faceted_brep_against_the_model(monkeypatch):
     """A B-rep of a wing whose root chord is 1% longer: its corners 2 mm off at the trailing edge, and its volume."""
     pytest.importorskip("cadquery")

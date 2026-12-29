@@ -1326,7 +1326,7 @@ class WingPlan:
     """
     The plan of a wing (seen from above, its leading edge up, one half of a symmetric wing): its outline, the ribs of its
     structure (`mfg.WingStructure`) at their stations with their numbers, the spar caps' and spars' center lines, the
-    edge stock, and its control surfaces' hinge lines; dimensioned: its span (of one half), its root and tip chords,
+    edge stock, the spars at a hinge (their middles), and its control surfaces' hinge lines; dimensioned: its span (of one half), its root and tip chords,
     and each rib's station (its leading edge's y from the root, from `Wing.section_at()`), also in a table with each
     station's span fraction and chord. Dimensions are kept as data in `dimensions`.
 
@@ -1391,8 +1391,10 @@ class WingPlan:
                 number = _rib_number(volume.name)
                 if number is not None:
                     numbers.setdefault(number, []).append(view(_faces(volume)[0]))
-            elif group in ("spar_cap", "spar", "leading_edge", "trailing_edge"):
-                path = view(_in_axes(volume, onp.asarray(volume._get_shape().path, dtype=float)))
+            elif group in ("spar_cap", "spar", "leading_edge", "trailing_edge", "hinge_spar"):
+                shape = volume._get_shape()
+                line = shape.sections.mean(axis=1) if group == "hinge_spar" else shape.path  # A sheet's: its middle
+                path = view(_in_axes(volume, onp.asarray(line, dtype=float)))
                 sheet.line(path, color=_INK, lw=_THIN, ls=(0, (8, 2, 1, 2)), zorder=11)
                 room.lines(path)
         top_edge = view(lo)[1]
@@ -1783,7 +1785,11 @@ class SectionView:
         for item in (structure.items if structure is not None else []):
             kind = type(item).__name__
             stock = getattr(item, "stock", None)
-            if hasattr(item, "thickness_at"):  # A spar cap
+            if kind == "ControlSurfaceSplit" and item.spar is not None:  # Its spars at the hinge
+                rows.append([f"spars at the hinge of {item.name}", f"{item.spar.thickness * 1000:.2f}", item.spar.name])
+                dims.append(Dimension(f"spars at the hinge of {item.name}: thickness", round(item.spar.thickness * 1000, 2),
+                                      "mm", "ControlSurfaceSplit.spar.thickness", "section"))
+            elif hasattr(item, "thickness_at"):  # A spar cap
                 for side in (("upper", "lower") if item.side == "both" else (item.side,)):
                     h = item.thickness_at(f)
                     names = ", ".join(layer.stock.name for layer in item._present(f))
