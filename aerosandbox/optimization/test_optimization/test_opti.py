@@ -1137,6 +1137,29 @@ def test_solver_is_kept_between_solves(new_solvers):
     assert opti.solve(verbose=False)(x) == pytest.approx(7)
 
 
+@pytest.mark.parametrize("settings", [{}, {"auto_scale": True, "callback": lambda i: None}])
+def test_what_depends_on_parameters_alone_is_computed_once_for_each_solve(new_solvers, settings):
+    """The solver gets it as more parameters, computed from each solve's own, also with `auto_scale` and a callback."""
+    opti = asb.Opti()
+    p = opti.parameter(1.0)
+    x = opti.variable(init_guess=3.0)
+    opti.subject_to(x >= np.sin(p) * np.cosh(p))
+    opti.minimize(x**2 + np.exp(p) * x)
+    for value in (0.5, 2.0):  # It follows the parameter, and so do the sensitivities.
+        h = onp.sin(value) * onp.cosh(value)
+        sol = opti.solve({p: value}, verbose=False, **settings)
+        assert sol(x) == pytest.approx(h)
+        slope = onp.cos(value) * onp.cosh(value) + onp.sin(value) * onp.sinh(value)
+        assert sol.sensitivity(p) == pytest.approx((2 * h + onp.exp(value)) * slope + onp.exp(value) * h)
+    assert len(new_solvers) == 1
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    for name in ("nlp_f", "nlp_g"):
+        function = engine._solver.get_function(name)
+        steps = {function.instruction_id(k) for k in range(function.n_instructions())}
+        assert not steps & {cas.OP_SIN, cas.OP_COSH, cas.OP_EXP}
+
+
 @pytest.mark.parametrize("initialize_duals", [False, True])
 def test_warm_start(initialize_duals):
     """Starting from a solution should save iterations, and more so if IPOPT starts from its dual variables, too."""
