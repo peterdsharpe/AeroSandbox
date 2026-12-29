@@ -1810,3 +1810,68 @@ def test_batch_of_operating_points_in_opti_and_pytorch():
     slopes = onp.array([get_slopes(a) for a in sol(alpha)])
     assert get_slopes(sol(alpha)) == pytest.approx(slopes, rel=1e-10)
     assert sol(slopes_in_opti) == pytest.approx(onp.diag(slopes), rel=1e-8, abs=1e-12)
+
+
+SCALAR_ANGLE_BATCHES = {  # Batches in which some inputs, such as the angles, are the same for all points
+    "altitude": {"atmosphere": asb.Atmosphere(altitude=np.array([0.0, 2000, 4000, 8000]))},
+    "velocity": {"velocity": np.array([10.0, 15, 20])},
+    "beta": {"beta_deg": np.array([-5.0, 0, 5])},
+    "p": {"p": np.array([-0.3, 0, 0.3])},
+    "q": {"q": np.array([-0.3, 0, 0.3])},
+    "r": {"r": np.array([-0.3, 0, 0.3])},
+    "altitude x velocity": {
+        "velocity": np.array([10.0, 15, 20]),
+        "atmosphere": asb.Atmosphere(altitude=np.array([[0.0], [4000]])),
+    },
+}
+
+
+@pytest.mark.parametrize("batch", SCALAR_ANGLE_BATCHES.values(), ids=SCALAR_ANGLE_BATCHES.keys())
+def test_batch_in_which_some_inputs_are_scalars(batch):
+    """A batch gives the results of single runs also where only some inputs vary, such as only the altitude."""
+    airplane = make_wing_and_tail_airplane()
+    inputs: dict[str, Any] = {"velocity": 15, "alpha_deg": 4, **batch}
+    op_point = asb.OperatingPoint(**inputs)
+    aero = asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+    shape = op_point._batch_shape()
+    for index in onp.ndindex(shape):
+        single = asb.LiftingLine(airplane, op_point[index], spanwise_resolution=2).run()
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert np.shape(aero[key]) == shape
+            assert aero[key][index] == pytest.approx(single[key], rel=1e-12, abs=1e-14)
+
+
+def test_batch_in_which_some_inputs_are_scalars_in_opti():
+    """In an `Opti`, a vector of airspeeds as variables, and a scalar angle of attack as a variable with a batch of altitudes."""
+    airplane = make_wing_and_tail_airplane()
+
+    def analyze(**kwargs):
+        inputs: dict[str, Any] = {"velocity": 15, "alpha_deg": 4, **kwargs}
+        op_point = asb.OperatingPoint(**inputs)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+
+    targets = onp.array([15.0, 25.0, 40.0])  # Lift [N]
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=onp.full(3, 15.0))
+    opti.subject_to(analyze(velocity=velocity)["L"] == targets)
+    sol = opti.solve(verbose=False)
+    assert [analyze(velocity=v)["L"] for v in sol(velocity)] == pytest.approx(targets, rel=1e-8)
+
+    altitudes = onp.array([0.0, 3000, 6000])
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=4.0)
+    CL = analyze(alpha_deg=alpha, atmosphere=asb.Atmosphere(altitude=altitudes))["CL"]
+    opti.subject_to(np.mean(CL) == 0.5)
+    sol = opti.solve(verbose=False)
+    singles = [analyze(alpha_deg=sol(alpha), atmosphere=asb.Atmosphere(altitude=h))["CL"] for h in altitudes]
+    assert sol(CL) == pytest.approx(singles, rel=1e-8)
+    assert np.mean(singles) == pytest.approx(0.5, rel=1e-6)  # To the tolerance of the solver
+
+
+def test_draw_a_batch_of_one():
+    """A batch of one draws as its single point does."""
+    pytest.importorskip("plotly")
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=np.array([4.0]))
+    analysis = asb.LiftingLine(make_wing_and_tail_airplane(), op_point, spanwise_resolution=2)
+    analysis.run()
+    analysis.draw(backend="plotly", show=False, draw_streamlines=False)

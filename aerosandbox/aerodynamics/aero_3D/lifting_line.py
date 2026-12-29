@@ -562,20 +562,29 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             print("Calculating the freestream influence...")
         # For a vector of K operating points, the quantities of the panels get a first axis, of length K
         is_batch = _is_vectorized(self.op_point)
+        op_point = self.op_point
+        if is_batch:  # Every input with the axis of the batch, also those that are the same for all points
+            shape = op_point._batch_shape()
+            op_point = op_point.copy()
+            op_point.atmosphere = self.op_point.atmosphere.copy()
+            for (old, name), (new, _) in zip(
+                self.op_point._inputs(), op_point._inputs()
+            ):
+                setattr(new, name, np.broadcast_to(getattr(old, name), shape))
 
         def at_points(x, n_axes: int = 1):
             """A quantity of the operating point, with axes for the panels (and their x, y, z) after the batch's."""
             return np.reshape(x, np.shape(x) + (1,) * n_axes) if is_batch else x
 
         steady_freestream_direction = (
-            self.op_point.compute_freestream_direction_geometry_axes()
+            op_point.compute_freestream_direction_geometry_axes()
         )  # Direction the wind is GOING TO, in geometry axes coordinates
         steady_freestream_velocity = steady_freestream_direction * at_points(
-            self.op_point._get_airspeed(self.airplane.wings)
+            op_point._get_airspeed(self.airplane.wings)
         )
 
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(
+            op_point.compute_rotation_velocity_geometry_axes(
                 np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
             )
         )
@@ -586,7 +595,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
         # Nx3 (K x N x 3), represents the freestream velocity at each panel collocation point (c)
         velocity_changes_along_half_chord = (
-            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
+            op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
@@ -615,18 +624,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        machs = V_perpendicular / at_points(self.op_point.atmosphere.speed_of_sound())
+        machs = V_perpendicular / at_points(op_point.atmosphere.speed_of_sound())
         Res = np.maximum(  # NeuralFoil takes the logarithm
             V_perpendicular
             * chords
-            / at_points(self.op_point.atmosphere.kinematic_viscosity()),
+            / at_points(op_point.atmosphere.kinematic_viscosity()),
             1,
         )
 
         airfoil_stack = _AirfoilStack(airfoils)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
         section_cos_sweeps = cos_sweeps
-        n_points = len(self.op_point)
+        n_points = len(op_point)
         if is_batch:  # One stack of the sections of all operating points, one point after the other
             airfoil_stack = airfoil_stack.take(
                 np.tile(np.arange(len(airfoils)), n_points)
@@ -913,7 +922,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         # not WIND AXES or BODY AXES.
         Vi_cross_li = np.cross(velocities, vortex_bound_leg, axis=-1)
 
-        density = self.op_point.atmosphere.density()
+        density = op_point.atmosphere.density()
         forces_inviscid_geometry = (
             at_points(density, 2)
             * Vi_cross_li
@@ -926,7 +935,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
         leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
-            op_point=self.op_point,
+            op_point=op_point,
             xyz_ref=self.xyz_ref,
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
@@ -985,7 +994,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
         # In rotation, the air does no work on a section's moment C (see the class's docstring), so its force has
         # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
-        rotation_g = (-self.op_point.p, self.op_point.q, -self.op_point.r)
+        rotation_g = (-op_point.p, op_point.q, -op_point.r)
         couple_powers = sum(
             at_points(w) * moments_pitching_geometry[..., i]
             for i, w in enumerate(rotation_g)
@@ -1291,7 +1300,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             show_kwargs = {}
 
         if c is None:
-            c = self.vortex_strengths
+            c = np.reshape(self.vortex_strengths, -1)  # Also of a batch of one
             colorbar_label = "Vortex Strengths"
 
         if draw_streamlines:
