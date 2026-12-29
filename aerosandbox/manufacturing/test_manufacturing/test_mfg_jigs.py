@@ -75,9 +75,20 @@ def _bottom(polygon, u) -> float:
     return float(cut.bounds[1])
 
 
+def _faces_outside(volume, wing) -> onp.ndarray:
+    """The signed distances from the wing's surface of the points of a placed flat part's outline, on both faces."""
+    t = volume.shape.thickness
+    outline = volume.shape.outline
+    return onp.concatenate([wing.signed_distance(_in_airplane_axes(volume, outline, z)) for z in (-t / 2, t / 2)])
+
+
 def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
+    """
+    On a twisted, tapered wing, and at its dihedral break, each cradle is cut to the lower of its two faces' sections:
+    cut to its mid-plane's, its faces reached up to 0.23 mm into the wing.
+    """
     wing = _wing()
-    stations = [0.1, 0.5, 0.9]
+    stations = [0.1, _break(wing), 0.9]
     jigs = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), "Wing", datum_z=DATUM, cradles_at=stations)
     placed = jigs.airplane.volumes  # One set, for each half in turn: no mirror images
     assert [v.name for v in placed] == ["cradle 1", "cradle 2", "cradle 3"] and {v.group for v in placed} == {"cradle"}
@@ -86,21 +97,18 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
         assert onp.min(points[:, 2]) == pytest.approx(DATUM, abs=1e-9)
         # The lower edge of its lower face stands on the board, the cradle leaning with the dihedral
         assert onp.count_nonzero(onp.abs(points[:, 2] - DATUM) < 1e-9) == 2
-        # Every point of the section's lower side is a point of the cut
-        assert onp.max(_nearest(_lower_side(wing, f), _in_airplane_axes(cradle, cradle.shape.outline))) < 1e-9
+        # Nothing of either face inside the wing (to the sections' straight edges, 0.005 mm); the cut touches it
+        distances = _faces_outside(cradle, wing)
+        assert onp.min(distances) > -5e-6 and onp.min(onp.abs(distances)) < 1e-9
         assert cradle.shape.thickness == PLY.thickness and cradle.stock == PLY
 
-    # With a clearance, the cut lies that far below the surface, normal to it (mitered: its points no nearer)
+    # With a clearance, the cut lies that far below the surface, normal to it in the plate's plane (mitered)
     clearance = 0.5e-3
-    airplane = asb.Airplane(parts=[wing])
-    jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.5], clearance=clearance)
-    lower = jigs.cradles[0].shape.outline[3:-1][::-1]  # The cut, from the leading edge
-    polygon, _ = wing.section_at(0.5)
-    points = onp.asarray(polygon.coordinates, dtype=float)
-    surface = shapely.LineString(points[int(onp.argmin(onp.linalg.norm(points, axis=1))) :])
-    distances = shapely.distance(shapely.points(lower), surface)
-    assert onp.min(distances) == pytest.approx(clearance, rel=1e-9)
-    assert onp.max(distances) < 1.01 * clearance
+    jigs = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), "Wing", datum_z=DATUM, cradles_at=stations,
+                                  clearance=clearance)  # fmt: skip
+    for cradle in jigs.airplane.volumes:
+        distances = _faces_outside(cradle, wing)
+        assert 0.98 * clearance < onp.min(distances) < 1.001 * clearance  # 3D: the surface slopes across the plane
 
 
 def test_jigs_gauges_give_the_angle_in_their_plane_and_their_tolerance():
@@ -302,24 +310,23 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     for volume in (rest, gauge, stand):
         assert volume.stock == PLY and onp.min(volume.mesh()[0][:, 2]) == pytest.approx(DATUM, abs=1e-9)
     # A rest: as a cradle, cut to the lower surface, not notched over the rails (gone with the tabs)
-    assert onp.max(_nearest(_lower_side(wing, 0.6), _in_airplane_axes(rest, rest.shape.outline))) < 1e-9
-    assert len(rest.shape.outline) == len(_lower_side(wing, 0.6)) + 4
-    # The tip stand: in the last bay's middle, its top the lower surface over 30 mm of the chord at 30% (no caps)
+    for volume in (rest, stand):  # Under the wing, touching it
+        distances = _faces_outside(volume, wing)
+        assert onp.min(distances) > -1e-6 and onp.min(onp.abs(distances)) < 1e-9
+    # The tip stand: in the last bay's middle, over 30 mm of the chord at 30% (no caps)
     lower = _lower_side(wing, 0.875)
     origin, axes = _plane(wing, 0.875)
     chord = ((lower[-1] - origin) @ axes[:, 0])
-    top = _in_airplane_axes(stand, stand.shape.outline[2:])  # After its two corners on the board
-    u = (top - origin) @ axes[:, 0]
+    u = (_in_airplane_axes(stand, stand.shape.outline) - origin) @ axes[:, 0]
     assert onp.min(u) == pytest.approx(0.3 * chord - 15e-3, abs=1e-12) and onp.max(u) == pytest.approx(0.3 * chord + 15e-3, abs=1e-12)
-    surface = shapely.LineString(((lower - origin) @ axes)[:, [0, 2]])
-    assert onp.max(shapely.distance(shapely.points(((top - origin) @ axes)[:, [0, 2]]), surface)) < 1e-12
-    # The dihedral gauge: across the joint, at x/c 0.3 of the root, its top the lower surface of both halves
+    # The dihedral gauge: across the joint, at x/c 0.3 of the root, under both halves, symmetric
     points = _in_airplane_axes(gauge, gauge.shape.outline)
     assert onp.ptp(points[:, 0]) < 1e-15
-    top = points[2:]  # After its two corners on the board
-    assert len(top) == 9 and onp.allclose(onp.sort(top[:, 1]), -onp.sort(top[:, 1])[::-1], rtol=0, atol=1e-15)
-    right = top[top[:, 1] >= 0]
-    assert onp.max(onp.abs(wing.signed_distance(right))) < 1e-6  # On the sections: exact at their own points only
+    assert onp.allclose(onp.sort(points[:, 1]), -onp.sort(points[:, 1])[::-1], rtol=0, atol=1e-15)
+    right = gauge.mesh()[0]
+    right = right[right[:, 1] >= 0]
+    distances = wing.signed_distance(right)  # On the sections' straight edges: to 0.005 mm
+    assert onp.min(distances) > -5e-6 and onp.min(onp.abs(distances)) < 5e-6
     assert onp.max(right[:, 1]) == pytest.approx(_plane(wing, 0.25)[0][1], abs=0.01)  # Out to the first rib
     origin, axes = _plane(wing, 0.0)
     uv = ((_lower_side(wing, 0.0) - origin) @ axes)[:, [0, 2]]
@@ -331,6 +338,27 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     if importlib.util.find_spec("manifold3d") is not None:  # Never there with the jigs that build a half
         jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.6], gauges_at=[0], rests_at=[0.6], joining=True)
         assert [f for f in mfg.check(jigs.airplane) if f.check == "interference"] == []
+
+
+def test_jigs_meet_no_part_of_a_twisted_tapered_wing():
+    """
+    On a twisted, tapered wing with a dihedral break, with a D-box, a film, a cap, a web and edge strips, no jig meets
+    a part of the wing beyond the touching tolerance of `mfg.check()` (the jigs on the board with the ribs are not
+    measured against the covers, which go on later). Cradles cut to their mid-plane's section reached 0.23 mm into the
+    covers; the rails' pockets left out a leaning rib's upper face's feet, 0.2 mm into its tabs.
+    """
+    pytest.importorskip("manifold3d")
+    film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
+    wing = _ribbed(stations=(0, 0.25, 0.5, 0.75, 1), items=[
+        mfg.SparCap(0.3, layers=[mfg.Layer(CAP)]), mfg.ShearWeb(BALSA), mfg.Skin(BALSA, chord=(0, 0.3)),
+        mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE), mfg.Film(film),
+    ])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.12, _break(wing), 0.88], gauges_at=[0.5],
+                                  web_squares_at=[0.4], rests_at=[0.65], joining=True, both_halves=True)  # fmt: skip
+    names = {v.name for v in jigs.airplane.volumes}
+    found = mfg.check(asb.Airplane(parts=[wing, *jigs.airplane.parts]))
+    assert [f for f in found if any(name in f.part for name in names)] == []
 
 
 def test_jigs_fit_coupon():
@@ -398,10 +426,8 @@ def test_jigs_rail_pockets_meet_the_tabs():
                 for z in (-BALSA.thickness / 2, BALSA.thickness / 2):
                     base = _in_airplane_axes(rib, [[x, y]], z)[0]
                     for level in (DATUM, DATUM + height):
-                        s = (level - base[2]) / axes[2, 1]
-                        if s >= -1e-9:
-                            points.append((base + s * axes[:, 1])[:2])
-            assert len(points) in (6, 8)  # The lower face's edges on the board, and all four at the rail's top
+                        s = max((level - base[2]) / axes[2, 1], 0.0)  # A face's foot above the board, in the rail
+                        points.append((base + s * axes[:, 1])[:2])
             pocket = next(
                 shapely.Polygon(h) for h in rail.shape.holes if shapely.Polygon(h).contains(shapely.Point(points[0]))
             )

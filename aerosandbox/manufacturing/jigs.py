@@ -157,16 +157,18 @@ def for_structure(
     which hold its shear web; and a fit coupon, to cut first. To join its halves once their tabs are off: rests, which
     hold each half at its lower surface; and a dihedral gauge and tip stands.
 
-    - A cradle at a span fraction is a plate in the plane of the section there (`Wing.section_at()`), cut to the
-      section's lower surface (moved down by `clearance`, mitered), 10 mm longer than the chord at each end, at the
-      leading and trailing edges' heights, and down to the board. A cradle at 0 or 1 lies in the plane half its
-      thickness inside the end's, so that its face is on the end plane. Its faces, half its thickness from that plane,
-      are cut to the same line: where the wing tapers or twists, its surface there differs from the section by the
-      slope of the surface along the span times half the thickness. Cradles go between ribs: one whose plate meets a
-      rib or a gauge is an error.
+    - A cradle at a span fraction is a plate in the plane of the section there (`Wing.section_at()`), cut to the wing's
+      lower surface at the lower of its two faces' sections (in the planes parallel to it, half its thickness each
+      side; moved down by `clearance`, mitered, in its plane), 10 mm longer than the chord at each end, at the leading
+      and trailing edges' heights, and down to the board; and under the stretch of any cross-section between its faces,
+      where the surface kinks (at a dihedral break, lower than at either face): so that it nowhere reaches into the
+      wing where it tapers or twists, or at a break, by more than 0.005 mm (the sections' straight edges between the
+      airfoil's points: 0.0022 mm at the test wing's break). A cradle at 0 or 1 lies in the plane half its thickness
+      inside the end's, so that its face is on the end plane. Cradles go between ribs: one whose plate meets a rib or a gauge is an error.
     - A comb rail (one under each tab of the ribs of `mfg.JigTabs`, front to rear) is a strip of the sheet lying on the
       board along the span, with a pocket through it for each rib's tab: the outline of the tab's sections at the
-      rail's bottom and top faces (the tab leans with the rib's dihedral and twist), grown by `fit / 2` each way, so
+      rail's bottom and top faces, and of the feet of a leaning rib's upper face, which stand between them (the tab
+      leans with the rib's dihedral and twist), grown by `fit / 2` each way, so
       that each rib stands at its station, its place along the chord, and its lean. Its wall round the pockets is 3 mm.
       It comes in pieces that fit the stock's sheet (`sold_as`), butting end to end: each break square to the line
       between two pockets, halfway between them; their names "rail k.j". With `both_halves`, each rail ends on the
@@ -196,8 +198,8 @@ def for_structure(
       wing's axes at the first spar cap's x/c of the root chord (30% without caps), whose top edge is the lower
       surface there (moved down by `clearance`), out to the first rib after the root (or 10% of the span) each side:
       its points at 5 sections each side, each on its section, straight between them: within 0.005 mm of the surface
-      (0.0032 mm on the guide's glider; the surface is curved between the airfoil's points). Its faces differ from the
-      surface by its slope along the chord times half the thickness. Set across the joint, it holds the halves at their dihedral as they are glued. And a tip stand
+      (0.0032 mm on the guide's glider; the surface is curved between the airfoil's points), the lower of its two
+      faces' lines. Set across the joint, it holds the halves at their dihedral as they are glued. And a tip stand
       under each tip: a rest 30 mm long along the chord, centered at the same x/c, in the last rib bay's middle, which
       raises the tip by the dihedral.
 
@@ -385,29 +387,41 @@ def _dihedral_gauge(wing, structure: _Ribs, datum_z, thickness, stock, clearance
     """
     The dihedral gauge: a plate standing on the board across the joint, in the plane x = x0 (at `_joint_xc()` of the
     root's chord), whose top edge is the wing's lower surface there, moved down by `clearance`, out to the first rib
-    after the root (or 10% of the span) on each side: the points at x0 of 5 sections, each on its section's polygon, the
-    other half's their mirror image, straight between them.
+    after the root (or 10% of the span) on each side: below the lines at its faces' x (x0 -+ half its thickness), and at
+    the x of each of the sections' points between them, each through its points at that x of 5 sections, each on its
+    section's polygon, the other half's their mirror image, straight between them.
     """
+    import shapely
+
     from aerosandbox.manufacturing.wing_structure import _offset
 
     origin, axes, lower = _section(wing, 0.0)
     u = _joint_xc(structure) * float(lower[-1, 0])
     x0 = float((origin + u * axes[:, 0] + onp.interp(u, lower[:, 0], lower[:, 1]) * axes[:, 2])[0])
     end = next((f for f in _rib_stations(wing) if f > 1e-9), 0.1)
-    top = []
-    for f in onp.linspace(0.0, end, 5):
-        origin, axes, lower = _section(wing, float(f))
-        xyz = origin + lower[:, :1] * axes[:, 0] + lower[:, 1:] * axes[:, 2]
-        i = int(onp.flatnonzero((xyz[:-1, 0] - x0) * (xyz[1:, 0] - x0) <= 0)[0])
-        s = (x0 - xyz[i, 0]) / (xyz[i + 1, 0] - xyz[i, 0])
-        top.append((xyz[i] + s * (xyz[i + 1] - xyz[i]))[1:])  # (y, z)
-    top = onp.array(top)
-    top = onp.concatenate([top[:0:-1] * [-1, 1], top])  # The other half's, its mirror image
-    if clearance > 0:
-        top = _offset(top, onp.full(len(top) - 1, -clearance), closed=False)  # Down: right of the line, along +y
-    if onp.any(top[:, 1] <= datum_z):
-        raise ValueError(_too_high("dihedral gauge", 0.0))
-    outline = [(top[0, 0], datum_z), (top[-1, 0], datum_z), *top[::-1]]
+    sections = [_section(wing, float(f)) for f in onp.linspace(0.0, end, 5)]
+    body = None
+    # Its faces, and between them the x of each of the sections' points: the lowest of each section is at one of them
+    xs = [x0 - thickness / 2, x0 + thickness / 2]
+    for origin, axes, lower in sections:
+        along = (origin + lower[:, :1] * axes[:, 0] + lower[:, 1:] * axes[:, 2])[:, 0]
+        xs += [float(p) for p in along[onp.abs(along - x0) < thickness / 2]]
+    for x in xs:
+        top = []
+        for origin, axes, lower in sections:
+            xyz = origin + lower[:, :1] * axes[:, 0] + lower[:, 1:] * axes[:, 2]
+            i = int(onp.flatnonzero((xyz[:-1, 0] - x) * (xyz[1:, 0] - x) <= 0)[0])
+            s = (x - xyz[i, 0]) / (xyz[i + 1, 0] - xyz[i, 0])
+            top.append((xyz[i] + s * (xyz[i + 1] - xyz[i]))[1:])  # (y, z)
+        top = onp.array(top)
+        top = onp.concatenate([top[:0:-1] * [-1, 1], top])  # The other half's, its mirror image
+        if clearance > 0:
+            top = _offset(top, onp.full(len(top) - 1, -clearance), closed=False)  # Down: right of the line, along +y
+        if onp.any(top[:, 1] <= datum_z):
+            raise ValueError(_too_high("dihedral gauge", 0.0))
+        under = shapely.Polygon([(top[0, 0], datum_z), (top[-1, 0], datum_z), *top[::-1]])
+        body = under if body is None else body.intersection(under)
+    outline = _rings(max(getattr(body, "geoms", [body]), key=lambda p: p.area))[0]
     axes = onp.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])  # (u, normal, v): along y, -x, up
     return _plate("dihedral gauge", "dihedral_gauge", outline, onp.array([x0, 0.0, 0.0]), axes, stock)
 
@@ -489,32 +503,54 @@ def _fit_coupon(wing, structure: _Ribs, datum_z, stock, fit) -> list:
 def _cradle(wing, f, name, group, others, datum_z, thickness, stock, clearance, rails, chord=None) -> "Volume":
     """
     A plate in the section's plane at `f` (at an end, half its thickness inside), cut to the wing's lower surface (moved
-    down by `clearance`), from 10 mm ahead of the leading edge to 10 mm behind the trailing edge (or over `chord`, (u0,
-    u1) of the section's), down to the board, notched over the rails; one that meets any of `others` raises.
+    down by `clearance`) at the lower of its two faces' sections (in planes parallel to it, seen in its plane), from
+    10 mm ahead of the leading edge to 10 mm behind the trailing edge (or over `chord`, (u0, u1) of the section's), at
+    their heights, down to the board, notched over the rails; one that meets any of `others` raises.
     """
     import shapely
 
-    # At an end, in the plane half its thickness inside the end's, so that its face is on the end plane (as a rib's)
-    origin, axes, lower = _section(wing, f, ((f <= 0) - (f >= 1)) * thickness / 2)
-    _meets(name, f, origin, axes, thickness, others)
-    cut = lower
-    if clearance > 0:
-        from aerosandbox.manufacturing.wing_structure import _offset
+    from aerosandbox.manufacturing.wing_structure import _offset
 
-        cut = _offset(lower, onp.full(len(lower) - 1, -clearance), closed=False)
+    # At an end, in the plane half its thickness inside the end's, so that its face is on the end plane (as a rib's)
+    shift = ((f <= 0) - (f >= 1)) * thickness / 2
+    origin, axes, lower = _section(wing, f, shift)
+    _meets(name, f, origin, axes, thickness, others)
     datum = _datum_line(origin, axes, datum_z, thickness, name)
-    if any(v <= datum(u) for u, v in cut):
-        raise ValueError(_too_high(name, f))
+    below = []  # Under each face's section, and on at its ends' heights
+    for side in (-1, 1):
+        at_end = (f <= 0 and side < 0) or (f >= 1 and side > 0)  # That face is on the end plane: the end's section
+        o, a, face = _section(wing, f) if at_end else _section(wing, f, shift + side * thickness / 2)
+        cut = (((o + face[:, :1] * a[:, 0] + face[:, 1:] * a[:, 2]) - origin) @ axes)[:, [0, 2]]
+        if clearance > 0:
+            cut = _offset(cut, onp.full(len(cut) - 1, -clearance), closed=False)
+        if any(v <= datum(u) for u, v in cut):
+            raise ValueError(_too_high(name, f))
+        below.append(shapely.Polygon([(-_BIG, cut[0, 1]), *cut, (_BIG, cut[-1, 1]), (_BIG, -_BIG), (-_BIG, -_BIG)]))
     if chord is None:
-        u0, u1 = float(onp.min(cut[:, 0])) - _MARGIN, float(onp.max(cut[:, 0])) + _MARGIN
-        outline = [(u0, datum(u0)), (u1, datum(u1)), (u1, cut[-1, 1]), *cut[::-1], (u0, cut[0, 1])]
-    else:  # Over a stretch of the chord: the cut there, exactly
+        u0, u1 = float(onp.min(lower[:, 0])) - _MARGIN - clearance, float(onp.max(lower[:, 0])) + _MARGIN + clearance
+    else:  # Over a stretch of the chord
         u0, u1 = chord
-        line = shapely.LineString(cut).intersection(shapely.box(u0, -_BIG, u1, _BIG))
-        outline = [(u0, datum(u0)), (u1, datum(u1)), *onp.asarray(line.coords)[::-1]]
+    body = shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, _BIG), (u0, _BIG)])
+    body = body.intersection(below[0]).intersection(below[1])
+    # Under a cross-section between its faces, too: there the surface kinks, and may be lower than at either face
+    spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+    for g in (onp.cumsum(spans) / onp.sum(spans))[:-1]:
+        o, a, kink = _section(wing, float(g))
+        xyz = o + kink[:, :1] * a[:, 0] + kink[:, 1:] * a[:, 2]
+        inside = onp.abs((xyz - origin) @ axes[:, 1]) <= thickness / 2
+        if not onp.any(inside):
+            continue
+        uv = ((xyz - origin) @ axes)[:, [0, 2]]
+        if clearance > 0:
+            uv = _offset(uv, onp.full(len(uv) - 1, -clearance), closed=False)
+        for run in onp.split(onp.arange(len(uv)), onp.flatnonzero(onp.diff(inside.astype(int))) + 1):
+            if inside[run[0]] and len(run) > 1:  # Each stretch of it between the faces: nothing above it
+                piece = uv[run]
+                above = shapely.Polygon([*piece, (piece[-1, 0], _BIG), (piece[0, 0], _BIG)])
+                body = body.difference(shapely.make_valid(above))
     if rails:  # Notched over them
-        notched = _clear_of(shapely.Polygon(outline), [], rails, origin, axes, datum_z)
-        outline = _rings(max(getattr(notched, "geoms", [notched]), key=lambda p: p.area))[0]
+        body = _clear_of(body, [], rails, origin, axes, datum_z)
+    outline = _rings(max(getattr(body, "geoms", [body]), key=lambda p: p.area))[0]
     return _plate(name, group, outline, origin, axes, stock)
 
 
@@ -832,8 +868,9 @@ def _board(wing: "Wing", datum_z: float | None) -> float:
 
 
 def _pocket(plate: _Plate, feet, datum_z: float, height: float):
-    """The outline (shapely, in the board's (x, y)) of a tab's sections at the rail's bottom (the board) and top faces:
-    where its side edges (up from its `feet`, on both faces of the rib) cross them."""
+    """The outline (shapely, in the board's (x, y)) of a tab where it passes through the rail: the hull of where its side
+    edges (up from its `feet`, on both faces of the rib) cross the rail's bottom (the board) and top faces, and of the
+    feet of a face that stands above the board (a leaning rib's upper face), which lie between."""
     import shapely
 
     from aerosandbox.manufacturing.wing_structure import _vertical_extent
@@ -846,9 +883,7 @@ def _pocket(plate: _Plate, feet, datum_z: float, height: float):
         for face in (-0.5, 0.5):
             base = o + u * a[:, 0] + face * plate.thickness * a[:, 1]
             for z in (datum_z, datum_z + height):
-                v = (z - base[2]) / a[2, 2]
-                if v < bottom - 1e-9:
-                    continue  # This face's edge stands above the board
+                v = max((z - base[2]) / a[2, 2], bottom)  # Its foot, where this face's edge stands above the board
                 if v > top + 1e-12:
                     raise ValueError(
                         f"A rib's tab at {plate.origin.round(4).tolist()} is shorter than the rail is high "
