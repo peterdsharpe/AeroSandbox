@@ -2993,8 +2993,13 @@ class Opti:
         problem = self._problem
         x = self.x
         rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
-        # One function of the values and the derivatives, as numbers
-        entry_rows, entry_columns, rows_at = _get_engine().jacobian_at(rows, problem.variables)
+        # One function of the values and the derivatives, as numbers: the solver's own, or one kept until the problem changes
+        found = None if self._engine is None else self._engine.own_jacobian_at()
+        if found is None:
+            if "check" not in self._evaluators:
+                self._evaluators["check"] = _get_engine().jacobian_at(rows, problem.variables)
+            found = self._evaluators["check"]
+        entry_rows, entry_columns, rows_at = found
 
         def evaluate_model(point: OptiSol) -> list:
             lower = _flatten([0, *(c.lower for c in problem.constraints)])
