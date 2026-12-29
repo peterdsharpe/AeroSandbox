@@ -394,3 +394,180 @@ def test_sensitivity_report_as_text():
     (row,) = [line for line in text.splitlines() if line.startswith("  load")]
     assert row.split()[1:4] == ["+0.995", "+325", "2"]  # 650 / 653, sum of 1 to 25
     assert "[3 values]" in text
+
+
+def assert_derivatives_match_resolves(opti, of, parameters, **solve_options):
+    """
+    Compares `sol.sensitivity(p, of=y)` with central finite differences of re-solved problems, element by element.
+    """
+    sol = opti.solve(verbose=False, tolerance=1e-12, **solve_options)
+    for parameter in parameters:
+        value = np.atleast_1d(sol(parameter))
+        derivatives = np.reshape(
+            sol.sensitivity(parameter, of=of), (np.size(sol(of)), value.size)
+        )
+        for i in range(value.size):
+            step = np.zeros(value.size)
+            step[i] = 1e-5 * max(abs(value[i]), 1)
+            more, less = (
+                np.ravel(
+                    opti.solve(
+                        {parameter: np.reshape(value + sign * step, np.shape(sol(parameter)))},
+                        verbose=False,
+                        tolerance=1e-12,
+                        **solve_options,
+                    )(of)
+                )
+                for sign in (1, -1)
+            )
+            # To the accuracy of the step
+            error = np.abs(derivatives[:, i] * step[i] - (more - less) / 2)
+            assert np.all(error <= 1e-9 * (np.abs(np.ravel(sol(of))) + 1)), error
+        opti.set_value(parameter, sol(parameter))
+    return sol
+
+
+def test_sensitivity_of_any_result_with_a_tight_inequality():
+    """Rosenbrock's function in a disk, whose edge is tight: the optimal x and y, and a product of them."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    y = opti.variable(init_guess=0)
+    r = opti.parameter(1)
+    a = opti.parameter(1)
+    opti.subject_to(x**2 + y**2 <= r)
+    f = (a - x) ** 2 + 100 * (y - x**2) ** 2
+    opti.minimize(f)
+    sol = assert_derivatives_match_resolves(opti, [x, y, x * y], [r, a])
+
+    assert np.shape(sol.sensitivity(r, of=[x, y, x * y])) == (3,)
+    assert np.shape(sol.sensitivity([r, a], of=[x, y])) == (2, 2)
+    assert np.shape(sol.sensitivity([r, a])) == (2,)
+    # Of the objective, as the dual variables give it
+    assert sol.sensitivity(r, of=f) == pytest.approx(sol.sensitivity(r), rel=1e-6)
+    # Exact in NumPy terms: the same numbers twice
+    assert np.array_equal(
+        sol.sensitivity([r, a], of=[x, y]), sol.sensitivity([r, a], of=[x, y])
+    )
+
+
+def test_sensitivity_of_any_result_with_an_equality():
+    """
+    An equality, and a loose inequality. CasADi's own derivatives of IPOPT's solution take the loose one as tight (0.5
+    instead of 0.3), since its multiplier is not zero; the equations here decide no active set.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    y = opti.variable(init_guess=0)
+    p = opti.parameter(1.5)
+    opti.subject_to([x + 2 * y == p, x <= 10])
+    opti.minimize(x**2 + 3 * y**2 + x * y)
+    sol = assert_derivatives_match_resolves(opti, [x, y], [p])
+    # With x = p - 2 y, the objective is p**2 - 3 p y + 5 y**2, so y = 0.3 p
+    assert sol.sensitivity(p, of=y) == pytest.approx(0.3, rel=1e-8)
+
+
+def test_sensitivity_of_any_result_with_repeated_tight_constraints():
+    """Their duals split the price in no unique way, but the design, and so its derivative, is unique."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    p = opti.parameter(2)
+    opti.subject_to([x >= p, x >= p, 2 * x >= 2 * p])
+    f = x**2
+    opti.minimize(f)
+    sol = opti.solve(verbose=False)
+    assert sol.sensitivity(p, of=x) == pytest.approx(1, rel=1e-6)
+    assert sol.sensitivity_to(f, of=x) == pytest.approx(0, abs=1e-6)
+    with pytest.raises(TypeError):
+        sol.sensitivity(p, False, x)  # ty: ignore[too-many-positional-arguments]  # On purpose: `of` is a keyword
+
+
+@pytest.mark.parametrize("detect_simple_bounds", [False, True])
+def test_sensitivity_of_any_result_simpleac(detect_simple_bounds):
+    """Many tight inequalities, a bound with a parameter, and log-transformed variables."""
+    opti, W_f, p, _ = make_simpleac()
+    W, S, V = (opti._variables[i].array for i in (3, 1, 2))
+    chosen = [p[name] for name in ("W_0", "Range", "V_min", "V_cruise_min", "C_Lmax")]
+    sol = assert_derivatives_match_resolves(
+        opti, [W, S, V, W_f], chosen, detect_simple_bounds=detect_simple_bounds
+    )
+    for parameter in p.values():
+        assert sol.sensitivity(parameter, of=W_f) == pytest.approx(
+            sol.sensitivity(parameter), rel=1e-6, abs=1e-9
+        )
+
+    ### The report, with one column for each result
+    report = sol.sensitivity_report(of={"Fuel weight": W_f, "Wing area": S})
+    assert report["of"] == ["Fuel weight", "Wing area"]
+    for entry in report["parameters"]:
+        parameter = p[entry["parameter"]]
+        # Those of the objective stay as without `of`
+        assert entry["sensitivity"] == sol.sensitivity(parameter)
+        assert entry["normalized"] == sol.sensitivity(parameter, normalized=True)
+        results = entry["of"]
+        assert [results[name]["sensitivity"] for name in report["of"]] == pytest.approx(
+            list(sol.sensitivity(parameter, of=[W_f, S]))
+        )
+        assert results["Wing area"]["normalized"] == pytest.approx(
+            sol.sensitivity(parameter, of=S, normalized=True)
+        )
+    assert report["parameters"][0]["parameter"] == "V_min"
+    text = str(report)
+    assert "Fuel weight" in text and "Wing area" in text
+    assert sol.sensitivity_report(of=[W_f, 2 * S])["of"] == ["W_f", "of[1]"]
+    with pytest.raises(ValueError, match="same name"):
+        sol.sensitivity_report(of=[W_f, W_f])
+
+
+def test_sensitivity_to_an_expression():
+    """
+    `sensitivity_to()` gives what a parameter planted where the expression is used would give, with no change to the
+    model: in the objective and in a constraint at once.
+    """
+
+    def make(planted: bool):
+        opti = asb.Opti()
+        V = opti.variable(init_guess=30)
+        CL = opti.variable(init_guess=1)
+        added = opti.parameter(0) if planted else 0
+        weight = opti.parameter(8000)
+        q = 0.5 * 1.225 * V**2
+        drag = q * 10 * (0.03 + CL**2 / (np.pi * 8 * 0.9))
+        drag_used = drag + added
+        opti.subject_to([q * 10 * CL == weight, CL <= 1.0, drag_used <= 2000])
+        power = drag_used * V
+        opti.minimize(power)
+        return opti, drag, added, power, V, CL
+
+    opti, drag, _, power, V, CL = make(planted=False)
+    sol = opti.solve(verbose=False)
+    planted, drag_planted, added, power_planted, V_planted, _ = make(planted=True)
+    planted_sol = planted.solve(verbose=False)
+
+    assert sol.sensitivity_to(drag) == pytest.approx(
+        planted_sol.sensitivity(added), rel=1e-6
+    )
+    assert sol.sensitivity_to(drag, of=[V, power]) == pytest.approx(
+        planted_sol.sensitivity(added, of=[V_planted, power_planted]), rel=1e-6
+    )
+    # `of` sees the added drag, too
+    assert sol.sensitivity_to(drag, of=drag) == pytest.approx(
+        planted_sol.sensitivity(added, of=drag_planted + added), rel=1e-6, abs=1e-9
+    )
+    assert sol.sensitivity_to(drag, normalized=True) == pytest.approx(
+        sol.sensitivity_to(drag) * sol(drag) / sol(power)
+    )
+    # Against solves with a drag of 1% more or less
+    more, less = (
+        planted.solve({added: s * 0.01 * sol(drag)}, verbose=False, tolerance=1e-12)(power_planted)
+        for s in (1, -1)
+    )
+    assert sol.sensitivity_to(drag, normalized=True) == pytest.approx(
+        (more - less) / 0.02 / sol(power), rel=1e-5
+    )
+
+    with pytest.raises(ValueError, match="not a number"):
+        sol.sensitivity_to(3.0)
+    with pytest.raises(ValueError, match="uses `expression`"):
+        sol.sensitivity_to(V**3)  # Made after the solve
+    with pytest.raises(ValueError, match="same shape"):
+        planted_sol.sensitivity([added, planted.parameter(np.ones(2))])

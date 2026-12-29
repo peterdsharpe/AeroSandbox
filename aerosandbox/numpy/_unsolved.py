@@ -1163,6 +1163,23 @@ def get_inputs(outputs) -> list[Unsolved]:
     return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
 
 
+def with_added(outputs, node: Node, change: "Unsolved") -> list:
+    """
+    Return `outputs` (a list of arrays and numbers) as if `change` had been added to the array of `node` where it was made:
+    every step that uses this node, directly or through others, uses `node + change` instead. The other steps stay.
+    """
+    new = {node: (Unsolved(node) + change).node}
+
+    def swap(x):
+        return new.get(x, x) if type(x) is Node else x
+
+    for step in in_order(outputs):
+        if step.fn is not None and any(i in new for i in step.inputs):
+            args, kwargs = tree(swap, step.args), tree(swap, step.kwargs)
+            new[step] = Node(step.value, step.fn, args, kwargs, inputs=[swap(i) for i in step.inputs])
+    return [Unsolved(swap(x.node)) if type(x) is Unsolved else x for x in outputs]
+
+
 def gradient(f, x):
     """Return the derivatives of the number `f(x)` by `x`, also if `x` or anything in `f` is an unknown."""
     ### Differentiate by an input of its own, and then put `x` in its place
