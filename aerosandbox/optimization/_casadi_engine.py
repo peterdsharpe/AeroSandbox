@@ -222,11 +222,7 @@ def _get_directions(pattern: cas.Sparsity, rows, columns) -> list[int]:
     return directions.tolist()
 
 
-MOVES = set(
-    "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
-    "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
-    "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
-)
+MOVES = u._dispatch.MOVES
 MOVES_AND_JOINS = MOVES | u._dispatch.JOINS
 
 
