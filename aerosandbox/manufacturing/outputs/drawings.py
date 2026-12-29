@@ -28,6 +28,8 @@ import numpy as onp
 from aerosandbox.geometry.common import numbers_only
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from matplotlib.artist import Artist
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
@@ -287,6 +289,28 @@ def _git_hash() -> str:
         return ""
 
 
+class _Pending(str):
+    """A sheet's design id until its git hash is known: "" (no DESIGN field) to whoever reads it before."""
+
+
+def _git_hash_later() -> Callable[[], str]:
+    """
+    `_git_hash()`, started now in a thread, so that a sheet draws while git runs (on a slow disk, as long as the
+    drawing); the function returned waits for its answer.
+    """
+    import threading
+
+    found: list[str] = []
+    thread = threading.Thread(target=lambda: found.append(_git_hash()), daemon=True)
+    thread.start()
+
+    def wait() -> str:
+        thread.join()
+        return found[0] if found else ""
+
+    return wait
+
+
 def _software() -> str:
     """
     The title block's SOFTWARE field: "AeroSandbox 5.0.0", or for a development version (such as 5.0.0.dev0)
@@ -451,8 +475,9 @@ class Sheet:
         self.ax.axis("off")
         self.style = style if style is not None else DrawingStyle()
         units = f"{self.style.unit}, angles in degrees"  # A given `design_id`: no git run
-        self.title_block = (TitleBlock(title=title, scale=scale, units=units) if design_id is None else
-                            TitleBlock(title=title, scale=scale, units=units, design_id=design_id))
+        self._design_id_later = _git_hash_later() if design_id is None else None  # Read when the title block is drawn
+        self.title_block = TitleBlock(title=title, scale=scale, units=units,
+                                      design_id=_Pending() if design_id is None else design_id)
         self._title_block_artists: list[Artist] = []
         self.dimensions: list[Dimension] = []  # What a sheet source dimensioned on it, as data
         self._windows: list[tuple[float, ...]] = []  # A tiled drawing's windows (x0, x1, y0, y1) [mm] on it
@@ -654,6 +679,9 @@ class Sheet:
             artist.remove()
         before = set(self.ax.get_children())
         block = self.title_block
+        if isinstance(block.design_id, _Pending) and self._design_id_later is not None:  # Not set since: the git hash
+            block.design_id = self._design_id_later()
+        self._design_id_later = None
         w, h = block.size
         x0, y0 = self.size[0] - self.margin - w, self.margin
         self.rectangle((x0, y0), (x0 + w, y0 + h), lw=self.lw("outline"))
@@ -785,7 +813,7 @@ class DrawingPackage:
 
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _rc(), PdfPages(path, metadata={"Title": self.name, "Creator": TitleBlock(name=self.name).software}) as pdf:
+        with _rc(), PdfPages(path, metadata={"Title": self.name, "Creator": _software()}) as pdf:
             for i, sheet in enumerate(self.sheets):
                 block = sheet.title_block
                 block.name, block.design_id, block.sheet, block.of = self.name, self.design_id, i + 1, len(self.sheets)
@@ -1098,18 +1126,20 @@ class ThreeView:
 
     def sheets(self, package: DrawingPackage) -> list[Sheet]:
         airplane = package.airplane if self.airplane is None else self.airplane
-        return [self._draw(airplane, self.paper or package.paper, package._style_of(airplane))]
+        return [self._draw(airplane, self.paper or package.paper, package._style_of(airplane), package.design_id)]
 
     def draw(self, airplane: "Airplane | None" = None, paper: str | None = None) -> Sheet:
         """Draw the three-view on a new sheet (landscape `paper`, default "letter") and return it."""
         airplane = self.airplane if airplane is None else airplane
         return self._draw(airplane, paper, (self.style or DrawingStyle()).resolved(airplane))
 
-    def _draw(self, airplane: "Airplane | None", paper: str | None, style: DrawingStyle) -> Sheet:
+    def _draw(self, airplane: "Airplane | None", paper: str | None, style: DrawingStyle,
+              design_id: str | None = None) -> Sheet:
         airplane = self.airplane if airplane is None else airplane
         if airplane is None:
             raise ValueError("Give `ThreeView` the airplane to draw.")
-        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=self.design_id, style=style)
+        design_id = self.design_id if design_id is None else design_id
+        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=design_id, style=style)
         sheet.title_block.name = airplane.name or "Airplane"
         self._style = style
         wings = self._wings = list(airplane.wings)
@@ -1666,7 +1696,7 @@ class _Tiles:
         each sheet with its windows: (shift, window (x0, x1, y0, y1)).
         """
         x0, y0, x1, y1 = self.extent
-        probe = Sheet(self.paper or self.package.paper)
+        probe = Sheet(self.paper or self.package.paper, design_id="")
         left, bottom, right, top = probe.content
         probe.close()
         top -= 2 * _LINE  # For the windows' names
@@ -2578,7 +2608,7 @@ class Notes:
             worst = max(members, key=lambda x: abs(x.amount))
             self.groups.append({"check": check, "kind": kind, "count": len(members), "worst": worst.amount,
                                 "unit": worst.unit, "part": worst.part, "findings": members})
-        probe = Sheet(self.paper or package.paper)
+        probe = Sheet(self.paper or package.paper, design_id="")
         width = int((probe.content[2] - probe.content[0]) / (_CHAR * _TABLE_FONT / _FONT_SIZE)) - 2
         probe.close()
         lines = [f"{i + 1}. {note}" for i, note in enumerate(self.notes)]
