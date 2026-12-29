@@ -222,7 +222,7 @@ def test_runs_of_one_point(monkeypatch):
     assert len(actives) == 2 and len(runs.inputs) == 2
 
     _block.forget_runs()
-    monkeypatch.setattr(runs, "keeps_sweeps", False)
+    monkeypatch.setattr(runs, "exact_hessian", False)
     jacobian([0.3, 1.0])
     assert [results["run"][1] for results in runs.inputs.values()] == [None]
     onp.testing.assert_array_equal(hessian([0.3, 1.0]), expected)

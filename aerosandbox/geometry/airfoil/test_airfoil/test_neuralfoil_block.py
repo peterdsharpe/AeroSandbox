@@ -326,7 +326,10 @@ def test_values_alone():
 
 
 def test_values_then_jacobian(monkeypatch):
-    """In an optimization, values alone take a run without slopes, and the Jacobian at the same point continues it."""
+    """
+    With L-BFGS, values take a run without slopes, and the Jacobian at the same point continues it. With the exact
+    Hessian, values take a run with slopes, which the Jacobian reuses. Both give the same numbers.
+    """
     actives, run = [], _neuralfoil_block._NeuralFoil.run
 
     def counted(self, X, n, active):
@@ -339,11 +342,15 @@ def test_values_then_jacobian(monkeypatch):
     x = opti.variable(2)
     CL = naca2412.get_aero_from_neuralfoil(alpha_deg=x[0] + np.arange(3.0), Re=1e6 * x[1], model_size="xsmall")["CL"]
     values, jacobian = (cas.Function("f", [x], [cas.densify(e)]) for e in (CL, cas.jacobian(CL, x)))
-    expected = values([3.0, 0.5])
-    J = jacobian([3.0, 0.5])
-    assert actives == [()] and np.all(np.isfinite(J))
-    np.testing.assert_array_equal(values([3.0, 0.5]), expected)
-    _block.forget_runs()
+    results = []
+    for exact_hessian in (False, True):
+        monkeypatch.setattr(_block.newest_runs, "exact_hessian", exact_hessian)
+        results.append([np.array(f([3.0, 0.5])) for f in (values, jacobian, values)])
+        _block.forget_runs()
+    assert len(actives) == 2 and actives[0] == () and len(actives[1]) == 2
+    for result, expected in zip(*results):
+        np.testing.assert_array_equal(result, expected)
+    assert np.all(np.isfinite(results[0][1]))
 
 
 def test_pressures_only_where_read(monkeypatch):

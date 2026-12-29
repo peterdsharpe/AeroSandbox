@@ -1551,7 +1551,7 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp = {"x": x, "p": p, "f": f, "g": g}
-        # The runs of blocks that one point needs, and whether they keep their sweeps for the Hessian, see `_block`
+        # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
         self._runs = _block.count_calls(cas.veccat(f, g)), approximation != "limited-memory"
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
@@ -1609,7 +1609,7 @@ class CasadiEngine(Engine):
             arguments.update(lbx=self._bounds.lbx, ubx=self._bounds.ubx, lam_x0=self._bounds.lam_x(duals))
         linear_solver, solver = self.linear_solver, self._solver
         runs = _block.newest_runs
-        kept, (runs.calls, runs.keeps_sweeps) = (runs.calls, runs.keeps_sweeps), self._runs
+        kept, (runs.calls, runs.exact_hessian) = (runs.calls, runs.exact_hessian), self._runs
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             result = solver(**arguments)
@@ -1635,7 +1635,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
-            runs.calls, runs.keeps_sweeps = kept
+            runs.calls, runs.exact_hessian = kept
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
                 self._callback.function = None
