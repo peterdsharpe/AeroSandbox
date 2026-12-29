@@ -195,9 +195,9 @@ def test_tail_in_the_cores(monkeypatch):
 @pytest.mark.usefixtures("no_runs")
 def test_runs_of_one_point(monkeypatch):
     """
-    Values alone take a run without slopes, a Jacobian at the same point one with them, once, and runs keep their sweeps
-    only once a Hessian has asked for one. A solve keeps the inputs of as many calls of blocks as it has, the least
-    recently used going first.
+    A model without `values_alone` runs with slopes for values, too, once for the values, the Jacobian and the Hessian at a
+    point. Without sweeps kept, as in a solve with L-BFGS, a Hessian runs again. A solve keeps the inputs of as many calls
+    of blocks as it has, the least recently used going first.
     """
     actives, run = [], module._SolidCore.run
 
@@ -215,17 +215,18 @@ def test_runs_of_one_point(monkeypatch):
         for e in (factors, cas.jacobian(factors, x), cas.hessian(cas.sum1(factors), x)[0])
     )
     runs = _block.newest_runs
-    values([0.2, 1.0])
-    jacobian([0.2, 1.0])
-    jacobian([0.2, 1.0])
-    assert len(actives) == 2 and actives[0] == () and actives[1]
-    assert [results["run"][1] for results in runs.inputs.values()] == [None]
-    expected = hessian([0.2, 1.0])
-    assert len(actives) == 3 and runs.keeps_sweeps  # A run again, for its sweep, which stays
+    for function in (values, jacobian, hessian, jacobian):
+        function([0.2, 1.0])
+    assert len(actives) == 1 and actives[0]
+    expected = hessian([0.3, 1.0])
+    assert len(actives) == 2 and len(runs.inputs) == 2
+
+    _block.forget_runs()
+    monkeypatch.setattr(runs, "keeps_sweeps", False)
     jacobian([0.3, 1.0])
-    n_runs = len(actives)
-    onp.testing.assert_array_equal(hessian([0.2, 1.0]), expected)
-    assert len(actives) == n_runs and len(runs.inputs) == 2
+    assert [results["run"][1] for results in runs.inputs.values()] == [None]
+    onp.testing.assert_array_equal(hessian([0.3, 1.0]), expected)
+    assert len(actives) == 4
 
     assert _block.count_calls(cas.vertcat(factors, 2 * factors, cas.sin(factors))) == 1
     monkeypatch.setattr(runs, "calls", 2)

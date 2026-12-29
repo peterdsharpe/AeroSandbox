@@ -465,8 +465,6 @@ class _Model:
 class _Run:
     """Values and slopes of a `_Model` at some points, and their Hessians on demand. All in float64."""
 
-    nbytes = 0
-
     def __init__(self, model: _Model, X: np.ndarray, active: list):
         self.model, self.active = model, active
         if model.library == "torch":

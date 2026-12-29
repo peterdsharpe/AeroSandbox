@@ -249,28 +249,65 @@ class _Sweep:
 
 
 class _Value(NamedTuple):
-    """Values [point, entry] in `_Values`, with no slopes."""
+    """Values [point, entry] in `_Values`, with no slopes, and the number of their step."""
 
     value: np.ndarray
+    index: int
 
 
 class _Values(_Sweep):
-    """The computation of `_Sweep` with values only, for runs with no active inputs: it records no steps."""
+    """The computation of `_Sweep` with values only, for runs with no active inputs. It keeps no steps."""
+
+    def _step(self, value: np.ndarray, *step) -> Any:
+        return _Value(value, 0)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> Any:
-        return _Value(value)
+        return self._step(value, "input", value)
 
     def linear(self, x: Any, W: np.ndarray, b=0.0) -> Any:
-        return _Value(self._multiply(x.value, W) + b)
+        return self._step(self._multiply(x.value, W) + b, "linear", x.index, W, b)
 
     def elementwise(self, x: Any, y, dy, ddy, dddy=None) -> Any:
-        return _Value(y)
+        return self._step(y, "elementwise", x.index, y, dy, ddy)
 
     def multiply(self, x: Any, y: Any) -> Any:
-        return _Value(self._times(x.value, y.value))
+        return self._step(self._times(x.value, y.value), "multiply", x.index, y.index)
 
     def add(self, *terms: Any) -> Any:
-        return _Value(sum(x.value for x in terms))
+        return self._step(sum(x.value for x in terms), "add", *(x.index for x in terms))
+
+
+class _Tape(_Values):
+    """
+    `_Values` for the X of n points that keeps its steps, with the results of the elementwise functions and their
+    derivatives, so that `with_slopes()` adds the slopes later without NeuralFoil's steps: for a Jacobian after the values.
+    """
+
+    def __init__(self, X: bytes, n: int, zero_rule=False):
+        super().__init__(zero_rule)
+        self.X, self.n = X, n
+
+    def _step(self, value: np.ndarray, *step) -> Any:
+        self.steps.append(step)
+        return _Value(value, len(self.steps) - 1)
+
+    def with_slopes(self, active: tuple) -> tuple[Any, Any]:
+        """What `_run()` gives with the slopes along the `active` input columns: these steps, again with a `_Sweep`."""
+        outputs, s = self._replay(active, _Sweep(self.zero_rule))
+        if not all(np.isfinite(part).all() for part in outputs):
+            outputs, s = self._replay(active, _Sweep(zero_rule=True))
+        return outputs, s
+
+    def _replay(self, active: tuple, s: _Sweep) -> tuple[Any, _Sweep]:
+        variables: list = []
+        for kind, *args in self.steps:
+            if kind == "input":
+                variables.append(s.input(args[0], _input_slopes(self.X, self.n, active, s)))
+            elif kind in ("linear", "elementwise"):
+                variables.append(getattr(s, kind)(variables[args[0]], *args[1:]))
+            else:
+                variables.append(getattr(s, kind)(*(variables[i] for i in args)))
+        return variables[-1], s
 
 
 def _outer_products(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -313,7 +350,6 @@ class _DualSweep:
     def __init__(self, directions: np.ndarray, zero_rule=False):
         self.directions = directions
         self.steps: list = []
-        self.nbytes = 0
         self.zero_rule = zero_rule  # As in `_Sweep`
         self.only = slice(None)  # The directions that `_hessians()` carries back
 
@@ -331,7 +367,6 @@ class _DualSweep:
         curvature (c, dc, dx, ddx, dy, ddy) has the changes of c, dx and dy, too.
         """
         self.steps.append((pull_back, curvatures))
-        self.nbytes += slopes.nbytes + slope_changes.nbytes
         return _DualVariable(value, slopes, len(self.steps) - 1, change, slope_changes)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _DualVariable:
@@ -441,8 +476,6 @@ class _PartedSweep:
     The jets of a block whose `_DualSweep` would keep more than `JETS_BYTES`, run in parts of points that keep no sweep:
     `hessians()` runs each part again, the same steps for the same points, and frees it after its Hessians.
     """
-
-    nbytes = 0
 
     def __init__(
         self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int, pressures: bool
@@ -718,16 +751,26 @@ def _run(
 ) -> tuple[Any, Any]:
     """
     Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. By
-    default the recorder is `_Sweep`, or `_Values` with no `active` ones, whose result has the values only. With
+    default the recorder is `_Sweep`, or `_Tape` with no `active` ones, whose result has the values only. With
     `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
     (1 to 3) along one; with `_DualSweep`, the changes of the slopes along its directions. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
     """
-    recorder = recorder or (_Sweep if active else _Values)
+    recorder = recorder or (_Sweep if active else functools.partial(_Tape, X, n))
     outputs, s = _record(X, n, model_size, active, recorder(), pressures)
     if not all(np.isfinite(part).all() for part in outputs):
         outputs, s = _record(X, n, model_size, active, recorder(zero_rule=True), pressures)
     return outputs, s
+
+
+def _input_slopes(data: bytes, n: int, active: tuple, s) -> np.ndarray:
+    """The slopes [point, active input column, input] of NeuralFoil's inputs, of a blend, see `N_COLUMNS`."""
+    m = _load_matrices()
+    slopes = np.repeat(m.select[None, list(active)], n, axis=0)
+    if N_INPUTS in active:
+        D = np.frombuffer(data).reshape(N_COLUMNS, n).T[:, N_INPUTS + 1 :]
+        slopes[:, active.index(N_INPUTS)] = s._multiply(D, m.select[:N_INPUTS])
+    return slopes
 
 
 def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: bool = True):
@@ -736,12 +779,9 @@ def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: b
     D = X[:, N_INPUTS + 1 :]
 
     ### NeuralFoil's own steps, after the inputs of the blend
-    select = m.select[:N_INPUTS]
-    slopes = np.repeat(m.select[None, list(active)], n, axis=0)
-    if N_INPUTS in active:
-        slopes[:, active.index(N_INPUTS)] = s._multiply(D, select)
     inputs = s.input(
-        s._multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, select), slopes
+        s._multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, m.select[:N_INPUTS]),
+        _input_slopes(data, n, active, s),
     )
     latent = network(s, encode_inputs(s, inputs), model_size, include_ue_over_vinf=pressures)
     outputs, ue_over_vinf = decode_outputs(s, latent, inputs, model_size)
@@ -785,12 +825,14 @@ class _NeuralFoil(NamedTuple):
     # jets (`jets()`) take less time than both, except for few active inputs and many directions: see
     # `aerosandbox.optimization._block._uses_jets()`.
     max_active = 6
+    values_alone = True  # See `_Tape`
 
     @property
     def max_points(self):
         return N_POINTS
 
-    def run(self, X: bytes, n: int, active: tuple) -> tuple[_Variable, _Sweep]:
+    def run(self, X: bytes, n: int, active: tuple) -> tuple[Any, Any]:
+        """The outputs and their slopes, with a `_Sweep`; with no active inputs, the values and a `_Tape`."""
         return _run(X, n, self.model_size, active, pressures=self.pressures)
 
     def formulas(self, columns: list) -> cas.MX:
@@ -849,7 +891,7 @@ def _to_graph(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
 
 def _to_numbers(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
     X = np.stack(np.broadcast_arrays(*[np.ravel(x) for x in inputs])).astype(float)
-    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=(), pressures=pressures)
+    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=(), recorder=_Values, pressures=pressures)
     return Y
 
 

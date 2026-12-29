@@ -10,8 +10,9 @@ A model is hashable, and has:
 - `name`, `n_inputs`, `n_outputs`, and `max_points`, the most points in one block (or None for any number);
 - `run(X: bytes, n: int, active: tuple) -> ((Y, J, ...), sweep)`: for n points, Y [point, output] and its slopes J [point,
   active input, output] along the `active` inputs; `sweep.hessian(g)` [point, active input, active input] is the Hessian of
-  the sum of g * Y, for g [point, output]. With no `active` inputs, a run gives the values only, for the optimizer's
-  values alone;
+  the sum of g * Y, for g [point, output];
+- `values_alone = True`, optionally: then a run with no `active` inputs gives the values only, for the optimizer's values
+  alone, and its sweep has `with_slopes(active)`, which gives what `run(X, n, active)` would, from what the run kept;
 - `tensors(X: bytes, n: int, active: tuple) -> (Y, D1, D2, D3)`, optionally: the outputs, and their derivatives
   [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
 - `jets(X: bytes, n: int, active: tuple, directions) -> ((Y, J, dJ), sweep)`, optionally, and used instead of the tensors:
@@ -74,9 +75,10 @@ class _NewestRuns(threading.local):
     """
     The results of the models at the inputs of the current point. The optimizer asks for values, Jacobian and Hessian at
     one point, one by one, and its line searches for values alone at points that it mostly rejects. So values take a run
-    without slopes, a Jacobian one with them, and a run keeps its sweep only once a Hessian has asked for one (L-BFGS
-    never does). One evaluation at a point asks for at most as many inputs as it has calls of blocks: a solve keeps that
-    many (`calls`), and the least recently used go first, so those of the current point stay. Each thread has its own.
+    without slopes (of a model with `values_alone`), a Jacobian continues it with them, and runs keep their sweeps only
+    for a Hessian (a solve with L-BFGS needs none). One evaluation at a point asks for at most as many inputs as it has
+    calls of blocks: a solve keeps that many (`calls`), and the least recently used go first, so those of the current
+    point stay. Each thread has its own.
     """
 
     def __init__(self):
@@ -84,8 +86,9 @@ class _NewestRuns(threading.local):
         # methods), and the jets for each directions.tobytes(). The least recently used first.
         self.inputs = {}
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
-        self.keeps_sweeps = False  # Whether a Hessian asked for a sweep since the last `forget_runs()`
-        self.calls = None  # The most inputs kept, set by a solve (see above); None for all until `forget_runs()`
+        # Set by a solve: the most inputs kept (see above; None for all, until `forget_runs()`), and whether runs keep
+        # their sweeps, for its Hessian
+        self.calls, self.keeps_sweeps = None, True
 
     def at(self, X, n, model, active) -> dict:
         """The results at these inputs, now the most recently used."""
@@ -105,18 +108,20 @@ class _NewestRuns(threading.local):
             return results["run"][0][0]
         if "tensors" in results:
             return results["tensors"][0]
+        if not getattr(model, "values_alone", False):
+            return self.get(X, n, model, active)[0][0]
         if "values" not in results:
-            (results["values"], *_), _ = model.run(X, n, ())
-        return results["values"]
+            (Y, *_), sweep = model.run(X, n, ())
+            results["values"] = Y, sweep.with_slopes
+        return results["values"][0]
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
-        """Run, or reuse the run at these inputs. Its sweep stays only once a Hessian has asked for one."""
+        """Run, or reuse the run at these inputs, or continue the run of their values. Its sweep stays for a Hessian."""
         results = self.at(X, n, model, active)
-        self.keeps_sweeps |= needs_sweep
         if "run" not in results or (needs_sweep and results["run"][1] is None):
-            outputs, sweep = model.run(X, n, active)
-            results["run"] = tuple(outputs), sweep if self.keeps_sweeps else None
-            results.pop("values", None)
+            _, with_slopes = results.pop("values", (None, None))
+            outputs, sweep = with_slopes(active) if with_slopes else model.run(X, n, active)
+            results["run"] = tuple(outputs), sweep if self.keeps_sweeps or needs_sweep else None
         return results["run"]
 
     def get_tensors(self, X, n, model, active) -> tuple:
@@ -154,7 +159,6 @@ def forget_runs():
     """Free the memory of the results of the last evaluations."""
     newest_runs.inputs.clear()
     newest_runs.with_tensors.clear()
-    newest_runs.keeps_sweeps = False
 
 
 def count_calls(expression: cas.MX) -> int:

@@ -302,7 +302,10 @@ def test_jets_equal_tensors(monkeypatch, in_parts):
 
 
 def test_values_alone():
-    """A run without slopes, for the optimizer's values alone, gives the outputs of one with them, to the bit."""
+    """
+    A run without slopes, for the optimizer's values alone, gives the outputs of one with them, to the bit, and continues
+    to the same slopes and Hessians, also where inputs are NaN or inf.
+    """
     model, active, n = _neuralfoil_block._NeuralFoil("xsmall"), (3, 16, 18, 19, 32), 3
     X = np.zeros((_neuralfoil_block.N_COLUMNS, n))
     X[:8] = np.asarray(naca2412.upper_weights, dtype=float)[:, None]
@@ -312,11 +315,35 @@ def test_values_alone():
     for bad in (False, True):
         if bad:
             X[18, 1], X[19, 2] = np.nan, np.inf
+        g = np.random.default_rng(4).normal(size=(n, _neuralfoil_block.N_OUTPUTS))
         with np.errstate(all="ignore"):
-            (Y, *others), _ = model.run(X.tobytes(), n, ())
-            (Y_with_slopes, *_), _ = model.run(X.tobytes(), n, active)
-        assert not others  # (No slopes)
-        np.testing.assert_array_equal(Y, Y_with_slopes)
+            (Y, *_), values = model.run(X.tobytes(), n, ())
+            (Y_with_slopes, J, *_), sweep = model.run(X.tobytes(), n, active)
+            (Y_continued, J_continued, *_), continued = values.with_slopes(active)
+            H, H_continued = sweep.hessian(g), continued.hessian(g)
+        for result, expected in ((Y, Y_with_slopes), (Y_continued, Y), (J_continued, J), (H_continued, H)):
+            np.testing.assert_array_equal(result, expected)
+
+
+def test_values_then_jacobian(monkeypatch):
+    """In an optimization, values alone take a run without slopes, and the Jacobian at the same point continues it."""
+    actives, run = [], _neuralfoil_block._NeuralFoil.run
+
+    def counted(self, X, n, active):
+        actives.append(active)
+        return run(self, X, n, active)
+
+    monkeypatch.setattr(_neuralfoil_block._NeuralFoil, "run", counted)
+    _block.forget_runs()
+    opti = cas.Opti()
+    x = opti.variable(2)
+    CL = naca2412.get_aero_from_neuralfoil(alpha_deg=x[0] + np.arange(3.0), Re=1e6 * x[1], model_size="xsmall")["CL"]
+    values, jacobian = (cas.Function("f", [x], [cas.densify(e)]) for e in (CL, cas.jacobian(CL, x)))
+    expected = values([3.0, 0.5])
+    J = jacobian([3.0, 0.5])
+    assert actives == [()] and np.all(np.isfinite(J))
+    np.testing.assert_array_equal(values([3.0, 0.5]), expected)
+    _block.forget_runs()
 
 
 def test_pressures_only_where_read(monkeypatch):
