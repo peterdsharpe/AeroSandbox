@@ -37,6 +37,11 @@ from aerosandbox.geometry import (
     Ellipsoid,
     Mesh,
     SparBox,
+    Extrusion,
+    Sweep,
+    BRep,
+    FormedSheet,
+    Polygon,
 )
 from aerosandbox.atmosphere import Atmosphere, UniformFluid
 from aerosandbox.weights import (

@@ -607,9 +607,8 @@ def test_opti_solves_a_tilt_and_a_place():
     assert by_name(solved.propulsors, "pod")[0].xyz_c[1] == pytest.approx(2.0, abs=1e-8)
 
 
-def test_jax_grad_by_an_angle_and_a_span():
-    jax = pytest.importorskip("jax")
-    jax.config.update("jax_enable_x64", True)
+def test_jax_grad_by_an_angle_and_a_span(jax_with_double_precision):
+    jax = jax_with_double_precision
 
     def nose_x(tilt):
         return (

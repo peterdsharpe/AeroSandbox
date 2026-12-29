@@ -1,7 +1,8 @@
 """
-The layers of AeroSandbox, from the bottom: numerics, optimization, geometry, physics. A module imports, at its top, only
-modules of its own layer or below; a method that needs a higher layer imports it when it is called. The numerics import no
-higher layer at all: the optimization layer gives them its engine (see `aerosandbox.numpy._unsolved.load_engine`).
+The layers of AeroSandbox, from the bottom: numerics, optimization, geometry, physics, manufacturing. A module imports,
+at its top, only modules of its own layer or below; a method that needs a higher layer imports it when it is called. The
+numerics import no higher layer at all: the optimization layer gives them its engine (see
+`aerosandbox.numpy._unsolved.load_engine`).
 """
 
 import ast
@@ -31,6 +32,8 @@ LAYERS = {
         3,
     ),
     "": 3,
+    # Manufacturing: parts, CAD, cut files and drawings of a solved airplane, which no physics imports
+    "manufacturing": 4,
 }
 
 

@@ -153,6 +153,7 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
         | {
             "__name__": "__main__",  # As in a script: classes it makes are not AeroSandbox's
             "asb": asb,
+            "mfg": importlib.import_module("aerosandbox.manufacturing"),
             "np": np,
             "plt": plt,
             "airplane": airplane,

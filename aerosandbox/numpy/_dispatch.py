@@ -69,10 +69,17 @@ def library_of(x) -> str | None:
     return found
 
 
-@functools.cache
-def _module(library: str) -> types.ModuleType:
+_modules: dict[str | None, types.ModuleType] = {}
+
+
+def _module(library: str | None) -> types.ModuleType:
     """Return what AeroSandbox knows about a library. The modules have the same functions, but `_unsolved` lacks a few."""
-    return importlib.import_module(f"aerosandbox.numpy._{library}")
+    # A plain dict, not `functools.cache`: `torch.compile` reads a dict, but it cannot trace `import_module()`. (Typed as
+    # `library_of()` returns: callers pass what it gives for an array of a library, which is never None.)
+    module = _modules.get(library)
+    if module is None:
+        module = _modules[library] = importlib.import_module(f"aerosandbox.numpy._{library}")
+    return module
 
 
 # These take a list of arrays as their first argument

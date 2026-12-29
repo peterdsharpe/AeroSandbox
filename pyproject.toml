@@ -46,7 +46,7 @@ dependencies = [
     # NeuralFoil keeps the steps' protocol through 0.4.x, and from 0.5 on,
     # 5.0 finds this at run time and uses NeuralFoil's own functions instead.
     "neuralfoil>=0.4.9",
-    "numpy>=2.0.0",
+    "numpy>=2.2.0",  # 2.0 and 2.1 lack np.unstack() or the __module__ of ufuncs, which 5.0 uses
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
@@ -55,11 +55,17 @@ dependencies = [
 
 [project.optional-dependencies]
 full = [
-    "cadquery>=2.6.0",
-    "manifold3d>=3.1.0",
+    "aerosandbox[cad]",
     "plotly>=5.20.0",
     "pyvista>=0.44.0",
-    "shapely>=2.0.4",
+]
+# CAD of the outer surfaces, and the parts and drawings of `aerosandbox.manufacturing`. cadquery-ocp's Linux wheels are
+# manylinux_2_31, so on Linux this extra needs glibc 2.31 or newer (smf needs 2.27).
+cad = [
+    "cadquery>=2.6.0",
+    "ezdxf>=1.4.0",
+    "manifold3d>=3.1.0",
+    "shapely>=2.1",  # For `constrained_delaunay_triangles()`
     "trimesh>=4.4.1",
 ]
 # A faster linear solver for IPOPT, which `Opti` uses when it is installed (not part of `full`). Only where it has wheels: Linux
@@ -73,6 +79,7 @@ test = [
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
+    "ezdxf>=1.4.0",
     "pyyaml>=6.0.2",
     "shapely>=2.1.2",
 ]

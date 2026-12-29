@@ -155,22 +155,6 @@ def _make_jacobian(columns: list[cas.MX], x: cas.MX, is_reverse: np.ndarray, n_d
     return cas.vertcat(*parts)[np.argsort(np.concatenate(order)).tolist(), :]
 
 
-# Steps whose derivatives are constant almost everywhere, although they are not linear
-JUMPS = {
-    getattr(cas, f"OP_{name}")
-    for name in "FLOOR CEIL SIGN FMOD REMAINDER LT LE EQ NE NOT AND OR".split()
-}
-
-
-def _has_jumps(g: cas.MX) -> bool:
-    """
-    Return whether an expression contains such steps. With `detect_simple_bounds`, CasADi takes `floor(x) <= 1.5` for a limit
-    of `x`, and then drops it: https://github.com/casadi/casadi/issues/4443
-    """
-    f = cas.Function("g", cas.symvar(g), [g])
-    return any(f.instruction_id(i) in JUMPS for i in range(f.n_instructions()))
-
-
 def _get_hessian_options(f: cas.MX, g: cas.MX, x: cas.MX, p: cas.MX) -> dict:
     """
     Return the option with our own function for IPOPT's second derivatives, if CasADi would need too long to prepare its own.
@@ -340,7 +324,7 @@ def _known_zeros(x):
 
 def _has_known_zeros(node) -> bool:
     """Return whether the result of a step can have zeros from those of constants: from its arrays, or from numbers."""
-    if any(n in _zeros for n in u.nodes_of(node.args)):
+    if any(n in _zeros for n in (u.nodes_of(node.args) if node.kwargs else node.inputs)):
         return True
     name, args = node.fn.__name__, node.args
     numbers = args[0] if name in u._dispatch.JOINS else args[2:] if node.fn is u.put else args
@@ -852,7 +836,7 @@ def _translate(node, sparse=False):
         if name == "multiply":
             return _product(f, *zip(args, columns), keep=sparse)
         return f(*columns)
-    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
+    if all(0 in _shape(n) for n in (u.nodes_of(args) if kwargs else node.inputs)):  # Such as the sum of no elements
         return None if sparse else _broadcast(node.value)
     if name == "broadcast_to":
         return _broadcast(args[0], shape, sparse)
@@ -942,7 +926,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
         node = queue.popleft()
         if node not in steps and _is_simple(node):
             steps.add(node)
-            queue.extend(u.nodes_of([node.args, node.kwargs]))
+            queue.extend(node.inputs)
 
     depth = cas.SX.get_max_depth()
     cas.SX.set_max_depth(5)  # Also if the same formula was written twice
@@ -1262,6 +1246,100 @@ def _without_moves(column: cas.MX) -> tuple[cas.MX, np.ndarray]:
     return _vec(column), places
 
 
+# Steps through which a column is still a sum of multiples of the variables and numbers
+LINEAR = {getattr(cas, f"OP_{name}") for name in "ADD SUB NEG TWICE GETNONZEROS RESHAPE TRANSPOSE HORZCAT VERTCAT PROJECT".split()}
+
+
+def _is_linear(column: cas.MX, variables: set[int], n_steps: int = 100) -> bool:
+    """Return whether a column is a sum of multiples of the variables (by the hashes of their symbols) and numbers, as its
+    last `n_steps` steps show. Parameters are not numbers here."""
+    kinds: dict[int, int | None] = {}  # 0 for a number, 1 for a sum of multiples of the variables, None for neither
+
+    def kind(e: cas.MX) -> int | None:
+        key = hash(e)
+        if key not in kinds:
+            if e.is_constant():
+                kinds[key] = 0
+            elif e.is_symbolic():
+                kinds[key] = 1 if key in variables else None
+            elif len(kinds) >= n_steps or not (e.op() in LINEAR or e.op() in (cas.OP_MUL, cas.OP_DIV)):
+                kinds[key] = None
+            else:
+                parts = [kind(e.dep(i)) for i in range(e.n_dep())]
+                if None in parts or (e.op() == cas.OP_MUL and 0 not in parts) or (e.op() == cas.OP_DIV and parts[1] != 0):
+                    kinds[key] = None
+                else:
+                    kinds[key] = int(1 in parts)
+        return kinds[key]
+
+    return kind(column) == 1
+
+
+class _SimpleBounds:
+    """
+    The elements of `opti.g` that are a positive multiple `a` of one element of the variables, `lower <= a x <= upper` with
+    limits that are numbers, and not an equality: IPOPT gets them as `lower / a <= x <= upper / a`, its bounds of `x`. (So they
+    hold within one rounding; with `a = 1`, as for `variable(lower_bound=)`, also of a log-transformed variable, exactly.)
+    Several bounds of one element give the tightest. If they meet or cross, the element's constraints stay rows of `g`.
+    """
+
+    def __init__(self, constraints: Sequence, columns: list[cas.MX], rows: np.ndarray, x: cas.MX):
+        n = len(rows)
+        sizes = [int(np.size(c.lower)) for c in constraints]
+        is_number = [isinstance(c.lower, np.ndarray) and isinstance(c.upper, np.ndarray) and c.lower is not c.upper for c in constraints]  # fmt: skip
+        lower, upper = (
+            np.concatenate([np.zeros(0), *(np.ravel(getattr(c, side)) if ok else np.full(size, np.nan) for c, ok, size in zip(constraints, is_number, sizes))])  # fmt: skip
+            for side in ("lower", "upper")
+        )
+        ### The variable and the factor of each row of the columns that is a multiple of one
+        variables = {hash(s) for s in cas.symvar(x)}
+        starts = np.cumsum([0, *(c.numel() for c in columns)])
+        linear = [i for i, (column, ok) in enumerate(zip(columns, is_number)) if ok and _is_linear(column, variables)]
+        variable, factor = np.full(starts[-1], -1), np.zeros(starts[-1])
+        if linear:
+            g = cas.vertcat(*(columns[i] for i in linear))
+            values, slopes = cas.Function("simple", [x], [g, cas.jacobian(g, x)])(np.zeros(x.numel()))
+            slopes = cas.DM(slopes)
+            at, columns_of = (np.array(i, int) for i in slopes.sparsity().get_triplet())
+            entries = np.array(slopes.nonzeros(), float)
+            places = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in linear])
+            is_alone = (np.bincount(at, minlength=g.numel()) == 1)[at] & (entries > 0)
+            is_alone &= _to_numpy(values).ravel()[at] == 0
+            variable[places[at[is_alone]]], factor[places[at[is_alone]]] = columns_of[is_alone], entries[is_alone]
+        variable, factor = variable[rows], factor[rows]  # Of each element
+        is_bound = (variable >= 0) & ~np.isnan(lower) & ~np.isnan(upper)
+        for _ in range(2):  # Again without the elements whose bounds meet or cross
+            k = np.flatnonzero(is_bound)
+            lbx, ubx = np.full(x.numel(), -np.inf), np.full(x.numel(), np.inf)
+            np.fmax.at(lbx, variable[k], lower[k] / factor[k])
+            np.fmin.at(ubx, variable[k], upper[k] / factor[k])
+            is_bound &= ~(lbx >= ubx)[variable]
+        self.lbx, self.ubx = lbx, ubx
+        self.is_bound = is_bound
+        ### The element whose dual is the multiplier of each bound of x: the first one with the tightest bound
+        self.owners = []
+        for limits, bounds in ((lower, lbx), (upper, ubx)):
+            k = np.flatnonzero(is_bound & np.isfinite(limits))
+            k = k[limits[k] / factor[k] == bounds[variable[k]]]
+            _, first = np.unique(variable[k], return_index=True)
+            self.owners.append(k[first])
+        self.variable, self.factor, self.n = variable, factor, n
+
+    def duals(self, lam_x: np.ndarray) -> np.ndarray:
+        """The dual of each element of `opti.g` from IPOPT's multipliers of the bounds, which are negative at a lower one."""
+        duals = np.zeros(self.n)
+        for k, sign in zip(self.owners, (np.minimum, np.maximum)):
+            duals[k] += sign(lam_x[self.variable[k]], 0) / self.factor[k]
+        return duals
+
+    def lam_x(self, duals: np.ndarray) -> np.ndarray:
+        """The multipliers of the bounds for IPOPT from the duals of the elements of `opti.g`, as for a warm start."""
+        lam_x = np.zeros(len(self.lbx))
+        for k, sign in zip(self.owners, (np.minimum, np.maximum)):
+            np.add.at(lam_x, self.variable[k], sign(duals[k], 0) * self.factor[k])
+        return lam_x
+
+
 def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
     parts = [np.ravel(_get_value(x.node, values)) for x in arrays]
     return np.concatenate([np.zeros(0), *parts])
@@ -1288,19 +1366,12 @@ def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
     return values
 
 
-def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM, rows: np.ndarray | None = None) -> Values:
-    """The values of the variables and the duals, from the rows of a problem whose row of each element of `opti.g` is in `rows`."""
-    duals = [c.dual for c in problem.constraints]
-    lam_g = lam_g if rows is None else cas.DM(_to_numpy(lam_g).ravel()[rows])
-    return {**_to_values(problem.variables, x), **_to_values(duals, lam_g)}
-
-
 class _Callback(cas.Callback):
     """What CasADi calls after each iteration."""
 
     def __init__(self, n_x: int, n_g: int, n_p: int):
         super().__init__()
-        self.function = None  # Of the iteration, `x` and `lam_g`, during a solve
+        self.function = None  # Of the iteration, `x`, `lam_g` and `lam_x`, during a solve
         self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
         self.iteration = 0
         self.error = None
@@ -1322,7 +1393,7 @@ class _Callback(cas.Callback):
         results = dict(zip(cas.nlpsol_out(), results))
         try:
             if self.function is not None:
-                self.function(self.iteration, results["x"], results["lam_g"])
+                self.function(self.iteration, results["x"], results["lam_g"], results["lam_x"])
         except BaseException as error:  # CasADi does not pass it on
             self.error = error
             return [1]  # Stop
@@ -1404,19 +1475,29 @@ class CasadiEngine(Engine):
         _plan_sweeps([x for x in [problem.f, *[a for c in constraints for a in (c.g, c.lower, c.upper)]] if type(x) is u.Unsolved])  # fmt: skip
         parts = [_without_moves(column) for column in _get_columns([c.g for c in constraints])]
         columns = [column for column, _ in parts]
-        g = _join(columns)
-        # The row of each element of `opti.g`
+        # The row of each element of `opti.g` among those of the columns
         starts = np.cumsum([0, *(c.numel() for c in columns)])
         rows = np.concatenate([np.zeros(0, int), *(places + start for (_, places), start in zip(parts, starts))])
-        self._rows = None if np.array_equal(rows, np.arange(len(rows))) else rows
-        self._order = None if self._rows is None else np.argsort(rows)  # The element of `opti.g` in each row
+        self._bounds = _SimpleBounds(constraints, columns, rows, x) if detect_simple_bounds else None
+        if self._bounds is not None and self._bounds.is_bound.any():  # Only the other rows stay
+            is_kept = np.ones(len(rows), bool)
+            is_kept[rows[self._bounds.is_bound]] = False
+            kept = [np.flatnonzero(is_kept[i:j]) for i, j in zip(starts, starts[1:])]
+            columns = [c if len(k) == c.numel() else c[k.tolist()] for c, k in zip(columns, kept) if len(k)]
+            rows = (np.cumsum(is_kept) - 1)[rows[~self._bounds.is_bound]]
+        else:
+            self._bounds = None
+        g = _join(columns)
+        # The element of `opti.g` in each row of `g`
+        self._order = (np.arange(len(rows)) if self._bounds is None else np.flatnonzero(~self._bounds.is_bound))[np.argsort(rows)]  # fmt: skip
+        if self._bounds is None and np.array_equal(rows, np.arange(len(rows))):
+            self._order = None
         lower = _join(_get_columns([c.lower for c in constraints]))
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
         [f] = _get_columns([problem.f])
 
         options = options or {}
-        detect_simple_bounds = detect_simple_bounds and not _has_jumps(g)
         all_options = {
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
@@ -1426,7 +1507,6 @@ class CasadiEngine(Engine):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
-            "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
@@ -1452,8 +1532,8 @@ class CasadiEngine(Engine):
             all_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
         approximation = {**all_options, **options}.get("ipopt.hessian_approximation")
-        # (With simple bounds, CasADi's function would get fewer multipliers.)
-        if approximation != "limited-memory" and not detect_simple_bounds:
+        # (With CasADi's own simple bounds, its function would get fewer multipliers.)
+        if approximation != "limited-memory" and not options.get("detect_simple_bounds"):
             all_options.update(_get_hessian_options(f, g, x, p))
 
         self._callback = None
@@ -1468,9 +1548,11 @@ class CasadiEngine(Engine):
         smf = {} if chosen or "hsllib" in ipopt else _get_smf_options()
         self.linear_solver = chosen or ("smf" if smf else "mumps")
 
-        # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
-        # that it returns is wrong for simple bounds, so nothing here uses it.
+        # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
+        # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp = {"x": x, "p": p, "f": f, "g": g}
+        # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
+        self._runs = _block.count_calls(cas.veccat(f, g)), approximation != "limited-memory"
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
             # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
@@ -1505,13 +1587,14 @@ class CasadiEngine(Engine):
             problem = self.problem
             self._callback.iteration, self._callback.error = 0, None
             self._callback.function = callback and (
-                lambda iteration, x, lam_g: callback(
-                    iteration, _get_values(problem, x, lam_g, self._rows)
+                lambda iteration, x, lam_g, lam_x: callback(
+                    iteration, self._get_values(x, lam_g, lam_x)
                 )
             )
         p = _to_vector(self.problem.parameters, start)
         lower, upper = self._get_bounds(p)
-        lam_g0 = _to_vector(self._duals, start)
+        duals = _to_vector(self._duals, start)
+        lam_g0 = duals
         if self._order is not None:
             lower, upper = (_to_numpy(x).ravel()[self._order] for x in (lower, upper))
             lam_g0 = lam_g0[self._order]
@@ -1522,7 +1605,11 @@ class CasadiEngine(Engine):
             "lbg": lower,
             "ubg": upper,
         }
+        if self._bounds is not None:
+            arguments.update(lbx=self._bounds.lbx, ubx=self._bounds.ubx, lam_x0=self._bounds.lam_x(duals))
         linear_solver, solver = self.linear_solver, self._solver
+        runs = _block.newest_runs
+        kept, (runs.calls, runs.exact_hessian) = (runs.calls, runs.exact_hessian), self._runs
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             result = solver(**arguments)
@@ -1548,6 +1635,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            runs.calls, runs.exact_hessian = kept
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
                 self._callback.function = None
@@ -1557,7 +1645,15 @@ class CasadiEngine(Engine):
         stats = {**solver.stats(), "linear_solver": linear_solver}
         if stats["return_status"] == "NonIpopt_Exception_Thrown":
             raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
-        return _get_values(self.problem, result["x"], result["lam_g"], self._rows), stats
+        return self._get_values(result["x"], result["lam_g"], result["lam_x"]), stats
+
+    def _get_values(self, x: cas.DM, lam_g: cas.DM, lam_x: cas.DM) -> Values:
+        """The values of the variables and the duals of the constraints, from IPOPT's."""
+        duals = _to_numpy(lam_g).ravel()
+        if self._order is not None:
+            duals = np.zeros(len(self._order)) if self._bounds is None else self._bounds.duals(_to_numpy(lam_x).ravel())
+            duals[self._order] = _to_numpy(lam_g).ravel()
+        return {**_to_values(self.problem.variables, x), **_to_values(self._duals, cas.DM(duals))}
 
     @staticmethod
     def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:

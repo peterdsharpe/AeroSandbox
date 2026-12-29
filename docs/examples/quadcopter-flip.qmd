@@ -45,7 +45,7 @@ The states of `asb.DynamicsRigidBody2DBody` are the position (`x_e`, `z_e`), the
 ```{python}
 opti = asb.Opti()
 n = 80
-final_time = opti.variable(init_guess=1, lower_bound=0)  # s
+final_time = opti.variable(init_guess=1, log_transform=True)  # s; log_transform keeps it positive and lets it change by factors
 time = np.linspace(0, final_time, n)
 # Thrust of each rotor [N]
 left = opti.variable(init_guess=0.7, n_vars=n, lower_bound=0, upper_bound=1)

@@ -12,6 +12,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _get_swept_section_lift_with_slopes,
 )
@@ -621,6 +622,31 @@ def test_geometry_as_optimization_variable(make_airplane, value):
     h = 1e-3 * value
     difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
     assert gradient == pytest.approx(difference, rel=1e-3)
+
+
+def test_positions_along_a_wing_are_smooth_where_its_root_crosses_the_plane():
+    """
+    Where the root strip of a half crosses y = 0 in an optimization, its distance from the plane goes on through zero,
+    negative where the halves overlap: the order of the strips and the side of the tip are held. (By |y|, the slope of
+    the root's position jumped from -1 to 1.)
+    """
+    def root_position(p):
+        y = np.concatenate([np.reshape(p, (1,)), np.array([0.5, 1.0, 1.5])])
+        zeros = 0 * y
+        return _get_positions_along_wings(
+            {(0, "right"): (0, 4)},
+            {(0, "right"): np.array([0.5] * 4)},
+            np.stack([zeros + 1, zeros, zeros], axis=1),
+            np.stack([zeros, y, zeros], axis=1),
+            np.stack([zeros + 0.1, zeros + 0.5, zeros], axis=1),
+        )[0]
+
+    opti = asb.Opti()
+    p = opti.parameter(0)
+    position = root_position(p)
+    for value in (-1e-3, 1e-3):
+        opti.set_value(p, value)
+        assert opti.value(position) == pytest.approx(value, abs=1e-15)
 
 
 def test_sweep_that_the_strips_feel():
@@ -1467,3 +1493,35 @@ def test_second_derivatives_of_lifting_line_with_a_variable():
         get_slope(8 + step) - 2 * get_slope(8) + get_slope(8 - step)
     ) / step**2
     assert sol(third) == pytest.approx(difference, rel=1e-4)
+
+
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
+@pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])
+def test_lifting_lines_warn_about_a_root_that_misses_its_mirror_image(
+    analysis, y_root, warns
+):
+    """As the vortex lattice: a gap of 0.34 mm between the halves of a symmetric wing warns; none, or 0.6 m, doesn't."""
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=airfoil)
+            for y in (y_root, y_root + 1)
+        ],
+    )
+
+    def analyze():
+        analysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=make_op_point(),
+            spanwise_resolution=2,
+        ).run()
+
+    if warns:
+        with pytest.warns(UserWarning, match=r"0\.34 mm .* mirror image.*y = 0") as caught:
+            analyze()
+        assert [w.filename for w in caught if "mirror image" in str(w.message)] == [__file__]
+    else:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            analyze()
+        assert not [w for w in caught if "mirror image" in str(w.message)]

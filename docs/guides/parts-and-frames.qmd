@@ -105,14 +105,14 @@ airplane = make_airplane()
 ```{python}
 #| label: fig-parts-six-cases
 #| fig-cap: "The six cases in one airplane. The volumes are orange: the fuel tank fills most of the wing, and the battery is the dark line on each side of it. The nacelles at the tips are tilted by 30°, the gear is folded by 40°, and the tail is turned by -5°."
-airplane.draw_three_view();
+airplane.draw_three_view(style="3d");
 ```
 
 ```{python}
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_view = airplane.draw_three_view(show=False)[1, 1]
+_view = airplane.draw_three_view(style="3d", show=False)[1, 1]
 _view.set_box_aspect(None, zoom=1.55)
 _common.card(_view, axes=False)
 ```

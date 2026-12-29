@@ -384,27 +384,53 @@ _NOT_OBJECTS = {
     "AeroSandboxFutureWarning",
     "AirplaneWake",  # AeroBuildup's wakes, made again by each analysis
     "Array",
+    "BillOfMaterials",  # A table of aerosandbox.manufacturing, made again from the airplane
+    "BillOfMaterialsSheet",  # A sheet source of the drawings of `aerosandbox.manufacturing`, made again from the airplane
     "BlackBox",
+    "BoardPlan",
     "CasadiEngine",
     "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
+    "Dimension",  # The drawings of `aerosandbox.manufacturing`, made again from the airplane
+    "DrawingPackage",
     "Dual",
     "Engine",
     "Figure3D",
+    "Finding",  # A result of `mfg.check()`, made again from the airplane
+    "Findings",
     "GFG",
+    "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
+    "HotWireMachine",
+    "HotWireTemplate",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
+    "IncidenceGauge",  # The building jigs of `aerosandbox.manufacturing`, made again from the airplane
+    "Jigs",
     "LogAutoMinorLocator",
+    "MassTable",
     "NaturalUnivariateSpline",
+    "NestedPart",  # A part on a sheet of `mfg.nest()`, made again from the airplane
     "NoValueYet",
     "Node",
+    "Notes",
     "Operation",
     "Opti",
     "OptiSol",
     "OptimizationState",
+    "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
+    "PartsAtScale",
     "Problem",
+    "SectionView",
+    "Sheet",
+    "SparSchedule",
+    "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
+    "ThickenedEdge",  # In an OuterSurface
+    "ThreeView",
     "Timer",
+    "TitleBlock",
     "Trim.TrimError",
     "Unsolved",
+    "View",
+    "WingPlan",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
@@ -650,6 +676,23 @@ _EXAMPLES = {
     "Ellipsoid": lambda: asb.Ellipsoid([1, 2, 3]),
     "Mesh": lambda: asb.Mesh(np.eye(3), [[0, 1, 2]]),
     "SparBox": lambda: asb.SparBox(front=0.2, rear=0.6),
+    "Extrusion": lambda: asb.Extrusion([[0, 0], [0.1, 0], [0, 0.05]], thickness=1e-3, marks=[[[0, 0], [0.05, 0]]]),
+    "Sweep": lambda: asb.Sweep(section=(3e-3, 0.3e-3), path=[[0, 0, 0], [0, 1, 0]]),
+    "BRep": lambda: asb.BRep(pytest.importorskip("cadquery").Solid.makeBox(0.1, 0.2, 0.3)),
+    "Stock": lambda: _get_class("Stock")("balsa", "sheet", density=160, thickness=1.6e-3, sold_as=(0.9, 0.08)),
+    "FormedSheet": lambda: asb.FormedSheet([[[0, 0, 0], [0.1, 0, 0]], [[0, 0.5, 0], [0.1, 0.5, 0.01]]], thickness=1e-3),
+    "WingStructure": lambda: _get_class("WingStructure")(items=[_get_class("Ribs")(stations=[0, 1], stock=_stock())]),
+    "Ribs": lambda: _get_class("Ribs")(stations=[0, 0.5], stock=_stock(), tabs=_get_class("JigTabs")(datum_z=-0.01)),
+    "JigTabs": lambda: _get_class("JigTabs")(datum_z=-0.01),
+    "Layer": lambda: _get_class("Layer")(_stock(), ends_at=0.6),
+    "SparCap": lambda: _get_class("SparCap")(x_over_c=0.25, layers=[_get_class("Layer")(_stock())]),
+    "Spar": lambda: _get_class("Spar")(_stock(), x_over_c=0.3),
+    "ShearWeb": lambda: _get_class("ShearWeb")(_stock()),
+    "Skin": lambda: _get_class("Skin")(_stock(), chord=(0, 0.3)),
+    "Film": lambda: _get_class("Film")(_stock()),
+    "LeadingEdge": lambda: _get_class("LeadingEdge")(_stock()),
+    "TrailingEdge": lambda: _get_class("TrailingEdge")(_stock()),
+    "ControlSurfaceSplit": lambda: _get_class("ControlSurfaceSplit")("Aileron", gap=1e-3, bevel_deg=30),
     "SkinSection": lambda: asb.structures.SkinSection(
         asb.Airfoil("naca2412"), chord=1, skin_thickness=1e-3, material=_material()
     ),
@@ -690,6 +733,10 @@ _NOT_DATA = {
     "Mission": "contains functions",
     "BatteryCell": "contains functions (its open-circuit voltage)",
 }
+
+
+def _stock():
+    return _get_class("Stock")("balsa", "strip", density=160, thickness=1.6e-3, width=3e-3)
 
 
 def test_all_classes_have_an_example():
@@ -1023,6 +1070,40 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
             pass
 
     assert registered[-1] is MyObject
+
+
+def test_objects_made_under_torch_compile():
+    """
+    `torch.compile()` takes a function that makes objects as one graph, also as the first use of AeroSandbox in a new
+    process that imported PyTorch first, and does not compile it again when a module is imported since (as compiling
+    does).
+    """
+    torch = pytest.importorskip("torch")
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    code = """
+import sys, types, torch, aerosandbox as asb
+
+def f(m):
+    total = asb.MassProperties(mass=m, x_cg=m, Ixx=m) + asb.MassProperties(mass=2 * m, y_cg=m)
+    return torch.as_tensor(total.inertia_tensor).sum() + total.x_cg
+
+m = torch.tensor(3.0, dtype=torch.float64)
+compiled = torch.compile(f, backend="eager", fullgraph=True)
+with torch._dynamo.config.patch(error_on_recompile=True):
+    first = compiled(m)
+    sys.modules["asb_new_module"] = types.ModuleType("asb_new_module")
+    print(float(first), float(compiled(m)), float(f(m)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(asb.__file__).parents[1],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    first, again, eager = map(float, run.stdout.split())
+    assert first == pytest.approx(eager) and again == pytest.approx(eager)
 
 
 def test_integers_become_floats(tmp_path):

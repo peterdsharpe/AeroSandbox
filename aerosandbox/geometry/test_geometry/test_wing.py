@@ -289,7 +289,7 @@ def test_airplane_does_not_depend_on_the_order_of_cross_sections(Analysis):
 
 
 @pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])
-def test_twist_of_a_left_wing_in_any_library(library):
+def test_twist_of_a_left_wing_in_any_library(library, request):
     """The sign of the twist comes from the direction of the first section, by a formula where it is not known."""
 
     def trailing_edge_height(y):  # Of the tip: up, for washout
@@ -308,8 +308,7 @@ def test_twist_of_a_left_wing_in_any_library(library):
         torch = pytest.importorskip("torch")
         values = [trailing_edge_height(torch.tensor(y, dtype=torch.float64)).item() for y in (-1.0, 1.0)]
     elif library == "jax":
-        jax = pytest.importorskip("jax")
-        jax.config.update("jax_enable_x64", True)
+        jax = request.getfixturevalue("jax_with_double_precision")
         values = jax.vmap(jax.jit(trailing_edge_height))(jax.numpy.array([-1.0, 1.0]))
     else:
         values = []
@@ -759,6 +758,22 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
     sol = opti.solve(verbose=False)
     assert sol(wing.span()) == pytest.approx(10, rel=1e-3)
     assert sol(wing.xsecs[0].chord) == pytest.approx(0.8, rel=1e-3)
+
+
+def test_jax_reverse_mode_at_a_step_in_chord_whose_place_is_a_variable(jax_with_double_precision):
+    """
+    A step in chord at y = x, a variable. (Before, JAX's reverse mode gave NaN: the slope of the norm of the step's
+    zero-length direction, which is NaN at zero in JAX, though the step's direction does not use it.)
+    """
+    jax = jax_with_double_precision
+
+    def measures(x):
+        wing = make_simple_wing(([0, 0, 0], 1), ([0, x, 0], 1), ([0, x, 0], 0.7), ([0.2, 3, 0], 0.4))
+        return np.stack([wing.area(), wing.aerodynamic_center()[0]])
+
+    h = 1e-6
+    expected = (measures(1.0 + h) - measures(1.0 - h)) / (2 * h)
+    assert np.array(jax.jacrev(measures)(1.0)) == pytest.approx(expected, rel=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -1471,6 +1486,36 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
         )
 
 
+def test_root_of_a_wing_from_tip_to_tip_is_smooth_where_a_cross_section_crosses_the_plane():
+    """
+    In an optimization, the section in which each half reaches the XZ plane is held from the initial guess, and the root
+    interpolated within it: no kink where a cross-section passes y = 0, and no jump where a chord step on the plane moves
+    off it. Where the chord steps on the plane, each half has its own root.
+    """
+
+    airfoil = Airfoil("naca0012")
+
+    def make_wing(y, chords):
+        return asb.Wing(xsecs=[WingXSec(xyz_le=[0, yi, 0], chord=c, airfoil=airfoil) for yi, c in zip(y, chords)])
+
+    step = make_wing([-1, 0, 0, 1], [1, 0.8, 0.5, 0.4])
+    assert [(float(r), float(t)) for r, t in step._get_roots_and_tips(np.array([1, 0.8, 0.5, 0.4]))] == [
+        (0.8, 1),
+        (0.5, 0.4),
+    ]
+    for y, chords in [(lambda p: [-1, p, 1], [1, 0.8, 0.4]), (lambda p: [-1, 0, p, 1], [1, 0.8, 0.5, 0.4])]:
+        opti = asb.Opti()
+        p = opti.parameter(0)
+        taper = make_wing(y(p), chords).taper_ratio()
+
+        def at(value):
+            opti.set_value(p, value)
+            return opti.value(taper)
+
+        h = 1e-6
+        assert (at(h) - at(0)) / h == pytest.approx((at(0) - at(-h)) / h, abs=1e-5)
+
+
 @pytest.mark.parametrize("n", [2, 3, 4, 6])
 def test_unknown_sizes_with_any_number_of_cross_sections(n):
     """
@@ -1774,14 +1819,13 @@ def test_smooth_loft_of_an_elliptic_wing():
     )
 
 
-def test_smooth_loft_of_a_step_in_chord():
+def test_smooth_loft_of_a_step_in_chord(jax_with_double_precision):
     """
     A chord step: two sections close together, or at the same place. The curve stays within the chords nearby, as
     the weights are bounded for any spacing, and at the same place, each side ends there in its own direction: the
     same in NumPy, `jax.jit()` and `Opti`, where that place is not known in advance.
     """
-    jax = pytest.importorskip("jax")
-    jax.config.update("jax_enable_x64", True)
+    jax = jax_with_double_precision
 
     def wing(gap, span=2.0):
         return Wing(
@@ -1949,7 +1993,7 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
 
 
 @pytest.mark.parametrize("library", ["torch", "jax", "opti"])
-def test_derivatives_of_smooth_lofts(library):
+def test_derivatives_of_smooth_lofts(library, request):
     """Measures of the curve and points of its pieces, by sizes and places, against central differences."""
     af = Airfoil("naca2412")
 
@@ -2008,8 +2052,7 @@ def test_derivatives_of_smooth_lofts(library):
             [torch.autograd.grad(v, p, retain_graph=True)[0].numpy() for v in measures(p)]
         )
     elif library == "jax":
-        jax = pytest.importorskip("jax")
-        jax.config.update("jax_enable_x64", True)
+        jax = request.getfixturevalue("jax_with_double_precision")
         jacobian = np.array(
             jax.jacfwd(lambda p: jax.numpy.stack(measures(p)))(jax.numpy.array(p0))
         )

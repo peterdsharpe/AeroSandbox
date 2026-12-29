@@ -56,7 +56,7 @@ glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
 for part in glider.parts:  # As given; `glider.wings` are read-only copies
     if isinstance(part, (asb.Wing, asb.Fuselage)):
         part.color = "cornflowerblue"
-glider.draw_three_view();
+glider.draw_three_view(style="3d");  # The colors above are for this 3D drawing
 ```
 
 ## One flight condition

@@ -13,8 +13,18 @@ from aerosandbox.structures.buckling import (
 )
 
 
-def _signs(x: Vectorizable) -> tuple[Vectorizable, Vectorizable]:
-    """The two signs of a load, which the section must carry both of."""
+def _signs(x: Vectorizable) -> tuple[Vectorizable, ...]:
+    """
+    The cases of a load that the section must carry. A load that is a plain number or a NumPy array
+    gives one, its magnitude: each stress rises with the magnitude of each load, and the magnitude
+    of a number has no kink in the variables. A load that can carry derivatives (an unknown of an
+    `Opti`, or a PyTorch or JAX array) gives two, the load and its negative, each smooth where the
+    load changes sign; so the number of cases is the same under tracing, as by `jax.jit()`.
+    """
+    if np.is_number(x):
+        return (np.abs(x),)
+    # As the attributes of objects: so that a tensor of PyTorch works with NumPy arrays
+    x = np.adopt(x)
     return x, -x
 
 
@@ -311,8 +321,9 @@ class _Section(AeroSandboxObject):
         dict[str, Vectorizable]
             The magnitudes of the largest stresses along the span and of the largest shear stresses
             [Pa]. The keys depend on the type of section. Each is the largest of several cases, so
-            it has a kink where two cases are equal, e.g., where a moment changes sign: for reports,
-            not for constraints. For constraints, use `get_failure_indices()`.
+            it has a kink where two cases are equal, e.g., where a moment that can carry
+            derivatives changes sign: for reports, not for constraints. For constraints, use
+            `get_failure_indices()`.
         """
         return {
             key: np.max(_stack(cases), axis=-1)
@@ -329,9 +340,9 @@ class _Section(AeroSandboxObject):
         self, p, bending_moment, shear, torque, chordwise_bending_moment
     ) -> dict[str, list[Vectorizable]]:
         """
-        Compute the stresses of `get_stresses()` in each case: for each sign of each load, and at
-        each point of the section where the largest stress can be. Each case is smooth. `p` is
-        `_get_properties()`.
+        Compute the stresses of `get_stresses()` in each case: for each case of each load that
+        `_signs()` gives, and at each point of the section where the largest stress can be. Each
+        case is smooth. `p` is `_get_properties()`.
         """
         raise NotImplementedError
 
@@ -349,11 +360,14 @@ class _Section(AeroSandboxObject):
         parameters are those of `get_stresses()`.
 
         Each index has a last axis more than the loads and the dimensions: one entry for each case,
-        that is, for each sign of each load (a section must carry a moment that changes sign both
-        ways), and for each point of the section where the largest stress can be. Each entry is
-        smooth, so in an optimization, constrain all of them: `opti.subject_to(index <= 1)`. The
-        index of the worst case, for reports, is `np.max(index, axis=-1)`; it has a kink where two
-        cases are equal, such as where a moment changes sign, so it is not for constraints.
+        that is, for each point of the section where the largest stress can be, and for each case of
+        each load: one per load that is a plain number or a NumPy array (by its magnitude); two (the
+        load and its negative) per load that can carry derivatives: an unknown of an `Opti`, or a
+        PyTorch or JAX array (a section must carry a moment that changes sign both ways). Each
+        entry is smooth, so in an optimization, constrain all of them: `opti.subject_to(index <= 1)`.
+        The index of the worst case, for reports, is `np.max(index, axis=-1)`; it has a kink where
+        two cases are equal, such as where a moment that can carry derivatives changes sign, so it
+        is not for constraints.
 
         Returns
         -------
@@ -424,7 +438,11 @@ class TubeSection(_Section):
     ):
         outer_radius = (self.diameter + self.wall_thickness) / 2
         moment_of_inertia = p["EI"] / self.material.elastic_modulus
-        moment = np.sqrt(bending_moment**2 + chordwise_bending_moment**2 + 1e-12)
+        moment = np.sqrt(
+            np.adopt(bending_moment) ** 2
+            + np.adopt(chordwise_bending_moment) ** 2
+            + 1e-12
+        )
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
             "axial": [moment * outer_radius / moment_of_inertia],

@@ -1,9 +1,11 @@
+import functools
 import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
+import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
@@ -16,6 +18,8 @@ from aerosandbox.geometry.parts import (
     _is_flat,
     _is_read_only,
     _placed_parts,
+    _of_kind,
+    _builds_volumes,
     _as_placed,
     _walk,
 )
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
+    from aerosandbox.manufacturing.outputs.drawings import Sheet
 
 
 class Airplane(AeroSandboxObject):
@@ -237,20 +242,25 @@ class Airplane(AeroSandboxObject):
             _is_as_given(part) for part in parts
         ):
             return tuple(_placed_parts(parts, kind))
-        return tuple(part for part in parts if isinstance(part, kind))
+        return tuple(_of_kind(parts, kind))
 
     def _parts_of_kind(self, kind: type) -> tuple:
         parts = self.__dict__.get("parts", [])
         if type(parts) is _ReadOnlyList:  # Placed already
-            return _PlacedParts(part for part in parts if isinstance(part, kind))
+            return _PlacedParts(_of_kind(parts, kind))
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
         others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
-        self.parts = _editable(
-            [part for part in others if not isinstance(part, kind)] + list(parts)
-        )
+        parts = list(parts)
+
+        def goes(part) -> bool:
+            """Whether a placed part goes: one of this kind, or one whose volumes are of it. The parts that hung from a
+            wing, structures included, stay as they were placed."""
+            return isinstance(part, kind) or _builds_volumes(part, kind)
+
+        self.parts = _editable([part for part in others if not goes(part)] + parts)
 
     @property
     def wings(self) -> tuple[Wing, ...]:
@@ -258,7 +268,9 @@ class Airplane(AeroSandboxObject):
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
         To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes.
+        children any more: all of its parts are placed in airplane axes, and the parts that hung from a wing stay as they
+        were placed: a volume keeps its place, and a structure (`mfg.WingStructure`) is built for its wing as it was. To
+        change a wing together with its parts, change the wing in `parts`.
         """
         return self._parts_of_kind(Wing)
 
@@ -311,9 +323,18 @@ class Airplane(AeroSandboxObject):
 
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy that has the reference values as numbers, so that they no longer follow the geometry."""
+        from aerosandbox.geometry.wing import _cached, _numbers_key
+
         airplane = self.copy()
-        for key in ("s_ref", "c_ref", "b_ref"):
-            setattr(airplane, key, getattr(self, key))
+        keys = ("s_ref", "c_ref", "b_ref")
+        wing = None if all(key in vars(self) for key in keys) else self._get_main_wing()
+        wing_key = None if wing is None else _numbers_key(wing)
+        for key in keys:
+            if key in vars(self) or wing_key is None:
+                value = getattr(self, key)
+            else:  # Kept while the main wing is numbers, for the next analyses
+                value = onp.array(_cached((key, wing_key), functools.partial(getattr, self, key)))[()]
+            setattr(airplane, key, value)
         return airplane
 
     def _warn_if_the_first_wing_is_small(self) -> None:
@@ -1027,34 +1048,43 @@ class Airplane(AeroSandboxObject):
     def draw_three_view(
         self,
         axs=None,
-        style: Literal["shaded", "wireframe"] = "shaded",
+        style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
-    ) -> np.ndarray:
+        paper: str = "letter",
+    ) -> "Sheet | np.ndarray":
         """
-        Draw a standard 4-panel three-view diagram of the airplane using Matplotlib backend.
+        Draw a three-view of the airplane with Matplotlib, on a new figure.
 
-        Creates a new figure.
+        By default (`style="2d"`), the dimensioned three-view of a drawing package (`mfg.ThreeView`): the front, top and
+        right-side views in third-angle projection, at a drafting scale, on a sheet of paper with a title block,
+        dimensioned in mm (spans, chords, mean aerodynamic chords, dihedral, incidence, length and height), outlines at
+        zero control deflection. For its center of gravity and static margin, and to set its scale, use
+        `mfg.ThreeView` itself.
 
-        Control surfaces are shown with their deflections (except for leading-edge devices).
+        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: top, front, side and isometric,
+        with control surfaces drawn deflected (except leading-edge devices); `"wireframe"` draws them as wireframes.
 
         Parameters
         ----------
         axs
-            A 2D numpy array of Matplotlib axes objects, with shape at least (2, 2). Each
-            subplot must be 3D. If None, creates a new figure with the required axes.
-        style : Literal["shaded", "wireframe"]
-            Determines what drawing style to use for the three-view. A string, one of:
-
-            * "shaded"
-            * "wireframe"
+            For a 3D style: a 2D numpy array of Matplotlib 3D axes, with shape at least (2, 2), to draw on. If None,
+            creates a new figure with the required axes. Not for `style="2d"`.
+        style : Literal["2d", "3d", "shaded", "wireframe"]
+            "2d": the dimensioned three-view (the default); "3d" or "shaded": a shaded 3D rendering in four views;
+            "wireframe": the same as wireframes.
         show : bool
             A Boolean of whether to show the figure after creating it, or to hold it so that
             the user can modify the figure further before showing.
+        paper : str
+            For `style="2d"`: the paper, one of `mfg.PAPER_SIZES` ("letter", "tabloid", "a4", "a3"), in landscape.
 
         Returns
         -------
-        np.ndarray
-            A 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
+        Sheet | np.ndarray
+            For `style="2d"`, the `mfg.Sheet` drawn: its figure `sheet.fig`, its axes `sheet.ax` (in mm on the paper),
+            its dimensions as data `sheet.dimensions` (a list of `mfg.Dimension`), and `sheet.save("three_view.pdf")`.
+
+            For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:
 
             * axs[0, 0]: Top view
@@ -1063,6 +1093,20 @@ class Airplane(AeroSandboxObject):
             * axs[1, 1]: Isometric view
         """
         import matplotlib.pyplot as plt
+
+        if style not in ("2d", "3d", "shaded", "wireframe"):
+            raise ValueError(f'`style` must be "2d", "3d", "shaded" or "wireframe", not {style!r}.')
+        if style == "2d":
+            if axs is not None:
+                raise ValueError('`axs` is for the 3D styles; the 2D three-view draws on a sheet of its own.')
+            from aerosandbox.manufacturing.outputs.drawings import ThreeView
+
+            sheet = ThreeView(self, paper=paper).draw()
+            if show:
+                plt.show()
+            return sheet
+        style = "shaded" if style == "3d" else style
+
         import aerosandbox.tools.pretty_plots as p
 
         preset_view_angles = np.array(
@@ -1219,7 +1263,8 @@ class Airplane(AeroSandboxObject):
         This is the sum of `mass_properties()` of all wings and fuselages, with the same densities
         for each, and of all volumes, with their own masses. Where they overlap (e.g., a wing that
         passes through a fuselage, or a fuel tank in a wing), all count. Propulsors are not included.
-        If the parts have different densities, add them up instead, as in the example.
+        If the parts have different densities, add them up instead, as in the example. Without densities,
+        an airplane with volumes is the sum of these, such as the parts of its structure.
 
         Parameters
         ----------
@@ -1253,6 +1298,15 @@ class Airplane(AeroSandboxObject):
             raise ValueError(
                 f"Airplane '{self.name}' has no wings, fuselages or volumes to compute the mass of."
             )
+        volumes = [volume.mass_properties() for volume in airplane.volumes]
+        if volumes and all(
+            isinstance(d, (int, float)) and d == 0
+            for d in (density, areal_density, linear_density)
+        ):
+            # Without densities, wings and fuselages have no mass: the airplane is its volumes, unless these have none
+            total = sum(volumes[1:], volumes[0])
+            if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
+                return total
         return sum(
             [
                 component.mass_properties(
@@ -1262,7 +1316,7 @@ class Airplane(AeroSandboxObject):
                 )
                 for component in components
             ]
-            + [volume.mass_properties() for volume in airplane.volumes]
+            + volumes
         )
 
     def signed_distance(self, points: ArrayLike, **kwargs) -> np.ndarray:
@@ -1481,106 +1535,19 @@ class Airplane(AeroSandboxObject):
                 unique_name = f"{name}_{i}"
             assembly.add(part, name=unique_name)
 
-        # Default STEP units are mm. The scaling is done before any curve is built, as
-        # OpenCASCADE's tolerances are absolute (1e-7), so it is more robust on larger numbers.
-        def spline(points):
-            return cq.Edge.makeSpline(
-                [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
-            )
+        from aerosandbox.geometry._cad import fuselage_surface, wing_surface
 
+        # Default STEP units are mm, and OpenCASCADE's tolerances are absolute (1e-7), so the solids are built in mm.
         for wing in self._with_deflected_shape().wings:
-            xsec_wires = []
-            airfoils = []
-
-            for xsec in wing.xsecs:
-                af = xsec.airfoil
-                if af.TE_thickness < minimum_airfoil_TE_thickness:
-                    af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
-                airfoils.append(af)
-
-            outlines = _divide_outlines(airfoils, split_leading_edge)
-            for xsec, outline, xg, _, zg in zip(
-                wing.xsecs, outlines, *wing._compute_frames()
-            ):
-                # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
-                # (The chord is negative if a deflected trailing edge is ahead of the nose.)
-                chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
-                parts = [
-                    xsec.xyz_le + chord * part @ np.stack([xg, zg], axis=0)
-                    for part in outline
-                ]
-                edges = [spline(part) for part in parts]
-
-                if not np.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
-                    edges.append(
-                        cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint())
-                    )
-
-                xsec_wires.append(cq.Wire.assembleEdges(edges))
-
-            # Where the wing has a step (e.g., in chord, or at the end of a deflected control
-            # surface), it is divided into solids that touch each other. (Fusing them into one is not
-            # robust, as their end faces almost coincide.)
-            groups = [[xsec_wires[0]]]
-            for i, wire in enumerate(xsec_wires[1:]):
-                if wing._section_has_span(i):
-                    groups[-1].append(wire)
-                else:
-                    groups.append([wire])
-            solids = [
-                cq.Solid.makeLoft(group, ruled=True).clean()
-                for group in groups
-                if len(group) > 1
-            ]
-            part = solids[0] if len(solids) == 1 else cq.Compound.makeCompound(solids)
-
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
             name = "wing" if wing.name == "Untitled" else wing.name
-            add_to_assembly(part, name)
-            if wing.symmetric:
-                add_to_assembly(part.mirror("XZ"), name)
+            surface = wing_surface(wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False)
+            for part in surface.solids:
+                add_to_assembly(part, name)
 
         for fuse in airplane.fuselages:
-            xsec_wires = []
-
-            # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
-            # A loft needs the same edges at all cross-sections.
-            shapes = [xsec.shape for xsec in fuse.xsecs]
-            corners = []
-            if min(shapes) < 2:
-                corners += [0, 90, 180, 270]
-            if max(shapes) > 2:
-                corners += [45, 135, 225, 315]
-            corners = sorted(corners) or [90]
-            corners.append(corners[0] + 360)
-
-            for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
-                if (
-                    xsec.height < fuselage_tol or xsec.width < fuselage_tol
-                ):  # If the xsec is so small as to effectively be a point
-                    xsec = copy.deepcopy(
-                        xsec
-                    )  # Modify the xsec to be big enough to not error out.
-                    xsec.height = np.maximum(xsec.height, fuselage_tol)
-                    xsec.width = np.maximum(xsec.width, fuselage_tol)
-
-                # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
-                # `get_3D_coordinates()`, almost all would be at the corners of a box.)
-                edges = []
-                for a, b in itertools.pairwise(corners):
-                    angles = np.linspace(a, b, (b - a) // 2 + 1)
-                    yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
-                    yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
-                    radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (
-                        -1 / xsec.shape
-                    )
-                    yz = yz * radius[:, None] * np.array([xsec.width, xsec.height]) / 2
-                    edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
-
-                xsec_wires.append(cq.Wire.assembleEdges(edges))
-
             add_to_assembly(
-                cq.Solid.makeLoft(xsec_wires, ruled=True).clean(),
+                fuselage_surface(fuse, fuselage_tol).solids[0],
                 "fuselage" if fuse.name == "Untitled" else fuse.name,
             )
 

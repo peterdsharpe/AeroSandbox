@@ -23,10 +23,9 @@ def make_wing(chord=0.08, airfoils: str = "one") -> asb.Wing:
 
 
 @pytest.mark.parametrize("airfoils", ["one", "mixed"])
-def test_wing_volume_in_jax(airfoils):
+def test_wing_volume_in_jax(airfoils, jax_with_double_precision):
     """Before, JAX (whose airfoils are traced) took the airfoils resampled: volumes 1.8e-4 off."""
-    jax = pytest.importorskip("jax")
-    jax.config.update("jax_enable_x64", True)
+    jax = jax_with_double_precision
     h = 1e-6
     central = (make_wing(0.08 + h, airfoils=airfoils).volume() - make_wing(0.08 - h, airfoils=airfoils).volume()) / (2 * h)
     value, gradient = jax.value_and_grad(lambda w: jax.numpy.asarray(w.volume()))(make_wing(airfoils=airfoils))

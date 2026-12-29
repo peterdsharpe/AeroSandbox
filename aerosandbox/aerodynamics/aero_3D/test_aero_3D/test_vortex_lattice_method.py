@@ -1356,3 +1356,25 @@ def test_analysis_saved_with_an_older_version():
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
     assert analysis.copy().calculate_streamlines().ndim == 3
+
+
+@pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])
+def test_warning_about_a_root_that_misses_its_mirror_image(y_root, warns):
+    """
+    The root of a symmetric wing 0.17 mm off the plane of symmetry leaves a gap of 0.34 mm (0.17% of its chord) between
+    the halves, which the lattice can't resolve: it warns, naming the line that ran the analysis. On the plane, or 0.3 m
+    from it, as on each side of a fuselage, it doesn't.
+    """
+
+    def analyze():
+        _run_wings([(0, y_root, 0, 0.2), (0, y_root + 1, 0, 0.2)], spanwise_resolution=2)
+
+    if warns:
+        with pytest.warns(UserWarning, match=r"0\.34 mm .* mirror image.*y = 0") as caught:
+            analyze()
+        assert [w.filename for w in caught if "mirror image" in str(w.message)] == [__file__]
+    else:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            analyze()
+        assert not [w for w in caught if "mirror image" in str(w.message)]

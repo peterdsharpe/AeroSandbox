@@ -10,7 +10,9 @@ A model is hashable, and has:
 - `name`, `n_inputs`, `n_outputs`, and `max_points`, the most points in one block (or None for any number);
 - `run(X: bytes, n: int, active: tuple) -> ((Y, J, ...), sweep)`: for n points, Y [point, output] and its slopes J [point,
   active input, output] along the `active` inputs; `sweep.hessian(g)` [point, active input, active input] is the Hessian of
-  the sum of g * Y, for g [point, output], and `sweep.nbytes` the memory that the sweep keeps;
+  the sum of g * Y, for g [point, output];
+- `values_alone = True`, optionally: then a run with no `active` inputs gives the values only, for the optimizer's values
+  alone, and its sweep has `with_slopes(active)`, which gives what `run(X, n, active)` would, from what the run kept;
 - `tensors(X: bytes, n: int, active: tuple) -> (Y, D1, D2, D3)`, optionally: the outputs, and their derivatives
   [point, active input, ..., active input, output] of order 1 to 3, for the third derivatives. These occur if the objective or a constraint contains a derivative, such as a stability derivative;
 - `jets(X: bytes, n: int, active: tuple, directions) -> ((Y, J, dJ), sweep)`, optionally, and used instead of the tensors:
@@ -19,12 +21,17 @@ A model is hashable, and has:
   along direction j, [point, active input, active input]: the third derivatives along only the directions that CasADi
   asks for;
 - `formulas(columns: list[cas.MX]) -> cas.MX`: else, or for more active inputs than its `max_active`, if it has one, the
-  outputs as a graph of CasADi, from one column per input. It may raise an error instead.
+  outputs as a graph of CasADi, from one column per input. It may raise an error instead;
+- `sparse = True`, optionally, if its derivatives are 0 at all points but some `rows`, distinct indices of points [row],
+  which depend on X: then `run` returns ((Y, J, rows), sweep) and `tensors` (Y, D1, D2, D3, rows), with J and D1 to D3
+  at the rows only, [row, ...], and `sweep.hessian(g)` takes g [row, output] and gives [row, active input, active input].
+  The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
 """
 
 import functools
 import itertools
 import math
+import re
 import threading
 import weakref
 
@@ -65,58 +72,115 @@ def _matmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 class _NewestRuns(threading.local):
-    """Results of `model.run()` (and `model.tensors()`) for their arguments, from the oldest to the newest. Each thread has its
-    own."""
+    """
+    The results of the models at the inputs of the current point. The optimizer asks for values, Jacobian and Hessian at
+    one point, one by one. A value call computes what the solve will ask for next, guessed from the last points: while
+    `eager`, it runs with slopes, else it takes the values alone (of a model with `values_alone`), which a Jacobian
+    continues with slopes. A value call marks its new results "unused". A derivative call at marked results clears their
+    mark and sets `eager`: a Jacobian, a Hessian, or a block with directions, also one inside the constraints (as for a
+    stability derivative). Results that leave the newest `calls` inputs (below) still marked clear `eager`. Where a
+    problem has as many calls as distinct inputs at a point, as the solar seaplane, accepted steps take no split run but
+    the first after a rejected trial, and only a line search's first rejected trial runs with slopes. With more calls
+    (Feather: 180 for 149 inputs), a trial after a rejected one runs with slopes until the first trial's results leave
+    (31 inputs), and marks of a rejected trial that leave during the next accepted point split the rest of its runs.
+    (Clearing all marks at each derivative call would avoid that, but the blocks with directions inside Feather's
+    constraints then keep `eager` on: 8.6 s per L-BFGS iteration instead of 4.2.) Sweeps stay for the Hessian with the
+    exact one only (`exact_hessian`, which a solve sets).
+
+    One evaluation at a point asks for at most as many inputs as it has calls of blocks (`calls`, which a solve sets). A
+    solve keeps the runs of two points, the current one and the one before, to which IPOPT goes back after a rejected
+    trial: the `calls` most recently used inputs (`inputs`), and the `calls` before them (`before`), the least recently
+    used going first. So inputs that do not move with the variables stay, which a new point's inputs would push out of
+    one point's worth. Sweeps (and continuations) are only for the Hessian at the current point: those of `before` go.
+    Each thread has its own.
+    """
 
     def __init__(self):
-        self.results = {}
-        self.tensors = {}  # Of `model.tensors()`, for their arguments. Only the last few.
+        # For each input (X, n, model, active, type(model)), its results: "values", "run", "tensors" (of the model's
+        # methods), and the jets for each directions.tobytes(). The least recently used first; see above.
+        self.inputs, self.before = {}, {}
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
-        self.jets = {}  # Of `model.jets()`, for their arguments. Only the last few.
+        # Set by a solve, see above: the most inputs kept (None for all, until `forget_runs()`), and its Hessian
+        self.calls, self.exact_hessian = None, True
+        self.eager = True  # Whether a Jacobian followed the last value call, see above
+
+    def takes_values_alone(self, model) -> bool:
+        """Whether a value call takes the values alone, see above."""
+        return not self.eager and getattr(model, "values_alone", False)
+
+    def at(self, X, n, model, active, call: str | None = None) -> dict:
+        """
+        The results at these inputs, now the most recently used. The `call` that asks for them, "values" or "derivatives",
+        tells whether a Jacobian followed a value call (see above): a value call's new results are "unused" until one does.
+        """
+        key = (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
+        results = self.inputs.pop(key, None)
+        if results is None:
+            results = self.before.pop(key, {})
+            if self.calls is not None and self.inputs and len(self.inputs) >= self.calls:
+                oldest = next(iter(self.inputs))
+                self.before[oldest] = _without_sweeps(self.inputs.pop(oldest))
+                if self.before[oldest].pop("unused", False):  # No Jacobian followed the values at its point
+                    self.eager = False
+                if len(self.before) > self.calls:
+                    del self.before[next(iter(self.before))]
+        if call == "values" and not results:
+            results["unused"] = True
+        elif call == "derivatives" and results.pop("unused", False):
+            self.eager = True
+        self.inputs[key] = results
+        return results
+
+    def get_values(self, X, n, model, active) -> np.ndarray:
+        """
+        Return the outputs Y, for a value call that takes the values alone: from a run or tensors at these inputs if there
+        is one, else from a run without slopes.
+        """
+        results = self.at(X, n, model, active)
+        if "run" in results:
+            return results["run"][0][0]
+        if "tensors" in results:
+            return results["tensors"][0]
+        if "values" not in results:
+            (Y, *_), sweep = model.run(X, n, ())
+            results["values"] = Y, sweep.with_slopes
+        return results["values"][0]
 
     def get(self, X, n, model, active, needs_sweep=False) -> tuple:
-        """
-        Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
+        """Run, or reuse the run at these inputs, or continue the run of their values. Its sweep stays for a Hessian."""
+        results = self.at(X, n, model, active)
+        if "run" not in results or (needs_sweep and results["run"][1] is None):
+            _, with_slopes = results.pop("values", (None, None))
+            outputs, sweep = with_slopes(active) if with_slopes else model.run(X, n, active)
+            results["run"] = tuple(outputs), sweep if self.exact_hessian or needs_sweep else None
+        return results["run"]
 
-        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
-        """
-        results, key = self.results, (X, n, model, active)
-        if key not in results or (needs_sweep and results[key][1] is None):
-            self._free_memory()
-            results[key] = model.run(X, n, active)
-        return results[key]
-
-    def get_tensors(self, X, n, model, active) -> tuple:
+    def get_tensors(self, X, n, model, active, call: str | None = "derivatives") -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
-        tensors, key = self.tensors, (X, n, model, active)
-        if key not in tensors:
-            if len(tensors) >= 8:
-                del tensors[next(iter(tensors))]
+        results = self.at(X, n, model, active, call)
+        if "tensors" not in results:
             with np.errstate(all="ignore"):
-                tensors[key] = model.tensors(X, n, active)
-            self.with_tensors.add(key[1:])
-        return tensors[key]
+                results["tensors"] = model.tensors(X, n, active)
+            self.with_tensors.add((n, model, active))
+        return results["tensors"]
 
     def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
-        jets, key = self.jets, (X, directions.tobytes(), n, model, active)
-        if key not in jets:
-            while jets and (len(jets) >= 8 or sum(sweep.nbytes for _, sweep in jets.values()) > 5e8):
-                del jets[next(iter(jets))]
+        results, key = self.at(X, n, model, active, "derivatives"), directions.tobytes()
+        if key not in results:
             with np.errstate(all="ignore"):
-                jets[key] = model.jets(X, n, active, directions)
-        return jets[key]
+                results[key] = model.jets(X, n, active, directions)
+        return results[key]
 
-    def _free_memory(self):
-        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
-        results = self.results
-        if len(results) >= 400:
-            del results[next(iter(results))]
-        nbytes = 0
-        for key, (outputs, sweep) in reversed(list(results.items())):
-            nbytes += sweep.nbytes if sweep else 0
-            if nbytes > 5e8:
-                results[key] = outputs, None
+
+def _without_sweeps(results: dict) -> dict:
+    """The results without sweeps and continuations, which only a Hessian or Jacobian at the current point needs."""
+    for name in ("run", "values"):
+        if name in results:
+            results[name] = results[name][0], None
+    for key in [key for key in results if type(key) is bytes]:  # Jets, whose sweep goes with them
+        del results[key]
+    return results
 
 
 newest_runs = _NewestRuns()
@@ -134,16 +198,40 @@ def keep_blocks(expression: cas.MX) -> None:
 
 def forget_runs():
     """Free the memory of the results of the last evaluations."""
-    newest_runs.results.clear()
-    newest_runs.tensors.clear()
+    newest_runs.inputs.clear()
+    newest_runs.before.clear()
     newest_runs.with_tensors.clear()
-    newest_runs.jets.clear()
+    newest_runs.eager = True
+
+
+def count_calls(expression: cas.MX) -> int:
+    """Return how many calls of blocks (and of their derivatives) an expression has: one evaluation needs as many runs."""
+    if not _live:
+        return 0
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    ours = {hash(g) for g in f.find_functions() if hash(g) in _live}
+    return sum(
+        f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in ours
+        for k in range(f.n_instructions() if ours else 0)
+    )
 
 
 def has_callbacks(expression: cas.MX) -> bool:
     """Return whether an expression contains functions of Python, such as blocks, which CasADi cannot compile."""
     f = cas.Function("f", cas.symvar(expression), [expression])
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
+
+
+def is_in_optimization(inputs: list) -> bool:
+    """
+    Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`: only then do models
+    become blocks. Other graphs of CasADi keep the models' formulas, so that users can still expand their own functions
+    to SX, generate C code from them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
+    """
+    expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    return bool(expressions) and any(
+        re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
+    )
 
 
 def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
@@ -228,6 +316,8 @@ class _Block(cas.Callback):
         super().__init__()
         self.is_gradient, self.n_directions = is_gradient, n_directions
         self.key = n, model, active
+        if getattr(model, "sparse", False) and hasattr(model, "jets"):
+            raise TypeError(f"{model.name} is sparse and has jets, which `_block` does not take at its rows only.")
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
         X = cas.Sparsity.dense(n, model.n_inputs)
@@ -270,12 +360,12 @@ class _Block(cas.Callback):
 
     def get_forward(self, nfwd, name, inames, onames, opts):
         if self.n_directions > 0:
-            return _Contraction.of(name, self._graph.forward(nfwd), self, "forward")
+            return _Contraction.of(name, self, nfwd, self, "forward")
         return _get_block(name, self.is_gradient, nfwd, *self.key)
 
     def get_reverse(self, nadj, name, inames, onames, opts):
         if self.n_directions > 0:
-            return _Contraction.of(name, self._graph.reverse(nadj), self, "reverse")
+            return _Contraction.of(name, self, nadj, self, "reverse")
         if not self.is_gradient:
             return _get_block(name, True, 0, *self.key)
 
@@ -315,37 +405,55 @@ class _Block(cas.Callback):
         """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
         n, model, active = self.key
         n_inputs, n_outputs, active = model.n_inputs, model.n_outputs, list(active)
+        sparse = getattr(model, "sparse", False)
 
         def read(i, n_columns):
-            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
+            """Input i as [..., column, row]."""
+            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)[..., rows]
+
+        def at_points(x):
+            """x [..., row] at all points, 0 at the others."""
+            if not sparse:
+                return x
+            result = np.zeros((*x.shape[:-1], n))
+            result[..., rows] = x
+            return result
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
-            # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run.
+            # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run. Values
+            # alone (see `_NewestRuns`) take neither, unless they are known.
             # (The inputs as bytes once: each copy of them would be hashed again, which costs as much as a small run.)
             X = bytes(arg[0])
-            tensors = newest_runs.tensors.get((X, *self.key)) if newest_runs.tensors else None
-            if tensors is None and self.key in newest_runs.with_tensors:
-                tensors = newest_runs.get_tensors(X, *self.key)
+            is_values = not self.is_gradient and self.n_directions == 0
+            tensors = newest_runs.at(X, *self.key, "values" if is_values else "derivatives").get("tensors")
+            values_alone = is_values and newest_runs.takes_values_alone(model)
+            if tensors is None and self.key in newest_runs.with_tensors and not values_alone:
+                tensors = newest_runs.get_tensors(X, *self.key, call=None)
+            rows = []
             if tensors is not None:
-                Y, J, D2, _ = tensors
+                Y, J, D2, _, *rows = tensors
+            elif values_alone:
+                Y = newest_runs.get_values(X, *self.key)
             else:
-                (Y, J, *_), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
+                (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
+            rows = rows[-1] if sparse and rows else slice(None)  # The points with derivatives
             if self.is_gradient:
                 g = read(2, n_outputs)
                 result = np.zeros((max(self.n_directions, 1), n_inputs, n))
+                changes = 0
                 if self.n_directions > 0:
                     if tensors is not None:
                         H = _einsum("pijo,op->pij", D2, g[0])
                     else:
                         H = sweep.hessian(g[0].T)
                     dX = read(4, n_inputs)[:, active]
-                    result[:, active] = _einsum("nij,djn->din", H, dX)
+                    changes = _einsum("nij,djn->din", H, dX)
                     g = read(6, n_outputs)  # From here on, the changes of g
-                result[:, active] += _einsum("nio,don->din", J, g)
+                result[:, active] = at_points(changes + _einsum("nio,don->din", J, g))
             elif self.n_directions > 0:
-                result = _einsum("nio,din->don", J, read(2, n_inputs)[:, active])
+                result = at_points(_einsum("nio,din->don", J, read(2, n_inputs)[:, active]))
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()
@@ -358,45 +466,54 @@ class _Contraction(cas.Callback):
     function `reference`, CasADi's graph of it from the model's tensors or formulas, but computed with NumPy from the
     model's jets along the directions dX, or else from its tensors. The graph copies its inputs through several levels of
     functions, and NeuralFoil's formulas are large products of matrices, which made the Hessians of such problems slow.
-    Its own derivatives are those of the graph, except the changes of a reverse derivative, which the Hessian needs.
+    Its own derivatives are those of the graph, except the changes of a reverse derivative, which the Hessian needs. The
+    graph is made only when CasADi asks for them or for its sparsity, since making it takes long (seconds for NeuralFoil's
+    formulas): a Jacobian alone needs neither.
 
-    `kind` is "forward" or "reverse" (of a block with directions), or "forward of reverse".
+    `kind` is "forward" or "reverse" (of a block with directions), or "forward of reverse" (of a reverse contraction): the
+    derivative along `n_directions` directions of `parent`.
     """
 
     @staticmethod
-    def of(name, reference: cas.Function, block: "_Block", kind: str) -> cas.Function:
-        """Return the faster function if the block has tensors and the reference has dense or empty outputs, else the reference."""
-        n, model, active = block.key
+    def of(name, parent: "_Block | _Contraction", n_directions: int, block: "_Block", kind: str) -> cas.Function:
+        """Return the faster function if the block has tensors or jets and its outputs are dense or empty, else the graph."""
+        _, model, active = block.key
         limit = getattr(model, "max_active", None)
         has_tensors = hasattr(model, "tensors") and (limit is None or len(active) <= limit)
-        sparsities = [reference.sparsity_out(i) for i in range(reference.n_out())]
-        if block.is_gradient or not (has_tensors or hasattr(model, "jets")) or not all(s.is_dense() or s.nnz() == 0 for s in sparsities):
-            return reference
+        _, outputs = _derivative_sparsities(parent, n_directions, kind != "reverse")
+        if block.is_gradient or not (has_tensors or hasattr(model, "jets")) or not all(s.is_dense() or s.nnz() == 0 for s in outputs):
+            return _derivative_graph(parent, n_directions, kind != "reverse")
         contractions = block.__dict__.setdefault("_contractions", {})  # They stay alive with the block, as CasADi needs
         if (name, kind) not in contractions:
-            contractions[name, kind] = _Contraction(name, reference, block, kind)
+            contractions[name, kind] = _Contraction(name, parent, n_directions, block, kind)
         return contractions[name, kind]
 
-    def __init__(self, name, reference: cas.Function, block: "_Block", kind: str):
+    def __init__(self, name, parent: "_Block | _Contraction", n_directions: int, block: "_Block", kind: str):
         super().__init__()
-        self.reference, self.block, self.kind = reference, block, kind
+        self.parent, self.n_derivatives, self.block, self.kind = parent, n_directions, block, kind
+        self._inputs, self._outputs = _derivative_sparsities(parent, n_directions, kind != "reverse")
         self.uses_jets = _uses_jets(block)
         self.construct(name)
         _live[hash(self)] = self
 
+    @functools.cached_property
+    def reference(self) -> cas.Function:
+        """The same function as a graph of CasADi."""
+        return _derivative_graph(self.parent, self.n_derivatives, self.kind != "reverse")
+
     has_eval_buffer = has_jac_sparsity = lambda self, *args: True
 
     def get_n_in(self):
-        return self.reference.n_in()
+        return len(self._inputs)
 
     def get_n_out(self):
-        return self.reference.n_out()
+        return len(self._outputs)
 
     def get_sparsity_in(self, i):
-        return self.reference.sparsity_in(i)
+        return self._inputs[i]
 
     def get_sparsity_out(self, i):
-        return self.reference.sparsity_out(i)
+        return self._outputs[i]
 
     def get_jac_sparsity(self, oind, iind, symmetric):
         return self.reference.jac_sparsity(oind, iind)
@@ -408,10 +525,9 @@ class _Contraction(cas.Callback):
         return True
 
     def get_forward(self, nfwd, name, inames, onames, opts):
-        reference = self.reference.forward(nfwd)
         if self.kind == "reverse":
-            return _Contraction.of(name, reference, self.block, "forward of reverse")
-        return reference
+            return _Contraction.of(name, self, nfwd, self.block, "forward of reverse")
+        return self.reference.forward(nfwd)
 
     def get_reverse(self, nadj, name, inames, onames, opts):
         return self.reference.reverse(nadj)
@@ -419,11 +535,24 @@ class _Contraction(cas.Callback):
     def eval_buffer(self, arg, res):
         n, model, active = self.block.key
         n_in, n_out, k, a = model.n_inputs, model.n_outputs, self.block.n_directions, list(active)
+        # The points with derivatives: all, or the rows of a sparse model (whose results are 0 at the others)
+        tensors, rows, n_rows = None, slice(None), n
+        if not self.uses_jets:
+            tensors = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+            if getattr(model, "sparse", False):
+                rows = tensors[4]
+                n_rows = len(rows)
+        if n_rows == 0:  # Then all results are 0
+            for buffer in res:
+                if buffer is not None:
+                    np.frombuffer(buffer)[:] = 0
+            return 0
+
         def read(i, *shape, size=n_in):
-            """Input i as [point, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
+            """Input i as [row, *shape, size]. For changes of the inputs, only the active ones. CasADi gives no zeros."""
             if arg[i] is None:
-                return np.zeros((n, *shape, len(a) if size == n_in else size))
-            x = np.frombuffer(arg[i]).reshape(-1, n).T.reshape(n, *shape, size)
+                return np.zeros((n_rows, *shape, len(a) if size == n_in else size))
+            x = np.frombuffer(arg[i]).reshape(-1, n).T[rows].reshape(n_rows, *shape, size)
             return x[..., a] if size == n_in else x
 
         def read_weights(i, *shape):
@@ -441,10 +570,13 @@ class _Contraction(cas.Callback):
             if self.uses_jets:
                 results = self._from_jets(arg, read, read_weights, place, dX)
             else:
-                results = self._from_tensors(arg, read, read_weights, place, dX)
+                results = self._from_tensors(tensors, read, read_weights, place, dX)
         for buffer, result in zip(res, results):
             if buffer is not None and result is not None:  # (CasADi asks for some outputs only.)
-                np.frombuffer(buffer)[:] = result.reshape(n, -1).T.ravel()
+                out = np.frombuffer(buffer).reshape(-1, n)
+                if n_rows < n:
+                    out[:] = 0
+                out[:, rows] = result.reshape(n_rows, -1).T
         return 0
 
     def _from_jets(self, arg, read, read_weights, place, dX) -> list:
@@ -458,16 +590,16 @@ class _Contraction(cas.Callback):
         directions = np.ascontiguousarray(np.swapaxes(dX, 0, 1))
         (_, J, dJ), sweep = newest_runs.get_jets(bytes(arg[0]), directions, n, model, active)
         if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
-            m = self.reference.sparsity_in(4).size2() // n_in
+            m = self._inputs[4].size2() // n_in
             fX, fdX = read(4, m), read(6, m, k)
             changes = _matmul(fdX.reshape(n, m * k, -1), J).reshape(n, m, k, -1)
             return [_einsum("nma,knao->nmko", fX, dJ) + changes]
-        v = self.reference.sparsity_in(4).size2() // (k * n_out)
+        v = self._inputs[4].size2() // (k * n_out)
         g = read_weights(4, v, k)  # [point, weight, direction, output]
         if self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
             return [place(_einsum("nvko,knao->nva", g, dJ)), None, place(_against(g, J))]
         # Inputs: those of the reverse, its outputs, and the changes of its inputs
-        m = self.reference.sparsity_in(8).size2() // n_in
+        m = self._inputs[8].size2() // n_in
         fX, fdX, fg = read(8, m), read(10, m, k), read_weights(12, m, v, k)
         H = np.empty((n, v, k, len(active), len(active)))  # Of the weights g, and their changes along dX
         dH = np.zeros((n, v, len(active), len(active)))
@@ -481,20 +613,21 @@ class _Contraction(cas.Callback):
         fadX = _against(fg, J) + _einsum("nvkab,nmb->nmvka", H, fX)
         return [place(faX), None, place(fadX)]
 
-    def _from_tensors(self, arg, read, read_weights, place, dX) -> list:
-        """The results from the model's tensors D1, D2, D3 [point, input, ..., input, output]."""
-        n, model, active = self.block.key
+    def _from_tensors(self, tensors, read, read_weights, place, dX) -> list:
+        """The results from the model's tensors D1, D2, D3 [point (or row), input, ..., input, output]."""
+        _, model, active = self.block.key
         n_in, n_out, k = model.n_inputs, model.n_outputs, self.block.n_directions
-        _, D1, D2, D3 = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+        _, D1, D2, D3, *_ = tensors
+        n = len(D1)
         if self.kind == "forward":  # Inputs: X, -, dX, the output, and their changes fX, -, fdX
-            m = self.reference.sparsity_in(4).size2() // n_in
+            m = self._inputs[4].size2() // n_in
             fX, fdX = read(4, m), read(6, m, k)
             D2_fX = _by(D2, fX)  # [point, change, input, output]
             results = [
                 _matmul(dX[:, None], D2_fX) + _matmul(fdX.reshape(n, m * k, -1), D1).reshape(n, m, k, -1)
             ]
         elif self.kind == "reverse":  # Inputs: X, -, dX, the output, and the weights of the output
-            v = self.reference.sparsity_in(4).size2() // (k * n_out)
+            v = self._inputs[4].size2() // (k * n_out)
             g = read_weights(4, v, k)
             g_dX = np.swapaxes(dX, 1, 2)[:, None] @ g  # [point, weight, input, output]
             results = [
@@ -503,8 +636,8 @@ class _Contraction(cas.Callback):
                 place(_against(g, D1)),
             ]
         else:  # Inputs: those of the reverse, its outputs, and the changes of its inputs
-            v = self.reference.sparsity_in(4).size2() // (k * n_out)
-            m = self.reference.sparsity_in(8).size2() // n_in
+            v = self._inputs[4].size2() // (k * n_out)
+            m = self._inputs[8].size2() // n_in
             g, fX = read_weights(4, v, k), read(8, m)
             fdX, fg = read(10, m, k), read_weights(12, m, v, k)
             # As products of matrices for each point, the small axes first
@@ -521,6 +654,26 @@ class _Contraction(cas.Callback):
             fadX += _matmul(g.reshape(n, 1, v * k, -1), np.swapaxes(D2_fX, 2, 3)).reshape(fadX.shape)
             results = [place(faX), None, place(fadX)]
         return results
+
+
+def _derivative_sparsities(parent: cas.Function, n: int, forward: bool) -> tuple[list, list]:
+    """
+    The sparsities of the inputs and outputs of `parent.forward(n)` (or `parent.reverse(n)`), as CasADi makes them for a
+    graph: the inputs are those of `parent`, its outputs (empty, since the derivatives do not need them), and n changes of
+    its inputs (or weights of its outputs), side by side; the outputs are n changes of its outputs (or sensitivities to its
+    inputs).
+    """
+    inputs = [parent.sparsity_in(i) for i in range(parent.n_in())]
+    outputs = [parent.sparsity_out(i) for i in range(parent.n_out())]
+    seeds, results = (inputs, outputs) if forward else (outputs, inputs)
+    no_outputs = [cas.Sparsity(*s.shape) for s in outputs]
+    return [*inputs, *no_outputs, *(cas.repmat(s, 1, n) for s in seeds)], [cas.repmat(s, 1, n) for s in results]
+
+
+def _derivative_graph(parent: "_Block | _Contraction", n: int, forward: bool) -> cas.Function:
+    """`parent.forward(n)` (or `parent.reverse(n)`) as a graph of CasADi, from that of the block or of the contraction."""
+    graph = parent._graph if isinstance(parent, _Block) else parent.reference
+    return graph.forward(n) if forward else graph.reverse(n)
 
 
 def _uses_jets(block: _Block) -> bool:
@@ -671,6 +824,10 @@ class _Tensor(cas.Callback):
 
     def eval_buffer(self, arg, res):
         n, model, active = self.key
-        D = newest_runs.get_tensors(bytes(arg[0]), n, model, active)[self.order]
-        np.frombuffer(res[0])[:] = np.reshape(D, (n, self.width)).T.ravel()
+        tensors = newest_runs.get_tensors(bytes(arg[0]), n, model, active)
+        D, rows = tensors[self.order], slice(None)
+        out = np.frombuffer(res[0]).reshape(self.width, n)
+        if self.order > 0 and getattr(model, "sparse", False):  # (Then at its rows only)
+            out[:], rows = 0, tensors[4]
+        out[:, rows] = np.reshape(D, (len(D), self.width)).T
         return 0

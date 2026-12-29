@@ -36,6 +36,8 @@ jobs:
             programs: true
             torch_and_jax: true
           - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
+          # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "package with all extras", here on Windows
+          - { python-version: '3.14', os: windows-latest, tests: { name: CAD, options: --no-dev --extra cad, arguments: aerosandbox/geometry } }
           # The jobs with `--extra smf` use smf-solver as IPOPT's linear solver, the others MUMPS.
           - { python-version: '3.14', os: windows-latest, tests: { name: optimization with smf-solver, options: --no-dev --extra smf, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
 
@@ -74,8 +76,11 @@ jobs:
         run: uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} python -c "${{ env.CHECK_SMF }}"
       - name: Test the ${{ matrix.tests.name }}
         shell: bash
+        env:
+          # The package on the oldest Python takes the lowest versions that pyproject.toml allows, so that its limits hold
+          LOWEST: ${{ matrix.python-version == '3.11' && matrix.tests.name == 'package and examples' && '--resolution lowest-direct' || '' }}
         run: |
-          uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
+          uv run --python ${{ matrix.python-version }} $LOWEST --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
 
   types:
     # Fails on any diagnostic of ty that is not in ty-baseline.json, so that changes only remove them. See CONTRIBUTING.md
@@ -96,3 +101,5 @@ jobs:
           uv pip install torch==2.16.0 jax==0.12.2 jaxlib==0.12.2 ml-dtypes==0.7.0
       - name: Check the types
         run: uvx ty@1.5.0 check --python .venv/bin/python
+      - name: Find names defined twice, as when two merged branches each add a method of one name and the later one wins
+        run: uvx ruff@0.17.8 check --select F811 aerosandbox

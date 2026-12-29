@@ -1,3 +1,5 @@
+from typing import Any
+
 import aerosandbox.numpy as np
 
 
@@ -87,3 +89,37 @@ def _as_points(points):
             f"Points must have the shape (..., 3), with x, y, and z last, not {np.shape(points)}."
         )
     return points
+
+
+def numbers_only(x: Any, what: str, batch_shape: tuple = ()) -> None:
+    """
+    Raise one clear error unless `x` (an object of AeroSandbox, or arrays in lists and dicts) is numbers of one
+    airplane: for what can't follow an optimizer or carry derivatives, such as a cross-section cut for a rib, CAD, and
+    the parts and drawings of `aerosandbox.manufacturing`. An unknown of an `Opti`, a tensor of PyTorch, an array of
+    JAX (also traced) and a batch of airplanes (`batch_shape`: the batch axes that the caller found, such as those in
+    front of a cross-section's `xyz_le`) each get the same error.
+
+    Parameters
+    ----------
+    x : Any
+        What to check.
+    what : str
+        What needs numbers, for the message, such as "`Wing.section_at()`".
+    batch_shape : tuple
+        The shape of the batch, () for one airplane.
+    """
+    from aerosandbox.common import find_in
+
+    library = find_in(x, np.library_of)
+    if library is None and not batch_shape:
+        return
+    found = {
+        None: f"a batch of airplanes (of shape {batch_shape})",
+        "unsolved": "unknowns of an `Opti`",
+        "dual": "numbers with derivatives",
+    }.get(library, f"arrays of {library}")
+    raise TypeError(
+        f"{what} needs numbers of one airplane, but got {found}. After a solve, pass the solution, such as "
+        "`sol(airplane)` or `sol(wing)`; for tensors or arrays of JAX, their values (`np.get_value()`, outside "
+        "`jit()` and `vmap()`); for a batch, index one airplane of the batch."
+    )

@@ -67,7 +67,7 @@ sections:
       - section: Airplanes and aerodynamics
         contents: [airplane-geometry.qmd, parts-and-frames.qmd, does-it-fit.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, results.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd, many-airplanes.qmd]
       - section: Propulsion, weights, and structures
-        contents: [propellers-and-motors.qmd, propeller-noise.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
+        contents: [propellers-and-motors.qmd, propeller-noise.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, design-to-parts.qmd, buckling.qmd, laminates-and-load-factors.qmd]
       - section: Trajectories and flight dynamics
         contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
       - section: Data and other programs
@@ -133,9 +133,13 @@ reference:
         - Ellipsoid
         - Mesh
         - SparBox
+        - Extrusion
+        - Sweep
+        - BRep
+        - FormedSheet
         - geometry.closed_surface.ClosedSurface
         - reflect_over_XZ_plane
-        - geometry.polygon.Polygon
+        - Polygon
         - kind: page
           path: geometry.nosecone_shapes
           summary: {name: geometry.nosecone_shapes, desc: "Shapes of noses with little drag."}
@@ -586,6 +590,68 @@ reference:
       contents:
         - load
         - AeroSandboxObject
+
+    - title: Manufacturing
+      desc: >-
+        Drawings of an airplane, in mm: sheets with a title block, views at drafting scales, a multi-page PDF, the
+        dimensioned three-view in third-angle projection, and the sheets of a structure (wing plan, parts at 1:1,
+        sections, spar schedule, bill of materials, masses, notes, building board); hot-wire foam cutting (kerfed templates, a synchronized
+        four-axis path, CSV and G-code files, block sizes). A wing's structure as parts (ribs, spar caps, webs, skins,
+        films, edge stock, control surfaces split at their hinges), and the jigs to build it on a flat board. The CAD
+        of its tree of parts (STEP, STL), its bill of materials, and the stock that parts are made from. Use
+        `import aerosandbox.manufacturing as mfg`.
+      contents:
+        - manufacturing.ThreeView
+        - manufacturing.WingPlan
+        - manufacturing.PartsAtScale
+        - manufacturing.SectionView
+        - manufacturing.SparSchedule
+        - manufacturing.BillOfMaterialsSheet
+        - manufacturing.MassTable
+        - manufacturing.Notes
+        - manufacturing.BoardPlan
+        - manufacturing.DrawingPackage
+        - manufacturing.Sheet
+        - manufacturing.TitleBlock
+        - manufacturing.View
+        - manufacturing.Dimension
+        - manufacturing.PAPER_SIZES
+        - manufacturing.SCALES
+        - manufacturing.HotWireCut
+        - manufacturing.HotWireMachine
+        - manufacturing.HotWireTemplate
+        - manufacturing.WingStructure
+        - manufacturing.Ribs
+        - manufacturing.JigTabs
+        - manufacturing.SparCap
+        - manufacturing.Layer
+        - manufacturing.Spar
+        - manufacturing.ShearWeb
+        - manufacturing.Skin
+        - manufacturing.Film
+        - manufacturing.LeadingEdge
+        - manufacturing.TrailingEdge
+        - manufacturing.ControlSurfaceSplit
+        - manufacturing.jigs.for_structure
+        - manufacturing.Jigs
+        - manufacturing.IncidenceGauge
+        - manufacturing.TOUCHING
+        - manufacturing.export_step
+        - manufacturing.export_stl
+        - manufacturing.bill_of_materials
+        - manufacturing.BillOfMaterials
+        - manufacturing.compare_mass
+        - manufacturing.check
+        - manufacturing.Finding
+        - manufacturing.Findings
+        - manufacturing.CHECKS
+        - manufacturing.Stock
+        - manufacturing.STOCKS
+        - manufacturing.nest
+        - manufacturing.StockSheet
+        - manufacturing.NestedPart
+        - manufacturing.write_svg
+        - manufacturing.write_dxf
 
     - title: aerosandbox.numpy
       desc: >-

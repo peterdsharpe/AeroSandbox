@@ -91,7 +91,7 @@ def get_opti(x) -> "Opti | None":
             return _owners[node]()
         if node not in seen:
             seen.add(node)
-            stack.extend(_unsolved.nodes_of([node.args, node.kwargs]))
+            stack.extend(node.inputs)
     return None
 
 
@@ -1410,7 +1410,7 @@ class Opti:
 
         ### Number the elements that it can consist of. NumPy says where each one goes.
         sources, numbers, end = (
-            {x.node, *_unsolved.nodes_of([n.args for n in nodes])},
+            {x.node, *(i for n in nodes for i in n.inputs)},  # (A selection has no arrays in its kwargs)
             {},
             0,
         )
@@ -1765,8 +1765,15 @@ class Opti:
             compiled to C++. (For the same reason, such a problem fails with a compiler error if
             you pass `options={"jit": True}` instead.)
         detect_simple_bounds : bool
-            Passed through to the CasADi solver interface as the `detect_simple_bounds`
-            option.
+            [Optional] If True, IPOPT gets each element of a constraint that is a positive
+            multiple of one element of a variable, with limits that are numbers, such as
+            `x >= 0.1`, `x[2:] <= 10` or a variable's `lower_bound`, as a bound of that
+            variable instead of a constraint, which is faster. IPOPT then moves an initial
+            guess on or beyond such a bound slightly inside it. Not equalities, limits that
+            depend on parameters, or elements whose bounds meet or cross; and a constraint of
+            which any element is not such a multiple stays a constraint in all its elements.
+            Duals are those of the constraints as written, either way; where two constraints
+            bound the same element, their sum is, and how it is shared may differ.
         expand : bool
             Passed through to the CasADi solver interface as the `expand` option.
         options : dict | None

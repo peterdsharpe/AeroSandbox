@@ -740,6 +740,10 @@ def _register_with_torch(cls: type) -> None:
     torch.utils._pytree.register_pytree_node(
         cls, _to_tree, lambda numbers, fixed: _from_tree(fixed, numbers)
     )
+    # And load what AeroSandbox knows of PyTorch now, which `torch.compile()` cannot do while it traces
+    from aerosandbox.numpy import _dispatch
+
+    _dispatch._module("torch")
 
 
 _REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}
@@ -766,7 +770,6 @@ def _all_classes(cls: type) -> Iterator[type]:
 
 
 _not_loaded = [library for library in _REGISTER if library not in sys.modules]
-_MODULES = sys.modules.keys()
 
 
 def _make(cls: type):
@@ -774,8 +777,12 @@ def _make(cls: type):
     Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
     `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
     """
-    if not _MODULES.isdisjoint(_not_loaded):
-        _register_libraries_loaded_since()
+    # A lookup by name, not a test against all of `sys.modules`: `torch.compile` then guards on these names only, not on
+    # the number of modules, which grows while it compiles (one recompile per call)
+    for library in _not_loaded:
+        if library in sys.modules:
+            _register_libraries_loaded_since()
+            break
     return object.__new__(cls)
 
 

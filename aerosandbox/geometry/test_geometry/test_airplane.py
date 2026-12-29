@@ -125,6 +125,37 @@ def test_reference_values_follow_the_main_wing(tmp_path):
         assert copy.s_ref == pytest.approx(20)
 
 
+def test_fixed_references_follow_changes_of_the_main_wing():
+    """The analyses' references (`_with_fixed_references()`) are kept while the main wing is numbers: by all of it."""
+    airplane = Airplane(wings=[make_wing(half_span=5, chord=1, symmetric=True)], c_ref=3)
+
+    def fixed():
+        copy = airplane._with_fixed_references()
+        return [copy.s_ref, copy.c_ref, copy.b_ref]
+
+    assert fixed() == fixed() == pytest.approx([10, 3, 10])
+    wing = airplane.parts[0]
+    wing.xsecs[1].chord = 2
+    assert fixed() == pytest.approx([15, 3, 10])
+    wing.xsecs[1].xyz_le = [0, 4, 0]
+    assert fixed() == pytest.approx([12, 3, 8])
+    wing.symmetric = False
+    assert fixed() == pytest.approx([6, 3, 4])
+    wing.xsecs[1].chord = asb.Opti().variable(init_guess=2)
+    assert np.is_symbolic(fixed()[0])
+
+    # Not kept, but right, for wings whose key can't be made: unhashable fixed parts, or a wing that contains itself
+    def CL(edit):
+        wing = make_wing(half_span=4, chord=1, symmetric=True)
+        edit(wing)
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=3)
+        return asb.AeroBuildup(Airplane(wings=[wing]), op_point).run()["CL"]
+
+    expected = CL(lambda wing: None)
+    assert CL(lambda wing: setattr(wing, "analysis_specific_options", {asb.AVL: {"tags": {1, 2}}})) == expected
+    assert CL(lambda wing: setattr(wing.xsecs[1], "wing", wing)) == expected
+
+
 @pytest.mark.parametrize(
     "package, use",
     [
@@ -460,7 +491,7 @@ def test_draw_with_every_kind_of_color(color):
     for collection in ax.collections:
         colors = collection.get_facecolor()
         assert np.all(colors[:, 0] > 0) and np.all(colors[:, 1:3] == 0)
-    airplane.draw_three_view(show=False)
+    airplane.draw_three_view(style="3d", show=False)
     airplane.draw_wireframe(show=False)
 
 
@@ -501,7 +532,7 @@ def test_draw_airplane_without_wings_and_fuselages():
     assert len(airplane.draw(backend="matplotlib", show=False).collections) == 3
     for style in ("shaded", "wireframe"):
         axs = airplane.draw_three_view(style=style, show=False)
-        assert axs.shape == (2, 2)
+        assert isinstance(axs, np.ndarray) and axs.shape == (2, 2)
         for ax in axs.flatten():
             assert len(ax.collections if style == "shaded" else ax.lines) >= 3
 
@@ -552,7 +583,7 @@ def test_draw_three_view_on_larger_grid():
     `axs` may have more than 2 rows and columns; the others are left empty.
     """
     _, axs = plt.subplots(2, 3, subplot_kw=dict(projection="3d"))
-    make_airplane_with_rotors().draw_three_view(axs=axs, show=False)
+    make_airplane_with_rotors().draw_three_view(axs=axs, style="3d", show=False)
     assert len(axs[1, 1].collections) > 0
     assert len(axs[0, 2].collections) == 0
 
@@ -597,7 +628,8 @@ def test_draw_parts():
     for part in (make_wing(1, 1), fuselage):
         assert len(part.draw(backend="matplotlib", show=False).collections) == 1
         assert len(part.draw_wireframe(show=False).lines) > 5
-        assert part.draw_three_view(show=False).shape == (2, 2)
+        assert part.draw_three_view(style="3d", show=False).shape == (2, 2)
+        assert part.draw_three_view(show=False).title_block.title == "THREE-VIEW"  # The dimensioned 2D sheet
 
 
 def test_draw_with_plotly():

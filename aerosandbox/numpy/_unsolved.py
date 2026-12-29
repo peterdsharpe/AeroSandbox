@@ -57,10 +57,14 @@ NO_VALUE_HERE = (
 
 
 class Node:
-    """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
+    """
+    The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`. `inputs` are the nodes in
+    `args` and `kwargs`, in their order, found once: these never change.
+    """
 
     __slots__ = (
-        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "matrix", "name", "translation", "value",
+        "__weakref__", "args", "fn", "inputs", "is_variable", "kwargs", "library", "matrix", "name", "translation",
+        "value",
     )  # fmt: skip
 
     def __init__(
@@ -78,7 +82,8 @@ class Node:
         # Whether this is a variable of an `Opti`, and the library if it is an array of PyTorch or JAX. Both pass on to what
         # depends on it.
         self.is_variable, self.library = False, None
-        for node in nodes_of([self.args, self.kwargs]):
+        self.inputs = tuple(nodes_of([self.args, self.kwargs]))
+        for node in self.inputs:
             self.is_variable |= node.is_variable
             self.library = self.library or node.library
 
@@ -87,6 +92,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     """An array whose value is known only after `opti.solve()`."""
 
     __slots__ = ("node",)
+    # So that pandas defers to these operators in `series + x`, as NumPy does through `__array_ufunc__()`. Otherwise
+    # pandas would put the result into a series, which needs its values.
+    __pandas_priority__ = 5000
 
     def __init__(self, node: Node):
         self.node = node
@@ -1065,7 +1073,7 @@ def in_order(outputs, is_done=lambda node: False) -> list:
         elif node not in seen and not is_done(node):
             seen.add(node)
             stack.append((node, True))
-            stack.extend((n, False) for n in nodes_of([node.args, node.kwargs]))
+            stack.extend((n, False) for n in node.inputs)
     return order
 
 

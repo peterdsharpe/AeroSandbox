@@ -80,6 +80,8 @@ _OTHER_MODULES = [
     "aerosandbox.library.gust_pitch_control",
     "aerosandbox.library.power_battery",
     "aerosandbox.structures.tube_spar_bending",
+    "aerosandbox.manufacturing.materials",
+    "aerosandbox.manufacturing.wing_structure",
 ]
 
 # These analyses run a program, and the command is one of their attributes. A file with such an
@@ -303,6 +305,11 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                 encoded[k] = encoder(v, f"{path}.{k}")
             return encoded
 
+        if type(x).__module__.startswith("cadquery.") and hasattr(x, "exportBrep"):
+            from aerosandbox.geometry.part_shapes import _brep_text
+
+            return {"$brep": _brep_text(x)}  # A solid of CadQuery, as in a `BRep`: exactly
+
         if is_symbolic(x):
             raise ValueError(  # noqa: TRY004  (The type is right, but it has no value yet)
                 f"Cannot save this object, because `{path}` is known only after `opti.solve()`.\n"
@@ -506,6 +513,11 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         if keys == {"$ref"}:
             check(type(x["$ref"]) is int and x["$ref"] in objects, "a `$ref` is wrong")
             return objects[x["$ref"]]
+        if keys == {"$brep"}:
+            check(type(x["$brep"]) is str, "a `$brep` is not text")
+            from aerosandbox.geometry.part_shapes import _shape_from_brep_text
+
+            return _shape_from_brep_text(x["$brep"])
         if keys == {"$tuple"}:
             return tuple(decode_list(x["$tuple"]))
         if keys == {"$dict"}:

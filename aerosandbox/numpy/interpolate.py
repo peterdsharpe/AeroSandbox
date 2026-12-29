@@ -128,12 +128,20 @@ def interpolate_cubic(
     if order_1 == 2:
         end = 3 * slopes[-1] + h[-1] * end / 2
     one, is_free_0, is_free_1 = _onp.ones(1), order_0 == 2, order_1 == 2
-    A = (
-        _onp.diag(_onp.concatenate([one + is_free_0, diagonal, one + is_free_1]))
-        + _onp.diag(_onp.concatenate([one * is_free_0, right]), 1)
-        + _onp.diag(_onp.concatenate([left, one * is_free_1]), -1)
+    above, on, below = (  # The diagonals of the tridiagonal system
+        _onp.concatenate([one * is_free_0, right]),
+        _onp.concatenate([one + is_free_0, diagonal, one + is_free_1]),
+        _onp.concatenate([left, one * is_free_1]),
     )
-    d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
+    b = _onp.concatenate([start[None], rhs, end[None]])
+    if library_of([above, on, below, b]) is None:  # Numbers: in O(n), as SciPy's `CubicSpline`
+        import scipy.linalg as _linalg  # Slow to load, so only when used
+
+        zero = _onp.zeros(1)
+        bands = _onp.stack([_onp.concatenate([zero, above]), on, _onp.concatenate([below, zero])])
+        d = _linalg.solve_banded((1, 1), bands, b, check_finite=False)
+    else:
+        d = _onp.linalg.solve(_onp.diag(on) + _onp.diag(above, 1) + _onp.diag(below, -1), b)
 
     ### Evaluate the polynomials
     curvature = (3 * slopes - 2 * d[:-1] - d[1:]) / h[:, None]
