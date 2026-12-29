@@ -881,24 +881,16 @@ def _bound_velocity(
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
-# The flat plate's chordwise load (Birnbaum's, (2 / pi) sqrt((1 - x) / x), x from the leading edge in chords) on the
-# Gauss-Chebyshev points theta_k = (k - 1/2) pi / n: x_k, and the coefficients of the Lagrange polynomials through
-# them, l_k(x) = sum_m _LAGRANGE[k, m] x^m
-_PLATE_X = (1 - onp.cos((onp.arange(N_CHORD) + 0.5) * onp.pi / N_CHORD)) / 2
-_LAGRANGE = onp.linalg.inv(onp.vander(_PLATE_X, N_CHORD, increasing=True).T)
-
-
-def _plate_kernels(X: Array, Y: Array) -> tuple[list[tuple[Array, Array, Array]], Array, Array]:
+def _plate_kernels(X: Array, Y: Array) -> tuple[tuple[Array, Array, Array], Array, Array, Array, Array]:
     """
     The 2D field of a flat plate from 0 to 1 (in chords) along the real axis, with Birnbaum's load g(x) =
-    (2 / pi) sqrt((1 - x) / x) times x^m, at zeta = X + i Y: I_m = int g x^m / (zeta - x) dx for m = 0, 1, 2, in closed
-    form, each as (re, u, v), its imaginary part Y u + Q v (below). A unit circulation along the plate's span with the
-    load g l(x) gives the velocity u - i v = -i K / (2 pi c) (u along the chord, v normal to it), K = int g l / (zeta - x).
+    (2 / pi) sqrt((1 - x) / x), at zeta = X + i Y: I_0 = int g / (zeta - x) dx in closed form, as (re, u, v), its
+    imaginary part Y u + Q v (below); and S = P + i Q (below), with Q^2 and Q Y. A unit circulation along the plate's span
+    with the load g gives the velocity u - i v = -i I_0 / (2 pi c) (u along the chord, v normal to it).
 
-    With S = sqrt((zeta - 1) / zeta) (the branch that is 1 at infinity, with its cut on the plate): I_0 = 2 / (zeta (1 + S)),
-    I_1 = 1 / (zeta (1 + S)^2), I_2 = (3 + S) / (4 zeta (1 + S)^3) (from I_m = zeta I_(m-1) - mu_(m-1), mu_0 = 1, mu_1 = 1/4,
-    and (1 - S)(1 + S) = 1 / zeta), in these forms free of cancellation far away, where I_m ~ mu_m / zeta. S is P + i Q,
-    from |zeta| = r1, |zeta - 1| = r2, N = r1 r2 + X (X - 1) + Y^2 and M = r1 r2 - X (X - 1) - Y^2 (both >= 0, N M = Y^2):
+    With S = sqrt((zeta - 1) / zeta) (the branch that is 1 at infinity, with its cut on the plate): I_0 = 2 / (zeta (1 + S))
+    = 2 (1 - S), in the first form free of cancellation far away, where I_0 ~ 1 / zeta. S is P + i Q, from |zeta| = r1,
+    |zeta - 1| = r2, N = r1 r2 + X (X - 1) + Y^2 and M = r1 r2 - X (X - 1) - Y^2 (both >= 0, N M = Y^2):
     P = sqrt(N / 2) / r1, Q = Y / (r1 sqrt(2 N)), so Q^2 = M / (2 r1^2) and Q Y = M P. Real parts are even in (Y, Q)
     together and imaginary parts odd, so products are reduced by those identities: the normal velocity (the real part)
     is then exact on the plate too, where it is the plate's own 2D wash (Re I_0 = 2: -1 / (pi c) per unit circulation),
@@ -906,14 +898,18 @@ def _plate_kernels(X: Array, Y: Array) -> tuple[list[tuple[Array, Array, Array]]
     Finite and C-infinity off the plate. On it, the normal velocity is continuous, and its slope across the plate
     jumps, as for any vortex sheet (its chordwise velocity jumps): a sheet that passes through another has a kink there.
     """
-    r1 = (X**2 + Y**2 + 1e-30) ** 0.5  # (1e-30: finite at the leading edge itself, where the field is singular)
-    r2 = ((X - 1) ** 2 + Y**2) ** 0.5
-    N = r1 * r2 + X * (X - 1) + Y**2
-    M = r1 * r2 - X * (X - 1) - Y**2
+    r1 = np.sqrt(X**2 + Y**2 + 1e-30)  # (1e-30: finite at the leading edge itself, where the field is singular)
+    r2 = np.sqrt((X - 1) ** 2 + Y**2)
+    # N and M, each from the other (N M = Y^2) where its own form cancels: near the plate (X (X - 1) + Y^2 < 0), N directly
+    # lost all its digits below |Y| ~ 1e-8, where Q's jump across the plate then came at the wrong Y
+    re = X * (X - 1) + Y**2
+    ahead = re >= 0
+    N = np.where(ahead, r1 * r2 + re, Y**2 / np.where(ahead, 1.0, r1 * r2 - re))
+    M = np.where(ahead, Y**2 / np.where(ahead, r1 * r2 + re + 1e-30, 1.0), r1 * r2 - re)  # (1e-30: at the trailing edge itself)
     # sqrt(N), with finite derivatives where N is 0 (on the plate, also in float32): there the normal wash is even across
     # the plate, and its derivative across it is taken as the mean of both sides', 0
     off = N > 0
-    root = np.where(off, np.where(off, N, 1.0) ** 0.5, 0.0)
+    root = np.where(off, np.sqrt(np.where(off, N, 1.0)), 0.0)
     P = root / (2**0.5 * r1)
     Q = Y / np.where(off, 2**0.5 * r1 * root, 1.0)  # (On the plate, Y = 0: 0, the mean of both sides)
     q2, yq = M / (2 * r1**2), M * P
@@ -921,14 +917,8 @@ def _plate_kernels(X: Array, Y: Array) -> tuple[list[tuple[Array, Array, Array]]
     k = 1 / ((1 + P) ** 2 + q2)
     c = (1 + P) * k
     inv_r2 = 1 / r1**2
-    # 1 / (zeta (1 + S)): (X, -1, 0) / r1^2 times (c, 0, -k)
-    a = ((X * c - yq * k) * inv_r2, -c * inv_r2, -X * k * inv_r2)
-    # 1 / (zeta (1 + S)^2): a times (c, 0, -k)
-    b = (a[0] * c + (yq * a[1] + q2 * a[2]) * k, a[1] * c, a[2] * c - a[0] * k)
-    # (3 + S) / (4 zeta (1 + S)^3) = b (1 + 2 / (1 + S)) / 4: b times (1 + 2 c, 0, -2 k) / 4
-    e, f = (1 + 2 * c) / 4, k / 2
-    d = (b[0] * e + (yq * b[1] + q2 * b[2]) * f, b[1] * e, b[2] * e - b[0] * f)
-    return [(2 * a[0], 2 * a[1], 2 * a[2]), b, d], Q, yq
+    # 2 / (zeta (1 + S)): 2 (X, -1, 0) / r1^2 times (c, 0, -k)
+    return (2 * (X * c - yq * k) * inv_r2, -2 * c * inv_r2, -2 * X * k * inv_r2), P, Q, q2, yq
 
 
 def _plate_frames(left: Array, right: Array, chord: Array) -> list[Array]:
@@ -948,26 +938,55 @@ def _plate_frames(left: Array, right: Array, chord: Array) -> list[Array]:
     return d + s + e1 + e2 + [c_n]
 
 
-def _plate_wash(points: list[Array], left: list[Array], chord: Array, frames: list[Array], normals: list[Array]) -> Array:
+_END_NODES = 8  # Lorentzians per end of a plate in `_plate_wash` (a resolution: near a tip, within about 1e-3 of the dense field)
+
+
+def _plate_wash(
+    points: list[Array], left: list[Array], chord: Array, frames: list[Array], normals: list[Array], ends: list[list[Array]] | None = None
+) -> Array:
     """
     Velocity along the normals at the points of the bound vorticity of flat plates (unit circulation from left to right,
     the legs at the quarter chord, the chords along +x), for pairs of a point and a plate (x, y and z components for all
     pairs, with the plates' left ends, chords and `_plate_frames`): int g(x) L(x) F(x) dx, with g Birnbaum's load, L the
     2D field of a line in the plane normal to the leg (exact, `_plate_kernels`), and F the end factor (cos a - cos b) / 2
-    of the finite leg at chord station x (whose velocity is the infinite line's times F).
+    of the finite leg at chord station x (whose velocity is the infinite line's times F). `ends`: of each point, the
+    vectors from it to both ends of its strip, for the sheet's chordwise jump (below); None takes the point alone.
 
-    F is split at the point's own station X (where the leg's line passes closest to the point, at the distance |Y| c):
-    F(x) = F_X + (x - X) F'_X + (x - X)^2 H(x), exactly. F_X and F'_X are the end factor of the line at X and its
-    derivative in x (the line's ends move along a swept leg with x): on the plate's plane, F_X is 1 within the span and 0
-    beyond its ends and F'_X is 0, and both are even and smooth in Y off its ends. H is the divided difference of F, in
-    a form free of cancellation, interpolated through its values at the nodes `_PLATE_X` (`_LAGRANGE`). The field of g
-    F_X is F_X times that of the plate; that of g (x - X) is -1 + i Y int g / (zeta - x), and that of g (x - X)^2 h is
-    conj(zeta) int g h - int g h x - Y^2 int g h / (zeta - x), from x - X = x - zeta + i Y. So a sheet's kink across its
-    plane, the jump of the slope of its normal wash by the local d(g F) / dx, stays only where F_X is 1, within the span:
-    beyond the plate's ends the field is smooth, as is that of the plate there (the line of each station x has F = 0 and
-    dF / dx = 0 where it passes through the point). Where F is 1 (a
-    point within the span, near the plate) this is the continuous plate exactly, with no core: a plate that lies on
-    another sees the other's 2D wash, -1 / (pi c) per unit circulation, as its own.
+    The integral is exact along the chord. Each end's term of F is t = (u - kappa xi) / sqrt(Q(xi)), xi = x - X from the
+    point's own station X (where the leg's line passes closest to the point, at the distance |Y| c), u the point's
+    distance along the leg from the end of station X's line, kappa = chord s_x (a swept leg's ends move along it with x),
+    and Q = chord^2 xi^2 - 2 u kappa xi + u^2 + B the squared distance from the end of station x's line (B = (c Y)^2).
+    It is split as t(0) + t'(0) xi lambda(xi) + the rest, with lambda = rho^2 / (xi^2 + rho^2) and rho^2 = Q(0) / chord^2 the
+    scale on which t changes at X: the first two are exact, and their fields are F_X I_0 and (rho^2 / 2) t'(0) (D(X + i rho)
+    + D(X - i rho)) (D below). So a sheet's kink across its plane, the jump of the slope of its normal wash by the local
+    d(g F) / dx, stays only where F_X is 1, within the span: beyond the plate's ends the field is smooth, as is that of
+    the plate there (the line of each station x has F = 0 and dF / dx = 0 where it passes through the point). (With the
+    slope's part over the whole chord, t'(0) xi, the rest carried -t'(0) xi too, whose size near a swept edge's line,
+    t'(0) ~ chord s_x / sqrt(Q(0)), multiplied the rule's error below.) The rest comes from 1 / sqrt(Q) = (2 / pi)
+    int dl / (Q + l^2), a superposition of Lorentzians in xi, each of whose fields is closed form: Q + l^2 =
+    chord^2 (x - w)(x - conj(w)), with w = X + xi_0 + i sigma, and D(w) = int g / ((zeta - x)(x - w)) dx =
+    -2 / (zeta w (S(zeta) + S(w))) (`_plate_kernels`' S; free of cancellation, also where w comes near zeta), each
+    Lorentzian taken less its own value and slope at X, as the rest is. The integral in l is the midpoint rule in ln l,
+    of `_END_NODES` nodes spaced h, from sqrt(m) e^(-T) to sqrt(M) e^T, m the squared distance of the point from the end's
+    side edge (min Q, the scale on which t changes near the edge) and M the sum of Q at both edges and at X: its error is
+    about e^(-pi^2 / h) (the poles of the integrand in ln l, pi / 2 off the real axis) plus e^(-3 T) / 3 from the tails,
+    the one below the first node taken as a node at l = 0 and the one above the last as (2 / pi) / l (its part in the rest
+    is -kappa xi (1 - lambda)). T = pi^2 / (3 h) balances both: one rule whatever the point's distance from the edge,
+    C-infinity in it. Its weights are scaled to make its value at X exact, so that where the point lies on a swept side
+    edge's line (u = 0), t'(0)'s part that grows as 1 / |Y| cancels exactly against the Lorentzians': the field is then
+    free of a jump across the plate's plane there (N5: a T-tail's fin on its tailplane's root).
+
+    Across the plate itself (0 < X < 1, Y through 0), the chordwise velocity jumps by the sheet's strength g F_X, as for
+    any vortex sheet. A strip that the sheet crosses sees both sides, so with `ends` the jump is taken as the mean over
+    the strip of the side it lies on: the jump of Q in F_X I_0, sign(Y) sqrt((1 - X) / X) (pi g / 2) within the chord, takes
+    that mean instead of sign(Y) (Birnbaum's load sets its size, as it does the sheet's strength), the strip's fraction on
+    each side by `_flat_step` (exact at both of its ends and its middle, and C-infinity where the sheet passes an end;
+    the exact fraction, linear, kinks there). The jump's size is Q's at the height Y^2 / (the strip's length) above the
+    plate: the jump itself where the point lies on the plate, and C-infinity in X off it (the jump itself goes as
+    sqrt(1 - X) at the trailing edge, so a point that passed its station kinked). Elsewhere, and for strips that lie in
+    the plate's plane, the point's own. All Lorentzians of both ends are taken at once, along two more axes of the arrays.
+    Where F is 1 (a point within the span, near the plate) this is the continuous plate exactly, with no core: a plate
+    that lies on another sees the other's 2D wash, -1 / (pi c) per unit circulation, as its own.
     """
     d, s, e1, e2, c_n = frames[0:3], frames[3:6], frames[6:9], frames[9:12], frames[12]  # (`_plate_frames`, per pair)
     r = [p - l for p, l in zip(points, left)]  # From the leg's left end
@@ -977,40 +996,108 @@ def _plate_wash(points: list[Array], left: list[Array], chord: Array, frames: li
     n1 = normals[0] * e1[0] + normals[1] * e1[1] + normals[2] * e1[2]
     n2 = normals[0] * e2[0] + normals[1] * e2[1] + normals[2] * e2[2]
     length = d[0] * s[0] + d[1] * s[1] + d[2] * s[2]
-    # Along the leg, from its left and right ends: of the point at the line of station X, and at those of the nodes
+    # Along the leg, from its left and right ends: of the point at the line of station X
     along = (r_le - chord * X) * s[0] + r[1] * s[1] + r[2] * s[2]
     B = (c_n * Y) ** 2  # The squared distance from the line of station X
-    ends_X = [(eta, (eta**2 + B + 1e-30) ** 0.5) for eta in (along, along - length)]
-    F_X = (ends_X[0][0] / ends_X[0][1] - ends_X[1][0] / ends_X[1][1]) / 2
-    # dF/dx at station X: its line's ends move along the leg as -chord s_x per unit of x, and dt/d(eta) = B / s^3
-    dF_X = -chord * s[0] * (B / ends_X[0][1] ** 3 - B / ends_X[1][1] ** 3) / 2
-    hA = [0.0] * N_CHORD  # sum_k H_k _LAGRANGE[k, m]
-    for k_ in range(N_CHORD):
-        shift = chord * (X - _PLATE_X[k_])  # The nodes' lines lie at x_k - X from that of station X
-        A = c_n**2 * ((X - _PLATE_X[k_]) ** 2 + Y**2)  # The squared distance from the node's line
-        H_A = 0.0
-        for sign, (u, su) in zip((1, -1), ends_X):
-            v = u + shift * s[0]  # Along the leg, at the node's line
-            sA, sv = (v**2 + A + 1e-30) ** 0.5, (v**2 + B + 1e-30) ** 0.5
-            # t(A, v) - t(B, u) = (A - B) t[A, B] + (v - u) t'(u) + (v - u)^2 t[u, u, v], of t = eta / sqrt(eta^2 + .), the
-            # last two at B: t[A, B] = -v / (sA sv (sA + sv)), and t[u, u, v] = (u^2 R - B (2u + v)) / (su^3 sv (su + sv)),
-            # with R = (su sv - u v - B) / (v - u), = B (v - u) / (su sv + u v + B) where u v >= 0 (free of cancellation; both
-            # sides finite, with their derivatives)
-            same = u * v >= 0
-            R = np.where(same, B * (v - u) / np.where(same, su * sv + u * v + B, 1.0), (su * sv - u * v - B) / np.where(same, 1.0, v - u))
-            t3 = (u**2 * R - B * (2 * u + v)) / (su**3 * sv * (su + sv))
-            H_A = H_A + sign * (c_n**2 * (-v / (sA * sv * (sA + sv))) + (chord * s[0]) ** 2 * t3) / 2
-        hA = [hA[m] + H_A * _LAGRANGE[k_, m] for m in range(N_CHORD)]
-    moments, Q, yq = _plate_kernels(X, Y)
-    # int g h x^j (the moments of g: 1, 1/4, 1/8, 5/64), and int g h / (zeta - x) as (re, u, v) (imaginary part Y u + Q v)
-    mu = (1.0, 0.25, 0.125, 5 / 64)
-    mA = [sum(hA[m] * mu[m + j] for m in range(N_CHORD)) for j in (0, 1)]
-    KA = [sum(hA[m] * I[c] for m, I in enumerate(moments)) for c in range(3)]
-    I0 = moments[0]
-    # K = F_X I_0 + conj(zeta) mA_0 - mA_1 - Y^2 KA + dF_X (-1 + i Y I_0); u - i v = -i K / (2 pi c): u = Im K / (2 pi c),
+    kappa = chord * s[0]
+    chord2 = c_n**2 + kappa**2
+    I0, P, Q, q2, yq = _plate_kernels(X, Y)
+    inv_r2 = 1 / (X**2 + Y**2 + 1e-30)
+    E = (-1 - Y**2 * I0[1] - yq * I0[2], Y * I0[0])  # int g (x - X) / (zeta - x) = -1 + i Y I_0
+
+    def lorentz(wr: Array, wi: Array) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
+        # D(w) + D(conj(w)) and D(w) - D(conj(w)), each as (re, im), of
+        # D(w) = int g / ((zeta - x)(x - w)) = -2 / (zeta w (S + S_w)) (wi > 0: off the cut), as
+        # -2 conj(zeta) (S_w + P - i Q) / (|zeta|^2 w ((S_w + P)^2 + Q^2)): the mean of both sides on the plate, where Q
+        # changes sign (the denominator is (S_w + S)(S_w + conj(S)), both of real part > 0). S_w = sqrt(q) / |w|, with
+        # q = conj(w) (w - 1) = re_z + i wi: the root's larger part is sqrt((|q| + |re_z|) / 2), and the other is wi over
+        # twice it, free of cancellation (both forms agree, with their derivatives, where re_z changes sign)
+        re_z = wr * (wr - 1) + wi**2
+        ahead = re_z >= 0
+        big = np.sqrt((np.sqrt(re_z**2 + wi**2) + np.where(ahead, re_z, -re_z)) / 2)
+        other = wi / (2 * big)
+        inv_w = 1 / np.sqrt(wr**2 + wi**2)
+        Sr, Si = np.where(ahead, big, other) * inv_w, np.where(ahead, other, big) * inv_w
+        # At conj(w), S_w is conj(S_w): the numerator's parts odd in (wi, Si) (Bi, Di) change sign, and so does the
+        # denominator's imaginary part, not its size
+        Ar = Sr + P
+        A, C, Bi, Di = X * Ar - yq, -X * Q - Y * Ar, Y * Si, X * Si  # numerator (A + Bi) + i (C + Di) at w
+        br, bi = Ar**2 - Si**2 + q2, 2 * Ar * Si
+        dr, di = wr * br - wi * bi, wr * bi + wi * br
+        f = -4 * inv_r2 / (dr**2 + di**2)
+        return (f * (A * dr + Di * di), f * (C * dr - Bi * di)), (f * (Bi * dr + C * di), f * (Di * dr - A * di))
+
+    # Both ends at once (the first axis: the left end, then the right), and all their Lorentzians at once (an axis before
+    # it: the node at l = 0, the `_END_NODES` nodes, then the slope's part at X)
+    n = _END_NODES
+    half = onp.array([[0.5], [-0.5]])
+    u = along - onp.array([[0.0], [1.0]]) * length
+    Q0 = u**2 + B + 1e-30
+    s0 = np.sqrt(Q0)
+    F_X = np.sum(half * u / s0, axis=0)
+    m = (u * c_n) ** 2 / chord2 + B + 1e-30  # min Q: the squared distance from the side edge's line
+    M = (u + kappa * X) ** 2 + (c_n * X) ** 2 + (u - kappa * (1 - X)) ** 2 + (c_n * (1 - X)) ** 2 + 2 * B + Q0
+    L = 0.5 * np.log(M / m)  # ln sqrt(M / m), > 0
+    h = (L + np.sqrt(L**2 + 8 * onp.pi**2 * n / 3)) / (2 * n)  # n h = L + 2 T, with T = pi^2 / (3 h)
+    l_lo = np.sqrt(m) * np.exp(-(onp.pi**2) / (3 * h))
+    # The nodes l and their weights W: at l = 0 (weight l_lo), then midpoints in ln l, spaced h
+    node = onp.concatenate([[0.0], onp.ones(n)])[:, None, None]
+    l = node * l_lo * np.exp(onp.concatenate([[0.0], onp.arange(n) + 0.5])[:, None, None] * h)
+    W = node * h * l + (1 - node) * l_lo
+    tail = 1 / (l_lo * np.exp(n * h))  # int dl / (Q + l^2) beyond the last node, to its leading order
+    inv_q = 1 / (Q0 + l**2)
+    # The weights' scale, making 1 / sqrt(Q0) exact (Q0 lies within [m, M]): so that where the point lies on the side
+    # edge's line (u = 0), t'(0)'s part that grows as 1 / |Y| cancels exactly against the Lorentzians'
+    scale = (1 / s0 - (2 / onp.pi) * tail) / np.sum(W * inv_q, axis=0)
+    xi0, a = u * kappa / chord2, u * c_n**2 / chord2
+    sigma2 = (m + l**2) / chord2
+    # The slope's part: (t'(0) - the Lorentzians') times the field of g xi rho^2 / (xi^2 + rho^2) (slope 1 at X, and
+    # bounded by rho / 2), rho^2 = Q0 / chord^2 the scale of t at X: (rho^2 / 2) (D(X + i rho) + D(X - i rho))
+    rho2 = Q0 / chord2
+    is_slope = onp.concatenate([onp.zeros(n + 1), [1.0]])[:, None, None]
+    sigma = np.sqrt(np.concatenate([sigma2, rho2[None]], axis=0))
+    D_sums, D_diffs = lorentz(X + (1 - is_slope) * xi0, sigma)
+    D_sum, D_diff = [x[: n + 1] for x in D_sums], [x[: n + 1] for x in D_diffs]
+    # (u - kappa xi) / (chord^2 (x - w)(x - conj(w))) in partial fractions: with a = u - kappa xi0,
+    # (a / (2 i sigma)) (D+ - D-) - (kappa / 2) (D+ + D-), over chord^2; |a| / sigma <= c_n
+    g = a / (2 * sigma[: n + 1])
+    weight = half * scale * W / chord2
+    Kr = np.sum(np.sum(weight * (g * D_diff[1] - kappa / 2 * D_sum[0]), axis=0), axis=0)
+    Ki = np.sum(np.sum(weight * (-g * D_diff[0] - kappa / 2 * D_sum[1]), axis=0), axis=0)
+    # The Lorentzians' values at X, by the scale: F_X less the tail's
+    phi0 = F_X - np.sum(half * u * tail, axis=0) * (2 / onp.pi)
+    # t'(0), less the Lorentzians'
+    slope = -kappa * B / (Q0 * s0) - scale * kappa * np.sum(W * (2 * u**2 * inv_q - 1) * inv_q, axis=0)
+    lam = [rho2 / 2 * x[n + 1] for x in D_sums]
+    # and the tail beyond the last node, (u - kappa xi) (2 / pi) / l: less its value and local slope, -kappa xi (1 - the
+    # above) (2 / pi) / l
+    beyond = kappa * (2 / onp.pi) * tail
+    Lr = np.sum(half * (slope * lam[0] - beyond * (E[0] - lam[0])), axis=0)
+    Li = np.sum(half * (slope * lam[1] - beyond * (E[1] - lam[1])), axis=0)
+    # The sheet's chordwise jump, by the strip's fraction on each side of the plate's plane
+    Q_jump = Q
+    if ends is not None:
+        y1, y2 = [Y + (o[0] * e2[0] + o[1] * e2[1] + o[2] * e2[2]) / c_n for o in ends]
+        across = y1 * y2 < 0
+        dy = np.where(across, y2 - y1, 1.0)
+        mean_side = dy / np.abs(dy) * (1 - 2 * _flat_step(-y1 / dy))
+        # Q's jump at the plate is +-sqrt((1 - X) / X) (pi g / 2), within the chord only: it becomes the strip's mean side.
+        # Its size is Q's from above at the height t = Y^2 / |dy| over the plate, the strip's own scale: the jump itself
+        # where the point lies on the plate (so that its side's flip cancels Q's), with no slope across it (dt / dY = 0), and
+        # C-infinity in X off it (the jump itself, as sqrt(1 - X) at the trailing edge, kinked where a point crossed its
+        # station). Q from above as in `_plate_kernels`, each form where it is free of cancellation
+        t = Y**2 / np.abs(dy)
+        r1t = np.sqrt(X**2 + t**2 + 1e-30)
+        r12t, re_t = r1t * np.sqrt((X - 1) ** 2 + t**2), X * (X - 1) + t**2
+        ahead = re_t >= 0
+        N_t, M_t = np.where(ahead, r12t + re_t, 1.0), np.where(ahead, 1.0, r12t - re_t)
+        jump = np.where(ahead, t / (r1t * np.sqrt(2 * N_t + 1e-30)), np.sqrt(M_t / 2) / r1t)
+        side = np.where(Y == 0, 0.0, Y / np.where(Y == 0, 1.0, np.abs(Y)))
+        Q_jump = np.where(across, Q + jump * (mean_side - side), Q)
+    # K = F_X I_0 + the slope's part + the Lorentzians' rest; u - i v = -i K / (2 pi c): u = Im K / (2 pi c),
     # v = Re K / (2 pi c)
-    re = F_X * I0[0] + X * mA[0] - mA[1] - Y**2 * KA[0] - dF_X * (1 + Y**2 * I0[1] + yq * I0[2])
-    im = F_X * (Y * I0[1] + Q * I0[2]) - Y * mA[0] - Y**2 * Y * KA[1] - Y * yq * KA[2] + dF_X * Y * I0[0]
+    re = (F_X - phi0) * I0[0] + Lr + Kr
+    im = F_X * (Y * I0[1] + Q_jump * I0[2]) - phi0 * (Y * I0[1] + Q * I0[2]) + Li + Ki
     return (n2 * re + n1 * im) / (2 * onp.pi * c_n)
 
 
@@ -3452,7 +3539,7 @@ class _Wake:
         # strip's 3/4 chord sees.
         n_c = N_CHORD
         theta = (onp.arange(n_c) + 0.5) * onp.pi / n_c
-        xi = (1 - onp.cos(theta)) / 2  # Of the points of the wash along the chord, from the leading edge (= _PLATE_X)
+        xi = (1 - onp.cos(theta)) / 2  # Of the points of the wash along the chord, from the leading edge
         wash_weight = (1 - onp.cos(theta)) / onp.sum(1 - onp.cos(theta))  # Of the normal wash
         chord_vector = tall(st["chord"]) * st["xg"]
         leading_edge = st["aerodynamic_center"] - 0.25 * chord_vector
@@ -3468,9 +3555,12 @@ class _Wake:
         rows = (n_c * strips_of[:, None] + onp.arange(n_c)).ravel()
         columns = onp.repeat(panels_of, n_c)
         if len(strips_of):
+            # (Each point with its strip's ends in the y-z plane, from the strip's point: where another plate's sheet crosses
+            # the strip, its chordwise jump is taken by the strip's fraction on each side)
             per_point = _plate_wash(
                 [q[rows, c] for c in range(3)], [ap.left[columns, c] for c in range(3)], ap.chord[columns],
                 [x[columns] for x in _plate_frames(ap.left, ap.right, ap.chord)], [st["zg"][rows // n_c, c] for c in range(3)],
+                [[(end - center)[rows // n_c, c] for c in range(3)] for end in (q1, q2)],
             )
             # Thin-airfoil weights of the points, summed per pair of strip and panel, and put in place (or 0, the last
             # element, for the others)

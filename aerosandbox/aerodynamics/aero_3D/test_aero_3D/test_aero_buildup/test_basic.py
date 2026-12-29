@@ -4416,6 +4416,96 @@ def test_halves_through_each_others_plane_beyond_their_ends():
         assert abs((up - at_0) / h - (at_0 - down) / h) < bound, key
 
 
+def test_t_tails_root_through_a_fin_strips_point():
+    """
+    A fin and a swept T-tail whose root moves up it: at z = 0.5 + sqrt(3) / 6 (a Gauss point) the tailplane's plane passes
+    through a fin strip's points, which lie on the line of both tail halves' root edges. There the end factor changes
+    within the point's distance from that plane, as a step of height s_x, and with it interpolated along the chord CY
+    jumped by 1.46e-3 (2.4%): it is integrated exactly (`trefftz_wake._plate_wash`), and the tail sheet's chordwise jump
+    is taken over the fin strip's span, so the coefficients are smooth there.
+    """
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+
+    def coefficients(z):
+        fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0.1, 0, 1], chord=0.4, airfoil=af)])
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=[0.1 * z, 0, z], chord=0.4, airfoil=af), asb.WingXSec(xyz_le=[0.1 * z + 0.1, 1, z], chord=0.3, airfoil=af)],
+        )
+        airplane = asb.Airplane(wings=[fin, tail], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+        r = asb.AeroBuildup(airplane, op).run()
+        return [float(r[k]) for k in ("CY", "CD", "Cl")]
+
+    z = 0.5 + 3**0.5 / 6
+    below, above = coefficients(z - 1e-8), coefficients(z + 1e-8)
+
+    def slope_change(h):
+        at_0, up, down = coefficients(z), coefficients(z + h), coefficients(z - h)
+        return [abs((u - a) - (a - d)) / h for u, a, d in zip(up, at_0, down)]
+
+    coarse, fine = slope_change(1e-4), slope_change(1e-5)
+    for k in range(3):
+        assert abs(above[k] - below[k]) < 1e-8, k  # (CY's slope there is about 0.1 per m)
+        assert fine[k] < 0.5 * coarse[k], k  # C1: the change of slope falls with h (at a kink it stays)
+
+
+def test_plate_field_near_a_tip_against_a_dense_discretization():
+    """
+    The plate field (`trefftz_wake._plate_wash`) near a swept plate's tip, beyond it, inside it and off its plane, against
+    20,000 exact finite legs along the chord with Birnbaum's load: within 0.5% (the rule along the chord is good to
+    about 1e-3 there). With the end factor interpolated through 3 chord points it was 2% to 10 times off at these points,
+    where it changes within the point's distance from the side edge.
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    left, right, chord = onp.zeros(3), onp.array([2 * 3**-0.5, 2.0, 0.0]), 0.5  # Swept 30 degrees
+    normal = onp.array([0.3, 0.5, 1.0]) / onp.linalg.norm([0.3, 0.5, 1.0])
+    s = (right - left) / onp.linalg.norm(right - left)
+    frames = tw._plate_frames(left[None], right[None], onp.array([chord]))
+    M = 20000
+    theta = (onp.arange(M) + 0.5) * onp.pi / M
+    stations = ((1 - onp.cos(theta)) / 2 - 0.25)[:, None] * chord * onp.array([1.0, 0, 0])
+    for x, beyond, off in ((0.1, 0.02, 0.02), (0.5, 0.005, 0.005), (0.75, -0.05, 0.05), (0.5, 0.02, 0.1), (0.98, 0.1, 0.0)):
+        p = right + (x - 0.25) * chord * onp.array([1.0, 0, 0]) + beyond * chord * s + off * chord * onp.array([0, 0, 1.0])
+        field = float(tw._plate_wash([onp.array([c]) for c in p], [onp.array([c]) for c in left], onp.array([chord]), frames, [onp.array([c]) for c in normal])[0])
+        legs = tw._bound_velocity(p[None], left[None] + stations, right[None] + stations, 0.0, normal[None])
+        dense = float(onp.asarray(legs)[0] @ ((1 + onp.cos(theta)) / M))
+        assert field == pytest.approx(dense, rel=5e-3), (x, beyond, off)
+
+
+def test_plate_field_in_a_strip_across_the_plate_smooth_through_its_trailing_edge_station():
+    """
+    A point of a strip that a plate's plane crosses, off that plane, moving along the chord through the plate's trailing
+    edge station (as a fin's aft chord point does under a T-tail's tailplane): the plate field (`trefftz_wake._plate_wash`)
+    is C1 there. The sheet's chordwise jump, taken over the strip's span, had the size sqrt((1 - X) / X) of the jump on the
+    plate itself, whose slope is infinite at the trailing edge: one-sided slopes there grew as 1 / sqrt(h).
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    left, right, chord = onp.zeros(3), onp.array([0.0, 1.0, 0.0]), 0.4
+    normal = onp.array([1.0, 0.3, 0.0]) / onp.linalg.norm([1.0, 0.3, 0.0])  # (With a part along the chord)
+    frames = tw._plate_frames(left[None], right[None], onp.array([chord]))
+    ends = [[onp.array([0.0]), onp.array([0.0]), onp.array([z])] for z in (-0.03, 0.03)]  # The strip, across the plane
+
+    def field(dx):
+        p = onp.array([0.75 * chord + dx, 0.5, 0.01])  # At the trailing edge's station for dx = 0, 0.01 above the plane
+        return float(tw._plate_wash([onp.array([c]) for c in p], [onp.array([c]) for c in left], onp.array([chord]), frames, [onp.array([c]) for c in normal], ends)[0])
+
+    def slope_change(h):
+        return abs((field(h) - field(0.0)) - (field(0.0) - field(-h))) / h
+
+    assert slope_change(1e-6) < 0.1 * slope_change(1e-4)  # (At a kink it stays, at a cusp it grows)
+
+
 def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
     """
     An outer panel drawn as its own symmetric `Wing` beyond an inner wing's tip, in its plane, with a gap between both:
