@@ -1801,7 +1801,6 @@ class Opti:
         warm_start: "OptiSol | None" = None,
         checkpoint: str | Path | None = None,
         checkpoint_every: int = 25,
-        start_from: str | Path | None = None,
     ) -> "OptiSol":
         """
         Solve the optimization problem with IPOPT.
@@ -1901,9 +1900,10 @@ class Opti:
               the last one. `sol.stats()["best_iteration"]` says which iterate it is, if not the
               last; `sol.violation` gives its largest violation, and `opti.debug` is this point, too.
         feasibility_tolerance : float | None
-            [Optional] For "return_best": the largest violation of a constraint that an iterate may
-            have, in the units of the constraint as the solver sees it, i.e. divided by its `scale`
-            (the units of `opti.g`). By default, the solver's own, IPOPT's `constr_viol_tol` (1e-4).
+            [Optional] For "return_best" only (otherwise, giving it is an error): the largest
+            violation of a constraint that an iterate may have, in the solver's units, which are
+            the units of `opti.g`: each constraint divided by its `scale`. By default, the solver's
+            own, IPOPT's `constr_viol_tol` (1e-4). `sol.violation["scaled"]` is in the same units.
         acceptable : dict[str, float] | None
             [Optional] When the solver may stop short of `tolerance`, at an "acceptable" point:
             once this many iterations in a row met all of these looser tolerances. The return
@@ -1922,10 +1922,11 @@ class Opti:
             [Optional] Start from this solution of the same problem (possibly with other parameter
             values): from its variables and dual variables, which this sets as the initial guess,
             as `opti.set_initial_from_sol(sol, initialize_duals=True)` does (later solves start from
-            the duals only if that was called). The solver starts with the barrier parameter at
-            which `sol` stopped (or 1e-6), and moves the start off the bounds by only 1e-9, so
-            that it stays at the point it is given rather than moving inside first. (IPOPT: `warm_start_init_point`, `mu_init`, and
-            the `warm_start_*_push` options.)
+            the duals only if that was called). The solver moves this start off the bounds by only
+            1e-9, so that it stays at the point it is given rather than moving inside first. (IPOPT:
+            `warm_start_init_point` and the `warm_start_*_push` options, the same for every warm
+            start, so that the solver is not built again.) The barrier parameter starts as IPOPT's
+            adaptive strategy chooses it, from the point.
 
             For example, a quick solve with approximated second derivatives, then a polish with
             exact ones, kept only if it is better:
@@ -1940,18 +1941,22 @@ class Opti:
             >>> sol = polished if is_better else rough
         checkpoint : str | Path | None
             [Optional] A file (`.npz`) where the iterate is saved every `checkpoint_every`
-            iterations, from iteration 0 on, each time over the last one. Its arrays are the values
-            of the variables in your units, named by the variable and where it was declared, such
-            as `"span (design.py:12)"` (and `"... #2"` for the second one declared there), with the
-            same values as the solver sees them under `"... [solver]"`, and `"iteration"`. It is
-            written to a temporary file first, which then replaces it, so that an interrupted
-            write never leaves a broken file. `numpy.load()` reads it; `start_from` resumes.
+            iterations, from iteration 0 on, and once more where the solve ends, as it is or fails,
+            each time over the last one. `opti.set_initial_from_checkpoint()` resumes from it;
+            `numpy.load()` reads it. Its arrays:
+
+            * The values of each variable in your units, named by the variable and where it was
+              declared, such as `"span (design.py:12)"` (`"... #2"` for the second one declared
+              there), and as the solver sees them, under `"span (design.py:12) [solver]"`.
+            * `"variables"`: these names, in the order in which the variables were made.
+            * `"duals [solver]"`: the dual variables of all constraints, one after the other, as the
+              solver sees them, and `"dual sizes"`: the size of each constraint.
+            * `"iteration"`: the number of the iterate.
+
+            It is written to a temporary file, which is synced to the disk and then replaces the
+            file, so that an interrupted write or a crash leaves the last complete one.
         checkpoint_every : int
             [Optional] How many iterations apart the checkpoints are.
-        start_from : str | Path | None
-            [Optional] A `checkpoint` file to start from: its values become the initial guesses of
-            the variables that it has, as `opti.set_initial()` would set them. If the scales of the
-            variables are the same as when it was saved, the solver starts exactly where it was.
 
         Returns
         -------
@@ -1975,9 +1980,6 @@ class Opti:
                 f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
                 f'but it must be one of "raise", "return_last" or "return_best".'
             )
-        if start_from is not None:
-            self._load_checkpoint(start_from)
-
         ### The settings in IPOPT's terms, which `options` overrides
         engine_options = {}
         if acceptable is not None:
@@ -1989,18 +1991,12 @@ class Opti:
             warm_start_duals = self._warm_start_duals
             self.set_initial_from_sol(warm_start, initialize_duals=True)
             self._warm_start_duals = warm_start_duals  # Only for this solve
-            mu = (warm_start._stats or {}).get("iterations", {}).get("mu") or [1e-6]
-            mu = mu[min((warm_start._stats or {}).get("best_iteration", -1), len(mu) - 1)]
-            push = 1e-9
-            engine_options.update(
-                {
-                    "ipopt.warm_start_init_point": "yes",
-                    "ipopt.mu_init": max(float(mu), 1e-11),
-                    **{f"ipopt.warm_start_{k}_push": push for k in ("bound", "slack_bound", "mult_bound")},
-                }
-            )
+            # Constants, so that the solver is kept from one warm start to the next
+            engine_options.update({f"ipopt.warm_start_{k}_push": 1e-9 for k in ("bound", "slack_bound", "mult_bound")})
         engine_options.update(options or {})
         keep_best = None
+        if feasibility_tolerance is not None and behavior_on_failure != "return_best":
+            raise ValueError('`feasibility_tolerance` is for `behavior_on_failure="return_best"`.')
         if behavior_on_failure == "return_best":
             keep_best = feasibility_tolerance
             if keep_best is None:
@@ -2036,12 +2032,16 @@ class Opti:
         self._check_held_at_start(start, "parameters" if parameter_mapping else self._start_changed_by)
 
         on_iteration = None
+        unsaved: list = []  # The last iterate, if it is not in the checkpoint yet: (iteration, values)
         if callback is not None or checkpoint is not None:
 
             def on_iteration(iteration: int, values: Values) -> None:
                 self._newest_values = {**start, **values}
-                if checkpoint is not None and iteration % checkpoint_every == 0:
-                    self._save_checkpoint(checkpoint, self._newest_values, iteration)
+                if checkpoint is not None:
+                    unsaved[:] = [(iteration, self._newest_values)]
+                    if iteration % checkpoint_every == 0:
+                        self._save_checkpoint(checkpoint, self._newest_values, iteration)
+                        unsaved.clear()
                 if callback is not None:
                     callback(iteration)
 
@@ -2068,7 +2068,11 @@ class Opti:
             return OptiSol(
                 self, {**start, **traced}, has_derivatives=True, run_later=run
             )
-        return run(start)
+        try:
+            return run(start)
+        finally:
+            if checkpoint is not None and unsaved:  # Where the solve ended, as it is or fails
+                self._save_checkpoint(checkpoint, unsaved[0][1], unsaved[0][0])
 
     def _run(
         self,
@@ -2100,14 +2104,14 @@ class Opti:
 
             import warnings
 
-            returned = "last solution"
+            returned = "Returning last solution"  # The words of before "return_best", which filters may match
             if behavior_on_failure == "return_best":
                 returned = (
-                    f"best iterate, of iteration {stats['best_iteration']}"
+                    f"Returning the best iterate, of iteration {stats['best_iteration']}"
                     if "best_iteration" in stats
-                    else "last solution, as no other iterate was feasible and better"
+                    else "Returning last solution, as no other iterate was feasible and better"
                 )
-            warnings.warn(f"Optimization failed ({stats['return_status']}). Returning the {returned}. {advice}")
+            warnings.warn(f"Optimization failed. {returned} ({stats['return_status']}). {advice}")
 
         else:
             self._check_held(sol)
@@ -3365,40 +3369,116 @@ class Opti:
         return keys
 
     def _save_checkpoint(self, path: Path, values: Values, iteration: int) -> None:
-        """Save the variables at a point, see `solve(checkpoint=...)`."""
+        """Save the variables and the duals at a point, see `solve(checkpoint=...)`."""
         keys = self._checkpoint_keys()
         yours = OptiSol(self, values)._get_numbers([variable.array for _, variable in keys])
-        arrays: dict[str, Any] = {"iteration": _onp.array(iteration)}
+        arrays: dict[str, Any] = {
+            "iteration": _onp.array(iteration),
+            "variables": _onp.array([key for key, _ in keys], dtype=str),
+            "duals [solver]": _onp.concatenate(
+                [_onp.zeros(0), *(_onp.ravel(values[c.dual.node]) for c in self._constraints)]
+            ),
+            "dual sizes": _onp.array([c.g.size for c in self._constraints], dtype=int),
+        }
         for (key, variable), value in zip(keys, yours):
             arrays[key] = _onp.asarray(value, dtype=float)
             arrays[f"{key} [solver]"] = _onp.asarray(values[variable.symbol.node], dtype=float)
         temporary = path.with_name(path.name + ".tmp")
         with open(temporary, "wb") as file:
             _onp.savez(file, **arrays)
+            file.flush()
+            os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
         os.replace(temporary, path)  # At once: a file is either the old one or the new one
+        try:  # And the new name on the disk, where the system can open a folder (not Windows)
+            folder = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(folder)
+        except OSError:
+            pass
+        finally:
+            os.close(folder)
 
-    def _load_checkpoint(self, path: str | Path) -> None:
-        """Set the initial guesses to the values in a checkpoint, see `solve(start_from=...)`."""
+    def set_initial_from_checkpoint(
+        self,
+        path: str | Path,
+        initialize_primals: bool = True,
+        initialize_duals: bool = False,
+    ) -> None:
+        """
+        Set the initial guess to an iterate that `opti.solve(checkpoint=path)` saved, as `set_initial_from_sol()` does
+        for a solution: to resume a solve that stopped, for example when the computer ran out of memory.
+
+        This restores the variables and, with `initialize_duals`, the dual variables, and then the following solves
+        start from these too, as after `set_initial_from_sol(sol, initialize_duals=True)`. It does not restore the rest of
+        the solver's state at that iterate, such as its barrier parameter or the memory of L-BFGS, so a resumed solve
+        takes other steps, and usually more iterations, than one that was not interrupted.
+
+        Parameters
+        ----------
+        path : str | Path
+            The checkpoint file.
+        initialize_primals : bool
+            If True, sets the initial values of the variables. They are found by their names in the file, such as
+            `"span (design.py:12)"`. If some names differ, as after an edit of the script above a variable or in a
+            notebook whose kernel restarted, but the file has as many variables, made in the same order and of the same
+            shapes, they are found by that order, with a warning that lists the old and the new names. Otherwise, this
+            raises an error that names the variables and arrays that differ. Where the scale of a variable is the same
+            as when it was saved, its values are the solver's own numbers, bit for bit.
+        initialize_duals : bool
+            If True, also sets the initial values of the dual variables, those of all constraints in the order in which
+            they were added, as the solver saw them. The constraints must have the same sizes as then.
+        """
+        import warnings
+
         with _onp.load(path) as file:
             saved = {key: file[key] for key in file.files}
-        found = 0
-        for key, variable in self._checkpoint_keys():
-            if key not in saved:
-                continue
-            if saved[key].shape != variable.value.shape:
-                raise ValueError(
-                    f"In {path}, `{key}` has the shape {saved[key].shape}, but the variable has {variable.value.shape}."
+        if initialize_primals:
+            keys = self._checkpoint_keys()
+            names = [str(name) for name in saved.get("variables", [])]
+            own = [key for key, _ in keys]
+            is_same_shape = [name in saved and saved[name].shape == v.value.shape for name, (_, v) in zip(names, keys)]
+            if set(own) == set(names) and all(saved[key].shape == v.value.shape for key, v in keys):
+                pairs = [(key, variable) for key, variable in keys]
+            elif len(names) == len(keys) and all(is_same_shape):
+                pairs = [(name, variable) for name, (_, variable) in zip(names, keys)]
+                renamed = [f"`{old}` as `{new}`" for old, new in zip(names, own) if old != new]
+                warnings.warn(
+                    f"Some variables of {path} have other names here, so they are taken in the order in which they were "
+                    f"made, which has the same shapes: {'; '.join(renamed)}.",
+                    stacklevel=2,
                 )
-            self.set_initial(cast(Unsolved, variable.array), saved[key])
-            solver = saved.get(f"{key} [solver]")
-            # The very numbers of the solver, if the scale of the variable is the same as then
-            if solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
-                variable.value[...] = solver
-            found += 1
-        if not found:
-            raise ValueError(
-                f"{path} has none of the variables of this problem. It has: {', '.join(sorted(saved))}."
-            )
+            else:
+                differ = [
+                    f"{key} {variable.value.shape}"
+                    for key, variable in keys
+                    if key not in names or saved[key].shape != variable.value.shape
+                ]
+                unknown = [f"{name} {saved[name].shape}" for name in names if name not in own]
+                raise ValueError(
+                    f"{path} does not fit this problem, neither by the names of the variables nor by their order and "
+                    f"shapes ({len(names)} variables there, {len(keys)} here). Variables here that it has not, or "
+                    f"of another shape: {', '.join(differ) or 'none'}. Its variables that are not here: "
+                    f"{', '.join(unknown) or 'none'}."
+                )
+            for name, variable in pairs:
+                self.set_initial(cast(Unsolved, variable.array), saved[name])
+                solver = saved[f"{name} [solver]"]
+                # The very numbers of the solver, if the scale of the variable is the same as then
+                if _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
+                    variable.value[...] = solver
+        if initialize_duals:
+            sizes = [c.g.size for c in self._constraints]
+            if saved["dual sizes"].tolist() != sizes:
+                raise ValueError(
+                    f"The constraints of {path} have other sizes than those here, so its duals don't fit: "
+                    f"{saved['dual sizes'].tolist()} there, {sizes} here."
+                )
+            parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1])
+            for constraint, value in zip(self._constraints, parts):
+                self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
+        self._warm_start_duals = initialize_duals
 
     def jacobian(self, y: Vectorizable, x: Unsolved | None = None) -> Unsolved | np.ndarray:
         """
@@ -3425,6 +3505,12 @@ class Opti:
         For the derivative of a function, see `np.gradient_of()` and `np.jacobian_of()`.
         """
         x = self.x if x is None else as_array(x)
+        if type(x) is not Unsolved and np.size(x) == 0:
+            raise ValueError(
+                "`x` has no elements: `opti.x` and `opti.p` hold only the variables and parameters that the objective and "
+                "the constraints use, and so far, they use none. Pass a variable, or add the objective and the constraints "
+                "first."
+            )
         inputs = {i.symbol.node: i for i in [*self._variables, *self._parameters]}
         arrays = {i.array.node: i for i in self._variables if i.array is not None}
         wholes = {
@@ -4336,12 +4422,12 @@ class OptiSol:
         """
         The largest violation of a constraint at this point, and which constraint it is.
 
-        A dictionary that prints as one line, with the keys "violation" (in the units of the constraint as written:
-        for a `lower_bound` or `upper_bound`, of the variable), "scaled" (as the solver sees it, divided by the
-        constraint's `scale`), "constraint" (its `name`, or its code), "location" (where it was declared), and
-        "element" (its index in the constraint, if that is an array). "Largest" is in the units that the solver sees,
-        as for `solve(feasibility_tolerance=...)`. A NaN of a constraint counts as the largest violation. If all
-        constraints hold, "violation" is 0 and the others are None.
+        A dictionary that prints as one line, with the keys "value" (in the units of the constraint as written: for a
+        `lower_bound` or `upper_bound`, of the variable), "scaled" (in the solver's units, divided by the constraint's
+        `scale`), and, as in `sensitivity_report()`, "constraint" (its `name`, or its code) and "location" (where it was
+        declared), and "element" (its index in the constraint, if that is an array). "Largest" is in the solver's units,
+        those of `solve(feasibility_tolerance=...)`. A NaN of a constraint counts as the largest violation. If all
+        constraints hold, "value" and "scaled" are 0 and the others are None.
         """
         constraints = self.problem.constraints
         g, lbg, ubg = self._get_constraints()
@@ -4350,7 +4436,7 @@ class OptiSol:
         is_nan = _onp.isnan(g)
         scaled[is_nan] = _onp.inf
         if not _onp.any(scaled > 0):
-            return _Report("All constraints hold.", violation=0.0, scaled=0.0, constraint=None, location=None, element=None)  # fmt: skip
+            return _Report("All constraints hold.", value=0.0, scaled=0.0, constraint=None, location=None, element=None)  # fmt: skip
         i = int(_onp.argmax(scaled))
         scaled[is_nan] = _onp.nan
         g, lbg, ubg = (x[i] for x in self._get_constraints_as_written())
@@ -4366,7 +4452,7 @@ class OptiSol:
             text += f"; {float(scaled[i]):.4g} in units of its scale"
         return _Report(
             text,
-            violation=violation,
+            value=violation,
             scaled=float(scaled[i]),
             constraint=description,
             location=location,

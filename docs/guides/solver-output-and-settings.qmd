@@ -186,19 +186,23 @@ With approximated second derivatives (`exact_hessian=False`), a large model ofte
 |---|--------|
 | `acceptable` | Stop at an "acceptable" point: once a number of `iterations` in a row met looser tolerances. Its keys are `tolerance`, `iterations`, `objective_change` and `violation`. The status is then `Solved_To_Acceptable_Level`, which counts as a success. |
 | `behavior_on_failure="return_best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.stats()["best_iteration"]` says which iterate it is. |
-| `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th), by variable, to a file that `numpy.load()` reads. `start_from` starts a later solve from it, for example after the computer ran out of memory. |
-| `warm_start` | Start from a solution, with its dual variables, and with the barrier parameter at which it stopped, so that the solver stays near it instead of first moving away from the limits. |
+| `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th) and the last one, by variable and with the dual variables, to a file that `numpy.load()` reads. `opti.set_initial_from_checkpoint()` starts a later solve from it, for example after the computer ran out of memory. |
+| `warm_start` | Start from a solution, with its dual variables, and move the start off the limits by only 10⁻⁹, so that the solver stays near it instead of first moving away from them. |
 
 Here is the cruise again, with approximated second derivatives and an early stop. This solver finds what the exact one never came near: that flying backward, at a negative airspeed, makes the power negative. So we give the airspeed a lower limit first.
 
 ```{python}
+import tempfile
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # For the checkpoint
 opti.subject_to(airspeed >= 10, name="min speed")
 
 rough = opti.solve(
     exact_hessian=False,
     acceptable=dict(tolerance=1e-2, iterations=1),
     behavior_on_failure="return_best",
-    checkpoint="cruise.npz",
+    checkpoint=folder / "cruise.npz",
     checkpoint_every=5,
     verbose=False,
 )
@@ -223,19 +227,20 @@ print(polished.stats()["iter_count"], "more iterations")
 print(f"Power: {best(power) / 1000:.3f} kW at {best(airspeed):.2f} m/s")
 ```
 
-The checkpoint holds the values of the variables in your units, each named by its variable and the line where it was declared, and the same values as the solver sees them (`[solver]`):
+The checkpoint holds the values of the variables in your units, each named by its variable and the line where it was declared, the same values as the solver sees them (`[solver]`), the names in the order in which the variables were made, and the dual variables:
 
 ```{python}
 import numpy
 
-saved = numpy.load("cruise.npz")
-print(saved.files)
+saved = numpy.load(folder / "cruise.npz")
+print(saved["variables"])
 
-resumed = opti.solve(start_from="cruise.npz", verbose=False)
+opti.set_initial_from_checkpoint(folder / "cruise.npz", initialize_duals=True)
+resumed = opti.solve(verbose=False)
 print(f"From iteration {saved['iteration']}: {resumed(airspeed):.2f} m/s")
 ```
 
-A checkpoint is first written to a temporary file, which then replaces the old one, so an interrupted write leaves the last good one. If the scales of the variables are the same as when it was saved, as in the same script, the solver starts exactly where it was.
+A checkpoint is first written to a temporary file, synced to the disk, which then replaces the old one, so an interrupted write or a crash leaves the last complete one. A resume restores the variables and, with `initialize_duals=True`, the dual variables, but not the rest of the solver's state, such as its barrier parameter or the memory of L-BFGS: it takes other steps than a solve that was not interrupted. If you edit the script above a variable, or restart a notebook, the names of the variables change: if they were made in the same order with the same shapes, they are found by that order, with a warning; otherwise, `set_initial_from_checkpoint()` raises an error that says what differs.
 
 ## Good to know
 

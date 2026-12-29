@@ -1013,7 +1013,7 @@ def test_return_best(n, max_iter, tolerance):
         iterates.append((float(opti.debug(opti.f)), violation, opti.debug(x)))
 
     settings = dict(verbose=False, exact_hessian=False, max_iter=max_iter)
-    with pytest.warns(UserWarning, match="Returning the last"):
+    with pytest.warns(UserWarning, match="Optimization failed. Returning last solution"):
         last = opti.solve(callback=record, behavior_on_failure="return_last", **settings)
     feasible = [i for i, (_, violation, _) in enumerate(iterates) if violation <= (tolerance or 1e-4)]
     best = min(feasible, key=lambda i: iterates[i][0])
@@ -1039,7 +1039,9 @@ def test_return_best_without_a_feasible_iterate():
     opti.minimize(x)
     with pytest.warns(UserWarning, match="no other iterate was feasible"):
         sol = opti.solve(verbose=False, behavior_on_failure="return_best")
-    assert "best_iteration" not in sol.stats() and sol.violation["violation"] > 1
+    assert "best_iteration" not in sol.stats() and sol.violation["value"] > 1
+    with pytest.raises(ValueError, match="return_best"):
+        opti.solve(verbose=False, feasibility_tolerance=1e-3)
 
 
 def test_acceptable():
@@ -1056,7 +1058,7 @@ def test_acceptable():
 
 
 def test_warm_start_from_a_solution():
-    """With duals, the barrier parameter and small bound pushes: few iterations, and only for this solve."""
+    """With the duals and small bound pushes: few iterations, and the duals only for this solve."""
     N = 50
     time = np.linspace(0, 1, N)
     opti = asb.Opti()
@@ -1081,8 +1083,21 @@ def test_warm_start_from_a_solution():
     assert not opti._warm_start_duals  # As before this solve
 
 
+def test_warm_starts_keep_the_solver(new_solvers):
+    """The settings of a warm start are the same from any solution, so the solver is not built again."""
+    opti, x = make_rosenbrock(6)
+    roughs = []
+    for max_iter in (5, 8):
+        with pytest.warns(UserWarning, match="Optimization failed"):
+            roughs.append(opti.solve(verbose=False, exact_hessian=False, max_iter=max_iter, behavior_on_failure="return_last"))  # fmt: skip
+    n_solvers = len(new_solvers)
+    polished = [opti.solve(verbose=False, warm_start=rough) for rough in roughs]
+    assert len(new_solvers) == n_solvers + 1
+    assert all(sol.stats()["success"] for sol in polished)
+
+
 def test_checkpoints(tmp_path):
-    """Every k-th iterate, by variable, in a file that a new `Opti` resumes from exactly where the solver was."""
+    """Every k-th iterate and the last, by variable, with the duals, in a file that a new `Opti` resumes from."""
 
     def make_problem():
         opti = asb.Opti()
@@ -1095,35 +1110,70 @@ def test_checkpoints(tmp_path):
     opti, x, y = make_problem()
     path = tmp_path / "run.npz"
     iterates = {}
-    sol = opti.solve(
-        verbose=False,
-        checkpoint=path,
-        checkpoint_every=3,
-        callback=lambda i: iterates.update({i: (opti.debug(opti.x), opti.debug(x), opti.debug(y))}),
-    )
-    last = 3 * (sol.stats()["iter_count"] // 3)
+
+    def record(i):
+        iterates[i] = opti.debug([opti.x, x, y, opti.lam_g]) + [int(onp.load(path)["iteration"])]
+
+    sol = opti.solve(verbose=False, checkpoint=path, checkpoint_every=3, callback=record)
+    n = sol.stats()["iter_count"]
+    assert [iterates[i][4] for i in range(n + 1)] == [3 * (i // 3) for i in range(n + 1)]
     saved = onp.load(path)
-    assert int(saved["iteration"]) == last
+    assert int(saved["iteration"]) == n  # The last iterate, too
     line = make_problem.__code__.co_firstlineno
     x_key, y_key = f"x (test_opti.py:{line + 2})", f"y (test_opti.py:{line + 3})"
-    assert set(saved.files) == {"iteration", x_key, x_key + " [solver]", y_key, y_key + " [solver]"}
-    assert saved[x_key] == pytest.approx(iterates[last][1], rel=1e-15)
-    assert saved[y_key] == pytest.approx(iterates[last][2], rel=1e-14)
-    assert onp.array_equal(saved[x_key + " [solver]"], iterates[last][0][:2])
+    assert saved["variables"].tolist() == [x_key, y_key]
+    assert set(saved.files) == {"iteration", "variables", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
+    assert saved[x_key] == pytest.approx(iterates[n][1], rel=1e-15)
+    assert saved[y_key] == pytest.approx(iterates[n][2], rel=1e-14)
+    assert onp.array_equal(saved[x_key + " [solver]"], iterates[n][0][:2])
+    assert onp.array_equal(saved["duals [solver]"], iterates[n][3]) and saved["dual sizes"].tolist() == [1, 1]
     assert list(tmp_path.iterdir()) == [path]  # No temporary file is left
 
+    ### A new `Opti` resumes from the same variables and duals, bit for bit
     other, *_ = make_problem()
-    resumed = other.solve(verbose=False, start_from=path)
-    assert onp.array_equal(other.initial()(other.x), iterates[last][0])  # Bit for bit
-    opti.set_initial(opti.x, iterates[last][0])
-    assert onp.array_equal(resumed(other.x), opti.solve(verbose=False)(opti.x))
-    with pytest.raises(ValueError, match="none of the variables"):
-        asb.Opti().solve(start_from=path)
+    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    assert onp.array_equal(other.initial()(other.x), iterates[n][0])
+    assert onp.array_equal(other.initial()(other.lam_g), iterates[n][3])
+    assert other.solve(verbose=False)(other.x) == pytest.approx(sol(opti.x))
+    other.set_initial_from_checkpoint(path)  # The variables only
+    opti.set_initial(opti.x, iterates[n][0])
+    assert onp.array_equal(other.solve(verbose=False)(other.x), opti.solve(verbose=False)(opti.x))
+
+    ### A failed solve saves where it stopped
+    failing, *_ = make_problem()
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        failing.solve(verbose=False, max_iter=2, checkpoint=path, checkpoint_every=3, behavior_on_failure="return_last")
+    assert int(onp.load(path)["iteration"]) == 2
+
+    ### Other names, as after an edit above the variables: by their order and shapes, with a warning
+    def edited_problem():
+        opti = asb.Opti()
+        # A line more
+        x = opti.variable(init_guess=[2.0, 3.0], scale=1.7)
+        y = opti.variable(init_guess=5.0, log_transform=True)
+        return opti, x, y
+
+    edited, x_edited, _ = edited_problem()
+    with pytest.warns(UserWarning, match=r"taken in the order in which they were made.*`x \(test_opti.py:\d+\)` as"):
+        edited.set_initial_from_checkpoint(path)
+    assert edited.initial()(x_edited) == pytest.approx(onp.load(path)[x_key], rel=1e-15)
+
+    ### Neither by name nor by order: an error that says what differs
+    third = asb.Opti()
+    third.variable(init_guess=[1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
+        third.set_initial_from_checkpoint(path)
+    with pytest.raises(ValueError, match="does not fit"):
+        asb.Opti().set_initial_from_checkpoint(path)
+    with pytest.raises(ValueError, match="other sizes"):
+        edited.set_initial_from_checkpoint(path, initialize_primals=False, initialize_duals=True)
 
 
 def test_jacobian():
     """Of a built expression, by a variable in its units, by a parameter, or by `opti.x`, as the solver sees it."""
     opti = asb.Opti()
+    with pytest.raises(ValueError, match="use none"):
+        opti.jacobian(3.0)
     x = opti.variable(init_guess=[1.0, 2.0], scale=10)
     y = opti.variable(init_guess=3.0, log_transform=True)
     p = opti.parameter(4.0)
