@@ -49,6 +49,7 @@ This version corrects `AeroBuildup`, `LiftingLine` and `NonlinearLiftingLine` in
 - **`D_profile` includes this drag** (in `AeroBuildup` and `NonlinearLiftingLine`), so in rotation it can be negative. `D` is still `D_induced + D_profile`.
 - **If you added a correction for this yourself,** such as a drag of ω · C / V for the sections' moments C, remove it: otherwise the moments count twice.
 - **In `LiftingLine` and `NonlinearLiftingLine`, the force grows without bound where q c / (2 V) is above about 0.5,** as near zero airspeed with rates. Such flows are outside the range of a strip model. `AeroBuildup` has no such limit.
+- **`pip install "aerosandbox[full]"` works again since NumPy 2.6,** which came out on December 28. numba 0.68.1 needs a NumPy older than 2.6, so pip and uv went back to numba 0.53.1 for CadQuery, which doesn't install on Python 3.10 or newer. `full` now asks for numba 0.63.0 or newer, and so gets NumPy 2.5.
 
 ## 4.6.1
 

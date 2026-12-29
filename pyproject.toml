@@ -54,6 +54,9 @@ dependencies = [
 [project.optional-dependencies]
 full = [
     "cadquery>=2.6.0",
+    # NumPy 2.6 and numba 0.68.1's numpy<2.6 made resolvers backtrack cadquery's unbounded numba to 0.53.1, which
+    # doesn't build: 0.63.0 is the oldest numba with wheels for Python 3.11 to 3.14
+    "numba>=0.63.0",
     "plotly>=5.20.0",
     "pyvista>=0.44.0",
     "shapely>=2.0.4",
