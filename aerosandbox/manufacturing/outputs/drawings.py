@@ -4,8 +4,10 @@ the dimensioned three-view.
 
 Everything on a sheet is drawn in mm on the paper: a sheet's Matplotlib axes span the whole figure, with one data unit
 per mm, so that a view at 1:1 prints exactly (100 mm of a part is 100 mm on paper). The look, as Peter approved it
-(2026-12-28): dimensions in mm, angles in degrees, third-angle projection, US Letter and Tabloid paper (A4 and A3 as
-options), monospaced lettering, black outlines and gray dimensions.
+(2026-12-28, 2026-12-29): dimensions in mm or m (chosen by the airplane's size), angles in degrees, third-angle
+projection, US Letter and Tabloid paper (A4 and A3 as options), monospaced lettering, black outlines, gray dimensions,
+and light colors and patterns that tell the kinds of parts and their materials apart. `DrawingStyle` holds those
+choices: units, colors, patterns and line widths.
 
 The three-view follows third-angle projection (ASME Y14.3): the front view (the airplane seen from ahead, its right
 wing on the sheet's left) is the principal view; the top view (seen from above) is above it, nose down; the right-side
@@ -18,7 +20,8 @@ import datetime
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, Sequence
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Mapping, Protocol, Sequence
 
 import numpy as onp
 
@@ -43,18 +46,199 @@ PAPER_SIZES: dict[str, tuple[float, float]] = {  # (long side, short side) [mm]
     "a4": (297.0, 210.0),
     "a3": (420.0, 297.0),
 }
-SCALES: tuple[float, ...] = (1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)  # Drafting scales 1:n
+SCALES: tuple[float, ...] = (1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000)
+"""Drafting scales 1:n (ISO 5455's, with 2.5, 25, 250 and 2500); a three-view goes on to 1:20000, 1:50000, ... to fit."""
 _FONT_SIZE = 7.0  # [pt]
 _LINE = _FONT_SIZE * 1.35 / 72 * _MM_PER_INCH  # Height of a line of text [mm]
 _CHAR = _FONT_SIZE * 0.6 / 72 * _MM_PER_INCH  # Width of a character of a monospaced font [mm]
 _INK = "black"
 _DIM = "0.45"  # Dimensions, extension lines and other context: gray
-_OUTLINE = 0.35 * 72 / _MM_PER_INCH  # Line widths [pt] for widths [mm]
-_THIN = 0.18 * 72 / _MM_PER_INCH
+_HIDDEN = (0, (4, 2))  # Dashes [line widths] of hidden lines, and of what is behind or used later
+_CENTER = (0, (8, 2, 1, 2))  # Of center lines (dash-dot)
 _ARROW = (2.5, 0.45)  # Arrowhead length and half-width [mm]
 _GAP = 1.0  # Between an outline and its extension line [mm]
 _EXTENSION = 0.5  # The zorder of extension lines: under every face and outline that a sheet draws
 _Point = Sequence[float] | onp.ndarray  # A sheet point [mm]
+
+
+# Colors of Paul Tol's schemes (personal.sron.nl/~pault), light ones that colorblind readers tell apart, made for fills
+# under black text. The kinds a design uses most have fixed colors; any other kind gets one of the rest by its name.
+_HASHED = ("#AAAA00", "#FFCCCC", "#EEEEBB", "#CCEEFF")  # Tol's light olive, pale red, yellow and cyan: no kind's
+_JIG_KINDS = ("rail", "cradle", "incidence_gauge", "web_square", "rest", "dihedral_gauge", "tip_stand", "fit_coupon")
+_KIND_COLORS: dict[str, str | None] = {
+    "wing": "#BBCCEE",  # Tol's pale blue: the outer surfaces of the three-view, large areas
+    "fuselage": "#DDDDDD",  # Pale gray
+    "control_surface": "#FFAABB",  # Pink: a control surface's area, aft of its hinge
+    "rib": "#EEDD88",  # Light yellow
+    "spar_cap": "#77AADD",  # Light blue
+    "shear_web": "#EE8866",  # Orange
+    "skin": "#99DDFF",  # Light cyan
+    "film": "#DDDDDD",  # Pale gray
+    "leading_edge": "#BBCC33",  # Pear: the edge stock
+    "trailing_edge": "#BBCC33",
+    "spar": "#44BB99",  # Mint: spars, and the spars at a hinge
+    "hinge_spar": "#44BB99",
+    **{kind: "#CCDDAA" for kind in _JIG_KINDS},  # Tol's pale green: the jigs
+}
+"""The fill of each kind of part (`Volume.group`; "wing", "fuselage" and "control_surface" for the outer surfaces)."""
+_PATTERNS: dict[str, str | None] = {"wood": "///", "metal": "\\\\\\", "composite": "xxx", "foam": "...", "plastic": None,
+                                    "film": None}
+"""
+The hatch of each material family (`Stock.family`), as Matplotlib's hatches; None: plain. Wood at 45 degrees (ISO
+128-50's general hatch), metal at 135 degrees, composites crossed, foam dotted.
+"""
+_LINE_WIDTHS: dict[str, float] = {"heavy": 0.5, "outline": 0.35, "thin": 0.18, "fine": 0.1}
+"""Line widths [mm], in ISO 128-20's series (2:1 between thick and thin); see `DrawingStyle`."""
+_UNITS = ("auto", "mm", "m")
+_AUTO_LIMIT = 2.0  # [m] The longest extent of an airplane drawn in mm; above it, in m (Peter, 2026-12-29)
+
+
+@dataclass
+class DrawingStyle:
+    """
+    How drawings look: their units, the colors of the kinds of parts, the patterns of their materials, and the line
+    widths. Give it to `DrawingPackage(style=...)`, so that every sheet of the package agrees, or to a `Sheet` or a
+    `ThreeView` drawn alone. Each dict holds only what changes from the defaults (`KIND_COLORS`, `PATTERNS`,
+    `LINE_WIDTHS`). For a rule that a dict cannot say, subclass it and override `color()`, `pattern()` or
+    `material()`: every sheet asks these.
+
+    Units: "mm" or "m" on every sheet, or "auto" (the default): each sheet by its own subject (`for_size()`), mm if it
+    is 2 m or less at its longest, else m: a three-view by the airplane (`resolved()`), a rib sheet by its largest
+    part, a section by its chord; a table's columns each by their own values. Lengths are written to 0.1 mm or to
+    0.001 m (1 mm: finer than one builds an airplane of over 2 m to), thicknesses to 0.01 mm (0.01 mm or 0.00001 m). Angles are in degrees and masses in g, in either. Cut files and hot-wire files are machine
+    files, and always in mm.
+
+    Color: the kind of a part gives its fill (`Volume.group`, such as "rib" or "spar_cap"; "wing" and "fuselage" for
+    the outer surfaces, "control_surface" for a control surface's area), the same in every view and on every sheet; a
+    kind not in `KIND_COLORS` gets one of Tol's colors that no built-in kind has, by a hash of its name, the same on
+    every run. Fills are light, under black outlines, and never the only cue: names, keys and patterns say it too. A
+    stock's `color` (and a part's) is for CAD, not for drawings.
+
+    Patterns: the material (`Stock.family`) gives a part's hatch, over its fill: in a section's cut faces, wood in ISO
+    128-50's 45 degree hatch, metal at 135 degrees, composites cross-hatched, foam dotted, plastic and film plain; and
+    on parts at 1:1, wood's grain as fine lines along it.
+
+    `KIND_COLORS`, `PATTERNS` and `LINE_WIDTHS` hold the defaults; a subclass may set its own.
+
+    Line widths [mm]: "heavy" (0.5) for the part a sheet is about (the airplane on the three-view, the wing's outline on
+    its plan, a section's outline); "outline" (0.35) for other visible outlines (the jigs on the board plan, where
+    heavier lines would blur their pockets at 1:1), the border and the title block; "thin" (0.18) for subcomponents
+    (ribs in a plan, the cut parts of a section), parts at 1:1 (to cut or trace along), dimensions, extension lines and
+    leaders, hidden lines (dashed) and center lines (dash-dot); "fine" (0.1) for hatches and grain.
+
+    Parameters
+    ----------
+    units : str
+        "auto", "mm" or "m".
+    colors : dict
+        Fills by kind or by a part's name (a name wins over its kind), such as `{"battery": "#ccbbee", "rib 3": "red"}`;
+        None: no fill.
+    patterns : dict
+        Hatches by material family ("wood", "metal", "composite", "foam", "plastic", "film") or by a stock's name (a name wins),
+        as Matplotlib's hatches ("///", "xx", ".."); None: plain.
+    line_widths : dict
+        Widths [mm] of "heavy", "outline", "thin" and "fine" lines.
+
+    >>> import aerosandbox.manufacturing as mfg
+    >>> style = mfg.DrawingStyle(units="m", colors={"battery": "#ccbbee"})
+    >>> style.color("rib"), style.color("battery"), style.text(1.23456)
+    ('#EEDD88', '#ccbbee', '1.235')
+    """
+
+    KIND_COLORS: ClassVar[Mapping[str, str | None]] = MappingProxyType(_KIND_COLORS)  # The defaults, read only
+    PATTERNS: ClassVar[Mapping[str, str | None]] = MappingProxyType(_PATTERNS)
+    LINE_WIDTHS: ClassVar[Mapping[str, float]] = MappingProxyType(_LINE_WIDTHS)
+
+    units: Literal["auto", "mm", "m"] = "auto"
+    colors: dict[str, str | None] = field(default_factory=dict)
+    patterns: dict[str, str | None] = field(default_factory=dict)
+    line_widths: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.units not in _UNITS:
+            raise ValueError(f"`units` is one of {_UNITS}, not {self.units!r}.")
+        unknown = set(self.line_widths) - set(self.LINE_WIDTHS)
+        if unknown:
+            raise ValueError(f"`line_widths` has the keys {list(self.LINE_WIDTHS)}, not {sorted(unknown)}.")
+
+    ##### Units
+
+    @property
+    def unit(self) -> str:
+        """The unit of lengths: "mm" or "m" ("mm" while `units` is "auto" and not yet `resolved()`)."""
+        return "m" if self.units == "m" else "mm"
+
+    def units_for(self, airplane: "Airplane | None") -> str:
+        """The units of this airplane's three-view: `units`, or for "auto", mm if its longest extent is 2 m or less."""
+        return self.resolved(airplane).unit
+
+    def for_size(self, longest: float) -> "DrawingStyle":
+        """
+        This style for a sheet whose subject is `longest` [m] at its longest: with `units` "auto", a copy in mm if that is
+        2 m or less, else in m; with "mm" or "m", itself.
+        """
+        import copy
+
+        if self.units != "auto":
+            return self
+        style = copy.copy(self)
+        style.units = "mm" if float(longest) <= _AUTO_LIMIT else "m"
+        return style
+
+    def resolved(self, airplane: "Airplane | None") -> "DrawingStyle":
+        """This style for a sheet of the whole airplane, such as its three-view: `for_size()` of its longest extent."""
+        if self.units != "auto" or airplane is None:
+            return self.for_size(0.0)
+        skins = [s for wing in airplane.wings for s, _ in _wing_skins(wing)]
+        skins += [_fuselage_skin(fuselage) for fuselage in airplane.fuselages]
+        points = onp.concatenate([s.reshape(-1, 3) for s in skins]) if skins else onp.zeros((1, 3))
+        return self.for_size(float(onp.ptp(points, axis=0).max()))
+
+    def value(self, meters: float, fine: bool = False) -> float:
+        """A length [m] in the drawing's unit, as written: to 0.1 mm or 0.001 m; `fine` (thicknesses): to 0.01 mm."""
+        k, digits = (1.0, 5 if fine else 3) if self.unit == "m" else (1000.0, 2 if fine else 1)
+        return round(float(meters) * k, digits) + 0.0
+
+    def text(self, meters: float, fine: bool = False) -> str:
+        """A length [m] as written on a sheet, in the drawing's unit (see `value()`), without the unit."""
+        digits = (5 if fine else 3) if self.unit == "m" else (2 if fine else 1)
+        return f"{self.value(meters, fine):.{digits}f}"
+
+    ##### Colors, patterns, line widths
+
+    def color(self, kind: str | None, name: str | None = None) -> str | None:
+        """
+        The fill of a part of this kind (and name): `colors` by its name, then by its kind, then `KIND_COLORS`, then a
+        color by a hash of the kind's name (CRC-32: the same on every run), of colors that no built-in kind has; None for no
+        kind, or no fill.
+        """
+        import zlib
+
+        for key in (name, kind):
+            if key is not None and key in self.colors:
+                return self.colors[key]
+        if kind is None:
+            return None
+        if kind in self.KIND_COLORS:
+            return self.KIND_COLORS[kind]
+        return _HASHED[zlib.crc32(kind.encode()) % len(_HASHED)]
+
+    def material(self, stock: Any) -> str | None:
+        """What a stock is made of, for its pattern: its `family` ("wood", "metal", ...); None without one."""
+        return None if stock is None else getattr(stock, "family", None)
+
+    def pattern(self, stock: Any) -> str | None:
+        """The hatch of a part of this stock: `patterns` by the stock's name, then by its material family; None: plain."""
+        if stock is None:
+            return None
+        if stock.name in self.patterns:
+            return self.patterns[stock.name]
+        family = self.material(stock)
+        return self.patterns.get(family, self.PATTERNS.get(family)) if family is not None else None
+
+    def lw(self, which: Literal["heavy", "outline", "thin", "fine"]) -> float:
+        """A line width [pt], for Matplotlib, of the widths [mm] in `line_widths`."""
+        return {**self.LINE_WIDTHS, **self.line_widths}[which] * 72 / _MM_PER_INCH
 
 
 def _scale_text(n: float) -> str:
@@ -219,7 +403,8 @@ class Sheet:
     corner, so that what a view draws at 1:1 prints at its size.
 
     `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
-    only when that folder is in a git repository.
+    only when that folder is in a git repository. `style` (a `DrawingStyle`) gives its units, line widths, colors and
+    patterns: a package's sheets take the package's.
     """
 
     def __init__(
@@ -230,6 +415,7 @@ class Sheet:
         title: str = "",
         scale: str = "as noted",
         design_id: str | None = None,
+        style: DrawingStyle | None = None,
     ):
         import matplotlib.pyplot as plt
 
@@ -248,13 +434,18 @@ class Sheet:
         self.ax.set_ylim(0, self.size[1])
         self.ax.set_aspect("equal")
         self.ax.axis("off")
-        self.title_block = TitleBlock(title=title, scale=scale)
-        if design_id is not None:
-            self.title_block.design_id = design_id
+        self.style = style if style is not None else DrawingStyle()
+        units = f"{self.style.unit}, angles in degrees"  # A given `design_id`: no git run
+        self.title_block = (TitleBlock(title=title, scale=scale, units=units) if design_id is None else
+                            TitleBlock(title=title, scale=scale, units=units, design_id=design_id))
         self._title_block_artists: list[Artist] = []
         self.dimensions: list[Dimension] = []  # What a sheet source dimensioned on it, as data
         self._windows: list[tuple[float, ...]] = []  # A tiled drawing's windows (x0, x1, y0, y1) [mm] on it
-        self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=_OUTLINE)
+        self.rectangle((margin, margin), (self.size[0] - margin, self.size[1] - margin), lw=self.lw("outline"))
+
+    def lw(self, which: Literal["heavy", "outline", "thin", "fine"]) -> float:
+        """A line width [pt] of this sheet's style (see `DrawingStyle`)."""
+        return self.style.lw(which)
 
     @property
     def content(self) -> tuple[float, float, float, float]:
@@ -268,15 +459,48 @@ class Sheet:
         kwargs = {"ha": "left", "va": "baseline", "color": _INK, "family": self.font, "zorder": 20, **kwargs}
         return self.ax.text(xy[0], xy[1], s, size=size, **kwargs)
 
-    def line(self, points: Any, color: str = _INK, lw: float = _OUTLINE, zorder: float = 10, **kwargs: Any) -> None:
+    def line(self, points: Any, color: str = _INK, lw: float | None = None, zorder: float = 10, **kwargs: Any) -> None:
+        """A polyline (n, 2) [mm]; `lw` [pt] by default the style's "outline"."""
         points = onp.asarray(points, dtype=float)
-        (line,) = self.ax.plot(points[:, 0], points[:, 1], color=color, lw=lw, zorder=zorder, solid_capstyle="round",
-                               **kwargs)
-        _exact(line)
+        lw = self.lw("outline") if lw is None else lw
+        from matplotlib.lines import Line2D
 
-    def rectangle(self, a: _Point, b: _Point, lw: float = _THIN, **kwargs: Any) -> None:
+        # Added as an artist: the axes' limits are the paper's, so they need not follow it (as `plot()` makes them)
+        self.ax.add_artist(_exact(Line2D(points[:, 0], points[:, 1], color=color, lw=lw, zorder=zorder,
+                                         solid_capstyle="round", **kwargs)))
+
+    def rectangle(self, a: _Point, b: _Point, lw: float | None = None, **kwargs: Any) -> None:
+        """A rectangle between corners [mm]; `lw` [pt] by default the style's "thin"."""
         (x0, y0), (x1, y1) = a, b
-        self.line([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], lw=lw, **kwargs)
+        self.line([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], lw=self.lw("thin") if lw is None else lw, **kwargs)
+
+    def fill(self, polygon: Any, color: str | None, hatch: str | None = None, edge: str | None = None,
+             lw: float | None = None, zorder: float = 5) -> Artist | None:
+        """
+        A filled polygon (n, 2) [mm]: `color` (None: no fill) with `hatch` over it in a darker shade of it, in the
+        style's "fine" lines, and its outline in `edge` (None: none) of `lw` [pt] (default "thin"). Returns the patch,
+        or None if it draws nothing.
+        """
+        import matplotlib
+        import matplotlib.patches as mpatches
+
+        if color is None and not hatch and edge is None:
+            return None
+        lw = self.lw("thin") if lw is None else lw
+        polygon = onp.asarray(polygon, dtype=float)
+        one = hatch and hasattr(mpatches.Patch, "set_hatchcolor") and hasattr(mpatches.Patch, "set_hatch_linewidth")
+        patch = mpatches.Polygon(polygon, closed=True, fc=color or "none", ec=edge or "none",
+                                 lw=lw if edge is not None else 0.0, zorder=zorder, **({"hatch": hatch} if one else {}))
+        if one:
+            patch.set_hatchcolor(_shade(color))
+            patch.set_hatch_linewidth(self.lw("fine"))
+        self.ax.add_artist(_exact(patch))  # Not `add_patch()`, which reads every point for the axes' limits
+        if hatch and not one:  # Its own patch, the hatch in the edge color, which Matplotlib draws hatches in
+            with matplotlib.rc_context({"hatch.linewidth": self.lw("fine")}):  # Read on making it (before 3.10: `_rc()`)
+                over = mpatches.Polygon(polygon, closed=True, fc="none", ec=_shade(color), lw=0.0, hatch=hatch,
+                                        zorder=zorder + 0.001)
+            self.ax.add_artist(_exact(over))
+        return patch
 
     def _arrowhead(self, tip: onp.ndarray, direction: onp.ndarray) -> None:
         """A filled arrowhead at `tip`, pointing along the unit vector `direction`."""
@@ -284,7 +508,7 @@ class Sheet:
 
         normal = onp.array([-direction[1], direction[0]])
         base = tip - _ARROW[0] * direction
-        self.ax.add_patch(
+        self.ax.add_artist(
             mpatches.Polygon(
                 onp.array([tip, base + _ARROW[1] * normal, base - _ARROW[1] * normal]), closed=True, fc=_DIM, ec="none",
                 zorder=15,
@@ -317,16 +541,17 @@ class Sheet:
             stop = end.copy()
             stop[1 - k] += side * 1.5
             if abs(at - q[1 - k]) > _GAP:  # Under the object's faces and outlines, which hide it where it crosses them
-                self.line([start, stop], color=_DIM, lw=_THIN, zorder=_EXTENSION)
+                self.line([start, stop], color=_DIM, lw=self.lw("thin"), zorder=_EXTENSION)
         length = ends[1][k] - ends[0][k]
         t = onp.eye(2)[k]
         inside = length > 2 * _ARROW[0] + 1.0
         if inside:
-            self.line(ends, color=_DIM, lw=_THIN, zorder=14)
+            self.line(ends, color=_DIM, lw=self.lw("thin"), zorder=14)
             self._arrowhead(ends[0], -t)
             self._arrowhead(ends[1], t)
         else:
-            self.line([ends[0] - (_ARROW[0] + 2) * t, ends[1] + (_ARROW[0] + 2) * t], color=_DIM, lw=_THIN, zorder=14)
+            self.line([ends[0] - (_ARROW[0] + 2) * t, ends[1] + (_ARROW[0] + 2) * t], color=_DIM, lw=self.lw("thin"),
+                      zorder=14)
             self._arrowhead(ends[0], t)
             self._arrowhead(ends[1], -t)
         # The label: centered over the line if it fits, otherwise beyond its right (upper) end
@@ -360,8 +585,8 @@ class Sheet:
         theta = onp.radians(onp.linspace(from_deg, to_deg, 41))
         points = vertex + radius * onp.stack([onp.cos(theta), onp.sin(theta)], axis=-1)
         self.line([vertex, vertex + (radius + 3) * onp.array([onp.cos(theta[0]), onp.sin(theta[0])])], color=_DIM,
-                  lw=_THIN, zorder=14)
-        self.line(points, color=_DIM, lw=_THIN, zorder=14)
+                  lw=self.lw("thin"), zorder=14)
+        self.line(points, color=_DIM, lw=self.lw("thin"), zorder=14)
         # The label: beside the arc's middle, then further out and up or down, until it is clear
         middle = (theta[0] + theta[-1]) / 2
         outward = onp.array([onp.cos(middle), onp.sin(middle)])
@@ -401,12 +626,13 @@ class Sheet:
         """A bar `length` [mm on paper] long, in five steps, labeled with the length it stands for at 1:`scale`."""
         x, y = xy
         for i in range(5):
-            self.ax.add_patch(__import__("matplotlib.patches", fromlist=["Rectangle"]).Rectangle(
-                (x + i * length / 5, y), length / 5, 1.5, fc=_INK if i % 2 == 0 else "white", ec=_INK, lw=_THIN,
+            self.ax.add_artist(__import__("matplotlib.patches", fromlist=["Rectangle"]).Rectangle(
+                (x + i * length / 5, y), length / 5, 1.5, fc=_INK if i % 2 == 0 else "white", ec=_INK, lw=self.lw("thin"),
                 zorder=12))
+        per_mm = 1e-3 if self.style.unit == "m" else 1.0  # Of the drawing's unit per mm of the airplane
         for i in (0, 5):
-            self.text((x + i * length / 5, y + 2.5), f"{i * length / 5 * scale:g}", ha="center", va="bottom")
-        self.text((x + length + 3, y), f"mm AT {_scale_text(scale)}", va="bottom")
+            self.text((x + i * length / 5, y + 2.5), f"{i * length / 5 * scale * per_mm:g}", ha="center", va="bottom")
+        self.text((x + length + 3, y), f"{self.style.unit} AT {_scale_text(scale)}", va="bottom")
 
     def _draw_title_block(self) -> None:
         for artist in self._title_block_artists:
@@ -415,13 +641,13 @@ class Sheet:
         block = self.title_block
         w, h = block.size
         x0, y0 = self.size[0] - self.margin - w, self.margin
-        self.rectangle((x0, y0), (x0 + w, y0 + h), lw=_OUTLINE)
+        self.rectangle((x0, y0), (x0 + w, y0 + h), lw=self.lw("outline"))
         rows = block.rows()
         row_h = h / len(rows)
         for i, (left, right) in enumerate(rows):
             y = y0 + h - (i + 1) * row_h
             if i:
-                self.line([[x0, y + row_h], [x0 + w, y + row_h]], lw=_THIN)
+                self.line([[x0, y + row_h], [x0 + w, y + row_h]], lw=self.lw("thin"))
             size = 9.0 if i == 0 else _FONT_SIZE
             self.text((x0 + 2, y + 2), left, size=size, weight="bold" if i < 2 else "normal")
             self.text((x0 + w - 2, y + 2), right, size=_FONT_SIZE, ha="right")
@@ -431,10 +657,10 @@ class Sheet:
     def _third_angle_symbol(self, xy: _Point) -> None:
         """The symbol of third-angle projection: a truncated cone's side view, its end view to the left."""
         x, y = xy
-        self.line([[x + 6, y + 2], [x + 16, y], [x + 16, y + 10], [x + 6, y + 8], [x + 6, y + 2]], lw=_THIN)
+        self.line([[x + 6, y + 2], [x + 16, y], [x + 16, y + 10], [x + 6, y + 8], [x + 6, y + 2]], lw=self.lw("thin"))
         theta = onp.linspace(0, 2 * onp.pi, 61)
         for r in (5.0, 3.0):
-            self.line(onp.stack([x + 0.5 + r * onp.cos(theta) - 3, y + 5 + r * onp.sin(theta)], axis=-1), lw=_THIN)
+            self.line(onp.stack([x + 0.5 + r * onp.cos(theta) - 3, y + 5 + r * onp.sin(theta)], axis=-1), lw=self.lw("thin"))
         self.text((x - 8, y - 4), "THIRD ANGLE", size=5.5)
 
     def save(self, path: str | Path, dpi: float | None = None) -> Path:
@@ -463,14 +689,23 @@ def _exact(artist: Any) -> Any:
     return artist
 
 
+def _shade(color: str | None) -> tuple[float, float, float]:
+    """A darker shade of a fill, for the hatch over it: its color at half its brightness (gray without a fill)."""
+    from matplotlib.colors import to_rgb
+
+    r, g, b = to_rgb(color) if color is not None else (0.7, 0.7, 0.7)
+    return 0.5 * r, 0.5 * g, 0.5 * b
+
+
 def _rc() -> Any:
     """
     Matplotlib's settings for saving sheets: fonts embedded as TrueType, as print shops and PDF/A prefer; paths made
-    while saving not simplified (those made before are not, by `_exact()`).
+    while saving not simplified (those made before are not, by `_exact()`); hatches in fine lines (`DrawingStyle.LINE_WIDTHS`).
     """
     import matplotlib
 
-    return matplotlib.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42, "path.simplify": False})
+    return matplotlib.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42, "path.simplify": False,
+                                  "hatch.linewidth": _LINE_WIDTHS["fine"] * 72 / _MM_PER_INCH})
 
 
 class _SheetSource(Protocol):
@@ -484,7 +719,9 @@ class DrawingPackage:
     A drawing package: sheets in order, saved as one multi-page PDF, each with its title block (sheet n of N).
 
     `design_id` is every title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
-    only when that folder is in a git repository.
+    only when that folder is in a git repository. `style` (a `DrawingStyle`) is every sheet's: its colors, patterns,
+    line widths and units (with "auto", each sheet's by its own subject: the airplane's three-view, a rib
+    sheet's largest part; see `DrawingStyle.for_size()`).
 
     >>> import aerosandbox.manufacturing as mfg
     >>> pkg = mfg.DrawingPackage(airplane, name="Feather", paper="tabloid")
@@ -498,12 +735,22 @@ class DrawingPackage:
         name: str | None = None,
         paper: str = "letter",
         design_id: str | None = None,
+        style: DrawingStyle | None = None,
     ):
         self.airplane = airplane
         self.name = name if name is not None else (getattr(airplane, "name", None) or "Airplane")
         self.paper = paper
         self.design_id = design_id if design_id is not None else _git_hash()
+        self.style = style if style is not None else DrawingStyle()
+        self._footprints: dict = {}  # Of parts seen from a direction (`_footprint()`), for its sheets
+        self._resolved: dict = {}  # The style of its sheets of a whole airplane, by `id()`
         self.sheets: list[Sheet] = []
+
+    def _style_of(self, airplane: "Airplane | None") -> DrawingStyle:
+        """`style.resolved(airplane)`, once for each airplane."""
+        if id(airplane) not in self._resolved:
+            self._resolved[id(airplane)] = (airplane, self.style.resolved(airplane))  # Kept, so its id stays its own
+        return self._resolved[id(airplane)][1]
 
     def add(self, item: "Sheet | _SheetSource") -> list[Sheet]:
         """
@@ -597,40 +844,143 @@ def _outline(
 def _sampled(polyline: Any, step: float = 0.4) -> onp.ndarray:
     """Points along a polyline (n, 2) [mm], at most `step` apart."""
     polyline = onp.asarray(polyline, dtype=float)
-    pieces = [
-        a + onp.linspace(0, 1, int(onp.linalg.norm(b - a) / step) + 2)[:, None] * (b - a)
-        for a, b in zip(polyline[:-1], polyline[1:])
-    ]
-    return onp.concatenate(pieces) if pieces else polyline
+    if len(polyline) < 2:
+        return polyline
+    a, d = polyline[:-1], onp.diff(polyline, axis=0)
+    counts = (onp.linalg.norm(d, axis=1) / step).astype(int) + 2  # Of each segment, both ends included
+    segment = onp.repeat(onp.arange(len(a)), counts)
+    t = (onp.arange(counts.sum()) - onp.repeat(onp.cumsum(counts) - counts, counts)) / (counts - 1)[segment]
+    return a[segment] + t[:, None] * d[segment]
 
 
-def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin]) -> list[onp.ndarray]:
-    """Draw lofts in a view, the nearer over the farther: white faces, black outlines. Returns the outlines' points."""
+def _covered(triangles: onp.ndarray, polygons: Sequence[onp.ndarray] = ()) -> list[tuple[onp.ndarray, bool]]:
+    """
+    What triangles (n, 3, 2) and simple polygons (m, 2) [mm] cover together, as the rings of their union, each with
+    whether it is a hole. Triangles seen edge on are left out.
+    """
+    import shapely
+
+    d1, d2 = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    seen = onp.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) > 1e-9
+    pieces = list(shapely.polygons(triangles[seen]))
+    pieces += [shapely.make_valid(shapely.Polygon(p)) for p in polygons if len(p) >= 3]
+    area = shapely.union_all(pieces)
+    rings = []
+    for piece in getattr(area, "geoms", [area]):
+        if piece.geom_type == "Polygon" and not piece.is_empty:
+            rings.append((onp.asarray(piece.exterior.coords), False))
+            rings += [(onp.asarray(r.coords), True) for r in piece.interiors]
+    return rings
+
+
+def _bands(points: onp.ndarray, view: View) -> list[onp.ndarray]:
+    """
+    Polygons [mm] that cover what a loft between closed sections (point, xsec, xyz) covers in a view: its end sections,
+    and between each two sections, each run of quads that face one way (the other way's cover the same, but where a
+    line of sight leaves through an end), as one band.
+    """
+    p = view(points)  # (point, xsec, 2)
+    n = p.shape[0]
+    a, b = p, onp.roll(p, -1, axis=0)
+    d1, d2 = b[:, 1:] - a[:, :-1], a[:, 1:] - b[:, :-1]  # The diagonals of each quad
+    area = d1[..., 0] * d2[..., 1] - d1[..., 1] * d2[..., 0]
+    bands = [p[:, 0], p[:, -1]]
+    for i in range(p.shape[1] - 1):
+        front = area[:, i] > 0
+        if front.all() or not front.any():  # A band all round, between its sections: the outer one covers it
+            bands += [p[:, i], p[:, i + 1]]
+            continue
+        start = int(onp.argmin(front))  # A quad that is not in a run, to start after
+        j = 0
+        while j < n:
+            k = (start + j) % n
+            if not front[k]:
+                j += 1
+                continue
+            run = []
+            while j < n and front[(start + j) % n]:
+                run.append((start + j) % n)
+                j += 1
+            ring = run + [(run[-1] + 1) % n]
+            bands.append(onp.concatenate([p[ring, i], p[ring[::-1], i + 1]]))
+    return bands
+
+
+def _silhouette(polygons: list[onp.ndarray]) -> list[onp.ndarray]:
+    """The outline of what polygons (n, 2) [mm] cover together: the rings of their union."""
+    return [ring for ring, _ in _covered(onp.zeros((0, 3, 2)), polygons)]
+
+
+def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin], fills: Sequence[str | None],
+                overlays: Sequence[list[tuple[onp.ndarray, str | None]]] = (),
+                bodies: Sequence[int] = (), spans: Sequence[onp.ndarray | None] = ()) -> list[onp.ndarray]:
+    """
+    Draw lofts in a view, the nearer over the farther: faces in their `fills` (None: white), heavy black outlines; and
+    over each loft's faces, its `overlays` (polygons (n, 3) [m] and their fills, such as a control surface's area), each
+    with a thin outline. The outlines are where the faces turn over and the ends; for a body (`bodies`: its number for
+    each loft, such as both halves of a wing) seen edge on, within 60 degrees of a loft's `spans` (its direction from
+    its first section to its last, unit), where turning faces miss some, also the outline of what its lofts cover,
+    drawn with its nearest loft. Returns the outlines' points.
+    """
     from matplotlib.collections import LineCollection, PolyCollection
 
     order = sorted(range(len(skins)), key=lambda k: float(onp.mean(skins[k][0] @ view.toward)))
+    drawn = [_outline(points, view, ends) for points, ends in skins]
+    body = list(bodies) if len(bodies) == len(skins) else list(range(len(skins)))
+    nearest = {body[k]: k for k in order}  # The last of each body in the order
+    edge_on = {body[k] for k, span in enumerate(spans) if span is not None and abs(float(span @ view.toward)) > 0.5}
+    outlines = {b: _silhouette([band for k in range(len(skins)) if body[k] == b for band in _bands(skins[k][0], view)])
+                for b in edge_on}
     points: list[onp.ndarray] = []
     for rank, k in enumerate(order):
-        faces, segments = _outline(skins[k][0], view, skins[k][1])
+        faces, segments = drawn[k]
+        if nearest[body[k]] == k and body[k] in outlines:
+            segments = segments + outlines[body[k]]
         z = 1 + rank * 0.01
-        _exact(sheet.ax.add_collection(PolyCollection(faces, facecolors="white", edgecolors="white", linewidths=0.3,
-                                                      zorder=z)))
-        _exact(sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=_OUTLINE, zorder=z + 0.005,
-                                                      capstyle="round", joinstyle="round")))
+        fill = fills[k] or "white"
+        _exact(sheet.ax.add_collection(PolyCollection(faces, facecolors=fill, edgecolors=fill, linewidths=0.3,
+                                                      zorder=z), autolim=False))
+        for polygon, color in (overlays[k] if k < len(overlays) else []):
+            sheet.fill(view(polygon), color, edge=_INK, lw=sheet.lw("thin"), zorder=z + 0.003)
+        _exact(sheet.ax.add_collection(LineCollection(segments, colors=_INK, linewidths=sheet.lw("heavy"),
+                                                      zorder=z + 0.005, capstyle="round", joinstyle="round"),
+                                       autolim=False))
         points.extend(_sampled(segment) for segment in segments)
     return points
 
 
+def _control_surface_areas(wing: "Wing", style: DrawingStyle) -> list[tuple[onp.ndarray, str | None]]:
+    """
+    The area of each trailing-edge control surface of a wing, from its hinge line to the trailing edge, on each panel
+    it spans (of the wing as given, not its mirror image; in the plane of the chord lines, to draw from above), with its
+    fill (of the kind "control_surface", or by its name).
+    """
+    te = onp.asarray(wing._compute_points(1.0), dtype=float)
+    out = []
+    for i, xsec in enumerate(wing.xsecs[:-1]):
+        for surface in xsec.control_surfaces:
+            if not surface.trailing_edge:
+                continue
+            hinge = onp.asarray(wing._compute_points(float(surface.hinge_point)), dtype=float)[i : i + 2]
+            polygon = onp.concatenate([hinge, te[i : i + 2][::-1]])
+            color = style.color("control_surface", surface.name)
+            out.append((polygon, color))
+    return out
+
+
 def _summary(values: Sequence[float], of: str) -> str:
     """
-    A list of values (degrees) for the three-view's data table: up to 4 listed, root first; all equal as one ("0.00 at
-    all 16 sections"); else the root's, the tip's and the range. The values at each section stay in `dimensions`.
+    A list of values (degrees) for the three-view's data table of `of` (plural, such as "sections"): one as itself ("3.43
+    (one panel)"); two or more, all equal, as one ("0.00 at both sections", "0.00 at all 16 sections"); else up to 4
+    listed, root first; else the root's, the tip's and the range. The values at each section stay in `dimensions`.
     """
-    if len(values) <= 4:
-        return ", ".join(f"{v:.2f}" for v in values) + f" ({of} in order)"
     texts = [f"{v:.2f}" for v in values]
+    if len(values) == 1:
+        return f"{texts[0]} (one {of.removesuffix('s')})"
     if len(set(texts)) == 1:
-        return f"{texts[0]} at all {len(values)} {of}"
+        return f"{texts[0]} at {'both' if len(values) == 2 else f'all {len(values)}'} {of}"
+    if len(values) <= 4:
+        return ", ".join(texts) + f" ({of} in order)"
     return f"{texts[0]} root, {texts[-1]} tip, range {min(values):.2f} to {max(values):.2f} ({len(values)} {of})"
 
 
@@ -671,8 +1021,12 @@ class ThreeView:
     cross-section; the airplane's length and height; and with `mass_props`, the center of gravity, and with
     `op_point` too, the static margin (from `AeroBuildup`, about the center of gravity, in % of the first wing's MAC).
 
+    The wings and fuselages are filled in their kinds' colors ("wing", "fuselage", or by their names; see
+    `DrawingStyle`), the trailing-edge control surfaces' areas in the top view in theirs ("control_surface").
+
     `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
-    only when that folder is in a git repository (a `DrawingPackage` sets its own).
+    only when that folder is in a git repository (a `DrawingPackage` sets its own). `style` (a `DrawingStyle`) is for
+    a three-view drawn alone (`draw()`); in a package, the package's style.
     """
 
     def __init__(
@@ -683,9 +1037,11 @@ class ThreeView:
         paper: str | None = None,
         scale: float | None = None,
         design_id: str | None = None,
+        style: DrawingStyle | None = None,
     ):
         self.airplane = airplane
         self.design_id = design_id
+        self.style = style
         self.mass_props = mass_props
         self.op_point = op_point
         self.paper = paper
@@ -699,19 +1055,40 @@ class ThreeView:
         return [d for view in self.views.values() for d in view.dimensions] + self._table
 
     def sheets(self, package: DrawingPackage) -> list[Sheet]:
-        return [self.draw(package.airplane if self.airplane is None else self.airplane, self.paper or package.paper)]
+        airplane = package.airplane if self.airplane is None else self.airplane
+        return [self._draw(airplane, self.paper or package.paper, package._style_of(airplane))]
 
     def draw(self, airplane: "Airplane | None" = None, paper: str | None = None) -> Sheet:
         """Draw the three-view on a new sheet (landscape `paper`, default "letter") and return it."""
         airplane = self.airplane if airplane is None else airplane
+        return self._draw(airplane, paper, (self.style or DrawingStyle()).resolved(airplane))
+
+    def _draw(self, airplane: "Airplane | None", paper: str | None, style: DrawingStyle) -> Sheet:
+        airplane = self.airplane if airplane is None else airplane
         if airplane is None:
             raise ValueError("Give `ThreeView` the airplane to draw.")
-        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=self.design_id)
+        sheet = Sheet(paper or self.paper or "letter", title="THREE-VIEW", design_id=self.design_id, style=style)
         sheet.title_block.name = airplane.name or "Airplane"
+        self._style = style
         wings = list(airplane.wings)
-        skins = [skin for wing in wings for skin in _wing_skins(wing)]
-        skins += [(_fuselage_skin(fuselage), (True, True)) for fuselage in airplane.fuselages]
+        skins, fills, areas, bodies, spans = [], [], [], [], []
+        for b, wing in enumerate(wings):
+            own = _control_surface_areas(wing, style)
+            for half, skin in enumerate(_wing_skins(wing)):
+                skins.append(skin)
+                bodies.append(b)
+                span = skin[0][0, -1] - skin[0][0, 0]  # Its first point's, root to tip
+                spans.append(span / (onp.linalg.norm(span) + 1e-300))
+                fills.append(style.color("wing", wing.name))
+                areas.append(own if half == 0 else [(p * onp.array([1.0, -1.0, 1.0]), c) for p, c in own])
+        for b, fuselage in enumerate(airplane.fuselages, start=len(wings)):
+            skins.append((_fuselage_skin(fuselage), (True, True)))
+            bodies.append(b)
+            spans.append(None)
+            fills.append(style.color("fuselage", fuselage.name))
+            areas.append([])
         if not skins:
+            sheet.close()
             raise ValueError("The airplane has no wings or fuselages to draw.")
         self._skins = skins
         everything = onp.concatenate([s.reshape(-1, 3) for s, _ in skins])
@@ -744,12 +1121,13 @@ class ThreeView:
         if self.scale is not None:
             n = self.scale
         else:
-            found = next((n for n in SCALES if fits(n)), None)
-            if found is None:
+            beyond = (m * 10.0**e for e in range(4, 12) for m in (2, 5, 10))  # On past SCALES, so that any airplane fits
+            found = next((n for n in (*SCALES, *beyond) if fits(n)), None)
+            if found is None:  # Only if its data table does not fit
                 sheet.close()
                 raise ValueError(
-                    f"The three-view of '{airplane.name}' does not fit on {sheet.paper} at any drafting scale up to "
-                    f"1:{SCALES[-1]:g}: give a larger `paper`, or draw it with `mfg.ThreeView(airplane, scale=...)`."
+                    f"The three-view of '{airplane.name}' does not fit on {sheet.paper} at any drafting scale: its data "
+                    f"table takes more room than the sheet has. Give a larger `paper`."
                 )
             n = found
         k = 1000 / n
@@ -762,7 +1140,8 @@ class ThreeView:
         top_view = View("top", (0, -1, 0), (1, 0, 0), n, (x_front, y_top))
         side = View("side", (1, 0, 0), (0, 0, 1), n, (x_side, y_front))
         self.views = {"front": front, "top": top_view, "side": side}
-        self._outlines = {name: _draw_parts(sheet, view, skins) for name, view in self.views.items()}
+        self._outlines = {name: _draw_parts(sheet, view, skins, fills, areas if name == "top" else (), bodies, spans)
+                          for name, view in self.views.items()}
         self._captions: list[tuple[float, float, float, float]] = []
 
         ### The views' names
@@ -782,7 +1161,7 @@ class ThreeView:
         x_table = top_view([0, lo[1], 0])[0] + room_right + gap
         sheet.table((x_table, top - _LINE), table[1:], title=table[0])
         notes = [
-            "DIMENSIONS IN mm, ANGLES IN DEGREES. THIRD-ANGLE PROJECTION.",
+            f"DIMENSIONS IN {style.unit}, ANGLES IN DEGREES. THIRD-ANGLE PROJECTION.",
             "CHORDS ARE TRUE LENGTHS. OUTLINES AT ZERO CONTROL DEFLECTION.",
             "AIRPLANE AXES: x AFT, y RIGHT, z UP, FROM THE AIRPLANE'S ORIGIN.",
         ]
@@ -796,14 +1175,15 @@ class ThreeView:
 
     def _table_rows(self, airplane: "Airplane", wings: list["Wing"]) -> list[str]:
         """The data table's rows (the first is its title); adds the dimensions that only it shows."""
-        rows = ["DATA (mm, deg)"]
+        u = self._style
+        rows = [f"DATA ({u.unit}, deg)"]
         self._table = []
         everything = onp.concatenate([s.reshape(-1, 3) for s, _ in self._skins])
         extent = everything.max(axis=0) - everything.min(axis=0)
-        self._table.append(Dimension("overall width", round(float(extent[1]) * 1000, 1), "mm",
+        self._table.append(Dimension("overall width", u.value(float(extent[1])), u.unit,
                                      "y extent of all outlines", "table"))
-        rows.append(f"Overall length {extent[0] * 1000:.1f}, width {extent[1] * 1000:.1f}, "
-                    f"height {extent[2] * 1000:.1f}")
+        rows.append(f"Overall length {u.text(extent[0])}, width {u.text(extent[1])}, "
+                    f"height {u.text(extent[2])}")
 
         def add(name: str, value: float, unit: str, measures: str, text: str) -> None:
             self._table.append(Dimension(name, value, unit, measures, "table"))
@@ -814,12 +1194,12 @@ class ThreeView:
             mac, le = _mac(wing)
             twists = [float(_numbers(x.twist_deg, f"the twist of '{name}'", 0)) for x in wing.xsecs]
             rows.append(f"{name}:")
-            add(f"{name}: MAC", round(mac * 1000, 1), "mm", f"Wing '{name}'.mean_aerodynamic_chord()",
-                f"  MAC {mac * 1000:.1f}")
+            add(f"{name}: MAC", u.value(mac), u.unit, f"Wing '{name}'.mean_aerodynamic_chord()",
+                f"  MAC {u.text(mac)}")
             for axis, value in zip("xyz", le):
-                self._table.append(Dimension(f"{name}: MAC leading edge {axis}", round(float(value) * 1000, 1), "mm",
+                self._table.append(Dimension(f"{name}: MAC leading edge {axis}", u.value(float(value)), u.unit,
                                              f"Wing '{name}': leading edge of the MAC on the right half", "table"))
-            rows.append(f"  MAC LE at x {le[0] * 1000:.1f}, y {le[1] * 1000:.1f}, z {le[2] * 1000:.1f}")
+            rows.append(f"  MAC LE at x {u.text(le[0])}, y {u.text(le[1])}, z {u.text(le[2])}")
             for i, twist in enumerate(twists):
                 self._table.append(Dimension(f"{name}: incidence {i}", round(twist, 2), "deg",
                                              f"Wing '{name}'.xsecs[{i}].twist_deg", "table"))
@@ -842,9 +1222,9 @@ class ThreeView:
         if self.mass_props is not None:
             cg = _numbers(onp.array(self.mass_props.xyz_cg, dtype=float), "the center of gravity", 1)
             for axis, value in zip("xyz", cg):
-                self._table.append(Dimension(f"CG {axis}", round(value * 1000, 1), "mm",
+                self._table.append(Dimension(f"CG {axis}", u.value(value), u.unit,
                                              f"MassProperties.{axis}_cg", "table"))
-            rows.append(f"CG at x {cg[0] * 1000:.1f}, y {cg[1] * 1000:.1f}, z {cg[2] * 1000:.1f}")
+            rows.append(f"CG at x {u.text(cg[0])}, y {u.text(cg[1])}, z {u.text(cg[2])}")
             margin = self._static_margin(airplane, wings, cg)
             if margin is None:
                 rows.append("static margin: give `op_point`")
@@ -870,7 +1250,7 @@ class ThreeView:
     ) -> None:
         front, top, side = self.views["front"], self.views["top"], self.views["side"]
         top.dimensions, front.dimensions, side.dimensions = [], [], []
-        mm = lambda meters: round(float(meters) * 1000, 1)  # noqa: E731
+        u = sheet.style
         top_edge = top([hi[0], 0, 0])[1]
 
         ### Top view: spans above, chords left of each tip, MAC stations below
@@ -883,8 +1263,8 @@ class ThreeView:
             span = y_tip - y_other if wing.symmetric else abs(float(le[tip, 1]) - y_other)
             ends = [top([le[tip, 0], le[tip, 1], 0]), top([le[tip, 0], y_other, 0])]
             at = top_edge + 8.0 + 7.0 * i
-            sheet.dimension(ends[0], ends[1], at, f"{span * 1000:.1f}", "x")
-            top.dimensions.append(Dimension(f"{name}: span", mm(span), "mm",
+            sheet.dimension(ends[0], ends[1], at, f"{u.text(span)}", "x")
+            top.dimensions.append(Dimension(f"{name}: span", u.value(span), u.unit,
                                             f"Wing '{name}': y extent of the leading edges", "top"))
             # The tip chord beyond the tip on the +y side (the sheet's left), the root chord beyond the other side's
             side_sign = 1.0 if le[tip, 1] >= 0 else -1.0
@@ -894,32 +1274,34 @@ class ThreeView:
                 chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
                 a, b = top(le[j] * onp.array([1, side_sign, 1])), top(te[j] * onp.array([1, side_sign, 1]))
                 x_line = top([0, y_line, 0])[0] + (6.0 if which == "root" else -6.0) * side_sign
-                sheet.dimension(a, b, x_line, f"{chord * 1000:.1f} {which}", "y")
-                top.dimensions.append(Dimension(f"{name}: {which} chord", mm(chord), "mm",
+                sheet.dimension(a, b, x_line, f"{u.text(chord)} {which}", "y")
+                top.dimensions.append(Dimension(f"{name}: {which} chord", u.value(chord), u.unit,
                                                 f"Wing '{name}'.xsecs[{j}].chord", "top"))
             # The MAC: drawn at its station, its station dimensioned from the plane of symmetry
             mac, mac_le = _mac(wing)
             mac_le = mac_le * onp.array([1, side_sign, 1])
             ends_mac = top(onp.array([mac_le, mac_le + mac * onp.array([1.0, 0, 0])]))
-            sheet.line(ends_mac, color=_INK, lw=_THIN, zorder=16, ls=(0, (8, 2, 1, 2)))
-            sheet.text(ends_mac[1] + onp.array([0, 1.5]), f"MAC {mac * 1000:.1f}", ha="center", va="bottom", size=6)
+            sheet.line(ends_mac, color=_INK, lw=sheet.lw("thin"), zorder=16, ls=_CENTER)
+            sheet.text(ends_mac[1] + onp.array([0, 1.5]), f"MAC {u.text(mac)}", ha="center", va="bottom", size=6)
             # Just ahead of the wing, but for the front wing, below the whole view (ahead of the nose)
             front_wing = all(le[:, 0].min() <= w._compute_points(0.0)[:, 0].min() for w in flat)
             base = top([lo[0], 0, 0])[1] - 7.0 if front_wing else top([le[:, 0].min(), 0, 0])[1] - 6.0
             y_root = 0.0 if wing.symmetric else float(le[int(onp.argmin(onp.abs(le[:, 1]))), 1])
             sheet.dimension(top([mac_le[0], y_root, 0]), top([mac_le[0], mac_le[1], 0]), base,
-                            f"{name} MAC at y = {abs(mac_le[1] - y_root) * 1000:.1f}", "x")
-            top.dimensions.append(Dimension(f"{name}: MAC station", mm(abs(mac_le[1] - y_root)), "mm",
+                            f"{name} MAC at y = {u.text(abs(mac_le[1] - y_root))}", "x")
+            top.dimensions.append(Dimension(f"{name}: MAC station", u.value(abs(mac_le[1] - y_root)), u.unit,
                                             f"Wing '{name}': y of the MAC from its root", "top"))
 
-        ### Front view: dihedral of each panel, at its inboard leading edge, on the right wing (the sheet's left)
-        taken = list(self._captions)
+        ### Front view: dihedral of each panel, at its inboard leading edge, on the right wing (the sheet's left), one
+        ### label for each value of a wing, and none below the view's name
+        taken = list(self._captions) + [(-1e9, 1e9, -1e9, self._captions[0][3])]
         lines = list(self._outlines["front"])
         for wing in flat:
             name = wing.name or "Wing"
             le = wing._compute_points(0.0)
             if wing.symmetric:
                 le = le * onp.array([1, onp.sign(le[-1, 1] - le[0, 1]) or 1.0, 1])
+            labeled = set()
             for i in range(len(le) - 1):
                 p, q = le[i], le[i + 1]
                 d = float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1]))))
@@ -930,17 +1312,19 @@ class ThreeView:
                 to = float(onp.degrees(onp.arctan2(direction[1], direction[0])))
                 start = 180.0 if direction[0] < 0 else 0.0
                 radius = min(18.0, 0.6 * float(onp.linalg.norm(direction)))
-                sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken, lines)
+                if f"{d:.2f}" not in labeled:  # Its value is in the data table and `dimensions` for each panel
+                    sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken, lines)
+                    labeled.add(f"{d:.2f}")
                 front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
                                                   f"Wing '{name}': xsecs {i} to {i + 1}, leading edges", "front"))
 
         ### Side view: length below, height right, the fins' chords above
         a, b = side([lo[0], 0, lo[2]]), side([hi[0], 0, lo[2]])
-        sheet.dimension(a, b, side([0, 0, lo[2]])[1] - 9.0, f"{(hi[0] - lo[0]) * 1000:.1f}", "x")
-        side.dimensions.append(Dimension("length", mm(hi[0] - lo[0]), "mm", "x extent of all outlines", "side"))
+        sheet.dimension(a, b, side([0, 0, lo[2]])[1] - 9.0, f"{u.text((hi[0] - lo[0]))}", "x")
+        side.dimensions.append(Dimension("length", u.value(hi[0] - lo[0]), u.unit, "x extent of all outlines", "side"))
         a, b = side([hi[0], 0, lo[2]]), side([hi[0], 0, hi[2]])
-        sheet.dimension(a, b, b[0] + 9.0, f"{(hi[2] - lo[2]) * 1000:.1f}", "y")
-        side.dimensions.append(Dimension("height", mm(hi[2] - lo[2]), "mm", "z extent of all outlines", "side"))
+        sheet.dimension(a, b, b[0] + 9.0, f"{u.text((hi[2] - lo[2]))}", "y")
+        side.dimensions.append(Dimension("height", u.value(hi[2] - lo[2]), u.unit, "z extent of all outlines", "side"))
         for i, wing in enumerate(tall):
             name = wing.name or "Wing"
             le, te = wing._compute_points(0.0), wing._compute_points(1.0)
@@ -948,14 +1332,14 @@ class ThreeView:
             root, tip = int(onp.argmin(le[:, 2])), int(onp.argmax(le[:, 2]))
             height = float(le[tip, 2] - le[root, 2])
             x_line = side([le[:, 0].min(), 0, 0])[0] - 6.0
-            sheet.dimension(side(le[root]), side(le[tip]), x_line, f"{height * 1000:.1f} span", "y")
-            side.dimensions.append(Dimension(f"{name}: span", mm(height), "mm",
+            sheet.dimension(side(le[root]), side(le[tip]), x_line, f"{u.text(height)} span", "y")
+            side.dimensions.append(Dimension(f"{name}: span", u.value(height), u.unit,
                                              f"Wing '{name}': z extent of the leading edges", "side"))
             for j, which, extra in [(int(onp.argmax(le[:, 2])), "tip", 0.0), (int(onp.argmin(le[:, 2])), "root", 7.0)]:
                 chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
                 sheet.dimension(side(le[j]), side(te[j]), z_top + 6.0 + extra + 14.0 * i,
-                                f"{chord * 1000:.1f} {which}", "x")
-                side.dimensions.append(Dimension(f"{name}: {which} chord", mm(chord), "mm",
+                                f"{u.text(chord)} {which}", "x")
+                side.dimensions.append(Dimension(f"{name}: {which} chord", u.value(chord), u.unit,
                                                  f"Wing '{name}'.xsecs[{j}].chord", "side"))
 
     def _draw_cg(self, sheet: Sheet, airplane: "Airplane", wings: list["Wing"]) -> None:
@@ -968,8 +1352,8 @@ class ThreeView:
         for view in (self.views["top"], self.views["side"]):
             xy = view(cg)
             for i in range(4):
-                sheet.ax.add_patch(mpatches.Wedge(tuple(xy), 2.0, 90 * i, 90 * (i + 1), fc=_INK if i % 2 else "white",
-                                                  ec=_INK, lw=_THIN, zorder=18))
+                sheet.ax.add_artist(mpatches.Wedge(tuple(xy), 2.0, 90 * i, 90 * (i + 1), fc=_INK if i % 2 else "white",
+                                                  ec=_INK, lw=sheet.lw("thin"), zorder=18))
             sheet.text(xy + onp.array([2.8, -2.0]), "CG", size=6, va="top", zorder=18)
 
 
@@ -982,7 +1366,6 @@ _REGISTRATION = 5.0  # [mm] Half the size of a registration mark's cross
 _OVERLAP = 12.0  # [mm] Shared by two neighboring tiles of a drawing at 1:1, with the registration marks in it
 _CHECK_SQUARE = 20.0  # [mm] The square of the check of a print's scale, in the band left of the title block
 _CHECK_BAR = 100.0  # [mm] Its bar
-_GRAYS = ("0.55", "0.8", "0.35", "0.68", "0.9", "0.45", "0.25", "0.75")  # Fills of the groups of a section
 
 
 def _plan_view(scale: float, origin: Any = (0.0, 0.0)) -> View:
@@ -1037,6 +1420,63 @@ def _faces(volume: "Volume") -> list[onp.ndarray]:
         return []
     ring = onp.concatenate([shape.outline, shape.outline[:1]])
     return [_in_axes(volume, onp.column_stack([ring, onp.full(len(ring), z)])) for z in (-shape.thickness / 2, shape.thickness / 2)]
+
+
+def _footprint(volume: "Volume", view: View, cache: dict | None = None) -> list[tuple[onp.ndarray, bool]]:
+    """
+    A part's area as seen in a view, as the rings [mm] of `_covered()`: of a flat part, exactly (its faces, and the
+    bands of its sides that face one way); of another, the convex hull of its mesh (a part of one bay: a strip, a
+    skin's plank, a web). Kept in `cache` (a package's) at 1:1, by the part's name and place and the view's direction,
+    for every sheet that draws it from there.
+    """
+    import shapely
+
+    key = (volume.name, onp.asarray(volume._xyz).tobytes(), onp.asarray(volume._axes).tobytes(),
+           view.right.tobytes(), view.up.tobytes())
+    if cache is None or key not in cache:
+        unit = View(view.name, view.right.tolist(), view.up.tolist(), 1.0)  # At 1:1, from the origin
+        faces = _faces(volume)
+        if faces:
+            rings = _covered(onp.zeros((0, 3, 2)), _bands(onp.stack([faces[0][:-1], faces[1][:-1]], axis=1), unit))
+        else:
+            hull = shapely.MultiPoint(unit(onp.asarray(volume.mesh()[0], dtype=float).reshape(-1, 3))).convex_hull
+            rings = [(onp.asarray(hull.exterior.coords), False)] if hull.geom_type == "Polygon" else []
+        if cache is None:
+            cache = {}
+        cache[key] = rings
+    return [(view.origin + ring / view.scale, hole) for ring, hole in cache[key]]
+
+
+def _fill_rings(sheet: Sheet, rings: list[tuple[onp.ndarray, bool]], color: str | None, zorder: float,
+                shift: Any = (0.0, 0.0)) -> None:
+    """Fill an area's rings (of `_footprint()`), moved by `shift` [mm], in `color`, its holes white."""
+    if color is not None:
+        for ring, hole in rings:
+            sheet.fill(ring + onp.asarray(shift), "white" if hole else color, zorder=zorder + 0.01 * hole)
+
+
+def _key(sheet: Sheet, room: "_Room", xy: _Point, title: str, kinds: dict[str, tuple[str | None, str | None]]) -> float:
+    """
+    A key of the fills and hatches of kinds of parts at `xy` [mm], below its `title`: a swatch and a name for each of
+    `kinds` ({kind: (fill, hatch)}), taking its room; returns its bottom [mm].
+    """
+    x, y = xy
+    if not kinds:
+        return y
+    merged: dict[tuple[str | None, str | None], list[str]] = {}  # Kinds of one look on one line
+    for kind, look in kinds.items():
+        merged.setdefault(look, []).append(kind)
+    kinds = {", ".join(names): look for look, names in merged.items()}
+    room.table((x, y), [], title=title)
+    line = _LINE * _TABLE_FONT / _FONT_SIZE
+    step = 1.3 * line  # Swatches apart
+    for g, (kind, (color, hatch)) in enumerate(kinds.items()):
+        yy = y - line - (g + 0.7) * step
+        sheet.fill([[x, yy - 1.2], [x + 6.0, yy - 1.2], [x + 6.0, yy + 1.2], [x, yy + 1.2]], color, hatch, edge=_INK,
+                   zorder=5)
+        sheet.text((x + 8.0, yy), kind.replace("_", " "), size=_TABLE_FONT, va="center")
+        room.boxes.append((x - 0.5, x + 8.5 + len(kind) * _CHAR * _TABLE_FONT / _FONT_SIZE, yy - line / 2, yy + line / 2))
+    return y - line - (len(kinds) + 0.2) * step
 
 
 def _station(wing: "Wing", span_fraction: float) -> tuple[onp.ndarray, onp.ndarray, float]:
@@ -1138,7 +1578,7 @@ class _Room:
             line = None if leader is None else leader(xy)
             if self.free(box) and (line is None or self.clear(line)):
                 if line is not None:
-                    self.sheet.line(line, color=_DIM, lw=_THIN, zorder=14)
+                    self.sheet.line(line, color=_DIM, lw=self.sheet.lw("thin"), zorder=14)
                     self.lines(line)
                 self.boxes.append(box)
                 extra = {"rotation": rotation, "rotation_mode": "anchor"} if rotation else {}
@@ -1174,13 +1614,19 @@ def _is_number(text: str) -> bool:
 
 
 def _paged(package: DrawingPackage, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]],
-           paper: str | None, footer: Sequence[str] = ()) -> list[Sheet]:
-    """A table on as many sheets as it takes, its header on each, `footer` lines after its last row."""
+           paper: str | None, footer: Sequence[str] = (), style: DrawingStyle | None = None,
+           units: str | None = None) -> list[Sheet]:
+    """
+    A table on as many sheets as it takes, its header on each, `footer` lines after its last row; in `style` (default:
+    the package's), its title block's UNITS field `units` if given.
+    """
     lines = _rows(header, rows)
     sheets: list[Sheet] = []
     rest = list(lines[1:]) + ["", *footer]
     while True:
-        sheet = Sheet(paper or package.paper, title=title, design_id=package.design_id)
+        sheet = Sheet(paper or package.paper, title=title, design_id=package.design_id, style=style or package.style)
+        if units is not None:
+            sheet.title_block.units = units
         left, bottom, right, top = sheet.content
         room = _Room(sheet)
         n = max(int((top - bottom) / (_LINE * _TABLE_FONT / _FONT_SIZE)) - 3, 1)
@@ -1199,16 +1645,18 @@ class _Tiles:
     """
 
     def __init__(self, extent: tuple[float, float, float, float], title: str, package: DrawingPackage,
-                 paper: str | None, occupied: Sequence[Any] = ()):
+                 paper: str | None, occupied: Sequence[Any] = (), style: DrawingStyle | None = None):
         self.extent = extent  # (x0, y0, x1, y1) [mm] of the drawing, on paper
         self.title, self.package, self.paper = title, package, paper
+        self.style = style or package.style  # Of its sheets
         self.bottom = 0.0  # The windows' lowest edge on the sheets [mm], once drawn
         self.occupied = list(occupied)  # Lines of the drawing [mm]: a window that shows none of them is left out
 
     def sheets(self, draw: Any) -> list[tuple[Sheet, list]]:
         """
-        Draw on the sheets: `draw(sheet, shift, marks)` draws the whole drawing moved by `shift` (2,) [mm], its texts
-        clear of the boxes (x0, x1, y0, y1) [mm] `marks` of the registration marks; each window shows its part. Returns
+        Draw on the sheets: `draw(sheet, shift, marks, window)` draws the drawing moved by `shift` (2,) [mm], its texts
+        clear of the boxes (x0, x1, y0, y1) [mm] `marks` of the registration marks; each `window` (x0, x1, y0, y1) shows
+        its part (it may leave out what lies outside it). Returns
         each sheet with its windows: (shift, window (x0, x1, y0, y1)).
         """
         x0, y0, x1, y1 = self.extent
@@ -1231,7 +1679,8 @@ class _Tiles:
         out = []
         r = _REGISTRATION / 2 + 0.5
         for start in range(0, len(windows), per_sheet):
-            sheet = Sheet(self.paper or self.package.paper, title=self.title, design_id=self.package.design_id)
+            sheet = Sheet(self.paper or self.package.paper, title=self.title, design_id=self.package.design_id,
+                          style=self.style)
             placed = []
             for k, (i, j) in enumerate(windows[start : start + per_sheet]):
                 wx0 = left
@@ -1240,10 +1689,10 @@ class _Tiles:
                 # The drawing's point (x0 + i step, y1 - j step) at the window's upper left corner
                 shift = onp.array([wx0 - (x0 + i * step[0]), wy1 - (y1 - j * step[1])])
                 before = set(sheet.ax.get_children())
-                draw(sheet, shift, [(x - r, x + r, y - r, y + r) for x, y in marks + shift])
+                draw(sheet, shift, [(x - r, x + r, y - r, y + r) for x, y in marks + shift], window)
                 for c in marks + shift:
-                    sheet.line([c - [_REGISTRATION / 2, 0], c + [_REGISTRATION / 2, 0]], color=_INK, lw=_THIN, zorder=30)
-                    sheet.line([c - [0, _REGISTRATION / 2], c + [0, _REGISTRATION / 2]], color=_INK, lw=_THIN, zorder=30)
+                    for d in ([_REGISTRATION / 2, 0], [0, _REGISTRATION / 2]):
+                        sheet.line([c - d, c + d], color=_INK, lw=sheet.lw("thin"), zorder=30)
                 self._clip(sheet, before, window)
                 n = start + k + 1
                 name = f"TILE {n} OF {len(windows)}, COLUMN {i + 1}, ROW {j + 1}" if len(windows) > 1 else ""
@@ -1270,16 +1719,17 @@ class _Tiles:
         A check of the print's scale in the band left of the title block: a 20 mm square and a 100 mm bar, in mm on the
         paper, so that a print scaled to fit the page shows it.
         """
+        unit, per_mm = sheet.style.unit, (1e-3 if sheet.style.unit == "m" else 1.0)  # In the drawing's unit
+        square, bar = f"{_CHECK_SQUARE * per_mm:g} {unit}", f"{_CHECK_BAR * per_mm:g} {unit}"
         x, y = sheet.margin + 4.0, sheet.margin + 2.0
-        sheet.rectangle((x, y), (x + _CHECK_SQUARE, y + _CHECK_SQUARE), lw=_THIN)
-        sheet.text((x + _CHECK_SQUARE / 2, y + _CHECK_SQUARE / 2), f"{_CHECK_SQUARE:g} mm", size=_TABLE_FONT,
-                   ha="center", va="center")
+        sheet.rectangle((x, y), (x + _CHECK_SQUARE, y + _CHECK_SQUARE), lw=sheet.lw("thin"))
+        sheet.text((x + _CHECK_SQUARE / 2, y + _CHECK_SQUARE / 2), square, size=_TABLE_FONT, ha="center", va="center")
         x_bar, y_bar = x + _CHECK_SQUARE + 6.0, sheet.margin + 18.0
-        sheet.line([[x_bar, y_bar], [x_bar + _CHECK_BAR, y_bar]], lw=_THIN)
+        sheet.line([[x_bar, y_bar], [x_bar + _CHECK_BAR, y_bar]], lw=sheet.lw("thin"))
         for tick in (0.0, _CHECK_BAR / 2, _CHECK_BAR):
-            sheet.line([[x_bar + tick, y_bar - 1.5], [x_bar + tick, y_bar + 1.5]], lw=_THIN)
-        sheet.text((x_bar, y_bar + 2.0), f"CHECK: {_CHECK_BAR:g} mm AND A {_CHECK_SQUARE:g} mm SQUARE ON PAPER; "
-                   "PRINT AT 100%", size=_TABLE_FONT, va="bottom")
+            sheet.line([[x_bar + tick, y_bar - 1.5], [x_bar + tick, y_bar + 1.5]], lw=sheet.lw("thin"))
+        sheet.text((x_bar, y_bar + 2.0), f"CHECK: {bar} AND A {square} SQUARE ON PAPER; PRINT AT 100%", size=_TABLE_FONT,
+                   va="bottom")
 
     def _marks(self, nx: int, ny: int, step: tuple[float, float], w_window: float, h_window: float) -> onp.ndarray:
         """
@@ -1316,6 +1766,12 @@ class _Tiles:
             artist.set_clip_path(clip)
 
 
+def _meets(points: onp.ndarray, window: tuple[float, ...]) -> bool:
+    """Whether the box of points (n, 2) [mm] meets a window (x0, x1, y0, y1) [mm]."""
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    return bool(lo[0] <= window[1] and window[0] <= hi[0] and lo[1] <= window[3] and window[2] <= hi[1])
+
+
 def _shows(ring: onp.ndarray, window: tuple[float, ...]) -> bool:
     """Whether a window (x0, x1, y0, y1) [mm] shows a point of the outline `ring` (n, 2) [mm]."""
     inside = (window[0] <= ring[:, 0]) & (ring[:, 0] <= window[1]) & (window[2] <= ring[:, 1]) & (ring[:, 1] <= window[3])
@@ -1350,9 +1806,12 @@ class WingPlan:
         wing = _wing_of(package.airplane, self.wing)
         numbers_only(wing, f"The plan of the wing '{wing.name}'", wing._batch_shape())
         name = wing.name or "Wing"
-        sheet = Sheet(self.paper or package.paper, title=f"WING PLAN: {name.upper()}", design_id=package.design_id)
-        left, bottom, right, top = sheet.content
         le, te = onp.asarray(wing._compute_points(0.0), dtype=float), onp.asarray(wing._compute_points(1.0), dtype=float)
+        plan = onp.concatenate([le, te])[:, :2]
+        u = package.style.for_size(float(onp.ptp(plan, axis=0).max()))  # By the half drawn
+        sheet = Sheet(self.paper or package.paper, title=f"WING PLAN: {name.upper()}", design_id=package.design_id,
+                      style=u)
+        left, bottom, right, top = sheet.content
         structure = _structure_of(wing)
         ribs = [(f, item) for item in (structure.items if structure is not None else []) if hasattr(item, "stations")
                 for f in item.stations]
@@ -1362,8 +1821,8 @@ class WingPlan:
         rows = []
         for n, f, p, _, c in stations:
             rows.append([n, f"{f:.4f}",
-                         f"{round((p[0] - le[root, 0]) * 1000, 1) + 0.0:.1f}", f"{abs(p[1] - le[root, 1]) * 1000:.1f}",
-                         f"{c * 1000:.1f}", f"{_incidence(wing, f):.2f}", _airfoil_at(wing, fractions, f)])
+                         u.text(p[0] - le[root, 0]), u.text(abs(p[1] - le[root, 1])),
+                         f"{u.text(c)}", f"{_incidence(wing, f):.2f}", _airfoil_at(wing, fractions, f)])
         table = _rows(["RIB", "SPAN FRACTION", "LE x", "LE y", "CHORD", "INCIDENCE", "AIRFOIL"], rows)
         table_height = (len(table) + 2) * _LINE * _TABLE_FONT / _FONT_SIZE
         outline = onp.concatenate([le, te[::-1], le[:1]])
@@ -1376,17 +1835,32 @@ class WingPlan:
         self.view = view
         room = _Room(sheet)
         drawn = view(outline)
-        sheet.line(drawn)
+        sheet.line(drawn, lw=sheet.lw("heavy"), zorder=12)
         room.lines(drawn)
         dims: list[Dimension] = []
 
+        ### The parts' areas seen from above in their kinds' colors (not the film, which covers all), the control
+        ### surfaces' under them
+        style = u
+        kinds: dict[str, tuple[str | None, str | None]] = {}
+        for polygon, color in _control_surface_areas(wing, style):
+            sheet.fill(view(polygon), color, zorder=2)
+            kinds.setdefault("control_surface", (color, None))
+        volumes = _volumes_of(wing)
+        for volume in volumes:
+            if volume.group in (None, "film"):
+                continue
+            color = style.color(volume.group, volume.name)
+            _fill_rings(sheet, _footprint(volume, view, package._footprints), color, 4 if volume.group == "rib" else 3)
+            kinds.setdefault(volume.group, (style.color(volume.group), None))
+
         ### The ribs, spar caps, spars and edge stock
         numbers: dict[int, list[onp.ndarray]] = {}
-        for volume in _volumes_of(wing):
+        for volume in volumes:
             group = volume.group
             if group == "rib":
                 for face in _faces(volume):
-                    sheet.line(view(face), lw=_THIN)
+                    sheet.line(view(face), lw=sheet.lw("thin"))
                     room.lines(view(face))
                 number = _rib_number(volume.name)
                 if number is not None:
@@ -1395,7 +1869,7 @@ class WingPlan:
                 shape = volume._get_shape()
                 line = shape.sections.mean(axis=1) if group == "hinge_spar" else shape.path  # A sheet's: its middle
                 path = view(_in_axes(volume, onp.asarray(line, dtype=float)))
-                sheet.line(path, color=_INK, lw=_THIN, ls=(0, (8, 2, 1, 2)), zorder=11)
+                sheet.line(path, color=_INK, lw=sheet.lw("thin"), ls=_CENTER, zorder=11)
                 room.lines(path)
         top_edge = view(lo)[1]
 
@@ -1404,22 +1878,22 @@ class WingPlan:
         span = abs(float(le[tip, 1] - le[root, 1]))
         at = top_edge + 16.0
         a, b = view(le[root]), view(le[tip])
-        sheet.dimension(a, b, at, f"{span * 1000:.1f}", "x")
-        room.boxes.append(_box(((a[0] + b[0]) / 2, at + 0.8), f"{span * 1000:.1f}", _FONT_SIZE, "center", "bottom"))
+        sheet.dimension(a, b, at, f"{u.text(span)}", "x")
+        room.boxes.append(_box(((a[0] + b[0]) / 2, at + 0.8), f"{u.text(span)}", _FONT_SIZE, "center", "bottom"))
         room.lines([a, [a[0], at + 1.5]], [b, [b[0], at + 1.5]], [[a[0], at], [b[0], at]])
-        dims.append(Dimension(f"{name}: span of one half" if wing.symmetric else f"{name}: span", round(span * 1000, 1),
-                              "mm", f"Wing '{name}': y extent of the leading edges", "plan"))
+        dims.append(Dimension(f"{name}: span of one half" if wing.symmetric else f"{name}: span", u.value(span),
+                              u.unit, f"Wing '{name}': y extent of the leading edges", "plan"))
         for j, which, side in [(root, "root", -1.0), (tip, "tip", 1.0)]:
             chord = float(_numbers(wing.xsecs[j].chord, f"a chord of '{name}'", 0))
             a, b = view(le[j]), view(te[j])
             x_line = (min(a[0], b[0]) - 8.0) if side < 0 else (max(a[0], b[0]) + 8.0)
-            label = f"{chord * 1000:.1f}"
+            label = f"{u.text(chord)}"
             sheet.dimension(a, b, x_line, label, "y")
             mid = (a[1] + b[1]) / 2
             room.boxes.append((x_line - 4.0 - len(label) * _CHAR, x_line + 4.0 + len(label) * _CHAR,
                                mid - len(label) * _CHAR, mid + len(label) * _CHAR))
             room.lines([a, [x_line, a[1]]], [b, [x_line, b[1]]])
-            dims.append(Dimension(f"{name}: {which} chord", round(chord * 1000, 1), "mm",
+            dims.append(Dimension(f"{name}: {which} chord", u.value(chord), u.unit,
                                   f"Wing '{name}'.xsecs[{j}].chord", "plan"))
 
         ### The ribs' numbers above the leading edge, their stations below the trailing edge
@@ -1431,13 +1905,13 @@ class WingPlan:
         for number, f, origin, along, chord in stations:
             trailing = view(origin + chord * along)
             y = abs(float(origin[1] - le[root, 1]))
-            label = f"{y * 1000:.1f}"
+            label = f"{u.text(y)}"
             places = [(trailing[0], base - 2.0 - row * (len(label) * _CHAR + 2.0)) for row in range(5)]
             room.text(places, label, size=_TABLE_FONT, ha="right", va="center", rotation=90,
                       leader=lambda xy, t=trailing: onp.array([t - [0, _GAP], [t[0], xy[1] + 1.0]]))
-            dims.append(Dimension(f"{name}: rib {number} station", round(y * 1000, 1), "mm",
+            dims.append(Dimension(f"{name}: rib {number} station", u.value(y), u.unit,
                                   f"Wing '{name}'.section_at({f:g}): y of its leading edge from the root", "plan"))
-            dims.append(Dimension(f"{name}: rib {number} leading edge x", round((origin[0] - le[root, 0]) * 1000, 1) + 0.0, "mm",
+            dims.append(Dimension(f"{name}: rib {number} leading edge x", u.value(origin[0] - le[root, 0]), u.unit,
                                   f"Wing '{name}'.section_at({f:g}): x of its leading edge from the root's", "table"))
             dims.append(Dimension(f"{name}: rib {number} incidence", round(_incidence(wing, f), 2), "deg",
                                   f"Wing '{name}'.section_at({f:g}): its chord's angle to the board, in its plane", "table"))
@@ -1450,7 +1924,7 @@ class WingPlan:
                     continue
                 hinge = onp.asarray(wing._compute_points(float(surface.hinge_point)), dtype=float)[i : i + 2]
                 line = view(hinge)
-                sheet.line(line, lw=_THIN, ls=(0, (4, 2)), zorder=11)
+                sheet.line(line, lw=sheet.lw("thin"), ls=_HIDDEN, zorder=11)
                 room.lines(line)
                 middle = (line[0] + line[1]) / 2
                 aft = view(te[i : i + 2]).mean(axis=0) - middle
@@ -1458,16 +1932,18 @@ class WingPlan:
                           surface.name, size=_TABLE_FONT)
                 hinges.append(f"{surface.name}: HINGE AT {surface.hinge_point:g} OF THE CHORD, XSECS {i} TO {i + 1}.")
 
-        ### The table of stations, and the notes
+        ### The table of stations, the notes and the key
         y_table = bottom + table_height
-        room.table((left, y_table), table[1:], title=table[0] + "   (mm, deg)")
+        room.table((left, y_table), table[1:], title=table[0] + f"   ({u.unit}, deg)")
         notes = ["SEEN FROM ABOVE, LEADING EDGE UP" + (", ONE HALF." if wing.symmetric else "."),
                  "STATIONS: x AND y OF THE LEADING EDGE FROM THE",
                  "ROOT'S LEADING EDGE (WING AXES).",
                  "RIBS AT BOTH FACES. CENTER LINES (DASH-DOT):",
                  "SPAR CAPS, SPARS, EDGE STOCK. HINGES DASHED.", *hinges]
-        width = max(len(r) for r in table + [table[0] + "   (mm, deg)"]) * _CHAR * _TABLE_FONT / _FONT_SIZE
+        width = max(len(r) for r in table + [table[0] + f"   ({u.unit}, deg)"]) * _CHAR * _TABLE_FONT / _FONT_SIZE
         room.table((left + width + 10.0, y_table), notes)
+        x_key = left + width + 10.0 + max(len(r) for r in notes) * _CHAR * _TABLE_FONT / _FONT_SIZE + 10.0
+        _key(sheet, room, (x_key, y_table), "KEY (SEEN FROM ABOVE)", kinds)
         sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * _LINE), n, 50.0)
         self.dimensions = sheet.dimensions = dims
         return [sheet]
@@ -1517,6 +1993,9 @@ class PartsAtScale:
         for v in volumes:
             if not any(v.stock is s or v.stock == s for s in stocks):
                 stocks.append(v.stock)
+        from aerosandbox.manufacturing.outputs.cad import _names
+
+        kinds = {name: v for name, v in zip(_names(volumes), volumes)}  # As `mfg.nest()` names them
         out: list[Sheet] = []
         self.drawn, self.dimensions = [], []
         k = 1000 / self.scale
@@ -1526,14 +2005,18 @@ class PartsAtScale:
             for s, stock_sheet in enumerate(nested):
                 length, width = (k * x for x in stock_sheet.size)
                 title = f"{what}S AT {_scale_text(self.scale)}, {stock.name.upper()}"
+                u = package.style.for_size(max(float(onp.ptp(p.outline, axis=0).max()) for p in stock_sheet.parts))
                 tiles = _Tiles((0.0, 0.0, length, width), title, package, self.paper,
-                               [k * p.outline for p in stock_sheet.parts])
+                               [k * p.outline for p in stock_sheet.parts], style=u)  # In the units of its parts
 
                 keyed: list[tuple[int, str]] = []
+                fills = {p.name: (u.color(getattr(kinds.get(p.name), "group", None), p.name),
+                                  u.pattern(stock) if u.material(stock) == "wood" and stock.grain is not None else None)
+                         for p in stock_sheet.parts}
 
-                def draw(sheet: Sheet, shift: onp.ndarray, marks: list, stock_sheet=stock_sheet, length=length,
-                         width=width, keyed=keyed) -> None:
-                    keyed[:] = self._draw(sheet, shift, marks, stock_sheet, length, width, k)
+                def draw(sheet: Sheet, shift: onp.ndarray, marks: list, window: tuple, stock_sheet=stock_sheet,
+                         length=length, width=width, keyed=keyed, fills=fills) -> None:
+                    keyed[:] = self._draw(sheet, shift, marks, stock_sheet, length, width, k, fills, window)
 
                 tiled = tiles.sheets(draw)
                 for sheet, windows in tiled:
@@ -1543,25 +2026,27 @@ class PartsAtScale:
                             ring = k * part.outline + shift
                             if _shows(ring, window):
                                 self.drawn.append((len(out), part.name, ring, window))
-                    grain = "" if stock.grain is None else f" GRAIN ALONG THE SHEET'S {stock.grain.upper()}, AS ARROWS."
+                    lines = " AND AS FINE LINES" if any(h for _, h in fills.values()) else ""
+                    grain = "" if stock.grain is None else f" GRAIN ALONG THE SHEET'S {stock.grain.upper()}, AS ARROWS{lines}."
                     left, bottom = sheet.content[0], tiles.bottom + 1.0
-                    sheet.text((left, bottom - 2.0), f"STOCK SHEET {s + 1} OF {len(nested)}, {length:.1f} x {width:.1f} "
-                               f"mm AS SOLD; PARTS AS NESTED BY mfg.nest() WITH A {self.gap * 1000:g} mm GAP.{grain}",
+                    size = " x ".join(u.text(x) for x in stock_sheet.size)
+                    sheet.text((left, bottom - 2.0), f"STOCK SHEET {s + 1} OF {len(nested)}, {size} {u.unit} AS SOLD; "
+                               f"PARTS AS NESTED BY mfg.nest() WITH A {u.text(self.gap, fine=True)} {u.unit} GAP.{grain}",
                                size=_TABLE_FONT, va="top")
                     out.append(sheet)
                 if keyed:
-                    out += self._key(package, tiled[-1], keyed, title, s, len(nested), tiles.bottom)
+                    out += self._key(package, tiled[-1], keyed, title, s, len(nested), tiles.bottom, u)
                 for part in stock_sheet.parts:
                     shape = part.shape
-                    size = onp.ptp(onp.asarray(shape.outline, dtype=float), axis=0) * 1000
-                    self.dimensions.append(Dimension(f"{part.name}: length", round(float(size[0]), 1), "mm",
+                    size = onp.ptp(onp.asarray(shape.outline, dtype=float), axis=0)
+                    self.dimensions.append(Dimension(f"{part.name}: length", u.value(size[0]), u.unit,
                                                      f"the outline of '{part.name}' along its u", "parts"))
-                    self.dimensions.append(Dimension(f"{part.name}: height", round(float(size[1]), 1), "mm",
+                    self.dimensions.append(Dimension(f"{part.name}: height", u.value(size[1]), u.unit,
                                                      f"the outline of '{part.name}' along its v", "parts"))
         return out
 
     def _key(self, package: DrawingPackage, last: tuple[Sheet, list], keyed: list[tuple[int, str]], title: str,
-             s: int, n: int, floor: float) -> list[Sheet]:
+             s: int, n: int, floor: float, style: DrawingStyle) -> list[Sheet]:
         """The key of the parts numbered on a stock sheet's tiles: below the last tile's windows, or on a sheet of its own."""
         size = _TABLE_FONT
         rows = [f"{number:>3}  {name}" for number, name in keyed]
@@ -1573,7 +2058,7 @@ class PartsAtScale:
         top = min(w[2] for _, w in windows) - 5.0
         new = []
         if top - height < floor + 1.0:
-            sheet = Sheet(self.paper or package.paper, title=title, design_id=package.design_id)
+            sheet = Sheet(self.paper or package.paper, title=title, design_id=package.design_id, style=style)
             sheet.scale = sheet.title_block.scale = _scale_text(self.scale)
             top = sheet.content[3]
             _Tiles._check_scale(sheet)
@@ -1589,8 +2074,12 @@ class PartsAtScale:
 
     @staticmethod
     def _draw(sheet: Sheet, shift: onp.ndarray, marks: list, stock_sheet: Any, length: float, width: float,
-              k: float) -> list[tuple[int, str]]:
-        """Draw a stock sheet's parts moved by `shift`, their texts clear of `marks`; returns the parts numbered."""
+              k: float, fills: dict[str, tuple[str | None, str | None]], window: tuple) -> list[tuple[int, str]]:
+        """
+        Draw a stock sheet's parts moved by `shift`, each in its fill, and for wood, its grain as fine lines (`fills`:
+        {name: (fill, hatch)}), their texts clear of `marks`, the outlines of those that meet the `window` only; returns
+        the parts numbered.
+        """
         import shapely
         from shapely.ops import polylabel
 
@@ -1598,11 +2087,19 @@ class PartsAtScale:
         room = _Room(sheet, (-1e9, -1e9, 1e9, 1e9))
         room.boxes += list(marks)
         for part in stock_sheet.parts:
+            if not _meets(k * part.outline + shift, window):
+                continue
+            color, _ = fills.get(part.name, (None, None))
+            grain = onp.abs(onp.asarray(part.grain, dtype=float))
+            hatch = fills.get(part.name, (None, None))[1] and ("-" if grain[0] >= grain[1] else "|")
+            sheet.fill(k * part.outline + shift, color, hatch, zorder=3)
+            for hole in part.holes:
+                sheet.fill(k * hole + shift, "white", zorder=3.5)
             for ring in [part.outline, *part.holes]:
                 points = k * ring + shift
-                sheet.line(onp.concatenate([points, points[:1]]), lw=_THIN)
+                sheet.line(onp.concatenate([points, points[:1]]), lw=sheet.lw("thin"))
             for mark in part.marks:
-                sheet.line(k * mark + shift, color=_DIM, lw=_THIN)
+                sheet.line(k * mark + shift, color=_DIM, lw=sheet.lw("thin"))
         keyed = []
         for number, part in enumerate(stock_sheet.parts, start=1):
             polygon = shapely.Polygon(k * part.outline + shift, [k * h + shift for h in part.holes])
@@ -1635,7 +2132,7 @@ class PartsAtScale:
                     a, b = c - grain * arrow / 2, c + grain * arrow / 2
                     if arrow > 3 and inner.contains(shapely.LineString([a, b]).buffer(1.0)) and room.free(
                             (min(a[0], b[0]) - 1, max(a[0], b[0]) + 1, min(a[1], b[1]) - 1, max(a[1], b[1]) + 1)):
-                        sheet.line([a, b], color=_DIM, lw=_THIN)
+                        sheet.line([a, b], color=_DIM, lw=sheet.lw("thin"))
                         sheet._arrowhead(b, grain)
                         sheet._arrowhead(a, -grain)
                         room.boxes.append((min(a[0], b[0]) - 1, max(a[0], b[0]) + 1, min(a[1], b[1]) - 1,
@@ -1682,8 +2179,9 @@ class SectionView:
     """
     A section of a wing at a span fraction, in the plane of `Wing.section_at()` there: the wing's outline, and the parts
     of its structure that the plane cuts (skins, films, spar caps, shear webs, edge stock, spars; ribs in the plane), each
-    group filled in its gray, with a key; dimensioned: the chord and the thickness of the section, and in a table each
-    layer's stock and thickness (a spar cap's stack from `SparCap.thickness_at()`), from the layout's own numbers.
+    in its kind's color, hatched by its material (see `DrawingStyle`), with a key; dimensioned: the chord and the
+    thickness of the section, and in a table each layer's stock and thickness (a spar cap's stack from
+    `SparCap.thickness_at()`), from the layout's own numbers.
 
     Parameters
     ----------
@@ -1707,7 +2205,6 @@ class SectionView:
         self.cuts: dict[str, Any] = {}
 
     def sheets(self, package: DrawingPackage) -> list[Sheet]:
-        import matplotlib.patches as mpatches
         import shapely
 
         wing = _wing_of(package.airplane, self.wing)
@@ -1721,6 +2218,7 @@ class SectionView:
         uv = onp.asarray(polygon.coordinates, dtype=float)
         chord = float(onp.ptp(uv[:, 0]))
         depth = float(onp.ptp(uv[:, 1]))
+        u = package.style.for_size(max(chord, depth))  # By the section
         from aerosandbox.geometry.airfoil import Airfoil
 
         section = Airfoil(name="section", coordinates=(uv - [uv[:, 0].min(), 0]) / chord)
@@ -1728,7 +2226,7 @@ class SectionView:
         local = onp.asarray(section.local_thickness(samples), dtype=float)
         thickness, x_thickest = float(local.max()) * chord, float(samples[int(onp.argmax(local))])
         sheet = Sheet(self.paper or package.paper, title=f"SECTION OF {name.upper()} AT {f:g} SPAN",
-                      design_id=package.design_id)
+                      design_id=package.design_id, style=u)
         left, bottom, right, top = sheet.content
         n = self.scale or _fit((chord * 1000, depth * 1000), (right - left - 40.0, (top - bottom) / 2 - 30.0))
         k = 1000 / n
@@ -1739,6 +2237,7 @@ class SectionView:
 
         ### The cut parts, by group
         cuts: dict[str, Any] = {}
+        pieces: list[tuple[str, str, Any, Any]] = []  # Group, name, stock, cut of each part
         for volume in _volumes_of(wing):
             points, faces = volume.mesh()
             if len(points) == 0:
@@ -1751,31 +2250,36 @@ class SectionView:
                 continue
             group = volume.group or "part"
             cuts[group] = cut if group not in cuts else cuts[group].union(cut)
+            pieces.append((group, volume.name, volume.stock, cut))
         self.cuts = cuts
-        for g, (group, cut) in enumerate(cuts.items()):
+        style = u
+        materials: dict[str, dict[str | None, str | None]] = {}  # Of each group: its families and their hatches
+        for group, part, stock, cut in pieces:  # Each in its kind's color, hatched by its material
+            color, hatch = style.color(group, part), style.pattern(stock)
+            materials.setdefault(group, {}).setdefault(style.material(stock), hatch)
             for piece in getattr(cut, "geoms", [cut]):
                 if piece.geom_type != "Polygon":
                     continue
-                for ring, fill in [(piece.exterior, _GRAYS[g % len(_GRAYS)])] + [(r, "white") for r in piece.interiors]:
-                    _exact(sheet.ax.add_patch(mpatches.Polygon(at + k * onp.asarray(ring.coords), closed=True, fc=fill,
-                                                               ec=_INK, lw=_THIN, zorder=5 + (fill == "white"))))
-        sheet.line(onp.concatenate([drawn, drawn[:1]]))
+                sheet.fill(at + k * onp.asarray(piece.exterior.coords), color, hatch, edge=_INK, zorder=5)
+                for ring in piece.interiors:
+                    sheet.fill(at + k * onp.asarray(ring.coords), "white", edge=_INK, zorder=6)
+        sheet.line(onp.concatenate([drawn, drawn[:1]]), lw=sheet.lw("heavy"))
         room.lines(drawn)
 
         ### Chord below, thickness at the right
         dims = []
         lo, hi = drawn.min(axis=0), drawn.max(axis=0)
         sheet.dimension([lo[0], drawn[onp.argmin(drawn[:, 0]), 1]], [hi[0], drawn[onp.argmax(drawn[:, 0]), 1]],
-                        lo[1] - 8.0, f"{chord * 1000:.1f}", "x")
-        dims.append(Dimension(f"{name}: chord at {f:g}", round(chord * 1000, 1), "mm",
+                        lo[1] - 8.0, f"{u.text(chord)}", "x")
+        dims.append(Dimension(f"{name}: chord at {f:g}", u.value(chord), u.unit,
                               f"Wing '{name}'.section_at({f:g}): u extent", "section"))
         u_top, u_bottom = drawn[onp.argmax(drawn[:, 1])], drawn[onp.argmin(drawn[:, 1])]
-        sheet.dimension(u_bottom, u_top, hi[0] + 10.0, f"{depth * 1000:.1f} depth", "y")
-        dims.append(Dimension(f"{name}: depth at {f:g}", round(depth * 1000, 1), "mm",
+        sheet.dimension(u_bottom, u_top, hi[0] + 10.0, f"{u.text(depth)} depth", "y")
+        dims.append(Dimension(f"{name}: depth at {f:g}", u.value(depth), u.unit,
                               f"Wing '{name}'.section_at({f:g}): v extent, normal to its chord line", "section"))
-        dims.append(Dimension(f"{name}: thickness at {f:g}", round(thickness * 1000, 1), "mm",
+        dims.append(Dimension(f"{name}: thickness at {f:g}", u.value(thickness), u.unit,
                               f"Airfoil of Wing '{name}'.section_at({f:g}): max_thickness() x chord", "section"))
-        sheet.text((left, lo[1] - 16.0), f"THICKNESS {thickness * 1000:.1f} mm ({thickness / chord:.1%} OF THE CHORD) AT "
+        sheet.text((left, lo[1] - 16.0), f"THICKNESS {u.text(thickness)} {u.unit} ({thickness / chord:.1%} OF THE CHORD) AT "
                    f"{x_thickest:.0%} OF THE CHORD, AS Airfoil.max_thickness(); DEPTH: ITS EXTENT NORMAL TO THE CHORD LINE.",
                    size=_TABLE_FONT, va="top")
 
@@ -1786,35 +2290,32 @@ class SectionView:
             kind = type(item).__name__
             stock = getattr(item, "stock", None)
             if kind == "ControlSurfaceSplit" and item.spar is not None:  # Its spars at the hinge
-                rows.append([f"spars at the hinge of {item.name}", f"{item.spar.thickness * 1000:.2f}", item.spar.name])
-                dims.append(Dimension(f"spars at the hinge of {item.name}: thickness", round(item.spar.thickness * 1000, 2),
-                                      "mm", "ControlSurfaceSplit.spar.thickness", "section"))
+                rows.append([f"spars at the hinge of {item.name}", u.text(item.spar.thickness, fine=True), item.spar.name])
+                dims.append(Dimension(f"spars at the hinge of {item.name}: thickness", u.value(item.spar.thickness, fine=True),
+                                      u.unit, "ControlSurfaceSplit.spar.thickness", "section"))
             elif hasattr(item, "thickness_at"):  # A spar cap
                 for side in (("upper", "lower") if item.side == "both" else (item.side,)):
                     h = item.thickness_at(f)
                     names = ", ".join(layer.stock.name for layer in item._present(f))
-                    rows.append([f"spar cap at {item.x_over_c:g} c, {side}", f"{h * 1000:.2f}", names])
-                    dims.append(Dimension(f"spar cap at {item.x_over_c:g} c {side}: stack", round(h * 1000, 2), "mm",
+                    rows.append([f"spar cap at {item.x_over_c:g} c, {side}", f"{u.text(h, fine=True)}", names])
+                    dims.append(Dimension(f"spar cap at {item.x_over_c:g} c {side}: stack", u.value(h, fine=True), u.unit,
                                           f"SparCap.thickness_at({f:g})", "section"))
             elif stock is not None and kind != "Ribs":
                 size = stock.thickness if stock.thickness is not None else stock.diameter
                 extra = f" over {item.chord[0]:g} to {item.chord[1]:g} c, {item.side}" if hasattr(item, "chord") else ""
                 label = {"Skin": "skin", "Film": "film", "ShearWeb": "shear web", "LeadingEdge": "leading edge",
                          "TrailingEdge": "trailing edge", "Spar": "spar"}.get(kind, kind) + extra
-                rows.append([label, "" if size is None else f"{size * 1000:.2f}", stock.name])
+                rows.append([label, "" if size is None else f"{u.text(size, fine=True)}", stock.name])
                 if size is not None:
-                    dims.append(Dimension(f"{label}: thickness", round(size * 1000, 2), "mm",
+                    dims.append(Dimension(f"{label}: thickness", u.value(size, fine=True), u.unit,
                                           f"{kind}.stock.thickness", "section"))
-        table = _rows(["LAYER", "mm", "STOCK"], rows)
+        table = _rows(["LAYER", u.unit, "STOCK"], rows)
         y = lo[1] - 22.0
         room.table((left, y), table[1:], title=table[0])
         x_key = left + max([len(r) for r in table] + [40]) * _CHAR * _TABLE_FONT / _FONT_SIZE + 12.0
-        for g, group in enumerate(cuts):
-            yy = y - (g + 1.5) * _LINE
-            sheet.ax.add_patch(mpatches.Rectangle((x_key, yy - 1.0), 6.0, 2.5, fc=_GRAYS[g % len(_GRAYS)], ec=_INK,
-                                                  lw=_THIN, zorder=5))
-            sheet.text((x_key + 8.0, yy), group.replace("_", " "), size=_TABLE_FONT, va="center")
-        sheet.text((x_key, y), "KEY (CUT PARTS)", size=_TABLE_FONT, va="top", weight="bold")
+        kinds = {(group if len(found) == 1 else f"{group}, {family or 'no family'}"): (style.color(group), hatch)
+                 for group, found in materials.items() for family, hatch in found.items()}  # Each material of a group
+        _key(sheet, room, (x_key, y), "KEY (CUT PARTS; HATCH BY MATERIAL)", kinds)
         del shapely
         sheet.scale_bar((sheet.margin + 4, sheet.margin + 6 + 3 * _LINE), n, 50.0)
         self.dimensions = sheet.dimensions = dims
@@ -1846,7 +2347,9 @@ class SparSchedule:
         name = wing.name or "Wing"
         structure = _structure_of(wing)
         caps = [item for item in (structure.items if structure is not None else []) if hasattr(item, "thickness_at")]
-        sheet = Sheet(self.paper or package.paper, title=f"SPAR SCHEDULE: {name.upper()}", design_id=package.design_id)
+        u = package.style.for_size(abs(float(_station(wing, 1.0)[0][1] - _station(wing, 0.0)[0][1])))  # By its span
+        sheet = Sheet(self.paper or package.paper, title=f"SPAR SCHEDULE: {name.upper()}", design_id=package.design_id,
+                      style=u)
         left, bottom, right, top = sheet.content
         lengths: dict[str, float] = {}
         for volume in _volumes_of(wing):
@@ -1860,26 +2363,27 @@ class SparSchedule:
                 for k, layer in enumerate(cap.layers):
                     y_end = abs(float(_station(wing, float(layer.ends_at))[0][1]) - root_y)
                     length = lengths.get(f"spar cap {c + 1} {side} layer {k + 1}", 0.0)
-                    rows.append([f"{c + 1}", side, k + 1, layer.stock.name, f"{layer.ends_at:.4f}", f"{y_end * 1000:.1f}",
-                                 f"{length * 1000:.1f}"])
-                    bars.append((f"{c + 1} {side} {k + 1}", y_end))
-                    dims.append(Dimension(f"cap {c + 1} {side} layer {k + 1}: ends at", round(y_end * 1000, 1), "mm",
+                    rows.append([f"{c + 1}", side, k + 1, layer.stock.name, f"{layer.ends_at:.4f}", f"{u.text(y_end)}",
+                                 f"{u.text(length)}"])
+                    bars.append((f"{c + 1} {side} {k + 1}", y_end, layer.stock))
+                    dims.append(Dimension(f"cap {c + 1} {side} layer {k + 1}: ends at", u.value(y_end), u.unit,
                                           f"Wing '{name}'.section_at({layer.ends_at:g}): y from the root", "table"))
-                    dims.append(Dimension(f"cap {c + 1} {side} layer {k + 1}: length", round(length * 1000, 1), "mm",
+                    dims.append(Dimension(f"cap {c + 1} {side} layer {k + 1}: length", u.value(length), u.unit,
                                           "the sum of its parts' Sweep.length()", "table"))
         room = _Room(sheet)
         table = _rows(["CAP", "SIDE", "LAYER", "STOCK", "ENDS AT SPAN FRACTION", "ENDS AT y", "LENGTH"], rows)
-        title = table[0] + "   (mm; LAYERS FROM THE SKIN IN)"
+        title = table[0] + f"   ({u.unit}; LAYERS FROM THE SKIN IN)"
         y = room.table((left, top), table[1:], title=title)
         # Stack heights at the ribs' stations
         stations = sorted({f for item in structure.items if hasattr(item, "stations") for f in item.stations}) \
             if structure is not None else []
         if caps and stations:
             header = ["STATION y"] + [f"CAP {c + 1} STACK" for c in range(len(caps))]
-            stack = [[f"{abs(float(_station(wing, f)[0][1]) - root_y) * 1000:.1f}"]
-                     + [f"{cap.thickness_at(f) * 1000:.2f}" for cap in caps] for f in stations]
+            stack = [[f"{u.text(abs(float(_station(wing, f)[0][1]) - root_y))}"]
+                     + [f"{u.text(cap.thickness_at(f), fine=True)}" for cap in caps] for f in stations]
             lines = _rows(header, stack)
-            room.table((left + max(len(r) for r in [*table, title]) * _CHAR * _TABLE_FONT / _FONT_SIZE + 10.0, top), lines[1:], title=lines[0] + "   (mm, EACH SIDE)")
+            room.table((left + max(len(r) for r in [*table, title]) * _CHAR * _TABLE_FONT / _FONT_SIZE + 10.0, top),
+                       lines[1:], title=lines[0] + f"   ({u.unit}, EACH SIDE)")
             y = min(y, top - (len(lines) + 1) * _LINE * _TABLE_FONT / _FONT_SIZE)
         ### The strip: each layer a bar from the root to its end
         if bars:
@@ -1889,14 +2393,15 @@ class SparSchedule:
             n = _fit((span * 1000,), (right - x0 - 10.0,))
             k = 1000 / n
             y_bar = y - 14.0
-            for i, (label, y_end) in enumerate(bars):
+            for i, (label, y_end, stock) in enumerate(bars):  # In the spar caps' color, hatched by their material
                 yy = y_bar - i * 4.0
-                sheet.line([[x0, yy], [x0 + y_end * k, yy]], lw=1.4 * _OUTLINE)
+                sheet.fill([[x0, yy - 1.2], [x0 + y_end * k, yy - 1.2], [x0 + y_end * k, yy + 1.2], [x0, yy + 1.2]],
+                           u.color("spar_cap"), u.pattern(stock), edge=_INK, lw=sheet.lw("outline"), zorder=10)
                 sheet.text((x0 - 2.0, yy), label, size=_TABLE_FONT, ha="right", va="center")
             y_low = y_bar - len(bars) * 4.0
             for f in stations:
                 x = x0 + abs(float(_station(wing, f)[0][1]) - root_y) * k
-                sheet.line([[x, y_bar + 3.0], [x, y_low + 2.0]], color=_DIM, lw=_THIN, zorder=5)
+                sheet.line([[x, y_bar + 3.0], [x, y_low + 2.0]], color=_DIM, lw=sheet.lw("thin"), zorder=5)
             sheet.text((x0, y_bar + 4.0), f"SPAN OF ONE HALF AT {_scale_text(n)}; RIB STATIONS GRAY", size=_TABLE_FONT,
                        va="bottom")
             sheet.scale_bar((x0, y_low - 6.0), n, 50.0)
@@ -1926,20 +2431,26 @@ class BillOfMaterialsSheet:
         if airplane is None:
             raise ValueError("Give `BillOfMaterialsSheet` an airplane, or the package one.")
         bom = bill_of_materials(airplane)
+
+        def unit(key: str, root: bool = False) -> DrawingStyle:  # Each column's, by its own largest value
+            values = [float(row[key]) ** (0.5 if root else 1.0) for row in bom if row[key] is not None]
+            return package.style.for_size(max(values, default=0.0))
+
+        area, thickness, length = unit("area [m^2]", root=True), unit("thickness [m]"), unit("length [m]")
+        squared = {"mm": ("mm²", 1e6, 0), "m": ("m²", 1.0, 6)}[area.unit]  # To 1 mm^2
         rows = []
         for row in bom:
-            area, thickness, length = row["area [m^2]"], row["thickness [m]"], row["length [m]"]
-            size = ", ".join(s for s in [
-                "" if area is None else f"{area * 1e6:.0f} mm^2",
-                "" if thickness is None else f"{thickness * 1e3:.2f} thick",
-                "" if length is None else f"{length * 1e3:.1f} long"] if s)
-            rows.append([row["name"], row["group"] or "", row["stock"] or "", row["count"], size,
+            a, t, s = row["area [m^2]"], row["thickness [m]"], row["length [m]"]
+            rows.append([row["name"], row["group"] or "", row["stock"] or "", row["count"],
+                         "" if a is None else f"{a * squared[1]:.{squared[2]}f}",
+                         "" if t is None else thickness.text(t, fine=True), "" if s is None else length.text(s),
                          _grams(row["unit mass [kg]"]), _grams(row["total mass [kg]"])])
         total = bom.total_mass()
         self.dimensions = [Dimension("total mass", round(total * 1000, 2), "g", "bill_of_materials().total_mass()",
                                      "table")]
-        return _paged(package, "BILL OF MATERIALS", ["PART", "GROUP", "STOCK", "COUNT", "SIZE (mm)", "UNIT g",
-                                                    "TOTAL g"], rows, self.paper,
+        return _paged(package, "BILL OF MATERIALS", ["PART", "GROUP", "STOCK", "COUNT", f"AREA {squared[0]}",
+                                                    f"THICKNESS {thickness.unit}", f"LENGTH {length.unit}", "UNIT g",
+                                                    "TOTAL g"], rows, self.paper, units="as in the columns, g",
                       footer=[f"TOTAL {total * 1000:.2f} g, {len(bom)} PARTS AS GIVEN (MIRROR TWINS IN THE COUNT)."])
 
 
@@ -1947,7 +2458,7 @@ class MassTable:
     """
     The masses of an airplane's parts by group and its center of gravity (`airplane.mass_properties()`), and with a
     sizing model's masses by group (`model`), their comparison by `mfg.compare_mass()`, with its notes (such as a double
-    count). Its numbers are kept in `dimensions` (masses in g, the center of gravity in mm) and `rows`.
+    count). Its numbers are kept in `dimensions` (masses in g, the center of gravity in the drawing's unit) and `rows`.
     """
 
     def __init__(self, model: dict | None = None, tolerance: float = 0.05, airplane: "Airplane | None" = None,
@@ -1983,19 +2494,21 @@ class MassTable:
                 notes.append(f"{row['group']}: {row['note']}")
         mass = airplane.mass_properties()
         cg = [float(onp.asarray(getattr(mass, f"{a}_cg"))) for a in "xyz"]
+        u = package._style_of(airplane)  # The center of gravity: by the airplane
         total = float(onp.asarray(mass.mass))
         self.dimensions.append(Dimension("total mass", round(total * 1000, 2), "g", "airplane.mass_properties().mass",
                                          "table"))
         for a, value in zip("xyz", cg):
-            self.dimensions.append(Dimension(f"CG {a}", round(value * 1000, 1), "mm",
+            self.dimensions.append(Dimension(f"CG {a}", u.value(value), u.unit,
                                              f"airplane.mass_properties().{a}_cg", "table"))
-        footer = [f"TOTAL {total * 1000:.2f} g; CG AT x {cg[0] * 1000:.1f}, y {cg[1] * 1000:.1f}, z {cg[2] * 1000:.1f} mm "
+        footer = [f"TOTAL {total * 1000:.2f} g; CG AT x {u.text(cg[0])}, y {u.text(cg[1])}, z {u.text(cg[2])} {u.unit} "
                   f"(AIRPLANE AXES, airplane.mass_properties())."]
         if self.model is not None:
             footer.append(f"MODEL: THE SIZING MODEL'S MASSES; WITHIN {self.tolerance:.0%} OF THEM (mfg.compare_mass()).")
         footer += [*_wrapped(notes, 150)]
         return _paged(package, "MASSES AND CENTER OF GRAVITY", ["GROUP", "MODEL g", "PARTS g", "DIFFERENCE %",
-                                                               "WITHIN TOLERANCE"], rows, self.paper, footer=footer)
+                                                               "WITHIN TOLERANCE"], rows, self.paper, footer=footer,
+                      style=u, units=f"g, {u.unit}")
 
 
 def _wrapped(lines: Sequence[str], width: int) -> list[str]:
@@ -2092,7 +2605,7 @@ def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], 
     sheets: list[Sheet] = []
     i = 0
     while i < len(blocks) or not sheets:
-        sheet = Sheet(paper or package.paper, title=title, design_id=package.design_id)
+        sheet = Sheet(paper or package.paper, title=title, design_id=package.design_id, style=package.style)
         left, bottom, right, top = sheet.content
         n = max(int((top - bottom) / (_LINE * _TABLE_FONT / _FONT_SIZE)) - 2, 1)
         rows = [header] if sheets and header is not None and i >= header_from else []
@@ -2148,37 +2661,52 @@ class BoardPlan:
         view = _plan_view(1)
         everything = onp.concatenate([view(face) for v in [*plates, *ribs] for face in _faces(v)] + [view(self.outline)])
         lo, hi = everything.min(axis=0) - 15.0, everything.max(axis=0) + 15.0
+        u = package.style.for_size(float((hi - lo).max()) / 1000)  # By the board
         self.dimensions = []
         for rail in jigs.rails:
             outline = onp.asarray(rail._get_shape().outline, dtype=float)
-            self.dimensions.append(Dimension(f"{rail.name}: length", round(float(onp.ptp(outline, axis=0).max()) * 1000, 1),
-                                             "mm", f"the outline of '{rail.name}': its longer extent", "board"))
+            self.dimensions.append(Dimension(f"{rail.name}: length", u.value(onp.ptp(outline, axis=0).max()), u.unit,
+                                             f"the outline of '{rail.name}': its longer extent", "board"))
         rails = [v for v in plates if v.group == "rail"]
+        areas = {id(v): _footprint(v, view, package._footprints) for v in [*ribs, *plates]
+                 if v.group != "rail" and v.group not in later}
 
-        def draw(sheet: Sheet, shift: onp.ndarray, marks: list) -> None:
+        def draw(sheet: Sheet, shift: onp.ndarray, marks: list, window: tuple) -> None:
             moved = _plan_view(1, shift)
             room = _Room(sheet, (-1e9, -1e9, 1e9, 1e9))
             room.boxes += list(marks)
             if len(self.outline):  # The wing's outline at 1:1, gray, dashed: where the edge stock goes
-                sheet.line(moved(self.outline), color=_DIM, lw=_THIN, ls=(0, (6, 2)), zorder=3)
+                sheet.line(moved(self.outline), color=_DIM, lw=sheet.lw("thin"), ls=(0, (6, 2)), zorder=3)
                 room.lines(moved(self.outline))
-            for volume in ribs:
+            style = sheet.style
+            for volume in ribs:  # Context: in their color, thin and gray
                 face = moved(_faces(volume)[0])
-                sheet.line(face, color=_DIM, lw=_THIN, zorder=4)
+                if not _meets(face, window):
+                    continue
+                _fill_rings(sheet, areas[id(volume)], style.color(volume.group, volume.name), 3.5, shift)
+                sheet.line(face, color=_DIM, lw=sheet.lw("thin"), zorder=4)
             numbers: dict[int, onp.ndarray] = {}
             for volume in ribs:
                 number = _rib_number(volume.name)
                 if number is not None:
                     numbers.setdefault(number, moved(_faces(volume)[0]))
             for volume in plates:
+                if not _meets(onp.concatenate([moved(face) for face in _faces(volume)]), window):
+                    continue
                 shape = volume._get_shape()
+                color = style.color(volume.group, volume.name)
                 if volume.group == "rail":  # Lying on the board: its true outline, and its pockets
+                    flat = lambda ring: moved(_in_axes(volume, onp.column_stack([ring, onp.zeros(len(ring))])))  # noqa: E731
+                    sheet.fill(flat(shape.outline), color, zorder=5)
+                    for hole in shape.holes:
+                        sheet.fill(flat(hole), "white", zorder=5.5)
                     for ring in [shape.outline, *shape.holes]:
-                        ring = onp.concatenate([ring, ring[:1]])
-                        sheet.line(moved(_in_axes(volume, onp.column_stack([ring, onp.zeros(len(ring))]))), lw=_THIN)
-                else:  # Standing on it: both faces' outlines, seen from above
+                        sheet.line(flat(onp.concatenate([ring, ring[:1]])))
+                else:  # Standing on it: both faces' outlines, seen from above; filled, but those used later
+                    if volume.group not in later:
+                        _fill_rings(sheet, areas[id(volume)], color, 5, shift)
                     for face in _faces(volume):
-                        sheet.line(moved(face), lw=_THIN, ls=(0, (4, 2)) if volume.group in later else "-")
+                        sheet.line(moved(face), ls=_HIDDEN if volume.group in later else "-")
             for volume in plates:
                 faces = onp.concatenate([moved(face) for face in _faces(volume)])
                 c = faces.mean(axis=0)
@@ -2188,7 +2716,7 @@ class BoardPlan:
                                *[faces[:, 1].max() - d for d in (8.0, 16.0, 24.0, 32.0, 40.0, 48.0)]]
                     label = volume.name
                     if volume.group in later:  # Where it goes once the tabs are off: its plane's station, as a rib's
-                        label += f" (to join), y = {round(1e3 * float(volume._xyz[1]), 1) + 0.0:.1f} mm"
+                        label += f" (to join), y = {style.text(float(volume._xyz[1]))} {style.unit}"
                         heights = [c[1] + d for d in (0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0)] + heights  # Beside it
                     if room.text([[c[0] + 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="left") is None:
                         room.text([[c[0] - 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="right")
@@ -2205,7 +2733,7 @@ class BoardPlan:
         out: list[Sheet] = []
         self.drawn = []
         tiles = _Tiles((lo[0], lo[1], hi[0], hi[1]), "BOARD PLAN AT 1:1", package, self.paper,
-                       [view(face) for v in [*plates, *ribs] for face in _faces(v)] + [view(self.outline)])
+                       [view(face) for v in [*plates, *ribs] for face in _faces(v)] + [view(self.outline)], style=u)
         for sheet, windows in tiles.sheets(draw):
             sheet.scale = sheet.title_block.scale = "1:1"
             for shift, window in windows:

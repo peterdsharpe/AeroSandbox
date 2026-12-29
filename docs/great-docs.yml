@@ -611,6 +611,7 @@ reference:
         - manufacturing.Notes
         - manufacturing.BoardPlan
         - manufacturing.DrawingPackage
+        - manufacturing.DrawingStyle
         - manufacturing.Sheet
         - manufacturing.TitleBlock
         - manufacturing.View
