@@ -616,6 +616,25 @@ def test_held_choices_are_made_where_the_solver_starts():
         opti.solve(verbose=False)
 
 
+def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
+    """Each solve checks them at its solution: with the function of the solve before, until `subject_to()`."""
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    assert hold(lambda y, z: y < z, 2 * x, x + 3, message="whether 2x is less than x + 3")
+    opti.minimize((x - 2) ** 2)
+    opti.solve(verbose=False)
+    [function] = [kept[-1] for kept in opti._evaluators.values()]
+    opti.solve(verbose=False)
+    assert [kept[-1] for kept in opti._evaluators.values()] == [function]
+    opti.subject_to(x >= 4)
+    assert not opti._evaluators
+    with pytest.warns(UserWarning, match="whether 2x is less than x \\+ 3"):
+        assert opti.solve(verbose=False)(x) == pytest.approx(4)  # Where the choice is the other one
+    assert len(opti._evaluators) == 1
+
+
 def test_set_value_of_a_variable():
     """It would only change the initial guess."""
     opti = asb.Opti()
