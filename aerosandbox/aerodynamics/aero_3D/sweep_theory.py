@@ -353,7 +353,8 @@ def _find_nearby_parts_of_lifting_lines(
         # two of 0.5.)
         total_of_weights = _shifted_exp(log_weights, shift) + _shifted_exp(log_weights_here, shift)
         is_any = total_of_weights > 0
-        mean = np.where(is_any, total / np.where(is_any, total_of_weights, 1), 0)  # From 2(2^(1/2) - 1) = 0.83 to 1 of the larger weight, or 0
+        # The mean is 2(2^(1/2) - 1) = 0.83 to 1 of the larger weight, or 0.
+        mean = np.where(is_any, total / np.where(is_any, total_of_weights, 1), 0)
         weights = np.exp(np.where(is_any, shift, 0)) * mean
         log_weights = np.where(is_any, shift + np.log(np.where(is_any, mean, 1)), -np.inf)
 
