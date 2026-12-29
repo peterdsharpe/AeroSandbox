@@ -1812,7 +1812,7 @@ def _crossflow_mode(
     for halves 1e-8 off the plane (they gave 3.7 in place of 1, and a jump, stackB29).
     """
     if side is None:
-        n_y, n_z = _yz_normals(s, wing.symmetric, halves)
+        n_y, n_z = _yz_normals(s, bool(wing.symmetric), halves)
     else:
         n_y, n_z = _yz_normals(s, False)
         n_y = side * n_y
