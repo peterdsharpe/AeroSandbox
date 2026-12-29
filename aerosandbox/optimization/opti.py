@@ -4763,7 +4763,8 @@ class OptiSol:
         >>> sol.sensitivity(x_min, normalized=True)  # 2, since the optimum scales with x_min ** 2.
         >>> sol.sensitivity(x_min, of=x)  # 1, since the optimal x is x_min.
         """
-        parameters = list(parameter) if isinstance(parameter, (list, tuple)) else [parameter]
+        is_list = isinstance(parameter, (list, tuple))
+        parameters: list[Unsolved] = list(cast(Sequence[Unsolved], parameter)) if is_list else [cast(Unsolved, parameter)]
         known = {p.symbol.node for p in self.opti._parameters}
         if not all(type(p) is Unsolved and p.node in known for p in parameters):
             raise ValueError(
@@ -4774,7 +4775,7 @@ class OptiSol:
             )
         if len({p.shape for p in parameters}) > 1:
             raise ValueError("The parameters of a list must have the same shape.")
-        shape = (len(parameters),) * isinstance(parameter, (list, tuple)) + parameters[0].shape
+        shape = (len(parameters),) * is_list + parameters[0].shape
         values = _onp.reshape([self.values[p.node] for p in parameters], shape) if normalized else None
         if of is None:
             gradients = self._parameter_sensitivities
@@ -4837,7 +4838,7 @@ class OptiSol:
         """
         problem = self._solved_problem
         expression = as_array(expression)
-        if type(expression) is not Unsolved:
+        if not isinstance(expression, Unsolved):
             raise ValueError(
                 "`expression` must be an array that the model computed from the variables or parameters, not a number."
             )
