@@ -440,8 +440,8 @@ _NOT_OBJECTS = {
 
 def test_all_classes_are_known():
     """
-    Each public class in the source code of AeroSandbox is either known to `_data_format`, or listed in
-    `_NOT_OBJECTS`. If this fails for a new class of AeroSandbox objects, `import aerosandbox` does not
+    Each public class in the source code of AeroSandbox, outside its tests, is either known to `_data_format`, or
+    listed in `_NOT_OBJECTS`. If this fails for a new class of AeroSandbox objects, `import aerosandbox` does not
     import its module: add that to `_data_format._OTHER_MODULES`.
     """
     names = []
@@ -454,8 +454,9 @@ def test_all_classes_are_known():
             else:
                 find_classes(child)
 
-    for file in Path(asb.__file__).parent.rglob("*.py"):
-        if not file.name.startswith("test_"):
+    root = Path(asb.__file__).parent
+    for file in root.rglob("*.py"):
+        if not any(part.startswith("test_") for part in file.relative_to(root).parts):  # Not the tests' own files
             find_classes(ast.parse(file.read_text(encoding="utf-8")))
 
     assert len(names) == len(set(names)), "Files identify classes by these names."

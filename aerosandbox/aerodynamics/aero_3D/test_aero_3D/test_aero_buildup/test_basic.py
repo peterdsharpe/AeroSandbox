@@ -3,6 +3,14 @@ from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _compute_chordwise_leg_loads,
+    _get_points_on_strip,
+)
+from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
+    AirfoilWithMoment,
+    AirfoilWithoutMoment,
+)
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 import casadi as cas
 import pytest
@@ -1451,6 +1459,110 @@ def test_rate_derivatives_of_a_tapered_wing():
     assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
+def level_turn(bank_deg, velocity, alpha_deg):
+    """The body rates of a steady, level turn, with the pitch angle at the angle of attack [rad/s]."""
+    rate = 9.81 * np.tand(bank_deg) / velocity
+    return dict(
+        p=-rate * np.sind(alpha_deg),
+        q=rate * np.sind(bank_deg) * np.cosd(alpha_deg),
+        r=rate * np.cosd(bank_deg) * np.cosd(alpha_deg),
+    )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [
+        asb.AeroBuildup,
+        functools.partial(asb.LiftingLine, spanwise_resolution=2),
+        functools.partial(asb.NonlinearLiftingLine, spanwise_resolution=2),
+    ],
+    ids=["AeroBuildup", "LiftingLine", "NonlinearLiftingLine"],
+)
+@pytest.mark.parametrize(
+    "rates",
+    [{}, dict(q=0.5), level_turn(45, velocity=20, alpha_deg=4)],
+    ids=["straight", "loop", "turn"],
+)
+@pytest.mark.parametrize("flap", [10, -10], ids=["cambered", "reflexed"])
+def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
+    """
+    In rotation, the power that the airplane gives the air, D V - omega . M, is that of the forces of its strips alone
+    (lift, profile drag and, in `AeroBuildup`, induced drag), each with the velocity of the air where it acts: the air
+    does no work on their pitching moments, as on a section in steady rotation (Lamb, Hydrodynamics, ch. VI). These
+    forces are those of the same airplane whose sections have no moment, and so is its power, to rounding.
+
+    This assumes the rate model of these analyses: a section meets the rotation as the flow that it gives at one
+    point (two for the angle of attack of the lifting lines), and its lift and drag don't depend on its moment. In
+    straight flight, the moments change no force, bit for bit.
+    """
+
+    def run(Airfoil):
+        airplane = make_wing_airplane(
+            aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, flap=flap
+        )
+        for xsec in airplane.parts[0].xsecs:
+            xsec.airfoil = Airfoil("naca0012")
+        analysis = Analysis(airplane, op_point)
+        return analysis, analysis.run()
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, **rates)
+    (_, with_moments), (twin, without_moments) = (
+        run(AirfoilWithMoment),
+        run(AirfoilWithoutMoment),
+    )
+    # Moments that matter: nose-down with the flap down, nose-up with the flap up (reflex)
+    assert (without_moments["Cm"] - with_moments["Cm"]) * np.sign(flap) > 0.02
+    if not rates:
+        assert np.array_equal(with_moments["F_g"], without_moments["F_g"])
+        return
+
+    rotation_g = np.array([-op_point.p, op_point.q, -op_point.r])
+
+    def power_over_airspeed(aero):  # [N]
+        return aero["D"] - rotation_g @ np.array(aero["M_g"]) / op_point.velocity
+
+    assert power_over_airspeed(with_moments) == pytest.approx(
+        power_over_airspeed(without_moments), rel=1e-9
+    )
+
+    # The power of the forces alone
+    if Analysis is asb.AeroBuildup:
+        velocity_g = np.array(
+            op_point.convert_axes(-20, 0, 0, from_axes="wind", to_axes="geometry")
+        )
+        power = 0
+        for component in without_moments["wing_aero_components"]:
+            for (force, xyz), D_induced in zip(
+                component.sectional_loads, component.sectional_D_induced
+            ):
+                velocity = velocity_g + np.cross(xyz, rotation_g)  # Of the air there
+                power += force @ velocity + D_induced * velocity_g @ velocity / 20
+    else:
+        # The force on each panel acts at its center, but that on its chordwise legs at their middles, where it is
+        # normal to the flow, and so has no power: take it out.
+        trailing_edges = [
+            _get_points_on_strip(1, front, back, twin._wake_direction)
+            for front, back in (
+                (twin.front_left_vertices, twin.back_left_vertices),
+                (twin.front_right_vertices, twin.back_right_vertices),
+            )
+        ]
+        leg_forces, _ = _compute_chordwise_leg_loads(
+            op_point=twin.op_point,
+            xyz_ref=twin.xyz_ref,
+            left_vortex_vertices=twin.left_vortex_vertices,
+            right_vortex_vertices=twin.right_vortex_vertices,
+            left_trailing_edge_vertices=trailing_edges[0],
+            right_trailing_edge_vertices=trailing_edges[1],
+            vortex_strengths=np.reshape(twin.vortex_strengths, (-1, 1)),
+        )
+        forces = twin.forces_geometry - np.concatenate(leg_forces, axis=1)
+        power = np.sum(forces * twin.freestream_velocities)
+    assert power_over_airspeed(with_moments) == pytest.approx(
+        power / op_point.velocity, rel=1e-9
+    )
+
+
 @pytest.mark.parametrize(
     "aspect_ratio, dihedral, op_point, avl",
     [
@@ -2773,7 +2885,8 @@ def test_added_velocity_of_a_rotation():
             return {
                 "CL": np.pi * np.sin(2 * alpha),
                 "CD": 0.01 + 0 * alpha,
-                "CM": -0.05,
+                # No moment: in rotation, a moment gets a force that the field does not give
+                "CM": 0 * alpha,
             }
 
     airfoil = ThinAirfoil("naca2412")
@@ -2956,6 +3069,7 @@ def test_symmetric_wing_drawn_on_either_side_with_a_tail():
 def test_wing_from_tip_to_tip_in_every_library(library, request):
     """A wing that crosses the plane of symmetry, of one airfoil: arrays of PyTorch and JAX, which a tree gives each
     cross-section its own copy of, give NumPy's results (before, they left one strip on both halves: CD +2.4%)."""
+    pytest.importorskip(library)  # Before the objects are made, so that they are its trees
     airfoil = asb.Airfoil("naca2412")
     wing = asb.Wing(
         xsecs=[

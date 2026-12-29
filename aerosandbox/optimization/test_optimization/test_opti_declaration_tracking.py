@@ -12,6 +12,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
@@ -173,3 +175,46 @@ def test_descriptions_of_declarations():
     assert all(
         entry["location"].startswith(THIS_FILE + ":") for entry in report["parameters"]
     )
+
+
+def test_constraints_by_name():
+    """A name replaces the code in every report, and gives the dual variables; one line can declare many constraints."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[1.0, 2.0])
+    p = opti.parameter(3.0)
+    requirements = {"product": x[0] * x[1] >= 1, "sum": [x[0] + x[1] >= 2.5, x >= 0.5], "fixed": p >= 1}
+    duals = opti.subject_to({name: c for name, c in requirements.items()})  # One line for all
+    opti.subject_to(x[0] <= 10, name="cap")
+    opti.minimize(np.sum(x**2))
+    assert set(duals) == {"product", "sum", "fixed"} and duals["fixed"] is None
+    assert opti.dual("sum") is duals["sum"] and len(duals["sum"]) == 2
+    assert opti.dual("cap") is not None
+
+    sol = opti.solve(verbose=False)
+    assert sol(opti.dual("product")) == pytest.approx(sol(duals["product"]))
+    report = sol.sensitivity_report()
+    names = {entry["constraint"] for entry in report["constraints"]}
+    assert names == {"product", "sum[0]", "sum[1]", "cap"}
+    assert "sum[0]" in str(report)  # The tight one
+    assert all(entry["location"].startswith(THIS_FILE + ":") for entry in report["constraints"])
+    location = opti.find_constraint_declaration(index=0, return_string=True)
+    assert "`product`" in location and get_reported_location(location)[0] == THIS_FILE
+
+    # Where the problem conflicts, and where it is violated
+    opti.subject_to(x[1] <= 0.2, name="too small")
+    assert "too small" in str(opti.explain_infeasibility())
+    with pytest.warns(UserWarning, match="failed"):
+        failed = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    assert failed.violation["constraint"] == "too small"
+
+    # A constraint without variables that does not hold, by its name
+    opti.set_value(p, 0)
+    with pytest.raises(RuntimeError, match="`fixed`"):
+        opti.solve(verbose=False)
+
+    with pytest.raises(ValueError, match="named 'cap' already"):
+        opti.subject_to(x[0] <= 20, name="cap")
+    with pytest.raises(KeyError, match="'cap'"):
+        opti.dual("no such name")
+    with pytest.raises(TypeError, match="keys"):
+        opti.subject_to({"a": x[0] >= 0}, name="b")

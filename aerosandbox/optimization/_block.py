@@ -204,11 +204,24 @@ def forget_runs():
     newest_runs.eager = True
 
 
-def count_calls(expression: cas.MX) -> int:
-    """Return how many calls of blocks (and of their derivatives) an expression has: one evaluation needs as many runs."""
-    if not _live:
+def function_of(expressions: list[cas.MX]) -> cas.Function | None:
+    """
+    Return expressions as one function, for `count_calls()` and `contain_derivatives()`, which then need not make it each:
+    that takes long for a large problem. None if there are no blocks.
+    """
+    if not _live or not expressions:
+        return None
+    return cas.Function("f", cas.symvar(cas.veccat(*expressions)), expressions)
+
+
+def count_calls(expression: cas.MX | cas.Function | None) -> int:
+    """
+    Return how many calls of blocks (and of their derivatives) an expression has: one evaluation needs as many runs. It may
+    be given as its `function_of()`.
+    """
+    f = expression if expression is None or isinstance(expression, cas.Function) else function_of([expression])
+    if f is None:  # No blocks
         return 0
-    f = cas.Function("f", cas.symvar(expression), [expression])
     ours = {hash(g) for g in f.find_functions() if hash(g) in _live}
     return sum(
         f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in ours
@@ -234,11 +247,14 @@ def is_in_optimization(inputs: list) -> bool:
     )
 
 
-def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
-    """Return for each column whether it contains a derivative of a block, such as a stability derivative."""
-    if not _live or not columns:
+def contain_derivatives(columns: list[cas.MX], steps: cas.Function | None = None) -> list[bool]:
+    """
+    Return for each column whether it contains a derivative of a block, such as a stability derivative. `steps`, if given,
+    is a `function_of()` the columns and possibly more expressions after them.
+    """
+    f = function_of(columns) if steps is None or not columns else steps
+    if f is None:  # No blocks, or no columns
         return [False] * len(columns)
-    f = cas.Function("f", cas.symvar(cas.veccat(*columns)), columns)
     is_derivative = set()
     for g in f.find_functions():
         block = _live.get(hash(g))
@@ -247,7 +263,7 @@ def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
     if not is_derivative:
         return [False] * len(columns)
     # Follow them through the steps, whose results take the places of others in the memory of the function
-    marks, results = [False] * f.sz_w(), [False] * len(columns)
+    marks, results = [False] * f.sz_w(), [False] * f.n_out()
     for k in range(f.n_instructions()):
         op, inputs, outputs = f.instruction_id(k), f.instruction_input(k), f.instruction_output(k)
         if op == cas.OP_OUTPUT:
@@ -259,7 +275,7 @@ def contain_derivatives(columns: list[cas.MX]) -> list[bool]:
         for i in outputs:
             if i >= 0:
                 marks[i] = mark
-    return results
+    return results[: len(columns)]
 
 
 def _get_block(*args, kind: type | None = None) -> "_Block":
@@ -292,6 +308,8 @@ def apply(model, inputs: list) -> cas.MX:
             return cas.vec(cas.repmat(x, 1, n)) if x.numel() == 1 < n else x
         if isinstance(x, cas.DM):
             return cas.vec(x) * cas.DM.ones(n)
+        if type(x) in (float, int, np.float64):  # (The same, in less time)
+            return cas.DM([float(x)] * n)
         return cas.DM(np.broadcast_to(np.ravel(x, "F"), n).astype(float).tolist())
 
     X = cas.horzcat(*map(column, inputs))

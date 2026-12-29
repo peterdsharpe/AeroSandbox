@@ -251,6 +251,17 @@ def test_runs_of_one_point(monkeypatch):
         assert runs.eager == (X != b"c" or call == "derivatives")  # b's values, without a Jacobian, went at c
 
 
+def test_counts_from_one_function():
+    """A solve makes one function of its problem for both counts of `_block`, with the objective as one more output."""
+    x = cas.Opti().variable(2)
+    factors = cas.MX(_get_solid_core_factor(np.adopt(x[0] * onp.linspace(0, 2, 5)), np.adopt(x[1])))
+    columns = [2 * factors, cas.jacobian(factors, x)[:, 0]]
+    steps = _block.function_of([*columns, cas.sum1(factors)])
+    assert _block.count_calls(steps) == _block.count_calls(cas.veccat(*columns, cas.sum1(factors))) >= 2
+    assert _block.contain_derivatives(columns, steps) == _block.contain_derivatives(columns) == [False, True]
+    assert _block.contain_derivatives([], steps) == [] and _block.count_calls(None) == 0
+
+
 def test_is_in_optimization():
     """Only inputs with symbols of an `Opti` become blocks: not numbers, nor the user's own graphs."""
     assert _block.is_in_optimization([cas.Opti().variable() * 2, 1.0])

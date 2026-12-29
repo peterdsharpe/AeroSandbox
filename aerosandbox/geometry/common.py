@@ -30,7 +30,7 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
     shape = (3,) if name.startswith("xyz") else ()
     values = [getattr(xsec, name) for xsec in xsecs]
     for i, value in enumerate(values):
-        if np.shape(value) != shape:
+        if (value.shape if type(value) is np.ndarray else np.shape(value)) != shape:
             raise ValueError(
                 f"`xsecs[{i}].{name}` has the shape {np.shape(value)}, but it must be {'a vector of 3 numbers' if shape else 'a number'}. "
                 "For several sizes, such as a batch of angles in a `Frame`, run a function of one airplane with "

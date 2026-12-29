@@ -675,6 +675,30 @@ def test_joint_is_smooth():
         assert float(slope) == pytest.approx(expected, rel=1e-4)
 
 
+def test_closeness_to_both_sides_at_once():
+    """
+    `_get_closeness()` measures the sections of both sides of a symmetric wing in one array: bit for bit what each side
+    gives on its own, combined by `_combine()`, for a fin's root near the wing's root and for a place on one side only.
+    """
+    from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _get_closeness, _get_sections
+    from aerosandbox.aerodynamics.aero_3D.sweep_theory import _combine
+
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=asb.Airfoil("naca0012")),
+            asb.WingXSec(xyz_le=[0.1, 1, 0.05], chord=0.8, airfoil=asb.Airfoil("naca0012")),
+            asb.WingXSec(xyz_le=[0.3, 2, 0.2], chord=0.5, airfoil=asb.Airfoil("naca0012")),
+        ],
+    )
+    groups = [_get_sections(wing, (side,)) for side in (1, -1)]
+    for place in [(0.3, 0.003, 0.04, 0.7), (0.15, 1.2, 0.11, 0.6)]:
+        for compare_chords in (True, False):
+            expected = _combine(_get_closeness(place, group, compare_chords) for group in groups)
+            assert _get_closeness(place, groups, compare_chords) == expected
+            assert 0 < expected < 1
+
+
 def test_joint_is_smooth_where_it_passes_the_end_of_a_section():
     """
     The same, where the winglet's chord overlaps the tip's by only 5% of it, and its root passes the tip along the span:
