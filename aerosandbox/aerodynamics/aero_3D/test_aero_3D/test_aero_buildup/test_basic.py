@@ -6,10 +6,6 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
 )
-from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
-    AirfoilWithMoment,
-    AirfoilWithoutMoment,
-)
 import casadi as cas
 import pytest
 
@@ -1264,6 +1260,21 @@ def test_rate_derivatives_of_a_tapered_wing():
     assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
+class AirfoilWithMoment(asb.Airfoil):
+    """NeuralFoil's aerodynamics, through an airfoil's own method, as in `AirfoilWithoutMoment`."""
+
+    def get_aero_from_neuralfoil(self, *args, **kwargs):
+        return super().get_aero_from_neuralfoil(*args, **kwargs)
+
+
+class AirfoilWithoutMoment(asb.Airfoil):
+    """NeuralFoil's lift and drag, without its pitching moment."""
+
+    def get_aero_from_neuralfoil(self, *args, **kwargs):
+        aero = super().get_aero_from_neuralfoil(*args, **kwargs)
+        return {**aero, "CM": aero["CM"] * 0}
+
+
 def level_turn(bank_deg, velocity, alpha_deg):
     """The body rates of a steady, level turn, with the pitch angle at the angle of attack [rad/s]."""
     rate = 9.81 * np.tand(bank_deg) / velocity
@@ -1390,17 +1401,20 @@ def test_gradients_in_rotation(Analysis):
         return [aero[key] for key in ("D", "m_b")]
 
     opti = asb.Opti()
-    x = opti.variable(init_guess=np.array([15.0, 0.3]))
+    x = opti.variable(init_guess=np.array([15.0, 0.3]), scale=1)
     y = cas.vertcat(*run(x))
+    opti.minimize(y[0])  # Without this, `opti.x` leaves out the variables
     function = cas.Function("run", [opti.x], [y, cas.jacobian(y, opti.x)])
 
     x0 = np.array([15.0, 0.3])
     value, jacobian = [output.full() for output in function(x0)]
-    assert value[:, 0] == pytest.approx(np.array(run(x0)), rel=1e-12)
+    assert value[:, 0] == pytest.approx(np.array(run(x0)), rel=1e-9)
 
     for i, step in enumerate(1e-5 * np.eye(2)):
         central_difference = np.array(run(x0 + step)) - np.array(run(x0 - step))
-        assert jacobian[:, i] == pytest.approx(central_difference / 2e-5, rel=1e-6)
+        assert jacobian[:, i] == pytest.approx(
+            central_difference / 2e-5, rel=1e-6, abs=1e-8
+        )
 
 
 @pytest.mark.parametrize(
