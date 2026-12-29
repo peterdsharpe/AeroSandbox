@@ -575,6 +575,27 @@ def test_wing_plan_table_and_ordinates_from_one_origin():
     package.close()
 
 
+def test_plan_and_section_show_the_spars_at_a_hinge():
+    """With spars at the aileron's hinge, the section view cuts both, each as thick as its sheet across its height
+    (the front spar leaning 30 degrees), and the plan draws a line along each."""
+    lines = []
+    for spar in (None, BALSA):
+        airplane = structured_glider()
+        structure = airplane.parts[0].parts[0]
+        structure.items[-1] = mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=spar)
+        package = mfg.DrawingPackage(airplane, name="Glider")
+        section, plan = mfg.SectionView("Wing", 0.25), mfg.WingPlan("Wing")
+        package.add(section)
+        lines.append(sum(len(sheet.ax.lines) for sheet in package.add(plan)))
+        package.close()
+    pieces = sorted(getattr(section.cuts["hinge_spar"], "geoms", [section.cuts["hinge_spar"]]), key=lambda p: p.centroid.x)
+    assert len(pieces) == 2
+    for piece, lean in zip(pieces, (0.0, 30.0)):
+        _, v0, _, v1 = piece.bounds
+        assert piece.area == pytest.approx(BALSA.thickness * (v1 - v0) / onp.cos(onp.radians(lean)), rel=0.05)
+    assert lines[1] == lines[0] + 2
+
+
 def test_section_view_thickness_is_the_airfoil_s(drawn):
     found = {d.name: d.value for d in drawn["sources"]["section"].dimensions}
     wing = next(w for w in drawn["airplane"].parts if getattr(w, "name", None) == "Wing")

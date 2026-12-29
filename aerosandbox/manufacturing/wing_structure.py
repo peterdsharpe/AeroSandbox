@@ -20,7 +20,9 @@ How the parts fit (in each section's plane, (u, v): u along the chord from the l
 - the leading- and trailing-edge stock lie inside the covers, as far forward (aft) as they fit, centered between the
   covers; the ribs end at their faces;
 - a control surface's split cuts the ribs at its hinge point, on the hinge's side, leaving the gap there and a bevel
-  that opens to the other side; its parts form a `Group` of its name.
+  that opens to the other side; its parts form a `Group` of its name. With a `spar`, a sheet stands on each side of
+  the gap, between the covers' insides: the wing's false spar, its aft face at the hinge point, and the surface's
+  front spar, its front face on the bevel; the ribs end at their faces.
 """
 
 from __future__ import annotations
@@ -55,9 +57,9 @@ _PLANK_ALLOWANCE = 2e-3  # [m] Planks of a cover are this much narrower than the
 # Groups of parts that are meant to touch (glue lines), for the checks of interference
 TOUCHING = (
     ("rib", "spar_cap"), ("rib", "skin"), ("rib", "film"), ("rib", "shear_web"), ("rib", "leading_edge"),
-    ("rib", "trailing_edge"), ("rib", "spar"), ("spar_cap", "shear_web"), ("spar_cap", "skin"), ("spar_cap", "film"),
-    ("skin", "film"), ("skin", "leading_edge"), ("skin", "trailing_edge"), ("film", "leading_edge"),
-    ("film", "trailing_edge"),
+    ("rib", "trailing_edge"), ("rib", "spar"), ("rib", "hinge_spar"), ("spar_cap", "shear_web"), ("spar_cap", "skin"),
+    ("spar_cap", "film"), ("skin", "film"), ("skin", "leading_edge"), ("skin", "trailing_edge"), ("skin", "hinge_spar"),
+    ("film", "leading_edge"), ("film", "trailing_edge"), ("film", "hinge_spar"),
 )  # fmt: skip
 
 
@@ -317,6 +319,16 @@ class ControlSurfaceSplit(AeroSandboxObject):
     its ends are split too; films are not (a film may be the hinge). The fixed part of a rib ends square to the chord at
     the hinge point, on the wing's surface; the moving part starts `gap` aft of it.
 
+    With a `spar`, a sheet closes each side of the gap, between the covers' insides (its height follows them at each
+    face): on the wing's side a false spar ("Aileron false spar 2", in the group "false spars"), square to the chord, its
+    aft face at the hinge point; on the surface's side its front spar ("Aileron front spar 2", in the surface's group),
+    its front face where the moving ribs started, leaning with the bevel. Each is a `FormedSheet` per bay of the wing,
+    its grain along the span, its ends in the bay's end planes, as the edge stock's are; in a plane at an angle to it
+    (sweep, a twisted bay), its faces are its thickness / cos apart, so that it is as thick as its stock. The ribs end
+    at the spar's face where it lies between their faces, so they are shorter by its thickness. A spar longer or wider
+    than its stock's sheets comes in pieces along the span, as a shear web does ("... piece 1"). Their kind is
+    "hinge_spar".
+
     Parameters
     ----------
     name : str
@@ -328,15 +340,23 @@ class ControlSurfaceSplit(AeroSandboxObject):
         The moving part's front face leans aft by this angle [degrees] from the hinge's side, so that it can turn.
     hinge : str
         "upper" or "lower": the surface that the hinge lies on.
+    spar : Stock | None
+        A sheet for the spars at the hinge, on both sides of the gap; None (the default): none, the ribs' ends open.
     """
 
-    def __init__(self, name: str, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: str = "lower"):
+    spar = None  # Also for a `ControlSurfaceSplit` saved before it could be given
+
+    def __init__(
+        self, name: str, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: str = "lower", spar: "Stock | None" = None
+    ):
         if hinge not in ("upper", "lower"):
             raise ValueError(f'`hinge` must be "upper" or "lower", not {hinge!r}.')
         self.name = name
         self.gap = gap
         self.bevel_deg = bevel_deg
         self.hinge = hinge
+        if spar is not None:
+            self.spar = spar
 
 
 ##### Plane geometry
@@ -663,36 +683,59 @@ def _planks(sections: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tup
     return list(zip(found[:-1], found[1:]))
 
 
-def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", grain_deg: float) -> list[tuple]:
+def _web_pieces(sections: onp.ndarray, normals: onp.ndarray, stock: "Stock", grain_deg: float, faces=None) -> list[tuple]:
     """
     A web's piece between two stations (2, 2, 3), with its end planes' normals (2, 3), cut along the span into pieces
     by the planks' rule (`_planks()`): as few as fit across the grain in the stock's sheets, and as even as they go,
     here equal in span, their number in closed form: ceil(edges / (limit - ends)), with the bay's edges and ends
     across the grain and the sheet's usable width `limit`, so a sheet only just wider across the grain than the ends
     (a 12 mm sheet at 45 degrees) gives many narrow pieces, but never more than that; one piece, the whole, if even its
-    ends are wider than that (the cut files say so). Each piece's (sections, normals), its ends between the given ones on the piece's ruled surface,
-    and in planes between theirs, which its neighbor shares.
+    ends are wider than that (the cut files say so). So too along the grain, in the sheet's usable length (a spar at
+    a hinge, its grain along the span). Each piece's (sections, normals, faces), its ends between the given ones on
+    the piece's ruled surface (and its `faces` (2, 2, 2, 3), if given, else None), and in planes between theirs, which
+    its neighbor shares.
     """
     from aerosandbox.geometry.part_shapes import FormedSheet
-
-    limit = _sheet_width(stock)
 
     def cut(m: int) -> list[tuple]:
         s = onp.linspace(0, 1, m + 1)[:, None, None]
         ends = (1 - s) * sections[0] + s * sections[1]
         planes = (1 - s[:, 0]) * normals[0] + s[:, 0] * normals[1]
         planes /= onp.linalg.norm(planes, axis=1, keepdims=True)
-        return [(ends[k : k + 2], planes[k : k + 2]) for k in range(m)]
+        sides = None if faces is None else (1 - s[:, None]) * faces[:, 0] + s[:, None] * faces[:, 1]  # (m + 1, 2, 2, 3)
+        return [(ends[k : k + 2], planes[k : k + 2], None if sides is None else sides[k : k + 2].transpose(1, 0, 2, 3))
+                for k in range(m)]  # fmt: skip
 
-    # Across the grain, in its flat pattern (station, point): each end's extent, its height's, and each edge's along the
-    # span; a piece of 1 / m of the span is at most ends + edges / m wide
+    # Across (and along) the grain, in its flat pattern (station, point): each end's extent, its height's, and each
+    # edge's along the span; a piece of 1 / m of the span is at most ends + edges / m wide (long)
     flat = FormedSheet(sections, 1.0)._unrolled().reshape(2, 2, 2)
     across = _across_grain(flat, 0, grain_deg)
-    ends = float(onp.max(onp.abs((flat[:, 1] - flat[:, 0]) @ across)))
-    edges = float(onp.max(onp.abs((flat[1] - flat[0]) @ across)))
-    if limit is None or ends >= limit:  # No piece fits: one, which the cut files say is too wide
-        return cut(1)
-    return cut(max(1, int(onp.ceil(edges / (limit - ends)))))
+    size = stock.sold_as
+    count = 1
+    if isinstance(size, (tuple, list)) and len(size) == 2:
+        along = onp.array([across[1], -across[0]])
+        for direction, limit in ((across, float(size[1]) - _PLANK_ALLOWANCE), (along, float(size[0]) - _PLANK_ALLOWANCE)):
+            ends = float(onp.max(onp.abs((flat[:, 1] - flat[:, 0]) @ direction)))
+            edges = float(onp.max(onp.abs((flat[1] - flat[0]) @ direction)))
+            if ends < limit:  # Else no piece fits: one, which the cut files say is too wide (long)
+                count = max(count, int(onp.ceil(edges / (limit - ends))))
+    return cut(count)
+
+
+def _between(meshes, origin, normal, half: float) -> onp.ndarray:
+    """The points (m, 3) of meshes ((points, faces), ...) within `half` of the plane (origin, unit normal): their
+    vertices there, and where their edges cross the planes `half` to each side of it."""
+    found = []
+    for points, faces in meshes:
+        d = (points - origin) @ normal
+        edges = onp.unique(onp.sort(onp.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0)
+        a, b = edges[:, 0], edges[:, 1]
+        found.append(points[onp.abs(d) <= half])
+        for level in (-half, half):  # Where its edges cross the rib's faces
+            crossing = (d[a] - level) * (d[b] - level) < 0
+            s = (level - d[a][crossing]) / (d[b][crossing] - d[a][crossing])
+            found.append(points[a[crossing]] + s[:, None] * (points[b[crossing]] - points[a[crossing]]))
+    return onp.concatenate(found)
 
 
 def _signed_area(points: onp.ndarray) -> float:
@@ -944,6 +987,7 @@ class _Build:
         self._webs(groups)
         self._sheets(groups, moving)
         self._edge_stock(groups, moving)
+        self._hinge_spars(groups, moving)
         self._ribs(groups, moving)
         out = [Group(name=name, parts=parts) for name, parts in groups.items() if parts]
         return out + [Group(name=name, parts=parts) for name, parts in moving.items() if parts]
@@ -1127,7 +1171,7 @@ class _Build:
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 pieces = _web_pieces(onp.array(sections), onp.array(normals), web.stock, web.grain_deg)
-                for p, (piece, ends) in enumerate(pieces):
+                for p, (piece, ends, _) in enumerate(pieces):
                     shape = FormedSheet(piece, _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=ends)
                     self._web_shapes.append(shape)
                     name = f"shear web {w + 1}.{j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else "")
@@ -1250,6 +1294,81 @@ class _Build:
                     self._stock_shapes.setdefault(id(item), []).append(shape)
                     (moving[found[0].name] if found else groups.setdefault(name + " stock", [])).append(volume)
 
+    def _hinge_spars(self, groups, moving):
+        """Each split's spars at its hinge (`ControlSurfaceSplit`), one per bay of each of its panels, in pieces that fit
+        their sheets (`_web_pieces()`)."""
+        from aerosandbox.geometry.part_shapes import FormedSheet
+
+        bays = self._bays()
+        for split, panels in zip(self.splits, self.hinges):
+            spar = split.spar
+            if spar is None:
+                continue
+            for a, b, hinge in panels:
+                j = int(onp.argmin(onp.abs(bays - a)))  # Its bay's number, as its skins' and edge stock's
+                stations = [self.station(f) for f in (a, b)]
+                normals = onp.array([st.normal for st in stations])
+                for moves, name in ((False, "false spar"), (True, "front spar")):
+                    faces = self._spar_faces(stations, split, hinge, moves, _size(spar, "thickness"))
+                    pieces = _web_pieces(faces.mean(axis=0), normals, spar, 0.0, faces)
+                    for p, (piece, ends, sides) in enumerate(pieces):
+                        shape = FormedSheet(piece, _size(spar, "thickness"), normals=ends, faces=sides)
+                        self._stock_shapes.setdefault((id(split), moves), []).append(shape)
+                        volume = self.Volume(
+                            name=f"{split.name} {name} {j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else ""),
+                            shape=shape, stock=spar, group="hinge_spar",
+                        )  # fmt: skip
+                        (moving[split.name] if moves else groups.setdefault("false spars", [])).append(volume)
+
+    def _spar_faces(self, stations, split: ControlSurfaceSplit, hinge: float, moves: bool, t: float) -> onp.ndarray:
+        """
+        The faces (front, aft) of a split's spar over a bay, at its two stations, each from the covers' inside on the
+        lower side to the upper's (2, 2, 2, 3): the false spar's (not `moves`) aft face square to the chord at the hinge
+        point, the front spar's front face on the line where the moving ribs start (`gap` aft of it, leaning by the
+        bevel). Its other face lies parallel, the sheet's thickness t from it normal to the sheet: in the station's plane,
+        t / |m . n| from it, with m the face's normal in the plane and n the sheet's (as `FormedSheet` offsets its
+        faces); as n depends on the faces, a fixed point, settled to `_SLICE_TOLERANCE`.
+        """
+        import shapely
+
+        lean = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1) if moves else 0.0
+        lines = []  # Per station: the face on the gap, as (its u at the hinge's height, that height)
+        for st in stations:
+            point, xc = st.side(split.hinge)
+            u_h, v_h = float(onp.interp(hinge, xc, point[:, 0])), float(onp.interp(hinge, xc, point[:, 1]))
+            lines.append((u_h + split.gap if moves else u_h, v_h))
+        m = onp.array([1.0, -lean]) / onp.hypot(1.0, lean)  # Aft, normal to the faces in the plane
+
+        def face(st, u, v_h):
+            inner = self.inner_polygon(st)
+            v = onp.array([inner.bounds[1] - st.chord, inner.bounds[3] + st.chord])
+            found = shapely.get_coordinates(inner.intersection(shapely.LineString(onp.column_stack([u + lean * (v - v_h), v]))))
+            if len(found) < 2:
+                raise ValueError(f"The spar at the hinge of '{split.name}' does not fit in the section at {st.span_fraction}.")
+            return st.to_3d(found[[onp.argmin(found[:, 1]), onp.argmax(found[:, 1])]])
+
+        apart = [t * onp.hypot(1.0, lean)] * 2  # Along u, at the hinge's height, as if the plane cut it square
+        faces = None
+        for _ in range(_SLICE_ROUNDS):
+            new = []
+            for st, (u, v_h), d in zip(stations, lines, apart):
+                on_gap = face(st, u, v_h)
+                other = face(st, u - d if not moves else u + d, v_h)
+                new.append((other, on_gap) if not moves else (on_gap, other))  # (front, aft)
+            new = onp.array(new).transpose(1, 0, 2, 3)  # (face, station, point, xyz)
+            if faces is not None and onp.max(onp.linalg.norm(new - faces, axis=-1)) <= _SLICE_TOLERANCE:
+                return new
+            faces = new
+            middle = faces.mean(axis=0)  # The mid-surface, as `FormedSheet` offsets it: n from its edge and rulings
+            ruling = (middle[1] - middle[0]).mean(axis=0)
+            for k, st in enumerate(stations):
+                n = onp.cross(middle[k, 1] - middle[k, 0], ruling)
+                apart[k] = t / abs(st.direction_3d(m) @ n / onp.linalg.norm(n)) * onp.hypot(1.0, lean)
+        raise RuntimeError(
+            f"The spar at the hinge of '{split.name}' on '{self.wing.name}' did not settle to {_SLICE_TOLERANCE:g} m in "
+            f"{_SLICE_ROUNDS} rounds of fitting its faces to its thickness."
+        )
+
     def _fit(self, st, width, height, forward: bool, slices=None) -> onp.ndarray:
         """
         The center (u, v) of a rectangle as far forward (or aft) as it fits inside the covers, centered between them; or
@@ -1357,7 +1476,8 @@ class _Build:
                 pieces = [("", p, False) for p in _pieces(body)]
                 found = self._split_at(f)
                 if found is not None:
-                    pieces = [x for _, p, _ in pieces for x in self._hinge_cut(st, p, *found)]
+                    spars = [inside((id(found[0]), moves)) for moves in (False, True)]
+                    pieces = [x for _, p, _ in pieces for x in self._hinge_cut(st, p, *found, spars)]
                 pieces.sort(key=lambda x: x[1].centroid.x)
                 fixed = [p for p in pieces if not p[2]]
                 for k, (label, piece, moves) in enumerate(pieces):
@@ -1381,18 +1501,7 @@ class _Build:
             meshes = [shape._piece_mesh(*piece, outline=outline) for piece in shape._pieces()]
         else:
             meshes = [shape.mesh()]
-        half = thickness / 2
-        found = []
-        for points, faces in meshes:
-            d = (points - st.origin) @ st.normal
-            edges = onp.unique(onp.sort(onp.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0)
-            a, b = edges[:, 0], edges[:, 1]
-            found.append(points[onp.abs(d) <= half])
-            for level in (-half, half):  # Where its edges cross the rib's faces
-                crossing = (d[a] - level) * (d[b] - level) < 0
-                s = (level - d[a][crossing]) / (d[b][crossing] - d[a][crossing])
-                found.append(points[a[crossing]] + s[:, None] * (points[b[crossing]] - points[a[crossing]]))
-        return st.to_plane(onp.concatenate(found))
+        return st.to_plane(_between(meshes, st.origin, st.normal, thickness / 2))
 
     def _web_slot(self, st: _Station, thickness: float):
         """
@@ -1467,16 +1576,22 @@ class _Build:
             out.append(shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, top), (u0, top)]))
         return shapely.union_all(out) if out else shapely.Polygon()
 
-    def _hinge_cut(self, st, piece, split: ControlSurfaceSplit, hinge: float):
-        """A rib's piece, cut at the hinge: [(label, piece, moves)]."""
+    def _hinge_cut(self, st, piece, split: ControlSurfaceSplit, hinge: float, spars=((), ())):
+        """
+        A rib's piece, cut at the hinge: [(label, piece, moves)]. With the split's spars (`spars`: the false spar's and
+        the front spar's points between the rib's faces, `_in_rib()`), the fixed part ends at the false spar's front
+        face and the moving part starts at the front spar's aft face, where they lie in the rib.
+        """
         import shapely
 
         point, xc = st.side(split.hinge)
         u_h = float(onp.interp(hinge, xc, point[:, 0]))
         v_h = float(onp.interp(hinge, xc, point[:, 1]))
+        slope = onp.tan(onp.radians(split.bevel_deg)) * (1 if split.hinge == "lower" else -1)
         lean = onp.tan(onp.radians(split.bevel_deg)) * _BIG
         away = _BIG if split.hinge == "lower" else -_BIG
-        u0 = u_h + split.gap
+        u0 = max([u_h + split.gap, *(float(onp.max(p[:, 0] - slope * (p[:, 1] - v_h))) for p in spars[1])])
+        u_h = min([u_h, *(float(onp.min(p[:, 0])) for p in spars[0])])
         fixed = piece.intersection(shapely.box(-_BIG, -_BIG, u_h, _BIG))
         aft = shapely.Polygon([(u0, v_h - away), (u0, v_h), (u0 + lean, v_h + away), (_BIG, v_h + away), (_BIG, v_h - away)])
         aft = aft if aft.is_valid else aft.buffer(0)
@@ -1510,7 +1625,7 @@ class WingStructure(AeroSandboxObject):
     A wing's structure as parts: put it in a wing's `parts`, and its placement gives its ribs, spar caps, shear webs,
     skins, films, edge stock and spars as `Volume`s, in `Group`s ("ribs", "spar caps", ..., and one for each control
     surface's moving part), in the wing's axes; each with its `stock` and `group` ("rib", "spar_cap", "shear_web",
-    "skin", "film", "leading_edge", "trailing_edge", "spar"), so that `airplane.volumes`, `mfg.bill_of_materials()`,
+    "skin", "film", "leading_edge", "trailing_edge", "spar", "hinge_spar"), so that `airplane.volumes`, `mfg.bill_of_materials()`,
     `mfg.compare_mass()` and the CAD see them. A symmetric wing's structure has mirror images, as its other parts.
 
     Mass comes from the parts' geometry only. Groups meant to touch (glue lines) are listed in `TOUCHING`.
@@ -1518,7 +1633,8 @@ class WingStructure(AeroSandboxObject):
     How far parts may reach out of the wing's surface (`wing.signed_distance()`): ribs (cut to the covers' insides at
     both their faces) and skins and films (offset in their sections' planes; their mid-surface ending where the covers'
     insides meet at a sharp trailing edge, its square end's corners slope x t / 2 to each side of that; across a nose sharper than their offset) lie inside, to 1e-5 m. So do the shear webs,
-    whose ends lie in their ribs' mid-planes and the end planes (see `ShearWeb`). The spar caps, edge stock and spars
+    whose ends lie in their ribs' mid-planes and the end planes (see `ShearWeb`), and the spars at a hinge, whose faces
+    end on the covers' insides at their stations (see `ControlSurfaceSplit`). The spar caps, edge stock and spars
     are each a `Sweep`, straight in each bay, its ends cut by the bay's end planes (the plane of symmetry at a root where
     a symmetric wing's halves meet, the tip's, a kink's), so that none crosses the plane of symmetry. Each is placed by
     the slice that each station's plane cuts from it: its section projected along it onto the plane, stretched by

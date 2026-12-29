@@ -159,6 +159,22 @@ def test_nest_keeps_each_grain_along_the_sheets():
             assert abs(onp.angle(onp.exp(2j * angle))) / 2 < 1e-9
 
 
+def test_nest_lays_the_spars_at_a_hinge_along_the_sheets():
+    """An aileron's spars at its hinge (`ControlSurfaceSplit(spar=)`) are cut from the sheets, their grain (along the
+    span) and their length along the sheet's; 1.2 m long, each comes in two pieces that fit a 36 in sheet."""
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=asb.Airfoil("naca2412"), control_surfaces=surfaces) for y in (0, 1.2)
+    ], parts=[mfg.WingStructure(items=[mfg.Ribs([0, 0.5, 1], BALSA), mfg.ControlSurfaceSplit("Aileron", spar=BALSA)])])  # fmt: skip
+    spars = [p for s in mfg.nest(asb.Airplane(parts=[wing]).volumes, BALSA, gap=GAP) for p in s.parts if " spar " in p.name]
+    assert len(spars) == 8  # Both spars, both halves, two pieces each
+    for part in spars:
+        angle = onp.arctan2(part.grain[1], part.grain[0])
+        assert abs(onp.angle(onp.exp(2j * angle))) / 2 < 1e-9, part.name
+        on_sheet = part.shape.outline @ part.transform[:2, :2].T
+        assert onp.ptp(on_sheet[:, 0]) == pytest.approx(0.6, rel=1e-9), part.name
+
+
 def test_formed_sheet_unrolls_to_its_lengths(tmp_path):
     """On the sheet and in the DXF: the flat pattern's edges, the rulings among them, are those of the formed panel."""
     panel = _panel()

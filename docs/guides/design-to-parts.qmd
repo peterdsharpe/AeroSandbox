@@ -46,12 +46,13 @@ structure = mfg.WingStructure(name="Wing structure", items=[
     mfg.Skin(thin, chord=(0, 0.31)),  # The D-box: both sides, over the caps
     mfg.LeadingEdge(square),
     mfg.TrailingEdge(flat),  # Thin, to fit near the trailing edge
-    mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),  # At its hinge
+    mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30,  # At its hinge,
+                            spar=balsa),  # with a spar on each side of the gap
     mfg.Film(film),  # The covering, over all of it
 ])
 ```
 
-From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock. This glider still lacks two things: its aileron is loose ribs and a trailing-edge strip with no hinge spar, since `mfg` has no item for one, and its tail, fin, and pod are outer surfaces only.
+From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock. At the hinge, the ribs end on two spars of sheet: the wing's false spar, its aft face at the hinge line, and the aileron's front spar, 1 mm aft of it and leaning back by the bevel, so the aileron can turn. This glider still lacks one thing: its tail, fin, and pod are outer surfaces only.
 
 ## Size the glider, then build it from numbers {#sec-mfg-solve}
 
@@ -139,7 +140,7 @@ It checks that:
 - they lie inside the wing's skin, within the tolerance of their kind;
 - no two overlap (parts that are glued, by the kinds in `mfg.TOUCHING`, may touch);
 - each part's thickness is its stock's;
-- each rib's split lies at the aileron's hinge;
+- each rib's split, and the spars there, lie at the aileron's hinge;
 - the CAD of each wing has the model's cross-sections and volume.
 
 A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
@@ -186,7 +187,7 @@ if abs(_rib) < 0.005:
     _rib_text = "right to within 0.5%"
 ```
 
-The model's mass of the ribs is `{python} _rib_text`, and it leaves out the web, the edge stock, and the film. Correct the model, and size again: the parts tell you how good the model is. A model that also gives the wing a mass of its own counts it twice; `compare_mass()` says so in its `note`.
+The model's mass of the ribs is `{python} _rib_text`, and it leaves out the web, the edge stock, the spars at the hinge, and the film. Correct the model, and size again: the parts tell you how good the model is. A model that also gives the wing a mass of its own counts it twice; `compare_mass()` says so in its `note`.
 
 ## CAD: STEP and STL {#sec-mfg-cad}
 
@@ -223,7 +224,7 @@ for stock in {s.name: s for s in (carbon, square, flat)}.values():
 
 ```{python}
 #| label: fig-mfg-nest
-#| fig-cap: "The ribs on the first sheet of 1/16 in balsa, as `mfg.nest()` places them."
+#| fig-cap: "The ribs and the spars at the hinge on the first sheet of 1/16 in balsa, as `mfg.nest()` places them."
 #| code-fold: true
 import matplotlib.pyplot as plt
 
@@ -296,7 +297,7 @@ Drawings that are larger than the paper, such as the ribs at 1:1, are tiled acro
 
 ```{python}
 #| label: fig-mfg-plan
-#| fig-cap: "The plan of one half of the wing: the ribs with their numbers and stations, the spar cap's and edge stock's center lines, and the aileron's hinge."
+#| fig-cap: "The plan of one half of the wing: the ribs with their numbers and stations, the spar cap's and edge stock's center lines, the spars at the aileron's hinge, and the hinge line."
 #| code-fold: true
 drawn["WingPlan"][0].fig
 ```

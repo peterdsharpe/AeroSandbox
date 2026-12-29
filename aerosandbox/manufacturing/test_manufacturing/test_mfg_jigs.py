@@ -217,6 +217,38 @@ def test_jigs_cradles_go_between_ribs():
     assert [v.name for v in jigs.airplane.volumes[::2]] == ["cradle 1", "rail 1.1", "rail 2.1"]
 
 
+def test_jigs_stay_clear_of_the_spars_at_a_hinge():
+    """Cradles under an aileron with spars at its hinge (`ControlSurfaceSplit(spar=)`), uncovered, the rails under its
+    ribs' tabs (one behind the hinge) and a gauge beside a rib there don't meet the spars: they touch at most, by float32
+    rounding. (Untwisted and untapered, with dihedral: where the wing twists or tapers, a cradle's faces, cut to its
+    mid-plane's section, reach into the wing's surface, and so into the spars too.)"""
+    pytest.importorskip("manifold3d")
+    from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
+
+    foil = asb.Airfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+        asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.2, airfoil=foil,
+                     control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
+        asb.WingXSec(xyz_le=[0, 0.5, 0], chord=0.2, airfoil=foil),
+    ], parts=[mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 6), BALSA, tabs=mfg.JigTabs(DATUM, x_over_c=(0.4, 0.8))), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=BALSA),
+    ])])  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.7, 0.9], gauges_at=[0.8])
+    spars = [v for v in airplane.volumes if v.group == "hinge_spar"]
+    assert {v.name for v in spars} == {"Aileron false spar 2", "Aileron front spar 2"}
+    plates = jigs.airplane.volumes
+    assert {v.group for v in plates} == {"cradle", "rail", "incidence_gauge"}
+    for plate in plates:
+        for spar in spars:
+            (p, f), (q, g) = plate.mesh(), spar.mesh()
+            shift = (onp.minimum(p.max(axis=0), q.max(axis=0)) + onp.maximum(p.min(axis=0), q.min(axis=0))) / 2
+            volume, area = _volume_and_area(_manifold(p, f, shift) ^ _manifold(q, g, shift))  # [mm^3], [mm^2]
+            assert volume == 0 or 2 * volume / area < 1e-4, (plate.name, spar.name)
+
+
 def test_jigs_rail_pockets_meet_the_tabs():
     fit = 0.15e-3
     airplane = asb.Airplane(parts=[_ribbed()])

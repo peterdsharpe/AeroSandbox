@@ -185,6 +185,111 @@ def test_structure_aileron_splits_at_its_hinge_over_its_sections():
     }
 
 
+def _crossing(line, origin, normal):
+    """Where a straight line (2, 3) crosses a plane."""
+    s = (origin - line[0]) @ normal / ((line[1] - line[0]) @ normal)
+    return line[0] + s * (line[1] - line[0])
+
+
+def test_structure_hinge_spars_close_the_ribs_ends_at_the_gap():
+    """
+    With `spar=`, the aileron's swept, tapered panel gets a false spar and the aileron a front spar: the false spar's
+    aft face square to the chord at the hinge point, the front spar's front face 1 mm aft of it, leaning 30 degrees (the
+    gap and the bevel kept), at both ends; each face from the covers' inside on the lower side to the upper's; the
+    faces the stock's thickness apart normal to them (t / cos in the planes, where the hinge line is swept); and each
+    rib ending on a spar's face where it lies in the rib, to 1e-9 m.
+    """
+    gap, hinge, bevel = 1e-3, 0.7, 30.0
+    t, t_rib = _size(BALSA, "thickness"), _size(BALSA, "thickness")
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
+    stations = [0.1, 0.4, 0.7, 0.9]
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(stations, BALSA), mfg.Skin(THIN), mfg.TrailingEdge(SQUARE),
+        mfg.ControlSurfaceSplit("Aileron", gap=gap, bevel_deg=bevel, hinge="lower", spar=BALSA),
+    ])  # fmt: skip
+    wing = asb.Wing(name="Wing", symmetric=True, parts=[structure], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=HEXAGON),
+        asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.2, airfoil=HEXAGON, control_surfaces=surfaces),
+        asb.WingXSec(xyz_le=[0.04, 0.5, 0], chord=0.15, airfoil=HEXAGON),
+    ])  # fmt: skip
+    groups = {g.name: g.parts for g in structure._parts_in(wing)}
+    build = _Build(structure, wing)
+    f0, f1 = build.xsec_fractions[1], build.xsec_fractions[2]
+    assert [v.name for v in groups["false spars"]] == ["Aileron false spar 2"]
+    front = [v for v in groups["Aileron"] if v.group == "hinge_spar"]
+    assert [v.name for v in front] == ["Aileron front spar 2"]
+    lean = onp.tan(onp.radians(bevel))
+    ribs = {v.name: v.shape.outline for parts in groups.values() for v in parts if v.group == "rib"}
+    swept = False
+    for spar, moves in ((groups["false spars"][0], False), (front[0], True)):
+        assert spar.stock is BALSA and spar.shape.thickness == t
+        faces = spar.shape._sides()  # (front, aft), station, (lower, upper), xyz
+        # Not twisted: each face is planar, the other the thickness from it
+        a, b, c = faces[0, 0, 0], faces[0, 0, 1], faces[0, 1, 0]
+        n = onp.cross(b - a, c - a)
+        n /= onp.linalg.norm(n)
+        assert onp.max(onp.abs((faces[0].reshape(-1, 3) - a) @ n)) < 1e-12
+        assert onp.abs((faces[1].reshape(-1, 3) - a) @ n) == pytest.approx([t] * 4, abs=1e-12)
+        for k, f in enumerate((f0, f1)):
+            st = build.station(f)
+            uv = st.to_plane(faces[:, k])  # (face, point, (u, v))
+            lower, xc = st.side("lower")
+            u_h, v_h = onp.interp(hinge, xc, lower[:, 0]), onp.interp(hinge, xc, lower[:, 1])
+            on_gap = uv[0] if moves else uv[1]
+            assert on_gap[:, 0] - (lean if moves else 0.0) * (on_gap[:, 1] - v_h) == pytest.approx([u_h + gap * moves] * 2, abs=1e-12)
+            inner = build.inner_polygon(st)
+            assert onp.max(shapely.distance(shapely.points(uv.reshape(-1, 2)), inner.exterior)) < 1e-12
+            apart = abs(uv[1, 0, 0] - uv[0, 0, 0]) / onp.hypot(1, lean * moves)  # In the plane, normal to the faces
+            swept |= apart > t * (1 + 1e-6)
+        # Each rib in the panel ends on the spar's face, where it crosses the rib's faces (on its lower or upper edge)
+        for r, f in enumerate(stations):
+            if not f0 <= f <= f1:
+                continue
+            st = build.station(f)
+            lower, xc = st.side("lower")
+            v_h = onp.interp(hinge, xc, lower[:, 1])
+            face = faces[1] if moves else faces[0]  # Its face on the rib: (station, (lower, upper), xyz)
+            points = st.to_plane(onp.array([_crossing(face[:, i], st.origin + s * t_rib / 2 * st.normal, st.normal)
+                                            for i in (0, 1) for s in (-1, 1)]))  # fmt: skip
+            outline = ribs[f"Aileron rib {r + 1}" if moves else f"rib {r + 1}"]
+            if moves:
+                line = lambda p: p[:, 0] - lean * (p[:, 1] - v_h)
+                assert onp.min(line(outline)) == pytest.approx(onp.max(line(points)), abs=1e-9)
+            else:
+                assert onp.max(outline[:, 0]) == pytest.approx(onp.min(points[:, 0]), abs=1e-9)
+    assert swept  # The fit of the faces to the thickness was needed
+
+
+@pytest.mark.parametrize("span", [0.5, 1.0])
+def test_structure_hinge_spars_weigh_their_stock_and_fit_its_sheets(span):
+    """
+    On the uncovered hexagon, 0.25 (c - u) deep aft of 60% of the chord, a spar is as deep as that at its mid-surface:
+    the false spar's, t / 2 ahead of the hinge point, and the front spar's, gap + t / 2 aft of it (no bevel). Each weighs
+    its stock's density x t x its depth x its length, which `mfg.compare_mass()` sets beside a model's; one longer than
+    its sheet (36 in, less 2 mm) comes in even pieces along the span.
+    """
+    gap, hinge, chord = 1e-3, 0.75, 0.2
+    t = _size(BALSA, "thickness")
+    wing = _wing(span=span, surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)])
+    wing.parts = [mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.ControlSurfaceSplit("Aileron", gap=gap, spar=BALSA),
+    ])]  # fmt: skip
+    airplane = asb.Airplane(parts=[wing])
+    depth = lambda u: 0.25 * (chord - u)
+    u_h = hinge * chord
+    expected = 2 * BALSA.density * t * span * (depth(u_h - t / 2) + depth(u_h + gap + t / 2))  # Both halves
+    assert mfg.bill_of_materials(airplane).mass_by_group()["hinge_spar"] == pytest.approx(expected, rel=1e-12)
+    row = next(r for r in mfg.compare_mass(airplane, {"hinge_spar": expected}) if r["group"] == "hinge_spar")
+    assert row["within tolerance"] and abs(row["difference"]) < 1e-12
+    spars = [v for v in airplane.volumes[::2] if v.group == "hinge_spar"]
+    pieces = [""] if span < 0.9 else [" piece 1", " piece 2"]
+    assert [v.name for v in spars] == [f"Aileron {kind} spar 1{p}" for kind in ("false", "front") for p in pieces]
+    for v in spars:
+        flat = v.shape.flat.outline
+        assert onp.ptp(flat[:, 0]) == pytest.approx(span / len(pieces), rel=1e-12)  # Along its grain
+        assert onp.ptp(flat[:, 0]) <= 36 * 0.0254 - 2e-3  # The sheet as sold, less 1 mm at each end
+
+
 def test_structure_swept_cap_weighs_one_over_cos_sweep():
     def cap_mass(sweep_deg):
         wing = _wing(sweep_deg=sweep_deg)
