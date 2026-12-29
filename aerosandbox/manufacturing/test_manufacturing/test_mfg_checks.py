@@ -463,28 +463,74 @@ def _with_hinge_spars(**split):
     ]  # fmt: skip
 
 
+def _v_tail(case: str) -> asb.Airplane:
+    """
+    A symmetric V-tail, its root on the plane of symmetry, at 35 or 37 degrees to the skin: "ruddervator", with a 0.3 c
+    D-box, a ruddervator that hinges on its upper side, and spars at the hinge; "cap under the film", twisted -1
+    degree, its cap and web under the film only (no D-box).
+    """
+    if case == "ruddervator":
+        foil, dihedral, twist, chords, surfaces = asb.Airfoil("naca0012"), 35, 0.0, (0.16, 0.11), [asb.ControlSurface("Ruddervator", symmetric=False, hinge_point=0.7)]
+        items = [mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Skin(THIN, chord=(0, 0.3)), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
+                 mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Ruddervator", gap=1e-3, bevel_deg=20, hinge="upper", spar=BALSA)]  # fmt: skip
+    else:
+        foil, dihedral, twist, chords, surfaces = asb.Airfoil("naca0010"), 37, -1.0, (0.15, 0.09), []
+        items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, layers=[mfg.Layer(CARBON)]), mfg.ShearWeb(BALSA),
+                 mfg.Film(FILM)]  # fmt: skip
+    tail = asb.Wing(name="V-tail", symmetric=True, parts=[mfg.WingStructure(items=items)], xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=foil, control_surfaces=surfaces),
+        asb.WingXSec(xyz_le=[0.05, 0.25 * onp.cos(onp.radians(dihedral)), 0.25 * onp.sin(onp.radians(dihedral))],
+                     chord=chords[1], twist_deg=twist, airfoil=foil),
+    ])  # fmt: skip
+    return asb.Airplane(name="V-tail", parts=[tail])
+
+
+@pytest.mark.parametrize("case", ["cap under the film", "ruddervator"])
+def test_check_passes_a_v_tail_s_root_but_finds_its_old_faults(case, monkeypatch):
+    """
+    At a V-tail's root, whose plane (of symmetry) is not normal to the skin: a cap under the film alone has its height
+    along the skin's normal, so it lies on the skin across its width (along the plane's own normal to the outline,
+    tilted about the cap where the rulings run aft, an edge reached up to 0.11 mm out), and the ribs are cut where the
+    D-box ends between the stations (its ruled end left the ribs' steps, 0.013 mm into them): no findings. A copy of the
+    cap moved 0.05 mm out of the surface is found by that; ribs built without that cut are found 0.031 to 0.033 mm (by
+    the check's depth) into the D-box's end.
+    """
+    from aerosandbox.manufacturing.wing_structure import _Build
+
+    airplane = _v_tail(case)
+    assert list(mfg.check(airplane)) == []
+    if case == "ruddervator":
+        pytest.importorskip("manifold3d")  # Which measures the overlaps
+        monkeypatch.setattr(_Build, "_cover_ends", lambda self, *a: [])
+        found = mfg.check(_v_tail(case))
+        assert {f.part for f in found} >= {"skin 1.1 plank 1 / rib 2", "skin 1.1 plank 1 / rib 1"}, found
+        assert all(f.check == "interference" and "skin" in f.part for f in found), found
+        return
+    wing, placed = airplane.parts[0], airplane.wings[0]
+    volume = next(v for v in airplane.volumes if v.group == "spar_cap" and not v._mirrored)
+    points = onp.asarray(volume.mesh()[0], dtype=float)
+    worst = points[int(onp.argmax(placed.signed_distance(points)))]
+    step = 1e-7 * onp.eye(3)  # Out along the gradient of the signed distance, to 0.05 mm out
+    out = onp.asarray(placed.signed_distance(worst + step), dtype=float) - onp.asarray(placed.signed_distance(worst - step), dtype=float)
+    move = out / onp.linalg.norm(out) * (0.05e-3 - float(placed.signed_distance(worst[None])[0]))
+    wing.parts.append(asb.Volume(name=f"moved {volume.name}", shape=volume.shape, stock=volume.stock, group=volume.group,
+                                 frame=_rotation_frame(move, onp.eye(3))))  # fmt: skip
+    found = _of(mfg.check(airplane), "inside the skin")
+    assert sorted(f.part for f in found) == [f"moved {volume.name}", f"moved {volume.name} (mirror)"]
+    assert [f.amount for f in found] == pytest.approx([0.05, 0.05], abs=0.005)
+
+
 @pytest.mark.parametrize("case", ["hexagon", "swept, tapered, twisted", "V-tail with a ruddervator"])
 def test_check_passes_hinge_spars(case):
     """The spars at a hinge (`ControlSurfaceSplit(spar=)`), with the ribs' jig tabs: no findings, on a swept, tapered,
-    twisted wing too, and on a V-tail whose ruddervator hinges on its upper side."""
+    twisted wing too, and on a V-tail whose ruddervator hinges on its upper side, with a D-box."""
     if case == "hexagon":
         airplane = _glider(items=_with_hinge_spars(bevel_deg=30))
     elif case == "swept, tapered, twisted":
         airplane = _glider(items=_with_hinge_spars(bevel_deg=30), airfoil=asb.Airfoil("naca2412"), sweep_deg=10,
                            twist_deg=-2, chords=(0.2, 0.14))  # fmt: skip
     else:
-        foil = asb.Airfoil("naca0012")
-        structure = mfg.WingStructure(items=[
-            mfg.Ribs(onp.linspace(0, 1, 4), BALSA), mfg.Film(FILM), mfg.LeadingEdge(SQUARE),
-            mfg.TrailingEdge(SQUARE), mfg.ControlSurfaceSplit("Ruddervator", gap=1e-3, bevel_deg=20, hinge="upper", spar=BALSA),
-        ])  # fmt: skip
-        tail = asb.Wing(name="V-tail", symmetric=True, parts=[structure], xsecs=[
-            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.16, airfoil=foil,
-                         control_surfaces=[asb.ControlSurface("Ruddervator", symmetric=False, hinge_point=0.7)]),
-            asb.WingXSec(xyz_le=[0.05, 0.25 * onp.cos(onp.radians(35)), 0.25 * onp.sin(onp.radians(35))], chord=0.11,
-                         airfoil=foil),
-        ])  # fmt: skip
-        airplane = asb.Airplane(name="V-tail", parts=[tail])
+        airplane = _v_tail("ruddervator")
     assert {v.group for v in airplane.volumes} >= {"hinge_spar", "rib"}
     assert list(mfg.check(airplane)) == []
 

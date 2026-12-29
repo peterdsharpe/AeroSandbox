@@ -569,6 +569,15 @@ class _Station:
 
         # Of the skin on each side: they differ at a kink between two panels, where each panel's skin ends
         self.factor = onp.maximum(factor(here - a), factor(b - here))
+        # The skin's inward unit normal at each edge, across the edge and the rulings (both panels' at a kink): not the
+        # plane's own normal to the edge where the plane is not normal to the skin, such as at a symmetric wing's
+        # root with dihedral, where rulings that run aft tilt the skin about them
+        rulings = b - a
+        skin = onp.cross(edges, (rulings + onp.roll(rulings, -1, axis=0)) / 2)
+        inward = self.direction_3d(_left_normals(self.points, True))
+        skin *= onp.sign(onp.sum(skin * inward, axis=1))[:, None]
+        size = onp.linalg.norm(skin, axis=1)[:, None]
+        self.skin = onp.where(size == 0, inward, skin / onp.where(size == 0, 1, size))
 
     def side(self, side: str) -> tuple[onp.ndarray, onp.ndarray]:
         """The points (n, 2) of a side of the outline and their x/c, from the leading to the trailing edge."""
@@ -879,6 +888,16 @@ class _Build:
                 return points[e] + s * (points[f] - points[e]) + distances[e] * n[e], tangent, n[e] * st.factor[edge_of[e]]
         raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
 
+    @staticmethod
+    def _skin_normal(st: _Station, side: str, x_over_c: float) -> onp.ndarray:
+        """The skin's inward unit normal (3,) at x/c on a side, of the outline's edge that holds it (`_Station.skin`)."""
+        m = len(st.points)
+        for k in _Station.chain(side, m, st.i_le, st.closed)[:-1]:
+            lo, hi = sorted((st.xc[k], st.xc[(k + 1) % m]))
+            if lo <= x_over_c <= hi and lo != hi:
+                return st.skin[k]
+        raise ValueError(f"No point at x/c = {x_over_c} on the {side} side.")
+
     def on_cap(self, st: _Station, side: str, cap: "SparCap", span_fraction: float, slice=None):
         """
         `on_cover()` at the cap's x/c, moved in onto the innermost of the covers' insides across the cap's width (its
@@ -1024,8 +1043,8 @@ class _Build:
                             self._stock_shapes.setdefault((id(cap), side), []).append(shape)
                             groups.setdefault("spar caps", []).append(self.Volume(name=name, shape=shape, stock=layer.stock, group="spar_cap"))
                         continue
-                    normals = [self.station(f).direction_3d(self.on_cover(self.station(f), side, cap.x_over_c)[2]) for f in fractions]
-                    # Each bay's height: the covers' normals, or a strip on another, that one's (so their faces are parallel)
+                    normals = [self._skin_normal(self.station(f), side, cap.x_over_c) for f in fractions]
+                    # Each bay's height: the skin's normals, or a strip on another, that one's (so their faces are parallel)
                     ups = self._bay_ups(normals) if under is None else [self._below_up(under[0], a, b) for a, b in zip(fractions[:-1], fractions[1:])]
                     if cap._rods():  # The layer's center from the point on the cap's place, along its slice's axes
                         d, slot = _size(layer.stock, "diameter"), cap._slots()[k]
@@ -1465,6 +1484,8 @@ class _Build:
                     if face is not None:
                         body = body.intersection(face)
                 thick = _size(item.stock, "thickness")
+                for end in self._cover_ends(st, f, thick):  # Where the covers end as built, between the stations
+                    body = body.difference(end)
                 # Each piece of stock cut away where it lies between the rib's faces (`_in_rib()`): wider than its
                 # section where it meets the rib at an angle
                 def inside(key, st=st) -> list:
@@ -1521,6 +1542,40 @@ class _Build:
                         label = f" piece {k + 1}"
                     volume = self._rib_volume(st, piece, item, f"{(found[0].name + ' ') if moves else ''}rib {r + 1}{label}")
                     (moving[found[0].name] if moves else groups.setdefault("ribs", [])).append(volume)
+
+    def _cover_ends(self, st: _Station, span_fraction: float, thickness: float) -> list:
+        """
+        Where the covers' ends lie between the faces of a rib of this `thickness` at station `st`, seen in its plane,
+        those that reach into the rib's inset by more than `_REPEATED` (2 x area / perimeter of the overlap): of each stretch over the rib's bay, the convex
+        hull of each end's last edge, between the rulings of its faces' points (as its `FormedSheet` is ruled). The
+        inset's step where a cover ends is square to its edge in the rib's plane, as the cover's end is in the planes
+        of its stations; where those planes are not parallel (at a symmetric wing's root with dihedral), the ruled end
+        between them leaves the step (by 0.013 mm on a V-tail at 35 degrees).
+        """
+        import shapely
+
+        body = self.inner_polygon(st)
+        bays = self._bays()
+        out = []
+        for a, b in zip(bays[:-1], bays[1:]):
+            if not a - _SAME_FRACTION <= span_fraction <= b + _SAME_FRACTION:
+                continue
+            found = self._split_at((a + b) / 2, strictly=True)
+            for cover in self.covers:
+                for _, kind, x0, x1, _ in self._stretches(cover, found, (a, b)):
+                    cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
+                    p, q = (self._stretch(self.station(g), cover, kind, x0, x1, cuts)[1:] for g in (a, b))  # Inner, outer
+                    for end in ([0, 1], [-1, -2]):
+                        p0, q0 = p[:, end].reshape(-1, 3), q[:, end].reshape(-1, 3)
+                        hull = []
+                        for level in (-thickness / 2, thickness / 2):  # Where the rulings cross the rib's faces
+                            s = (st.origin + level * st.normal - p0) @ st.normal / ((q0 - p0) @ st.normal)
+                            hull.append(st.to_plane(p0 + s[:, None] * (q0 - p0)))
+                        hull = shapely.MultiPoint(onp.concatenate(hull)).convex_hull
+                        overlap = body.intersection(hull)
+                        if overlap.length > 0 and 2 * overlap.area / overlap.length > _REPEATED:  # Its depth, of a thin one
+                            out.append(hull)
+        return out
 
     def _in_rib(self, st: _Station, thickness: float, shape) -> onp.ndarray:
         """
