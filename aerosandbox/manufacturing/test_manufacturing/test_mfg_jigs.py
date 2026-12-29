@@ -409,18 +409,17 @@ def test_jigs_cradles_go_between_ribs():
 
 def test_jigs_stay_clear_of_the_spars_at_a_hinge():
     """Cradles under an aileron with spars at its hinge (`ControlSurfaceSplit(spar=)`), uncovered, the rails under its
-    ribs' tabs (one behind the hinge) and a gauge beside a rib there don't meet the spars: they touch at most, by float32
-    rounding. (Untwisted and untapered, with dihedral: where the wing twists or tapers, a cradle's faces, cut to its
-    mid-plane's section, reach into the wing's surface, and so into the spars too.)"""
+    ribs' tabs (one behind the hinge) and a gauge beside a rib there don't meet the spars, on a twisted, tapered wing:
+    they touch at most, by float32 rounding."""
     pytest.importorskip("manifold3d")
     from aerosandbox.manufacturing.checks import _manifold, _volume_and_area
 
     foil = asb.Airfoil("naca2412")
     wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
         asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
-        asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.2, airfoil=foil,
+        asb.WingXSec(xyz_le=[0.01, 0.3, 0], chord=0.18, twist_deg=-1, airfoil=foil,
                      control_surfaces=[asb.ControlSurface("Aileron", symmetric=False, hinge_point=0.75)]),
-        asb.WingXSec(xyz_le=[0, 0.5, 0], chord=0.2, airfoil=foil),
+        asb.WingXSec(xyz_le=[0.02, 0.5, 0], chord=0.16, twist_deg=-2, airfoil=foil),
     ], parts=[mfg.WingStructure(items=[
         mfg.Ribs(onp.linspace(0, 1, 6), BALSA, tabs=mfg.JigTabs(DATUM, x_over_c=(0.4, 0.8))), mfg.TrailingEdge(SQUARE),
         mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, spar=BALSA),
@@ -430,7 +429,7 @@ def test_jigs_stay_clear_of_the_spars_at_a_hinge():
     spars = [v for v in airplane.volumes if v.group == "hinge_spar"]
     assert {v.name for v in spars} == {"Aileron false spar 2", "Aileron front spar 2"}
     plates = jigs.airplane.volumes
-    assert {v.group for v in plates} == {"cradle", "rail", "incidence_gauge"}
+    assert {v.group for v in plates} == {"fit_coupon", "cradle", "rail", "incidence_gauge"}
     for plate in plates:
         for spar in spars:
             (p, f), (q, g) = plate.mesh(), spar.mesh()
