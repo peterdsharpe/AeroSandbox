@@ -163,12 +163,12 @@ class _Sweep:
 
     def linear(self, x: _Variable, W: np.ndarray, b=0.0) -> _Variable:
         """Return x @ W + b, or this for each part of x, see `_multiply()`."""
+        return self._linear(x, W, self._multiply(x.value, W) + b)
+
+    def _linear(self, x: _Variable, W: np.ndarray, value: np.ndarray) -> _Variable:
+        """`linear()`, whose value is known."""
         i = x.index
-        return self._add(
-            self._multiply(x.value, W) + b,
-            self._multiply(x.slopes, W),
-            lambda s, g: [(i, s._multiply(g, W.T))],
-        )
+        return self._add(value, self._multiply(x.slopes, W), lambda s, g: [(i, s._multiply(g, W.T))])
 
     def elementwise(self, x: _Variable, y, dy, ddy, dddy=None) -> _Variable:
         """Return y, an elementwise function of x with the derivatives dy, ddy (and dddy, which `_Jet` needs)."""
@@ -258,23 +258,25 @@ class _Value(NamedTuple):
 class _Values(_Sweep):
     """The computation of `_Sweep` with values only, for runs with no active inputs. It keeps no steps."""
 
-    def _step(self, value: np.ndarray, *step) -> Any:
+    def _step(self, value: np.ndarray, function=None, variables=(), *arguments) -> Any:
+        """The value of a step of `_Sweep`: `function(recorder, *variables, *arguments)`, for the numbers of variables."""
         return _Value(value, 0)
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> Any:
-        return self._step(value, "input", value)
+        return self._step(value, None, (), value)  # (Its slopes are those of the active inputs, see `_Tape`.)
 
     def linear(self, x: Any, W: np.ndarray, b=0.0) -> Any:
-        return self._step(self._multiply(x.value, W) + b, "linear", x.index, W, b)
+        value = self._multiply(x.value, W) + b
+        return self._step(value, _Sweep._linear, (x.index,), W, value)
 
     def elementwise(self, x: Any, y, dy, ddy, dddy=None) -> Any:
-        return self._step(y, "elementwise", x.index, y, dy, ddy)
+        return self._step(y, _Sweep.elementwise, (x.index,), y, dy, ddy)
 
     def multiply(self, x: Any, y: Any) -> Any:
-        return self._step(self._times(x.value, y.value), "multiply", x.index, y.index)
+        return self._step(self._times(x.value, y.value), _Sweep.multiply, (x.index, y.index))
 
     def add(self, *terms: Any) -> Any:
-        return self._step(sum(x.value for x in terms), "add", *(x.index for x in terms))
+        return self._step(sum(x.value for x in terms), _Sweep.add, tuple(x.index for x in terms))
 
 
 class _Tape(_Values):
@@ -287,8 +289,8 @@ class _Tape(_Values):
         super().__init__(zero_rule)
         self.X, self.n = X, n
 
-    def _step(self, value: np.ndarray, *step) -> Any:
-        self.steps.append(step)
+    def _step(self, value: np.ndarray, function=None, variables=(), *arguments) -> Any:
+        self.steps.append((function, variables, arguments))
         return _Value(value, len(self.steps) - 1)
 
     def with_slopes(self, active: tuple) -> tuple[Any, Any]:
@@ -299,14 +301,13 @@ class _Tape(_Values):
         return outputs, s
 
     def _replay(self, active: tuple, s: _Sweep) -> tuple[Any, _Sweep]:
+        """These steps again with `s`, which gives the last variable its slopes."""
         variables: list = []
-        for kind, *args in self.steps:
-            if kind == "input":
-                variables.append(s.input(args[0], _input_slopes(self.X, self.n, active, s)))
-            elif kind in ("linear", "elementwise"):
-                variables.append(getattr(s, kind)(variables[args[0]], *args[1:]))
+        for function, numbers, arguments in self.steps:
+            if function is None:  # The input
+                variables.append(s.input(*arguments, _input_slopes(self.X, self.n, active, s)))
             else:
-                variables.append(getattr(s, kind)(*(variables[i] for i in args)))
+                variables.append(function(s, *[variables[i] for i in numbers], *arguments))
         return variables[-1], s
 
 
