@@ -1357,6 +1357,26 @@ def test_kept_points_stay_bounded():
     assert len(module._MOMENTS) <= module._CACHE_SIZE
 
 
+def test_volume_in_an_opti_takes_few_steps(monkeypatch):
+    """In an `Opti`, the exact volume of a straight loft is a few array steps (23 calls here, where it took 77), which
+    the solver's translation and setup cost, whatever the numbers of points and sections; and it is that of numbers."""
+    from aerosandbox.numpy import _unsolved
+
+    def make_wing(chords):
+        xsecs = [WingXSec([0.01 * i, y, 0.02 * i], chords[i], airfoil=Airfoil("naca2412"), twist_deg=1 - i)
+                 for i, y in enumerate([0, 0.3, 0.6])]
+        return Wing(symmetric=True, xsecs=xsecs)
+
+    wing = make_wing(asb.Opti().variable(init_guess=[0.1, 0.08, 0.05]))
+    wing.volume()  # The factors of the airfoils, kept
+    steps = []
+    record_new = _unsolved._record_new
+    monkeypatch.setattr(_unsolved, "_record_new", lambda *args: steps.append(args[0]) or record_new(*args))
+    volume = wing.volume()
+    assert len(steps) <= 30
+    assert np.get_value(volume) == pytest.approx(make_wing([0.1, 0.08, 0.05]).volume(), rel=1e-15)
+
+
 def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
