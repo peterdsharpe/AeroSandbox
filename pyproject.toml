@@ -63,6 +63,9 @@ full = [
 # manylinux_2_31, so on Linux this extra needs glibc 2.31 or newer (smf needs 2.27).
 cad = [
     "cadquery>=2.6.0",
+    # NumPy 2.6 and numba 0.68.1's numpy<2.6 made resolvers backtrack cadquery's unbounded numba to 0.53.1, which
+    # doesn't build: 0.63.0 is the oldest numba with wheels for Python 3.11 to 3.14
+    "numba>=0.63.0",
     "ezdxf>=1.4.0",
     "manifold3d>=3.1.0",
     "shapely>=2.1",  # For `constrained_delaunay_triangles()`
