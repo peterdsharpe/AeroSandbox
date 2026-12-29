@@ -771,13 +771,20 @@ def _run(
     return outputs, s
 
 
+@functools.cache
+def _selected(active: tuple) -> np.ndarray:
+    """The rows of `_load_matrices().select` of the `active` input columns."""
+    return _load_matrices().select[list(active)]
+
+
 def _input_slopes(data: bytes, n: int, active: tuple, s) -> np.ndarray:
     """The slopes [point, active input column, input] of NeuralFoil's inputs, of a blend, see `N_COLUMNS`."""
-    m = _load_matrices()
-    slopes = np.repeat(m.select[None, list(active)], n, axis=0)
+    selected = _selected(active)
+    slopes = np.empty((n, *selected.shape))
+    slopes[:] = selected  # Faster than np.repeat() for few points
     if N_INPUTS in active:
         D = np.frombuffer(data).reshape(N_COLUMNS, n).T[:, N_INPUTS + 1 :]
-        slopes[:, active.index(N_INPUTS)] = s._multiply(D, m.select[:N_INPUTS])
+        slopes[:, active.index(N_INPUTS)] = s._multiply(D, _load_matrices().select[:N_INPUTS])
     return slopes
 
 
