@@ -1,6 +1,7 @@
 from typing import Literal
 import aerosandbox.numpy as np
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
+from aerosandbox.modeling.validity import declare_domain
 
 
 class InterpolatedModel(SurrogateModel):
@@ -164,9 +165,18 @@ class InterpolatedModel(SurrogateModel):
         super().__call__(x)  # Checks the type of `x`
 
         if isinstance(self.x_data_coordinates, dict):
-            x = [x[name] for name in self.x_data_coordinates]
+            names = list(self.x_data_coordinates)
+            x = [x[name] for name in names]
         else:
+            names = ["x"]
             x = [x]
+        if np.is_symbolic(x):  # The box of the data is where it holds, for `OptiSol.validity_report()`
+            ranges = [(np.min(c), np.max(c)) for c in self.x_data_coordinates_values]
+            declare_domain(
+                type(self).__name__,
+                {n: (i, *r) for n, i, r in zip(names, x, ranges) if r[0] < r[1]},
+                source="The box of its data",
+            )
         x = np.broadcast_arrays(*x)
 
         output = np.interpn(

@@ -11,6 +11,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _takes_batches,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
+from aerosandbox.modeling.validity import _declare_confidence
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
@@ -905,6 +906,7 @@ class KulfanAirfoil(Airfoil):
                 alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower
             )
         )
+        operating_point = {"alpha_deg": alpha, "Re": Re, "mach": mach}  # For `OptiSol.validity_report()`
 
         if control_surfaces is None:
             control_surfaces = []
@@ -958,6 +960,9 @@ class KulfanAirfoil(Airfoil):
                 nf_aero |= evaluate_neuralfoil_fast(
                     [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
+
+        # A stack of airfoils has a name for each
+        _declare_confidence(nf_aero["analysis_confidence"], getattr(self, "_names", self.name), operating_point)
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]

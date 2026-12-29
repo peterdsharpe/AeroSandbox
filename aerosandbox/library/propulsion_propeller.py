@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.modeling.validity import declare_domain
 
 
 def propeller_shaft_power_from_thrust(
@@ -113,6 +114,11 @@ def mass_gearbox(
     beta = (power_hp / rpm_out) ** 0.75 * (rpm_in / rpm_out) ** 0.15
     # Beta is a parametric value that tends to collapse the masses of gearboxes onto a line.
     # Data fit is considered tightly valid for gearboxes with 1 < beta < 100. Sensible extrapolations are made beyond that.
+    declare_domain(
+        "mass_gearbox",
+        {"beta": (beta, 1, 100)},
+        source="NASA/TM-2009-215680, refitted in `AeroSandbox/studies/GearboxMassFits`",
+    )
 
     p1 = 1.0445171124733774
     p2 = 2.0083615496306910

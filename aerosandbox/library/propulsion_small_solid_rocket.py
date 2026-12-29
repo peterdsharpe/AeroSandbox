@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.modeling.validity import declare_domain
 
 # import firefly_propulsion.propellant.oxamide_model as oxm
 # from proptools import nozzle as ptn
@@ -49,7 +50,7 @@ def burn_rate_coefficient(oxamide_fraction):
     """
     Model the propellant burn rate coefficient as a function of oxamide content.
 
-    Valid from 0% to 15% oxamide. (This function does not check it.)
+    Valid from 0% to 15% oxamide. (This function does not check it, but `OptiSol.validity_report()` does.)
 
     Parameters
     ----------
@@ -61,6 +62,11 @@ def burn_rate_coefficient(oxamide_fraction):
     a
         Propellant burn rate coefficient [units: `pascal**(-n) meter second**-1`].
     """
+    declare_domain(
+        "burn_rate_coefficient",
+        {"oxamide_fraction": (oxamide_fraction, 0, 0.15)},
+        source="Its docstring: a strand burner fit as of 2020-02-21",
+    )
     oxamide_fraction = np.fmax(oxamide_fraction, 0)
 
     return a_0 * (1 - oxamide_fraction) / (1 + lamb * oxamide_fraction)
@@ -70,7 +76,7 @@ def c_star(oxamide_fraction):
     """
     Model the characteristic velocity as a function of oxamide content.
 
-    Valid from 0% to 20% oxamide. (This function does not check it.)
+    Valid from 0% to 20% oxamide. (This function does not check it, but `OptiSol.validity_report()` does.)
 
     Parameters
     ----------
@@ -82,6 +88,11 @@ def c_star(oxamide_fraction):
     c_star
         Ideal characteristic velocity [units: meter second**-1].
     """
+    declare_domain(
+        "c_star",
+        {"oxamide_fraction": (oxamide_fraction, 0, 0.20)},
+        source="Its docstring",
+    )
     # oxamide_fraction = cas.fmax(oxamide_fraction, 0)
     coefs = [1380.2, -983.3, -697.1]
     return coefs[0] + coefs[1] * oxamide_fraction + coefs[2] * oxamide_fraction**2
@@ -123,6 +134,11 @@ def gamma(oxamide_fraction):
     gamma
         Exhaust gas ratio of specific heats [units: dimensionless].
     """
+    declare_domain(
+        "gamma",
+        {"oxamide_fraction": (oxamide_fraction, *W_OM_VALID_RANGE)},
+        source="`W_OM_VALID_RANGE`, the valid range of the oxamide fraction of this module's models",
+    )
     # oxamide_fraction = cas.fmax(oxamide_fraction, 0)
 
     coefs = [1.238, 0.216, -0.351]

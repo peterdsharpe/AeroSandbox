@@ -14,6 +14,7 @@ from aerosandbox.modeling import (
     InterpolatedModel,
     UnstructuredInterpolatedModel,
     black_box,
+    declare_domain,
 )
 from aerosandbox.geometry import (
     reflect_over_XZ_plane,

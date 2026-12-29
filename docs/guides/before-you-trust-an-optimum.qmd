@@ -172,6 +172,39 @@ for sol in simple.solve_multistart(n_starts=5, verbose=False):
 
 The drag is the same to the last digit, but the wings are very different. If you see this, don't pick one. Ask what is missing in the model: here, the fuselage and the weight of the wing.
 
+## Models used outside of their domain {#sec-validity-report}
+
+Each correlation was made for some range of its inputs: a mass model for the wings in its data, an atmosphere up to some altitude. Outside of that range, it extrapolates, and the optimizer may go there, because the extrapolation looks like an advantage. `sol.validity_report()` says where this happened.
+
+Here, the mass of a spar comes from a fit to wings of 3 to 120 m span. A long span is worth much in this problem, so the optimizer takes the longest one it may:
+
+```{python}
+from aerosandbox.library.mass_structural import mass_wing_spar
+
+opti = asb.Opti()
+span = opti.variable(init_guess=30, lower_bound=1)  # m
+altitude = opti.variable(init_guess=10e3)  # m
+spar_mass = mass_wing_spar(span=span, mass_supported=100)  # kg
+atmosphere = asb.Atmosphere(altitude=altitude)
+opti.subject_to([span <= 150, altitude >= 20e3])
+opti.minimize(spar_mass - 10 * span + altitude / 1e3)
+sol = opti.solve(verbose=False)
+
+print(sol.validity_report())
+```
+
+The span of 150 m is outside of the fit's data, by a quarter of its range. The supported mass and the altitude are inside. The report ranks all inputs with no cut-off: by how far each is outside of its range, or inside it, from the nearer end, in percent of the range's width. It names the line of code that called each model, and its source. As a dictionary, `sol.validity_report()["domains"]` has the same, for scripts.
+
+Where the solution uses NeuralFoil, as in `AeroBuildup` or `KulfanAirfoil.get_aero_from_neuralfoil()`, the report also gives its lowest `analysis_confidence`, with the airfoil, the angle of attack, the Reynolds number and the Mach number. Interpolators and fitted models declare the box of their data. Your own models declare their ranges once, with `asb.declare_domain()`:
+
+```{python}
+def skin_friction(Re):
+    asb.declare_domain("skin_friction", {"Re": (Re, 1e3, 5e5)}, source="Blasius, laminar flat plates")
+    return 1.328 / Re**0.5
+```
+
+The report changes nothing: the solver sees none of it. To keep a fitted model near its data, constrain `FittedModel.distance_to_data(x)`, the squared Mahalanobis distance from the data that it was fitted to. It is 1 at one standard deviation from the mean, and 9 at three: `opti.subject_to(fit.distance_to_data(x) <= 9)`.
+
 ## Good to know
 
 - **"Infeasible" is sometimes the right answer.** Above the limit, the solver fails because no airplane exists. But it can also fail below, from a poor initial guess. So we started each solve of the better model from the last solution. Without that, some of them fail, although a design exists.

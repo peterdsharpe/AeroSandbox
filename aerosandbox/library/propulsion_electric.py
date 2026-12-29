@@ -3,6 +3,7 @@ import warnings
 import aerosandbox.numpy as np
 from typing import Any
 from aerosandbox.common import find_in, get_numbers
+from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
 from aerosandbox.optimization.opti import Opti, get_opti
@@ -787,6 +788,11 @@ def mass_motor_electric(
             max_power / 4128
         )  # Less sophisticated model. 95% CI (3992, 4263), R^2 = 0.866
     elif method == "hobbyking":
+        declare_domain(
+            "mass_motor_electric(method='hobbyking')",
+            {"max_power": (max_power, 50, 10000)},
+            source="The data of its fit, Hobbyking's BLDC motors as of 2/24/2020",
+        )
         return 10 ** (0.8205 * np.log10(max_power) - 3.155)  # More sophisticated model
     elif method == "ndarc":
         if kv_rpm_volt is None or voltage is None:
@@ -800,6 +806,14 @@ def mass_motor_electric(
             kv_rpm_volt = 1000
         if voltage is None:
             voltage = 20
+        declare_domain(
+            "mass_motor_electric(method='astroflight')",
+            {
+                "max_power": (max_power, 1500, 15000),
+                "kv_rpm_volt": (kv_rpm_volt, 32, 1355),
+            },
+            source="Gates, et. al., 'Combined Trajectory, Propulsion, and Battery Mass Optimization for Solar-Regen...'",
+        )
         max_current = max_power / voltage
         return (
             2.464 * max_current / kv_rpm_volt + 0.368
