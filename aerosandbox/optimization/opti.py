@@ -346,6 +346,78 @@ class _Report(dict):
         return self._text
 
 
+def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
+    """
+    Write arrays to an `.npz` file at once: to a temporary file, synced to the disk, which then replaces the file, so that
+    an interrupted write or a crash leaves the old one. Returns the error if it can't replace the file, such as on Windows
+    while another program has the old file open, and then leaves the old one.
+    """
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "wb") as file:
+        _onp.savez(file, **arrays)
+        file.flush()
+        os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
+    try:
+        os.replace(temporary, path)  # At once: a file is either the old one or the new one
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        return error
+    try:  # And the new name on the disk, where the system can open a folder (not Windows)
+        folder = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        os.fsync(folder)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
+    return None
+
+
+def _git_state(folder: Path, is_top: bool = False) -> tuple[str | None, bool | None]:
+    """
+    The commit of the git repository that a folder is in, and whether its tracked files have changes since; None and None
+    if it isn't in one (or `is_top` and it isn't the top folder's package), or git isn't installed.
+    """
+    import subprocess
+
+    def git(*arguments: str) -> str | None:
+        try:
+            done = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    found = git("rev-parse", "--show-toplevel", "HEAD")
+    if found is None:
+        return None, None
+    top, commit = found.split()
+    if is_top and Path(top).resolve() != folder.resolve().parent:  # Such as a package installed into another repository
+        return None, None
+    if is_top:
+        return commit, None
+    changes = git("status", "--porcelain", "--untracked-files=no")
+    return commit, None if changes is None else bool(changes.strip())
+
+
+def _script_folder() -> Path:
+    """The folder of the script that runs, or the working directory, as in a notebook."""
+    import sys
+
+    script = getattr(sys.modules.get("__main__"), "__file__", None)
+    return Path(script).resolve().parent if script else Path.cwd()
+
+
+def _to_json(x: Any) -> Any:
+    """What JSON writes for NumPy's arrays and numbers, and for paths."""
+    if isinstance(x, (_onp.ndarray, _onp.generic)):
+        return x.tolist()
+    if isinstance(x, os.PathLike):
+        return os.fspath(x)
+    raise TypeError(f"A record's `inputs` are what JSON can write, but this is of the type {type(x).__name__}: {x!r}")
+
+
 def _wrap(text: str) -> str:
     """Wrap long lines, which a notebook would cut off. Indented lines are items of a list, and stay recognizable."""
     return "\n".join(
@@ -2142,12 +2214,16 @@ class Opti:
         on_end: Callable[[], None] | None = None,
     ) -> "OptiSol":
         """Solve the problem from a point. `on_end()` runs when the engine stops, also with an error."""
+        import time
+
         self._is_solved = False
+        wall_time, cpu_time = time.perf_counter(), time.process_time()
         try:
             values, stats = engine.solve(start, callback)
         finally:
             if on_end is not None:
                 on_end()
+        stats = {**stats, "wall_time": time.perf_counter() - wall_time, "cpu_time": time.process_time() - cpu_time}
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, values, stats, has_derivatives)
@@ -3518,6 +3594,14 @@ class Opti:
 
     def _save_checkpoint(self, path: Path, values: Values, iteration: int) -> None:
         """Save the variables and the duals at a point, see `solve(checkpoint=...)`."""
+        error = _write_npz(path, self._checkpoint_arrays(values, iteration))
+        if error is not None:  # Such as on Windows, while another program has the old file open
+            import warnings
+
+            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
+
+    def _checkpoint_arrays(self, values: Values, iteration: int) -> dict[str, Any]:
+        """The arrays of a checkpoint at a point, see `solve(checkpoint=...)`."""
         keys = self._checkpoint_keys()
         yours = OptiSol(self, values)._get_numbers([variable.array for _, variable in keys])
         arrays: dict[str, Any] = {
@@ -3532,33 +3616,11 @@ class Opti:
         for (key, variable), value in zip(keys, yours):
             arrays[key] = _onp.asarray(value, dtype=float)
             arrays[f"{key} [solver]"] = _onp.asarray(values[variable.symbol.node], dtype=float)
-        temporary = path.with_name(path.name + ".tmp")
-        with open(temporary, "wb") as file:
-            _onp.savez(file, **arrays)
-            file.flush()
-            os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
-        try:
-            os.replace(temporary, path)  # At once: a file is either the old one or the new one
-        except OSError as error:  # Such as on Windows, while another program has the old file open
-            import warnings
-
-            temporary.unlink(missing_ok=True)
-            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
-            return
-        try:  # And the new name on the disk, where the system can open a folder (not Windows)
-            folder = os.open(path.parent, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(folder)
-        except OSError:
-            pass
-        finally:
-            os.close(folder)
+        return arrays
 
     def set_initial_from_checkpoint(
         self,
-        path: str | Path,
+        path: str | Path | dict[str, Any],
         initialize_primals: bool = True,
         initialize_duals: bool = False,
     ) -> None:
@@ -3578,18 +3640,28 @@ class Opti:
         labels. Otherwise, this raises an error that names those that differ. All of this is checked before any value
         changes, so after an error, the initial guess is as it was.
 
+        A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, such as the
+        variables of a row of `asb.load_records()`: `table.loc[i, "variables"].dropna().to_dict()`, without duals.
+
         Parameters
         ----------
-        path : str | Path
-            The checkpoint file.
+        path : str | Path | dict[str, Any]
+            The checkpoint file, or a dictionary of initial guesses by label (in your units).
         initialize_primals : bool
             If True, sets the initial values of the variables. Where the scale of a variable is the same as when it was
             saved, its values are the solver's own numbers, bit for bit.
         initialize_duals : bool
             If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
         """
-        with _onp.load(path) as file:
-            saved = {key: file[key] for key in file.files}
+        if isinstance(path, dict):
+            if initialize_duals:
+                raise ValueError("A dictionary of initial guesses has no duals; for them, pass the file of the record.")
+            saved = {key: _onp.asarray(value, dtype=float) for key, value in path.items()}
+            saved["variables"] = _onp.array(list(path), dtype=str)
+            path = "this dictionary"
+        else:
+            with _onp.load(path) as file:
+                saved = {key: file[key] for key in file.files}
 
         ### First, find where everything goes, so that an error changes nothing
         pairs, duals = [], []
@@ -3616,9 +3688,9 @@ class Opti:
 
         for name, variable in pairs:
             self.set_initial(cast(Unsolved, variable.array), saved[name])
-            solver = saved[f"{name} [solver]"]
+            solver = saved.get(f"{name} [solver]")
             # The very numbers of the solver, if the scale of the variable is the same as then
-            if _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
+            if solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
                 variable.value[...] = solver
         for constraint, value in duals:
             self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
@@ -4369,13 +4441,110 @@ class OptiSol:
         -------
         dict[str, Any]
             A dictionary of solver statistics (e.g., iteration count), as given by the
-            engine: at least "success", "return_status", and "iter_count".
+            engine: at least "success", "return_status", and "iter_count", and the time
+            that the solve took, "wall_time" and "cpu_time" (of this process), in seconds.
         """
         if self._stats is None:
             raise RuntimeError(
                 "There are no statistics, since the solver did not run yet."
             )
         return self._stats
+
+    def save(
+        self,
+        path: str | Path,
+        inputs: dict[str, Any] | None = None,
+        outputs: dict[str, Any] | None = None,
+    ) -> None:
+        """
+        Save a record of this run: what went in, what came out, and how the solve went. `asb.load_records()` reads many
+        records into one table, and a record is a start: `opti.set_initial_from_checkpoint(path)` takes it.
+
+        A record is a checkpoint (see `Opti.solve(checkpoint=...)`) at this point, with these arrays as well:
+
+        * The value of each output, under `"<name> [output]"`.
+        * `"record"`: a JSON text, with the keys "inputs"; "outputs", their names; "categories", the category of each
+          variable that has one other than "Uncategorized", by its label; "stats": "return_status", "success",
+          "iterations", "best_iteration" (or None), "wall_time" and "cpu_time" (in seconds) if the solver ran,
+          and "objective", "violation" and "violated_constraint", as `sol.violation` gives them; and "run": "time"
+          (UTC, in ISO 8601), "aerosandbox" (its version), "aerosandbox_commit", and "commit" and
+          "uncommitted_changes" of the repository of the script that runs (of the working directory, in a
+          notebook), each None if it isn't in a git repository.
+
+        It is written as checkpoints are: at once, so that a crash leaves the old file. If the file can't be replaced, as
+        on Windows while another program has it open, this raises the error, and the old file stays.
+
+        Parameters
+        ----------
+        path : str | Path
+            The file, such as `"runs/hours_0.005.npz"`. `numpy.load()` reads it.
+        inputs : dict[str, Any] | None
+            What went into this run, such as its settings and the reference of its start: anything that JSON can write
+            (also NumPy's numbers and arrays, as lists, and paths, as text).
+        outputs : dict[str, Any] | None
+            What to record of the result, by name: anything that `sol()` gives a number or an array of floats for,
+            such as `{"span": span, "sink_rate": op.sink_rate}`. Unlike a variable's label, which says where it was
+            declared, these names stay when the script changes, so they are the columns to compare runs by.
+
+        Examples
+        --------
+        >>> sol = opti.solve()
+        >>> sol.save(f"runs/{name}.npz", inputs={"hours_weight": 0.005, "start": "runs/base.npz"},
+        ...          outputs={"span": span, "sink_rate": sink_rate})
+        >>> table = asb.load_records("runs/*.npz")  # One row per run
+        """
+        import datetime
+
+        import aerosandbox as asb
+
+        opti = self.opti
+        path = Path(path)
+        outputs = outputs or {}
+        stats = self._stats
+        iteration = 0 if stats is None else stats.get("best_iteration", stats["iter_count"])
+        arrays = opti._checkpoint_arrays(self.values, iteration)
+        for name, value in zip(outputs, self._get_numbers(list(outputs.values()))):
+            arrays[f"{name} [output]"] = _onp.asarray(value, dtype=float)
+        category = {variable.node: name for name, variables in opti.variables_categorized.items()
+                    for variable in variables if type(variable) is Unsolved and name != "Uncategorized"}  # fmt: skip
+        violation = self.violation
+        f = float(self._get_numbers(self.problem.f))
+        record = {
+            "inputs": inputs or {},
+            "outputs": list(outputs),
+            "categories": {
+                key: category[variable.array.node]
+                for key, variable in opti._checkpoint_keys()
+                if variable.array is not None and variable.array.node in category
+            },
+            "stats": {
+                **(
+                    {}
+                    if stats is None
+                    else {
+                        "return_status": stats["return_status"],
+                        "success": bool(stats["success"]),
+                        "iterations": int(stats["iter_count"]),
+                        "best_iteration": stats.get("best_iteration"),
+                        "wall_time": stats.get("wall_time"),
+                        "cpu_time": stats.get("cpu_time"),
+                    }
+                ),
+                "objective": -f if self._maximize else f,
+                "violation": violation["value"],
+                "violated_constraint": violation["constraint"],
+            },
+            "run": {
+                "time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+                "aerosandbox": asb.__version__,
+                "aerosandbox_commit": _git_state(Path(asb.__file__).parent, is_top=True)[0],
+                **dict(zip(("commit", "uncommitted_changes"), _git_state(_script_folder()))),
+            },
+        }
+        arrays["record"] = _onp.array(json.dumps(record, default=_to_json))
+        error = _write_npz(path, arrays)
+        if error is not None:
+            raise error
 
     @property
     def problem(self) -> Problem[_Constraint]:
