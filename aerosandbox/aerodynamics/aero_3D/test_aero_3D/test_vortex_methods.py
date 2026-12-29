@@ -4,6 +4,9 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
+    AirfoilWithoutMoment,
+)
 
 ANALYSES = [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
 
@@ -492,14 +495,6 @@ def get_loads(aero: dict) -> np.ndarray:
 
 def uniform(velocity):
     return lambda points: np.ones_like(points) * velocity
-
-
-class AirfoilWithoutMoment(asb.Airfoil):
-    """NeuralFoil's lift and drag, without its pitching moment."""
-
-    def get_aero_from_neuralfoil(self, *args, **kwargs):
-        aero = super().get_aero_from_neuralfoil(*args, **kwargs)
-        return {**aero, "CM": aero["CM"] * 0}
 
 
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)

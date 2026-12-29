@@ -74,7 +74,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     In rotation, each section's force gets omega . C / |u| along its flow u (that of the freestream and the
     rotation), C being its pitching moment: a section in steady rotation gives the air no power through its moment
     (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI; in thin-airfoil theory a drag of
-    (q c / U) Cm). Without it, turns and loops would get power that no flow pays for.
+    (q c / U) Cm). Without it, turns and loops would get power that no flow pays for. The profile drag
+    ('D_profile') includes this force, so in rotation it can be negative. At rates of q c / (2 V) above about 0.5, as near
+    zero airspeed, the force grows without bound: such flows are outside the range of a strip model.
 
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 

@@ -76,7 +76,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     Nonlinear, and includes viscous effects based on 2D data: profile drag, wave drag, and stall, also
     with control surfaces and rotation rates. Fuselages and propulsors are left out.
     In rotation, each section's force gets omega . C / |u| along its flow, as in `LiftingLine`, so that the air does
-    no work on its pitching moment C.
+    no work on its pitching moment C. 'D_profile' includes this force, so in rotation it can be negative. At rates
+    of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
+    model.
 
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
@@ -271,7 +273,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'L' : the lift force [N]. Definitionally, this is in wind axes.
             - 'Y' : the side force [N]. This is in wind axes.
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
-            - 'D_induced' and 'D_profile' : its two parts [N]
+            - 'D_induced' and 'D_profile' : its two parts [N]. In rotation, 'D_profile' includes the drag on the
+              sections' moments, and can be negative.
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.

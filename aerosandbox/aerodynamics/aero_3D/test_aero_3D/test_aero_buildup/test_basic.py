@@ -3,6 +3,14 @@ from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _compute_chordwise_leg_loads,
+    _get_points_on_strip,
+)
+from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
+    AirfoilWithMoment,
+    AirfoilWithoutMoment,
+)
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 import casadi as cas
 import pytest
@@ -1451,21 +1459,6 @@ def test_rate_derivatives_of_a_tapered_wing():
     assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
-class AirfoilWithMoment(asb.Airfoil):
-    """NeuralFoil's aerodynamics, through an airfoil's own method, as in `AirfoilWithoutMoment`."""
-
-    def get_aero_from_neuralfoil(self, *args, **kwargs):
-        return super().get_aero_from_neuralfoil(*args, **kwargs)
-
-
-class AirfoilWithoutMoment(asb.Airfoil):
-    """NeuralFoil's lift and drag, without its pitching moment."""
-
-    def get_aero_from_neuralfoil(self, *args, **kwargs):
-        aero = super().get_aero_from_neuralfoil(*args, **kwargs)
-        return {**aero, "CM": aero["CM"] * 0}
-
-
 def level_turn(bank_deg, velocity, alpha_deg):
     """The body rates of a steady, level turn, with the pitch angle at the angle of attack [rad/s]."""
     rate = 9.81 * np.tand(bank_deg) / velocity
@@ -1493,9 +1486,10 @@ def level_turn(bank_deg, velocity, alpha_deg):
 @pytest.mark.parametrize("flap", [10, -10], ids=["cambered", "reflexed"])
 def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
     """
-    In rotation, the power that the airplane gives the air, D V - omega . M, is the dissipation of the forces on its
-    strips (profile and induced): the air does no work on their pitching moments, as on a section in steady rotation
-    (Lamb, Hydrodynamics, ch. VI). So it is that of the same airplane whose sections have no moment, to rounding.
+    In rotation, the power that the airplane gives the air, D V - omega . M, is that of the forces of its strips alone
+    (lift, profile drag and, in `AeroBuildup`, induced drag), each with the velocity of the air where it acts: the air
+    does no work on their pitching moments, as on a section in steady rotation (Lamb, Hydrodynamics, ch. VI). These
+    forces are those of the same airplane whose sections have no moment, and so is its power, to rounding.
 
     This assumes the rate model of these analyses: a section meets the rotation as the flow that it gives at one
     point (two for the angle of attack of the lifting lines), and its lift and drag don't depend on its moment. In
@@ -1508,10 +1502,14 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
         )
         for xsec in airplane.parts[0].xsecs:
             xsec.airfoil = Airfoil("naca0012")
-        return Analysis(airplane, op_point).run()
+        analysis = Analysis(airplane, op_point)
+        return analysis, analysis.run()
 
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=4, **rates)
-    with_moments, without_moments = run(AirfoilWithMoment), run(AirfoilWithoutMoment)
+    (_, with_moments), (twin, without_moments) = (
+        run(AirfoilWithMoment),
+        run(AirfoilWithoutMoment),
+    )
     # Moments that matter: nose-down with the flap down, nose-up with the flap up (reflex)
     assert (without_moments["Cm"] - with_moments["Cm"]) * np.sign(flap) > 0.02
     if not rates:
@@ -1526,7 +1524,8 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
     assert power_over_airspeed(with_moments) == pytest.approx(
         power_over_airspeed(without_moments), rel=1e-9
     )
-    # That is the power of the lift and drag of the strips, and of their induced drag
+
+    # The power of the forces alone
     if Analysis is asb.AeroBuildup:
         velocity_g = np.array(
             op_point.convert_axes(-20, 0, 0, from_axes="wind", to_axes="geometry")
@@ -1538,9 +1537,30 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
             ):
                 velocity = velocity_g + np.cross(xyz, rotation_g)  # Of the air there
                 power += force @ velocity + D_induced * velocity_g @ velocity / 20
-        assert power_over_airspeed(with_moments) == pytest.approx(
-            power / op_point.velocity, rel=1e-9
+    else:
+        # The force on each panel acts at its center, but that on its chordwise legs at their middles, where it is
+        # normal to the flow, and so has no power: take it out.
+        trailing_edges = [
+            _get_points_on_strip(1, front, back, twin._wake_direction)
+            for front, back in (
+                (twin.front_left_vertices, twin.back_left_vertices),
+                (twin.front_right_vertices, twin.back_right_vertices),
+            )
+        ]
+        leg_forces, _ = _compute_chordwise_leg_loads(
+            op_point=twin.op_point,
+            xyz_ref=twin.xyz_ref,
+            left_vortex_vertices=twin.left_vortex_vertices,
+            right_vortex_vertices=twin.right_vortex_vertices,
+            left_trailing_edge_vertices=trailing_edges[0],
+            right_trailing_edge_vertices=trailing_edges[1],
+            vortex_strengths=np.reshape(twin.vortex_strengths, (-1, 1)),
         )
+        forces = twin.forces_geometry - np.concatenate(leg_forces, axis=1)
+        power = np.sum(forces * twin.freestream_velocities)
+    assert power_over_airspeed(with_moments) == pytest.approx(
+        power / op_point.velocity, rel=1e-9
+    )
 
 
 @pytest.mark.parametrize(
@@ -2865,7 +2885,8 @@ def test_added_velocity_of_a_rotation():
             return {
                 "CL": np.pi * np.sin(2 * alpha),
                 "CD": 0.01 + 0 * alpha,
-                "CM": 0 * alpha,  # In rotation, a moment gets a force that the field does not give
+                # No moment: in rotation, a moment gets a force that the field does not give
+                "CM": 0 * alpha,
             }
 
     airfoil = ThinAirfoil("naca2412")

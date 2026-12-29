@@ -211,7 +211,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       gets omega . C / |u| along its local flow u, C being its pitching moment: a section in steady rotation gives the
       air no power through its moment (F . u = omega . C, by the Kirchhoff-Lamb theorem, Lamb's Hydrodynamics ch. VI;
       in thin-airfoil theory a drag of (q c / U) Cm). Without it, turns and loops would get power that no flow pays
-      for. 'D_profile' includes this drag.
+      for. 'D_profile' includes this drag, so in rotation it can be negative.
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
@@ -506,7 +506,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
-            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag
+            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag, and in
+              rotation the drag on the sections' moments (see above), which can make it negative
             - 'D_induced', the induced drag [N]
             - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
             - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
