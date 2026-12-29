@@ -128,9 +128,10 @@ class DrawingStyle:
 
     What is seen: where parts are drawn over one another (the three-view, a wing's plan, the building board), what
     each view shows is computed exactly, within 0.1 mm on the paper of the parts' polygon meshes, whatever their order:
-    a stabilizer through a fuselage shows only outside it. `hidden_lines` adds what other parts hide, as thin dashed
-    lines (ASME Y14.2); a `fill_opacity` below 1 draws the parts as translucent solids, each area in the one color of the
-    parts there composited in depth order, so that what lies inside or behind shows through.
+    a stabilizer through a fuselage shows only outside it. By default, what other parts hide is drawn too, as thin
+    dashed lines (ASME Y14.2), such as a wing's carry-through inside a fuselage; `hidden_lines=False` draws only what is
+    seen. A `fill_opacity` below 1 draws the parts as translucent solids, each area in the one color of the parts there
+    composited in depth order, so that what lies inside or behind shows through.
 
     Parameters
     ----------
@@ -145,7 +146,7 @@ class DrawingStyle:
     line_widths : dict
         Widths [mm] of "heavy", "outline", "thin" and "fine" lines.
     hidden_lines : bool
-        Whether to draw what other parts hide, dashed (default: only what is seen).
+        Whether to draw what other parts hide, dashed (the default); False: only what is seen.
     fill_opacity : float
         The opacity of the parts' fills, in (0, 1]: 1 (the default), opaque; below, see-through.
 
@@ -163,7 +164,7 @@ class DrawingStyle:
     colors: dict[str, str | None] = field(default_factory=dict)
     patterns: dict[str, str | None] = field(default_factory=dict)
     line_widths: dict[str, float] = field(default_factory=dict)
-    hidden_lines: bool = False  # What the drawings show by default: only what is seen (Peter chooses)
+    hidden_lines: bool = True  # Hidden lines dashed by default (Peter, 2026-12-29)
     fill_opacity: float = 1.0
 
     def __post_init__(self) -> None:

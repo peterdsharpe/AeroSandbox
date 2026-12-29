@@ -942,16 +942,19 @@ def test_a_stabilizer_through_a_fuselage_shows_only_outside_it():
     assert _topmost_color(sheet, top([0.95, 0.25, 0.03])) == wing  # Outboard of the fuselage
     assert _topmost_color(sheet, side([0.9, 0.0, 0.07])) == fuselage  # The fin's root, inside it
     assert _topmost_color(sheet, side([0.95, 0.0, 0.2])) == wing
-    assert _dashed_lines(sheet) == []  # Only what is seen, by default
+    assert _dashed_lines(sheet)  # By default, what the fuselage hides is dashed (the stabilizer's root)
+    sheet.close()
+    sheet = mfg.ThreeView(_tail_through_fuselage(), style=mfg.DrawingStyle(hidden_lines=False)).draw()
+    assert _dashed_lines(sheet) == []  # Only what is seen
     sheet.close()
 
 
 def test_hidden_lines_and_see_through_are_options():
-    """`hidden_lines` dashes the stabilizer's root inside the fuselage; `fill_opacity` composites the fuselage over the
-    stabilizer there, in one exact color; a lone wing's far half, behind its near half in the side view, adds none."""
+    """By default, dashed lines show the stabilizer's root inside the fuselage; `fill_opacity` composites the fuselage over
+    the stabilizer there, in one exact color; a lone wing's far half, behind its near half in the side view, adds none."""
     from aerosandbox.manufacturing.outputs.drawings import _composite
 
-    style = mfg.DrawingStyle(hidden_lines=True, fill_opacity=0.5)
+    style = mfg.DrawingStyle(fill_opacity=0.5)
     view = mfg.ThreeView(_tail_through_fuselage(), style=style)
     sheet = view.draw()
     assert _dashed_lines(sheet)
@@ -959,7 +962,7 @@ def test_hidden_lines_and_see_through_are_options():
     assert root == _composite([style.color("fuselage"), style.color("wing")], 0.5)
     sheet.close()
     lone = asb.Airplane(name="Wing", wings=[_v_tail_airplane().wings[0]])
-    sheet = mfg.ThreeView(lone, style=mfg.DrawingStyle(hidden_lines=True)).draw()
+    sheet = mfg.ThreeView(lone).draw()
     assert _dashed_lines(sheet) == []  # Hidden only by its own solid, in every view
     sheet.close()
     with pytest.raises(ValueError, match="fill_opacity"):
