@@ -368,21 +368,29 @@ def as_array(x):
     return record(np.stack, items) if is_unsolved(items) else np.array(items)
 
 
+# Types of arguments that are neither containers nor arrays of a library, nor nodes: the walks below take them at once
+_LEAVES = {float, int, bool, np.float64, np.ndarray, str, slice, type(None), type(Ellipsis)}
+
+
 def _values_and_nodes(x, inputs: list) -> tuple:
     """Return `value_of(x)` and `node_of(x)`, and add the nodes that `x` contains to `inputs` in their order, in one walk."""
     kind = type(x)
     if kind is Unsolved:
         inputs.append(x.node)
         return x.node.value, x.node
+    if kind in _LEAVES:
+        return x, _node_or_copy(x)
     if kind is Node:
         inputs.append(x)
         return x, x
     if isinstance(x, (list, tuple)):
         values, nodes = [], []
-        for i in x:  # (Arrays at once: they are most items)
+        for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
                 value, node = i.node.value, i.node
                 inputs.append(node)
+            elif type(i) in _LEAVES:
+                value, node = i, _node_or_copy(i)
             else:
                 value, node = _values_and_nodes(i, inputs)
             values.append(value)
@@ -439,12 +447,17 @@ def _with_tensors_and_key(x) -> tuple:
     kind = type(x)
     if kind is Unsolved:
         return x, x.node
+    if kind in _LEAVES:
+        return x, _key(x)
     if isinstance(x, (list, tuple)):
         items, key = [], [kind]
-        for i in x:  # (Arrays at once: they are most items)
+        for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
                 items.append(i)
                 key.append(i.node)
+            elif type(i) in _LEAVES:
+                items.append(i)
+                key.append(_key(i))
             else:
                 i, k = _with_tensors_and_key(i)
                 items.append(i)
@@ -1124,16 +1137,19 @@ def nodes_of(x) -> list[Node]:
 
 def in_order(outputs, is_done=lambda node: False) -> list:
     """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
-    order, seen, stack = [], set(), [(n, False) for n in nodes_of(outputs)]
+    order, seen, stack = [], set(), nodes_of(outputs)
     while stack:
-        node, ready = stack.pop()
-        if ready:
-            order.append(node)
+        node = stack.pop()
+        if node is _READY:  # The node below it has all that it needs
+            order.append(stack.pop())
         elif node not in seen and not is_done(node):
             seen.add(node)
-            stack.append((node, True))
-            stack.extend((n, False) for n in node.inputs)
+            stack += (node, _READY)
+            stack += node.inputs
     return order
+
+
+_READY = object()  # Of `in_order()`
 
 
 def get_inputs(outputs) -> list[Unsolved]:

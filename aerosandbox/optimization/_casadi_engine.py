@@ -816,7 +816,7 @@ def _translate(node, sparse=False):
         and isinstance(args[0].value, (list, tuple))
     ):
         return (_known_zeros(args[0]) if sparse else args[0].translation)[args[1]]
-    unknown = kwargs.keys() - {"axis", "keepdims", "dtype"}
+    unknown = kwargs.keys() - {"axis", "keepdims", "dtype"} if kwargs else ()
     if (unknown or len(args) > 3) and name in ELEMENTWISE | REDUCTIONS:
         raise NotImplementedError(
             f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
