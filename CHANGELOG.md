@@ -34,6 +34,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+- **In turns, loops and rolls, the pitching moments of wing sections no longer give power for nothing** in `AeroBuildup`, `LiftingLine` and `NonlinearLiftingLine`: each section's force now leans along its local flow by just what the rotation would gain from its moment, as a section in steady rotation does (in thin-airfoil theory, a drag of (q c / V) Cm). A reflexed wing used to get thrust in a turn, which optimizers used, and a cambered one too much drag. Straight flight is unchanged, bit for bit. `D_profile` includes this drag, so in rotation it can be negative. The drag derivatives by rates (`CDp`, `CDq`, `CDr`) change, and the moment derivatives by rates a little (`Cmq`, through the drag's arm). If you added a correction for this yourself, such as a drag of omega . C / V, remove it.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

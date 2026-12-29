@@ -75,6 +75,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
     Nonlinear, and includes viscous effects based on 2D data: profile drag, wave drag, and stall, also
     with control surfaces and rotation rates. Fuselages and propulsors are left out.
+    In rotation, each section's force gets omega . C / |u| along its flow, as in `LiftingLine`, so that the air does
+    no work on its pitching moment C. 'D_profile' includes this force, so in rotation it can be negative. At rates
+    of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
+    model.
 
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
@@ -248,7 +252,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'L' : the lift force [N]. Definitionally, this is in wind axes.
             - 'Y' : the side force [N]. This is in wind axes.
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
-            - 'D_induced' and 'D_profile' : its two parts [N]
+            - 'D_induced' and 'D_profile' : its two parts [N]. In rotation, 'D_profile' includes the drag on the
+              sections' moments, and can be negative.
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
@@ -595,6 +600,23 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             V_perpendicular = self.sol(V_perpendicular)
             residuals = self.sol(residuals)
 
+        # Compute pitching moment
+
+        bound_leg_YZ = np.concatenate(  # Same as vortex_bound_leg, but with x-components zeroed out.
+            [
+                np.zeros((self.n_panels, 1)),
+                vortex_bound_leg[:, 1:],
+            ],
+            axis=1,
+        )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
+        moments_pitching_geometry = (
+            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
+            * tall(CMs)
+            * tall(chords**2)
+            * bound_leg_YZ
+        )
+        moment_pitching_geometry = np.sum(moments_pitching_geometry, axis=0)
+
         if self.verbose:
             print("Calculating profile forces and moments...")
         forces_profile_geometry = (
@@ -604,6 +626,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             * tall(velocity_magnitudes)
             * tall(CDs)
             * tall(areas)
+        )
+        # In rotation, the air does no work on a section's moment C (see `LiftingLine`), so its force has
+        # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
+        rotation_g = (-self.op_point.p, self.op_point.q, -self.op_point.r)
+        couple_powers = sum(
+            w * moments_pitching_geometry[:, i] for i, w in enumerate(rotation_g)
+        )
+        forces_profile_geometry = (
+            forces_profile_geometry
+            + freestream_velocities
+            * tall(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
         )
 
         moments_profile_geometry = np.cross(
@@ -652,23 +685,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 to_axes="wind",
             )
         )
-
-        # Compute pitching moment
-
-        bound_leg_YZ = np.concatenate(  # Same as vortex_bound_leg, but with x-components zeroed out.
-            [
-                np.zeros((self.n_panels, 1)),
-                vortex_bound_leg[:, 1:],
-            ],
-            axis=1,
-        )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
-        moments_pitching_geometry = (
-            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
-            * tall(CMs)
-            * tall(chords**2)
-            * bound_leg_YZ
-        )
-        moment_pitching_geometry = np.sum(moments_pitching_geometry, axis=0)
 
         if self.verbose:
             print("Calculating total forces and moments...")
