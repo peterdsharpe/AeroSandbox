@@ -555,7 +555,7 @@ def _record_new(fn, args, kwargs):
         )
     if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
         _check_shapes(values)
-    # (Steps that compute no numbers have no floating-point errors to hide: most are moves.)
+    # (Steps that compute no numbers have no floating-point errors to hide, but a cast's, as in NumPy: most are moves.)
     with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="ignore"):
         try:
             value = fn(*values, **kwvalues)
@@ -604,7 +604,8 @@ ONLY_SHAPE = {
     np.isreal,
     np.isscalar,
 }
-# The steps that compute no numbers, but only move elements or give shapes. NumPy reports no floating-point errors of them.
+# The steps that compute no numbers, but only move elements or give shapes. NumPy reports no floating-point errors of them,
+# except in a cast to a narrower `dtype` (a join with `dtype=`, an `insert` into a float32 array), which warns as NumPy does.
 NO_ARITHMETIC = _dispatch.MOVES | _dispatch.JOINS | {"broadcast_to", "broadcast_arrays"} | {f.__name__ for f in ONLY_SHAPE}
 _QUIET = contextlib.nullcontext()
 WRITERS = {np.copyto, np.put, np.putmask, np.place, np.fill_diagonal, np.put_along_axis}
