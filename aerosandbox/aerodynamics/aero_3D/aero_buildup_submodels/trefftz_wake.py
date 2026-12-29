@@ -1047,6 +1047,77 @@ def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Arra
     return covers * near * apart
 
 
+def _near_trailing(
+    panels: list["_WingPanels"], members: list[int], S_R: onp.ndarray | None, rows_of: onp.ndarray, points: Array,
+    normals: Array, spread: Scalar, floor2: Scalar, trailing: Array, trefftz: bool = False, among: onp.ndarray | None = None,
+) -> Array | float:
+    """
+    For the Weissinger solve of a group (`_Wake`), the change of `trailing` (`_trailing_velocity` at the rows' 3/4-chord
+    `points`, x the group's vertices) where a trailing vortex of another wing, or of the other side, lies nearer a row's
+    point than the row's ends do, in the y-z plane, by the weight `_flat_step(1 - r^2 / r_left^2) _flat_step(1 - r^2 /
+    r_right^2)` (r, r_left, r_right: the distances of the vertex and of the row's ends from the point): to the trailing
+    sheets of a load linear between the panels' middles (`_WingPanels.sheet_a`, `sheet_b`), their 2D wash averaged over
+    the row's width, its ends spread over `spread`, times the fraction of a semi-infinite vortex seen at the point, as
+    section 3 takes them. The weight is 0, with all its derivatives, from the nearer of the row's ends on, where the
+    vertices of an aligned lattice, or of a wing's other side, lie: those keep the line, and 0 is returned where no
+    vortex is near.
+    `S_R`: of a symmetric group, the rows of the right sides among its panels (None: all). With `trefftz`, of the wash in
+    the Trefftz plane (section 2, `trailing` of infinite vortices at the vertices): the fraction is 1 there. `among`: the
+    pairs of rows and vertices to take (None: all).
+    """
+    on_rows = (lambda x: S_R @ x) if S_R is not None else (lambda x: x)
+    joined = lambda key: np.concatenate([getattr(panels[i], key) for i in members])
+    left, right, is_bridge = on_rows(joined("left")), on_rows(joined("right")), on_rows(joined("is_bridge"))
+    vertices = joined("vertices")
+    side = lambda pn: onp.concatenate([onp.ones((pn.n + 1) // 2), -onp.ones((pn.n + 1) // 2)]) if pn.bridge_row is not None else onp.ones(pn.D.shape[0])
+    vertex_sides = onp.concatenate([side(panels[i]) for i in members])
+    vertex_of = onp.concatenate([onp.full(panels[i].D.shape[0], m) for m, i in enumerate(members)])
+    row_sides = onp.ones(len(rows_of)) if S_R is not None else onp.concatenate([_panel_sides(panels[i]) for i in members])
+    other = (tall(rows_of) != wide(vertex_of)) | (tall(row_sides) != wide(vertex_sides))
+    if among is not None:
+        other = other & among
+    if not onp.any(other):
+        return 0.0
+    yz = onp.array([0.0, 1.0, 1.0])
+    span = (right - left) * yz
+    width2 = np.sum(span**2, axis=1) + is_bridge  # (A bridge has no width: it takes 1, and no weight)
+    r2 = (wide(vertices[:, 1]) - tall(points[:, 1])) ** 2 + (wide(vertices[:, 2]) - tall(points[:, 2])) ** 2
+    ends2 = [tall((end[:, 1] - points[:, 1]) ** 2 + (end[:, 2] - points[:, 2]) ** 2 + is_bridge) for end in (left, right)]
+    weight = _flat_step(1 - r2 / ends2[0]) * _flat_step(1 - r2 / ends2[1]) * other * tall(1 - is_bridge)
+    if _is_zero_here(weight):
+        return 0.0
+    width = width2**0.5
+    direction = span / tall(width)
+    ramp = 0.5 * spread * direction
+    # Of the pieces of the vertices' sheets (`_WingPanels.pieces`, only of wings on one side), then put together per vertex
+    n_q, n_v = np.shape(left)[0], len(vertex_of)
+    starts = onp.cumsum([0] + [panels[i].D.shape[0] for i in members])
+    to_vertices = np.concatenate(
+        [
+            np.concatenate([onp.zeros((n, starts[m])), p, onp.zeros((n, n_v - starts[m + 1]))], axis=1)
+            for m, (p, n) in enumerate((pn.pieces, np.shape(pn.pieces)[0]) if pn.pieces is not None else (onp.eye(pn.D.shape[0]), pn.D.shape[0]) for pn in (panels[i] for i in members))
+        ],
+        axis=0,
+    )
+    piece_of = onp.concatenate([onp.full(pn.D.shape[0] if pn.pieces is None else np.shape(pn.pieces)[0], m) for m, pn in enumerate(panels[i] for i in members)])
+    piece_sides = onp.concatenate([side(pn) if pn.pieces is None else onp.ones(np.shape(pn.pieces)[0]) for pn in (panels[i] for i in members)])
+    rows, columns, place = _pairs((tall(rows_of) != wide(piece_of)) | (tall(row_sides) != wide(piece_sides)))
+    ln = _mean_ln_between_sheets(
+        np.concatenate([right - ramp, left - ramp, joined("sheet_a")]),
+        np.concatenate([right + ramp, left + ramp, joined("sheet_b")]),
+        floor2,
+        onp.concatenate([rows, n_q + rows]),
+        2 * n_q + onp.concatenate([columns, columns]),
+    )
+    difference = _put_pairs(ln[: len(rows)] - ln[len(rows) :], place) @ to_vertices
+    # The fraction of the semi-infinite vortex at the 3/4-chord point (twice it), with width / sqrt(12) as a fourth coordinate
+    r = [tall(points[:, c]) - wide(vertices[:, c]) for c in range(3)]
+    fraction = 2.0 if trefftz else 1 + r[0] * (r[0] ** 2 + r[1] ** 2 + r[2] ** 2 + tall(width2 / 12)) ** -0.5
+    cosine = normals[:, 2] * direction[:, 1] - normals[:, 1] * direction[:, 2]
+    sheets = difference * fraction * tall(cosine / width) / (4 * onp.pi)
+    return weight * (sheets - trailing)
+
+
 def _line_velocity(points: Array, left: Array, right: Array, normals: Array) -> Array:
     """
     Velocity at the points (rows), along their normals, of the infinite straight vortices (columns, unit circulation)
@@ -2717,6 +2788,12 @@ class _Wake:
                     moved_own = moved if seen is None else moved * seen
                     bound = bound - moved + tall(np.sum(moved_own * drawn, axis=1)) * own
             trailing = _trailing_velocity(points, joined("vertices", members), receiving_normal)
+            # Another wing's or side's trailing vortex nearer a panel's 3/4-chord point than the panel's ends, in the y-z
+            # plane (an aligned lattice's vertices lie at its ends or beyond, where the weight is 0 with all its
+            # derivatives): as far as it is there, the trailing sheets of a load linear between the panels' middles, their
+            # 2D wash averaged over the panel's width, as in section 3. The line passed the point by much less than the
+            # panel's width (a fin's root at a tail's tip, lattices of close fins not aligned: sheet27's N1b-d, g).
+            trailing = trailing + _near_trailing(panels, members, S_R if symmetric else None, rows_of, points, receiving_normal, spread, floor2, trailing)
             if tee_moves:
                 vertex_offsets = onp.cumsum([0] + [panels[i].D.shape[0] for i in members])
                 row_sides = onp.ones(len(rows_of)) if symmetric else onp.concatenate([_panel_sides(panels[i]) for i in members])
@@ -3198,9 +3275,14 @@ class _Wake:
         r2 = dy**2 + dz**2 + (1e-6 * mean_width) ** 2
         # x_hat cross (dy, dz), of unit vortices along +x at the vertices, normal to the receiving panel
         wash = np.concatenate([(ap.normal[rows, 2] * dy - ap.normal[rows, 1] * dz) / (2 * np.pi * r2), onp.zeros(1)])
+        # Another wing's vortex nearer a panel's point than the panel's ends: as sheets, as in section 1
+        near = _near_trailing(
+            panels, list(range(n_wings)), None, wing_of_panel, ap.middles, ap.normal, spread, floor2, np.reshape(wash[place.ravel()], place.shape), trefftz=True,
+            among=~is_zero[wing_of_panel[:, None], wing_of_vertex[None, :]] & (wing_of_panel[:, None] != wing_of_vertex[None, :]),
+        )
         # -width (wash @ D), from the wash of each panel's right and left vertices
-        if tee_moves:  # The ends at T's, as in section 1
-            W = np.reshape(wash[place.ravel()], place.shape)
+        if tee_moves or not isinstance(near, float):  # The ends at T's, as in section 1
+            W = np.reshape(wash[place.ravel()], place.shape) + near
             panel_start = onp.cumsum([0] + [pn.n for pn in panels])
             vertex_start = onp.cumsum([0] + [pn.D.shape[0] for pn in panels])
             W = _tees_at_vertices(
