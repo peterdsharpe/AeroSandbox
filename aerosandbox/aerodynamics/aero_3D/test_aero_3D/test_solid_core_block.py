@@ -196,8 +196,8 @@ def test_tail_in_the_cores(monkeypatch):
 def test_runs_of_one_point(monkeypatch):
     """
     A model without `values_alone` runs with slopes for values, too, once for the values, the Jacobian and the Hessian at a
-    point. Without sweeps kept, as in a solve with L-BFGS, a Hessian runs again. A solve keeps the inputs of as many calls
-    of blocks as it has, the least recently used going first.
+    point. Without sweeps kept, as in a solve with L-BFGS, a Hessian runs again. A solve keeps the inputs of two points,
+    twice as many as its calls of blocks, the least recently used going first, and the sweeps of the newest point only.
     """
     actives, run = [], module._SolidCore.run
 
@@ -231,9 +231,17 @@ def test_runs_of_one_point(monkeypatch):
     assert _block.count_calls(cas.vertcat(factors, 2 * factors, cas.sin(factors))) == 1
     monkeypatch.setattr(runs, "calls", 2)
     model = module._SolidCore(1)
-    for X in (b"a", b"b", b"a", b"c"):
-        runs.at(X, 1, model, (0,))
-    assert [key[0] for key in runs.inputs] == [b"a", b"c"]
+    for X in (b"a", b"b", b"a", b"c", b"d"):
+        runs.at(X, 1, model, (0,)).setdefault("run", ((X,), "sweep"))
+    assert {key[0]: results["run"][1] for key, results in (runs.before | runs.inputs).items()} == {
+        b"b": None,
+        b"a": None,
+        b"c": "sweep",
+        b"d": "sweep",
+    }
+    assert runs.at(b"b", 1, model, (0,))["run"] == ((b"b",), None)  # Back at the point before, without a run again
+    runs.at(b"e", 1, model, (0,))
+    assert [key[0] for key in runs.before] == [b"c", b"d"] and [key[0] for key in runs.inputs] == [b"b", b"e"]
 
 
 def test_is_in_optimization():

@@ -80,14 +80,18 @@ class _NewestRuns(threading.local):
     values at points that they mostly reject, a value call takes the values alone (of a model with `values_alone`), a
     Jacobian continues that run with slopes, and no run keeps its sweep.
 
-    One evaluation at a point asks for at most as many inputs as it has calls of blocks: a solve keeps that many
-    (`calls`), and the least recently used go first, so those of the current point stay. Each thread has its own.
+    One evaluation at a point asks for at most as many inputs as it has calls of blocks (`calls`, which a solve sets). A
+    solve keeps the runs of two points, the current one and the one before, to which IPOPT goes back after a rejected
+    trial: the `calls` most recently used inputs (`inputs`), and the `calls` before them (`before`), the least recently
+    used going first. So inputs that do not move with the variables stay, which a new point's inputs would push out of
+    one point's worth. Sweeps (and continuations) are only for the Hessian at the current point: those of `before` go.
+    Each thread has its own.
     """
 
     def __init__(self):
         # For each input (X, n, model, active, type(model)), its results: "values", "run", "tensors" (of the model's
-        # methods), and the jets for each directions.tobytes(). The least recently used first.
-        self.inputs = {}
+        # methods), and the jets for each directions.tobytes(). The least recently used first; see above.
+        self.inputs, self.before = {}, {}
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
         # Set by a solve, see above: the most inputs kept (None for all, until `forget_runs()`), and its Hessian
         self.calls, self.exact_hessian = None, True
@@ -101,9 +105,12 @@ class _NewestRuns(threading.local):
         key = (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
         results = self.inputs.pop(key, None)
         if results is None:
-            results = {}
-            while self.calls is not None and self.inputs and len(self.inputs) >= self.calls:
-                del self.inputs[next(iter(self.inputs))]
+            results = self.before.pop(key, {})
+            if self.calls is not None and self.inputs and len(self.inputs) >= self.calls:
+                oldest = next(iter(self.inputs))
+                self.before[oldest] = _without_sweeps(self.inputs.pop(oldest))
+                if len(self.before) > self.calls:
+                    del self.before[next(iter(self.before))]
         self.inputs[key] = results
         return results
 
@@ -149,6 +156,16 @@ class _NewestRuns(threading.local):
         return results[key]
 
 
+def _without_sweeps(results: dict) -> dict:
+    """The results without sweeps and continuations, which only a Hessian or Jacobian at the current point needs."""
+    for name in ("run", "values"):
+        if name in results:
+            results[name] = results[name][0], None
+    for key in [key for key in results if type(key) is bytes]:  # Jets, whose sweep goes with them
+        del results[key]
+    return results
+
+
 newest_runs = _NewestRuns()
 _blocks = {}
 _live = weakref.WeakValueDictionary()  # All blocks, by the hash of their function of CasADi
@@ -165,6 +182,7 @@ def keep_blocks(expression: cas.MX) -> None:
 def forget_runs():
     """Free the memory of the results of the last evaluations."""
     newest_runs.inputs.clear()
+    newest_runs.before.clear()
     newest_runs.with_tensors.clear()
 
 
