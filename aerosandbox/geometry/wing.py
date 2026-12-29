@@ -2585,6 +2585,7 @@ class Wing(AeroSandboxObject):
         )
 
     def _root_cut(self, span_directions: tuple | None = None) -> tuple[np.ndarray, int, Any, np.ndarray] | None:
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         Where the skin of a symmetric wing is cut at its root (see `_skin_frames()`): which cross-sections are cut (an
         array of bools), the root's index, whether they are (a bool, or an array where JAX traces the geometry), and
@@ -2627,6 +2628,7 @@ class Wing(AeroSandboxObject):
     def _skin_frames(
         self, frames: tuple | None = None, span_directions: tuple | None = None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         The leading edges and the axes xg, yg, zg of the cross-sections for the skin, the closed body that `mesh_body()`,
         `volume()`, `signed_distance()` and `closed_surface()` describe: those of `_compute_frames()` (or `frames`), but
@@ -3059,6 +3061,7 @@ class Wing(AeroSandboxObject):
         return known is None or not np.sum(known**2) <= 1e-16
 
     def _get_span_directions(self, vectors: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         Return the direction of each section in the YZ plane, as unit vectors, and whether each one has a span.
 
@@ -3088,6 +3091,7 @@ class Wing(AeroSandboxObject):
     def _compute_frames(
         self, tangents: Sequence[np.ndarray] | None = None, span_directions: tuple | None = None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         Compute the local reference frames of all cross-sections.
 
@@ -3168,6 +3172,7 @@ class Wing(AeroSandboxObject):
         return np.cross(yg, zg), yg, zg
 
     def _span_sign(self):
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         The sign of the wing's y-axis along the order of its cross-sections: 1 if the wing as a whole, from its first
         cross-section to its last, runs toward +y in its own axes (or, with no extent in y, toward +z, as a fin), else
@@ -3201,6 +3206,7 @@ class Wing(AeroSandboxObject):
         return float(sign) if np.library_of(sign) is None else sign
 
     def _root_is_last(self) -> Scalar:
+        # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         1.0 if the root of a symmetric wing is its last cross-section, else 0.0 (also for a wing with `symmetric=False`).
         The root is the end nearer the plane of symmetry, by the y of the leading edges (`_compute_points(0)`, which
