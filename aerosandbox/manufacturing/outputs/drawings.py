@@ -53,6 +53,7 @@ _OUTLINE = 0.35 * 72 / _MM_PER_INCH  # Line widths [pt] for widths [mm]
 _THIN = 0.18 * 72 / _MM_PER_INCH
 _ARROW = (2.5, 0.45)  # Arrowhead length and half-width [mm]
 _GAP = 1.0  # Between an outline and its extension line [mm]
+_EXTENSION = 0.5  # The zorder of extension lines: under every face and outline that a sheet draws
 _Point = Sequence[float] | onp.ndarray  # A sheet point [mm]
 
 
@@ -315,8 +316,8 @@ class Sheet:
             start[1 - k] += side * _GAP
             stop = end.copy()
             stop[1 - k] += side * 1.5
-            if abs(at - q[1 - k]) > _GAP:
-                self.line([start, stop], color=_DIM, lw=_THIN, zorder=14)
+            if abs(at - q[1 - k]) > _GAP:  # Under the object's faces and outlines, which hide it where it crosses them
+                self.line([start, stop], color=_DIM, lw=_THIN, zorder=_EXTENSION)
         length = ends[1][k] - ends[0][k]
         t = onp.eye(2)[k]
         inside = length > 2 * _ARROW[0] + 1.0
@@ -505,8 +506,15 @@ class DrawingPackage:
         self.sheets: list[Sheet] = []
 
     def add(self, item: "Sheet | _SheetSource") -> list[Sheet]:
-        """Add a sheet, or the sheets that `item` draws for this package's airplane; returns those added."""
+        """
+        Add a sheet, or the sheets that `item` draws for this package's airplane; returns those added. Pyplot lets go of
+        their figures, which the package keeps: a package of many sheets leaves no figures open.
+        """
+        import matplotlib.pyplot as plt
+
         new = [item] if isinstance(item, Sheet) else item.sheets(self)
+        for sheet in new:
+            plt.close(sheet.fig)  # It still draws and saves
         self.sheets.extend(new)
         return new
 
