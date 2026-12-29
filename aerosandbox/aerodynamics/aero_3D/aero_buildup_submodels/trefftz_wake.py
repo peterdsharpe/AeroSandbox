@@ -203,17 +203,26 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     library = np.library_of(weight)
     if library is None:  # Numbers: what `hold()` decides from them
         return bool(onp.all(onp.asarray(weight, dtype=float) == 0.0))
-    if library == "unsolved":
-        from aerosandbox.numpy import _unsolved
-
-        # Only from values that its inputs have: a bare symbol of CasADi has none (NaN), which a step may turn into 0
-        if not all(onp.all(onp.isfinite(onp.asarray(x.node.value, dtype=float))) for x in _unsolved.get_inputs([weight])):
-            return False
+    if library == "unsolved" and not _has_values(weight):
+        return False
     return hold(
         lambda w: np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0)),
         weight,
         message="whether a weight of structure in AeroBuildup's wake (a fold, wings that join) is 0",
     )
+
+
+def _has_values(weight: ArrayLike) -> bool:
+    """
+    Whether a weight of structure has values here: numbers, tensors, the unknowns of an `Opti` (at their initial guess);
+    not arrays that JAX or PyTorch trace, nor CasADi's bare symbols, whose value is NaN, which a step may turn into a
+    number.
+    """
+    if np.library_of(weight) == "unsolved":
+        from aerosandbox.numpy import _unsolved
+
+        return all(onp.all(onp.isfinite(onp.asarray(x.node.value, dtype=float))) for x in _unsolved.get_inputs([weight]))
+    return not np.is_symbolic(weight)
 
 
 def _states(choices: Sequence[Sequence[tuple[Scalar, object]]]) -> list[tuple[Scalar, list]]:
@@ -1542,7 +1551,8 @@ def _gap_cover(i: int, wings: list[Wing], wing_properties: list[dict]) -> Scalar
 
 
 def _junctions(
-    panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None
+    panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None,
+    apart: list | None = None,
 ) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list, list[list[Scalar]]]:
     """
     Which wings touch each other (a fin on a tail, a wing drawn as several wings), from the geometry, without branches
@@ -1608,6 +1618,8 @@ def _junctions(
         ]
         for i in range(n)
     ]
+    for i, j in apart or []:  # A chain's link off in this state (`WingStrips._pair_halves`): j's root is apart from i
+        touch[j][i] = [0.0 if is_root else v for v, (_, _, is_root) in zip(touch[j][i], ends[j])]
     root_touch = [
         union([touch[i][j][m] for j in range(n) for m, (_, _, is_root) in enumerate(ends[i]) if is_root]) for i in range(n)
     ]
@@ -1886,7 +1898,7 @@ def _joined_plain(
     """
     from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import WingStrips
 
-    chain_list, chained, entries = chains
+    chain_list, chained, entries = chains[:3]
     n = len(wings)
     n_s = [len(s["side"]) for s in strips_list]
     start_s = onp.cumsum([0] + n_s)
@@ -1937,6 +1949,7 @@ def _joined_plain(
                 [(remap(i), remap(j), w, r) for i, j, w, r in chain_list if i not in members and j not in members],
                 [0.0] + [chained[m] for m in rest],
                 [(tuple(remap(m) for m in e[0]), e[1], frozenset(remap(m) for m in e[2]), e[3]) for e in entries if not set(e[0]) & set(members)],
+                [(remap(i), remap(j)) for i, j in (chains[3] if len(chains) > 3 else []) if i not in members and j not in members],
             ),
         )
         ### Where each strip and panel of the pieces is in J. A member's strips: by section (after the sections of the
@@ -2764,7 +2777,9 @@ class _Wake:
                     change = cover * (1 - c) * (pn.vertices[root] - pn.middles[2 * k])
                     pn.sheet_b = pn.sheet_b + tall(np.eye(np.shape(pn.sheet_b)[0])[root]) * wide(change)
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
-        self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges = _junctions(panels, ends_outside, half_pairs, chain_list)
+        self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges = _junctions(
+            panels, ends_outside, half_pairs, chain_list, chains[3] if chains and len(chains) > 3 else None
+        )
         self.tee_ends = tee_ends  # For `AirplaneWake`'s vertices at T's
         # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes
         # instead; with moved vortices only (an end next to a root, or a tip), this wake goes on with them

@@ -4649,6 +4649,39 @@ def test_winglet_leaving_a_tip_through_the_junctions_band_is_smooth():
     assert steps[0] < 3e-5 and steps[1] < 2e-5, steps
 
 
+def test_winglet_moved_off_the_tip_lies_between_chained_and_apart():
+    """
+    A winglet drawn as its own Wing, its root moved up off the main wing's tip through the chain's band (1-2% of the
+    chord): the chain is a blend of its two states (`WingStrips._pair_halves`, the link at 0 and at 1, the wake's
+    junction with it), so every output goes from the chained wing at 1% c to the winglet apart at 2% c, between both.
+    (With the link's weight in the 3D factor, CD dipped 3.8e-4 below both ends of the band, 1.5 times their
+    difference, and Cn rose above both: offtip30.)
+    """
+    import numpy as onp
+
+    af = asb.Airfoil("naca0010")
+    xsec = lambda xyz, chord: asb.WingXSec(xyz_le=xyz, chord=chord, airfoil=af)
+
+    def run(dz):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[xsec([0, 0, 0], 1.0), xsec([0, 4, 0], 1.0)]),
+            asb.Wing(symmetric=True, xsecs=[xsec([0, 4, dz], 1.0), xsec([0.5, 4.2, 1.0 + dz], 0.5)]),
+        ]
+        r = asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+        return onp.array([float(r["CD"]), float(r["CL"]), float(r["Cn"])])
+
+    chained, apart = run(0.01), run(0.02)
+    # (Within 5% of their difference: each state also changes a little over the band, CD of the chained wing by 1%)
+    margin = 0.05 * onp.abs(apart - chained)
+    low, high = onp.minimum(chained, apart) - margin, onp.maximum(chained, apart) + margin
+    for dz in (0.012, 0.014, 0.016):
+        values = run(dz)
+        assert onp.all(values >= low) and onp.all(values <= high), (dz, values, chained, apart)
+
+
 def test_wing_end_through_the_plane_of_symmetry_does_not_jump():
     """
     A wing given from tip to tip, one end moved through y = 0: where its weight of two halves (`_two_halves`) is 0, it is

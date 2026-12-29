@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
     _flat_step,
     _hat_weights,
     _node_widths,
+    _has_values,
     _hinge,
     _is_zero_here,
     _smooth_step,
@@ -247,7 +248,7 @@ class WingStrips:
         self.wake = AirplaneWake(
             wings, wing_properties, strips, self.slices, ends_outside=ends_outside, halves=after_wake and after_wake[0],
             pairs=after_wake and after_wake[2],
-            chains=after_wake and after_wake[3],
+            chains=(*(after_wake[3] if after_wake else ([], [0.0] * len(wings), [])), self.chains_apart) if self.chains_apart else after_wake and after_wake[3],
         )
         if after_wake:
             after_wake[1]()
@@ -441,6 +442,7 @@ class WingStrips:
         its roots had 19 % more side force than both ends of the band, couple24's fins 50 % more (contact26, pair27).
         """
         force = {} if force is None else force
+        self.chains_apart: list = []  # (i, j) of each chain's link off in this state, for the wake
         n = len(wings)
         one_sided = [not w.symmetric and p["has_two_halves"] is False for w, p in zip(wings, wing_properties)]
         # Symmetric wings whose root may lie away from the plane of symmetry (a winglet drawn as its own wing): such a
@@ -579,6 +581,22 @@ class WingStrips:
                 end_j = pj["quarter_chords"][-1]
                 found.append((i, j, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False, folds[0]))
                 found.append((i, j, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True, folds[1]))
+        # A link that is partial here is a state of its own (`pair_states`), at 0 and at 1: with its weight w in the
+        # equations, the 3D factor of the chained wing was own + w (of all - own), a blend of a factor, not of results, and
+        # a winglet moved off the tip had CD 0.59 times the band's ends beyond them, Cn 0.52 times (offtip30). Without
+        # values (`jax.jit()`, a batch of `vmap`, CasADi's bare symbols), the weight in the formulas, as on the base: there
+        # both states are built, and the one off of wings in pieces, whose ends coincide, is singular (NaN times its
+        # weight 0). Off, the wake's junction there is off too (`trefftz_wake._junctions`' `apart`), as the winglet
+        # apart; on, the wake's root lies on the tip (`_snapped`)
+        links_partial = []
+        for x, (i, j, w, reverse, fold) in enumerate(found):
+            way = ("chain", i, j, reverse)
+            if way in force:
+                found[x] = (i, j, force[way], reverse, fold)
+                if force[way] == 0.0 and not reverse:
+                    self.chains_apart.append((i, j))
+            elif _has_values(w) and not (_is_zero_here(w) or _is_zero_here(1 - w)):
+                links_partial.append((way, w))
         found = [link for link in found if not _is_zero_here(link[2])]
         into = [[w for _, j, w, reverse, _ in found if j == m and not reverse] for m in range(n)]  # Of each wing's root
         orientations = []  # Of chains tip to tip whose orientation is partial here: (its key in `force`, its weight)
@@ -622,7 +640,7 @@ class WingStrips:
             for _, w in ways:
                 off = off - w
             choices.append([(off, {way: 0.0 for way, _ in ways})] + [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways])
-        choices += [[(1 - w, {way: 0.0}), (w, {way: 1.0})] for way, w in orientations]
+        choices += [[(1 - w, {way: 0.0}), (w, {way: 1.0})] for way, w in orientations + links_partial]
         states = [(c, {way: w for of_way in options for way, w in of_way.items()}) for c, options in _states(choices)]
         self.pair_states = states
         # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
