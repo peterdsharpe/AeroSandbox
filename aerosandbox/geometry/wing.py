@@ -1005,10 +1005,10 @@ class Wing(AeroSandboxObject):
         moments = self._moments_of_curve() if self.loft == "smooth" else {}
         sectional_volumes: Any = None
         if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
-            directions, _, frames = self._skin_geometry()
+            directions, _, frames, kept = self._skin_geometry()
             coordinates = self._outline_coordinates()
             if self.loft != "smooth":
-                self._check_folds("its volume would be wrong", True, frames, coordinates, directions)
+                self._check_folds("its volume would be wrong", True, frames, coordinates, directions, kept)
             if np.is_number(coordinates):  # From moments of the airfoils, which are numbers: as many terms as sections
                 sectional_volumes = _loft_volumes_by_moments(coordinates, frames, stack_attribute(self.xsecs, "chord"))
             else:  # Formulas of the points, as of a Kulfan airfoil whose weights are unknowns
@@ -2662,7 +2662,9 @@ class Wing(AeroSandboxObject):
         moved = onto_plane(np.stack([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]]))  # At once
         return rows(xyz_le, moved[0]), rows(xg, moved[1]), rows(yg, normal[start:stop]), rows(zg, moved[2])
 
-    def _check_folds(self, what: str, error: bool = True, frames=None, coordinates=None, span_directions=None) -> None:
+    def _check_folds(
+        self, what: str, error: bool = True, frames=None, coordinates=None, span_directions=None, kept=None
+    ) -> None:
         """
         Raise a `ValueError` (or with `error=False`, warn) where the skin folds over, saying that `what` follows:
         beside a kink in dihedral, the planes of the cross-sections bisect the kink, and where a section is shorter
@@ -2670,7 +2672,8 @@ class Wing(AeroSandboxObject):
         For a smooth loft, on its straight pieces. `frames` (the skin's, from `_skin_frames()`) and `coordinates`
         (of the airfoils, corresponding, as from `_outline_coordinates()`), if the caller has them. Decided on the
         values of the geometry, in NumPy: for unknowns of an `Opti`, at their initial guess (it warns after a solve if
-        the answer changed); where JAX traces it, not at all.
+        the answer changed); where JAX traces it, not at all. `kept`: the key of `_skin_geometry()` that gave the frames
+        from `_cached()`, under which the answer is kept too, for the airfoils' points of `_cached()`.
         """
         if self.loft == "smooth" or self._curve is not None:
             from aerosandbox.geometry._loft import PIECES
@@ -2678,10 +2681,11 @@ class Wing(AeroSandboxObject):
             if self._curve is None:
                 return self.subdivide_sections(PIECES)._check_folds_of_pieces(what, error, self.name, PIECES)
             return self._check_folds_of_pieces(what, error, self.name, PIECES, frames, coordinates, span_directions)
-        return self._check_folds_of_pieces(what, error, self.name, 1, frames, coordinates, span_directions)
+        return self._check_folds_of_pieces(what, error, self.name, 1, frames, coordinates, span_directions, kept)
 
     def _check_folds_of_pieces(
-        self, what: str, error: bool, name: str, per_section: int, frames=None, coordinates=None, span_directions=None
+        self, what: str, error: bool, name: str, per_section: int, frames=None, coordinates=None, span_directions=None,
+        kept=None,
     ) -> None:
         """Do what `_check_folds()` does, on this straight loft, whose sections are `per_section` of those named."""
         directions, has_span = self._get_span_directions() if span_directions is None else span_directions
@@ -2703,15 +2707,16 @@ class Wing(AeroSandboxObject):
             margins = _fold_margins(has_span, *values[:5], points)
             return int(onp.nanargmin(margins)) if onp.nanmin(margins) <= 0 else -1
 
-        if numbers:  # Nothing to hold. Kept for the same numbers and the points of `_cached()`, as `_box()` is
-            key = ("folds", onp.asarray(has_span).tobytes(), *(onp.asarray(v).tobytes() for v in values[:5]),
-                   *map(id, coordinates))
-            kept = _MOMENTS.get(key)
-            if kept is not None and all(a is b for a, b in zip(kept[0], coordinates)):
-                folded = kept[1]
+        if numbers:  # Nothing to hold. With `kept` (frames of numbers seen before), kept for the points of `_cached()`
+            key = None
+            if kept is not None and all(isinstance(c, onp.ndarray) and not c.flags.writeable for c in coordinates):
+                key = ("folds", kept, *map(id, coordinates))
+            known = None if key is None else _kept(key)
+            if known is not None and all(a is b for a, b in zip(known[0], coordinates)):
+                folded = known[1]
             else:
                 folded = decide(*values)
-                if all(isinstance(c, onp.ndarray) and not c.flags.writeable for c in coordinates):
+                if key is not None:
                     _keep(key, (list(coordinates), folded))
         else:
             folded = hold(decide, *arrays, message=f"whether the skin of the wing '{name}' folds over")
@@ -2788,15 +2793,16 @@ class Wing(AeroSandboxObject):
         `_skin_geometry()`, if the caller has them.
         """
         coordinates = self._outline_coordinates() if coordinates is None else coordinates
-        _, frames, skin_frames = self._skin_geometry() if geometry is None else geometry
+        _, frames, skin_frames, _ = self._skin_geometry() if geometry is None else geometry
         frames = skin_frames if cut else (stack_attribute(self.xsecs, "xyz_le"), *frames)
         x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
         return self._skin_points(x, z, frames), frames
 
-    def _skin_geometry(self) -> tuple[tuple, tuple, tuple]:
+    def _skin_geometry(self) -> tuple:
         """
-        `_get_span_directions()`, `_compute_frames()` and `_skin_frames()`, computed once. Of a wing of numbers, kept by
-        `_cached()` under its numbers (`_numbers_key()`) for the next calls, as one array that these are views of.
+        `_get_span_directions()`, `_compute_frames()` and `_skin_frames()`, computed once, and the key under which a
+        wing of numbers keeps them (`_cached()`, as one array that these are views of) if they came from there, else
+        None. The key is what these read: the bytes of the leading edges, twists and chords, and the wing's flags.
         """
 
         def compute() -> tuple:
@@ -2804,9 +2810,16 @@ class Wing(AeroSandboxObject):
             frames = self._compute_frames(span_directions=directions)
             return directions, frames, self._skin_frames(frames, directions)
 
-        key = _numbers_key(self)
-        if key is None:
-            return compute()
+        inputs = [stack_attribute(self.xsecs, name) for name in ("xyz_le", "twist_deg", "chord")]
+        flags = (self._x_axis, self._span_sign_given)
+        if not all(type(a) is onp.ndarray for a in inputs) or not all(
+            x is None or type(x) is float or type(x) is onp.ndarray for x in flags
+        ):  # Unknowns of an `Opti`, tensors, traced
+            return *compute(), None
+        key = ("skin geometry", self.symmetric, self._seam, *(
+            None if x is None else (x.dtype.str, x.shape, x.tobytes()) if type(x) is onp.ndarray else x
+            for x in (*inputs, *flags)
+        ))
         n, parts = len(self.xsecs), []
 
         def packed():
@@ -2814,13 +2827,13 @@ class Wing(AeroSandboxObject):
             (directions, has_span), frames, skin_frames = parts[0]
             return onp.concatenate([onp.ravel(a) for a in (directions, has_span, *frames, *skin_frames)])
 
-        values = _cached(("skin geometry", key), packed)
+        values = _cached(key, packed)
         if parts:  # Just computed: as `compute()` gave them
-            return parts[0]
+            return *parts[0], None
         ends = onp.cumsum([0, 3 * (n - 1), n - 1] + [3 * n] * 7)
         directions, has_span, *axes = (values[a:b] for a, b in zip(ends[:-1], ends[1:]))
         axes = [a.reshape(n, 3) for a in axes]
-        return (directions.reshape(-1, 3), has_span == 1), tuple(axes[:3]), tuple(axes[3:])
+        return (directions.reshape(-1, 3), has_span == 1), tuple(axes[:3]), tuple(axes[3:]), key
 
     def _skin_points(self, x_nondim, z_nondim=0, frames: tuple | None = None) -> np.ndarray:
         """Compute points in the planes of the cross-sections, as `_compute_points()`, for the skin (see
@@ -3216,6 +3229,15 @@ def _keep(key, value) -> None:
             _MOMENTS.pop(next(iter(_MOMENTS)), None)
 
 
+def _kept(key):
+    """What `_keep()` kept under `key` (None if nothing), now the most recently used."""
+    with _CACHE_LOCK:
+        value = _MOMENTS.pop(key, None)
+        if value is not None:
+            _MOMENTS[key] = value
+    return value
+
+
 def _cached(key, compute: Callable):
     """`compute()`, kept under `key` (None: not kept) for the next calls, as a read-only array."""
     if key is None:
@@ -3321,7 +3343,7 @@ def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
         return [by_triple[t] for t in _SOLID_TRIPLES]
 
     key = (id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, so that the ids stay theirs
-    kept = _MOMENTS.get(key)
+    kept = _kept(key)
     if kept is not None and kept[0] is a and kept[1] is b:
         return kept[2]
     value = onp.array(compute(), dtype=float)
@@ -3411,7 +3433,7 @@ def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.nda
         return (*factors, sums[3] / 3)
 
     key = ("solid", id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, as `_section_moments()`
-    kept = _MOMENTS.get(key)
+    kept = _kept(key)
     if kept is not None and kept[0] is a and kept[1] is b:
         return kept[2]
     value = compute()
@@ -3466,7 +3488,7 @@ def _blended_moments(outlines: list) -> tuple[list, list]:
     from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS, POWERS
 
     key = ("blend",) + tuple(id(o) for o in outlines)
-    kept = _MOMENTS.get(key)
+    kept = _kept(key)
     if kept is not None and all(a is b for a, b in zip(kept[0], outlines)):
         return kept[1]
     k = len(outlines)
@@ -3540,7 +3562,7 @@ def _box(points: onp.ndarray) -> tuple:
     """The smallest and largest x and z of an airfoil's points (x low, z low, x high, z high), kept for those of
     `_cached()`."""
     key = ("box", id(points))
-    kept = _MOMENTS.get(key)
+    kept = _kept(key)
     if kept is not None and kept[0] is points:
         return kept[1]
     box = (*onp.min(points, axis=0), *onp.max(points, axis=0))
