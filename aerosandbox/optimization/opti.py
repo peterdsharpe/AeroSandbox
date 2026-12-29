@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Callable,
     Any,
     Concatenate,
@@ -14,7 +15,9 @@ from typing import (
 )
 import ast
 import copy
+import dis
 import functools
+import inspect
 import json
 import linecache
 import os
@@ -41,7 +44,11 @@ from aerosandbox.optimization._engine import (
     load_casadi_engine,
     plan_scaling,
 )
+from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
 from aerosandbox.tools import inspect_tools
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 def _get_engine() -> type[Engine]:
@@ -55,6 +62,8 @@ _MAPPING_HINT = (
 )
 
 # The keys of `solve(acceptable=...)`, and IPOPT's options for them
+_TOLERANCE = 1e-8  # Of `Opti.solve()`, by default
+
 _ACCEPTABLE = {
     "tolerance": "ipopt.acceptable_tol",
     "iterations": "ipopt.acceptable_iter",
@@ -209,6 +218,7 @@ class _Input:
     # The next ones are for variables: x = scale * symbol, or x = exp(scale * symbol)
     scale: Unsolved | np.ndarray | float = 1
     is_log: bool = False
+    size: Unsolved | np.ndarray | float = 1  # Its `scale` as given, in the units of x (also if it is log-transformed)
     # Nothing says its size: declared with no `scale`, a guess of 0 and no log transform (`solve(auto_scale=True)`)
     is_free: bool = False
     array: Unsolved | None = None  # x
@@ -240,6 +250,109 @@ class _Constraint(Constraint):
         return (
             dual if isinstance(self.unit, int) and self.unit == 1 else dual / self.unit
         )
+
+
+@dataclass(eq=False)
+class _Requirement:
+    """A requirement, as given to `Opti.require()`."""
+
+    name: str
+    f: Callable[..., Any]
+    bounds: tuple  # (lower, upper, equal), None where not given
+    quantity: Any  # `f(at)`
+    dual: Any  # As `subject_to()` returns it
+    at: Any
+    check_over: Any
+    argument: str  # The name of the function's argument, for points that are an array
+    scale: Any  # As given to `subject_to()`
+    declaration: tuple  # (filename, lineno, code_context)
+
+
+def _get_margin(quantity, lower, upper, equal):
+    """
+    Return how far a quantity is inside its bounds, in its units: positive where it is. For `equal`, minus the distance.
+    All are numbers, and a NaN stays one.
+    """
+    if equal is not None:
+        return -_onp.abs(quantity - equal)
+    margins = ([] if lower is None else [quantity - lower]) + ([] if upper is None else [upper - quantity])
+    return functools.reduce(_onp.minimum, margins)
+
+
+class _AddsToProblem(RuntimeError):
+    """A requirement's function, run at the points checked, would add variables or constraints to the problem."""
+
+
+_FUNCTIONS = (types.FunctionType, types.MethodType, functools.partial)
+
+
+def _loaded_globals(code: types.CodeType) -> set[str]:
+    """The names that some code loads as globals, also in the functions and comprehensions defined in it."""
+    names, codes = set(), [code]
+    while codes:
+        code = codes.pop()
+        for instruction in dis.get_instructions(code):
+            if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
+                names.add(instruction.argval)
+        codes.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
+    return names
+
+
+def _rebind(f: Any, convert: Callable[[Any], Any], copies: dict | None = None) -> Any:
+    """
+    Return a copy of a function that refers to `convert(x)` of each object `x` that `f` refers to: in its closure, its
+    defaults and the globals that its code loads, and so for the functions among these and the methods of objects
+    with `__call__()`. Objects that `convert()` can't give a value (`NoValueYet`), such as the variables of another
+    `Opti`, stay as they are. With `convert=lambda x: x`, this is what `f` refers to now, kept from later changes.
+    """
+    copies = {} if copies is None else copies
+    if id(f) in copies:
+        return copies[id(f)][1]
+    # Until its copy exists, a function that refers to itself (through its globals) keeps itself. (With the original,
+    # which stays alive, so that its id is no other object's.)
+    copies[id(f)] = f, f
+
+    def value(x: Any) -> Any:
+        if isinstance(x, _FUNCTIONS):
+            return _rebind(x, convert, copies)
+        if isinstance(x, (types.ModuleType, type, types.BuiltinFunctionType, Opti, OptiSol)):
+            return x
+        try:
+            return convert(x)
+        except _unsolved.NoValueYet:
+            return x
+
+    if isinstance(f, types.MethodType):
+        new = types.MethodType(value(f.__func__), value(f.__self__))
+    elif isinstance(f, functools.partial):
+        new = functools.partial(value(f.func), *value(f.args), **value(f.keywords))
+    elif isinstance(f, types.FunctionType):
+        namespace = dict(f.__globals__)
+        for name in _loaded_globals(f.__code__) & namespace.keys():
+            namespace[name] = value(namespace[name])
+        cells = []
+        for cell in f.__closure__ or ():
+            try:
+                cells.append(types.CellType(value(cell.cell_contents)))
+            except ValueError:  # Empty
+                cells.append(cell)
+        new = types.FunctionType(f.__code__, namespace, f.__name__, value(f.__defaults__), tuple(cells))
+        new.__kwdefaults__ = value(f.__kwdefaults__)
+    else:  # An object with `__call__()`: that method, of its object
+        new = value(types.MethodType(type(f).__call__, f))
+    copies[id(f)] = f, new
+    return new
+
+
+def _is_tight(price, slack, limit, objective: float):
+    """
+    Return which inequalities are tight, from their multipliers, distances to their limits, and the sizes of these.
+
+    IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see which one it
+    is, this compares them in relative units.
+    """
+    size = np.where(np.isnan(limit), 1, limit)
+    return price * size / (abs(objective) or 1) > slack / size
 
 
 def _has_two_parts(constraint: Unsolved) -> bool:
@@ -347,6 +460,90 @@ class _Report(dict):
         return self._text
 
 
+def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
+    """
+    Write arrays to an `.npz` file at once: to a temporary file, synced to the disk, which then replaces the file, so that
+    an interrupted write or a crash leaves the old one. Returns the error if it can't replace the file, such as on Windows
+    while another program has the old file open, and then leaves the old one.
+    """
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
+    try:
+        with open(temporary, "wb") as file:
+            _onp.savez(file, **arrays)
+            file.flush()
+            os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
+    except BaseException:  # Such as a full disk
+        temporary.unlink(missing_ok=True)
+        raise
+    try:
+        os.replace(temporary, path)  # At once: a file is either the old one or the new one
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        return error
+    try:  # And the new name on the disk, where the system can open a folder (not Windows)
+        folder = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        os.fsync(folder)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
+    return None
+
+
+def _git_state(folder: Path, is_top: bool = False) -> tuple[str | None, bool | None]:
+    """
+    The commit of the git repository that a folder is in, and whether its tracked files have changes since; None and None
+    if it isn't in one (or `is_top` and it isn't the top folder's package), or git isn't installed.
+    """
+    import subprocess
+
+    def git(*arguments: str) -> str | None:
+        try:
+            done = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    found = git("rev-parse", "--show-toplevel", "HEAD")
+    if found is None:
+        return None, None
+    top, commit = found.splitlines()  # (A path can have spaces)
+    if is_top and Path(top).resolve() != folder.resolve().parent:  # Such as a package installed into another repository
+        return None, None
+    if is_top:
+        return commit, None
+    changes = git("status", "--porcelain", "--untracked-files=no")
+    return commit, None if changes is None else bool(changes.strip())
+
+
+@functools.cache
+def _aerosandbox_commit() -> str | None:
+    """The commit of AeroSandbox, if it runs from a checkout of its repository. (It doesn't change while it runs.)"""
+    import aerosandbox
+
+    return _git_state(Path(aerosandbox.__file__).parent, is_top=True)[0]
+
+
+def _script_folder() -> Path:
+    """The folder of the script that runs, or the working directory, as in a notebook."""
+    import sys
+
+    script = getattr(sys.modules.get("__main__"), "__file__", None)
+    return Path(script).resolve().parent if script else Path.cwd()
+
+
+def _to_json(x: Any) -> Any:
+    """What JSON writes for NumPy's arrays and numbers, and for paths."""
+    if isinstance(x, (_onp.ndarray, _onp.generic)):
+        return x.tolist()
+    if isinstance(x, os.PathLike):
+        return os.fspath(x)
+    raise TypeError(f"A record's `inputs` are what JSON can write, but this is of the type {type(x).__name__}: {x!r}")
+
+
 def _wrap(text: str) -> str:
     """Wrap long lines, which a notebook would cut off. Indented lines are items of a list, and stay recognizable."""
     return "\n".join(
@@ -370,6 +567,55 @@ def _format_table(rows: Sequence[Sequence[str]], align: str) -> list[str]:
         "  ".join(f"{cell:{a}{w}}" for cell, a, w in zip(row, align, widths)).rstrip()
         for row in rows
     ]
+
+
+def _is_row(x) -> bool:
+    """Whether this is a row of a pandas table, such as of `asb.load_records()` (without importing pandas)."""
+    return type(x).__name__ == "Series" and type(x).__module__.startswith("pandas")
+
+
+# In a process of `Opti.solve_multistart(processes=...)`: its `Opti` and the arguments of its solves
+_in_process: list = []
+
+
+def _start_process(build: Callable[[], "Opti"] | None, solve_kwargs: dict) -> None:
+    """Prepare a process of `Opti.solve_multistart()`: one that was forked has its `Opti` already, else `build()` makes it."""
+    if build is not None:
+        opti = build()
+        opti.save_to_cache_on_solve, opti._warm_start_duals, opti._start_changed_by = False, False, "multistart"
+        _in_process[:] = [opti, solve_kwargs]
+
+
+def _in_order(opti: "Opti", values: Values) -> list:
+    """The values of a solution of `opti`'s problem that another process of the same problem can read: in its order."""
+    problem = opti._problem
+    nodes = [*(x.node for x in problem.variables), *(c.dual.node for c in problem.constraints)]
+    return [values[node] for node in nodes] + [values.get(p.symbol.node) for p in opti._parameters]
+
+
+def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple["OptiSol | None", BaseException | None]:
+    """Solve from this value of `opti.x`: the solution, also of a failed solve, and the error, if any."""
+    opti.set_initial(cast(Unsolved, opti.x), point)
+    try:
+        return opti.solve(**solve_kwargs), None
+    except _ViolatedParametricConstraint:
+        raise  # This does not depend on the initial guess.
+    except _SolveFailed as error:
+        return OptiSol(opti, opti._newest_values, opti._newest_stats), error
+    except RuntimeError as error:
+        return None, error
+
+
+def _solve_in_process(point: _onp.ndarray) -> tuple[list | None, dict | None, str | None]:
+    """In a process of `Opti.solve_multistart()`: solve from a start. The values in order, statistics and error as text."""
+    opti, solve_kwargs = _in_process
+    if _onp.size(point) != opti.nx:
+        raise ValueError(f"`build()` made a problem of {opti.nx} variables (elements), not {_onp.size(point)}.")
+    sol, error = _solve_from(opti, point, solve_kwargs)
+    message = None if error is None else str(error)
+    if sol is None:
+        return None, None, message
+    return _in_order(opti, sol.values), sol.stats(), message
 
 
 @functools.lru_cache(maxsize=8)
@@ -634,6 +880,8 @@ class Opti:
         # Constraints without decision variables. These are checked when solving.
         self._parametric_constraints = []
         self._named_duals: dict[str, Any] = {}  # What `subject_to(..., name=...)` returned, by the name
+        self._requirements: list[_Requirement] = []  # See `require()`
+        self._adding_refused_by: str | None = None  # The requirement checked now, see `OptiSol.requirements()`
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
@@ -856,6 +1104,7 @@ class Opti:
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`, which works in the same places.)
         """
+        self._refuse_while_checking()
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -1012,6 +1261,7 @@ class Opti:
         self, init_guess: ArrayLike, scale, log_transform: bool, declaration: tuple
     ) -> tuple[Unsolved, Unsolved, Unsolved | np.ndarray | float]:
         """Return a new variable, its logarithm if it is log-transformed (else itself again), and the scale of that."""
+        size = scale
         if log_transform:
             scale = scale / init_guess
 
@@ -1038,6 +1288,7 @@ class Opti:
                 declaration,
                 scale=scale,
                 is_log=log_transform,
+                size=size,
                 array=Unsolved(var.node),
             )
         )
@@ -1141,6 +1392,7 @@ class Opti:
             is a list, returns a list of dual variables, and for a dictionary, a dictionary of them.
             (None for a constraint without variables.)
         """
+        self._refuse_while_checking()
         ### Name each constraint of a dictionary by its key. (A loop, as for lists below.)
         if isinstance(constraint, dict):
             if name is not None:
@@ -1255,6 +1507,113 @@ class Opti:
                 }
             )
         return None  # dual of an always-true constraint doesn't make sense to evaluate.
+
+    def _refuse_while_checking(self) -> None:
+        """Raise an error if a requirement is checked now, which must add nothing to the problem."""
+        if self._adding_refused_by is not None:
+            raise _AddsToProblem(
+                f"Requirement {self._adding_refused_by!r}: its function, run with the solution's numbers at the points "
+                "checked, still adds variables or constraints to this problem, as an analysis of the design's variables "
+                "does (`Trim`). It reaches them through something that `sol()` can't replace: an attribute of a "
+                "module, or a global read by a method of another object or by a function stored in an object. Pass "
+                "them to it through its closure, its defaults or the globals of its own module."
+            )
+
+    def require(
+        self,
+        name: str,
+        f: Callable[..., Any],
+        lower: Vectorizable | None = None,
+        upper: Vectorizable | None = None,
+        equal: Vectorizable | None = None,
+        at: Any = None,
+        check_over: Any = None,
+        scale: Vectorizable | None = None,
+    ) -> Any:
+        """
+        Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
+        solve.
+
+        The solve enforces `lower <= f(at) <= upper` (or `f(at) == equal`) as a constraint named `name`, as
+        `subject_to(..., name=name)` does. After it, `sol.requirements()` runs `f(check_over)` with the solution's
+        numbers, and says whether the quantity is within its bounds there, and where it is least so: a design may meet
+        a requirement at the points where it is enforced, and miss it between them.
+
+        Parameters
+        ----------
+        name : str
+            The requirement's name, such as "static margin", which the reports show, as the `name` of
+            `subject_to()` (`opti.dual(name)`, `sol.violation`, `sol.sensitivity_report()`).
+        f : Callable[..., Any]
+            A function of the points that returns the quantity, such as `lambda op: static_margin(op)`, one value
+            per point. It may use the variables and parameters of this problem, and analyses that solve, such as
+            `asb.Trim`.
+        lower, upper, equal : Vectorizable | None
+            The bounds: `lower`, `upper`, both, or `equal` alone. Numbers, parameters or expressions, or arrays
+            that broadcast to the quantity.
+        at : Any
+            The points where the solve enforces it: anything that `f` takes, such as an `OperatingPoint` whose
+            inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
+        check_over : Any
+            [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
+            grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with numbers, the
+            values of the solution, so a `Trim` in it trims the solved design with numbers. If not given, the report
+            checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
+            loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
+            The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
+            error if not.
+        scale : Vectorizable | None
+            [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
+            point as met if its margin, divided by this, is within the solver's feasibility tolerance.
+
+        Returns
+        -------
+        Any
+            The dual variable of the requirement at the points `at`, as `subject_to()` returns it.
+
+        Examples
+        --------
+        >>> opti.require("static margin", lambda op: static_margin(op), lower=0.05,
+        >>>              at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
+        >>>              check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)))
+        >>> sol = opti.solve()
+        >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
+        """
+        given = [bound for bound, value in (("lower", lower), ("upper", upper), ("equal", equal)) if value is not None]
+        if given not in (["lower"], ["upper"], ["lower", "upper"], ["equal"]):
+            raise TypeError(f"Give a requirement `lower=`, `upper=`, both, or `equal=` alone, not {given or 'none'}.")
+        if at is None and check_over is not None:
+            raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
+        declaration = self._get_declaration(2)
+        quantity = f() if at is None else f(at)
+        if equal is not None:
+            constraint = quantity == equal
+        elif upper is None:
+            constraint = quantity >= lower
+        elif lower is None:
+            constraint = quantity <= upper
+        else:
+            constraint = self.bounded(lower, quantity, upper)
+        dual = self.subject_to(constraint, scale=scale, name=name, _stacklevel=2)
+        try:
+            argument = next(iter(inspect.signature(f).parameters))
+        except (StopIteration, TypeError, ValueError):
+            argument = "point"
+        self._requirements.append(
+            _Requirement(
+                name=name,
+                f=_rebind(f, lambda x: x),  # What it refers to now, also if a loop changes a variable that it reads
+                bounds=(lower, upper, equal),
+                quantity=quantity,
+                dual=dual,
+                at=at,
+                check_over=check_over,
+                argument=argument,
+                scale=scale,
+                declaration=declaration,
+            )
+        )
+        return dual
 
     def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
         """
@@ -1446,6 +1805,7 @@ class Opti:
         Unsolved
             The parameter itself, an array with the shape of `value`. Use it as a NumPy array.
         """
+        self._refuse_while_checking()
         shape = np.shape(value) if n_params is None else (n_params,)
         return self._add_parameter(
             _spread(value, shape), self._get_declaration(_stacklevel + 1), name
@@ -1810,7 +2170,7 @@ class Opti:
         parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
-        tolerance: float = 1e-8,
+        tolerance: float = _TOLERANCE,
         exact_hessian: bool = True,
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
@@ -2128,6 +2488,42 @@ class Opti:
             )
         return run(start)
 
+    @staticmethod
+    def _tolerances(solve_kwargs: dict) -> tuple[float, float, float]:
+        """The tolerances of a solve with these arguments: IPOPT's `tol`, `acceptable_tol` and `constr_viol_tol`."""
+        options = solve_kwargs.get("options") or {}
+        tolerance = solve_kwargs.get("tolerance", _TOLERANCE)
+        acceptable = (solve_kwargs.get("acceptable") or {}).get("tolerance", 1e-6)  # IPOPT's defaults
+        return (
+            options.get("ipopt.tol", tolerance),
+            options.get("ipopt.acceptable_tol", acceptable),
+            options.get("ipopt.constr_viol_tol", 1e-4),
+        )
+
+    def _score(self, values: Values) -> tuple[float, float]:
+        """
+        At a point: the objective that the solver minimizes, and the largest violation of a constraint in the units of
+        `opti.g`, as `sol.violation["scaled"]` (a NaN of a constraint counts as infinite).
+        """
+        point = OptiSol(self, values)
+        point._evaluators = self._evaluators  # One function of the model for all points
+        f, g, lower, upper = (_onp.asarray(v, dtype=float) for v in point([self.f, self.g, self.lbg, self.ubg]))
+        with _onp.errstate(invalid="ignore"):
+            violation = _onp.fmax(lower - g, g - upper)
+        violation[_onp.isnan(g)] = _onp.inf
+        return float(f), float(_onp.max(violation, initial=0.0))
+
+    def _score_of_sol(self, sol: "OptiSol") -> tuple[float, float]:
+        """`_score()` of a solution: as the solver gave it, if it did, so that this evaluates nothing."""
+        stats = sol.stats()
+        if "f" in stats and "violation" in stats:
+            return float(stats["f"]), float(stats["violation"])
+        return self._score(sol.values)
+
+    def _score_of(self, sol: "OptiSol | None") -> float:
+        """The objective that the solver minimizes at a solution, or infinity if the solve failed."""
+        return self._score_of_sol(sol)[0] if sol is not None and sol.stats()["success"] else _onp.inf
+
     def _free_variables(self) -> tuple[bool, ...]:
         """Of each variable of the problem, whether it is free (see `_Input.is_free`)."""
         is_free = {i.symbol.node: i.is_free for i in self._variables}
@@ -2143,12 +2539,16 @@ class Opti:
         on_end: Callable[[], None] | None = None,
     ) -> "OptiSol":
         """Solve the problem from a point. `on_end()` runs when the engine stops, also with an error."""
+        import time
+
         self._is_solved = False
+        wall_time, cpu_time = time.perf_counter(), time.process_time()
         try:
             values, stats = engine.solve(start, callback)
         finally:
             if on_end is not None:
                 on_end()
+        stats = {**stats, "wall_time": time.perf_counter() - wall_time, "cpu_time": time.process_time() - cpu_time}
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, values, stats, has_derivatives)
@@ -2261,6 +2661,7 @@ class Opti:
         solve_kwargs: dict | None = ...,
         return_callable: Literal[False] = ...,
         garbage_collect_between_runs: bool = ...,
+        check_neighbors: bool = ...,
     ) -> np.ndarray: ...
 
     @overload
@@ -2274,6 +2675,7 @@ class Opti:
         *,
         return_callable: Literal[True],
         garbage_collect_between_runs: bool = ...,
+        check_neighbors: bool = ...,
     ) -> Callable[[Any], np.ndarray]: ...
 
     @overload
@@ -2286,6 +2688,7 @@ class Opti:
         solve_kwargs: dict | None,
         return_callable: Literal[True],
         garbage_collect_between_runs: bool = ...,
+        check_neighbors: bool = ...,
     ) -> Callable[[Any], np.ndarray]: ...
 
     @_restores_parameters
@@ -2297,6 +2700,7 @@ class Opti:
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
+        check_neighbors: bool = False,
     ) -> np.ndarray | Callable[[Any], np.ndarray]:
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
@@ -2304,6 +2708,23 @@ class Opti:
         The problem is solved once for each combination of parameter values given, and the
         resulting solutions are returned. Useful for parameter sweeps (e.g., a drag polar
         over a range of lift coefficients).
+
+        With `check_neighbors=True`, each run is then checked against the designs of its neighbors
+        (the runs next to it along each axis of the parameters' values): the variables of a neighbor's solution, with this
+        run's parameters. If that design is feasible (to IPOPT's `constr_viol_tol`, 1e-4 by default,
+        or `feasibility_tolerance` if given, in the units of `opti.g`) and its objective is better
+        than this run's by more than the solver's relative `tolerance`, then this run's solution is
+        surely not the best one, but a worse local optimum, or not converged. So it is solved again
+        from that design, and the new solution replaces it if it converged and is better. A failed
+        run is solved again from any neighbor's design that is feasible there. This repeats until
+        no run changes. This costs one evaluation of the model for each run and for each of its
+        neighbors, besides the solves again. Such a re-solved solution has
+        the statistic `sol.stats()["resolved_from"]`: the index of the neighbor whose design it
+        started from, in the array of results.
+
+        This catches, for example, a run of a relaxed requirement that ends in a worse optimum than
+        the stricter run beside it (whose design is feasible for it), or a run of a weighted sum
+        that scores worse than the design of a neighbor's weight would.
 
         Parameters
         ----------
@@ -2314,9 +2735,12 @@ class Opti:
             NumPy broadcasting rules), and one solve is performed for each element of the
             broadcasted result. Afterwards, the parameters have the values from before.
         update_initial_guesses_between_solves : bool
-            If True, each successful solve is used to warm-start the next one (via
-            `Opti.set_initial_from_sol()`). Useful for continuation of a sweep along a
-            parameter.
+            If True, each successful solve warm-starts the next one, from its variables and its
+            dual variables, as `opti.solve(warm_start=sol)` does. Useful for continuation of a
+            sweep along a parameter: on a fine sweep, a point then often takes about half the
+            iterations of a start from the variables alone. If such a solve fails, as it can after
+            a large step of the parameters, it is solved again from the variables alone.
+            (Afterwards, the initial guess is the last solution.)
         verbose : bool
             If True, prints a progress line for each run, along with its parameter values
             and whether it succeeded or failed.
@@ -2329,6 +2753,13 @@ class Opti:
         garbage_collect_between_runs : bool
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
+        check_neighbors : bool
+            If True, checks each run against its neighbors' designs, and solves it again from a
+            better one, as described above. Turn it on if the problem may have several local
+            optima, or if some runs fail amid others that converge: for example, a sweep of a
+            requirement or of the weight of a weighted sum, where one run can end in a worse optimum
+            than its neighbors. Off by default, as it costs evaluations of the model; leave it off
+            to follow one branch of solutions on purpose, such as for hysteresis.
 
         Returns
         -------
@@ -2354,6 +2785,7 @@ class Opti:
             ),
             **solve_kwargs,
         }
+        given_start = solve_kwargs.pop("warm_start", None)  # For each run that doesn't continue from the last one
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -2365,71 +2797,134 @@ class Opti:
             print("Running optimization sweep in serial...")
 
         n_runs = values[0].size
-        run_number = 1
+        indices = list(np.ndindex(values[0].shape))
+        numbers = {index: i + 1 for i, index in enumerate(indices)}  # Of each run, as printed
+        infeasible = set()  # The runs whose parameters violate a constraint that the solver can't change
+        parameters = {}  # The values of all parameters in each run
 
-        def run(*args: tuple[float]) -> "OptiSol | None":
+        def run(index: tuple, label: str, warm_start: "OptiSol | None" = None) -> "OptiSol | None":
             # Collect garbage before each run, to avoid memory issues.
             if garbage_collect_between_runs:
                 import gc
 
                 gc.collect()
 
+            args = [v[index] for v in values]
             for k, v in zip(keys, args):
                 self.set_value(k, v)
-
-            # Pull in run_number so that we can increment this counter
-            nonlocal run_number
+            if check_neighbors:
+                parameters[index] = self._get_values(self._parameters)
 
             # Display as needed
             if verbose:
                 print(
-                    "|".join(
-                        [f"Run {run_number}/{n_runs}".ljust(12)]
-                        + [f"{v:10.5g}" for v in args]
-                        + [""]
-                    ),
+                    "|".join([label.ljust(12)] + [f"{v:10.5g}" for v in args] + [""]),
                     end="",  # Leave the newline off, since we'll complete the line later with a success or fail print.
                 )
-
-            run_number += 1
 
             import time
 
             start_time = time.time()
 
+            def solve(start: "OptiSol | None") -> "OptiSol | None":
+                try:
+                    return self.solve(**solve_kwargs, warm_start=start)
+                except _SolveFailed:
+                    return None
+
             try:
-                sol = self.solve(**solve_kwargs)
-
-                if update_initial_guesses_between_solves:
-                    self.set_initial_from_sol(sol)
-
-                if verbose:
-                    stats = sol.stats()
-                    print(
-                        f" Solved in {stats['iter_count']} iterations, {time.time() - start_time:.2f} sec."
-                    )
-
-                return sol
-
+                sol = solve(given_start if warm_start is None else warm_start)
+                if warm_start is not None and (sol is None or not sol.stats()["success"]):
+                    # After a large change of the parameters, the duals of the solution before can mislead: again from its
+                    # variables alone
+                    warm_start_duals = self._warm_start_duals
+                    self.set_initial_from_sol(warm_start)
+                    self._warm_start_duals = warm_start_duals
+                    sol = solve(None)
             except _ViolatedParametricConstraint:
                 if verbose:
                     print(" Infeasible for these parameter values.")
+                infeasible.add(index)
 
                 return None
 
-            except _SolveFailed:
-                if verbose:
-                    stats = self.debug.stats()
-                    print(
-                        f" Failed in {stats['iter_count']} iterations, {time.time() - start_time:.2f} sec."
-                    )
-
-                return None
+            if verbose:
+                stats = self.debug.stats() if sol is None else sol.stats()
+                print(
+                    f" {'Failed' if sol is None else 'Solved'} in {stats['iter_count']} iterations, "
+                    f"{time.time() - start_time:.2f} sec."
+                )
+            return sol
 
         # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
         sols = np.empty(values[0].shape, dtype=object)
-        for index in np.ndindex(sols.shape):
-            sols[index] = run(*[v[index] for v in values])
+        last, last_index = None, None
+        for index in indices:
+            sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
+            if update_initial_guesses_between_solves and sols[index] is not None:
+                last, last_index = sols[index], index
+
+        ### Check each run against its neighbors' designs, until no run changes
+        is_changed = check_neighbors and n_runs > 1
+        resolved = {}  # Run: the neighbor it started from
+        tolerance, feasible, scores, variables, initial_x = 0.0, 0.0, {}, [], None
+        if is_changed:
+            tolerance, _, feasible = self._tolerances(solve_kwargs)
+            if "feasibility_tolerance" in solve_kwargs:
+                feasible = solve_kwargs["feasibility_tolerance"]
+            variables = self._problem.variables
+            initial_x = self.initial()(self.x)
+            scores = {i: self._score_of(sols[i]) for i in indices}
+        versions = dict.fromkeys(indices, 0)  # How often each run changed
+        checked = set()  # (run, neighbor, and their versions)
+        while is_changed:
+            is_changed = False
+            for index in indices:
+                for axis in range(len(sols.shape)):
+                    for step in (-1, 1):
+                        other = index[:axis] + (index[axis] + step,) + index[axis + 1 :]
+                        if index in infeasible or not 0 <= other[axis] < sols.shape[axis]:
+                            continue
+                        design, key = sols[other], (index, other, versions[index], versions[other])
+                        if design is None or key in checked:
+                            continue
+                        checked.add(key)
+                        here = scores[index]
+                        f, violation = self._score(
+                            {**parameters[index], **{v.node: design.values[v.node] for v in variables}}
+                        )
+                        better = here - tolerance * abs(here) if _onp.isfinite(here) else _onp.inf
+                        if not (violation <= feasible and f < better):
+                            continue
+                        label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
+                        if update_initial_guesses_between_solves:
+                            sol = run(index, label, design)
+                        else:
+                            warm_start_duals = self._warm_start_duals
+                            self.set_initial_from_sol(design)
+                            self._warm_start_duals = warm_start_duals
+                            sol = run(index, label)
+                        score = self._score_of(sol)
+                        if not score < better:
+                            if verbose:
+                                print("  Not better: the solution before stays.")
+                            continue
+                        assert sol is not None
+                        sol.stats()["resolved_from"] = other
+                        sols[index], scores[index], resolved[index] = sol, score, other
+                        versions[index] += 1
+                        is_changed = True
+        if resolved and not update_initial_guesses_between_solves:
+            self.set_initial(cast(Unsolved, self.x), initial_x)
+        if last_index is not None:  # The initial guess is the last solution, as after each solve
+            warm_start_duals = self._warm_start_duals
+            self.set_initial_from_sol(sols[last_index])
+            self._warm_start_duals = warm_start_duals
+        if verbose and resolved:
+            print(
+                f"Solved {_count(len(resolved), 'run')} again from a neighbor's design that was feasible there and "
+                "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
+            )
 
         if return_callable:
 
@@ -2463,44 +2958,97 @@ class Opti:
         seed: int = 0,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
-    ) -> list["OptiSol"]:
+        starts: Sequence["OptiSol | str | Path | dict[Unsolved | str, Vectorizable] | pd.Series"] = (),
+        processes: int = 1,
+        within_bounds: bool = False,
+        build: Callable[[], "Opti"] | None = None,
+    ) -> "MultistartResult":
         """
         Solve the optimization problem from several initial guesses, and return the distinct local optima.
 
         IPOPT is a local optimizer: if a problem has several local optima, which one it finds
         depends on the initial guess. If this method finds only one optimum, that is a good
-        sign, but not a proof that there is no better one.
+        sign, but not a proof that there is no better one. How many starts reach each optimum,
+        and how far apart their objectives are, say how much that matters.
 
         Parameters
         ----------
         n_starts : int
-            The number of solves. The first one starts from your initial guesses.
-        spread : float
-            How far to move the initial guesses: each variable is shifted by a random amount of
-            up to this many times its `scale` in either direction, which by default is the size
-            of its initial guess. For example, 0.5 makes a guess of 10 vary from 5 to 15.
-            Log-transformed variables are multiplied by a factor of up to exp(spread) instead.
-            All elements of a vector variable are shifted together, so that the initial guess
+            The number of generated starts. The first one is your initial guess; the others are
+            shifted from it by Sobol' points (a quasi-random sequence, which covers the space more
+            evenly than random points), by up to `spread`. Each variable is one dimension of the
+            sequence: all elements of a vector variable move together, so that the initial guess
             of a trajectory stays smooth.
+        spread : float
+            How far to move the initial guesses: by up to this many times each variable's `scale`
+            in either direction, which by default is the size of its initial guess. For example,
+            0.5 makes a guess of 10 vary from 5 to 15. Log-transformed variables are multiplied by
+            a factor of up to exp(spread) instead.
+        within_bounds : bool
+            If True, each element with a `lower_bound` and an `upper_bound` (as declared in
+            `opti.variable()`) takes its starts from all the way between them instead, uniformly in
+            the solver's units (so for a log-transformed variable, in its logarithm), and the other
+            elements are kept within a bound that they have. This searches the whole box, so the
+            solves often take more iterations, and starts far from the feasible designs, as with
+            loose bounds for safety, can fail.
         seed : int
-            The seed of the random numbers (which are a Latin hypercube). With the same seed,
-            you get the same initial guesses.
+            The seed of the scrambling of the Sobol' points. With the same seed, you get the same
+            initial guesses.
         verbose : bool
-            If True, prints a summary of the optima found.
+            If True, prints the result (see below).
         solve_kwargs : dict | None
             A dictionary of keyword arguments to pass through to each underlying
             `Opti.solve()` call. (Defaults to `dict(verbose=False, max_iter=200)`; any
             options you provide are merged on top of these.)
+        starts : Sequence[OptiSol | str | Path | dict[Unsolved | str, Vectorizable] | pandas.Series]
+            Starts of your own, solved after your initial guess and before the generated ones,
+            such as the optima of other studies of the same problem. Each is a solution of this
+            problem (perhaps with other parameter values; its variables are the start, as
+            `opti.set_initial_from_sol()` takes them); a checkpoint file of `solve(checkpoint=...)`
+            or a record of `sol.save()`, or a row of `asb.load_records()`, such as `table.loc[i]`
+            (as `opti.set_initial_from_checkpoint()` reads them); or a dictionary of initial guesses
+            by variable, such as `{span: 3, chords: [0.3, 0.2]}`, or by the label of a variable in a
+            checkpoint or record, such as `{"span (design.py:12)": 3}`, with your initial guess for
+            the other variables. Only the variables are taken, not the dual variables.
+        processes : int
+            How many solves run at once, each in a process of its own, which builds the solver once
+            and solves its starts with it. Without `build`, on Linux only, each process starts as a
+            copy of this one (`fork`), with this `Opti`. (A process with threads, such as after JAX
+            or PyTorch ran in it, may hang after `fork`, and Python warns of that.) On macOS and
+            Windows, processes start anew (`spawn`; on macOS, `fork` can crash, as its system
+            libraries run threads), and an `Opti` can't be pickled to them, so `processes` needs
+            `build` there.
+        build : Callable[[], Opti] | None
+            For `processes`: a function that builds this problem and returns its `Opti`, which each
+            process calls once. Then the processes start anew (`spawn`), on any system. It, and
+            `solve_kwargs`, must be picklable: a function of a module, not a lambda or a function
+            in a function. It must build the same problem, with the same variables, constraints and
+            parameters in the same order; the values of the parameters come from its `Opti`.
 
         Returns
         -------
-        list[OptiSol]
-            The distinct local optima, with the best one first. Solves that fail are left out;
-            if all of them fail, this raises a RuntimeError. Two solutions count as the same
-            optimum if all variables agree within 0.1% of their `scale` or of their value (or for
-            log-transformed variables, within 0.001 or 0.1% of their logarithm). If the objectives
-            also agree within 0.1%, log-transformed variables only need to agree within 0.1% of
-            their initial guess, since at an optimum at zero, the logarithm can stop anywhere.
+        MultistartResult
+            The distinct local optima, as a list of their solutions, with the best one first.
+            Solves that fail are left out; if all of them fail, this raises a RuntimeError.
+            Its attribute `runs` has, for each start in order, a dictionary of its "start" ("initial
+            guess", "given 1", ... or "Sobol' 1", ...), the solver's "status", "success", the
+            "objective" (as you gave it to `minimize()` or `maximize()`), the largest "violation" of
+            a constraint (in the units of `opti.g`, as `sol.violation["scaled"]`), the
+            "iterations", and the "optimum" that it reached (its index in the list), or None.
+            `counts` has how many starts reached each optimum. Printed, it shows these, and the
+            best, median and worst objective of the starts that converged.
+
+            Two solutions count as the same optimum if each element of the variables agrees within
+            √ε times its own size: the larger of its two values and of the variable's `scale` (by
+            default, its initial guess), in absolute value. ε is the tolerance that the solves met:
+            `tolerance`, or for a solve that stopped at an acceptable point, the acceptable one; so
+            √ε is 1e-4 for the default tolerance, 1e-8. (The solver stops once each constraint's
+            dual times its distance to its limit is below about ε. At a constraint that is only just
+            active, both are small, so the solutions from several starts can differ by up to √ε
+            there.) This also counts as one an optimum at zero of a log-transformed variable, whose
+            logarithm can stop anywhere on its way to minus infinity. Where an optimum is very flat
+            in the solver's units (a `scale` far from the value), a start can stop further away and
+            count as another optimum of the same objective: give the variable a `scale` near its value.
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -2513,10 +3061,16 @@ class Opti:
         >>> sols = opti.solve_multistart(spread=3)
         >>> sols[0](x)  # -2.03, the best optimum
         >>> sols[1](x)  # 1.97, another local optimum
+        >>> print(sols)  # Each start, and how many reached each optimum
+        >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]], processes=8)  # Starts of your own, too
         """
         from scipy.stats import qmc
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
+        if n_starts < 0 or n_starts + len(starts) == 0:
+            raise ValueError("`n_starts` is the number of generated starts, at least 0, and there must be some start.")
+        if processes < 1:
+            raise ValueError("`processes` is a number of processes, at least 1.")
 
         ### Find the size of each element: its value for one `scale`, or for one unit of the logarithm.
         variables = self._problem.variables
@@ -2528,87 +3082,179 @@ class Opti:
                 for v in inputs
             ]
         )
-        is_log = _flatten([np.full(v.value.shape, v.is_log) for v in inputs]) == 1
         variable_of_element = np.repeat(
             np.arange(len(inputs)), [v.value.size for v in inputs]
         )
-        samples = 2 * qmc.LatinHypercube(d=len(inputs), seed=seed).random(n_starts) - 1
-        samples[0, :] = 0
-        shifts = spread * samples[:, variable_of_element] * sizes
-        ### Solve
         x = self.x
-        assert isinstance(
-            x, Unsolved
-        )  # There are variables, as `LatinHypercube()` needs some
+        assert isinstance(x, Unsolved)  # There are variables, as the Sobol' points need some
         initial_x = self.initial()(x)
+
+        ### The starts, as the solver sees them
+        points, labels = ([initial_x], ["initial guess"]) if n_starts else ([], [])
         save_to_cache_on_solve = self.save_to_cache_on_solve
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
-        self._warm_start_duals = False
         self._start_changed_by = "multistart"
-
-        sols = []
-        error = None
         try:
-            for shift in shifts:
-                self.set_initial(x, initial_x + shift)
-                try:
-                    sol = self.solve(**solve_kwargs)
-                except _ViolatedParametricConstraint:
-                    raise  # This does not depend on the initial guess.
-                except RuntimeError as e:
-                    error = e
-                    continue
-                if sol.stats()["success"]:
-                    sols.append(sol)
+            for k, start in enumerate(starts, 1):
+                self.set_initial(x, initial_x)
+                if isinstance(start, OptiSol):
+                    self.set_initial_from_sol(start)
+                elif isinstance(start, (str, Path)) or _is_row(start):
+                    self.set_initial_from_checkpoint(cast("str | Path | pd.Series", start))
+                elif isinstance(start, dict):
+                    by_label = dict(self._checkpoint_keys())
+                    for variable, value in start.items():
+                        if isinstance(variable, str):
+                            if variable not in by_label:
+                                raise ValueError(
+                                    f"Start {k} has the label {variable!r}, which is not a variable here. The labels of the "
+                                    f"variables: {', '.join(map(repr, by_label))}."
+                                )
+                            variable = cast(Unsolved, by_label[variable].array)
+                        self.set_initial(variable, value)
+                else:
+                    raise TypeError(
+                        f"Start {k} is of the type {type(start).__name__}. A start is a solution of this problem (an "
+                        "`OptiSol`), a checkpoint or record file (a path), a row of `asb.load_records()` (a pandas "
+                        "Series), or a dictionary of initial guesses by variable or by label. For an array of all "
+                        "variables as the solver sees them, use `{opti.x: array}`."
+                    )
+                points.append(self.initial()(x))
+                labels.append(f"given {k}")
+            self._warm_start_duals = False
+            if n_starts > 1:
+                sobol = qmc.Sobol(d=len(inputs), rng=seed)
+                # (A power of 2 of them is balanced, of which these are the first ones)
+                samples = sobol.random_base2(int(_onp.ceil(_onp.log2(n_starts - 1))))[: n_starts - 1]
+                samples = samples[:, variable_of_element]
+                shifted = initial_x + spread * (2 * samples - 1) * sizes
+                if within_bounds:
+                    lower, upper = self._bounds_of_elements()
+                    is_bounded = _onp.isfinite(lower) & _onp.isfinite(upper)
+                    with _onp.errstate(invalid="ignore"):  # (Infinite where there are no bounds, and not taken)
+                        within = lower + samples * (upper - lower)
+                    shifted = _onp.where(is_bounded, within, _onp.clip(shifted, lower, upper))
+                points.extend(shifted)
+                labels.extend(f"Sobol' {k}" for k in range(1, n_starts))
+            solved = self._solve_from_each(points, solve_kwargs, processes, build)
         finally:
             self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
             self._start_changed_by = "guess"
 
-        if len(sols) == 0:
+        ### Each start's result
+        tolerance, acceptable, _ = self._tolerances(solve_kwargs)
+        runs, scores = [], []
+        for label, (sol, error) in zip(labels, solved):
+            run = {"start": label, "status": None, "success": False, "objective": _onp.nan, "violation": _onp.nan}
+            run |= {"iterations": None, "optimum": None}
+            f = _onp.nan
+            if sol is None:
+                run["status"] = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
+            else:
+                stats = sol.stats()
+                f, violation = self._score_of_sol(sol)
+                run |= {"status": stats["return_status"], "success": bool(stats["success"])}
+                run |= {"objective": -f if self._maximize else f, "violation": violation}
+                run["iterations"] = stats["iter_count"]
+            runs.append(run)
+            scores.append(f)
+        converged = sorted((i for i, run in enumerate(runs) if run["success"]), key=lambda i: scores[i])
+        if not converged:
+            errors = [error for _, error in solved if error is not None]
             raise RuntimeError(
-                f"The solve failed from each of the {n_starts} initial guesses."
-            ) from error
+                f"The solve failed from each of the {len(points)} initial guesses."
+            ) from (errors[-1] if errors else None)
 
-        ### Merge the solutions that agree, starting with the best one.
-        sols.sort(key=lambda sol: sol._get_numbers(self.f))
-        optima: list[
-            list
-        ] = []  # [solution, value of x, number of starts that lead here, ratios]
-        for sol in sols:
-            x_value = sol._get_numbers(x) / sizes
-            # Log-transformed variables, relative to their initial guesses
-            ratios = np.exp(np.where(is_log, x_value - initial_x / sizes, 0))
-            for optimum in optima:
-                is_as_good = np.isclose(
-                    sol._objective,
-                    optimum[0]._objective,
-                    rtol=1e-3,
-                    atol=1e-7,  # About what IPOPT's tolerance leaves
-                )
-                if np.all(
-                    np.isclose(x_value, optimum[1], rtol=1e-3, atol=1e-3)
-                    | (
-                        is_as_good
-                        & is_log
-                        & np.isclose(ratios, optimum[3], rtol=0, atol=1e-3)
-                    )
-                ):
-                    optimum[2] += 1
+        ### Merge the solutions that agree, starting with the best one
+        optima: list[tuple] = []  # (run, values of the variables, radius)
+        counts: list[int] = []
+        own_sizes = _onp.abs(_flatten([_spread(self._value_now(v.size), v.value.shape) for v in inputs]))
+        for i in converged:
+            sol = cast(OptiSol, solved[i][0])
+            x_value = _onp.asarray(_flatten(sol._get_numbers([v.array for v in inputs])), dtype=float)
+            radius = _onp.sqrt(acceptable if runs[i]["status"] == "Solved_To_Acceptable_Level" else tolerance)
+            for k, (_, x_there, radius_there) in enumerate(optima):
+                size = _onp.maximum(own_sizes, _onp.maximum(_onp.abs(x_value), _onp.abs(x_there)))
+                if _onp.all(_onp.abs(x_value - x_there) <= max(radius, radius_there) * size):
+                    runs[i]["optimum"] = k
+                    counts[k] += 1
                     break
             else:
-                optima.append([sol, x_value, 1, ratios])
+                runs[i]["optimum"] = len(optima)
+                optima.append((i, x_value, radius))
+                counts.append(1)
 
+        result = MultistartResult([solved[i][0] for i, *_ in optima], runs, counts)
         if verbose:
-            print(
-                f"{len(sols)} of {n_starts} solves converged, to {_count(len(optima), 'local optimum', 'local optima')}:"
-            )
-            for sol, _, n, _ in optima:
-                print(f"  Objective: {sol._objective:.6g} ({_count(n, 'start')})")
+            print(result)
+        return result
 
-        return [sol for sol, *_ in optima]
+    def _bounds_of_elements(self) -> tuple[_onp.ndarray, _onp.ndarray]:
+        """
+        The lower and upper bound of each element of `opti.x` from the `lower_bound` and `upper_bound` of its variable, as
+        the solver sees them (infinite where there is none), with the present values of the parameters.
+        """
+        n = self.nx
+        lower, upper = _onp.full(n, -_onp.inf), _onp.full(n, _onp.inf)
+        bounds = [c for c in self._constraints if c.role is not None and _depends_on_variables(c.g)]
+        if bounds:
+            rows, columns, slopes = _get_engine().jacobian(_flatten([c.g for c in bounds]), self._problem.variables)
+            at = OptiSol(self, {**self.initial().values, **self._get_values(self._parameters)})
+            slopes, below, above = (
+                _onp.asarray(v, dtype=float)
+                for v in at([slopes, _flatten([c.lower for c in bounds]), _flatten([c.upper for c in bounds])])
+            )
+            # Each row is the element times a positive number (1, but for rounding)
+            _onp.fmax.at(lower, columns, below[rows] / slopes)
+            _onp.fmin.at(upper, columns, above[rows] / slopes)
+        return lower, upper
+
+    def _solve_from_each(
+        self, points: list[_onp.ndarray], solve_kwargs: dict, processes: int, build: Callable[[], "Opti"] | None
+    ) -> list[tuple["OptiSol | None", BaseException | None]]:
+        """
+        Solve from each of these values of `opti.x`: the solution, also of a failed solve, and the error, if any. In
+        `processes` processes at once, if more than 1: forked on Linux, or else started anew with `build()`.
+        """
+        if processes == 1 or len(points) == 1:
+            return [_solve_from(self, point, solve_kwargs) for point in points]
+
+        import concurrent.futures
+        import multiprocessing
+        import sys
+
+        if build is not None:
+            context = multiprocessing.get_context("spawn")
+        elif sys.platform.startswith("linux"):
+            context = multiprocessing.get_context("fork")
+            _in_process[:] = [self, solve_kwargs]
+        else:
+            raise ValueError(
+                f"On this system ({sys.platform}), new processes start anew (`spawn`), and an `Opti` can't be pickled to "
+                "them. Give `build=`: a function of a module that builds this problem and returns its `Opti`, which each "
+                "process calls once. Or solve with `processes=1`."
+            )
+        try:
+            with concurrent.futures.ProcessPoolExecutor(
+                min(processes, len(points)), mp_context=context, initializer=_start_process, initargs=(build, solve_kwargs)
+            ) as pool:
+                results = list(pool.map(_solve_in_process, points))
+        finally:
+            _in_process.clear()
+        problem, base = self._problem, self.initial().values
+        nodes = [*(x.node for x in problem.variables), *(c.dual.node for c in problem.constraints)]
+        nodes += [p.symbol.node for p in self._parameters]
+        solved = []
+        for arrays, stats, error in results:
+            sol = None
+            if arrays is not None:
+                values = {**base, **{node: value for node, value in zip(nodes, arrays, strict=True) if value is not None}}
+                sol = OptiSol(self, values, stats, has_derivatives=error is None)
+            solved.append((sol, None if error is None else RuntimeError(error)))
+        return solved
 
     ### Debugging Methods
     @staticmethod
@@ -3519,6 +4165,14 @@ class Opti:
 
     def _save_checkpoint(self, path: Path, values: Values, iteration: int) -> None:
         """Save the variables and the duals at a point, see `solve(checkpoint=...)`."""
+        error = _write_npz(path, self._checkpoint_arrays(values, iteration))
+        if error is not None:  # Such as on Windows, while another program has the old file open
+            import warnings
+
+            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
+
+    def _checkpoint_arrays(self, values: Values, iteration: int) -> dict[str, Any]:
+        """The arrays of a checkpoint at a point, see `solve(checkpoint=...)`."""
         keys = self._checkpoint_keys()
         yours = OptiSol(self, values)._get_numbers([variable.array for _, variable in keys])
         arrays: dict[str, Any] = {
@@ -3533,33 +4187,11 @@ class Opti:
         for (key, variable), value in zip(keys, yours):
             arrays[key] = _onp.asarray(value, dtype=float)
             arrays[f"{key} [solver]"] = _onp.asarray(values[variable.symbol.node], dtype=float)
-        temporary = path.with_name(path.name + ".tmp")
-        with open(temporary, "wb") as file:
-            _onp.savez(file, **arrays)
-            file.flush()
-            os.fsync(file.fileno())  # On the disk before it replaces the old file, also if the computer crashes
-        try:
-            os.replace(temporary, path)  # At once: a file is either the old one or the new one
-        except OSError as error:  # Such as on Windows, while another program has the old file open
-            import warnings
-
-            temporary.unlink(missing_ok=True)
-            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
-            return
-        try:  # And the new name on the disk, where the system can open a folder (not Windows)
-            folder = os.open(path.parent, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(folder)
-        except OSError:
-            pass
-        finally:
-            os.close(folder)
+        return arrays
 
     def set_initial_from_checkpoint(
         self,
-        path: str | Path,
+        path: "str | Path | dict[str, Any] | pd.Series",
         initialize_primals: bool = True,
         initialize_duals: bool = False,
     ) -> None:
@@ -3579,18 +4211,36 @@ class Opti:
         labels. Otherwise, this raises an error that names those that differ. All of this is checked before any value
         changes, so after an error, the initial guess is as it was.
 
+        A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, without duals, and
+        a row of `asb.load_records()` as it is, `table.loc[i]` (its variables, without those that its record has not).
+        As a file, these give every variable of the problem, found by label or else by order, not only some of them,
+        as `opti.set_initial(variable, value)` does.
+
         Parameters
         ----------
-        path : str | Path
-            The checkpoint file.
+        path : str | Path | dict[str, Any] | pandas.Series
+            The checkpoint file, a dictionary of initial guesses by label (in your units), or a row of
+            `asb.load_records()`, or its "variables".
         initialize_primals : bool
             If True, sets the initial values of the variables. Where the scale of a variable is the same as when it was
             saved, its values are the solver's own numbers, bit for bit.
         initialize_duals : bool
             If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
         """
-        with _onp.load(path) as file:
-            saved = {key: file[key] for key in file.files}
+        if not isinstance(path, (str, Path)):
+            if initialize_duals:
+                raise ValueError("A dictionary of initial guesses has no duals; for them, pass the file of the record.")
+            saved = {  # Of a row of `asb.load_records()`: its variables that its record has (others are NaN or None)
+                key[1] if isinstance(key, tuple) else key: _onp.asarray(value, dtype=float)
+                for key, value in path.items()
+                if (not isinstance(key, tuple) or key[0] == "variables")
+                and not (_onp.ndim(value) == 0 and _onp.isnan(_onp.asarray(value, dtype=float)))
+            }
+            saved["variables"] = _onp.array(list(saved), dtype=str)
+            path = "this dictionary"
+        else:
+            with _onp.load(path) as file:
+                saved = {key: file[key] for key in file.files}
 
         ### First, find where everything goes, so that an error changes nothing
         pairs, duals = [], []
@@ -3617,9 +4267,9 @@ class Opti:
 
         for name, variable in pairs:
             self.set_initial(cast(Unsolved, variable.array), saved[name])
-            solver = saved[f"{name} [solver]"]
+            solver = saved.get(f"{name} [solver]")
             # The very numbers of the solver, if the scale of the variable is the same as then
-            if _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
+            if solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
                 variable.value[...] = solver
         for constraint, value in duals:
             self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
@@ -4154,6 +4804,50 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
+class MultistartResult(list):
+    """
+    What `Opti.solve_multistart()` found: the distinct local optima, as a list of their solutions, the best one first; and
+    how it got there, in `runs` (one dictionary for each start) and `counts` (how many starts reached each optimum).
+    Printed, it shows them, and the scatter of the objectives.
+    """
+
+    def __init__(self, optima: list["OptiSol"], runs: list[dict[str, Any]], counts: list[int]):
+        super().__init__(optima)
+        self.runs = runs
+        self.counts = counts
+
+    def __str__(self) -> str:
+        converged = [run for run in self.runs if run["success"]]
+        lines = [
+            f"{len(converged)} of {len(self.runs)} solves converged, to "
+            f"{_count(len(self), 'local optimum', 'local optima')}:"
+        ]
+        for i, n in enumerate(self.counts):
+            objective = next(run["objective"] for run in converged if run["optimum"] == i)
+            lines.append(f"  Objective: {objective:.6g} ({_count(n, 'start')})")
+        objectives = [run["objective"] for run in converged]
+        # As given: the best is the largest if it is maximized
+        best, worst = (max, min) if self[0]._maximize else (min, max)
+        best, worst = best(objectives), worst(objectives)
+        lines.append(
+            f"Objectives of the converged solves: best {best:.6g}, median {float(_onp.median(objectives)):.6g}, "
+            f"worst {worst:.6g}."
+        )
+        rows = [["Start", "Status", "Objective", "Violation", "Iterations", "Optimum"]]
+        for run in self.runs:
+            rows.append(
+                [
+                    run["start"],
+                    str(run["status"]),
+                    f"{run['objective']:.6g}",
+                    f"{run['violation']:.2g}",
+                    "" if run["iterations"] is None else str(run["iterations"]),
+                    "" if run["optimum"] is None else str(run["optimum"]),
+                ]
+            )
+        return "\n".join(lines + ["Each start:"] + ["  " + line for line in _format_table(rows, "<<>>>>")])
+
+
 class OptiSol:
     """
     A solution to an optimization problem, as produced by `Opti.solve()`.
@@ -4193,6 +4887,10 @@ class OptiSol:
         self.values = values
         self._stats = stats
         self._problem = opti._problem_so_far
+        self._requirements = list(opti._requirements)
+        # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
+        options = cast(dict, (opti._engine_settings or {}).get("options") or {})
+        self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
         self._maximize = opti._maximize
         self._has_derivatives = has_derivatives
         self._run_later = run_later
@@ -4432,13 +5130,119 @@ class OptiSol:
         -------
         dict[str, Any]
             A dictionary of solver statistics (e.g., iteration count), as given by the
-            engine: at least "success", "return_status", and "iter_count".
+            engine: at least "success", "return_status", and "iter_count", and the time
+            that the solve took, "wall_time" and "cpu_time" (of this process), in seconds.
         """
         if self._stats is None:
             raise RuntimeError(
                 "There are no statistics, since the solver did not run yet."
             )
         return self._stats
+
+    def save(
+        self,
+        path: str | Path,
+        inputs: dict[str, Any] | None = None,
+        outputs: dict[str, Any] | None = None,
+    ) -> None:
+        """
+        Save a record of this run: what went in, what came out, and how the solve went. `asb.load_records()` reads many
+        records into one table, and a record is a start: `opti.set_initial_from_checkpoint(path)` takes it.
+
+        A record is a checkpoint (see `Opti.solve(checkpoint=...)`) at this point, with these arrays as well:
+
+        * The value of each output, under `"<name> [output]"`.
+        * `"record"`: a JSON text, with the keys "format" (1); "inputs"; "outputs", their names; "categories", the
+          category of each variable that has one other than "Uncategorized", by its label; "stats": "return_status", "success",
+          "iterations", "best_iteration" (or None), "wall_time" and "cpu_time" (in seconds) if the solver ran,
+          and "objective", "violation" and "violated_constraint", as `sol.violation` gives them; and "run": "time"
+          (UTC, in ISO 8601), "aerosandbox" (its version), "aerosandbox_commit", and "commit" and
+          "uncommitted_changes" of the repository of the script that runs (of the working directory, in a
+          notebook), each None if it isn't in a git repository.
+
+        It is written as checkpoints are: at once, so that a crash leaves the old file. If the file can't be replaced, as
+        on Windows while another program has it open, this raises the error, and the old file stays. Save a solution
+        before you add variables or constraints to its problem: afterwards, this raises an error.
+
+        Parameters
+        ----------
+        path : str | Path
+            The file, such as `"runs/hours_0.005.npz"`. `numpy.load()` reads it.
+        inputs : dict[str, Any] | None
+            What went into this run, such as its settings and the reference of its start: anything that JSON can write
+            (also NumPy's numbers and arrays, as lists, and paths, as text).
+        outputs : dict[str, Any] | None
+            What to record of the result, by name: anything that `sol()` gives a number or an array of floats for,
+            such as `{"span": span, "sink_rate": op.sink_rate}`. Unlike a variable's label, which says where it was
+            declared, these names stay when the script changes, so they are the columns to compare runs by.
+
+        Examples
+        --------
+        >>> sol = opti.solve()
+        >>> sol.save(f"runs/{name}.npz", inputs={"hours_weight": 0.005, "start": "runs/base.npz"},
+        ...          outputs={"span": span, "sink_rate": sink_rate})
+        >>> table = asb.load_records("runs/*.npz")  # One row per run
+        """
+        import datetime
+
+        import aerosandbox as asb
+
+        opti = self.opti
+        if any(i.symbol.node not in self.values for i in opti._variables) or any(
+            c.dual.node not in self.values for c in opti._constraints
+        ):
+            raise ValueError(
+                "The problem has new variables or constraints since this solution, so its record would not fit either "
+                "problem: save each solution before you change its problem."
+            )
+        path = Path(path)
+        outputs = outputs or {}
+        stats = self._stats
+        iteration = 0 if stats is None else stats.get("best_iteration", stats["iter_count"])
+        arrays = opti._checkpoint_arrays(self.values, iteration)
+        for name, value in zip(outputs, self._get_numbers(list(outputs.values()))):
+            arrays[f"{name} [output]"] = _onp.asarray(value, dtype=float)
+        category = {variable.node: name for name, variables in opti.variables_categorized.items()
+                    for variable in variables if type(variable) is Unsolved and name != "Uncategorized"}  # fmt: skip
+        violation = self.violation
+        f = float(self._get_numbers(self.problem.f))
+        record = {
+            "format": 1,  # Of the record, for readers of later versions
+            "inputs": inputs or {},
+            "outputs": list(outputs),
+            "categories": {
+                key: category[variable.array.node]
+                for key, variable in opti._checkpoint_keys()
+                if variable.array is not None and variable.array.node in category
+            },
+            "stats": {
+                **(
+                    {}
+                    if stats is None
+                    else {
+                        "return_status": stats["return_status"],
+                        "success": bool(stats["success"]),
+                        "iterations": int(stats["iter_count"]),
+                        "best_iteration": stats.get("best_iteration"),
+                        "wall_time": stats.get("wall_time"),
+                        "cpu_time": stats.get("cpu_time"),
+                    }
+                ),
+                "objective": -f if self._maximize else f,
+                "violation": violation["value"],
+                "violated_constraint": violation["constraint"],
+            },
+            "run": {
+                "time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+                "aerosandbox": asb.__version__,
+                "aerosandbox_commit": _aerosandbox_commit(),
+                **dict(zip(("commit", "uncommitted_changes"), _git_state(_script_folder()))),
+            },
+        }
+        arrays["record"] = _onp.array(json.dumps(record, default=_to_json))
+        error = _write_npz(path, arrays)
+        if error is not None:
+            raise error
 
     @property
     def problem(self) -> Problem[_Constraint]:
@@ -4706,6 +5510,184 @@ class OptiSol:
             location=location,
             element=_get_index(element, shape) if len(shape) else None,
         )
+
+    def requirements(self, feasibility_tolerance: float | None = None) -> RequirementsReport:
+        """
+        Report each requirement of `Opti.require()`, met or missed, where it holds least, and its multiplier, and then
+        every binding inequality and every bound of a variable that is hit, with its multiplier.
+
+        This runs the function of each requirement at its points `check_over` with the numbers of this point, the
+        values of its variables and parameters in the function's closure, defaults and globals (`sol()` of each, as
+        `OptiSol.value()` gives them), so nothing joins the problem, and a `Trim` there trims with numbers. If the
+        function fails, it runs at each point alone, and the points where it fails are missed, with the reason. It
+        works at any point, such as a failed solve's or `opti.initial()`. Where the point is feasible, it also checks that
+        each function, run with numbers at `at`, gives the solve's values there, and raises an error if not; elsewhere,
+        the problem's own analyses there (such as its `Trim`s) haven't converged, so the report only notes it.
+
+        Parameters
+        ----------
+        feasibility_tolerance : float | None
+            [Optional] How far a point may be outside a limit and still count as met, in the units of `opti.g`: those
+            of the quantity divided by its `scale`, as for `solve(feasibility_tolerance=...)`. By default, the
+            solver's own (IPOPT's `constr_viol_tol`, 1e-4 unless the solve's `options` changed it).
+
+        Returns
+        -------
+        RequirementsReport
+            A table that prints readably, with a row for each requirement and each binding constraint or bound; equalities other than requirements are not listed, since all of them
+            bind. A constraint is binding where its multiplier, relative to the objective, is larger than its distance
+            to the limit, both relative to the size of the limit, as in `sensitivity_report()`. Its columns, as
+            `report.rows`, `report["margin"]` or `report.to_pandas()`: see `RequirementsReport`.
+        """
+        tolerance = float(self._feasibility_tolerance if feasibility_tolerance is None else feasibility_tolerance)
+        rows: list[dict[str, Any]] = []
+
+        ### The requirements, at the points checked
+        for r in self._requirements:
+            lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
+            reason = None
+            if r.check_over is None:  # The points where the solve enforces it
+                points, quantity = self._get_numbers([r.at, r.quantity])
+            else:
+                points = self._get_numbers(r.check_over)
+                quantity, reason = self._run_with_numbers(r, points)
+            with _onp.errstate(invalid="ignore"):
+                margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
+                shape = margin.shape
+                try:
+                    scaled = _onp.ravel(margin / _onp.broadcast_to(1.0 if scale is None else scale, shape))
+                except ValueError:
+                    raise ValueError(
+                        f"Requirement {r.name!r}: its `scale`, of the shape {_onp.shape(scale)}, doesn't broadcast to "
+                        f"its quantity at the points checked, of the shape {shape}."
+                    ) from None
+            scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
+            worst = int(_onp.argmin(scaled))
+            index = _onp.unravel_index(worst, shape)
+            # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates of
+            # an airplane among the points, are not inputs of a point.
+            point = {}
+            for name, value in point_inputs(points, r.argument).items():
+                try:
+                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
+                        point[name] = float(_onp.broadcast_to(value, shape)[index])
+                except (ValueError, TypeError):
+                    pass
+            rows.append(
+                {
+                    "name": r.name,
+                    "kind": "requirement",
+                    "met": bool(scaled[worst] >= -tolerance),
+                    "margin": float(margin.flat[worst]),
+                    "worst_point": point or None,
+                    "worst_index": _get_index(worst, shape) if shape else None,
+                    "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
+                    "reason": reason,
+                    "location": _describe_declaration(r.declaration)[1],
+                }
+            )
+
+        ### The binding inequalities and bounds, other than the requirements
+        problem = self.problem
+        required = {r.name for r in self._requirements}
+        objective = float(self._get_numbers(problem.f))
+        g, lbg, ubg = self._get_constraints()
+        g_written, lbg_written, ubg_written = self._get_constraints_as_written()
+        with _onp.errstate(invalid="ignore"):
+            written = _onp.fmin(g_written - lbg_written, ubg_written - g_written)
+        limits = self.opti._get_constraint_limits(problem, self)
+        end = 0
+        for c in problem.constraints:
+            start, end = end, end + c.g.size
+            elements = slice(start, end)
+            with _onp.errstate(invalid="ignore"):
+                slack = _onp.fmin(g[elements] - lbg[elements], ubg[elements] - g[elements])
+                is_binding = (lbg[elements] < ubg[elements]) & _is_tight(
+                    _onp.abs(_onp.ravel(self.values[c.dual.node])), slack, limits[elements], objective
+                )
+            if c.name in required or not _onp.any(is_binding):
+                continue
+            margin = written[elements]
+            worst = int(_onp.argmin(_onp.where(_onp.isnan(margin), -_onp.inf, margin)))
+            multiplier = self._get_numbers(c.user_dual)
+            if c.log_bound is not None:  # Per unit of the variable, not of its logarithm
+                multiplier = multiplier / self._get_numbers(c.log_bound)
+            description, location = self.opti._describe_constraint(c)
+            rows.append(
+                {
+                    "name": description,
+                    "kind": "bound" if c.role in ("lower bound", "upper bound") else "constraint",
+                    "met": bool(_onp.all(slack >= -tolerance)),
+                    "margin": float(margin[worst]),
+                    "worst_point": None,
+                    "worst_index": _get_index(worst, c.g.shape) if c.g.shape else None,
+                    "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
+                    "reason": None,
+                    "location": location,
+                }
+            )
+        return RequirementsReport(rows, tolerance)
+
+    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
+        """
+        Return a requirement's quantity at some points, and why it is missing where it is (NaN there): its function run
+        with the numbers of this point. If it fails, it runs at each point alone, so that the points where it fails,
+        such as those without a trim, are missed, with the first reason, and the others are checked.
+        """
+        point = OptiSol(self.opti, self.values)  # Numbers, also if this point has derivatives
+        f = _rebind(requirement.f, point)
+        opti = self.opti
+        opti._adding_refused_by = requirement.name
+        try:
+            # It must give the solve's own values where the solve enforces it: otherwise it reads something that
+            # changed since `require()`, in place or through a module, and its margins would be wrong. That holds only
+            # where the problem's constraints do, such as those of its own `Trim`s: not at a failed solve's point.
+            note = None
+            is_feasible = bool(self.violation["scaled"] <= self._feasibility_tolerance)  # (Not if NaN)
+            if requirement.at is not None and not is_feasible:
+                note = "not cross-checked: the solve's values at `at` aren't feasible, so the numbers can't be"
+                note += " compared with them"
+            if requirement.at is not None and is_feasible:
+                again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
+                solved = _onp.asarray(point(requirement.quantity), dtype=float)
+                size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
+                with _onp.errstate(invalid="ignore"):
+                    differs = _onp.abs(again - solved) > self._feasibility_tolerance * size
+                if _onp.shape(again) != _onp.shape(solved) or _onp.any(differs | (_onp.isnan(again) != _onp.isnan(solved))):
+                    raise ValueError(
+                        f"Requirement {requirement.name!r}: run with the solution's numbers, its function gives other "
+                        f"values at `at` than the solve has there ({again} instead of {solved}), so it would check "
+                        "another quantity. Either something that it reads changed since `require()`, such as an object "
+                        "changed in place, or it reads state that the copy made there can't see, such as an attribute "
+                        "of a module or a global of a method of another object. Give it what it needs through its "
+                        "closure, its defaults (`lambda op, k=k: ...`) or its globals, and don't change these afterwards."
+                    )
+            try:
+                return point(f(points)), note
+            except (_AddsToProblem, _unsolved.NoValueYet):
+                raise
+            except Exception as error:
+                reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
+                n = points_count(points)
+                if n is None or n < 2:
+                    return _onp.nan, "; ".join(filter(None, [reason, note]))
+            values: list = []
+            reason = None
+            for i in range(n):
+                try:
+                    values.append(_onp.asarray(point(f(point_at(points, i, n))), dtype=float))
+                except (_AddsToProblem, _unsolved.NoValueYet):
+                    raise
+                except Exception as error:
+                    values.append(None)
+                    if reason is None:
+                        message = str(error).splitlines()[0] if str(error) else ""
+                        reason = f"at point {i}: {type(error).__name__}: {message}"
+            shape = next((_onp.shape(v) for v in values if v is not None), ())
+            values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
+            return _onp.stack(values), "; ".join(filter(None, [reason, note]))
+        finally:
+            opti._adding_refused_by = None
 
     def sensitivity(
         self,
@@ -5009,12 +5991,7 @@ class OptiSol:
             slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
             is_equality = np.all(lbg[elements] == ubg[elements])
 
-            # IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see
-            # which one it is, compare them in relative units.
-            size = np.where(np.isnan(limit), 1, limit)
-            is_tight = is_equality or np.any(
-                price * size / (abs(objective) or 1) > slack / size
-            )
+            is_tight = is_equality or np.any(_is_tight(price, slack, limit, objective))
 
             description, location = self.opti._describe_constraint(c)
             # Merge constraints from the same place in the code, such as those declared in a loop.

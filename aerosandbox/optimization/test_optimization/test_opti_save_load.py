@@ -1,7 +1,10 @@
 """Saves solutions, and freezes variables of a later problem at their saved values."""
 
+import datetime
 import json
+import subprocess
 
+import numpy as onp
 import pytest
 
 import aerosandbox as asb
@@ -251,3 +254,173 @@ def test_active_constraints_of_large_numbers_from_cache(tmp_path):
         )
         assert x_loaded == pytest.approx(x)
     assert np.max(violations) > 2e-6  # Otherwise, this tests nothing
+
+
+def make_record_problem(climb=3.0):
+    """span = max(climb, 2), chord = [1, 2, 3], so the objective is (climb - 2)², for climb >= 2"""
+    opti = asb.Opti()
+    span = opti.variable(init_guess=1.0, category="Wing")
+    chord = opti.variable(init_guess=np.ones(3))
+    opti.subject_to(span >= climb)
+    opti.minimize((span - 2) ** 2 + np.sum((chord - np.array([1.0, 2.0, 3.0])) ** 2))
+    return opti, span, chord
+
+
+def test_records(tmp_path):
+    """A record of each run, read into one table, a row each: run, inputs, solver's stats, outputs and variables."""
+    line = make_record_problem.__code__.co_firstlineno
+    span_key = f"span (test_opti_save_load.py:{line + 3})"
+    chord_key = f"chord (test_opti_save_load.py:{line + 4})"
+    paths, sols = [], []
+    for climb in (3.0, 4.0):
+        opti, span, chord = make_record_problem(climb)
+        sols.append(opti.solve(verbose=False))
+        paths.append(tmp_path / f"climb_{climb}.npz")
+        sols[-1].save(
+            paths[-1],
+            inputs={"climb": onp.float64(climb), "start": tmp_path / "base.npz", "settings": {"tolerance": 1e-8, "seeds": [1, 2]}},  # fmt: skip
+            outputs={"area": span * np.mean(chord), "chord": chord},
+        )
+    assert sorted(tmp_path.iterdir()) == paths  # No temporary file is left
+
+    with onp.load(paths[0]) as file:  # A checkpoint, and the record
+        assert file["variables"].tolist() == [span_key, chord_key]
+        assert int(file["iteration"]) == sols[0].stats()["iter_count"]
+        record = json.loads(str(file["record"]))
+    assert record["categories"] == {span_key: "Wing"}
+    assert record["outputs"] == ["area", "chord"]
+
+    table = asb.load_records(str(tmp_path / "climb_*.npz"))
+    assert table.columns.names == ["group", "name"]
+    assert list(dict.fromkeys(table.columns.get_level_values(0))) == ["run", "inputs", "stats", "outputs", "variables"]
+    assert table["run", "path"].tolist() == [str(path) for path in paths]
+    assert table["run", "aerosandbox"].tolist() == [asb.__version__] * 2
+    for time in table["run", "time"]:
+        assert abs(datetime.datetime.now(datetime.UTC) - datetime.datetime.fromisoformat(time)).total_seconds() < 600
+    assert table["inputs", "climb"].tolist() == [3.0, 4.0]
+    assert table["inputs", "start"].tolist() == [str(tmp_path / "base.npz")] * 2
+    assert table["inputs", "settings.tolerance"].tolist() == [1e-8] * 2
+    assert table.loc[0, ("inputs", "settings.seeds")] == [1, 2]
+    stats = table["stats"]
+    assert stats["success"].tolist() == [True, True]
+    assert stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
+    assert stats["iterations"].tolist() == [sol.stats()["iter_count"] for sol in sols]
+    assert stats["best_iteration"].isna().all()
+    assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] > 0).all()
+    assert stats["wall_time"].tolist() == [sol.stats()["wall_time"] for sol in sols]
+    assert stats["objective"].tolist() == pytest.approx([1, 4], rel=1e-7)
+    assert (stats["violation"] < 1e-7).all()
+    assert table["outputs", "area"].tolist() == pytest.approx([3 * 2, 4 * 2], rel=1e-7)
+    assert onp.allclose(table.loc[1, ("outputs", "chord")], [1, 2, 3])
+    assert list(table["variables"].columns) == [span_key, chord_key]
+    assert table["variables", span_key].tolist() == pytest.approx([3, 4], rel=1e-7)
+
+
+def test_a_record_is_a_start(tmp_path):
+    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary"""
+    opti, span, chord = make_record_problem()
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "run.npz"
+    sol.save(path)
+    another = asb.Opti()  # Of another problem, so that the table has a variable that this record has not
+    z = another.variable(init_guess=2.0)
+    another.minimize(z**2)
+    another.solve(verbose=False).save(tmp_path / "another.npz")
+    table = asb.load_records([path, tmp_path / "another.npz"])
+    assert table["variables"].isna().values.tolist() == [[False, False, True], [True, True, False]]
+    row = table.loc[0, "variables"].dropna().to_dict()
+    other, *_ = make_record_problem()
+    other.set_initial_from_checkpoint(table.loc[0])  # The row as it is
+    assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
+    other, *_ = make_record_problem()
+    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    assert onp.array_equal(other.initial()(other.x), sol(opti.x))
+    assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))
+    other, *_ = make_record_problem()
+    other.set_initial_from_checkpoint(row)
+    assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
+    with pytest.raises(ValueError, match="no duals"):
+        other.set_initial_from_checkpoint(row, initialize_duals=True)
+    with pytest.raises(ValueError, match="does not fit"):
+        other.set_initial_from_checkpoint({"span (design.py:1)": 1.0})
+
+
+def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
+    """As on Windows, while another program has the file open: the error, the old file, and no temporary one"""
+    import os
+
+    opti, *_ = make_record_problem()
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "run.npz"
+    opti.initial().save(path)
+
+    def locked(*args, **kwargs):
+        raise PermissionError("[WinError 5] Access is denied")
+
+    monkeypatch.setattr(os, "replace", locked)
+    with pytest.raises(PermissionError, match="Access is denied"):
+        sol.save(path)
+    assert list(tmp_path.iterdir()) == [path]
+    assert asb.load_records(path)["stats", "objective"].tolist() == [6]  # The initial guess's
+
+
+def test_records_of_failures_and_of_other_outputs(tmp_path):
+    """A failed run has a record too; a value that a record has not is missing; what is no record is an error"""
+    opti, span, chord = make_record_problem()
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        failed = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+    failed.save(tmp_path / "a.npz", outputs={"area": span * np.mean(chord)})
+    opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
+    table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
+    groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
+    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
+    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "return_status", "iterations"]].isna().all()
+    assert table["stats", "iterations"].tolist()[0] == 1
+    assert table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
+    assert table["stats", "objective"].tolist() == pytest.approx([failed(opti.f), 1 + 1 + 0 + 4])
+    assert table["stats", "violation"][1] == pytest.approx(2)  # span = 1 against 3
+    assert table["outputs"].isna().values.tolist() == [[False, True], [True, False]]
+    assert onp.allclose(table["outputs", "chord"][1], [1, 1, 1])
+
+    with pytest.raises(TypeError, match="JSON"):
+        failed.save(tmp_path / "c.npz", inputs={"model": object()})
+    assert not (tmp_path / "c.npz").exists()
+    with pytest.raises(FileNotFoundError, match="No file"):
+        asb.load_records(tmp_path / "*.json")
+    opti.solve(verbose=False, checkpoint=tmp_path / "checkpoint.npz")
+    with pytest.raises(ValueError, match="not a record"):
+        asb.load_records(tmp_path / "checkpoint.npz")
+    opti.subject_to(chord >= 0)
+    with pytest.raises(ValueError, match="save each solution before"):
+        failed.save(tmp_path / "d.npz")
+
+
+def test_a_record_names_the_commit(tmp_path, monkeypatch):
+    """Of the repository of the script (whose path may have spaces), with whether its files changed; None outside one"""
+    from aerosandbox.optimization import opti as opti_module
+
+    repository = tmp_path / "my study"  # A space in the path
+    repository.mkdir()
+    (repository / "design.py").write_text("span = 3\n")
+
+    def git(*arguments):
+        command = ["git", "-c", "user.name=A", "-c", "user.email=a@example.com", *arguments]
+        return subprocess.run(command, cwd=repository, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init")
+    git("add", "design.py")
+    git("commit", "-m", "A study")
+    opti, *_ = make_record_problem()
+    sol = opti.solve(verbose=False)
+    monkeypatch.setattr(opti_module, "_script_folder", lambda: repository)
+    sol.save(tmp_path / "1.npz")
+    (repository / "design.py").write_text("span = 4\n")
+    sol.save(tmp_path / "2.npz")
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.setattr(opti_module, "_script_folder", lambda: tmp_path / "elsewhere")
+    sol.save(tmp_path / "3.npz")
+    table = asb.load_records(str(tmp_path / "*.npz"))
+    commit = git("rev-parse", "HEAD")
+    assert table["run", "commit"][:2].tolist() == [commit, commit]
+    assert table["run", "uncommitted_changes"][:2].tolist() == [False, True]
+    assert table["run"].loc[2, ["commit", "uncommitted_changes"]].isna().all()
