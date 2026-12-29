@@ -113,6 +113,7 @@ reference:
       contents:
         - Opti
         - OptiSol
+        - optimization.MultistartResult
         - load_records
 
     - title: Geometry
@@ -531,6 +532,7 @@ reference:
         - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
         - {name: DynamicsRigidBody2DBody, include_inherited: true}
         - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
+        - {name: DynamicsRigidBody3DBodyQuaternion, include_inherited: true}
 
     - title: Missions, rules and costs
       desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.

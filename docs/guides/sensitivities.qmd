@@ -160,18 +160,112 @@ for name, parameter, exponent in [
     print(f"{name:10}{sensitivity:12.4f}{again:19.4f}{exponent:10.2f}")
 ```
 
+## Any result, and any added drag
+
+The objective is not the only figure of merit. A solar airplane may be sized for the smallest wingspan, but its team also wants to know what drives its mass. And it asks questions that no parameter answers: what does any added drag cost?
+
+Here is a small one, which flies day and night on the sun. Its cells must collect in a day what it needs in a day, and its batteries carry it through the night.
+
+```{python}
+opti = asb.Opti()
+
+payload = opti.parameter(15, name="Payload [kg]")
+battery_energy = opti.parameter(350, name="Battery specific energy [Wh/kg]")
+solar_efficiency = opti.parameter(0.22, name="Solar cell efficiency [-]")
+solar_density = opti.parameter(0.35, name="Solar cell areal density [kg/m²]")
+propulsive_efficiency = opti.parameter(0.75, name="Propulsive efficiency [-]")
+avionics_power = opti.parameter(60, name="Avionics power [W]")
+
+span = opti.variable(init_guess=30, lower_bound=0)  # m
+airspeed = opti.variable(init_guess=10, lower_bound=0)  # m/s
+CL = opti.variable(init_guess=1)
+
+aspect_ratio = 25
+wing_area = span**2 / aspect_ratio  # m²
+air_density = 0.7  # kg/m³, at about 6 km
+flux = 250  # W/m², the mean over the 12 hours of daylight
+
+drag = 0.5 * air_density * airspeed**2 * wing_area * (
+    0.012 + CL**2 / (np.pi * aspect_ratio * 0.95)
+)  # N
+power_draw = drag * airspeed / propulsive_efficiency + avionics_power  # W
+mass = (
+    payload
+    + 1.5 * wing_area * (span / 30) ** 0.5  # structure
+    + solar_density * 0.8 * wing_area  # cells on 80% of the wing
+    + power_draw * 12 / battery_energy  # batteries for the 12 hours of night
+)  # kg
+
+opti.subject_to([
+    0.5 * air_density * airspeed**2 * wing_area * CL == mass * 9.81,
+    CL <= 1.2,
+    solar_efficiency * flux * 0.8 * wing_area * 12 >= power_draw * 24,
+])
+opti.minimize(span)
+sol = opti.solve(verbose=False)
+
+print(f"Wingspan: {sol(span):.1f} m")
+print(f"Mass:     {sol(mass):.1f} kg")
+```
+
+`of=` gives the sensitivity of any result, not only of the objective. The report then has one column for each, in its units per unit of the parameter:
+
+```{python}
+print(sol.sensitivity_report(of={"Wingspan [m]": span, "Mass [kg]": mass}))
+```
+
+For a single number, `sol.sensitivity(battery_energy, of=mass)` gives `{python} f"{sol.sensitivity(battery_energy, of=mass):.4f}"` kg per Wh/kg. Better batteries make the airplane lighter, and a list of results or parameters gives an array.
+
+The questions without a parameter go to `sol.sensitivity_to()`. It adds a small amount to an expression of the model, where the model made it, and says how the optimum changes. The model stays as it is:
+
+```{python}
+print("                        Wingspan [m]   Mass [kg]")
+for name, expression in {
+    "Any added mass [kg]": mass,
+    "Any added power [W]": power_draw,
+    "Any added drag [N]": drag,
+}.items():
+    per_span, per_mass = sol.sensitivity_to(expression, of=[span, mass])
+    print(f"{name:22}{per_span:+14.4f}{per_mass:+12.3f}")
+```
+
+One more newton of drag costs `{python} f"{sol.sensitivity_to(drag, of=span):.2f}"` m of span. One more kilogram costs as much as one more kilogram of payload, since the payload is part of `mass`.
+
+Where the amount goes in matters. It goes into the array that you pass, and into every step that uses that array, directly or through other steps:
+
+- **Any added mass** goes into `mass`, the total that the lift must carry. It is also in the mass column, which therefore includes the added kilogram itself.
+- **Any added power** goes into `power_draw`, which the model uses twice: the cells must supply it, and the batteries must store it for the night. Both see it.
+- **Any added drag** goes into `drag`, so it also costs power, and so batteries and cells.
+
+An array computed apart, such as a copy of the drag for a plot, does not see it. So pick the array that the model uses, not one term of it, nor one computed after the solve.
+
+```{python}
+#| code-fold: true
+#| code-summary: "Check one against solving again"
+value = sol(battery_energy)
+more, less = [
+    opti.solve({battery_energy: value * (1 + s * 1e-4)}, verbose=False)(mass)
+    for s in (1, -1)
+]
+print(f"By solving again: {(more - less) / (2e-4 * value):.6f} kg per Wh/kg")
+print(f"Sensitivity:      {sol.sensitivity(battery_energy, of=mass):.6f} kg per Wh/kg")
+```
+
 ## Good to know
 
 - Sensitivities need a solution that converged. Otherwise, `sol.sensitivity()` raises an error.
+- For the objective, they come from the dual variables alone. For any other result (`of=`), they take one linear solve with the equations that hold at the optimum, but still no new solve of the problem.
 - They hold for small changes. They do not know that another constraint may become tight on the way.
 - A dual variable from `subject_to()` has no sign. For an inequality, the direction is clear, since a tighter limit never helps. For an equality, use `sol.sensitivity()`, which has a sign.
 - Dual variables have the units of your objective. If you minimize the power in kilowatts, prices are in kilowatts, too.
-- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary.
+- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary. The sensitivity of another result still has one value, as long as the equations at the optimum determine the design; if they don't, `of=` raises an error.
 
 ::: {.callout-note collapse="true"}
 ## Why this costs no further solve
 
 At the optimum, the gradient of the Lagrangian $\mathcal{L} = f + \lambda^\top g$ with respect to the design variables is zero. So if a parameter $p$ changes a little, the change of the design has no effect of its own, and $\mathrm{d}f^*/\mathrm{d}p = \partial\mathcal{L}/\partial p$. The solver has already computed the multipliers $\lambda$, and automatic differentiation gives the rest. Geometric programming tools such as GPkit print the same numbers. Here, the problem does not have to be convex.
+
+For another result $y$, the design moves too, and it matters how. The conditions of an optimum, $F(z, p) = 0$ for the design and the multipliers $z$, hold at every optimum nearby. So $\mathrm{d}z/\mathrm{d}p = -(\partial F/\partial z)^{-1}\, \partial F/\partial p$: one sparse linear solve, with exact second derivatives. For each inequality, the condition is that the multiplier times the distance to the limit is the small number at which the solver stopped, so nothing has to decide which constraints are tight. `sensitivity_to()` takes the amount added to an expression as one more $p$.
 :::
 
 ## Related pages
