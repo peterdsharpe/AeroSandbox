@@ -90,6 +90,27 @@ The solver, IPOPT, uses the slope and the curvature of your model to predict whe
 
 A kink that the solver never meets does no harm. One at the optimum usually does. Typical signs are `Maximum_Iterations_Exceeded`, `Error_In_Step_Computation`, or `Restoration_Failed`, while the last values are already close to a sensible result.
 
+## Find the kinks in a model {#sec-find-kinks}
+
+`opti.check()` lists the steps of your model that can kink or jump where the variables move them, by the line that calls them. Give it the point where the solver stopped, and it also says how far that point is from each switch, the nearest first:
+
+```{python}
+print(opti.check(at=opti.debug))
+```
+
+The distance is in the units that the solver sees, those of the variables' `scale`, to first order. A point sits on a switch if it is within the solver's tolerance. Here, the nearest switch to where the solver stopped is the kink of `np.maximum()`, a tiny distance away: that is why the solver could not finish.
+
+The check knows `np.abs()`, `np.maximum()` and `np.minimum()`, `np.where()` on a comparison of variables, `np.floor()`, `np.ceil()`, `np.round()` and `np.sign()`, `np.mod()`, linear `np.interp()`, comparisons that are used as numbers, and what is written with them, such as `np.clip()` and `np.sort()`. A `np.where()` passes if its two sides meet with the same value and the same slope, by exact derivatives where its switch is:
+
+```{python}
+opti = asb.Opti()
+x = opti.variable(init_guess=3)
+opti.minimize(np.where(x < 0, (x + 1) ** 2, 2 * x + 1) + x**2)
+print(opti.check()["problems"])
+```
+
+The library has kinks of its own, which it keeps on purpose: the piecewise-linear geometry between cross-sections (such as where a fin's root crosses a fuselage station), `np.sort()`, and two `np.fmax()` in the solar flux. The check lists those that your model reaches once, apart, marked as known, and not as problems.
+
 ## Exact: one more variable {#sec-robust-epigraph}
 
 Make the engine a variable, and require that it is strong enough for each case:

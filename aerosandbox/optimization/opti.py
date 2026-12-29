@@ -15,6 +15,7 @@ from typing import (
 import ast
 import copy
 import functools
+import inspect
 import json
 import linecache
 import os
@@ -32,6 +33,7 @@ from aerosandbox.numpy._dispatch import (
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+from aerosandbox.optimization import _graph_check
 from aerosandbox.optimization._engine import (
     Constraint,
     Engine,
@@ -2916,6 +2918,7 @@ class Opti:
         self,
         parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         second_derivatives: bool = False,
+        at: "OptiSol | None" = None,
     ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
@@ -2923,16 +2926,33 @@ class Opti:
         Use this when a solve fails, or before the first one. It finds:
 
         * Values and derivatives that are NaN or infinite at the initial guess, with the
-          constraint and the variables that they come from. It also looks for NaN and infinite
-          values where the solver has to go: where all equality constraints on a single
-          variable hold, such as `opti.subject_to(speed[0] == 0)`.
+          constraint and the variables that they come from, and the step where they start,
+          such as "`np.sqrt` (wing.py:12), of a negative number". It also looks for NaN and
+          infinite values where the solver has to go: where all equality constraints on a
+          single variable hold, such as `opti.subject_to(speed[0] == 0)`.
 
         * Variables that affect neither the objective nor any other variable, so that their
           optimal value is arbitrary.
 
         * Equality constraints that have more equations than variables.
 
-        All of these are certain. If it finds none, the model can still be infeasible,
+        * Constraints that repeat others, or that others imply: those with the same
+          expression, up to a factor and an offset that are numbers, and limits that are
+          numbers. Bounds of variables count, too, as in `x >= 0` for a variable with
+          `lower_bound=1`. It removes none of them.
+
+        * Equality constraints whose derivatives at the initial guess are combinations of
+          those of the others, to machine precision. (Elsewhere, they may not be.)
+
+        * Steps that kink or jump where the variables move them: `np.abs()`, `np.maximum()`,
+          `np.where()` on a comparison of variables, `np.floor()`, `np.interp()`, and the
+          functions written with them, such as `np.clip()` and `np.sort()`, by the line that
+          calls them. A `np.where()` whose two branches meet with the same value and slope,
+          such as `np.where(x < 0, (x + 1) ** 2, 2 * x + 1)`, is smooth, and passes: it is
+          tested where its switch is, near the initial guess. The library's own known kinks
+          are listed apart, once, and are not problems.
+
+        All of these are certain, but for the derivatives at the initial guess. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled. For the scaling, it lists the variables and constraints
         furthest from unit scale, the worst first, by their largest derivative at the initial
         guess, as IPOPT sees it after its own scaling: the derivative of the objective or of a
@@ -2956,6 +2976,11 @@ class Opti:
             invalid numbers and the check without it finds nothing. Everything else comes from one
             evaluation of the Jacobian at the initial guess, as numbers (and one more where the
             equality constraints on single variables hold).
+        at : OptiSol | None
+            [Optional] A point, such as a solution, at which it also says how far it is from the
+            switch of each step that kinks or jumps, the nearest first, and which it sits on:
+            those within the solver's tolerance (that of the last solve, else 1e-8), in the
+            units of the solver's variables. Everything else is at the initial guess.
 
         Returns
         -------
@@ -2970,7 +2995,11 @@ class Opti:
             zero at the initial guess, with a "size" of 0. Its key "auto_scale" says what
             `solve(auto_scale=True)` would do, in the same form: "constraints", the 5 whose sizes
             (by which it divides them) are furthest from 1, and "variables", up to 5 of those
-            that it gives a unit (the "size"), the furthest from 1 first.
+            that it gives a unit (the "size"), the furthest from 1 first. Its key "known_kinks" lists
+            the library's own known kinks that the model reaches. With `at`, its key "switches" lists up
+            to 5 steps that kink or jump, the nearest first, each with the keys "name", "distance",
+            "kind" ("kink" or "jump") and "is_on". The kinds of problems that this adds are
+            "repeated", "implied", "dependent" and "kink".
 
         Examples
         --------
@@ -2978,6 +3007,14 @@ class Opti:
         >>> x = opti.variable(init_guess=-1)
         >>> opti.minimize(np.sqrt(x))
         >>> print(opti.check())  # Names x, and the line where it is declared.
+
+        A kink at the optimum:
+
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=3)
+        >>> opti.minimize(np.maximum(x - 1, 1 - x) + x / 2)
+        >>> sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        >>> print(opti.check(at=sol))  # Names np.maximum, and how close the point is to its switch.
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
@@ -2995,7 +3032,8 @@ class Opti:
         ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
         problem = self._problem
         x = self.x
-        rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
+        outputs = [problem.f, *(c.g for c in problem.constraints)]
+        rows = _flatten(outputs)
         # One function of the values and the derivatives, as numbers: the solver's own, or one kept until the problem changes
         found = None if self._engine is None else self._engine.own_jacobian_at()
         if found is None:
@@ -3010,9 +3048,10 @@ class Opti:
             values, derivatives = rows_at(point.values)
             return [values, *(np.ravel(np.asarray(i, dtype=float)) for i in point([lower, upper])), derivatives]
 
-        def add_not_finite(bad_rows, bad_entries, what: str) -> None:
+        def add_not_finite(bad_rows, bad_entries, what: str, values: Values | None = None) -> None:
             """
-            Adds a problem for the objective and for each constraint in these rows, with the variables of these entries.
+            Adds a problem for the objective and for each constraint in these rows, with the variables of these entries,
+            and, at these values, the step where the NaN or infinite numbers start.
             """
             sizes = [c.g.size for c in self._constraints]
             starts = np.cumsum(np.array([0, 1, *sizes]))[:-1]
@@ -3032,6 +3071,10 @@ class Opti:
                 else:
                     name = self._describe_constraints(group_rows - 1)[0]
                 message = f"{name} {what}"
+                if values is not None:
+                    array = problem.f if group_rows[0] == 0 else self._constraints[group - 2].g
+                    origin = _graph_check.describe_origins([array], values)
+                    message += f". {origin}" if origin else ""
                 variables = self._describe_variables(columns)
                 if variables:
                     message += f". It comes from{' one of' * (len(variables) > 1)}:"
@@ -3066,6 +3109,7 @@ class Opti:
             np.flatnonzero(is_reported),
             ~np.isfinite(derivatives),
             "is NaN or infinite at the initial guess",
+            initial.values,
         )
         for entries, name in checked:
             is_bad = np.isin(np.arange(len(values)), entry_rows[~np.isfinite(entries)])
@@ -3094,9 +3138,8 @@ class Opti:
             ends = np.cumsum(np.array([v.size for v in problem.variables]))
             parts = zip(problem.variables, np.split(set_x, ends[:-1]))
             set_values = {v.node: part.reshape(v.shape) for v, part in parts}
-            values, _, _, derivatives = evaluate_model(
-                OptiSol(self, {**initial.values, **set_values})
-            )
+            set_point = OptiSol(self, {**initial.values, **set_values})
+            values, _, _, derivatives = evaluate_model(set_point)
             # This Newton step is exact only for linear constraints.
             tolerance = 1e-9 * (1 + np.abs(lbg[setting_rows]))
             if np.all(np.abs(values - lbg)[setting_rows] <= tolerance):
@@ -3106,6 +3149,7 @@ class Opti:
                     ~np.isfinite(derivatives)
                     & np.isin(entry_columns, np.flatnonzero(set_x != initial_x)),
                     "is NaN or infinite once the equality constraints on single variables hold",
+                    set_point.values,
                 )
 
         ### Look for variables without any effect.
@@ -3241,6 +3285,67 @@ class Opti:
                 self._describe_constraints(equality_rows[equations] - 1),
             )
 
+        ### Look for constraints that repeat others, or that others imply, everywhere.
+        def describe(i: int) -> str:
+            c = self._constraints[i]
+            return _describe_elements(*self._describe_constraint(c), range(c.g.size), c.g.shape)
+
+        repeated = _graph_check.find_repeated(self._constraints, lbg[1:], ubg[1:])
+        for kind, message in (
+            ("repeats", (
+                "These equality constraints repeat others (up to a factor), which leaves the solver's linear systems "
+                "singular, and their duals not unique:"
+            )),
+            ("conflicts", (
+                "These equality constraints have the expression of others (up to a factor), but other values, so both "
+                "cannot hold:"
+            )),
+            ("implied", "These inequality constraints hold wherever others on the same expression hold, so they add nothing:"),
+        ):  # fmt: skip
+            items = [f"{describe(j)}, by {describe(i)}" for j, i, relation in repeated if relation == kind]
+            if items:
+                add_problem("repeated" if kind != "implied" else "implied", message, items)
+
+        ### Look for equality constraints whose derivatives are combinations of those of others at the initial guess.
+        starts = np.cumsum(np.array([1, *(c.g.size for c in self._constraints)]))
+        is_ranked = is_equality & np.isfinite(initial_values)
+        is_ranked &= ~np.isin(np.arange(len(lbg)), entry_rows[~np.isfinite(initial_derivatives)])
+        is_ranked[equality_rows[equations] if n_equations > n_variables else []] = False
+        for j, _, relation in repeated:
+            if relation != "implied":
+                is_ranked[starts[j] : starts[j + 1]] = False
+        ranked_rows = np.flatnonzero(is_ranked)
+        is_entry = is_ranked[entry_rows]
+        dependent = _graph_check.find_dependent(
+            np.searchsorted(ranked_rows, entry_rows[is_entry]), entry_columns[is_entry],
+            initial_derivatives[is_entry], (len(ranked_rows), x.size),
+        )  # fmt: skip
+        if dependent:
+            items = []
+            for row, others in dependent:
+                [this] = self._describe_constraints([ranked_rows[row] - 1])
+                those = self._describe_constraints(ranked_rows[others] - 1) if others else ["none: its derivatives are zero"]
+                items.append(f"{this}, from {', '.join(those)}")
+            add_problem(
+                "dependent",
+                "At the initial guess, the derivatives of these equality constraints are combinations of those of others, "
+                "which leaves the solver's linear systems singular there, and their duals not unique:",
+                items,
+            )
+
+        ### Look for steps that kink or jump: the user's, and the library's known ones apart
+        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default))
+        kinks, known_kinks, nearest = _graph_check.report_switches(
+            self._evaluators, outputs, problem.variables, _get_engine(), initial.values, None if at is None else at.values, tolerance
+        )
+        if kinks:
+            add_problem(
+                "kink",
+                "These steps kink or jump where the variables move them, but the solver needs smooth functions, whose "
+                "slopes are continuous (see the guide on kinks and smoothing):",
+                kinks,
+            )
+
         ### Write the text.
         size = f"{_count(x.size, 'variable')} and {_count(self.ng, 'constraint')}"
         if problems:
@@ -3252,6 +3357,17 @@ class Opti:
                 f"No problems found (in a model of {size}).",
                 "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
+        if known_kinks:
+            lines += ["", "The library's own known kinks, which this model reaches (see the guide on kinks and smoothing):"]
+            lines += [f"    {item}" for item in known_kinks[:10]]
+            lines += [f"    ... and {len(known_kinks) - 10} more"] if len(known_kinks) > 10 else []
+        if nearest is not None:
+            lines += ["", (
+                "At the given point, the steps that kink or jump, by how far it is from their switch, the nearest first "
+                f"(to first order, in the units of the solver's variables; it sits on it within its tolerance, {tolerance:.0e}):"
+            )]  # fmt: skip
+            table = [("on it" if e["is_on"] else "", f"{e['distance']:.0e}", str(e["kind"]), str(e["name"])) for e in nearest]
+            lines += ["    " + row for row in _format_table(table, "<><<")] if table else ["    none"]
         lines += [
             "",
             (
@@ -3295,7 +3411,8 @@ class Opti:
             ]
             lines += ["    " + row for row in _format_table(rows, "><")]
 
-        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale)
+        results = {"known_kinks": known_kinks} | ({} if nearest is None else {"switches": nearest})
+        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload
     def find_variable_declaration(
