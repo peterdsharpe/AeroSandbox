@@ -1122,7 +1122,8 @@ def test_checkpoints(tmp_path):
     line = make_problem.__code__.co_firstlineno
     x_key, y_key = f"x (test_opti.py:{line + 2})", f"y (test_opti.py:{line + 3})"
     assert saved["variables"].tolist() == [x_key, y_key]
-    assert set(saved.files) == {"iteration", "variables", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
+    assert saved["constraints"].tolist() == [f"x[0] * x[1] >= y (test_opti.py:{line + 4})", f"y >= 1.3 (test_opti.py:{line + 4})"]
+    assert set(saved.files) == {"iteration", "variables", "constraints", "duals [solver]", "dual sizes", x_key, y_key, x_key + " [solver]", y_key + " [solver]"}  # fmt: skip
     assert saved[x_key] == pytest.approx(iterates[n][1], rel=1e-15)
     assert saved[y_key] == pytest.approx(iterates[n][2], rel=1e-14)
     assert onp.array_equal(saved[x_key + " [solver]"], iterates[n][0][:2])
@@ -1145,12 +1146,14 @@ def test_checkpoints(tmp_path):
         failing.solve(verbose=False, max_iter=2, checkpoint=path, checkpoint_every=3, behavior_on_failure="return_last")
     assert int(onp.load(path)["iteration"]) == 2
 
-    ### Other names, as after an edit above the variables: by their order and shapes, with a warning
-    def edited_problem():
+    ### Other labels, as after an edit above the variables: by their order and shapes, with a warning
+    def edited_problem(constraints=True):
         opti = asb.Opti()
         # A line more
         x = opti.variable(init_guess=[2.0, 3.0], scale=1.7)
         y = opti.variable(init_guess=5.0, log_transform=True)
+        if constraints:
+            opti.subject_to({"product": x[0] * x[1] >= y, "least": y >= 1.3})
         return opti, x, y
 
     edited, x_edited, _ = edited_problem()
@@ -1165,8 +1168,16 @@ def test_checkpoints(tmp_path):
         third.set_initial_from_checkpoint(path)
     with pytest.raises(ValueError, match="does not fit"):
         asb.Opti().set_initial_from_checkpoint(path)
-    with pytest.raises(ValueError, match="other sizes"):
+    with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product \(test_opti.py:\d+\)`"):
         edited.set_initial_from_checkpoint(path, initialize_primals=False, initialize_duals=True)
+    assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])
+
+    ### Nothing changes if anything does not fit: here, the constraints
+    unconstrained, x_unconstrained, _ = edited_problem(constraints=False)
+    with pytest.raises(ValueError, match="does not fit.*constraints"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Of the variables, which fit by their order
+        unconstrained.set_initial_from_checkpoint(path, initialize_duals=True)
+    assert get_initial_guess(unconstrained, x_unconstrained) == pytest.approx([2, 3])
 
 
 def test_jacobian():

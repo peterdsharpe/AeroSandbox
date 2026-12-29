@@ -1941,16 +1941,18 @@ class Opti:
             >>> sol = polished if is_better else rough
         checkpoint : str | Path | None
             [Optional] A file (`.npz`) where the iterate is saved every `checkpoint_every`
-            iterations, from iteration 0 on, and once more where the solve ends, as it is or fails,
-            each time over the last one. `opti.set_initial_from_checkpoint()` resumes from it;
-            `numpy.load()` reads it. Its arrays:
+            iterations, from iteration 0 on, and once more where the solve ends, as it is or fails
+            (also a solve that JAX traces, when it runs), each time over the last one.
+            `opti.set_initial_from_checkpoint()` resumes from it; `numpy.load()` reads it. Its arrays:
 
             * The values of each variable in your units, named by the variable and where it was
               declared, such as `"span (design.py:12)"` (`"... #2"` for the second one declared
               there), and as the solver sees them, under `"span (design.py:12) [solver]"`.
             * `"variables"`: these names, in the order in which the variables were made.
             * `"duals [solver]"`: the dual variables of all constraints, one after the other, as the
-              solver sees them, and `"dual sizes"`: the size of each constraint.
+              solver sees them; `"dual sizes"`: the size of each constraint; and `"constraints"`:
+              their labels, by their `name` or their code and where they were declared, such as
+              `"LD_min (design.py:40)"`.
             * `"iteration"`: the number of the iterate.
 
             It is written to a temporary file, which is synced to the disk and then replaces the
@@ -2050,11 +2052,17 @@ class Opti:
             self._engine = _get_engine()(self._problem, **settings)
             self._engine_settings = settings
 
+        def save_the_last() -> None:  # Where the solve ended, as it is or fails, also when JAX runs it later
+            if checkpoint is not None and unsaved:
+                self._save_checkpoint(checkpoint, unsaved[0][1], unsaved[0][0])
+                unsaved.clear()
+
         run = functools.partial(
             self._run,
             self._engine,
             behavior_on_failure,
             callback=on_iteration,
+            on_end=save_the_last,
         )
         used = {x.node for x in self._problem.variables}
         traced = {
@@ -2068,11 +2076,7 @@ class Opti:
             return OptiSol(
                 self, {**start, **traced}, has_derivatives=True, run_later=run
             )
-        try:
-            return run(start)
-        finally:
-            if checkpoint is not None and unsaved:  # Where the solve ended, as it is or fails
-                self._save_checkpoint(checkpoint, unsaved[0][1], unsaved[0][0])
+        return run(start)
 
     def _run(
         self,
@@ -2081,10 +2085,15 @@ class Opti:
         start: Values,
         has_derivatives: bool = True,
         callback: Callable[[int, Values], Any] | None = None,
+        on_end: Callable[[], None] | None = None,
     ) -> "OptiSol":
-        """Solve the problem from a point."""
+        """Solve the problem from a point. `on_end()` runs when the engine stops, also with an error."""
         self._is_solved = False
-        values, stats = engine.solve(start, callback)
+        try:
+            values, stats = engine.solve(start, callback)
+        finally:
+            if on_end is not None:
+                on_end()
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, values, stats, has_derivatives)
@@ -3359,14 +3368,24 @@ class Opti:
                 self.set_initial(new.dual, sol.values[old.dual.node] * units)
         self._warm_start_duals = initialize_duals
 
+    @staticmethod
+    def _labels(descriptions: list[tuple[str, str]]) -> list[str]:
+        """Labels in a checkpoint: "span (design.py:12)", and "... #2" for the second one of the same."""
+        labels, counts = [], {}
+        for description, location in descriptions:
+            label = f"{description} ({location})"
+            counts[label] = counts.get(label, 0) + 1
+            labels.append(label if counts[label] == 1 else f"{label} #{counts[label]}")
+        return labels
+
     def _checkpoint_keys(self) -> list[tuple[str, _Input]]:
-        """The name of each variable in a checkpoint: "span (design.py:12)", and "... #2" for the second one from there."""
-        keys, counts = [], {}
-        for variable in self._variables:
-            key = "{} ({})".format(*_describe_declaration(variable.declaration))
-            counts[key] = counts.get(key, 0) + 1
-            keys.append((key if counts[key] == 1 else f"{key} #{counts[key]}", variable))
-        return keys
+        """The label of each variable in a checkpoint."""
+        labels = self._labels([_describe_declaration(v.declaration) for v in self._variables])
+        return list(zip(labels, self._variables))
+
+    def _constraint_labels(self) -> list[str]:
+        """The label of each constraint in a checkpoint: by its name, or its code, and its call site."""
+        return self._labels([self._describe_constraint(c) for c in self._constraints])
 
     def _save_checkpoint(self, path: Path, values: Values, iteration: int) -> None:
         """Save the variables and the duals at a point, see `solve(checkpoint=...)`."""
@@ -3375,6 +3394,7 @@ class Opti:
         arrays: dict[str, Any] = {
             "iteration": _onp.array(iteration),
             "variables": _onp.array([key for key, _ in keys], dtype=str),
+            "constraints": _onp.array(self._constraint_labels(), dtype=str),
             "duals [solver]": _onp.concatenate(
                 [_onp.zeros(0), *(_onp.ravel(values[c.dual.node]) for c in self._constraints)]
             ),
@@ -3415,70 +3435,86 @@ class Opti:
         the solver's state at that iterate, such as its barrier parameter or the memory of L-BFGS, so a resumed solve
         takes other steps, and usually more iterations, than one that was not interrupted.
 
+        The variables and the constraints are found by their labels in the file, such as `"span (design.py:12)"` and
+        `"LD_min (design.py:40)"` (a constraint's `name`, or its code). If some labels differ, as after an edit of the
+        script above them or in a notebook whose kernel restarted, but the file has as many of them, made in the same
+        order and of the same shapes, they are found by that order, with a warning that lists the old and the new
+        labels. Otherwise, this raises an error that names those that differ. All of this is checked before any value
+        changes, so after an error, the initial guess is as it was.
+
         Parameters
         ----------
         path : str | Path
             The checkpoint file.
         initialize_primals : bool
-            If True, sets the initial values of the variables. They are found by their names in the file, such as
-            `"span (design.py:12)"`. If some names differ, as after an edit of the script above a variable or in a
-            notebook whose kernel restarted, but the file has as many variables, made in the same order and of the same
-            shapes, they are found by that order, with a warning that lists the old and the new names. Otherwise, this
-            raises an error that names the variables and arrays that differ. Where the scale of a variable is the same
-            as when it was saved, its values are the solver's own numbers, bit for bit.
+            If True, sets the initial values of the variables. Where the scale of a variable is the same as when it was
+            saved, its values are the solver's own numbers, bit for bit.
         initialize_duals : bool
-            If True, also sets the initial values of the dual variables, those of all constraints in the order in which
-            they were added, as the solver saw them. The constraints must have the same sizes as then.
+            If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
+        """
+        with _onp.load(path) as file:
+            saved = {key: file[key] for key in file.files}
+
+        ### First, find where everything goes, so that an error changes nothing
+        pairs, duals = [], []
+        if initialize_primals:
+            keys = self._checkpoint_keys()
+            names = [str(name) for name in saved["variables"]]
+            order = self._match(
+                path,
+                "variables",
+                [(name, saved[name].shape) for name in names],
+                [(key, variable.value.shape) for key, variable in keys],
+            )
+            pairs = [(names[i], variable) for i, (_, variable) in zip(order, keys)]
+        if initialize_duals:
+            sizes = saved["dual sizes"].tolist()
+            order = self._match(
+                path,
+                "constraints",
+                [(str(label), (size,)) for label, size in zip(saved["constraints"], sizes)],
+                [(label, (c.g.size,)) for label, c in zip(self._constraint_labels(), self._constraints)],
+            )
+            parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
+            duals = [(c, parts[i]) for i, c in zip(order, self._constraints)]
+
+        for name, variable in pairs:
+            self.set_initial(cast(Unsolved, variable.array), saved[name])
+            solver = saved[f"{name} [solver]"]
+            # The very numbers of the solver, if the scale of the variable is the same as then
+            if _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
+                variable.value[...] = solver
+        for constraint, value in duals:
+            self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
+        self._warm_start_duals = initialize_duals
+
+    @staticmethod
+    def _match(path: str | Path, what: str, saved: list[tuple[str, tuple]], own: list[tuple[str, tuple]]) -> list[int]:
+        """
+        For each of `own` (label, shape), the index of its entry in `saved`: by label if all labels are the same, else by
+        order if the shapes are, with a warning, else an error.
         """
         import warnings
 
-        with _onp.load(path) as file:
-            saved = {key: file[key] for key in file.files}
-        if initialize_primals:
-            keys = self._checkpoint_keys()
-            names = [str(name) for name in saved.get("variables", [])]
-            own = [key for key, _ in keys]
-            is_same_shape = [name in saved and saved[name].shape == v.value.shape for name, (_, v) in zip(names, keys)]
-            if set(own) == set(names) and all(saved[key].shape == v.value.shape for key, v in keys):
-                pairs = [(key, variable) for key, variable in keys]
-            elif len(names) == len(keys) and all(is_same_shape):
-                pairs = [(name, variable) for name, (_, variable) in zip(names, keys)]
-                renamed = [f"`{old}` as `{new}`" for old, new in zip(names, own) if old != new]
-                warnings.warn(
-                    f"Some variables of {path} have other names here, so they are taken in the order in which they were "
-                    f"made, which has the same shapes: {'; '.join(renamed)}.",
-                    stacklevel=2,
-                )
-            else:
-                differ = [
-                    f"{key} {variable.value.shape}"
-                    for key, variable in keys
-                    if key not in names or saved[key].shape != variable.value.shape
-                ]
-                unknown = [f"{name} {saved[name].shape}" for name in names if name not in own]
-                raise ValueError(
-                    f"{path} does not fit this problem, neither by the names of the variables nor by their order and "
-                    f"shapes ({len(names)} variables there, {len(keys)} here). Variables here that it has not, or "
-                    f"of another shape: {', '.join(differ) or 'none'}. Its variables that are not here: "
-                    f"{', '.join(unknown) or 'none'}."
-                )
-            for name, variable in pairs:
-                self.set_initial(cast(Unsolved, variable.array), saved[name])
-                solver = saved[f"{name} [solver]"]
-                # The very numbers of the solver, if the scale of the variable is the same as then
-                if _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
-                    variable.value[...] = solver
-        if initialize_duals:
-            sizes = [c.g.size for c in self._constraints]
-            if saved["dual sizes"].tolist() != sizes:
-                raise ValueError(
-                    f"The constraints of {path} have other sizes than those here, so its duals don't fit: "
-                    f"{saved['dual sizes'].tolist()} there, {sizes} here."
-                )
-            parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1])
-            for constraint, value in zip(self._constraints, parts):
-                self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
-        self._warm_start_duals = initialize_duals
+        saved_shapes, own_shapes = dict(saved), dict(own)
+        if saved_shapes == own_shapes:
+            index = {label: i for i, (label, _) in enumerate(saved)}
+            return [index[label] for label, _ in own]
+        if [shape for _, shape in saved] == [shape for _, shape in own]:
+            renamed = [f"`{old}` as `{new}`" for (old, _), (new, _) in zip(saved, own) if old != new]
+            warnings.warn(
+                f"Some {what} of {path} have other labels here, so they are taken in the order in which they were made, "
+                f"which has the same shapes: {'; '.join(renamed)}.",
+                stacklevel=3,
+            )
+            return list(range(len(own)))
+        differ = [f"{label} {shape}" for label, shape in own if saved_shapes.get(label) != shape]
+        unknown = [f"{label} {shape}" for label, shape in saved if label not in own_shapes]
+        raise ValueError(
+            f"{path} does not fit this problem, neither by the labels of its {what} nor by their order and shapes "
+            f"({len(saved)} there, {len(own)} here), so nothing was changed. {what.capitalize()} here that it has not, or of "
+            f"another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: {', '.join(unknown) or 'none'}."
+        )
 
     def jacobian(self, y: Vectorizable, x: Unsolved | None = None) -> Unsolved | np.ndarray:
         """
