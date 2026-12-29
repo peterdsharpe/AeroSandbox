@@ -1,12 +1,14 @@
 import contextlib
 import functools
 import inspect
+import warnings
 from typing import Callable, Literal, Sequence
 
 import numpy as _numpy
+from numpy.typing import ArrayLike
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy import _dispatch
+from aerosandbox.numpy import _dispatch, _unsolved
 from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -22,6 +24,7 @@ def black_box(
     fd_step_iter: bool | None = None,
     jacobian: Callable | None = None,
     library: Literal["torch", "jax"] | None = None,
+    sparsity: ArrayLike | Literal["nan"] | None = None,
 ) -> Callable[..., Vectorizable]:
     """
     Wrap an outside function, allowing it to be used in AeroSandbox / CasADi optimization
@@ -38,7 +41,8 @@ def black_box(
     - Finite differences otherwise. These are only for a true black box, such as another program,
       whose derivatives no library can compute.
 
-    Assumes that the function's Jacobian is fully dense, always.
+    By default, each output depends on each input. If not, `sparsity` says which outputs depend
+    on which inputs, and finite differences then move several inputs at once.
 
     Parameters
     ----------
@@ -114,6 +118,30 @@ def black_box(
         tensors in float64, so a network inside one must be in float64, too: `network.double()`. Functions of JAX run with float64 enabled. With tensors or arrays of
         JAX as inputs, outside of an optimization, the wrapped function calls the function itself,
         so its derivatives pass through.
+    sparsity : ArrayLike | Literal["nan"] | None, optional
+        Which outputs depend on which inputs: the pattern of the Jacobian. One of:
+
+        - None: each output depends on each input.
+        - A boolean array of shape `(n_out, total length of the inputs)`, with the inputs in their
+          order: `sparsity[i, j]` is True if output `i` can depend on input `j`.
+        - "nan": traced at the initial guess. Each input of the optimization in turn is NaN, and
+          the outputs that come back NaN (or inf) depend on it. An input for which the function
+          raises an error counts for all outputs. To this come the derivatives that are not zero
+          at the initial guess, which catches what NaN misses (such as `x if x > 0 else 0`,
+          where a NaN takes the else branch). This costs about five calls for each input, once
+          for each set of values of the inputs that are constants, such as flags: those get the
+          pattern of the values they take, and no entries in it. Outside of an optimization,
+          and for an initial guess that is not finite, the pattern is dense.
+
+        Finite differences then need one step for each group of inputs that no output shares,
+        not for each input: for a banded Jacobian, a few instead of hundreds, and second
+        derivatives profit, too. A wrong pattern gives wrong derivatives. So an error is raised
+        if `jacobian` gives a derivative outside the pattern. Finite differences can't see
+        this, and a pattern traced at the initial guess can miss a branch that the function
+        takes only elsewhere.
+
+        The wrapped function has the pattern as `wrapped.sparsity`: with "nan", that of all
+        calls so far, or None before the first one.
 
     Returns
     -------
@@ -151,6 +179,19 @@ def black_box(
     >>> opti = asb.Opti()
     >>> x = opti.variable(init_guess=numpy.zeros((100, 2)), lower_bound=-1, upper_bound=1)
     >>> opti.minimize(numpy.sum(surrogate(x)))
+
+    A code with 30 outputs, each of which depends on only three of its 30 inputs:
+
+    >>> def code(x):
+    ...     return x**2 + numpy.roll(x, 1) * numpy.roll(x, -1)
+    >>> wrapped_code = asb.black_box(code, n_in=[30], n_out=30, sparsity="nan")
+    >>> opti = asb.Opti()
+    >>> x = opti.variable(init_guess=numpy.linspace(1, 2, 30))
+    >>> opti.minimize(numpy.sum(wrapped_code(x)))
+    >>> wrapped_code.sparsity[:3, :5]
+    array([[ True,  True, False, False, False],
+           [ True,  True,  True, False, False],
+           [False,  True,  True,  True, False]])
     """
     ### Grab the signature of the function to be wrapped - we'll need it. A network of PyTorch takes that of `forward()`.
     signature = inspect.signature(getattr(function, "forward", function))
@@ -166,6 +207,20 @@ def black_box(
 
     if library not in (None, "torch", "jax"):
         raise ValueError(f'`library` must be "torch", "jax" or None, not {library!r}.')
+    starts = _numpy.cumsum([0, *lengths]).tolist()
+    pattern = None  # The one given, if any
+    if isinstance(sparsity, str):
+        if sparsity != "nan":
+            raise ValueError(f'`sparsity` must be "nan", an array or None, not {sparsity!r}.')
+    elif sparsity is not None:
+        pattern = _numpy.asarray(sparsity) != 0
+        if pattern.shape != (n_out, starts[-1]):
+            raise ValueError(
+                f"`sparsity` must have the shape (n_out, total length of the inputs) = {(n_out, starts[-1])}, but has "
+                f"the shape {pattern.shape}."
+            )
+    if library is not None and sparsity is not None:
+        raise ValueError("`sparsity` is for finite differences and `jacobian`: with `library`, derivatives are exact.")
     if library is not None:
         operation = _differentiable_operation(function, lengths, n_out, library)
 
@@ -207,11 +262,22 @@ def black_box(
             raise ValueError(f"`{name}` must return numbers, but returned {x}.")
         return x.astype(float)
 
-    class _Jacobian(cas.Callback):
-        """The derivatives of a `BlackBox`, in the form that CasADi asks for."""
+    names = [
+        name if length == 1 else f"{name}[{i}]"
+        for name, length in zip(signature.parameters, lengths)
+        for i in range(length)
+    ]
 
-        def __init__(self, name):
+    def to_sparsity(block: np.ndarray) -> cas.Sparsity:
+        rows, columns = _numpy.nonzero(block)
+        return cas.Sparsity.triplet(*block.shape, rows.tolist(), columns.tolist())
+
+    class _Jacobian(cas.Callback):
+        """The derivatives of a `BlackBox`, in the form that CasADi asks for. With a pattern, they are checked against it."""
+
+        def __init__(self, name, pattern: np.ndarray | None = None):
             cas.Callback.__init__(self)
+            self.pattern = pattern
             self.construct(name, options)
 
         def get_n_in(self):
@@ -226,7 +292,21 @@ def black_box(
             return cas.Sparsity(n_out, 1)  # Not used, so it is empty
 
         def get_sparsity_out(self, i):
-            return cas.Sparsity.dense(n_out, lengths[i])
+            if self.pattern is None:
+                return cas.Sparsity.dense(n_out, lengths[i])
+            return to_sparsity(self.pattern[:, starts[i] : starts[i + 1]])
+
+        def has_jac_sparsity(self, oind, iind):
+            return self.pattern is not None
+
+        def get_jac_sparsity(self, oind, iind, symmetric):
+            """The derivative of entry (i, j) depends on input k only if output i does."""
+            assert self.pattern is not None  # CasADi asks only if there is one
+            block = self.pattern[:, starts[oind] : starts[oind + 1]]
+            outputs = _numpy.nonzero(block.T)[1]  # Of the entries, in CasADi's order: by columns
+            if iind == len(lengths):
+                return cas.Sparsity(len(outputs), 0)
+            return to_sparsity(self.pattern[outputs, starts[iind] : starts[iind + 1]])
 
         def eval(self, args):
             derivatives = jacobian(*to_numpy(args[:-1]))
@@ -250,11 +330,24 @@ def black_box(
                         f"of the function, but returned one of shape {derivative.shape}."
                     )
                 results.append(cas.DM(np.reshape(derivative, (n_out, length))))
-            return results
+            if self.pattern is None:
+                return results
+            J = _numpy.hstack([r.full() for r in results])
+            outside = _numpy.argwhere((J != 0) & ~self.pattern)
+            if len(outside) > 0:
+                i, j = outside[0]
+                raise ValueError(
+                    f"`jacobian` gave a derivative of output {i} by input {names[j]} of {J[i, j]}, but `sparsity` says "
+                    "that it is zero. Correct `sparsity`, or leave it out."
+                )
+            return [cas.project(r, self.get_sparsity_out(i)) for i, r in enumerate(results)]
 
     class BlackBox(cas.Callback):
-        def __init__(self):
+        def __init__(self, pattern: np.ndarray | None = None):
             cas.Callback.__init__(self)
+            # Which outputs depend on which inputs, if not all on all. CasADi's finite differences then move the inputs
+            # of each colour together.
+            self.pattern = pattern
             self.construct(self.__class__.__name__, options if jacobian is None else {})
 
         # Number of inputs and outputs
@@ -282,11 +375,18 @@ def black_box(
                 )
             return [cas.DM(f)]
 
+        def has_jac_sparsity(self, oind, iind):
+            return self.pattern is not None
+
+        def get_jac_sparsity(self, oind, iind, symmetric):
+            assert self.pattern is not None  # CasADi asks only if there is one
+            return to_sparsity(self.pattern[:, starts[iind] : starts[iind + 1]])
+
         def has_jacobian(self):
             return jacobian is not None
 
         def get_jacobian(self, name, inames, onames, opts):
-            _callbacks.append(_Jacobian(name))
+            _callbacks.append(_Jacobian(name, self.pattern))
             return _callbacks[-1]
 
     class _WithFixedStep(cas.Callback):
@@ -298,9 +398,9 @@ def black_box(
         it, and multiplies the derivative by it. Smaller seeds stay: small variables need small steps.
         """
 
-        def __init__(self, name, f: cas.Function):
+        def __init__(self, name, f: cas.Function, is_sparse: bool = False):
             cas.Callback.__init__(self)
-            self.f = f
+            self.f, self.is_sparse = f, is_sparse
             _callbacks.extend([self, f])
             self.construct(name, {"enable_reverse": False})  # This uses the Jacobian
 
@@ -319,11 +419,17 @@ def black_box(
         def eval(self, args):
             return self.f.call(args)
 
+        def has_jac_sparsity(self, oind, iind):
+            return self.is_sparse
+
+        def get_jac_sparsity(self, oind, iind, symmetric):
+            return self.f.jac_sparsity(oind, iind, True)
+
         def has_jacobian(self):
             return True
 
         def get_jacobian(self, name, inames, onames, opts):
-            return _WithFixedStep(name, self.f.jacobian())
+            return _WithFixedStep(name, self.f.jacobian(), self.is_sparse)
 
         def has_forward(self, nfwd):
             return nfwd == 1  # One at a time, as each direction has its own size
@@ -342,14 +448,13 @@ def black_box(
                 name, args, [x * size for x in derivatives], inames, onames, opts
             )
 
-    # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.
-    wrapped_function = BlackBox()
-    if (
-        fd_step is None
-    ):  # CasADi's default is so small that large variables need the larger steps
-        _callbacks.append(wrapped_function)
-    else:
-        wrapped_function = _WithFixedStep("BlackBox", wrapped_function)
+    def make(pattern: np.ndarray | None) -> cas.Function:
+        """Return a function of CasADi for the black box, with all arguments as positional arguments."""
+        box = BlackBox(pattern)
+        if fd_step is None:  # CasADi's default is so small that large variables need the larger steps
+            _callbacks.append(box)
+            return box
+        return _WithFixedStep("BlackBox", box, pattern is not None)
 
     def refuse_tensors(*_):
         raise TypeError(
@@ -357,18 +462,67 @@ def black_box(
             "function itself, or pass NumPy arrays."
         )
 
-    operation = _Operation(
-        "black_box",
-        lambda *inputs: np.adopt(wrapped_function(*map(cas.DM, inputs))),
-        lambda *inputs: wrapped_function(*inputs),
-        refuse_tensors,
-    )
+    def make_operation(box: cas.Function) -> _Operation:
+        return _Operation(
+            "black_box",
+            lambda *inputs: np.adopt(box(*map(cas.DM, inputs))),
+            lambda *inputs: box(*inputs),
+            refuse_tensors,
+        )
 
-    wrapped = _with_signature(
-        function, signature, lengths, lambda inputs: operation(*inputs), n_out == 1
-    )
+    wrapped_function = make(pattern)
+    dense = BlackBox() if isinstance(sparsity, str) else wrapped_function  # For the derivatives at the initial guess
+    operation = make_operation(wrapped_function)
+    traced = {}  # The operation for each set of values of the constant inputs, with `sparsity="nan"`
+
+    def trace(values: list, is_constant: list[bool]) -> np.ndarray:
+        """Return the pattern at these values, by NaN in each input that is not a constant, and the derivatives there."""
+        x = _numpy.concatenate([_numpy.reshape(_numpy.asarray(v, float), -1) for v in values])
+        columns = [j for i, c in enumerate(is_constant) if not c for j in range(starts[i], starts[i + 1])]
+        found = _numpy.zeros((n_out, len(x)), bool)
+        if not _numpy.all(_numpy.isfinite(x[columns])):
+            found[:, columns] = True
+            return found
+        args = [cas.DM(x[a:b]) for a, b in zip(starts, starts[1:])]
+        [y] = dense.call(args)
+        y = y.full().reshape(-1)
+        for j in columns:
+            with_nan = x.copy()
+            with_nan[j] = _numpy.nan
+            try:
+                with warnings.catch_warnings(), _numpy.errstate(all="ignore"):
+                    warnings.simplefilter("ignore")
+                    outputs = function(*to_numpy([cas.DM(with_nan[a:b]) for a, b in zip(starts, starts[1:])]))
+                    found[:, j] = ~_numpy.isfinite(_numpy.reshape(_numpy.asarray(outputs, float), n_out))
+            except Exception:  # Such as a code that refuses NaN: this input can affect anything
+                found[:, j] = True
+        found[~_numpy.isfinite(y)] = True
+        seeds = _numpy.eye(len(x))[:, columns]
+        [slopes] = dense.forward(len(columns)).call(
+            [*args, cas.DM(y), *[cas.DM(seeds[a:b]) for a, b in zip(starts, starts[1:])]]
+        )
+        found[:, columns] |= slopes.full() != 0  # NaN, too
+        found[:, ~_numpy.isin(_numpy.arange(len(x)), columns)] = False  # Nothing is differentiated by a constant
+        return found
+
+    def call(inputs):
+        if not isinstance(sparsity, str) or _dispatch.library_of(inputs) != "unsolved":
+            return operation(*inputs)
+        is_constant = [type(x) is not _unsolved.Unsolved for x in inputs]
+        values = _unsolved.value_of(inputs)
+        if [_numpy.size(v) for v in values] != lengths:  # A function of scalars, for each element of vectors
+            return operation(*inputs)
+        key = tuple(_numpy.asarray(v, float).tobytes() if c else None for v, c in zip(values, is_constant))
+        if key not in traced:
+            found = trace(values, is_constant)
+            traced[key] = make_operation(make(found))
+            wrapped.sparsity = found if wrapped.sparsity is None else wrapped.sparsity | found
+        return traced[key](*inputs)
+
+    wrapped = _with_signature(function, signature, lengths, call, n_out == 1)
     wrapped.wrapped_function = wrapped_function
     wrapped.wrapper_class = BlackBox
+    wrapped.sparsity = pattern
     return wrapped
 
 

@@ -4,6 +4,7 @@ from aerosandbox.modeling.black_box import black_box
 import casadi as cas
 import pytest
 import math
+from typing import Any
 
 
 def test_black_box_arguments():
@@ -420,3 +421,114 @@ def test_black_box_with_a_limit_on_its_slope(library):
     opti.minimize(wrapped(x))
     sol = opti.solve(verbose=False)
     np.testing.assert_allclose(sol(x), [1, 0], atol=1e-7)
+
+
+def _banded(x):
+    return x**2 * np.roll(x, -1) + np.sin(np.roll(x, 1))
+
+
+def _blocks(x):
+    return np.concatenate([np.cumsum(b) * np.prod(np.cos(b)) for b in np.split(x, 3)])
+
+
+def _branching(x):
+    """NaN takes the else branch of a comparison, so it misses these two entries. Their slopes at the guess find them."""
+    y = x**2
+    y[0] += x[5] if x[5] > 0 else 0.0
+    y[2] += max(0.0, x[7])
+    return y
+
+
+@pytest.mark.parametrize("function", [_banded, _blocks, _branching])
+def test_black_box_sparsity(function):
+    """
+    A pattern traced by NaN and slopes at the initial guess holds every nonzero derivative. With it, finite differences
+    take one step for each colour, and give the same first and second derivatives as without it.
+    """
+    n, calls = 30, []
+
+    def counted(x):
+        calls.append(1)
+        return function(x)
+
+    x0 = np.linspace(0.3, 1.2, n)
+    traced: Any = black_box(counted, n_in=[n], n_out=n, sparsity="nan", fd_step_iter=False)
+    assert traced.sparsity is None
+    opti = asb.Opti()
+    traced(opti.variable(init_guess=x0))
+    pattern = traced.sparsity
+    if function is _branching:
+        assert pattern[0, 5] and pattern[2, 7]
+
+    x, lam = cas.MX.sym("x", n), cas.DM(np.linspace(1, 2, n))
+    results = []
+    for sparsity in [None, pattern]:
+        y = black_box(counted, n_in=[n], n_out=n, sparsity=sparsity, fd_step_iter=False)(x)
+        calls.clear()
+        J = cas.Function("J", [x], [cas.jacobian(y, x)])(x0).full()
+        results.append((J, len(calls)))
+        H = cas.Function("H", [x], [cas.hessian(cas.dot(lam, y), x)[0]])(x0).full()
+        results.append(H)
+    (J_dense, calls_dense), H_dense, (J, calls_sparse), H = results
+
+    assert not np.any((J_dense != 0) & ~pattern)
+    np.testing.assert_array_equal(J, J_dense)
+    np.testing.assert_array_equal(H, H_dense)
+    colours = cas.sparsify(cas.DM(pattern.astype(float))).sparsity().uni_coloring().size2()
+    assert calls_dense == 1 + 2 * n and calls_sparse == 1 + 2 * colours < calls_dense / 2
+
+
+def test_black_box_sparsity_with_jacobian():
+    """With `jacobian`, each call checks that no derivative lies outside the pattern."""
+
+    def jacobian(x):
+        return np.diag(2 * x) + np.diag(np.ones(2), 1)
+
+    pattern = np.eye(3, dtype=bool) | np.eye(3, k=1, dtype=bool)
+    x = cas.MX.sym("x", 3)
+    for sparsity in [pattern, np.eye(3)]:
+        y = black_box(lambda x: x**2 + np.append(x[1:], 0), n_in=[3], n_out=3, jacobian=jacobian, sparsity=sparsity)(x)
+        derivatives = cas.Function("J", [x], [cas.jacobian(y, x), cas.hessian(cas.sum1(y), x)[0]])
+        if sparsity is pattern:
+            J, H = derivatives([1.0, 2.0, 3.0])
+            np.testing.assert_array_equal(J, jacobian(np.array([1.0, 2.0, 3.0])))
+            np.testing.assert_allclose(H, 2 * np.eye(3), atol=1e-6)
+            assert J.nnz() == 5
+        else:
+            with pytest.raises(RuntimeError, match=r"output 0 by input x\[1\] of 1.0, but `sparsity` says that it is zero"):
+                derivatives([1.0, 2.0, 3.0])
+
+
+def test_black_box_sparsity_traced_by_nan():
+    """
+    An input for which the function raises counts for all outputs. A constant input, such as a flag, gets no entries, and
+    each of its values its own pattern. A parameter is traced. An input of no effect is one in `opti.check()`, too.
+    """
+
+    def function(x, flag):
+        if np.any(np.isnan(x[:2])):
+            raise ValueError("NaN")
+        return np.array([x[0] * flag, x[1] if flag > 0 else x[2]])
+
+    wrapped: Any = black_box(function, n_in=[3, 1], n_out=2, sparsity="nan")
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([1.0, 2.0, 3.0]))
+    wrapped(x, 1.0)
+    np.testing.assert_array_equal(wrapped.sparsity, [[1, 1, 0, 0], [1, 1, 0, 0]])
+    wrapped(x, -1.0)
+    np.testing.assert_array_equal(wrapped.sparsity, [[1, 1, 0, 0], [1, 1, 1, 0]])
+    wrapped(x, opti.parameter(2.0))
+    np.testing.assert_array_equal(wrapped.sparsity, [[1, 1, 0, 1], [1, 1, 1, 0]])
+
+    for sparsity in [None, "nan"]:
+        opti = asb.Opti()
+        a, b, c = [opti.variable(init_guess=v) for v in (1.0, 2.0, 3.0)]
+        opti.minimize(black_box(lambda a, b, c: a**2 + b**2, sparsity=sparsity)(a, b, c))
+        assert ("affect neither" in str(opti.check())) == (sparsity == "nan")
+
+    with pytest.raises(ValueError, match='must be "nan"'):
+        black_box(function, sparsity="NaN")
+    with pytest.raises(ValueError, match=r"shape .* = \(2, 4\), but has the shape \(2, 3\)"):
+        black_box(function, n_in=[3, 1], n_out=2, sparsity=np.ones((2, 3)))
+    with pytest.raises(ValueError, match="with `library`"):
+        black_box(function, n_in=[3, 1], n_out=2, sparsity="nan", library="torch")

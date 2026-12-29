@@ -174,6 +174,42 @@ If all is well, the log says "No errors detected by derivative checker".
 
 A function can also take and return arrays. `n_in` lists the length of each input, and `n_out` is the length of the output: `asb.black_box(drag, n_in=[5, 1])` is for a function of an array of 5 numbers and a single number.
 
+## Tell it which outputs depend on which inputs {#sec-black-box-sparsity}
+
+By default, a black box assumes that each output depends on each input. Then a derivative by finite differences moves one input at a time. Many codes have outputs that depend on a few inputs only. Here, a code with 30 inputs and 30 outputs, each of which depends on three neighbouring inputs. We count its calls in an optimization:
+
+```{python}
+def code(x):
+    global calls
+    calls += 1
+    return x**2 + np.roll(x, 1) * np.roll(x, -1)
+
+
+for sparsity in [None, "nan"]:
+    calls = 0
+    wrapped_code = asb.black_box(code, n_in=[30], n_out=30, sparsity=sparsity)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.linspace(1, 2, 30), lower_bound=0)
+    y = wrapped_code(x)
+    opti.subject_to(y >= np.linspace(2, 3, 30))
+    opti.minimize(np.sum(x))
+    sol = opti.solve(verbose=False)
+    print(f"sparsity={sparsity!s:4}: {calls:6} calls, sum {sol(np.sum(x)):.6f}")
+```
+
+The result is the same, with far fewer calls. With `sparsity="nan"`, the wrapper finds the pattern at the initial guess. It sets each input to NaN in turn, and looks which outputs come back NaN. To catch what NaN misses (a NaN in `x > 0` is just false), it adds the derivatives that are not zero at the initial guess. Then finite differences move all inputs at once that no output shares: here, three groups of inputs instead of 30 inputs. The pattern is in `wrapped_code.sparsity`:
+
+```{python}
+print(wrapped_code.sparsity[:4, :6].astype(int))
+```
+
+You can also give the pattern as a boolean array of shape `(n_out, n_in)`. Some things to know:
+
+- **Constants are not traced.** An input that is a number in the call, such as a flag, gets the pattern for its value. A call with another value gets its own.
+- **A wrong pattern gives wrong derivatives.** With `jacobian=`, each call checks that no derivative lies outside the pattern. Finite differences can't check this. A pattern found at the initial guess can miss a branch that the code takes only elsewhere, so use it for codes whose branches depend on constants only.
+- **A code that raises an error for NaN** gets a dense column for that input. A program that may hang on NaN needs a time limit of its own, such as `timeout=` of `subprocess.run()`.
+- Finding the pattern costs about five calls for each input, once.
+
 ## A function of PyTorch or JAX {#sec-black-box-torch}
 
 A function written with PyTorch or JAX, such as a neural network, has exact derivatives: `asb.black_box(network, n_in=[8], library="torch")` gets them from PyTorch, up to the third ones, without finite differences. (The third ones are for a limit on a slope of the network.) It also takes many points at once. See [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd#sec-gradients-network) for an example.
@@ -233,7 +269,7 @@ Programs of this kind have three common problems:
 - **Your function must be smooth.** Finite differences make noise larger, for example from a solver that stops early. For a little noise, try `fd_method="smoothing"`.
 - **Your function must work outside of the bounds, too.** The steps can go a little beyond them. If the function raises an error there, the solve can fail.
 - **The cost grows with the number of inputs.** For $n$ inputs, a gradient takes about $4n$ calls, and the second derivatives take about $16n^2$, in each iteration. With your own derivatives, only the second ones need finite differences.
-- A black box assumes that each output depends on each input. In large problems, this also makes the solver slower.
+- A black box assumes that each output depends on each input, unless you give [`sparsity=`](#sec-black-box-sparsity). In large problems, this also makes the solver slower.
 
 ## Related pages
 
