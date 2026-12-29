@@ -2101,10 +2101,9 @@ def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], 
 class BoardPlan:
     """
     The building board of a wing at 1:1 (`mfg.jigs.for_structure()`), seen from above, its leading edge up: the comb
-    rails as they lie on the board, with their pockets for the ribs' tabs; the cradles and incidence gauges as they
-    stand on it (their footprints, both faces); and with `wing`, its outline (gray, dashed) and its ribs' stations,
-    with their numbers. Tiled across
-    sheets, with registration marks, where the board is larger than the paper. Each rail's outline as drawn is kept in
+    rails as they lie on the board, with their pockets for the ribs' tabs; the cradles, incidence gauges and web
+    squares as they stand on it (their footprints, both faces; not the rests and joining jigs, used once the tabs are
+    off); and with `wing`, its outline (gray, dashed) and its ribs' stations, with their numbers. Tiled across sheets, with registration marks, where the board is larger than the paper. Each rail's outline as drawn is kept in
     `drawn` (as for `PartsAtScale`), its length in `dimensions`.
 
     Parameters
@@ -2129,7 +2128,7 @@ class BoardPlan:
         from aerosandbox.geometry.parts import Volume, _placed_parts
 
         jigs = self.jigs
-        plates = _placed_parts([*jigs.cradles, *jigs.rails, *[g.volume for g in jigs.gauges]], Volume)
+        plates = _placed_parts([*jigs.cradles, *jigs.rails, *[g.volume for g in jigs.gauges], *jigs.web_squares], Volume)
         ribs: list = []
         if self.wing is not None:
             wing = _wing_of(package.airplane, self.wing)
@@ -2203,7 +2202,7 @@ class BoardPlan:
                         self.drawn.append((len(out), volume.name, ring, window))
             left, bottom = sheet.content[0], tiles.bottom + 1.0
             sheet.text((left, bottom - 2.0), "BOARD SEEN FROM ABOVE, LEADING EDGE UP; THE OTHER HALF'S IS ITS MIRROR "
-                       "IMAGE. RAILS LIE ON THE BOARD; CRADLES AND GAUGES STAND ON IT. JOIN TILES AT THE CROSSES.",
+                       "IMAGE. RAILS LIE ON THE BOARD; CRADLES, GAUGES AND SQUARES STAND ON IT. JOIN TILES AT THE CROSSES.",
                        size=_TABLE_FONT, va="top")
             out.append(sheet)
         return out

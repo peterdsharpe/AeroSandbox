@@ -257,17 +257,20 @@ The ribs' tabs stand on a flat board, so a twisted wing with dihedral builds fla
 ```{python}
 between = (stations[:-1] + stations[1:]) / 2  # Cradles go between ribs
 jigs = mfg.jigs.for_structure(glider, "Wing", cradles_at=between[[0, -1]],
-                              gauges_at=[0, 1])
+                              gauges_at=[0, 1], joining=True)
 for gauge in jigs.gauges:
     print(gauge.label)
 print(f"{len(jigs.rails)} rails, {len(jigs.cradles)} cradles")
+print("Cut first:", [part.name for part in jigs.fit_coupon], "To join:", [part.name for part in jigs.joining])
 
 ### To print the rails rather than cut them: STL files, each part as it lies on the bed
 stl = mfg.export_stl(jigs.airplane, folder / "rails", group="rail", as_printed=True)
 print(f"{len(stl)} STL files, such as {stl[0].name}")
 ```
 
-The jigs are parts of an airplane of their own, `jigs.airplane`, so that the bill of materials, the cut files, and the STEP file see them, and the glider's mass does not. Not made yet: rests for the finished wing, and jigs that join its halves.
+The fit coupon has one pocket for a tab and one slot of the plywood's thickness: cut it first, to see your cutter's kerf, and choose `fit`. With `joining=True`, a dihedral gauge across the joint and a stand under each tip hold the halves at their dihedral as they are glued; `rests_at` and `web_squares_at` give rests for a finished half and squares that hold the shear web. One set of the building jigs builds both halves in turn, so the bill of materials counts it once (`both_halves=True` for a set for each half).
+
+The jigs are parts of an airplane of their own, `jigs.airplane`, so that the bill of materials, the cut files, and the STEP file see them, and the glider's mass does not.
 
 ## The drawing package {#sec-mfg-drawings}
 
