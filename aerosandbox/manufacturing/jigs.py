@@ -65,6 +65,9 @@ _SQUARE = 20e-3
 _SLOT = 10e-3
 """The depth [m] of the fit coupon's slot, and how much longer than the rail is high its tab is (judged)."""
 
+_DENSE = 400
+"""Points a side of the airfoils that the jigs' cuts to the surface are made from (`_dense()`)."""
+
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 
 
@@ -162,9 +165,12 @@ def for_structure(
       side; moved down by `clearance`, mitered, in its plane), 10 mm longer than the chord at each end, at the leading
       and trailing edges' heights, and down to the board; and under the stretch of any cross-section between its faces,
       where the surface kinks (at a dihedral break, lower than at either face): so that it nowhere reaches into the
-      wing where it tapers or twists, or at a break, by more than 0.005 mm (the sections' straight edges between the
-      airfoil's points: 0.0022 mm at the test wing's break). A cradle at 0 or 1 lies in the plane half its thickness
-      inside the end's, so that its face is on the end plane. Cradles go between ribs: one whose plate meets a rib or a gauge is an error.
+      wing where it tapers or twists, or at a break. The sections are those of the loft that `signed_distance()`
+      measures, whose airfoils are splines through their points: cut from them at 400 points a side, every point of
+      the outline, every 0.5 mm, lies within 0.001 mm of that surface (cut from the airfoil's own points, it reached
+      0.1 mm in at sd7037's nose, between them). A cradle at 0 or 1 lies in the plane half its thickness inside the
+      end's, so that its face is on the end plane. Cradles go between ribs: one whose plate meets a rib or a gauge is
+      an error.
     - A comb rail (one under each tab of the ribs of `mfg.JigTabs`, front to rear) is a strip of the sheet lying on the
       board along the span, with a pocket through it for each rib's tab: the outline of the tab's sections at the
       rail's bottom and top faces, and of the feet of a leaning rib's upper face, which stand between them (the tab
@@ -180,8 +186,8 @@ def for_structure(
       rib's lower edge (without its tabs), where a rib stands parallel to the section, else the section's lower
       surface (see `IncidenceGauge.reads`), from the rib's (or the section's) front to its end; notched 1 mm clear of
       the lower spar caps, the leading- and trailing-edge stock and the rails; its foot on the board. A symmetric
-      wing's gauge at 0 stands where the other half's root rib goes: check each half's root before the halves are
-      joined. Use it while the ribs stand on their tabs, before the lower covers go on: they hide the rib's edge.
+      wing's gauge at 0 stands where the other half's root rib goes (check each half's root before the halves are
+      joined), but with `both_halves`, where that rib and the other half's rails stand: there, on the tip's side. Use it while the ribs stand on their tabs, before the lower covers go on: they hide the rib's edge.
     - A web square at a span fraction is a plate in the section's plane, whose aft edge is the shear web's front face
       there: the front of the slot that a rib of its thickness would have for the web, so that it touches the web
       where that meets either of its faces, and is clear of it between (to 0.005 mm, as a rib's slot). From the board
@@ -197,9 +203,9 @@ def for_structure(
     - With `joining`: a dihedral gauge, a plate standing on the board across the joint, in the plane x = x0 of the
       wing's axes at the first spar cap's x/c of the root chord (30% without caps), whose top edge is the lower
       surface there (moved down by `clearance`), out to the first rib after the root (or 10% of the span) each side:
-      its points at 5 sections each side, each on its section, straight between them: within 0.005 mm of the surface
-      (0.0032 mm on the guide's glider; the surface is curved between the airfoil's points), the lower of its two
-      faces' lines. Set across the joint, it holds the halves at their dihedral as they are glued. And a tip stand
+      its points at 5 sections each side (as a cradle's, at 400 points a side), straight between them, the lower of
+      its two faces' lines: within 0.005 mm of the surface, measured every 0.5 mm (under 0.0001 mm on the guide's
+      glider). Set across the joint, it holds the halves at their dihedral as they are glued. And a tip stand
       under each tip: a rest 30 mm long along the chord, centered at the same x/c, in the last rib bay's middle, which
       raises the tip by the dihedral.
 
@@ -291,12 +297,18 @@ def for_structure(
     side = shapely.box(-_BIG, 0.0, _BIG, _BIG) if both_halves else None
     rails = _rails(structure, datum_z, thickness, fit, stock, side)
 
+    for kind, stations_of in zip(("cradle", "incidence gauge", "rest", "web square"), stations):
+        same = [f for i, f in enumerate(stations_of) if any(abs(f - g) < 1e-9 for g in stations_of[:i])]
+        if same:
+            raise ValueError(f"Two of the {kind}s stand at the span fraction {same[0]:g}: give each its own station.")
+    dense = _dense(given)  # What is cut to the surface is cut to it between the airfoil's points, too
     gauges = []
     for k, f in enumerate(gauges_at):
-        gauges.append(_gauge(given, structure, rails, float(f), k, datum_z, thickness, stock, tolerance_deg))
+        outboard = both_halves and f <= 0  # Where the other half's root rib and rails stand on the root's side
+        gauges.append(_gauge(dense, structure, rails, float(f), k, datum_z, thickness, stock, tolerance_deg, outboard))
 
     def standing(name, group, f, others, chord=None, notched=True):  # A plate that holds the wing at its lower surface
-        return _cradle(given, f, name, group, [*ribs, *others], datum_z, thickness, stock, clearance,
+        return _cradle(dense, f, name, group, [*ribs, *others], datum_z, thickness, stock, clearance,
                        rails if notched else [], chord)  # fmt: skip
 
     gauge_plates = [g.volume for g in gauges]
@@ -310,10 +322,10 @@ def for_structure(
     rests = [standing(f"rest {k + 1}", "rest", float(f), [], notched=False) for k, f in enumerate(rests_at)]
     joints = []
     if joining:
-        joints.append(_dihedral_gauge(given, structure, datum_z, thickness, stock, clearance))
+        joints.append(_dihedral_gauge(dense, structure, datum_z, thickness, stock, clearance))
         last = _rib_stations(given)[-2:]
         f = float(onp.mean(last)) if len(last) == 2 else 0.95  # The last bay's middle; without ribs, judged
-        joints.append(standing("tip stand", "tip_stand", f, [], _joint_chord(given, structure, f), notched=False))
+        joints.append(standing("tip stand", "tip_stand", f, [], _joint_chord(dense, structure, f), notched=False))
     coupon = _fit_coupon(given, structure, datum_z, stock, fit) if rails else []
 
     frame = None if pose is None else _rotation_frame(pose.xyz, onp.eye(3) if pose.axes is None else pose.axes)
@@ -335,6 +347,24 @@ def for_structure(
     airplane_of_jigs = asb.Airplane(name=f"{airplane.name} jigs", parts=groups)
     return Jigs(airplane=airplane_of_jigs, cradles=cradles, rails=rails, gauges=gauges, rests=rests,
                 joining=joints, web_squares=web_squares, fit_coupon=coupon)  # fmt: skip
+
+
+def _dense(wing: "Wing") -> "Wing":
+    """
+    The wing with each airfoil of coordinates repaneled at `_DENSE` points a side: on the spline through its points,
+    at the parameters of the loft that `signed_distance()` measures (`Airfoil.repanel()`), so that its sections' straight
+    edges lie on that surface to about 0.001 mm, where the airfoil's own points leave 0.1 mm at a nose (sd7037's).
+    """
+    import copy
+
+    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+
+    out = copy.copy(wing)
+    out.xsecs = [copy.copy(xsec) for xsec in wing.xsecs]
+    for xsec in out.xsecs:
+        if isinstance(xsec.airfoil, Airfoil) and not isinstance(xsec.airfoil, KulfanAirfoil):
+            xsec.airfoil = xsec.airfoil.repanel(n_points_per_side=_DENSE)
+    return out
 
 
 def _symmetric_about_y(pose) -> bool:
@@ -896,12 +926,12 @@ def _pocket(plate: _Plate, feet, datum_z: float, height: float):
 ##### Incidence gauges
 
 
-def _gauge(wing, structure, rails, f, k, datum_z, thickness, stock, tolerance_deg) -> IncidenceGauge:
+def _gauge(wing, structure, rails, f, k, datum_z, thickness, stock, tolerance_deg, outboard=False) -> IncidenceGauge:
     import shapely
 
     origin, axes, lower = _section(wing, f)
     normal = axes[:, 1]
-    side = -1.0 if f < 0.5 else 1.0
+    side = -1.0 if f < 0.5 and not outboard else 1.0
     name = f"incidence gauge {k + 1}"
     # Against the ribs that stand at the station, whatever their plane, and clear of any other
     spans = [(*_across(p, origin, side * normal), p) for p in structure.plates]

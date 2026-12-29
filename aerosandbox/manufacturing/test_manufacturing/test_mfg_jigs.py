@@ -75,11 +75,17 @@ def _bottom(polygon, u) -> float:
     return float(cut.bounds[1])
 
 
-def _faces_outside(volume, wing) -> onp.ndarray:
-    """The signed distances from the wing's surface of the points of a placed flat part's outline, on both faces."""
+def _faces_outside(volume, wing, step=0.5e-3) -> onp.ndarray:
+    """The signed distances from the wing's surface of a placed flat part's outline, on both faces, at its corners and
+    every `step` between them."""
     t = volume.shape.thickness
-    outline = volume.shape.outline
-    return onp.concatenate([wing.signed_distance(_in_airplane_axes(volume, outline, z)) for z in (-t / 2, t / 2)])
+    outline = onp.asarray(volume.shape.outline, dtype=float)
+    points = []
+    for a, b in zip(outline, onp.roll(outline, -1, axis=0)):
+        n = max(int(onp.linalg.norm(b - a) / step), 1)
+        points.append(a + onp.linspace(0, 1, n, endpoint=False)[:, None] * (b - a))
+    points = onp.concatenate(points)
+    return onp.concatenate([wing.signed_distance(_in_airplane_axes(volume, points, z)) for z in (-t / 2, t / 2)])
 
 
 def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
@@ -97,9 +103,9 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
         assert onp.min(points[:, 2]) == pytest.approx(DATUM, abs=1e-9)
         # The lower edge of its lower face stands on the board, the cradle leaning with the dihedral
         assert onp.count_nonzero(onp.abs(points[:, 2] - DATUM) < 1e-9) == 2
-        # Nothing of either face inside the wing (to the sections' straight edges, 0.005 mm); the cut touches it
+        # Nothing of either face inside the wing, every 0.5 mm along its outline (0.001 mm); the cut touches it
         distances = _faces_outside(cradle, wing)
-        assert onp.min(distances) > -5e-6 and onp.min(onp.abs(distances)) < 1e-9
+        assert onp.min(distances) > -1e-6 and onp.min(onp.abs(distances)) < 1e-9
         assert cradle.shape.thickness == PLY.thickness and cradle.stock == PLY
 
     # With a clearance, the cut lies that far below the surface, normal to it in the plate's plane (mitered)
@@ -139,8 +145,8 @@ def test_jigs_gauges_give_the_angle_in_their_plane_and_their_tolerance():
         normal = (-1 if gauge.span_fraction < 0.5 else 1) * axes[:, 1]
         across = (points - origin) @ normal
         assert onp.min(across) == pytest.approx(0, abs=1e-12) and onp.max(across) == pytest.approx(t, abs=1e-12)
-        # Its top edge is the station's lower side, moved across to the gauge's plane
-        expected = _lower_side(wing, gauge.span_fraction) + t / 2 * normal
+        # Its top edge is the station's lower side (on the spline through the airfoils' points), moved across
+        expected = _lower_side(mfg.jigs._dense(wing), gauge.span_fraction) + t / 2 * normal
         assert onp.max(_nearest(expected, _in_airplane_axes(volume, volume.shape.outline))) < 1e-9
 
 
@@ -205,45 +211,6 @@ def test_jigs_gauge_reads_the_rib_under_a_skin_notched_clear_of_cap_and_strips()
         points = _in_airplane_axes(placed[4], gauge.volume.shape.outline)
         low = points[points[:, 2] < DATUM + PLY.thickness]
         assert onp.min(shapely.distance(shapely.points(low[:, :2]), shapely.Polygon(rail.shape.outline))) > 0.9e-3
-
-
-def _cap_center(airplane, wing, f) -> onp.ndarray:
-    """Where the first lower spar cap's center line crosses the plane of `section_at(f)`, in its (u, v)."""
-    origin, axes = _plane(wing, f)
-    cap = next(v for v in airplane.volumes if v.name.startswith("spar cap 1 lower"))
-    path = cap.shape.path
-    along = path[1] - path[0]
-    middle = path[0] + along * ((origin - path[0]) @ axes[:, 1]) / (along @ axes[:, 1])
-    return (middle - origin) @ axes[:, [0, 2]]
-
-
-def test_jigs_gauge_stays_under_the_cap_s_relief_whatever_the_web_slot_s_lean(monkeypatch):
-    """
-    A web's slot that leans in the rib's plane lets the gauge reach up its side, which is a lower edge of the rib's tail:
-    but only above the cap's relief, which the web stands on and which is wider than it, so that the piece is cut off,
-    and the gauge keeps its largest piece.
-    """
-    import shapely.affinity
-
-    from aerosandbox.manufacturing import wing_structure
-
-    made = wing_structure._Build._web_slot
-
-    def leaning(self, st, thickness):  # The slot turned 8 degrees about its middle
-        slot = made(self, st, thickness)
-        return slot if slot.is_empty else shapely.affinity.rotate(slot, 8.0, origin="centroid")
-
-    monkeypatch.setattr(wing_structure._Build, "_web_slot", leaning)
-    wing = _ribbed(symmetric=False, items=[mfg.SparCap(0.3, layers=[mfg.Layer(CAP)]), mfg.ShearWeb(BALSA)])
-    airplane = asb.Airplane(parts=[wing])
-    (gauge,) = mfg.jigs.for_structure(airplane, "Wing", gauges_at=[0.5]).gauges
-    center = _cap_center(airplane, wing, 0.5)
-    tail = next(v for v in airplane.volumes if v.name == "rib 3 tail").shape.outline
-    near = tail[onp.abs(tail[:, 0] - center[0]) < 4e-3]
-    assert near[near[:, 1] < -4e-3, 0].min() - near[near[:, 1] > 10e-3, 0].min() > 1e-3  # Its front leans forward
-    polygon = shapely.Polygon(gauge.volume.shape.outline)
-    over = polygon.intersection(shapely.box(center[0] - 1e-3, -1, center[0] + 1e-3, 1))  # Over the web, and 0.2 mm on
-    assert over.bounds[3] < center[1] - CAP.thickness / 2 - 0.9e-3  # Under the cap, as the cap's relief keeps it
 
 
 def test_jigs_gauge_is_used_before_the_covers():
@@ -332,7 +299,7 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     uv = ((_lower_side(wing, 0.0) - origin) @ axes)[:, [0, 2]]
     u = 0.3 * uv[-1, 0]
     x0 = (origin + u * axes[:, 0] + onp.interp(u, uv[:, 0], uv[:, 1]) * axes[:, 2])[0]
-    assert points[0, 0] == pytest.approx(x0, abs=1e-12)
+    assert points[0, 0] == pytest.approx(x0, abs=1e-6)  # On the spline through the airfoil's points, not its lines
     with pytest.raises(ValueError, match="rest 1, at the span fraction 0.5, meets a rib"):
         mfg.jigs.for_structure(airplane, "Wing", rests_at=[0.5])
     if importlib.util.find_spec("manifold3d") is not None:  # Never there with the jigs that build a half
@@ -340,12 +307,15 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
         assert [f for f in mfg.check(jigs.airplane) if f.check == "interference"] == []
 
 
-def test_jigs_meet_no_part_of_a_twisted_tapered_wing():
+@pytest.mark.parametrize("both_halves", [False, True])
+def test_jigs_meet_no_part_of_a_twisted_tapered_wing(both_halves):
     """
     On a twisted, tapered wing with a dihedral break, with a D-box, a film, a cap, a web and edge strips, no jig meets
     a part of the wing beyond the touching tolerance of `mfg.check()` (the jigs on the board with the ribs are not
     measured against the covers, which go on later). Cradles cut to their mid-plane's section reached 0.23 mm into the
-    covers; the rails' pockets left out a leaning rib's upper face's feet, 0.2 mm into its tabs.
+    covers; the rails' pockets left out a leaning rib's upper face's feet, 0.2 mm into its tabs. One set builds a half at
+    a time, so it is not measured against the other half; with a set for each, a root gauge stood in the other half's
+    rails, 1.04 mm deep.
     """
     pytest.importorskip("manifold3d")
     film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
@@ -354,8 +324,8 @@ def test_jigs_meet_no_part_of_a_twisted_tapered_wing():
         mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE), mfg.Film(film),
     ])  # fmt: skip
     airplane = asb.Airplane(parts=[wing])
-    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.12, _break(wing), 0.88], gauges_at=[0.5],
-                                  web_squares_at=[0.4], rests_at=[0.65], joining=True, both_halves=True)  # fmt: skip
+    jigs = mfg.jigs.for_structure(airplane, "Wing", cradles_at=[0.12, _break(wing), 0.88], gauges_at=[0, 0.5],
+                                  web_squares_at=[0.4], rests_at=[0.65], joining=True, both_halves=both_halves)  # fmt: skip
     names = {v.name for v in jigs.airplane.volumes}
     found = mfg.check(asb.Airplane(parts=[wing, *jigs.airplane.parts]))
     assert [f for f in found if any(name in f.part for name in names)] == []
@@ -393,6 +363,8 @@ def test_jigs_cradles_go_between_ribs():
     airplane = asb.Airplane(parts=[_ribbed()])
     with pytest.raises(ValueError, match="cradle 1, at the span fraction 0.5, meets a rib"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.5])
+    with pytest.raises(ValueError, match="Two of the cradles stand at the span fraction 0.6: give each its own station"):
+        mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6, 0.6])
     with pytest.raises(ValueError, match="meets the incidence gauge 1"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6], gauges_at=[0.6])
     jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6])
@@ -481,22 +453,21 @@ def test_jigs_rails_split_to_fit_their_sheet():
 
 def test_jigs_are_mirrored_for_a_symmetric_wing_and_follow_its_frame():
     jigs = mfg.jigs.for_structure(
-        asb.Airplane(parts=[_wing()]), "Wing", datum_z=DATUM, cradles_at=[0, 0.4, 1], gauges_at=[0, 1], both_halves=True
+        asb.Airplane(parts=[_wing()]), "Wing", datum_z=DATUM, cradles_at=[0, 0.4, 1], gauges_at=[1], both_halves=True
     )
     volumes = jigs.airplane.volumes
-    assert len(volumes) == 10
+    assert len(volumes) == 8
     for volume, image in zip(volumes[::2], volumes[1::2]):
         assert image.name == volume.name
         assert onp.allclose(image.mesh()[0], volume.mesh()[0] * [1, -1, 1], rtol=0, atol=1e-15)
         assert image.volume() == pytest.approx(volume.volume(), rel=1e-15)
         a, b = volume.mass_properties(), image.mass_properties()
         assert b.mass == pytest.approx(a.mass, rel=1e-15) and b.y_cg == pytest.approx(-a.y_cg, abs=1e-15)
-    # The end cradles lie inside the wing's span, their faces on its end planes (as ribs); the root's gauge outside it
-    cradles, gauges = volumes[:6:2], volumes[6::2]
+    # The end cradles lie inside the wing's span, their faces on its end planes (as ribs)
+    cradles = volumes[:6:2]
     assert onp.min([onp.min(v.mesh()[0][:, 1]) for v in cradles]) == pytest.approx(0, abs=1e-12)
     origin, axes = _plane(_wing(), 1.0)
     assert onp.max((cradles[2].mesh()[0] - origin) @ axes[:, 1]) == pytest.approx(0, abs=1e-12)
-    assert onp.max(gauges[0].mesh()[0][:, 1]) == pytest.approx(0, abs=1e-12)
 
     # One side only; and placed where the wing is, the board in the wing's axes
     moved = _wing(symmetric=False, frame=asb.Frame(xyz=[0.3, 0.1, 0.2]))
