@@ -51,7 +51,7 @@ structure = mfg.WingStructure(name="Wing structure", items=[
 ])
 ```
 
-From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock. This glider still lacks two things: its aileron is loose ribs and a trailing-edge strip with no hinge spar, since `mfg` has no item for one yet, and its tail, fin, and pod are outer surfaces only.
+From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock. This glider still lacks two things: its aileron is loose ribs and a trailing-edge strip with no hinge spar, since `mfg` has no item for one, and its tail, fin, and pod are outer surfaces only.
 
 ## Size the glider, then build it from numbers {#sec-mfg-solve}
 
@@ -151,7 +151,7 @@ A check never changes the design. In a script, `findings.raise_if_any()` stops w
 | CAD of a wing, faceted (the default) | 0: AeroSandbox's surface itself |
 | CAD of a wing, smooth (`surface="spline"`) | limit: 0.05 mm from it (`tolerance_mm`) |
 | Ribs, skins, and webs | limit: 0.01 mm out of the skin |
-| STL triangles | limit: 0.01 mm from the CAD (`tolerance_mm`) |
+| STL triangles | precision: 0.01 mm from the CAD (`tolerance_mm`) |
 | Outlines in the cut files (SVG, DXF) | precision: 1e-8 mm |
 | Parts at 1:1 in the PDF | precision: 1e-6 mm |
 
@@ -202,9 +202,11 @@ The STEP file is one assembly, in mm, with a named and colored solid for each pa
 `mfg.nest()` places the flat parts of one stock on its sheets as sold, with each part's grain along the sheet's. `mfg.write_svg()` and `mfg.write_dxf()` write them for a laser cutter. Each part's name, and a 50 mm square on each sheet to check the scale, are on a text layer of their own, to engrave or turn off:
 
 ```{python}
+import re
+
 for stock in {s.name: s for s in (balsa, thin)}.values():  # Each stock once
     sheets = mfg.nest(glider.volumes, stock, gap=0.5e-3)
-    name = f"balsa_{stock.thickness * 1000:.1f}mm"
+    name = re.sub(r"[^a-z0-9]+", "_", stock.name.lower()).strip("_")  # From its name
     mfg.write_svg(sheets, folder / f"{name}.svg")
     mfg.write_dxf(sheets, folder / f"{name}.dxf")
     used = np.mean([sheet.fraction_used() for sheet in sheets])
