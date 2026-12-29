@@ -1059,7 +1059,8 @@ def test_wing_plan_shows_a_spar_cap_over_the_rib_it_crosses(drawn):
     path = _in_axes(cap, cap._get_shape().path)
     x, z = (float(onp.interp(y, path[:, 1], path[:, k])) for k in (0, 2))
     style = mfg.DrawingStyle()
-    assert _topmost_color(sheet, plan.view([x, y, z])) == str(style.color("spar_cap")).lower()
+    for dx in (-0.001, 0.001):  # Over the rib's notches, either side of the web (the cap is 3 mm wide)
+        assert _topmost_color(sheet, plan.view([x + dx, y, z])) == str(style.color("spar_cap")).lower()
     assert _topmost_color(sheet, plan.view([x - 0.01, y, z])) == str(style.color("rib")).lower()
 
 
