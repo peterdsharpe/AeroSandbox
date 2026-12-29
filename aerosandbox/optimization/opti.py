@@ -4864,7 +4864,9 @@ class OptiSol:
         values of its variables and parameters in the function's closure, defaults and globals (`sol()` of each, as
         `OptiSol.value()` gives them), so nothing joins the problem, and a `Trim` there trims with numbers. If the
         function fails, it runs at each point alone, and the points where it fails are missed, with the reason. It
-        works at any point, such as a failed solve's or `opti.initial()`.
+        works at any point, such as a failed solve's or `opti.initial()`. Where the point is feasible, it also checks that
+        each function, run with numbers at `at`, gives the solve's values there, and raises an error if not; elsewhere,
+        the problem's own analyses there (such as its `Trim`s) haven't converged, so the report only notes it.
 
         Parameters
         ----------
@@ -4982,8 +4984,14 @@ class OptiSol:
         opti._adding_refused_by = requirement.name
         try:
             # It must give the solve's own values where the solve enforces it: otherwise it reads something that
-            # changed since `require()`, in place or through a module, and its margins would be wrong.
-            if requirement.at is not None:
+            # changed since `require()`, in place or through a module, and its margins would be wrong. That holds only
+            # where the problem's constraints do, such as those of its own `Trim`s: not at a failed solve's point.
+            note = None
+            is_feasible = bool(self.violation["scaled"] <= self._feasibility_tolerance)  # (Not if NaN)
+            if requirement.at is not None and not is_feasible:
+                note = "not cross-checked: the solve's values at `at` aren't feasible, so the numbers can't be"
+                note += " compared with them"
+            if requirement.at is not None and is_feasible:
                 again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
                 solved = _onp.asarray(point(requirement.quantity), dtype=float)
                 size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
@@ -4993,19 +5001,20 @@ class OptiSol:
                     raise ValueError(
                         f"Requirement {requirement.name!r}: run with the solution's numbers, its function gives other "
                         f"values at `at` than the solve has there ({again} instead of {solved}), so it would check "
-                        "another quantity. It reads something that changed since `require()`, such as an object "
-                        "changed in place, or an attribute of a module. Give it what it needs through its closure, its "
-                        "defaults (`lambda op, k=k: ...`) or its globals, and don't change these afterwards."
+                        "another quantity. Either something that it reads changed since `require()`, such as an object "
+                        "changed in place, or it reads state that the copy made there can't see, such as an attribute "
+                        "of a module or a global of a method of another object. Give it what it needs through its "
+                        "closure, its defaults (`lambda op, k=k: ...`) or its globals, and don't change these afterwards."
                     )
             try:
-                return point(f(points)), None
+                return point(f(points)), note
             except (_AddsToProblem, _unsolved.NoValueYet):
                 raise
             except Exception as error:
                 reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
                 n = points_count(points)
                 if n is None or n < 2:
-                    return _onp.nan, reason
+                    return _onp.nan, "; ".join(filter(None, [reason, note]))
             values: list = []
             reason = None
             for i in range(n):
@@ -5019,7 +5028,8 @@ class OptiSol:
                         message = str(error).splitlines()[0] if str(error) else ""
                         reason = f"at point {i}: {type(error).__name__}: {message}"
             shape = next((_onp.shape(v) for v in values if v is not None), ())
-            return _onp.stack([_onp.full(shape, _onp.nan) if v is None else v for v in values]), reason
+            values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
+            return _onp.stack(values), "; ".join(filter(None, [reason, note]))
         finally:
             opti._adding_refused_by = None
 

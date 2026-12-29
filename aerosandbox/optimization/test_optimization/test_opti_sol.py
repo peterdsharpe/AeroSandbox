@@ -530,6 +530,16 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     assert not row["met"] and onp.isnan(row["margin"]) and row["worst_index"] == 0
     assert row["reason"].startswith("at point 0: TrimError")
 
+    # Where the problem's own trims haven't converged, the numbers can't be compared with the solve's: the report says
+    # so, and still checks the speeds with numbers
+    opti = make_trimmed_glider(speeds)[0]
+    with pytest.warns(UserWarning, match="failed"):
+        early = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+    for unconverged in (opti.initial(), early):
+        row = unconverged.requirements().rows[0]
+        assert row["name"] == "static margin" and row["kind"] == "requirement"
+        assert "not cross-checked" in row["reason"]
+
 
 def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
     """If the function, run with numbers, still reaches the problem's unknowns and would add to it, that's an error."""
