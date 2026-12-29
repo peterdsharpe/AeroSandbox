@@ -348,7 +348,9 @@ def _find_nearby_parts_of_lifting_lines(
             total > 0, (old * offsets + new * offsets_here) / np.where(total > 0, total, 1), 0
         )
         # The weight is the Lehmer mean of the two (as in `_combine()`), by their logarithms: the same where only one
-        # counts, or both are equal, as where two joints coincide, and smooth where they cross, as their maximum is not
+        # counts, or both are equal, as where the two ends of a closed joint see a pair alike, and smooth where they
+        # cross, as their maximum is not. (Their union, 1 - (1 - a)(1 - b), would count a closed joint twice: 0.75 for
+        # two of 0.5.)
         total_of_weights = _shifted_exp(log_weights, shift) + _shifted_exp(log_weights_here, shift)
         is_any = total_of_weights > 0
         mean = np.where(is_any, total / np.where(is_any, total_of_weights, 1), 0)  # From 1/2 to 1, or 0
