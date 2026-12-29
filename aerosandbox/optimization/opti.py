@@ -15,6 +15,7 @@ from typing import (
 import ast
 import copy
 import functools
+import inspect
 import json
 import linecache
 import os
@@ -40,6 +41,7 @@ from aerosandbox.optimization._engine import (
     load_casadi_engine,
     plan_scaling,
 )
+from aerosandbox.optimization._requirements import RequirementsReport, point_inputs
 from aerosandbox.tools import inspect_tools
 
 
@@ -239,6 +241,48 @@ class _Constraint(Constraint):
         return (
             dual if isinstance(self.unit, int) and self.unit == 1 else dual / self.unit
         )
+
+
+@dataclass(eq=False)
+class _Requirement:
+    """A requirement, as given to `Opti.require()`."""
+
+    name: str
+    margins: list  # Of each comparison at the points checked: positive where it holds, in the units of its sides
+    duals: list  # Of each comparison at the points where it is enforced, as `subject_to()` returns them
+    points: Any  # The points checked
+    argument: str  # The name of the function's argument, for points that are an array
+    scale: Any  # As given to `subject_to()`
+    declaration: tuple  # (filename, lineno, code_context)
+
+
+def _get_margin(comparison: Any) -> Unsolved:
+    """
+    Return how far a comparison holds, in the units of its sides: positive where it does. For an equality, minus the
+    distance between its sides.
+    """
+    comparison = as_array(comparison)
+    if type(comparison) is not Unsolved or comparison.dtype != bool:
+        raise TypeError(
+            "A requirement is a comparison of expressions of the problem, such as `static_margin(op) >= 0.05`, or a "
+            f"list of them, not {comparison!r}."
+        )
+    if _has_two_parts(comparison):
+        lower, upper = (_get_margin(Unsolved(part)) for part in comparison.node.args)
+        return np.minimum(lower, upper)
+    kind, left, right = _get_sides(comparison)
+    return right - left if kind == "<=" else -np.abs(right - left)
+
+
+def _is_tight(price, slack, limit, objective: float):
+    """
+    Return which inequalities are tight, from their multipliers, distances to their limits, and the sizes of these.
+
+    IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see which one it
+    is, this compares them in relative units.
+    """
+    size = np.where(np.isnan(limit), 1, limit)
+    return price * size / (abs(objective) or 1) > slack / size
 
 
 def _has_two_parts(constraint: Unsolved) -> bool:
@@ -633,6 +677,7 @@ class Opti:
         # Constraints without decision variables. These are checked when solving.
         self._parametric_constraints = []
         self._named_duals: dict[str, Any] = {}  # What `subject_to(..., name=...)` returned, by the name
+        self._requirements: list[_Requirement] = []  # See `require()`
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
@@ -1254,6 +1299,85 @@ class Opti:
                 }
             )
         return None  # dual of an always-true constraint doesn't make sense to evaluate.
+
+    def require(
+        self,
+        name: str,
+        f: Callable[..., Any],
+        at: Any = None,
+        check_over: Any = None,
+        scale: Vectorizable | None = None,
+    ) -> Any:
+        """
+        Hold a requirement at some points, such as operating points, and check it at more of them after the solve.
+
+        The solve enforces `f(at)` as constraints named `name`, as `subject_to(f(at), name=name)` does. After it,
+        `sol.requirements()` evaluates `f(check_over)` with the solution's values, and says whether the requirement
+        holds there and where it holds least: a design may meet a requirement at the points where it is enforced, and
+        miss it between them.
+
+        Parameters
+        ----------
+        name : str
+            The requirement's name, such as "static margin", which the reports show, as the `name` of
+            `subject_to()` (`opti.dual(name)`, `sol.violation`, `sol.sensitivity_report()`).
+        f : Callable[..., Any]
+            A function of the points that returns a comparison, such as `static_margin(op) >= 0.05`, an equality
+            or `opti.bounded()`, or a list of these. It may use the variables and parameters of this problem.
+        at : Any
+            The points where the solve enforces it: anything that `f` takes, such as an `OperatingPoint` whose
+            inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
+        check_over : Any
+            [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
+            grid of speeds. `f(check_over)` is built here, with the model, but the solver doesn't see it. If not
+            given, the report checks the points `at`.
+        scale : Vectorizable | None
+            [Optional] As for `subject_to()`: the size of a change of the comparison that matters. The report
+            counts a point as met if its margin, divided by this, is within the solver's feasibility tolerance.
+
+        Returns
+        -------
+        Any
+            The dual variable of the requirement at the points `at`, as `subject_to()` returns it (a list, for a
+            list of comparisons).
+
+        Examples
+        --------
+        >>> opti.require("static margin", lambda op: static_margin(op) >= 0.05,
+        >>>              at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
+        >>>              check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)))
+        >>> sol = opti.solve()
+        >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
+        """
+        if at is None and check_over is not None:
+            raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
+        declaration = self._get_declaration(2)
+
+        def evaluate(points: Any) -> Any:
+            comparisons = f() if points is None else f(points)
+            return list(comparisons) if isinstance(comparisons, Iterator) else comparisons
+
+        enforced = evaluate(at)
+        checked = enforced if check_over is None else evaluate(check_over)
+        is_list = isinstance(enforced, (list, tuple))
+        margins = [_get_margin(c) for c in (checked if is_list else [checked])]
+        duals = self.subject_to(enforced, scale=scale, name=name, _stacklevel=2)
+        try:
+            argument = next(iter(inspect.signature(f).parameters))
+        except (StopIteration, TypeError, ValueError):
+            argument = "point"
+        self._requirements.append(
+            _Requirement(
+                name=name,
+                margins=margins,
+                duals=list(duals) if is_list else [duals],
+                points=at if check_over is None else check_over,
+                argument=argument,
+                scale=scale,
+                declaration=declaration,
+            )
+        )
+        return duals
 
     def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
         """
@@ -4130,6 +4254,7 @@ class OptiSol:
         self.values = values
         self._stats = stats
         self._problem = opti._problem_so_far
+        self._requirements = list(opti._requirements)
         self._maximize = opti._maximize
         self._has_derivatives = has_derivatives
         self._run_later = run_later
@@ -4633,6 +4758,109 @@ class OptiSol:
             element=_get_index(element, shape) if len(shape) else None,
         )
 
+    def requirements(self, feasibility_tolerance: float | None = None) -> RequirementsReport:
+        """
+        Report each requirement of `Opti.require()`, met or missed, where it holds least, and its multiplier, and then
+        every binding inequality and every bound of a variable that is hit, with its multiplier.
+
+        This evaluates the requirements over their points `check_over` with the values of this point: plain numbers,
+        with no further solve. It works at any point, such as a failed solve's or `opti.initial()`.
+
+        Parameters
+        ----------
+        feasibility_tolerance : float | None
+            [Optional] How far a point may be outside a limit and still count as met, in the units of `opti.g`: those
+            of the comparison divided by its `scale`, as for `solve(feasibility_tolerance=...)`. By default, the
+            solver's own (IPOPT's `constr_viol_tol`, 1e-4 unless the solve's `options` changed it).
+
+        Returns
+        -------
+        RequirementsReport
+            A table that prints readably, with a row for each requirement (each comparison, for a list of them) and
+            each binding constraint or bound; equalities other than requirements are not listed, since all of them
+            bind. A constraint is binding where its multiplier, relative to the objective, is larger than its distance
+            to the limit, both relative to the size of the limit, as in `sensitivity_report()`. Its columns, as
+            `report.rows`, `report["margin"]` or `report.to_pandas()`: see `RequirementsReport`.
+        """
+        if feasibility_tolerance is None:
+            options = cast(dict, (self.opti._engine_settings or {}).get("options") or {})
+            feasibility_tolerance = options.get("ipopt.constr_viol_tol", 1e-4)
+        tolerance = float(cast(float, feasibility_tolerance))
+        rows: list[dict[str, Any]] = []
+
+        ### The requirements, at the points checked
+        for r in self._requirements:
+            margins, duals = self._get_numbers([r.margins, r.duals])
+            scale = 1.0 if r.scale is None else _onp.asarray(self._get_numbers(r.scale), dtype=float)
+            inputs = point_inputs(r.points, r.argument)
+            values = dict(zip(inputs, self._get_numbers(list(inputs.values()))))
+            location = _describe_declaration(r.declaration)[1]
+            for i, (margin, dual) in enumerate(zip(margins, duals)):
+                margin = _onp.asarray(margin, dtype=float)
+                shape = margin.shape
+                with _onp.errstate(invalid="ignore"):
+                    scaled = _onp.ravel(margin / _onp.broadcast_to(scale, shape))
+                scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
+                worst = int(_onp.argmin(scaled))
+                index = _onp.unravel_index(worst, shape)
+                point = {
+                    name: float(_onp.broadcast_to(value, shape)[index])
+                    for name, value in values.items()
+                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape
+                }
+                rows.append(
+                    {
+                        "name": _name_in_list(r.name, i if len(margins) > 1 else None),
+                        "kind": "requirement",
+                        "met": bool(scaled[worst] >= -tolerance),
+                        "margin": float(margin.flat[worst]),
+                        "worst_point": point or None,
+                        "worst_index": _get_index(worst, shape) if shape else None,
+                        "multiplier": dual,
+                        "location": location,
+                    }
+                )
+
+        ### The binding inequalities and bounds, other than the requirements
+        problem = self.problem
+        required = {r.name for r in self._requirements}
+        objective = float(self._get_numbers(problem.f))
+        g, lbg, ubg = self._get_constraints()
+        g_written, lbg_written, ubg_written = self._get_constraints_as_written()
+        with _onp.errstate(invalid="ignore"):
+            written = _onp.fmin(g_written - lbg_written, ubg_written - g_written)
+        limits = self.opti._get_constraint_limits(problem, self)
+        end = 0
+        for c in problem.constraints:
+            start, end = end, end + c.g.size
+            elements = slice(start, end)
+            with _onp.errstate(invalid="ignore"):
+                slack = _onp.fmin(g[elements] - lbg[elements], ubg[elements] - g[elements])
+                is_binding = (lbg[elements] < ubg[elements]) & _is_tight(
+                    _onp.abs(_onp.ravel(self.values[c.dual.node])), slack, limits[elements], objective
+                )
+            if c.name in required or not _onp.any(is_binding):
+                continue
+            margin = written[elements]
+            worst = int(_onp.argmin(_onp.where(_onp.isnan(margin), -_onp.inf, margin)))
+            multiplier = self._get_numbers(c.user_dual)
+            if c.log_bound is not None:  # Per unit of the variable, not of its logarithm
+                multiplier = multiplier / self._get_numbers(c.log_bound)
+            description, location = self.opti._describe_constraint(c)
+            rows.append(
+                {
+                    "name": description,
+                    "kind": "bound" if c.role in ("lower bound", "upper bound") else "constraint",
+                    "met": bool(_onp.all(slack >= -tolerance)),
+                    "margin": float(margin[worst]),
+                    "worst_point": None,
+                    "worst_index": _get_index(worst, c.g.shape) if c.g.shape else None,
+                    "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
+                    "location": location,
+                }
+            )
+        return RequirementsReport(rows, tolerance)
+
     def sensitivity(
         self, parameter: Unsolved, normalized: bool = False
     ) -> float | np.ndarray:
@@ -4769,12 +4997,7 @@ class OptiSol:
             slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
             is_equality = np.all(lbg[elements] == ubg[elements])
 
-            # IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see
-            # which one it is, compare them in relative units.
-            size = np.where(np.isnan(limit), 1, limit)
-            is_tight = is_equality or np.any(
-                price * size / (abs(objective) or 1) > slack / size
-            )
+            is_tight = is_equality or np.any(_is_tight(price, slack, limit, objective))
 
             description, location = self.opti._describe_constraint(c)
             # Merge constraints from the same place in the code, such as those declared in a loop.

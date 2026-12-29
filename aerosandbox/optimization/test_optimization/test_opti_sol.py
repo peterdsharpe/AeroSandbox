@@ -343,3 +343,115 @@ def test_violation():
     x = opti.variable(init_guess=10.0)
     opti.subject_to(x >= 5)
     assert opti.initial().violation == {"value": 0, "scaled": 0, "constraint": None, "location": None, "element": None}
+
+
+V0 = 10.0  # The design speed of the glider of the next tests [m/s]
+CHECKED = V0 * onp.linspace(0.9, 2.0, 50)
+
+
+def make_glider(held_at: onp.ndarray, **require: Any) -> tuple[asb.Opti, Any]:
+    """
+    A Feather-like glider whose static margin is held at some speeds, and checked over its whole envelope. The neutral
+    point moves aft with the tail volume, by a factor that changes with speed (as the twist of a wing under load and
+    the tail's Reynolds number make it), least at 1.2 V0: between the speeds 0.9, 1.4 and 2.0 V0.
+    """
+    opti = asb.Opti()
+    tail_volume = opti.variable(init_guess=1.0, lower_bound=0)
+    span = opti.variable(init_guess=2.0, scale=10, upper_bound=3)
+    chord = opti.variable(init_guess=0.3)
+    opti.subject_to(chord >= 0.2, name="chord_min", scale=0.01)
+    opti.subject_to(span <= 10)  # Loose
+    opti.minimize(tail_volume - 0.1 * span + chord)
+
+    def static_margin(op: asb.OperatingPoint):
+        return tail_volume * (1 + (op.velocity / V0 - 1.2) ** 2) - 0.5
+
+    opti.require(
+        "static margin",
+        lambda op: static_margin(op) >= 0.05,
+        at=asb.OperatingPoint(velocity=held_at),
+        check_over=asb.OperatingPoint(velocity=CHECKED),
+        **require,
+    )
+    return opti, tail_volume
+
+
+def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
+    """The margin held at 3 speeds, missed between them: the report says where, by how much, and its multiplier."""
+    opti, tail_volume = make_glider(V0 * onp.array([0.9, 1.4, 2.0]))
+    sol = opti.solve(verbose=False)
+    assert sol(tail_volume) == pytest.approx(0.55 / 1.04)  # Binding at 1.4 V0
+    margins = sol(tail_volume) * (1 + (CHECKED / V0 - 1.2) ** 2) - 0.55
+    worst = int(onp.argmin(margins))
+
+    report = sol.requirements()
+    requirement, *binding = report.rows
+    assert requirement["name"] == "static margin" and requirement["kind"] == "requirement"
+    assert not requirement["met"] and report.missed == ["static margin"]
+    assert requirement["margin"] == pytest.approx(margins[worst]) and margins[worst] < -0.02
+    assert requirement["worst_index"] == worst
+    assert requirement["worst_point"] == {"velocity": pytest.approx(CHECKED[worst])}
+    # d(objective) / d(limit), per unit of static margin: only 1.4 V0 binds, and there tail_volume = limit / 1.04
+    assert requirement["multiplier"] == pytest.approx([0, 1 / 1.04, 0], abs=1e-7)
+    assert requirement["location"].startswith("test_opti_sol.py:")
+
+    # The binding constraint and the bound hit, each in its own units (no `scale`), and nothing loose
+    assert [(row["name"], row["kind"], row["met"]) for row in binding] == [
+        ("span (upper bound)", "bound", True),
+        ("chord_min", "constraint", True),
+    ]
+    assert [row["multiplier"] for row in binding] == pytest.approx([0.1, 1])
+    assert [row["margin"] for row in binding] == pytest.approx([0, 0], abs=1e-7)
+
+    text = repr(report)
+    assert "Requirements: 1 of 1 missed" in text and "MISSED" in text
+    assert f"velocity={CHECKED[worst]:.4g}" in text and "span (upper bound)" in text
+
+    # The same in the units of the requirement, also if the solver sees it in others
+    for again in (
+        opti.solve(verbose=False, auto_scale=True),
+        make_glider(V0 * onp.array([0.9, 1.4, 2.0]), scale=1e-2)[0].solve(verbose=False),
+    ):
+        report_again = again.requirements()
+        assert report_again["multiplier"][0] == pytest.approx([0, 1 / 1.04, 0], abs=1e-6)
+        assert report_again["margin"][0] == pytest.approx(margins[worst], rel=1e-6)
+        assert report_again["multiplier"][1:] == pytest.approx([0.1, 1], rel=1e-6)
+
+    # Held over the whole envelope, it is met everywhere, and binds at the speed nearest to 1.2 V0
+    sol = make_glider(CHECKED)[0].solve(verbose=False)
+    requirement = sol.requirements().rows[0]
+    assert requirement["met"] and requirement["margin"] == pytest.approx(0, abs=1e-7)
+    assert requirement["worst_index"] == worst
+    assert sol.requirements().missed == []
+
+
+def test_requirements_of_several_comparisons_and_of_dictionaries():
+    """A function may return several comparisons, of points in a dictionary, or take none; the table goes to pandas."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    y = opti.variable(init_guess=1.0)
+    opti.minimize((x - 2) ** 2 + y**2)
+    held = {"V": onp.array([1.0, 3.0]), "n": 1.0}
+    checked = {"V": onp.linspace(1, 3, 21), "n": 1.0}
+    opti.require("envelope", lambda p: [x * p["V"] <= 2 * p["n"], y >= p["V"] - 2], at=held, check_over=checked)
+    opti.require("y", lambda: y <= 5)
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(2 / 3) and sol(y) == pytest.approx(1)
+
+    report = sol.requirements()
+    assert report["name"] == ["envelope[0]", "envelope[1]", "y"]
+    assert report["met"] == [True, True, True]
+    assert report["margin"] == pytest.approx([0, 0, 4], abs=1e-7)
+    assert report["worst_point"][:2] == [{"V": 3}, {"V": 3}]  # Only the inputs that differ from point to point
+    assert report["worst_index"] == [20, 20, None]
+    # d(objective) / d(limit) at V = 3: x = limit / 3, so -2 (x - 2) / 3 = 8/9; and y = limit, so 2 y = 2
+    assert report["multiplier"][0] == pytest.approx([0, 8 / 9], abs=1e-7)
+    assert report["multiplier"][1] == pytest.approx([0, 2], abs=1e-7)
+    assert report["multiplier"][2] == pytest.approx(0, abs=1e-7)
+
+    pd = pytest.importorskip("pandas")
+    table = report.to_pandas()
+    assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"]
+
+    with pytest.raises(TypeError, match="comparison"):
+        opti.require("not a comparison", lambda: x + 1)
