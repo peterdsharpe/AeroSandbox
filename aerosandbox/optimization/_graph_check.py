@@ -22,14 +22,6 @@ _LOGICAL = {onp.logical_and, onp.logical_or, onp.logical_not, onp.logical_xor, o
 _LOGICAL |= {onp.bitwise_xor, onp.invert}
 _JUMPS = {onp.floor, onp.ceil, onp.sign, onp.mod, onp.fmod, onp.floor_divide}
 
-# The library's own kinks that are known and kept (its piecewise-linear geometry, `np.sort()`, the solar flux), by the
-# file and function that call NumPy, and the functions of NumPy there (None: all). `check()` lists them apart.
-_KNOWN_KINKS: dict[tuple[str, str], set | None] = {
-    (os.path.join("geometry", "common.py"), "fraction_between"): None,
-    (os.path.join("library", "power_solar.py"), "*"): {onp.fmax, onp.fmin},
-}
-
-
 def _name(fn) -> str:
     """The name of a step's function, as a user writes it, such as "np.maximum"."""
     name = getattr(fn, "__name__", str(fn))
@@ -56,13 +48,7 @@ def describe_source(fn, source: Source | None) -> str:
 
 
 def _is_known(fn, source: Source) -> bool:
-    if source.within is onp.sort:
-        return True
-    file = source.file[len(_unsolved._PACKAGE_FOLDER) :]
-    for (known_file, function), functions in _KNOWN_KINKS.items():
-        if file == known_file and function in ("*", source.function) and (functions is None or fn in functions):
-            return True
-    return False
+    return _unsolved.is_known(fn, source.file, source.function, source.within)
 
 
 ##### Where a NaN or an infinity starts
@@ -202,7 +188,7 @@ def _array(x, shape=None):
 def find_switches(outputs: list) -> list[Switch]:
     """
     Return the steps of `outputs` that can kink or jump where a variable moves them, in the order of the record. Those of
-    AeroSandbox itself only if known (see `_KNOWN_KINKS`): it does not test them.
+    AeroSandbox itself only if known (see `_unsolved.KNOWN_KINKS`): it does not test them.
     """
     sources = _unsolved.sources
     order = _unsolved.in_order(outputs)

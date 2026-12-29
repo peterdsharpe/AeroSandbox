@@ -569,7 +569,7 @@ def _record_new(fn, args, kwargs):
         _check_shapes(values)
     # (Steps that compute no numbers have no floating-point errors to hide, but a cast's, as in NumPy: most are moves.)
     # A floating-point error is where a NaN or an infinity starts: `_NOTE_ERROR` marks it, for `opti.check()`.
-    with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(divide="call", over="call", invalid="call", under="ignore", call=_note_error):
+    with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="call", call=_note_error):
         try:
             value = fn(*values, **kwvalues)
         except np.linalg.LinAlgError:  # Singular at the initial guess
@@ -583,10 +583,13 @@ def _record_new(fn, args, kwargs):
     if fn in ONLY_SHAPE:
         return value
     node = Node(value, fn, args, kwargs, inputs=inputs)
-    if (node.is_variable and fn in SWITCHES) or has_error or (type(fn) is Operation and not _is_finite(value)):
-        sources[node] = _find_source()
-        if _within:
-            _inside.append(node)
+    is_switch = node.is_variable and fn in SWITCHES
+    if is_switch or has_error or (type(fn) is Operation and not _is_finite(value)):
+        source = _find_source(fn if is_switch and not has_error else None)
+        if source is not None:
+            sources[node] = source
+            if _within:
+                _inside.append(node)
     return node
 
 
@@ -626,8 +629,28 @@ class Source(NamedTuple):
         return self.file != self.user_file or self.line != self.user_line
 
 
-def _note_error(*_) -> None:
-    _errors.append(1)
+def _note_error(kind: str, _) -> None:
+    if kind != "underflow":  # (Underflow gives no NaN or infinity)
+        _errors.append(1)
+
+
+# The library's own kinks that are known and kept (its piecewise-linear geometry, `np.sort()`, the solar flux), by the file
+# and the function that call NumPy, and the functions of NumPy there (None: all). `opti.check()` lists them apart.
+KNOWN_KINKS: dict[tuple[str, str], set | None] = {
+    (os.path.join("geometry", "common.py"), "fraction_between"): None,
+    (os.path.join("library", "power_solar.py"), "*"): {np.fmax, np.fmin},
+}
+
+
+def is_known(fn, file: str, function: str, within) -> bool:
+    """Whether a step of `fn`, called in `function` of `file` (and in `within`, see `Source`), is a known kink."""
+    if within is np.sort:
+        return True
+    file = file[len(_PACKAGE_FOLDER) :]
+    return any(
+        file == known_file and name in ("*", function) and (functions is None or fn in functions)
+        for (known_file, name), functions in KNOWN_KINKS.items()
+    )
 
 
 def _is_finite(value) -> bool:
@@ -639,8 +662,12 @@ def _is_users(file: str) -> bool:
     return not file.startswith(_PACKAGE_FOLDER) or os.path.basename(file).startswith(("test_", "conftest"))
 
 
-def _find_source() -> Source:
-    """Return where the step that is being recorded was called, see `Source`."""
+def _find_source(switch=None) -> "Source | None":
+    """
+    Return where the step that is being recorded was called, see `Source`. For a step of `SWITCHES` (its function), None if
+    that is in the library, and not one of its `KNOWN_KINKS`: `opti.check()` reports only those, and the way out to the
+    user's line can be long.
+    """
     frame = call = sys._getframe(2)
     while frame.f_back is not None and frame.f_code.co_filename.startswith(_NUMPY_FOLDERS):
         if frame.f_code.co_filename.startswith(_NUMPY_FOLDERS[0]) and frame.f_code.co_filename not in _PLUMBING:
@@ -648,9 +675,12 @@ def _find_source() -> Source:
         frame = frame.f_back
     if not call.f_code.co_filename.startswith(_NUMPY_FOLDERS[0]) or call.f_code.co_filename in _PLUMBING:
         call = frame
+    within = _within[0] if _within else None
+    if switch is not None and not _is_users(call.f_code.co_filename):
+        if not is_known(switch, call.f_code.co_filename, call.f_code.co_name, within):
+            return None
     while frame.f_back is not None and not _is_users(frame.f_code.co_filename):
         frame = frame.f_back
-    within = _within[0] if _within else None
     return Source(
         call.f_code.co_filename, call.f_lineno, call.f_code.co_name, frame.f_code.co_filename, frame.f_lineno, within
     )
