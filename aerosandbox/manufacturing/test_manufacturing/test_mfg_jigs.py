@@ -75,9 +75,10 @@ def _bottom(polygon, u) -> float:
     return float(cut.bounds[1])
 
 
-def _faces_outside(volume, wing, step=0.5e-3) -> onp.ndarray:
+def _faces_outside(volume, wing, step=0.5e-3, planes=2) -> onp.ndarray:
     """How far a placed flat part's outline, on both faces, at its corners and every `step` between them, lies outside
-    the polygon loft (`section_at()` in each face's plane, measured in it): negative inside."""
+    the polygon loft (`section_at()` in each face's plane, measured in it; with `planes`, in so many planes across its
+    thickness, faces included): negative inside."""
     t = volume.shape.thickness
     outline = onp.asarray(volume.shape.outline, dtype=float)
     points = []
@@ -87,7 +88,7 @@ def _faces_outside(volume, wing, step=0.5e-3) -> onp.ndarray:
     points = onp.concatenate(points)
     normal = onp.asarray(volume._axes, dtype=float)[:, 2]
     out = []
-    for z in (-t / 2, t / 2):
+    for z in onp.linspace(-t / 2, t / 2, planes):
         xyz = _in_airplane_axes(volume, points, z)
         polygon, frame = wing.section_at(plane=(xyz[0], normal))
         pose = frame._pose(None)
@@ -135,6 +136,8 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
         # but by rounding; the cut touches it
         distances = _faces_outside(cradle, wing)
         assert onp.min(distances) > -1e-12 and onp.min(onp.abs(distances)) < 1e-12
+        within = _faces_outside(cradle, wing, planes=33)  # And between them, where the loft's patches sag
+        assert onp.min(within) > -1e-6  # 0.000155 mm at the break, on 33 planes
         assert cradle.shape.thickness == PLY.thickness and cradle.stock == PLY
 
     # With a clearance, the cut lies that far below the surface, normal to it in the plate's plane (mitered)
@@ -331,7 +334,7 @@ def test_jigs_rests_tip_stands_and_dihedral_gauge_hold_the_halves_at_their_lower
     uv = ((_lower_side(wing, 0.0) - origin) @ axes)[:, [0, 2]]
     u = 0.3 * uv[-1, 0]
     x0 = (origin + u * axes[:, 0] + onp.interp(u, uv[:, 0], uv[:, 1]) * axes[:, 2])[0]
-    assert points[0, 0] == pytest.approx(x0, abs=1e-6)  # On the spline through the airfoil's points, not its lines
+    assert points[0, 0] == pytest.approx(x0, abs=1e-12)
     with pytest.raises(ValueError, match="rest 1, at the span fraction 0.5, meets a rib"):
         mfg.jigs.for_structure(airplane, "Wing", rests_at=[0.5])
     if importlib.util.find_spec("manifold3d") is not None:  # Never there with the jigs that build a half
@@ -395,8 +398,9 @@ def test_jigs_cradles_go_between_ribs():
     airplane = asb.Airplane(parts=[_ribbed()])
     with pytest.raises(ValueError, match="cradle 1, at the span fraction 0.5, meets a rib"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.5])
-    with pytest.raises(ValueError, match="Two of the cradles stand at the span fraction 0.6: give each its own station"):
-        mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6, 0.6])
+    for stations in ([0.6, 0.6], [0.6, 0.6001]):  # 0.05 mm apart: they overlap
+        with pytest.raises(ValueError, match="The cradle 2 overlaps the cradle 1: give each its own station"):
+            mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=stations)
     with pytest.raises(ValueError, match="meets the incidence gauge 1"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6], gauges_at=[0.6])
     jigs = mfg.jigs.for_structure(airplane, "Wing", datum_z=DATUM, cradles_at=[0.6])

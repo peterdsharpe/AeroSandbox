@@ -2181,8 +2181,9 @@ class BoardPlan:
                     heights = [faces[:, 1].max() + 3.0, faces[:, 1].min() - 3.0,
                                *[faces[:, 1].max() - d for d in (8.0, 16.0, 24.0, 32.0, 40.0, 48.0)]]
                     label = volume.name
-                    if volume.group in later:  # Where it goes, once the tabs are off
-                        label += f" (to join), y = {round(1e3 * float(onp.mean(volume.mesh()[0][:, 1])), 1) + 0.0:.1f} mm"
+                    if volume.group in later:  # Where it goes once the tabs are off: its plane's station, as a rib's
+                        label += f" (to join), y = {round(1e3 * float(volume._xyz[1]), 1) + 0.0:.1f} mm"
+                        heights = [c[1] + d for d in (0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0)] + heights  # Beside it
                     if room.text([[c[0] + 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="left") is None:
                         room.text([[c[0] - 3.0, y] for y in heights], label, size=_TABLE_FONT, ha="right")
             for number, face in numbers.items():

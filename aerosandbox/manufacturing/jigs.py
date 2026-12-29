@@ -65,6 +65,10 @@ _SQUARE = 20e-3
 _SLOT = 10e-3
 """The depth [m] of the fit coupon's slot, and how much longer than the rail is high its tab is (judged)."""
 
+_ACROSS = 9
+"""The planes across a standing plate's thickness whose sections it is cut under (faces included): between them, the
+loft's bilinear patches sag (0.0192 mm at the test wing's dihedral break with the faces alone; see `for_structure()`)."""
+
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 
 
@@ -158,15 +162,16 @@ def for_structure(
     hold each half at its lower surface; and a dihedral gauge and tip stands.
 
     - A cradle at a span fraction is a plate in the plane of the section there (`Wing.section_at()`), cut to the wing's
-      lower surface at the lower of its two faces' sections (in the planes parallel to it, half its thickness each
-      side; moved down by `clearance`, mitered, in its plane), 10 mm longer than the chord at each end, at the leading
-      and trailing edges' heights, and down to the board; and under the stretch of any cross-section between its faces,
-      where the surface kinks (at a dihedral break, lower than at either face): so that it nowhere reaches into the
-      wing where it tapers or twists, or at a break. The sections are `Wing.section_at()`'s, of the polygon loft that
-      defines "exact" (as the ribs' and skins'): every point of its outline, every 0.5 mm, lies on or under that
-      loft's section in its face's plane, to rounding. A cradle at 0 or 1 lies in the plane half its thickness inside the
+      lower surface at the lowest of its sections in 9 planes parallel to it across its thickness, its faces among them
+      (moved down by `clearance`, mitered, in its plane), 10 mm longer than the chord at each end, at the leading and
+      trailing edges' heights, and down to the board; and under the stretch of any cross-section between its faces,
+      where the surface kinks (at a dihedral break, lower than at either face). The sections are `Wing.section_at()`'s,
+      of the polygon loft that defines "exact" (as the ribs' and skins'): every point of its outline, every 0.5 mm,
+      lies on or under that loft's section in each of those planes, to rounding; between them, where the loft's
+      bilinear patches sag, it reaches in by under 0.001 mm (0.000155 mm at the test wing's dihedral break, on 33
+      planes; 0.0192 mm with its faces alone). A cradle at 0 or 1 lies in the plane half its thickness inside the
       end's, so that its face is on the end plane. Cradles go between ribs: one whose plate meets a rib or a gauge is
-      an error.
+      an error; two jigs of one kind whose plates overlap are one too.
     - A comb rail (one under each tab of the ribs of `mfg.JigTabs`, front to rear) is a strip of the sheet lying on the
       board along the span, with a pocket through it for each rib's tab: the outline of the tab's sections at the
       rail's bottom and top faces, and of the feet of a leaning rib's upper face, which stand between them (the tab
@@ -293,10 +298,6 @@ def for_structure(
     side = shapely.box(-_BIG, 0.0, _BIG, _BIG) if both_halves else None
     rails = _rails(structure, datum_z, thickness, fit, stock, side)
 
-    for kind, stations_of in zip(("cradle", "incidence gauge", "rest", "web square"), stations):
-        same = [f for i, f in enumerate(stations_of) if any(abs(f - g) < 1e-9 for g in stations_of[:i])]
-        if same:
-            raise ValueError(f"Two of the {kind}s stand at the span fraction {same[0]:g}: give each its own station.")
     gauges = []
     for k, f in enumerate(gauges_at):
         outboard = both_halves and f <= 0  # Where the other half's root rib and rails stand on the root's side
@@ -315,6 +316,9 @@ def for_structure(
     ]  # fmt: skip
     # Once the tabs are off, the rails go: rests and tip stands are not notched over them
     rests = [standing(f"rest {k + 1}", "rest", float(f), [], notched=False) for k, f in enumerate(rests_at)]
+    for kind in (cradles, gauge_plates, web_squares, rests):  # Two of one kind may not overlap
+        for k, plate in enumerate(kind):
+            _apart(plate, kind[:k])
     joints = []
     if joining:
         joints.append(_dihedral_gauge(given, structure, datum_z, thickness, stock, clearance))
@@ -365,6 +369,19 @@ def _rib_stations(wing: "Wing") -> list[float]:
         if isinstance(i, Ribs)
         for f in i.stations
     })  # fmt: skip
+
+
+def _apart(plate: "Volume", others) -> None:
+    """Raise if a jig's plate (in the wing's axes) overlaps any of `others`, the earlier ones of its kind."""
+    frame = plate.frame
+    assert frame is not None  # A jig's plate is placed in the wing's axes
+    pose = frame._pose(None)
+    normal = (onp.eye(3) if pose.axes is None else onp.asarray(pose.axes, dtype=float))[:, 2]
+    half = plate.shape.thickness / 2
+    for other in others:
+        low, high = _across(other, onp.asarray(pose.xyz, dtype=float), normal)
+        if low < half - 1e-12 and high > -half + 1e-12:
+            raise ValueError(f"The {plate.name} overlaps the {other.name}: give each its own station.")
 
 
 def _meets(name: str, f: float, origin, axes, thickness: float, others) -> None:
@@ -523,10 +540,10 @@ def _cradle(wing, f, name, group, others, datum_z, thickness, stock, clearance, 
     origin, axes, lower = _section(wing, f, shift)
     _meets(name, f, origin, axes, thickness, others)
     datum = _datum_line(origin, axes, datum_z, thickness, name)
-    below = []  # Under each face's section, and on at its ends' heights
-    for side in (-1, 1):
-        at_end = (f <= 0 and side < 0) or (f >= 1 and side > 0)  # That face is on the end plane: the end's section
-        o, a, face = _section(wing, f) if at_end else _section(wing, f, shift + side * thickness / 2)
+    below = []  # Under the sections in 9 planes across it, its faces among them, and on at their ends' heights
+    for w in onp.linspace(-0.5, 0.5, _ACROSS) * thickness:  # Between, the loft's bilinear patches sag below the faces'
+        at_end = (f <= 0 and w <= -thickness / 2) or (f >= 1 and w >= thickness / 2)  # A face on the end plane
+        o, a, face = _section(wing, f) if at_end else _section(wing, f, shift + w)
         cut = (((o + face[:, :1] * a[:, 0] + face[:, 1:] * a[:, 2]) - origin) @ axes)[:, [0, 2]]
         if clearance > 0:
             cut = _offset(cut, onp.full(len(cut) - 1, -clearance), closed=False)
@@ -538,7 +555,8 @@ def _cradle(wing, f, name, group, others, datum_z, thickness, stock, clearance, 
     else:  # Over a stretch of the chord
         u0, u1 = chord
     body = shapely.Polygon([(u0, datum(u0)), (u1, datum(u1)), (u1, _BIG), (u0, _BIG)])
-    body = body.intersection(below[0]).intersection(below[1])
+    for region in below:
+        body = body.intersection(region)
     # Under a cross-section between its faces, too: there the surface kinks, and may be lower than at either face
     spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
     for g in (onp.cumsum(spans) / onp.sum(spans))[:-1]:
