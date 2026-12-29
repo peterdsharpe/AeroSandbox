@@ -648,6 +648,23 @@ def test_an_opti_cannot_be_copied():
         copy.copy(asb.Opti())
 
 
+def test_variables_of_another_opti():
+    """The error says whether their `Opti` is another one, or no longer exists, as when a function dropped it."""
+    import gc
+
+    other = asb.Opti()
+    x = other.variable(init_guess=1)
+    opti = asb.Opti()
+    opti.minimize(x**2)
+    with pytest.raises(ValueError, match=r"variables of another `Opti`: .*Substitute its solution"):
+        opti.solve(verbose=False)
+    del other
+    gc.collect()
+    opti.minimize(x**2 + 1)
+    with pytest.raises(ValueError, match=r"variables of an `Opti` that no longer exists: .*`sol\(airplane\)`"):
+        opti.solve(verbose=False)
+
+
 ### `Opti.solve()`
 
 

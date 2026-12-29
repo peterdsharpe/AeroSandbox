@@ -2,6 +2,7 @@ import warnings
 from typing import Any
 
 import casadi as cas
+import numpy as onp
 import pytest
 
 import aerosandbox as asb
@@ -1385,6 +1386,83 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     assert expected["Cma"] == pytest.approx(-3.5, abs=1e-8)
     for key in ("CLa", "CYb", "Cnb", "Cmq", "x_np"):
         assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
+
+
+@pytest.mark.parametrize("beta", [0, 2])
+def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(beta):
+    """
+    The layout of the guide `design-to-parts`: the fin's root is joined to the stabilizer's, so that the lifting lines
+    are straightened near the joint. Far from it, the weights of that are tiny Gaussians, whose second derivatives were
+    NaN in an `Opti` (`Invalid_Number_Detected`), with the wing's chord a variable. The solution is that of numbers.
+    """
+    foil, tail_foil = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
+
+    def make_airplane(chord):
+        def wing(name, xsecs, **kwargs):
+            return asb.Wing(
+                name=name,
+                xsecs=[
+                    asb.WingXSec(xyz_le=xyz, chord=c, twist_deg=twist, airfoil=af)
+                    for xyz, c, twist, af in xsecs
+                ],
+                **kwargs,
+            )
+
+        return asb.Airplane(
+            wings=[
+                wing(
+                    "Wing",
+                    [([0, 0, 0], chord, 2, foil), ([0.075 * chord, 0.75, 0.03], 0.7 * chord, 0, foil)],
+                    symmetric=True,
+                ),
+                wing(
+                    "Stabilizer",
+                    [([0.7, 0, 0], 0.1, 0, tail_foil), ([0.72, 0.2, 0], 0.07, 0, tail_foil)],
+                    symmetric=True,
+                ),
+                wing("Fin", [([0.7, 0, 0], 0.11, 0, tail_foil), ([0.75, 0, 0.14], 0.07, 0, tail_foil)]),
+            ]
+        )
+
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=beta)
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)
+    opti.subject_to(chord == 0.149)
+    aero = asb.NonlinearLiftingLine(airplane=make_airplane(chord), op_point=op_point).run()
+    sol = opti.solve(verbose=False)
+    expected = asb.NonlinearLiftingLine(airplane=make_airplane(0.149), op_point=op_point).run()
+    assert sol(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-6)
+
+
+def test_gradients_in_single_precision_with_a_joint_far_from_a_wing():
+    """
+    Where a winglet joins the wing, the tail is far from the joint: the closeness of all its strips to it underflows in
+    single precision. The mean place of its lifting line there, by that closeness, is taken by its logarithm, without a
+    floor. The lift and its gradient by the wingspan are those of double precision.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_CL(span):
+        winglet = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, span / 2, 0], chord=0.25, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[0.1, span / 2, 0.2], chord=0.1, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[*make_wing_and_tail_airplane(wing_span=span).wings, winglet])
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        span = torch.tensor(2.0, dtype=dtype, requires_grad=True)
+        CL = get_CL(span)
+        (slope,) = torch.autograd.grad(CL, span)
+        results[dtype] = float(CL), float(slope)
+    assert onp.isfinite(results[torch.float32]).all()
+    assert results[torch.float32] == pytest.approx(results[torch.float64], rel=1e-4)
+    assert results[torch.float64][0] == pytest.approx(get_CL(2.0), rel=1e-12)
 
 
 def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():

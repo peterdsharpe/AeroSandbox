@@ -1627,10 +1627,23 @@ class Opti:
                 x for x in used.values() if x.node.library or _unsolved.is_fixed(x.node)
             ]
             if len(tensors) < len(used):
-                raise ValueError(
-                    "The objective or a constraint depends on something that does not belong to this `Opti`: "
-                    + ", ".join(repr(x) for x in used.values() if x not in tensors)
+                foreign = [x for x in used.values() if x not in tensors]
+                # By the `Opti` that each belongs to: None if it no longer exists, and `self` if it belongs to none
+                owners = [_owners[x.node]() if x.node in _owners else self for x in foreign]
+                advice = (
+                    ". Substitute its solution first (`sol(x)`, e.g. `sol(airplane)`), or keep that `Opti` and pass it "
+                    "(`opti=`)."
                 )
+                for kind, is_kind, ending in [
+                    ("variables of an `Opti` that no longer exists", lambda owner: owner is None, advice),
+                    ("variables of another `Opti`", lambda owner: owner is not None and owner is not self, advice),
+                    ("something that does not belong to this `Opti`", lambda owner: owner is self, ""),
+                ]:
+                    chosen = [x for x, owner in zip(foreign, owners) if is_kind(owner)]
+                    if chosen:
+                        raise ValueError(
+                            f"The objective or a constraint depends on {kind}: " + ", ".join(map(repr, chosen)) + ending
+                        )
             self._problem_so_far = Problem(
                 variables, parameters + tensors, f, constraints
             )

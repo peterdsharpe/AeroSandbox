@@ -43,6 +43,16 @@ def _combine(values, squares=None) -> Vectorizable:
     return np.where(total > 0, total_of_squares / np.where(total > 0, total, 1), 0)
 
 
+def _shifted_exp(logarithms: Vectorizable, shift: Vectorizable) -> Vectorizable:
+    """
+    Return exp(logarithms - shift), where the logarithms may be -inf, for weights of 0, and the shift is their largest
+    one, as in a softmax: a weighted mean by these is that by the weights, whose sums can underflow where the weights are
+    Gaussians far from their centers, and whose second derivatives then divide by 0. The mean does not depend on the
+    shift, so a hard maximum is smooth there. Where all are -inf, so is the shift; then each is 0.
+    """
+    return np.exp(logarithms - np.where(shift > -np.inf, shift, 0))
+
+
 def _get_positions_along_wings(
     strips: dict[tuple[int, str], tuple[int, int]],
     strip_centers: dict[tuple[int, str], np.ndarray],
@@ -230,9 +240,10 @@ def _find_nearby_parts_of_lifting_lines(
     squared_chords = np.sum(chord_vectors**2, axis=1)
     squared_widths = 1.325**2 * np.add(_tall(squared_chords), _wide(squared_chords)) / 2
 
-    weights = (_tall(lifting_lines) == _wide(lifting_lines)) * np.exp(
-        -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
-    )
+    is_same_line = _tall(lifting_lines) == _wide(lifting_lines)
+    exponents = -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
+    weights = is_same_line * np.exp(exponents)
+    log_weights = np.where(is_same_line, exponents, -np.inf)  # For the mean of the offsets below
     offsets = 0 * weights
 
     spans = right_vortex_vertices - left_vortex_vertices
@@ -255,13 +266,16 @@ def _find_nearby_parts_of_lifting_lines(
         squared_distances = (closest_points[:, 1] - y) ** 2 + (
             closest_points[:, 2] - z
         ) ** 2
-        closeness = np.exp(-squared_distances / (0.05 * chord + 1e-6) ** 2)
+        log_closeness = -squared_distances / (0.05 * chord + 1e-6) ** 2
+        closeness = np.exp(log_closeness)
         x = closest_points @ wake_direction
 
-        # Find where the lifting line of each wing passes the joint, along the wake
+        # Find where the lifting line of each wing passes the joint, along the wake: the mean by the closeness of its
+        # strips, by their logarithms, as their sum underflows far from the joint (in single precision, from 0.5 chords)
         x_at_joint = 0
         for i in [wing, *others]:
-            weights_of_x = (closeness + 1e-30) * (wing_indices == i)
+            logarithms = np.where(wing_indices == i, log_closeness, -np.inf)
+            weights_of_x = _shifted_exp(logarithms, np.max(logarithms))
             x_at_joint = x_at_joint + (wing_indices == i) * (
                 np.sum(weights_of_x * x) / np.sum(weights_of_x)
             )
@@ -292,20 +306,26 @@ def _find_nearby_parts_of_lifting_lines(
             )
 
         distances = (squared_distances + 1e-30) ** 0.5
-        weights_here = pair(is_joined) * np.exp(
-            -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
+        joined_pairs = pair(is_joined)
+        exponents = -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
+        weights_here = joined_pairs * np.exp(exponents)
+        is_paired = joined_pairs > 0
+        log_weights_here = np.where(
+            is_paired, np.log(np.where(is_paired, joined_pairs, 1)) + exponents, -np.inf
         )
         offsets_here = np.add(_wide(x_at_joint), -_tall(x_at_joint)) * pair(has_offset)
         # The offset is that of the closer part, by the weights squared: continuous where two parts are equally close,
         # where it used to jump from one offset to the other. Only the weight times the offset counts
-        # (`_straighten_lifting_line()`), and that goes to 0 with the weight, also where the offset has no limit.
-        total = weights**2 + weights_here**2
+        # (`_straighten_lifting_line()`), and that goes to 0 with the weight, also where the offset has no limit. The
+        # mean is taken by the logarithms of the weights: far apart on a wing, their squares are below 1e-200.
+        shift = np.fmax(log_weights, log_weights_here)
+        old, new = _shifted_exp(2 * log_weights, 2 * shift), _shifted_exp(2 * log_weights_here, 2 * shift)
+        total = old + new  # At least 1, or 0 where both weights are
         offsets = np.where(
-            total > 0,
-            (weights**2 * offsets + weights_here**2 * offsets_here) / np.where(total > 0, total, 1),
-            0,
+            total > 0, (old * offsets + new * offsets_here) / np.where(total > 0, total, 1), 0
         )
         weights = np.fmax(weights, weights_here)
+        log_weights = shift
 
     return weights, offsets
 
