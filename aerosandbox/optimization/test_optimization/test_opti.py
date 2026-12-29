@@ -1547,7 +1547,7 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
         )
 
 
-@pytest.mark.parametrize("where", ["solver", "callback", "black box"])
+@pytest.mark.parametrize("where", ["solver", "callback", "black box", "black box of the parameter alone"])
 def test_ctrl_c_stops_a_sweep(where):
     """With Ctrl-C, Python raises a `KeyboardInterrupt`. It must not count as one failed run of many."""
     opti = asb.Opti()
@@ -1559,6 +1559,10 @@ def test_ctrl_c_stops_a_sweep(where):
         f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(
             x[0]
         )
+        is_solving.append(True)
+    if where == "black box of the parameter alone":  # Computed once per solve, outside IPOPT
+        is_solving = []
+        f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(p)
         is_solving.append(True)
     opti.minimize(f)
     # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
@@ -1581,6 +1585,36 @@ def test_ctrl_c_stops_a_sweep(where):
     finally:
         timer.cancel()
         signal.signal(signal.SIGINT, handler)
+
+
+def test_error_of_a_black_box_of_the_parameters_alone(capfd):
+    """
+    It is computed once per solve, outside IPOPT. If it fails, the solve fails as with a black box of the variables, with
+    the same status, `return_last`'s point, failed starts, and the error printed.
+    """
+    results = []
+    for of_parameter in (False, True):
+        opti = asb.Opti()
+        p = opti.parameter(1.0)
+        x = opti.variable(init_guess=1.0)
+        is_solving = []
+
+        def box(y):
+            if is_solving:
+                raise ValueError("The box failed.")
+            return y
+
+        opti.minimize((x - 2) ** 2 + asb.black_box(box)(p if of_parameter else x))
+        is_solving.append(True)
+        with pytest.raises(RuntimeError) as error:
+            opti.solve(verbose=False)
+        assert (getattr(opti._engine, "_parametric", None) is not None) == of_parameter
+        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        with pytest.raises(RuntimeError) as failed:
+            opti.solve_multistart(n_starts=2, verbose=False)
+        assert "The box failed." in capfd.readouterr().err
+        results.append((type(error.value), str(error.value), sol.stats()["return_status"], sol(x), str(failed.value)))
+    assert results[0] == results[1]
 
 
 def test_ctrl_c_while_reading_the_solution(monkeypatch):

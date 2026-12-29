@@ -32,6 +32,7 @@ import operator
 import os
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from typing import Any, Callable, Sequence
@@ -1571,6 +1572,16 @@ def _get_smf_options() -> dict:
 _FOR_MUMPS = {"Restoration_Failed", "Error_In_Step_Computation", "Invalid_Number_Detected"}
 
 
+def _raise_if_interrupted(error: Exception) -> None:
+    """Raise a `KeyboardInterrupt` if Ctrl-C caused this error of CasADi."""
+    # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
+    cause: BaseException = error
+    while cause.__cause__ is not None:
+        cause = cause.__cause__
+    if isinstance(cause, KeyboardInterrupt) or str(error).rstrip().endswith("KeyboardInterrupt"):
+        raise KeyboardInterrupt from None
+
+
 class CasadiEngine(Engine):
     """Solves problems with IPOPT, with derivatives from CasADi."""
 
@@ -1729,12 +1740,22 @@ class CasadiEngine(Engine):
                 raise NotImplementedError(message[start:]) from None
             raise
 
-    def _with_parametric(self, p: np.ndarray) -> np.ndarray:
-        """The solver's parameters (but `auto_scale`'s) from the problem's own: they, and what depends on them alone."""
+    def _with_parametric(self, p: np.ndarray, for_solver: bool = False) -> np.ndarray:
+        """
+        The solver's parameters (but `auto_scale`'s) from the problem's own: they, and what depends on them alone. If that
+        fails `for_solver`, NaN for those, so that IPOPT stops as where it computes them itself, with the error printed.
+        """
         if self._parametric is None:
             return p
         try:
             parts = self._parametric.call([cas.DM(p)])
+        except (SystemError, RuntimeError) as error:
+            _raise_if_interrupted(error)
+            if not for_solver:
+                raise
+            traceback.print_exception(error)
+            n = sum(self._parametric.numel_out(i) for i in range(self._parametric.n_out()))
+            return np.concatenate([p, np.full(n, np.nan)])
         finally:
             _block.forget_runs()
         return np.concatenate([p, *(_to_numpy(part).ravel(order="F") for part in parts)])
@@ -1763,7 +1784,7 @@ class CasadiEngine(Engine):
                     callback(iteration, self._get_values(results["x"], results["lam_g"], results["lam_x"]))
 
             self._callback.function = on_iteration
-        p = self._with_parametric(p)
+        p = self._with_parametric(p, for_solver=True)
         arguments = {
             "x0": _to_vector(self.problem.variables, start),
             "lam_g0": lam_g0,
@@ -1794,14 +1815,7 @@ class CasadiEngine(Engine):
                     result = solver(**arguments)
                     stats = solver.stats()
         except (SystemError, RuntimeError) as error:
-            # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
-            cause = error
-            while cause.__cause__ is not None:
-                cause = cause.__cause__
-            if isinstance(cause, KeyboardInterrupt) or (
-                str(error).rstrip().endswith("KeyboardInterrupt")
-            ):
-                raise KeyboardInterrupt from None
+            _raise_if_interrupted(error)
             raise
         finally:
             _block.forget_runs()
