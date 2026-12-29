@@ -170,6 +170,32 @@ def test_package_pages_and_title_block(tmp_path):
     package.close()
 
 
+def test_extension_lines_lie_under_the_object():
+    """Extension lines start a gap off their points, under every face (zorder >= 1) and outline (10): where one runs
+    along the object, as a section's depth does from its lowest point, the object hides it."""
+    sheet = mfg.Sheet()
+    sheet.dimension((50.0, 50.0), (150.0, 60.0), at=80.0, label="100.0", along="x")
+    extensions = [line for line in sheet.ax.lines if onp.ptp(onp.asarray(line.get_xydata())[:, 0]) == 0]
+    assert len(extensions) == 2
+    for line, y in zip(extensions, (50.0, 60.0)):
+        assert line.get_zorder() < 1
+        assert onp.asarray(line.get_xydata())[:, 1].min() == pytest.approx(y + 1.0)  # The gap
+    sheet.close()
+
+
+def test_package_leaves_no_figures_open(tmp_path):
+    """Pyplot lets go of the figures of a package's sheets (more than 20 would warn), which still save."""
+    before = set(plt.get_fignums())
+    package = mfg.DrawingPackage(_v_tail_airplane(), design_id="")
+    package.add(mfg.ThreeView())
+    for _ in range(3):
+        package.add(mfg.Sheet())
+    assert set(plt.get_fignums()) <= before
+    assert len(package.sheets) == 4
+    assert len(re.findall(rb"/Type /Page\b", package.save(tmp_path / "package.pdf").read_bytes())) == 4
+    package.close()
+
+
 def test_numbers_only():
     opti = asb.Opti()
     airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=[

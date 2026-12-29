@@ -1,6 +1,6 @@
 ---
 title: "From design to parts and drawings"
-description: "Turn an AeroSandbox design into what a builder needs, in Python: a wing's ribs, spar caps, and skins as exact parts, checks that they fit, the bill of materials, STEP and STL files, laser-cut files, building jigs, a drawing package as a PDF, and hot-wire templates."
+description: "Turn an AeroSandbox design into parts and drawings, in Python: a wing's ribs, spar caps, skins, and covering as exact parts, checks that they fit, the bill of materials, STEP and STL files, laser-cut files, building jigs, a drawing package as a PDF, and hot-wire templates."
 execute:
   warning: false
 ---
@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-An optimization gives a design: a span, chords, an airfoil, a mass. To build it, you need more: every rib, strip, and sheet at its exact size, files for a laser cutter and for CAD, jigs to hold the parts, and drawings that someone can review. `aerosandbox.manufacturing` makes all of these from the same airplane, so they agree with the design and with each other.
+An optimization gives a design: a span, chords, an airfoil, a mass. To build it, you need more: the parts at their exact sizes, files for a laser cutter and for CAD, jigs to hold the parts, and drawings that someone can review. `aerosandbox.manufacturing` makes all of these from the same airplane, so they agree with the design and with each other.
 
 This guide takes a small glider, with a built-up balsa wing and an aileron, from its design to its parts and drawings. It needs `pip install "aerosandbox[full]"`, which includes CadQuery, shapely, ezdxf, and manifold3d. Inputs are in SI units, as everywhere in AeroSandbox; files and drawings are in mm.
 
@@ -34,6 +34,7 @@ carbon = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
 square = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]  # For the leading edge
 flat = mfg.Stock("balsa strip 1.5 x 6 mm", "strip", density=160, thickness=1.5e-3,
                  width=6e-3, sold_as=0.914, grain="length")  # Of your own numbers
+film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
 
 stations = np.linspace(0, 1, 12)  # The ribs, as fractions of the half span
 structure = mfg.WingStructure(name="Wing structure", items=[
@@ -42,14 +43,15 @@ structure = mfg.WingStructure(name="Wing structure", items=[
     mfg.SparCap(x_over_c=0.3, layers=[  # Each side: two strips to mid-span, one beyond
         mfg.Layer(carbon, ends_at=1.0), mfg.Layer(carbon, ends_at=0.5)]),
     mfg.ShearWeb(thin),  # Between the caps
-    mfg.Skin(thin, chord=(0, 0.3)),  # The D-box: both sides, up to 30% of the chord
+    mfg.Skin(thin, chord=(0, 0.31)),  # The D-box: both sides, over the caps
     mfg.LeadingEdge(square),
     mfg.TrailingEdge(flat),  # Thin, to fit near the trailing edge
     mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30),  # At its hinge
+    mfg.Film(film),  # The covering, over all of it
 ])
 ```
 
-From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock.
+From these items and the wing's exact cross-sections, the structure builds its parts. Each rib is cut to the inside of the D-box, notched for the caps, split by the web and at the aileron's hinge, and ends at the edge stock. This glider still lacks two things: its aileron is loose ribs and a trailing-edge strip with no hinge spar, since `mfg` has no item for one yet, and its tail, fin, and pod are outer surfaces only.
 
 ## Size the glider, then build it from numbers {#sec-mfg-solve}
 
@@ -131,18 +133,29 @@ for finding in findings[:5]:
 print("Not checked:", findings.skipped or "none")
 ```
 
-It checks that the parts are valid shapes; that they lie inside the wing's skin, within the tolerance of their kind; that no two overlap, except where they are glued (`mfg.TOUCHING`); that each part's thickness is its stock's; that each rib's split lies at the aileron's hinge; and that the CAD of each wing has the model's cross-sections and volume. A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
+It checks that:
 
-**What "exact" means here.** The truth is AeroSandbox's own surface: the polygon loft through the airfoils' points, which `wing.volume()`, the analyses, and `signed_distance()` use. Cross-sections from `wing.section_at()`, and every flat part cut from them, are exact to rounding. Everything derived from that surface has a stated tolerance. `mfg.check()` measures those of the CAD and of the parts, and AeroSandbox's tests those of the files:
+- the parts are valid shapes;
+- they lie inside the wing's skin, within the tolerance of their kind;
+- no two overlap (parts that are glued, by the kinds in `mfg.TOUCHING`, may touch);
+- each part's thickness is its stock's;
+- each rib's split lies at the aileron's hinge;
+- the CAD of each wing has the model's cross-sections and volume.
 
-| Output | Tolerance |
+A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
+
+**What "exact" means here.** The truth is AeroSandbox's own surface: the polygon loft through the airfoils' points, which `wing.volume()`, the analyses, and `signed_distance()` use. Cross-sections from `wing.section_at()`, and every flat part cut from them, are exact to rounding. Everything derived from that surface has a stated limit or precision. `mfg.check()` enforces the limits, and AeroSandbox's tests the precisions of the files:
+
+| Output | Limit or precision |
 |---|---|
 | CAD of a wing, faceted (the default) | 0: AeroSandbox's surface itself |
-| CAD of a wing, smooth (`surface="spline"`) | measured, at most 0.05 mm (`tolerance_mm`) |
-| Ribs, skins, and webs inside the skin | 0.01 mm |
-| Outlines in the cut files (SVG, DXF) | 1e-8 mm |
-| Parts at 1:1 in the PDF | 1e-6 mm |
-| STL triangles from the CAD | 0.01 mm (`tolerance_mm`) |
+| CAD of a wing, smooth (`surface="spline"`) | limit: 0.05 mm from it (`tolerance_mm`) |
+| Ribs, skins, and webs | limit: 0.01 mm out of the skin |
+| STL triangles | limit: 0.01 mm from the CAD (`tolerance_mm`) |
+| Outlines in the cut files (SVG, DXF) | precision: 1e-8 mm |
+| Parts at 1:1 in the PDF | precision: 1e-6 mm |
+
+The outlines in the cut files are nominal: offset them for your cutter's kerf. (The hot-wire templates [below](#sec-mfg-hot-wire) are offset for theirs.)
 
 ## Mass and the bill of materials {#sec-mfg-mass}
 
@@ -168,9 +181,12 @@ for row in mfg.compare_mass(glider, model=sized):
 #| include: false
 _rows = {row["group"]: row for row in mfg.compare_mass(glider, model=sized)}
 _rib = _rows["rib"]["difference"]
+_rib_text = f"{abs(_rib):.0%} too {'heavy' if _rib < 0 else 'light'}"
+if abs(_rib) < 0.005:
+    _rib_text = "right to within 0.5%"
 ```
 
-The model's ribs are `{python} f"{abs(_rib):.0%}"` too `{python} "heavy" if _rib < 0 else "light"`, and it leaves out the web and the edge stock. Correct the model, and size again: the parts tell you how good the model is. A model that also gives the wing a mass of its own counts it twice; `compare_mass()` says so in its `note`.
+The model's mass of the ribs is `{python} _rib_text`, and it leaves out the web, the edge stock, and the film. Correct the model, and size again: the parts tell you how good the model is. A model that also gives the wing a mass of its own counts it twice; `compare_mass()` says so in its `note`.
 
 ## CAD: STEP and STL {#sec-mfg-cad}
 
@@ -183,12 +199,12 @@ The STEP file is one assembly, in mm, with a named and colored solid for each pa
 
 ## Cut files {#sec-mfg-cut}
 
-`mfg.nest()` places the flat parts of one stock on its sheets as sold, with each part's grain along the sheet's. `mfg.write_svg()` and `mfg.write_dxf()` write them for a laser cutter, with each part's name on it, and a 50 mm square on each sheet to check the scale:
+`mfg.nest()` places the flat parts of one stock on its sheets as sold, with each part's grain along the sheet's. `mfg.write_svg()` and `mfg.write_dxf()` write them for a laser cutter. Each part's name, and a 50 mm square on each sheet to check the scale, are on a text layer of their own, to engrave or turn off:
 
 ```{python}
-for stock in (balsa, thin):
+for stock in {s.name: s for s in (balsa, thin)}.values():  # Each stock once
     sheets = mfg.nest(glider.volumes, stock, gap=0.5e-3)
-    name = "balsa_1.6mm" if stock is balsa else "balsa_0.8mm"
+    name = f"balsa_{stock.thickness * 1000:.1f}mm"
     mfg.write_svg(sheets, folder / f"{name}.svg")
     mfg.write_dxf(sheets, folder / f"{name}.dxf")
     used = np.mean([sheet.fraction_used() for sheet in sheets])
@@ -201,18 +217,18 @@ for stock in (balsa, thin):
 #| code-fold: true
 import matplotlib.pyplot as plt
 
-_sheet = mfg.nest(glider.volumes, balsa)[0]
-_length, _width = _sheet.size
+first = mfg.nest(glider.volumes, balsa)[0]
+length, width = first.size
 fig, ax = plt.subplots(figsize=(8, 1.6))
-ax.add_patch(plt.Rectangle((0, 0), _length * 1000, _width * 1000, color="#e6cc99"))
-for _part in _sheet.parts:
-    for _ring in [_part.outline, *_part.holes]:
-        _ring = np.concatenate([_ring, _ring[:1]]) * 1000
-        ax.plot(_ring[:, 0], _ring[:, 1], color="black", lw=0.6)
+ax.add_patch(plt.Rectangle((0, 0), length * 1000, width * 1000, color="#e6cc99"))
+for part in first.parts:
+    for ring in [part.outline, *part.holes]:
+        ring = np.concatenate([ring, ring[:1]]) * 1000
+        ax.plot(ring[:, 0], ring[:, 1], color="black", lw=0.6)
 ax.set_aspect("equal")
-ax.set_xlim(0, _length * 1000)
+ax.set_xlim(0, length * 1000)
 ax.set_xlabel("Along the sheet [mm]")
-ax.set_yticks([0, round(_width * 1000)])
+ax.set_yticks([0, round(width * 1000)])
 plt.show()
 ```
 
@@ -220,8 +236,8 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-ax.set_xlim(0, 3 * _width * 1000)  # A few ribs, large
-_common.card(ax, (1.5 * _width * 1000, _width * 500, "ribs", "black"), axes=False)
+ax.set_xlim(0, 3 * width * 1000)  # A few ribs, large
+_common.card(ax, (1.5 * width * 1000, width * 500, "ribs", "black"), axes=False)
 ```
 
 ## Jigs {#sec-mfg-jigs}
@@ -245,7 +261,7 @@ The jigs are parts of an airplane of their own, `jigs.airplane`, so that the bil
 
 ## The drawing package {#sec-mfg-drawings}
 
-A `mfg.DrawingPackage` collects sheets into one PDF to review and to build from. Each sheet has a title block, with the sheet's number and the design's git hash when the script runs in a git repository.
+A `mfg.DrawingPackage` collects sheets into one PDF to review and to build from. Each sheet has a title block, with the sheet's number and, when the script runs in a git repository, the hash of its commit.
 
 ```{python}
 package = mfg.DrawingPackage(glider, name="Glider")
@@ -263,7 +279,6 @@ for source in [
 ]:
     drawn[type(source).__name__] = package.add(source)
 package.save(folder / "glider.pdf")
-package.close()  # Frees the sheets' figures
 print(f"{len(package.sheets)} sheets")
 ```
 

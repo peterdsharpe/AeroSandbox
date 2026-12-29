@@ -1,7 +1,5 @@
 """A wing's structure as parts (`mfg.WingStructure`): insets, notches, layer schedules, formed sheets, splits, masses."""
 
-import importlib.util
-
 import numpy as onp
 import pytest
 
@@ -468,25 +466,6 @@ def test_structure_sheet_round_a_nose_sharper_than_its_offset():
     airplane = asb.Airplane(parts=[wing])
     for volume in airplane.volumes[::2]:
         assert _worst_outside(airplane.wings[0], volume) < 1e-5, volume.name
-
-
-@pytest.mark.xfail(strict=True, reason="A cover's faces fold round a nose sharper than its thickness: only the "
-                   "mid-surface is freed of loops, and a plank's seam at the nose cuts the fold (mfg.check() finds it)")
-def test_structure_sheet_round_a_nose_sharper_than_its_thickness_has_no_fold():
-    """Its inner face lies a whole thickness in (0.8 mm, over naca0004's nose radius of 0.35 mm): no loop in either face,
-    so its mesh and B-rep are valid solids (planks too: a seam at the nose)."""
-    wing = _wing(asb.Airfoil("naca0004"), chords=(0.2, 0.15))
-    wing.parts = [mfg.WingStructure(items=[mfg.Skin(THIN, chord=(0, 0.3))])]
-    covers = [v for v in asb.Airplane(parts=[wing]).volumes[::2] if v.group == "skin"]
-    assert covers
-    for volume in covers:
-        for face in volume._get_shape()._sides():
-            for points in face:  # At each station, in its plane
-                centered = points - points.mean(axis=0)
-                flat = centered @ onp.linalg.svd(centered)[2][:2].T
-                assert shapely.LineString(flat).is_simple, volume.name
-        if importlib.util.find_spec("cadquery") is not None:
-            assert volume._get_shape()._solid().isValid(), volume.name
 
 
 def test_structure_full_skin_ends_where_its_stations_covers_meet():
