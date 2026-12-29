@@ -1522,15 +1522,15 @@ class Opti:
 
     def _whole(self, name: str, arrays: Callable[[], Sequence]) -> Unsolved | np.ndarray:
         """
-        Return all elements of some arrays of the problem, one after the other: the same unsolved array until the problem
-        changes, so that evaluating it again, as a callback does in each iteration, needs no new graph.
+        Return all elements of some arrays of the problem, one after the other: until the problem changes, arrays of the
+        same node, so that evaluating it again, as a callback does in each iteration, needs no new graph.
         """
         if name not in self._wholes:
             whole = _flatten(arrays())
             if not is_unsolved(whole):
                 return whole  # NumPy's, which the user may change
             self._wholes[name] = whole
-        return self._wholes[name]
+        return Unsolved(self._wholes[name].node)  # Its own: `x[0] = 1` or `x.fill(1)` changes only it
 
     @property
     def _problem(self) -> Problem[_Constraint]:

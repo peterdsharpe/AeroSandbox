@@ -1206,8 +1206,9 @@ def solve_ode(
 
 ##### The engine
 
-# The function of the arrays last evaluated together, by the node of the first (and those of all of them and of their inputs,
-# as weak references): asked for again, as in a callback in each iteration, they need no new graph.
+# During a solve, the function of the arrays last evaluated together, by the node of the first (and those of all of them and
+# of their inputs, as weak references): asked for again, as in a callback in each iteration, they need no new graph. A solve
+# forgets them when it ends.
 _evaluators = weakref.WeakKeyDictionary()
 
 
@@ -1639,6 +1640,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
+            _evaluators.clear()
             runs.calls, runs.exact_hessian = kept
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
@@ -1662,7 +1664,8 @@ class CasadiEngine(Engine):
     @staticmethod
     def evaluate(arrays: Sequence[u.Unsolved | np.ndarray], values: Values) -> list[np.ndarray]:
         nodes = [x.node if type(x) is u.Unsolved else None for x in arrays]
-        key = nodes[0] if nodes and None not in nodes else None
+        in_solve = _block.newest_runs.calls is not None  # Whose runs at the current point a callback reuses
+        key = nodes[0] if in_solve and nodes and None not in nodes else None
         kept = _evaluators.get(key) if key is not None else None
         if kept is not None and [ref() for ref in kept[0]] == nodes:
             _, columns, symbols, refs, function = kept
@@ -1683,7 +1686,7 @@ class CasadiEngine(Engine):
                 _evaluators[key] = [weakref.ref(n) for n in nodes], columns, symbols, refs, function
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs if node is not None]  # (All, see above)
         results = function.call(points)
-        if _block.newest_runs.calls is None:  # Not in a solve, whose runs at the current point a callback reuses
+        if not in_solve:
             _block.forget_runs()
         return [
             _to_numpy(result).reshape(_shape(x if node is None else node)).copy()

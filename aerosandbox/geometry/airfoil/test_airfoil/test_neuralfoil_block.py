@@ -680,7 +680,8 @@ def test_memory():
 def test_a_callback_reuses_its_function_and_the_runs():
     """
     `opti.debug(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
-    solver's runs at the iterate stay for it, and its last values are those of `sol(...)`. The solve is the same.
+    solver's runs at the iterate stay for it, and its last values are those of `sol(...)`. The solve is the same, and keeps
+    no function afterwards. `opti.x` and `opti.g`, changed in place, change only themselves.
     """
     opti, _, _, aero = make_problem()
     opti.subject_to(aero["CL"] >= 0.8)
@@ -693,13 +694,21 @@ def test_a_callback_reuses_its_function_and_the_runs():
 
     sol = opti.solve(verbose=False, exact_hessian=False, callback=callback)
     assert len(values) == sol.stats()["iter_count"] + 1 > 3
-    new = [f for made in functions[1:] for f in made if not any(f is g for g in functions[0])]
-    assert new == []
+    assert all(len(made) == 1 and made[0] is functions[0][0] for made in functions)
     assert min(n_runs) > 0
-    assert len(_block.newest_runs.inputs) == 0
+    assert len(_block.newest_runs.inputs) == len(_casadi_engine._evaluators) == 0
     for got, expected in zip(values[-1], sol([opti.x, opti.g, opti.f, aero["CD"]])):
         np.testing.assert_array_equal(got, expected)
-    np.testing.assert_array_equal(opti.solve(verbose=False, exact_hessian=False)(opti.x), sol(opti.x))
+
+    x_sol, g_sol, x_start = sol(opti.x), sol(opti.g), opti.initial()(opti.x)
+    x, g = opti.x, opti.g
+    x[0] = 100.0
+    g.fill(0.0)
+    assert sol(x)[0] == 100 and np.all(sol(g) == 0)
+    np.testing.assert_array_equal(sol(opti.x), x_sol)
+    np.testing.assert_array_equal(sol(opti.g), g_sol)
+    np.testing.assert_array_equal(opti.initial()(opti.x), x_start)
+    np.testing.assert_array_equal(opti.solve(verbose=False, exact_hessian=False)(opti.x), x_sol)
 
 
 def test_neuralfoil_itself_takes_variables():
