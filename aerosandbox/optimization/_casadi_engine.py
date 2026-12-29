@@ -1496,6 +1496,13 @@ class CasadiEngine(Engine):
         upper = _join(_get_columns([c.upper for c in constraints]))
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
         [f] = _get_columns([problem.f])
+        # The blocks learn of each new point from a marker of x in f and g (see `_block._NewestRuns`). (CasADi's own
+        # detection of simple bounds would not see x through it.)
+        has_blocks = bool(_block._live) and _block.has_callbacks(cas.veccat(f, g))
+        self._marker = None
+        if has_blocks and not (options or {}).get("detect_simple_bounds"):
+            self._marker, [f, *columns] = _block.mark_points(x, [f, *columns])
+            g = _join(columns)
 
         options = options or {}
         all_options = {
@@ -1515,7 +1522,7 @@ class CasadiEngine(Engine):
             all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
-        if jit and _block.has_callbacks(cas.veccat(f, g)):
+        if jit and has_blocks:
             warnings.warn(
                 "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "
                 "which cannot be compiled.",
@@ -1551,8 +1558,7 @@ class CasadiEngine(Engine):
         # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
         self._nlp = {"x": x, "p": p, "f": f, "g": g}
-        # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
-        self._runs = _block.count_calls(cas.veccat(f, g)), approximation != "limited-memory"
+        self._exact_hessian = approximation != "limited-memory"  # What a value call computes, see `_block._NewestRuns`
         try:
             # Our own Jacobian (see `_get_jacobian()`), unless the user gives one or its options, or CasADi changes the
             # problem or compiles it. Then CasADi's own, with one direction at a time in reverse mode if the graph has a step
@@ -1609,7 +1615,7 @@ class CasadiEngine(Engine):
             arguments.update(lbx=self._bounds.lbx, ubx=self._bounds.ubx, lam_x0=self._bounds.lam_x(duals))
         linear_solver, solver = self.linear_solver, self._solver
         runs = _block.newest_runs
-        kept, (runs.calls, runs.exact_hessian) = (runs.calls, runs.exact_hessian), self._runs
+        kept, runs.exact_hessian = runs.exact_hessian, self._exact_hessian
         try:
             start_time = time.perf_counter()  # (CasADi's stats() have the time only with `print_time`.)
             result = solver(**arguments)
@@ -1635,7 +1641,7 @@ class CasadiEngine(Engine):
             raise
         finally:
             _block.forget_runs()
-            runs.calls, runs.exact_hessian = kept
+            runs.exact_hessian = kept
             if self._callback is not None:
                 # It may refer to the `Opti`, which refers to this engine.
                 self._callback.function = None

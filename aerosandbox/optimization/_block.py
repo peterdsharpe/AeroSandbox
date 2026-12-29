@@ -80,31 +80,39 @@ class _NewestRuns(threading.local):
     values at points that they mostly reject, a value call takes the values alone (of a model with `values_alone`), a
     Jacobian continues that run with slopes, and no run keeps its sweep.
 
-    One evaluation at a point asks for at most as many inputs as it has calls of blocks: a solve keeps that many
-    (`calls`), and the least recently used go first, so those of the current point stay. Each thread has its own.
+    The results follow the points of a solve, of which its marker (`_Point`) tells: when the point changes, the results
+    that neither the point before nor the accepted point (the last one with derivatives) used go. So the inputs that do
+    not move with the variables stay, and IPOPT can return to the accepted point after a rejected trial, or a second-order
+    correction, or in its restoration, without runs again. Outside a solve, all stay until `forget_runs()`. Each thread
+    has its own.
     """
 
     def __init__(self):
         # For each input (X, n, model, active, type(model)), its results: "values", "run", "tensors" (of the model's
-        # methods), and the jets for each directions.tobytes(). The least recently used first.
+        # methods), the jets for each directions.tobytes(), and the number of the last point that used them ("point").
         self.inputs = {}
         self.with_tensors = set()  # The blocks (n, model, active) whose tensors were needed since the last `forget_runs()`
-        # Set by a solve, see above: the most inputs kept (None for all, until `forget_runs()`), and its Hessian
-        self.calls, self.exact_hessian = None, True
+        self.exact_hessian = True  # Set by a solve, see above
+        # The current point, as the bytes of x, its number, and that of the accepted point
+        self.point, self.points, self.accepted = None, 0, 0
+
+    def new_point(self, x: bytes) -> None:
+        """Start a point, if x is a new one: the results that neither the point before nor the accepted point used go."""
+        if x != self.point:
+            kept = {self.points, self.accepted}
+            self.point, self.points = x, self.points + 1
+            for key in [key for key, results in self.inputs.items() if results["point"] not in kept]:
+                del self.inputs[key]
 
     def takes_values_alone(self, model) -> bool:
         """Whether a value call takes the values alone, see above."""
         return not self.exact_hessian and getattr(model, "values_alone", False)
 
     def at(self, X, n, model, active) -> dict:
-        """The results at these inputs, now the most recently used."""
+        """The results at these inputs, which the current point uses."""
         key = (X, n, model, active, type(model))  # (Models of two classes may be equal tuples)
-        results = self.inputs.pop(key, None)
-        if results is None:
-            results = {}
-            while self.calls is not None and self.inputs and len(self.inputs) >= self.calls:
-                del self.inputs[next(iter(self.inputs))]
-        self.inputs[key] = results
+        results = self.inputs.setdefault(key, {})
+        results["point"] = self.points
         return results
 
     def get_values(self, X, n, model, active) -> np.ndarray:
@@ -133,6 +141,7 @@ class _NewestRuns(threading.local):
 
     def get_tensors(self, X, n, model, active) -> tuple:
         """Return `model.tensors()`, the values and the derivatives up to the third order, computed once for each X."""
+        self.accepted = self.points  # (Derivatives are asked here.)
         results = self.at(X, n, model, active)
         if "tensors" not in results:
             with np.errstate(all="ignore"):
@@ -142,6 +151,7 @@ class _NewestRuns(threading.local):
 
     def get_jets(self, X, directions: np.ndarray, n, model, active) -> tuple:
         """Return `model.jets()` along the directions [direction, point, active input], computed once for each X and these."""
+        self.accepted = self.points
         results, key = self.at(X, n, model, active), directions.tobytes()
         if key not in results:
             with np.errstate(all="ignore"):
@@ -166,18 +176,60 @@ def forget_runs():
     """Free the memory of the results of the last evaluations."""
     newest_runs.inputs.clear()
     newest_runs.with_tensors.clear()
+    newest_runs.point = None
 
 
-def count_calls(expression: cas.MX) -> int:
-    """Return how many calls of blocks (and of their derivatives) an expression has: one evaluation needs as many runs."""
-    if not _live:
+def mark_points(x: cas.MX, expressions: list) -> tuple["_Point | None", list]:
+    """
+    Return a `_Point` of the symbols of x, and the expressions with them passed through it: then each evaluation of
+    them tells `newest_runs` its point. Without variables, there is one point.
+    """
+    symbols = cas.symvar(x)
+    if not symbols:
+        return None, expressions
+    marker = _Point(sum(s.numel() for s in symbols))
+    point = marker(cas.veccat(*symbols))
+    starts = np.cumsum([0, *(s.numel() for s in symbols)]).tolist()
+    pieces = [cas.reshape(point[a:b], s.shape) for s, a, b in zip(symbols, starts, starts[1:])]
+    return marker, cas.substitute(expressions, symbols, pieces)
+
+
+class _Point(cas.Callback):
+    """The variables of a solve, unchanged: each evaluation through this tells `newest_runs` its point (see there)."""
+
+    def __init__(self, n: int):
+        super().__init__()
+        self.n = n
+        self.construct("point")
+
+    has_eval_buffer = has_jac_sparsity = has_forward = has_reverse = lambda self, *args: True
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self.n, 1)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self.n, 1)
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return cas.Sparsity.diag(self.n)
+
+    def _passes(self, name, n_directions):
+        """The changes or the weights, unchanged: the derivatives of the identity."""
+        x, y = cas.MX.sym("x", self.n), cas.MX.sym("y", cas.Sparsity(self.n, 1))
+        seeds = cas.MX.sym("d", self.n, n_directions)
+        return cas.Function(name, [x, y, seeds], [seeds])
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        return self._passes(name, nfwd)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        return self._passes(name, nadj)
+
+    def eval_buffer(self, arg, res):
+        x = np.frombuffer(arg[0])
+        np.frombuffer(res[0])[:] = x
+        newest_runs.new_point(x.tobytes())
         return 0
-    f = cas.Function("f", cas.symvar(expression), [expression])
-    ours = {hash(g) for g in f.find_functions() if hash(g) in _live}
-    return sum(
-        f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in ours
-        for k in range(f.n_instructions() if ours else 0)
-    )
 
 
 def has_callbacks(expression: cas.MX) -> bool:
@@ -385,7 +437,10 @@ class _Block(cas.Callback):
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
             needs_sweep = self.is_gradient and self.n_directions > 0
-            values_alone = not self.is_gradient and self.n_directions == 0 and newest_runs.takes_values_alone(model)
+            is_values = not self.is_gradient and self.n_directions == 0
+            values_alone = is_values and newest_runs.takes_values_alone(model)
+            if not is_values:  # The point where derivatives are asked is the accepted one, see `_NewestRuns`
+                newest_runs.accepted = newest_runs.points
             # If the third derivatives were needed here, the second ones are known already. If they were needed at other
             # inputs, they will be at these, too: then the tensors give the values and the Jacobian, instead of a run. Values
             # alone (see `_NewestRuns`) take neither, unless they are known.
