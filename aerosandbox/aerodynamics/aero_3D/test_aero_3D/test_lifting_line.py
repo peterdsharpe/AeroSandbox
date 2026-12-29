@@ -572,6 +572,12 @@ def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
         asb.LiftingLine(
             airplane=make_rectangular_wing_airplane(), op_point=make_op_point()
         ).run()
+    # In a batch, it says which points did not: at 1 degree, there is a solution, with no lift
+    with pytest.warns(UserWarning, match=r"did not converge at 1 of 2 operating points \(at \[1\]"):
+        asb.LiftingLine(
+            airplane=make_rectangular_wing_airplane(),
+            op_point=asb.OperatingPoint(velocity=25, alpha_deg=np.array([1.0, 5.0])),
+        ).run()
 
 
 def make_wing_with_a_step_in_chord(width) -> asb.Airplane:
@@ -1702,3 +1708,170 @@ def test_lifting_lines_warn_about_a_root_that_misses_its_mirror_image(
             warnings.simplefilter("always")
             analyze()
         assert not [w for w in caught if "mirror image" in str(w.message)]
+
+
+def count_airfoil_runs(monkeypatch) -> list:
+    """Count the runs of NeuralFoil in `LiftingLine`: each one of a whole stack of sections."""
+    runs = []
+    original = lifting_line._get_swept_section_aerodynamics
+    original_lift_with_slopes = getattr(original, "lift_with_slopes")  # noqa: B009 (set in `sweep_theory`)
+
+    def counted(*args, **kwargs):
+        runs.append(1)
+        return original(*args, **kwargs)
+
+    def counted_lift_with_slopes(*args, **kwargs):
+        runs.append(1)
+        return original_lift_with_slopes(*args, **kwargs)
+
+    setattr(counted, "lift_with_slopes", counted_lift_with_slopes)  # noqa: B010 (a function has no such attribute)
+    monkeypatch.setattr(lifting_line, "_get_swept_section_aerodynamics", counted)
+    return runs
+
+
+def test_batch_of_operating_points(monkeypatch):
+    """
+    A batch of operating points, of any shape, gives the results of single runs, in the shape of the batch. All points
+    are solved at once: NeuralFoil runs as often as for the point that takes the most Newton steps. The analysis keeps the
+    batch's solution, for `get_spanwise_loads()`.
+    """
+    airplane = make_wing_and_tail_airplane()
+    airplane.fuselages = [make_fuselage()]
+    state: dict[str, Any] = {"velocity": 15, "beta_deg": 3, "p": 0.2, "q": 0.1, "r": -0.2}
+    alphas = np.array([-4.0, 2.0, 9.0, 14.0])
+    runs = count_airfoil_runs(monkeypatch)
+
+    def analyze(**kwargs):
+        return asb.LiftingLine(
+            airplane, asb.OperatingPoint(**kwargs), spanwise_resolution=2
+        )
+
+    singles, runs_of_singles = [], []
+    for alpha in alphas:
+        runs.clear()
+        analysis = analyze(alpha_deg=alpha, **state)
+        singles.append((analysis.run(), analysis.get_spanwise_loads(0)))
+        runs_of_singles.append(len(runs))
+
+    runs.clear()
+    batch = analyze(alpha_deg=alphas, **state)
+    aero = batch.run()
+    assert 0 < len(runs) <= max(runs_of_singles)
+    n = batch.n_panels
+    assert np.shape(batch.vortex_strengths) == (4, n)
+    assert np.shape(batch.forces_geometry) == (4, n, 3)
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert np.shape(aero[key]) == (4,)
+        assert aero[key] == pytest.approx([s[key] for s, _ in singles], rel=1e-12)
+    assert np.shape(aero["F_g"]) == (4, 3)
+    assert np.shape(aero["wing_aero_components"][1].F_g) == (4, 3)
+    loads = batch.get_spanwise_loads(0)
+    for key in ("CL", "bending_moment"):
+        assert np.shape(loads[key]) == (len(loads["y"]), 4)
+        expected = onp.stack([l[key] for _, l in singles], axis=1)
+        assert loads[key] == pytest.approx(expected, rel=1e-10, abs=1e-12)
+
+    # A grid of angles of attack and of sideslip
+    grid = analyze(
+        velocity=15, alpha_deg=alphas[:2, None], beta_deg=np.array([0.0, 4.0, 8.0])
+    ).run()
+    for key in ("CL", "Cn"):
+        assert np.shape(grid[key]) == (2, 3)
+        expected = [
+            [analyze(velocity=15, alpha_deg=a, beta_deg=b).run()[key] for b in (0, 4, 8)]
+            for a in alphas[:2]
+        ]
+        assert grid[key] == pytest.approx(onp.array(expected), rel=1e-12, abs=1e-14)
+
+
+def test_batch_of_operating_points_in_opti_and_pytorch():
+    """In an `Opti` and in PyTorch, a batch gives the results of single runs, and its derivatives are theirs."""
+    torch = pytest.importorskip("torch")
+    airplane = make_wing_and_tail_airplane()
+
+    def get_CL(alpha):
+        op_point = asb.OperatingPoint(velocity=15, alpha_deg=alpha, beta_deg=2)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    targets = onp.array([0.2, 0.6, 0.9])
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=onp.zeros(3))
+    CL = get_CL(alpha)
+    slopes_in_opti = opti.jacobian(CL, alpha)
+    opti.subject_to(CL == targets)
+    sol = opti.solve(verbose=False)
+    assert [get_CL(a) for a in sol(alpha)] == pytest.approx(targets, abs=1e-8)
+
+    def get_slopes(alphas):
+        alphas = torch.tensor(alphas, dtype=torch.float64, requires_grad=True)
+        [slopes] = torch.autograd.grad(torch.sum(get_CL(alphas)), alphas)
+        return slopes.numpy()
+
+    slopes = onp.array([get_slopes(a) for a in sol(alpha)])
+    assert get_slopes(sol(alpha)) == pytest.approx(slopes, rel=1e-10)
+    assert sol(slopes_in_opti) == pytest.approx(onp.diag(slopes), rel=1e-8, abs=1e-12)
+
+
+SCALAR_ANGLE_BATCHES = {  # Batches in which some inputs, such as the angles, are the same for all points
+    "altitude": {"atmosphere": asb.Atmosphere(altitude=np.array([0.0, 2000, 4000, 8000]))},
+    "velocity": {"velocity": np.array([10.0, 15, 20])},
+    "beta": {"beta_deg": np.array([-5.0, 0, 5])},
+    "p": {"p": np.array([-0.3, 0, 0.3])},
+    "q": {"q": np.array([-0.3, 0, 0.3])},
+    "r": {"r": np.array([-0.3, 0, 0.3])},
+    "altitude x velocity": {
+        "velocity": np.array([10.0, 15, 20]),
+        "atmosphere": asb.Atmosphere(altitude=np.array([[0.0], [4000]])),
+    },
+}
+
+
+@pytest.mark.parametrize("batch", SCALAR_ANGLE_BATCHES.values(), ids=SCALAR_ANGLE_BATCHES.keys())
+def test_batch_in_which_some_inputs_are_scalars(batch):
+    """A batch gives the results of single runs also where only some inputs vary, such as only the altitude."""
+    airplane = make_wing_and_tail_airplane()
+    inputs: dict[str, Any] = {"velocity": 15, "alpha_deg": 4, **batch}
+    op_point = asb.OperatingPoint(**inputs)
+    aero = asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+    shape = op_point._batch_shape()
+    for index in onp.ndindex(shape):
+        single = asb.LiftingLine(airplane, op_point[index], spanwise_resolution=2).run()
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert np.shape(aero[key]) == shape
+            assert aero[key][index] == pytest.approx(single[key], rel=1e-12, abs=1e-14)
+
+
+def test_batch_in_which_some_inputs_are_scalars_in_opti():
+    """In an `Opti`, a vector of airspeeds as variables, and a scalar angle of attack as a variable with a batch of altitudes."""
+    airplane = make_wing_and_tail_airplane()
+
+    def analyze(**kwargs):
+        inputs: dict[str, Any] = {"velocity": 15, "alpha_deg": 4, **kwargs}
+        op_point = asb.OperatingPoint(**inputs)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()
+
+    targets = onp.array([15.0, 25.0, 40.0])  # Lift [N]
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=onp.full(3, 15.0))
+    opti.subject_to(analyze(velocity=velocity)["L"] == targets)
+    sol = opti.solve(verbose=False)
+    assert [analyze(velocity=v)["L"] for v in sol(velocity)] == pytest.approx(targets, rel=1e-8)
+
+    altitudes = onp.array([0.0, 3000, 6000])
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=4.0)
+    CL = analyze(alpha_deg=alpha, atmosphere=asb.Atmosphere(altitude=altitudes))["CL"]
+    opti.subject_to(np.mean(CL) == 0.5)
+    sol = opti.solve(verbose=False)
+    singles = [analyze(alpha_deg=sol(alpha), atmosphere=asb.Atmosphere(altitude=h))["CL"] for h in altitudes]
+    assert sol(CL) == pytest.approx(singles, rel=1e-8)
+    assert np.mean(singles) == pytest.approx(0.5, rel=1e-6)  # To the tolerance of the solver
+
+
+def test_draw_a_batch_of_one():
+    """A batch of one draws as its single point does."""
+    pytest.importorskip("plotly")
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=np.array([4.0]))
+    analysis = asb.LiftingLine(make_wing_and_tail_airplane(), op_point, spanwise_resolution=2)
+    analysis.run()
+    analysis.draw(backend="plotly", show=False, draw_streamlines=False)

@@ -27,7 +27,7 @@ lift = -aero["F_w"][..., 2]  # The z-component at each flight condition, as aero
 
 So `aero["F_w"][0]` is the vector of the first flight condition. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 
-`LiftingLine` and `NonlinearLiftingLine` run once for each flight condition of a batch. `Trim` takes a vector of them, and says so for others. `get_spanwise_loads()` takes a single flight condition, a batch of one, whose axes come last, or in `VortexLatticeMethod`, a vector. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
+`LiftingLine` solves all flight conditions of a batch at once, and `NonlinearLiftingLine` runs once for each. `Trim` takes a vector of them, and says so for others. `get_spanwise_loads()` takes a single flight condition, a batch of one, whose axes come last, or in `VortexLatticeMethod` and `LiftingLine`, a vector. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
 
 ## The table {#sec-results-table}
 
