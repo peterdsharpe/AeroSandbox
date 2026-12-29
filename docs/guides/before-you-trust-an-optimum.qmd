@@ -21,6 +21,7 @@ import _common  # The look of the figures
 3. **Is the result better than the best in the world?** Then suspect the model first.
 4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
+6. **Does a requirement hold between the points where you hold it?** The optimizer meets it exactly there, and may miss it in between. `opti.require(..., check_over=...)` checks it, see [below](#sec-requirements).
 
 The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.html) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
 
@@ -204,6 +205,63 @@ def skin_friction(Re):
 ```
 
 The report changes nothing: the solver sees none of it. To keep a fitted model near its data, constrain `FittedModel.distance_to_data(x)`, the squared Mahalanobis distance from the data that it was fitted to. It is 1 at one standard deviation from the mean, and 9 at three: `opti.subject_to(fit.distance_to_data(x) <= 9)`.
+
+## A requirement between the points that hold it {#sec-requirements}
+
+A glider's static margin must be at least 5% at every speed it flies. Each speed has its own trim, so the margin is that of a trimmed airplane. We hold it at three speeds, and move the center of gravity as far aft as that allows:
+
+```{python}
+wing_airfoil = asb.KulfanAirfoil("sd7037")
+tail_airfoil = asb.KulfanAirfoil("naca0008")
+elevator = asb.ControlSurface("Elevator", symmetric=True)
+glider = asb.Airplane(
+    wings=[
+        asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec([0, 0, 0], 0.22, twist_deg=2, airfoil=wing_airfoil),
+            asb.WingXSec([0.02, 0.75, 0.05], 0.2, twist_deg=1.5, airfoil=wing_airfoil),
+            asb.WingXSec([0.08, 1.25, 0.15], 0.11, airfoil=wing_airfoil),
+        ]),
+        asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec([0.9, 0, 0], 0.11, airfoil=tail_airfoil,
+                         control_surfaces=[elevator]),
+            asb.WingXSec([0.93, 0.25, 0], 0.07, airfoil=tail_airfoil),
+        ]),
+    ],
+)
+
+opti = asb.Opti()
+x_cg = opti.variable(init_guess=0.05)  # m, behind the wing's leading edge
+mass_props = asb.MassProperties(mass=1.0, x_cg=x_cg, Iyy=0.05)
+opti.maximize(x_cg)  # As far aft as the static margin allows: the least trim drag
+
+
+def static_margin(op_point):
+    """The static margin of the glider, trimmed at each operating point."""
+    trim = asb.Trim(glider, op_point, mass_props, controls=["Elevator"])
+    return trim.static_margin
+
+
+V0 = 9.0  # m/s
+opti.require(
+    "static margin", static_margin, lower=0.05,
+    at=asb.OperatingPoint(velocity=V0 * np.array([0.9, 1.4, 2.0])),
+    check_over=asb.OperatingPoint(velocity=V0 * np.linspace(0.9, 2.0, 50)),
+)
+sol = opti.solve(verbose=False)
+report = sol.requirements()
+print(report)
+```
+
+```{python}
+#| include: false
+_row = report.rows[0]
+_held = V0 * np.array([0.9, 1.4, 2.0])
+_binding = int(np.argmax(_row["multiplier"]))
+```
+
+The solve holds the margin at the three speeds `at`, as constraints. After it, `sol.requirements()` runs `static_margin()` again at the 50 speeds of `check_over`, with the solution's numbers: there, each `Trim` trims the solved glider, and nothing of it joins the problem. Between the speeds held, at `{python} f"{_row['worst_point']['velocity']:.1f}"` m/s, the margin is `{python} f"{-_row['margin']:.4f}"` short of 0.05. The multiplier says what the requirement costs: at `{python} f"{_held[_binding]:.1f}"` m/s, where it binds, each unit of static margin keeps the center of gravity `{python} f"{_row['multiplier'][_binding]:.3f}"` m further forward. A speed without a trim would be missed too, with the `TrimError` as its reason, and the solve would be the same. Hold the requirement at the speeds where it is missed, or at all 50, and solve again.
+
+The report also lists the constraints that bind and the bounds that are hit, each with its multiplier in its own units. `report.to_pandas()` gives the table as a DataFrame.
 
 ## Good to know
 
