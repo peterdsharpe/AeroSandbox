@@ -5444,7 +5444,8 @@ class OptiSol:
         Models declare their domains with `asb.declare_domain()`: the range of each input, as their source gives it. So
         do interpolators and fitted models, by their data, and some correlations of `aerosandbox.library`. NeuralFoil gives
         its `analysis_confidence`. This report evaluates these at this point, and ranks them, with the line of your code
-        that called each model. It takes no additional solves, and changes nothing.
+        that called each model. It takes no additional solves, and changes nothing. A declaration goes with the array that
+        it is of: NeuralFoil's with its forces, the others with the inputs of their model.
 
         Returns
         -------

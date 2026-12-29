@@ -961,8 +961,9 @@ class KulfanAirfoil(Airfoil):
                     [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
 
-        # A stack of airfoils has a name for each
-        _declare_confidence(nf_aero["analysis_confidence"], getattr(self, "_names", self.name), operating_point)
+        _declare_confidence(
+            nf_aero["analysis_confidence"], [nf_aero[k] for k in ("CL", "CD", "CM")], self, operating_point
+        )
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]

@@ -1,7 +1,7 @@
 from typing import Literal
 import aerosandbox.numpy as np
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
-from aerosandbox.modeling.validity import declare_domain
+from aerosandbox.modeling.validity import _called_by_user, declare_domain
 
 
 class InterpolatedModel(SurrogateModel):
@@ -170,7 +170,9 @@ class InterpolatedModel(SurrogateModel):
         else:
             names = ["x"]
             x = [x]
-        if np.is_symbolic(x):  # The box of the data is where it holds, for `OptiSol.validity_report()`
+        # The box of the data is where it holds, for `OptiSol.validity_report()`: for your models, not for those inside of
+        # the models of AeroSandbox
+        if _called_by_user() and np.is_symbolic(x):
             ranges = [(np.min(c), np.max(c)) for c in self.x_data_coordinates_values]
             declare_domain(
                 type(self).__name__,

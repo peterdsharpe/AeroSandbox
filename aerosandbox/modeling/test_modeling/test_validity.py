@@ -49,10 +49,11 @@ def test_ranking_and_merging():
     duration = opti.variable(init_guess=[10.0, 1e5, 100.0])  # The second is 67% of the range above 60000 s
     altitude = opti.variable(init_guess=79e3)  # Inside, 1.2% of the range from the upper end
     span = opti.variable(init_guess=2.0)  # 8.5% below 3 m
-    for k in (0.0, 1.0):  # The same line twice, as in a loop: one row, the worst
-        power_human(duration=duration + k)  # ty: ignore[invalid-argument-type]
-    asb.Atmosphere(altitude=altitude)
-    mass_wing_spar(span=span, mass_supported=np.sqrt(span - 10))  # NaN
+    # Models whose results the problem would use: declarations go with the arrays that they are of
+    # (One line, called twice: one row, the worst)
+    results = [power_human(duration=duration + k) for k in (0.0, 1.0)]  # ty: ignore[invalid-argument-type]
+    results.append(asb.Atmosphere(altitude=altitude).density())
+    results.append(mass_wing_spar(span=span, mass_supported=np.sqrt(span - 10)))  # NaN
     report = opti.initial().validity_report()  # At the initial guess, with no solve
 
     rows = [(r["model"], r["input"]) for r in report["domains"]]
@@ -73,8 +74,9 @@ def test_numbers_are_silent():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert mass_wing_spar(span=500, mass_supported=1) > 0  # Outside, but this did not warn before either
+    asb.declare_domain("model", {"x": (1.0, 2, 1)}, source="")  # With numbers, nothing is checked: it costs nothing
     with pytest.raises(ValueError, match="must be from a finite number to a larger one"):
-        asb.declare_domain("model", {"x": (1.0, 2, 1)}, source="")
+        asb.declare_domain("model", {"x": (asb.Opti().variable(init_guess=1.0), 2, 1)}, source="")
     assert str(asb.Opti().initial().validity_report()) == (
         "No model of this problem declared its domain."
     )
@@ -139,13 +141,19 @@ def test_neuralfoil_confidence():
     airfoil = asb.KulfanAirfoil("naca4412")
     opti = asb.Opti()
     alpha = opti.variable(init_guess=[2.0, 25.0])
-    airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5, mach=0.1)
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5, mach=0.1)
     [row] = opti.initial().validity_report()["neuralfoil"]
     expected = airfoil.get_aero_from_neuralfoil(alpha_deg=onp.array([2.0, 25.0]), Re=2e5, mach=0.1)
     i = int(onp.argmin(expected["analysis_confidence"]))
     assert row["confidence"] == pytest.approx(expected["analysis_confidence"][i], rel=1e-6)
     assert (row["airfoil"], row["alpha_deg"], row["Re"], row["mach"]) == ("naca4412", [2, 25][i], 2e5, 0.1)
     assert row["location"].startswith("test_validity.py:")
+
+    # A plain `Airfoil`, by its own name: its normalized form has none
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5)
+    assert opti.initial().validity_report()["neuralfoil"][0]["airfoil"] == "naca2412"
 
     # In AeroBuildup, with the name of the airfoil of each strip
     sd7037 = asb.Airfoil("sd7037")
@@ -158,10 +166,25 @@ def test_neuralfoil_confidence():
     )
     opti = asb.Opti()
     alpha = opti.variable(init_guess=4.0)
-    asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()
+    aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()
     rows = opti.initial().validity_report()["neuralfoil"]
     assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
     assert 0 < rows[0]["confidence"] < 1
+
+
+def test_chained_build():
+    """A climb of 1000 Euler steps, each through `Atmosphere`: the report finds the declaration of every step."""
+    n = 1000
+    opti = asb.Opti()
+    rate = opti.variable(init_guess=1.0, n_vars=n)
+    h, heights = 0.0, []
+    for i in range(n):
+        heights.append(h)
+        h = h + 10 * rate[i] * asb.Atmosphere(altitude=h).density() / 1.225
+    opti.subject_to(h <= 5000)
+    [row] = opti.initial().validity_report()["domains"]  # One line: the step nearest to an end, -5 km, is the lowest
+    assert row["model"] == "Atmosphere"
+    assert row["value"] == pytest.approx(opti.initial()(heights[1]))  # (heights[0] is a number: no declaration)
 
 
 def test_tensors():

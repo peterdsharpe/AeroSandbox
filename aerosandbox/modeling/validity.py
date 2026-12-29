@@ -5,6 +5,7 @@ models that a solution uses outside of theirs.
 This fits nothing and changes no result: the solver sees nothing of it.
 """
 
+import contextvars
 import sys
 import weakref
 from dataclasses import dataclass
@@ -14,14 +15,8 @@ from typing import Any
 import numpy as _onp
 
 from aerosandbox.common import _is_own_module
-from aerosandbox.numpy._unsolved import Unsolved, _key
-from aerosandbox.optimization.opti import (
-    Opti,
-    OptiSol,
-    _format_table,
-    _Report,
-    get_opti,
-)
+from aerosandbox.numpy._unsolved import Node, Unsolved
+from aerosandbox.optimization.opti import OptiSol, _format_table, _Report
 
 
 @dataclass(eq=False)
@@ -30,7 +25,7 @@ class _Domain:
 
     model: str
     name: str
-    x: Any  # The input, as the model got it
+    x: Any  # The input, if it is a number; None if it is the unknown that the record is kept by
     lower: float
     upper: float
     source: str
@@ -47,9 +42,17 @@ class _Confidence:
     location: tuple[str, int]
 
 
-# The declarations of each problem, by what they are of: a model built again replaces its own
-_records: "weakref.WeakKeyDictionary[Opti, dict[tuple, _Domain | _Confidence]]" = (
+# The declarations, by the node of an unknown that they are of, so that they go with it: a model built again has new
+# ones. Only `validity_report()` finds which belong to its `Opti`, by one walk through the graph: a walk for each
+# declaration would make chained builds, such as of a trajectory, take a time quadratic in their steps. The values
+# refer to nothing that refers to their key (see `_declare_confidence()`).
+_records: "weakref.WeakKeyDictionary[Node, dict[tuple, _Domain | _Confidence]]" = (
     weakref.WeakKeyDictionary()
+)
+
+# The name of the airfoil that `Airfoil.get_aero_from_neuralfoil()` analyzes now, whose normalized form has none
+_airfoil_name: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_airfoil_name", default=None
 )
 
 
@@ -66,6 +69,11 @@ def _user_line() -> tuple[str, int]:
     ):
         frame = frame.f_back
     return frame.f_code.co_filename, frame.f_lineno
+
+
+def _called_by_user() -> bool:
+    """Return whether the caller of the function that asks was called from outside of AeroSandbox's own modules."""
+    return not _is_own_module(sys._getframe(2).f_globals.get("__name__", ""))
 
 
 def declare_domain(
@@ -104,42 +112,46 @@ def declare_domain(
     >>> round(sol.validity_report()["domains"][0]["distance"], 2)  # 1e6 is about one width of the range above 5e5
     1.0
     """
+    for x, _, _ in inputs.values():
+        if type(x) is Unsolved:
+            break
+    else:
+        return  # Numbers: nothing to do
     for name, (_, lower, upper) in inputs.items():
         if not -_onp.inf < lower < upper < _onp.inf:
             raise ValueError(
                 f"The range of {name!r} of {model!r} is from {lower} to {upper}, but it must be from a finite number to a "
                 "larger one."
             )
-    values = [x for x, _, _ in inputs.values()]
-    if not any(type(x) is Unsolved for x in values):
-        return
-    opti = get_opti(values)
-    if opti is None:
-        return
     location = _user_line()
-    records = _records.setdefault(opti, {})
+    first = x.node  # The first unknown, which also keeps the numbers
     for name, (x, lower, upper) in inputs.items():
-        records[(model, name, _key(x), location)] = _Domain(
-            model, name, x, float(lower), float(upper), source, location
+        is_unknown = type(x) is Unsolved
+        _records.setdefault(x.node if is_unknown else first, {})[(model, name, location)] = _Domain(
+            model, name, None if is_unknown else x, float(lower), float(upper), source, location
         )
 
 
 def _declare_confidence(
-    confidence: Any, airfoils: Any, operating_point: dict[str, Any]
+    confidence: Any, results: list, airfoil: Any, operating_point: dict[str, Any]
 ) -> None:
     """
-    For `OptiSol.validity_report()`: keep NeuralFoil's `analysis_confidence` of some airfoils in the problem of its
-    `Opti`, if any, with their names (one, or an array with one for each element) and the operating point.
+    For `OptiSol.validity_report()`: keep NeuralFoil's `analysis_confidence` of an airfoil (a `KulfanAirfoil`, or a
+    stack with a name for each element), and the operating point.
+
+    It is kept by NeuralFoil's other `results` (CL, CD, CM), which the problem uses, but which the confidence does not
+    depend on. (By the confidence itself, it would go if you keep only the forces.)
     """
     if type(confidence) is not Unsolved:
         return
-    opti = get_opti(confidence)
-    if opti is None:
-        return
+    names = getattr(airfoil, "_names", None)
+    if names is None:
+        names = _airfoil_name.get() or airfoil.name
     location = _user_line()
-    _records.setdefault(opti, {})[("NeuralFoil", _key(confidence), location)] = (
-        _Confidence(confidence, airfoils, operating_point, location)
-    )
+    record = _Confidence(confidence, names, operating_point, location)
+    for x in results:
+        if type(x) is Unsolved:
+            _records.setdefault(x.node, {})[("NeuralFoil", location)] = record
 
 
 # What evaluating at a point raises for an array that has no value there, such as of a variable declared after the solve
@@ -154,9 +166,35 @@ def _percent(x: float) -> str:
     return f"{100 * x:.3g}%"
 
 
+def _of_problem(sol: OptiSol) -> list[tuple[Node, _Domain | _Confidence]]:
+    """The declarations that depend on the variables or parameters of the problem of `sol`, found by one walk."""
+    inputs = {i.symbol.node for i in (*sol.opti._variables, *sol.opti._parameters)}
+    reaches: dict[Node, bool] = {}  # Whether a node depends on one of these
+    found, seen = [], set()
+    for key, records in list(_records.items()):
+        stack = [(key, False)]
+        while stack:  # Depth first, each node once: after its inputs
+            node, inputs_done = stack.pop()
+            if node in reaches:
+                continue
+            if node in inputs:
+                reaches[node] = True
+            elif inputs_done:
+                reaches[node] = any(reaches.get(i, False) for i in node.inputs)
+            else:
+                stack.append((node, True))
+                stack.extend((i, False) for i in node.inputs if i not in reaches)
+        if reaches[key]:
+            for record in records.values():
+                if id(record) not in seen:  # NeuralFoil's are kept by several nodes
+                    seen.add(id(record))
+                    found.append((key, record))
+    return found
+
+
 def validity_report(sol: OptiSol) -> _Report:
     """See `OptiSol.validity_report()`."""
-    records = list(_records.get(sol.opti, {}).values())
+    found = _of_problem(sol)
     point = OptiSol(sol.opti, sol.values)  # Numbers, without derivatives by tensors
 
     def values_of(arrays: list) -> list:
@@ -171,12 +209,13 @@ def validity_report(sol: OptiSol) -> _Report:
                     values.append(None)
             return values
 
-    domains = [r for r in records if isinstance(r, _Domain)]
-    confidences = [r for r in records if isinstance(r, _Confidence)]
+    domains = [(k, r) for k, r in found if isinstance(r, _Domain)]
+    confidences = [r for _, r in found if isinstance(r, _Confidence)]
 
     ### The ranges: how far outside each input is, in units of the width of its range, at its worst element
     rows: dict[tuple, dict[str, Any]] = {}
-    for r, value in zip(domains, values_of([r.x for r in domains])):
+    arrays = [Unsolved(k) if r.x is None else r.x for k, r in domains]
+    for (_, r), value in zip(domains, values_of(arrays)):
         if value is None:
             continue
         value = _onp.asarray(value, dtype=float)

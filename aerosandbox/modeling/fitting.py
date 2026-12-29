@@ -4,7 +4,7 @@ from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Sequence
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
-from aerosandbox.modeling.validity import declare_domain
+from aerosandbox.modeling.validity import _called_by_user, declare_domain
 import copy
 
 
@@ -400,7 +400,7 @@ class FittedModel(SurrogateModel):
 
     def __call__(self, x):
         super().__call__(x)
-        if np.is_symbolic(x):  # The box of the data is where it holds, for `OptiSol.validity_report()`
+        if _called_by_user() and np.is_symbolic(x):  # The box of the data, as in `InterpolatedModel`
             names, data = self._inputs_of_data()
             inputs = [x[name] for name in names] if isinstance(x, dict) else [x]
             ranges = [(_onp.min(d), _onp.max(d)) for d in data]
