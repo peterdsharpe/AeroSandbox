@@ -221,6 +221,74 @@ def test_no_fold_where_the_root_crosses_the_plane(library, request):
     assert float(slope) == pytest.approx(sum(differences) / 2, rel=1e-4)
 
 
+@pytest.mark.parametrize("library", ["torch", "jax", "Opti"])
+def test_box_of_three_wings_in_every_library(library, request):
+    """
+    A box wing drawn as three symmetric Wings, its height a tensor or a variable: NumPy's model, values and slope. Whether
+    a root lies on the plane of symmetry, and whether any chain of wings joins, is decided from the values in every
+    library. (Before, a root on the plane whose y was in an array of PyTorch, JAX or an `Opti` counted as off it: CL
+    -2.2%, Cl of the other sign, and the slopes of another model.)
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    af = asb.Airfoil("naca0010")
+
+    def CL(h):
+        points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 0, h]]
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=list(a), chord=1.0, airfoil=af), asb.WingXSec(xyz_le=list(b), chord=1.0, airfoil=af)])
+            for a, b in itertools.pairwise(points)
+        ]
+        return asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2),
+        ).run()["CL"]
+
+    step = 1e-5
+    expected, difference = CL(0.67), (CL(0.67 + step) - CL(0.67 - step)) / (2 * step)
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        h = torch.tensor(0.67, dtype=torch.float64, requires_grad=True)
+        value = CL(h)
+        (slope,) = torch.autograd.grad(value, h)
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        before = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        value, slope = CL(jax.numpy.asarray(0.67)), gradient_of(CL, jax.numpy.asarray(0.67))
+    else:
+        opti = asb.Opti()
+        h = opti.variable(init_guess=0.67)
+        value, slope = opti.initial()(CL(h)), opti.initial()(gradient_of(CL, h))
+    assert float(value) == pytest.approx(float(expected), rel=1e-12)
+    assert float(slope) == pytest.approx(difference, rel=1e-4)
+
+
+def test_winglet_past_vertical_where_the_root_crosses_the_plane():
+    """
+    A winglet past vertical, a symmetric Wing given from the main wing's tip, joins it by a reversed chain, weighted by
+    how far the main wing's root joins across the plane of symmetry (no gap): the same for a root at y = 0 and at 1e-9 m.
+    (Before, only a root at exactly y = 0 counted: Cl jumped by 1.2e-3 there, about its whole change over +-4% c.)
+    """
+    af = asb.Airfoil("naca0010")
+
+    def results(y0):
+        cant = np.radians(150)
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y0, 0], chord=1.0, airfoil=af), asb.WingXSec(xyz_le=[0, 4, 0], chord=1.0, airfoil=af)]),
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 4, 0], chord=1.0, airfoil=af), asb.WingXSec(xyz_le=[0.5, 4 + np.cos(cant), np.sin(cant)], chord=0.5, airfoil=af)]),
+        ]
+        return asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=3),
+        ).run()
+
+    on, off = results(0.0), results(1e-9)
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(off[key]) == pytest.approx(float(on[key]), rel=1e-6, abs=1e-9), key
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [

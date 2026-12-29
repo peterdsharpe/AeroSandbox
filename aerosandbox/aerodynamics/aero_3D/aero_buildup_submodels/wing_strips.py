@@ -423,8 +423,10 @@ class WingStrips:
         n = len(wings)
         one_sided = [not w.symmetric and p["has_two_halves"] is False for w, p in zip(wings, wing_properties)]
         # Symmetric wings whose root may lie away from the plane of symmetry (a winglet drawn as its own wing): such a
-        # root on another symmetric wing's tip makes both one wing (a chain), by the same weight as the wake's junction
-        rooted_off = [w.symmetric and not _root_on_plane(w, p) for w, p in zip(wings, wing_properties)]
+        # root on another symmetric wing's tip makes both one wing (a chain), by the same weight as the wake's junction.
+        # From the values, as in every library (a root on the plane whose y is a tensor or a variable is on it, too)
+        root_gaps = [_root_gap_weight(p) if w.symmetric else 0.0 for w, p in zip(wings, wing_properties)]
+        rooted_off = [w.symmetric and not _is_zero_here(g) for w, g in zip(wings, root_gaps)]
         chains_possible = any(rooted_off) and sum(1 for w in wings if w.symmetric) >= 2
         if sum(one_sided) < 2 and not chains_possible:
             return None
@@ -535,13 +537,13 @@ class WingStrips:
             if not (chains_possible and rooted_off[j]):
                 continue
             pj = wing_properties[j]
-            g, c = pj["root_gap"], pj["chords"][0]
-            gap = _smooth_step((g * np.abs(g) / (0.01 * c) ** 2 - 1) / 3)
+            gap, c = root_gaps[j], pj["chords"][0]
             for i in range(n):
                 if i == j or not wings[i].symmetric:
                     continue
-                # j's root on i's tip; or, if i's root is on the plane of symmetry, j's tip on i's tip (a symmetric wing that
-                # 5.0's rule gives from its tip, such as a winglet past vertical)
+                # j's root on i's tip; or, by how far i's root joins across the plane of symmetry (no gap), j's tip on i's
+                # tip (a symmetric wing that 5.0's rule gives from its tip, such as a winglet past vertical)
+                joined = 1 - root_gaps[i]
                 # The fold weight of the junction (`trefftz_wake._junction_fold`, on both sides)
                 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
 
@@ -550,7 +552,7 @@ class WingStrips:
                 end_j = pj["quarter_chords"][-1]
                 for w, reverse in (
                     (gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False),
-                    (0.0 if rooted_off[i] else _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True),
+                    (0.0 if _is_zero_here(joined) else joined * _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True),
                 ):
                     if _is_zero_here(w):
                         continue
@@ -563,7 +565,9 @@ class WingStrips:
                     chained[j] = chained[j] + w
                     links.append((i, j, w, reverse, folds[reverse]))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
-        if all(are_known_to_be_equal(t, 0.0) for t in total):
+        # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
+        # links meet at the fin from both ends) pair nothing, also where these weights are tensors or variables
+        if all(_is_zero_here(t) for t in total):
             return None
         if totals_only:
             return total, junctions
@@ -976,10 +980,13 @@ def _blend(weight, a, b):
     return weight * a + (1 - weight) * b
 
 
-def _root_on_plane(wing: Wing, p: dict) -> bool:
-    """Whether a symmetric wing's root is known to lie on the plane of symmetry (as `trefftz_wake._junctions` has it)."""
-    y_le, x_y = wing.xsecs[0].xyz_le[1], p["frames"][0][0, 1]
-    return np.is_number(y_le) and np.is_number(x_y) and y_le == 0 and abs(x_y) <= 0.04
+def _root_gap_weight(p: dict) -> Scalar:
+    """
+    How far a symmetric wing's root is an end, with a gap at the plane of symmetry, as `trefftz_wake._junctions` has it:
+    the C-infinity weight of its signed gap g (`_root_gap`), 0 up to 1% of its root chord, 1 from 2% on.
+    """
+    g, c = p["root_gap"], p["chords"][0]
+    return _smooth_step((g * np.abs(g) / (0.01 * c) ** 2 - 1) / 3)
 
 
 def _half(p: dict, from_last: bool) -> dict:
