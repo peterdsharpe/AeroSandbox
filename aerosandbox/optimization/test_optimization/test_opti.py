@@ -1137,6 +1137,29 @@ def test_solver_is_kept_between_solves(new_solvers):
     assert opti.solve(verbose=False)(x) == pytest.approx(7)
 
 
+@pytest.mark.parametrize("settings", [{}, {"auto_scale": True, "callback": lambda i: None}])
+def test_what_depends_on_parameters_alone_is_computed_once_for_each_solve(new_solvers, settings):
+    """The solver gets it as more parameters, computed from each solve's own, also with `auto_scale` and a callback."""
+    opti = asb.Opti()
+    p = opti.parameter(1.0)
+    x = opti.variable(init_guess=3.0)
+    opti.subject_to(x >= np.sin(p) * np.cosh(p))
+    opti.minimize(x**2 + np.exp(p) * x)
+    for value in (0.5, 2.0):  # It follows the parameter, and so do the sensitivities.
+        h = onp.sin(value) * onp.cosh(value)
+        sol = opti.solve({p: value}, verbose=False, **settings)
+        assert sol(x) == pytest.approx(h)
+        slope = onp.cos(value) * onp.cosh(value) + onp.sin(value) * onp.sinh(value)
+        assert sol.sensitivity(p) == pytest.approx((2 * h + onp.exp(value)) * slope + onp.exp(value) * h)
+    assert len(new_solvers) == 1
+    engine = opti._engine
+    assert isinstance(engine, _casadi_engine.CasadiEngine)
+    for name in ("nlp_f", "nlp_g"):
+        function = engine._solver.get_function(name)
+        steps = {function.instruction_id(k) for k in range(function.n_instructions())}
+        assert not steps & {cas.OP_SIN, cas.OP_COSH, cas.OP_EXP}
+
+
 @pytest.mark.parametrize("initialize_duals", [False, True])
 def test_warm_start(initialize_duals):
     """Starting from a solution should save iterations, and more so if IPOPT starts from its dual variables, too."""
@@ -1457,6 +1480,88 @@ def test_solve_sweep_with_options():
     assert n_continued[0] == n[0] and n_continued[2] < n[2]
 
 
+def test_solve_sweep_continues_with_the_duals():
+    """Each solve of a sweep with continuation starts from the variables and the duals of the one before."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(5))
+    p = opti.parameter(1)
+    opti.subject_to([np.sum(x) >= p, x >= 0.1 * p, x[0] <= 2 * x[1]])
+    opti.minimize(np.sum(x**2 * np.arange(1, 6)))
+    values = np.linspace(1, 2, 8)
+    sols = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
+    warm = [sol.stats()["iter_count"] for sol in sols]
+    assert opti.initial()(x) == pytest.approx(sols[-1](x), abs=1e-12)  # Afterwards, the last solution, as in 4.x
+    # A warm start of one's own goes to each run
+    given = opti.solve_sweep({p: values}, verbose=False, solve_kwargs={"warm_start": sols[0]})
+    assert [sol(opti.f) for sol in given] == pytest.approx([sol(opti.f) for sol in sols], rel=1e-7)
+
+    primal = []  # From the variables alone, as before
+    opti.set_initial(x, np.ones(5))
+    for value in values:
+        sol = opti.solve({p: value}, verbose=False)
+        opti.set_initial_from_sol(sol)
+        primal.append(sol.stats()["iter_count"])
+        # (Where `x[0] <= 2 * x[1]` is only just active, the solutions differ by up to the square root of the tolerance.)
+        assert sol(opti.f) == pytest.approx(sols[len(primal) - 1](opti.f), rel=1e-7)
+    assert warm[0] == primal[0]
+    assert sum(warm[1:]) < 0.7 * sum(primal[1:])
+
+
+def two_basins_sweep():
+    """
+    Minima near x = -2 and 2, of which the one at -2 is better for p > 0. From the guess 0.3, the solver goes towards
+    the worse one for p < 4.7, where the slope at the guess points that way.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.3, scale=1)
+    p = opti.parameter(1)
+    opti.minimize((x**2 - 4) ** 2 + p * x)
+    return opti, x, p
+
+
+def test_solve_sweep_solves_again_from_a_better_neighbor(capsys):
+    """A run that ends in a worse optimum than a neighbor's design gives there is solved again from that design."""
+    opti, x, p = two_basins_sweep()
+    values = np.array([8, 6, 3, 2, 1])
+    alone = opti.solve_sweep({p: values}, verbose=False)  # As by default
+    assert [sol(x) > 0 for sol in alone] == [False, False, True, True, True]
+
+    sols = opti.solve_sweep({p: values}, check_neighbors=True)
+    assert all(sol(x) < 0 for sol in sols)
+    assert [sol(opti.f) for sol in sols] == pytest.approx([sol(opti.f) for sol in alone][:2] + [
+        min(f) for f in [[(y**2 - 4) ** 2 + v * y for y in onp.linspace(-3, 0, 30001)] for v in (3, 2, 1)]
+    ], abs=1e-6)
+    # Each from the one before it, which is better there
+    assert [sol.stats().get("resolved_from") for sol in sols] == [None, None, (1,), (2,), (3,)]
+    output = capsys.readouterr().out
+    assert "Run 3/5 again, from run 2" in output
+    assert "Solved 3 runs again from a neighbor's design" in output
+    assert opti.initial()(x) == 0.3
+
+
+def test_solve_sweep_takes_only_feasible_designs_of_neighbors(capsys):
+    """A neighbor's design that scores better but breaks this run's requirement says nothing: no run is solved again."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0, scale=1)
+    p = opti.parameter(1)
+    opti.subject_to(x <= p)
+    opti.minimize(-x + 0.1 * x**2)
+    sols = opti.solve_sweep({p: np.array([1, 2, 3])}, check_neighbors=True)
+    assert [sol(x) for sol in sols] == pytest.approx([1, 2, 3], abs=1e-6)
+    assert "again" not in capsys.readouterr().out
+
+
+def test_solve_sweep_solves_a_failed_run_again_from_a_neighbor():
+    """For p = 14, the model is NaN at the initial guess, so the solve fails there, but not from the neighbor's design."""
+    opti, x, p = two_basins_sweep()
+    opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
+    alone = opti.solve_sweep({p: np.array([8, 14])}, verbose=False)
+    assert alone[0](x) < 0 and alone[1] is None
+    sols = opti.solve_sweep({p: np.array([8, 14])}, verbose=False, check_neighbors=True)
+    assert sols[0](x) == pytest.approx(alone[0](x))
+    assert sols[1].stats()["resolved_from"] == (0,) and sols[1](x) < -2
+
+
 def test_solve_sweep_without_numpy_warnings():
     """
     IPOPT may try points where a constraint is infinite, also in a solve that succeeds. This gave the
@@ -1524,7 +1629,7 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
         )
 
 
-@pytest.mark.parametrize("where", ["solver", "callback", "black box"])
+@pytest.mark.parametrize("where", ["solver", "callback", "black box", "black box of the parameter alone"])
 def test_ctrl_c_stops_a_sweep(where):
     """With Ctrl-C, Python raises a `KeyboardInterrupt`. It must not count as one failed run of many."""
     opti = asb.Opti()
@@ -1536,6 +1641,10 @@ def test_ctrl_c_stops_a_sweep(where):
         f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(
             x[0]
         )
+        is_solving.append(True)
+    if where == "black box of the parameter alone":  # Computed once per solve, outside IPOPT
+        is_solving = []
+        f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(p)
         is_solving.append(True)
     opti.minimize(f)
     # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
@@ -1558,6 +1667,36 @@ def test_ctrl_c_stops_a_sweep(where):
     finally:
         timer.cancel()
         signal.signal(signal.SIGINT, handler)
+
+
+def test_error_of_a_black_box_of_the_parameters_alone(capfd):
+    """
+    It is computed once per solve, outside IPOPT. If it fails, the solve fails as with a black box of the variables, with
+    the same status, `return_last`'s point, failed starts, and the error printed.
+    """
+    results = []
+    for of_parameter in (False, True):
+        opti = asb.Opti()
+        p = opti.parameter(1.0)
+        x = opti.variable(init_guess=1.0)
+        is_solving = []
+
+        def box(y):
+            if is_solving:
+                raise ValueError("The box failed.")
+            return y
+
+        opti.minimize((x - 2) ** 2 + asb.black_box(box)(p if of_parameter else x))
+        is_solving.append(True)
+        with pytest.raises(RuntimeError) as error:
+            opti.solve(verbose=False)
+        assert (getattr(opti._engine, "_parametric", None) is not None) == of_parameter
+        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        with pytest.raises(RuntimeError) as failed:
+            opti.solve_multistart(n_starts=2, verbose=False)
+        assert "The box failed." in capfd.readouterr().err
+        results.append((type(error.value), str(error.value), sol.stats()["return_status"], sol(x), str(failed.value)))
+    assert results[0] == results[1]
 
 
 def test_ctrl_c_while_reading_the_solution(monkeypatch):
