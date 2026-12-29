@@ -101,3 +101,5 @@ jobs:
           uv pip install torch==2.16.0 jax==0.12.2 jaxlib==0.12.2 ml-dtypes==0.7.0
       - name: Check the types
         run: uvx ty@1.5.0 check --python .venv/bin/python
+      - name: Find names defined twice, as when two merged branches each add a method of one name and the later one wins
+        run: uvx ruff@0.17.8 check --select F811 aerosandbox
