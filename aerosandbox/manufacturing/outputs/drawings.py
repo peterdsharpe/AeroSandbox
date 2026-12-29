@@ -479,15 +479,15 @@ class Sheet:
         if color is None and not hatch and edge is None:
             return None
         lw = self.lw("thin") if lw is None else lw
-        with matplotlib.rc_context({"hatch.linewidth": self.lw("fine")}):
-            patch = mpatches.Polygon(onp.asarray(polygon, dtype=float), closed=True, fc=color or "none",
-                                     ec=edge or "none", lw=lw if edge is not None else 0.0, zorder=zorder)
-            self.ax.add_patch(_exact(patch))
-            if hatch:  # Its own patch, the hatch in the edge color, which Matplotlib draws hatches in
-                shade = _shade(color)
-                over = mpatches.Polygon(onp.asarray(polygon, dtype=float), closed=True, fc="none", ec=shade, lw=0.0,
-                                        hatch=hatch, zorder=zorder + 0.001)
-                self.ax.add_patch(_exact(over))
+        polygon = onp.asarray(polygon, dtype=float)
+        patch = mpatches.Polygon(polygon, closed=True, fc=color or "none", ec=edge or "none",
+                                 lw=lw if edge is not None else 0.0, zorder=zorder)
+        self.ax.add_patch(_exact(patch))
+        if hatch:  # Its own patch, the hatch in the edge color, which Matplotlib draws hatches in
+            with matplotlib.rc_context({"hatch.linewidth": self.lw("fine")}):  # Read on making it (before 3.10: `_rc()`)
+                over = mpatches.Polygon(polygon, closed=True, fc="none", ec=_shade(color), lw=0.0, hatch=hatch,
+                                        zorder=zorder + 0.001)
+            self.ax.add_patch(_exact(over))
         return patch
 
     def _arrowhead(self, tip: onp.ndarray, direction: onp.ndarray) -> None:
@@ -830,17 +830,62 @@ def _sampled(polyline: Any, step: float = 0.4) -> onp.ndarray:
     return onp.concatenate(pieces) if pieces else polyline
 
 
-def _silhouette(faces: list[onp.ndarray]) -> list[onp.ndarray]:
-    """The outline of what polygons (n, 2) [mm] cover together: the rings of their union."""
+def _covered(triangles: onp.ndarray, polygons: Sequence[onp.ndarray] = ()) -> list[tuple[onp.ndarray, bool]]:
+    """
+    What triangles (n, 3, 2) and simple polygons (m, 2) [mm] cover together, as the rings of their union, each with
+    whether it is a hole. Triangles seen edge on are left out.
+    """
     import shapely
 
-    polygons = [shapely.Polygon(f).buffer(0) for f in faces if len(f) >= 3]
-    area = shapely.union_all([p for p in polygons if p.area > 1e-9])
+    d1, d2 = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    seen = onp.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) > 1e-9
+    pieces = list(shapely.polygons(triangles[seen]))
+    pieces += [shapely.make_valid(shapely.Polygon(p)) for p in polygons if len(p) >= 3]
+    area = shapely.union_all(pieces)
     rings = []
     for piece in getattr(area, "geoms", [area]):
         if piece.geom_type == "Polygon" and not piece.is_empty:
-            rings += [onp.asarray(piece.exterior.coords), *[onp.asarray(r.coords) for r in piece.interiors]]
+            rings.append((onp.asarray(piece.exterior.coords), False))
+            rings += [(onp.asarray(r.coords), True) for r in piece.interiors]
     return rings
+
+
+def _bands(points: onp.ndarray, view: View) -> list[onp.ndarray]:
+    """
+    Polygons [mm] that cover what a loft between closed sections (point, xsec, xyz) covers in a view: its end sections,
+    and between each two sections, each run of quads that face one way (the other way's cover the same, but where a
+    line of sight leaves through an end), as one band.
+    """
+    p = view(points)  # (point, xsec, 2)
+    n = p.shape[0]
+    a, b = p, onp.roll(p, -1, axis=0)
+    d1, d2 = b[:, 1:] - a[:, :-1], a[:, 1:] - b[:, :-1]  # The diagonals of each quad
+    area = d1[..., 0] * d2[..., 1] - d1[..., 1] * d2[..., 0]
+    bands = [p[:, 0], p[:, -1]]
+    for i in range(p.shape[1] - 1):
+        front = area[:, i] > 0
+        if front.all() or not front.any():  # A band all round, between its sections: the outer one covers it
+            bands += [p[:, i], p[:, i + 1]]
+            continue
+        start = int(onp.argmin(front))  # A quad that is not in a run, to start after
+        j = 0
+        while j < n:
+            k = (start + j) % n
+            if not front[k]:
+                j += 1
+                continue
+            run = []
+            while j < n and front[(start + j) % n]:
+                run.append((start + j) % n)
+                j += 1
+            ring = run + [(run[-1] + 1) % n]
+            bands.append(onp.concatenate([p[ring, i], p[ring[::-1], i + 1]]))
+    return bands
+
+
+def _silhouette(polygons: list[onp.ndarray]) -> list[onp.ndarray]:
+    """The outline of what polygons (n, 2) [mm] cover together: the rings of their union."""
+    return [ring for ring, _ in _covered(onp.zeros((0, 3, 2)), polygons)]
 
 
 def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin], fills: Sequence[str | None],
@@ -859,7 +904,8 @@ def _draw_parts(sheet: Sheet, view: View, skins: list[_Skin], fills: Sequence[st
     drawn = [_outline(points, view, ends) for points, ends in skins]
     body = list(bodies) if len(bodies) == len(skins) else list(range(len(skins)))
     nearest = {body[k]: k for k in order}  # The last of each body in the order
-    outlines = {b: _silhouette([f for k in range(len(skins)) if body[k] == b for f in drawn[k][0]]) for b in nearest}
+    outlines = {b: _silhouette([band for k in range(len(skins)) if body[k] == b for band in _bands(skins[k][0], view)])
+                for b in nearest}
     points: list[onp.ndarray] = []
     for rank, k in enumerate(order):
         faces, segments = drawn[k]
@@ -1340,20 +1386,17 @@ def _faces(volume: "Volume") -> list[onp.ndarray]:
 
 
 def _footprint(volume: "Volume", view: View) -> list[tuple[onp.ndarray, bool]]:
-    """A part's area as seen in a view: the union of its mesh's triangles, as projected; its rings [mm], and if holes."""
-    import shapely
-
-    points, faces = volume.mesh()
-    triangles = view(onp.asarray(points, dtype=float))[onp.asarray(faces, dtype=int)]  # (n, 3, 2) [mm]
-    d1, d2 = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
-    seen = onp.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) > 1e-9  # Not edge on
-    area = shapely.union_all(shapely.polygons(triangles[seen]))
-    rings = []
-    for piece in getattr(area, "geoms", [area]):
-        if piece.geom_type == "Polygon" and not piece.is_empty:
-            rings.append((onp.asarray(piece.exterior.coords), False))
-            rings += [(onp.asarray(r.coords), True) for r in piece.interiors]
-    return rings
+    """
+    A part's area as seen in a view, as the rings [mm] of `_covered()`: of a flat part, its two faces and the sides
+    between them; of another, its mesh's triangles.
+    """
+    faces = [view(face) for face in _faces(volume)]
+    if faces:  # Its outline's faces (closed rings), and each side between them as two triangles
+        a, b = faces[0], faces[1]
+        sides = onp.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1)
+        return _covered(onp.concatenate([sides[:, [0, 1, 2]], sides[:, [0, 2, 3]]]), faces)
+    points, triangles = volume.mesh()
+    return _covered(view(onp.asarray(points, dtype=float))[onp.asarray(triangles, dtype=int)])
 
 
 def _fill_rings(sheet: Sheet, rings: list[tuple[onp.ndarray, bool]], color: str | None, zorder: float,
