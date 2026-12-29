@@ -6,5 +6,5 @@ Each dynamics engine is given within the context of a Python class. These dynami
 
 * Point mass
 * 3 DoF (i.e., 2D)
-* 6 DoF (i.e., 3D). These models use Euler angles for the attitude (`rigid_3D/body_euler.py`).
+* 6 DoF (i.e., 3D). These models give the attitude by Euler angles (`rigid_3D/body_euler.py`) or by a quaternion, which has no singularity at a pitch of ±90° (`rigid_3D/body_quaternion.py`).
 

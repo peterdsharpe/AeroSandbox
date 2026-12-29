@@ -15,17 +15,30 @@ POINT_MASSES_3D = [
     asb.DynamicsPointMass3DCartesian,
     asb.DynamicsPointMass3DSpeedGammaTrack,
 ]
-CLASSES_3D = [*POINT_MASSES_3D, asb.DynamicsRigidBody3DBodyEuler]
+RIGID_BODIES_3D = [
+    asb.DynamicsRigidBody3DBodyEuler,
+    asb.DynamicsRigidBody3DBodyQuaternion,
+]
+CLASSES_3D = [*POINT_MASSES_3D, *RIGID_BODIES_3D]
+
+
+def from_euler_angles(dynamics_class):
+    """The constructor of a class that takes Euler angles, `phi`, `theta`, and `psi`."""
+    if dynamics_class is asb.DynamicsRigidBody3DBodyQuaternion:
+        return dynamics_class.from_euler_angles
+    return dynamics_class
 
 
 def make_dyn(dynamics_class, speed, gamma=0, track=0, mass=1, **kwargs):
     """Make a dynamics instance of any class that flies in a given direction, with the nose of a body along it."""
     velocity = Rotation.from_euler("ZY", [track, gamma]).apply([speed, 0, 0])
-    states = dynamics_class(mass_props=asb.MassProperties(mass=1)).state
+    states = [*dynamics_class(mass_props=asb.MassProperties(mass=1)).state]
+    if "q0" in states:
+        states += ["theta", "psi"]
     values = dict(zip(["u_e", "v_e", "w_e"], velocity))
     values |= dict(speed=speed, gamma=gamma, track=track)
     values |= dict(u_b=speed, theta=gamma, psi=track)
-    return dynamics_class(
+    return from_euler_angles(dynamics_class)(
         mass_props=asb.MassProperties(mass=mass, Ixx=1, Iyy=1, Izz=1),
         **{k: v for k, v in values.items() if k in states},
         **kwargs,
@@ -41,7 +54,7 @@ def test_convert_axes(dynamics_class):
     """
     V, alpha, beta = 30.0, np.array([10, -35.0]), np.array([-20, 5.0])
     roll, pitch, yaw = np.array([[0.5, -2], [0.3, -1], [-0.7, 2.5]])
-    is_rigid = dynamics_class is asb.DynamicsRigidBody3DBodyEuler
+    is_rigid = dynamics_class in RIGID_BODIES_3D
     rates = dict(p=0, q=0, r=0)
     if is_rigid:
         rates = dict(p=0.1, q=0.2, r=0.3)
@@ -61,9 +74,13 @@ def test_convert_axes(dynamics_class):
     else:
         states = dict(speed=V, gamma=pitch, track=yaw)
         states |= dict(alpha_deg=alpha, beta_deg=beta, bank=roll)
-    dyn = dynamics_class(
+    dyn = from_euler_angles(dynamics_class)(
         asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1), z_e=-500, **states
     )
+    if is_rigid:
+        assert np.array([dyn.phi, dyn.theta, dyn.psi]) == pytest.approx(
+            np.array([roll, pitch, yaw])
+        )
 
     ### The operating point, which the aerodynamics use
     op_point = dyn.op_point
@@ -154,7 +171,7 @@ def test_climbing_turn(dynamics_class):
     turn_rate = g * np.tan(bank) / V
     time = np.linspace(0, 1.5 * np.pi / turn_rate, 7)
 
-    if dynamics_class is asb.DynamicsRigidBody3DBodyEuler:
+    if dynamics_class in RIGID_BODIES_3D:
         # The rates are the components of the turn rate, which is about the vertical axis, in body axes. With equal
         # moments of inertia, such a rotation needs no moment.
         kwargs = dict(
@@ -202,7 +219,8 @@ def get_inertia_in_body_axes(mass_props):
     return rotation @ mass_props.inertia_tensor @ rotation
 
 
-def test_momentum_of_a_tumbling_body():
+@pytest.mark.parametrize("dynamics_class", RIGID_BODIES_3D)
+def test_momentum_of_a_tumbling_body(dynamics_class):
     """
     Newton's and Euler's laws, in the inertial axes: the momentum changes with the force, and the angular momentum with
     the moment. Here, for a body that tumbles, with all products of inertia and with spinning rotors. Without a force and
@@ -216,7 +234,7 @@ def test_momentum_of_a_tumbling_body():
     time = np.linspace(0, 2, 9)
 
     def simulate(force, moment):
-        dyn = asb.DynamicsRigidBody3DBodyEuler(
+        dyn = from_euler_angles(dynamics_class)(
             mass_props,
             **dict(x_e=1, y_e=2, z_e=3, u_b=4, v_b=-3, w_b=2),
             **dict(phi=0.4, theta=0.3, psi=-0.6, p=0.8, q=-0.5, r=1.1),
@@ -257,6 +275,228 @@ def test_momentum_of_a_tumbling_body():
         )
         if np.all(force == 0):
             assert dyn.kinetic_energy == pytest.approx(dyn.kinetic_energy[0])
+        if dynamics_class is asb.DynamicsRigidBody3DBodyQuaternion:
+            norm = dyn.q0**2 + dyn.q1**2 + dyn.q2**2 + dyn.q3**2
+            assert norm == pytest.approx(1, abs=1e-7)
+
+
+def get_body_axes_in_earth_axes(dyn):
+    """The rotation matrix from body axes to Earth axes, of shape (n, 3, 3): its columns are the body axes."""
+    axes = [
+        np.stack(dyn.convert_axes(*axis, "body", "earth"), axis=-1)
+        for axis in np.eye(3)
+    ]
+    return np.stack(axes, axis=-1)
+
+
+def test_quaternion_follows_the_euler_angles():
+    """
+    Away from a pitch of ±90°, a body with a quaternion flies as one with Euler angles, to the rounding of the
+    integration: with forces in wind and Earth axes, and moments from the Euler angles that it computes.
+    """
+    mass_props = asb.MassProperties(
+        mass=2, Ixx=1.0, Iyy=2.0, Izz=2.5, Ixy=-0.2, Iyz=0.3, Ixz=0.4
+    )
+    time = np.linspace(0, 3, 31)
+    initial = dict(x_e=1.0, y_e=2.0, z_e=-30.0, u_b=20.0, v_b=-1.0, w_b=2.0)
+    initial |= dict(phi=0.4, theta=0.3, psi=-0.6, p=0.5, q=-0.3, r=0.2)
+
+    def add_forces(dyn):
+        dyn.add_gravity_force()
+        lift = 0.05 * dyn.speed**2 * np.radians(dyn.alpha_deg + 5)
+        dyn.add_force(Fx=-0.002 * dyn.speed**2, Fz=-lift, axes="wind")
+        dyn.add_moment(-dyn.phi - dyn.p, -dyn.theta - dyn.q, -dyn.r, axes="body")
+
+    euler = asb.DynamicsRigidBody3DBodyEuler(mass_props, **initial)
+    quaternion = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+        mass_props, **initial
+    )
+    euler, quaternion = [dyn.simulate(time, add_forces) for dyn in (euler, quaternion)]
+
+    assert np.max(np.abs(euler.theta)) < 1  # Away from the singularity
+    assert np.ptp(euler.phi) > 0.3 and np.ptp(euler.psi) > 0.3
+    for name in [*euler.state, *euler.control_variables]:
+        assert getattr(quaternion, name) == pytest.approx(
+            getattr(euler, name), rel=1e-6, abs=1e-6
+        ), name
+
+
+def test_quaternion_tumbles_through_the_vertical():
+    """
+    A body of equal moments of inertia keeps its angular velocity, and turns about a fixed axis: R(t) = R(0) exp(t [w]x).
+    Here, its nose passes straight up at t = 2 s, and the quaternion follows the exact rotation through it. Straight up,
+    the rates of the Euler angles are 0 / 0, and those of `DynamicsRigidBody3DBodyEuler` turn the body the wrong way.
+    """
+    mass_props = asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1)
+    rates = dict(p=0.2, q=1.0, r=0.5)
+    time = np.linspace(0, 4, 41)
+    up = Rotation.from_euler("Y", np.pi / 2).as_matrix()
+    turn = Rotation.from_rotvec(onp.outer(time - 2, list(rates.values()))).as_matrix()
+    exact = up @ turn
+
+    flight = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
+        exact[0], mass_props, **rates
+    ).simulate(time, lambda dyn: None)
+    assert get_body_axes_in_earth_axes(flight) == pytest.approx(exact, abs=1e-6)
+    assert flight.theta[20] == pytest.approx(np.pi / 2, abs=1e-6)
+
+    def rate_of_attitude(dyn, step=1e-6):
+        """dR/dt, by central differences along the derivatives of the states of the attitude."""
+        derivatives = dyn.state_derivatives()
+        names = [
+            k for k in dyn.state if k in ("q0", "q1", "q2", "q3", "phi", "theta", "psi")
+        ]
+        ahead, behind = [
+            dyn.get_new_instance_with_state(
+                {k: dyn.state[k] + sign * step * derivatives[k] for k in names}
+            )
+            for sign in (1, -1)
+        ]
+        return (
+            get_body_axes_in_earth_axes(ahead) - get_body_axes_in_earth_axes(behind)
+        ) / (2 * step)
+
+    p, q, r = rates.values()
+    expected = up @ onp.array([[0, -r, q], [r, 0, -p], [-q, p, 0]])  # R [w]x
+    quaternion = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+        mass_props, theta=np.pi / 2, **rates
+    )
+    euler = asb.DynamicsRigidBody3DBodyEuler(mass_props, theta=np.pi / 2, **rates)
+    assert rate_of_attitude(quaternion) == pytest.approx(expected, abs=1e-6)
+    assert np.max(np.abs(rate_of_attitude(euler) - expected)) > 0.1
+
+
+def test_quaternion_from_euler_angles_and_rotation_matrices():
+    """
+    Both constructors give SciPy's quaternion (or its negative, the same attitude), and the Euler angles back. Along a
+    trajectory, `from_rotation_matrix()` gives no jumps from q to -q, so that it is a good initial guess.
+    """
+    rng = onp.random.default_rng(0)
+    phi, psi = rng.uniform(-3, 3, (2, 50))
+    theta = rng.uniform(-1.5, 1.5, 50)
+    expected = Rotation.from_euler("ZYX", onp.stack([psi, theta, phi], axis=1))
+    expected = expected.as_quat()[:, [3, 0, 1, 2]].T  # Scalar last in SciPy
+    matrices = np.rotation_matrix_from_euler_angles(phi, theta, psi)
+
+    by_angles = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+        phi=phi, theta=theta, psi=psi
+    )
+    by_matrix = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(matrices)
+    for dyn in (by_angles, by_matrix):
+        quaternion = onp.array([dyn.q0, dyn.q1, dyn.q2, dyn.q3])
+        assert onp.abs(onp.sum(quaternion * expected, axis=0)) == pytest.approx(1)
+        assert onp.array([dyn.phi, dyn.theta, dyn.psi]) == pytest.approx(
+            onp.array([phi, theta, psi])
+        )
+        assert get_body_axes_in_earth_axes(dyn) == pytest.approx(
+            onp.moveaxis(matrices, -1, 0)
+        )
+
+    for shape in [(3, 3, 2, 2), (3,)]:  # Only (3, 3) or (3, 3, N)
+        with pytest.raises(ValueError, match="shape"):
+            asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.ones(shape))
+
+    # Half turns about each axis, where q0 = 0
+    for i in range(3):
+        dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
+            2 * onp.outer(onp.eye(3)[i], onp.eye(3)[i]) - onp.eye(3)
+        )
+        assert [dyn.q0, dyn.q1, dyn.q2, dyn.q3] == pytest.approx(onp.eye(4)[i + 1])
+
+    # Two full turns in yaw: q goes on to -q, and back
+    psi = np.linspace(0, 4 * np.pi, 101)
+    by_angles = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(psi=psi)
+    by_matrix = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
+        np.rotation_matrix_from_euler_angles(0 * psi, 0 * psi, psi)
+    )
+    for name in ("q0", "q3"):
+        assert getattr(by_matrix, name) == pytest.approx(getattr(by_angles, name))
+    assert by_angles.q3 == pytest.approx(np.sin(psi / 2))
+
+
+def test_quaternion_flip_in_an_optimization():
+    """
+    Turn a body of unit inertias by half a turn in pitch, from rest to rest in T = 2 s, with the least integral of the
+    squared moment. It turns about its y-axis, by the angle pi (3 s^2 - 2 s^3) with s = t / T, which costs
+    12 pi^2 / T^3. On the way, it passes a pitch of 90°. Its end is given by three components of the quaternion, and
+    the guess says which way round it turns. `simulate()` flies the optimal moments to the same end.
+    """
+    n, duration = 41, 2.0
+    time = np.linspace(0, duration, n)
+    guess = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+        theta=np.linspace(0, np.pi, n)
+    )
+
+    opti = asb.Opti()
+    attitude = {
+        name: opti.variable(init_guess=getattr(guess, name) * onp.ones(n))
+        for name in ("q0", "q1", "q2", "q3")
+    }
+    dyn = asb.DynamicsRigidBody3DBodyQuaternion(
+        mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1),
+        **attitude,
+        p=opti.variable(init_guess=0, n_vars=n),
+        q=opti.variable(init_guess=np.pi / duration, n_vars=n),
+        r=opti.variable(init_guess=0, n_vars=n),
+    )
+    moments = {
+        name: opti.variable(init_guess=0, n_vars=n) for name in ("Mx", "My", "Mz")
+    }
+
+    def add_moments(dyn, Mx, My, Mz):
+        dyn.add_moment(Mx, My, Mz, axes="body")
+
+    add_moments(dyn, **moments)
+    dyn.constrain_derivatives(opti, time, which=[*attitude, "p", "q", "r"])
+    opti.subject_to([dyn.q0[0] == 1, dyn.q1[0] == 0, dyn.q2[0] == 0, dyn.q3[0] == 0])
+    opti.subject_to([dyn.q0[-1] == 0, dyn.q1[-1] == 0, dyn.q3[-1] == 0])
+    opti.subject_to([dyn.p[[0, -1]] == 0, dyn.q[[0, -1]] == 0, dyn.r[[0, -1]] == 0])
+    cost = sum(
+        np.sum(np.integrate_discrete_intervals(M**2, time)) for M in moments.values()
+    )
+    opti.minimize(cost)
+    sol = opti.solve(verbose=False)
+
+    flip = sol(dyn)
+    assert sol(cost) == pytest.approx(12 * np.pi**2 / duration**3, rel=0.01)
+    assert flip.q2[-1] == pytest.approx(1, abs=1e-3)  # Nose up, as the guess turns
+    assert np.max(flip.theta) == pytest.approx(np.pi / 2, abs=0.01)
+    assert np.abs(flip.p).max() < 1e-6 and np.abs(flip.r).max() < 1e-6
+
+    controls = {name: sol(M) for name, M in moments.items()}
+    simulated = flip.simulate(time, add_moments, controls)
+    assert get_body_axes_in_earth_axes(simulated[-1]) == pytest.approx(
+        onp.diag([-1, 1, -1]),
+        abs=5e-3,  # The error of the trapezoidal rule
+    )
+
+
+def test_quaternion_with_jax():
+    """
+    JAX compiles the equations of motion, with NumPy's values. The attitude is that of q / |q|, so its derivatives along
+    q are zero.
+    """
+    jax = pytest.importorskip("jax")
+    x0 = [10, 0.9, 0.3, 0.1, 0.2, 0.2, 0.1, -0.3]
+
+    def f(x):
+        dyn = asb.DynamicsRigidBody3DBodyQuaternion(
+            asb.MassProperties(mass=2, Ixx=1, Iyy=2, Izz=3),
+            **dict(zip(["u_b", "q0", "q1", "q2", "q3", "p", "q", "r"], x)),
+        )
+        dyn.add_gravity_force()
+        dyn.add_moment(1, 2, 3, axes="earth")
+        return [*dyn.state_derivatives().values(), dyn.phi, dyn.theta, dyn.psi]
+
+    with jax.enable_x64(True):
+        values = jax.jit(lambda x: jax.numpy.stack(f(x)))(jax.numpy.array(x0))
+        jacobian = jax.jacfwd(lambda x: jax.numpy.stack(f(x)))(jax.numpy.array(x0))
+    expected = [np.broadcast_to(v, ()) for v in f(onp.array(x0, dtype=float))]
+    assert onp.array(values) == pytest.approx(onp.array(expected, dtype=float))
+    along_q = onp.array(jacobian)[:, 1:5] @ onp.array(x0[1:5])
+    assert onp.delete(along_q, [6, 7, 8, 9]) == pytest.approx(
+        0, abs=1e-12
+    )  # All but dq/dt
 
 
 @pytest.mark.parametrize(
