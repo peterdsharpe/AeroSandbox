@@ -429,6 +429,150 @@ def test_constraint_scale():
         opti.subject_to(x >= 0, scale=0)
 
 
+def test_auto_scale_rocket_from_zero():
+    """
+    The rocket of the scaling guide from guesses of zero: without `auto_scale`, thrust has a scale of 1 N but reaches 1.6e7 N,
+    and the solve stops at an acceptable level, short of the optimum. `auto_scale` gives altitude, velocity and thrust units
+    from their constraints, and reaches it.
+    """
+    opti = asb.Opti()
+    n = 100
+    altitude, velocity, mass, thrust = [opti.variable(init_guess=guess, n_vars=n) for guess in (0, 0, 500e3, 0)]
+    dt = 100 / (n - 1)
+    opti.subject_to([
+        altitude[0] == 0, altitude[-1] == 100e3,
+        velocity[0] == 0, mass[0] == 500e3,
+        np.diff(altitude) == velocity[:-1] * dt,
+        np.diff(velocity) == (thrust[:-1] / mass[:-1] - 9.81) * dt,
+        np.diff(mass) == -thrust[:-1] / (300 * 9.81) * dt,
+        mass >= 0, thrust >= 0,
+    ])  # fmt: skip
+    opti.minimize(-mass[-1])
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol(mass[-1]) == pytest.approx(290_050, rel=1e-4)
+
+
+@pytest.mark.parametrize("seed, with_runway, drag", [(1, False, 78.54387995539936), (5, True, 303.07477147307276)])
+def test_auto_scale_wing_starts(seed, with_runway, drag):
+    """
+    Two starts of the wing tutorial (`tutorial/wing-optimization.ipynb`, each guess times a random factor in [0.5, 2]) that
+    dividing each constraint by its size alone lost (`Infeasible_Problem_Detected`): the weight equality, so divided, weighed
+    little against the objective, which IPOPT brought to a slope of 100. `auto_scale` shrinks the objective to slope 1.
+    """
+    factors = onp.exp(onp.random.default_rng(seed).uniform(onp.log(0.5), onp.log(2), 4))
+    density, viscosity, weight_without_wing = 1.23, 1.78e-5, 4940
+    opti = asb.Opti()
+    aspect_ratio, area, airspeed, weight = [
+        opti.variable(init_guess=guess * factor, log_transform=True, upper_bound=100 if i == 2 else None)
+        for i, (guess, factor) in enumerate(zip([10, 10, 50, 7000], factors))
+    ]
+    chord = (area / aspect_ratio) ** 0.5
+    pressure = 0.5 * density * airspeed**2
+    CL = weight / (pressure * area)
+    Re = density * airspeed * chord / viscosity
+    friction = 2.05 * 1.2 * 0.074 / Re**0.2 if with_runway else 2 * 1.328 / Re**0.5
+    drag_now = pressure * area * (friction + CL**2 / (np.pi * 0.95 * aspect_ratio))
+    spar = 8.71e-5 * 3.8 * aspect_ratio**1.5 / 0.12
+    opti.subject_to(CL <= 1.2)
+    opti.subject_to(weight == weight_without_wing + 45.24 * area + spar * (weight_without_wing * weight * area) ** 0.5)
+    if with_runway:
+        drag_now = drag_now + pressure * 0.031
+        opti.subject_to((2 * weight / (density * area * 1.5)) ** 0.5 <= 22)
+    opti.minimize(drag_now)
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol(drag_now) == pytest.approx(drag, rel=1e-6)
+
+
+@pytest.mark.parametrize("guess", [0, 1e-12])
+def test_auto_scale_flat_equality(guess):
+    """
+    `x**2 - 4 == 0` is flat at x = 1e-12: by its slope alone, its size was 2e-12, and the solve failed. An equality's size is
+    at least its value at the start, 4, which it must change to its limit.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=guess, scale=1)
+    opti.subject_to(x**2 - 4 == 0)
+    opti.minimize((x - 3) ** 2)
+    assert opti.solve(verbose=False, auto_scale=True)(x) == pytest.approx(2)
+
+
+def test_auto_scale_row_without_slope():
+    """
+    From a = b = 0, `a * b == 1e3` has no slope: nothing says the size of its changes, so it stays as written. (Divided by its
+    limit, the solve failed.)
+    """
+    opti = asb.Opti()
+    a, b = opti.variable(), opti.variable()
+    opti.subject_to([a * b == 1e3, b >= 0])
+    opti.minimize(a**2 + b**2)
+    assert opti.solve(verbose=False, auto_scale=True)([a, b]) == pytest.approx([1e3**0.5] * 2)
+
+
+def _problem_of_many_sizes(by_hand=False):
+    """
+    Constraints of sizes 4e-6 to 5e6, one with a `scale`, an equality, a log-transformed variable and a free one; or, `by_hand`,
+    with the scales that `auto_scale` gives them.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, n_vars=3)
+    y = opti.variable(init_guess=2, log_transform=True)
+    z = opti.variable(scale=1e3 if by_hand else None)  # Free: no scale, a guess of 0
+    p = opti.parameter(1e3)
+    duals = [
+        opti.subject_to(1e6 * (x[0] + x[1]) <= 5e6, scale=5e6 if by_hand else None),
+        opti.subject_to(1e-6 * x[2] <= 4e-6, scale=4e-6 if by_hand else None),
+        opti.subject_to(y * x[0] == 6, scale=6 if by_hand else 10),
+        opti.subject_to(z >= p, scale=1e3 if by_hand else None),
+    ]
+    opti.minimize(np.sum((x - np.array([3, 4, 5])) ** 2) + (y - 2) ** 2 + z**2 / 1e6)
+    return opti, [x, y, z], duals, p
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"exact_hessian": False}, {"detect_simple_bounds": True}, {"behavior_on_failure": "return_best"}],
+)
+def test_auto_scale_keeps_your_units(settings):
+    """
+    With `auto_scale`, the optimum, the dual variables and what a callback sees are those of the problem scaled by hand, in
+    your units, also with approximated second derivatives, simple bounds, and "return_best". (Without either, the solve
+    meets `1e-6 * x[2] <= 4e-6` only to 1e-8, at x[2] = 4.01.) A warm start from the solution takes no step.
+    """
+    opti, variables, duals, _ = _problem_of_many_sizes(by_hand=True)
+    expected = opti.solve(verbose=False)([*variables, *duals])
+    opti, variables, duals, _ = _problem_of_many_sizes()
+    seen = []
+    sol = opti.solve(verbose=False, auto_scale=True, callback=lambda i: seen.append(opti.debug(variables[2])), **settings)
+    assert sol.stats()["success"]
+    for a, b in zip(sol([*variables, *duals]), expected):
+        assert a == pytest.approx(b, rel=1e-6)
+    assert sol(duals[1]) == pytest.approx(2e6, rel=1e-6)  # -d(f) / d(limit), with x[2] = limit / 1e-6
+    assert seen[-1] == pytest.approx(sol(variables[2]))
+    again = opti.solve(verbose=False, auto_scale=True, warm_start=sol, **settings)
+    assert again.stats()["iter_count"] <= 2
+    assert again(variables[2]) == pytest.approx(1e3, rel=1e-8)
+
+
+def test_auto_scale_solves_again_without_building(tmp_path):
+    """
+    The sizes are parameters of the solve: with other parameter values, it doesn't build the problem again. A checkpoint is
+    in your units.
+    """
+    opti, variables, _, p = _problem_of_many_sizes()
+    opti.solve(verbose=False, auto_scale=True)
+    engine = opti._engine
+    sol = opti.solve({p: 1e5}, verbose=False, auto_scale=True)
+    assert opti._engine is engine
+    assert sol(variables[2]) == pytest.approx(1e5)
+    path = tmp_path / "checkpoint.npz"
+    sol = opti.solve(verbose=False, auto_scale=True, checkpoint=path)
+    saved = onp.load(path)
+    [name] = [name for name in saved["variables"] if name.startswith("z")]
+    assert saved[name] == pytest.approx(1e3)
+
+
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda x: (c for c in x)])
 def test_constraints_in_any_container(container):
     """Those from a generator used to be dropped without a message."""

@@ -8,8 +8,8 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import _find_overdetermined_part
 
 
-def get_problems(opti) -> list[tuple[str, str]]:
-    return [(p["kind"], p["message"]) for p in opti.check()["problems"]]
+def get_problems(opti, **settings) -> list[tuple[str, str]]:
+    return [(p["kind"], p["message"]) for p in opti.check(**settings)["problems"]]
 
 
 def make_brachistochrone(cartesian: bool) -> asb.Opti:
@@ -126,7 +126,10 @@ def test_check_not_finite(function, init_guess, what):
             opti.subject_to(function(culprit) >= 0)
             opti.minimize(np.sum(fine**2 + culprit))
 
-        (kind, message), (kind_unused, message_unused) = get_problems(opti)
+        is_second = "second" in what  # Only if asked for: it differentiates the whole Jacobian again
+        if is_second:
+            assert [kind for kind, _ in get_problems(opti)] == ["no effect"]
+        (kind, message), (kind_unused, message_unused) = get_problems(opti, second_derivatives=is_second)
         assert kind == "not finite"
         assert what in message
         assert "`culprit` (element 1 of 3, test_opti_check.py:" in message
@@ -199,6 +202,33 @@ def test_check_ranks_scales():
     assert scales["constraints"][2]["name"] == "the objective"
     assert scales["constraints"][-1]["name"].startswith("`w ** 2 <= 1`")
     assert "constraints  1e-03  `0.001 * x <= 1`" in str(opti.check())
+
+
+def test_check_shows_what_auto_scale_does():
+    """
+    The constraints whose sizes are furthest from 1, the widest first, and the units of free variables. Of `1e-9 * x**2 <=
+    1e-9`, the size is its limit, larger than its slope of 5e-10; thrust, free, takes its unit from its bound. Divided by its
+    size, the first one holds: x is 1, where without it the solve stopped at 3.3, as in the scaling guide.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    thrust = opti.variable()
+    spare = opti.variable()  # Nothing gives it a unit: only the objective has it
+    opti.subject_to([1e-9 * x**2 <= 1e-9, thrust >= 5e5, x <= 10])
+    opti.minimize(-x + thrust / 1e6 + spare**2)
+    report = opti.check()
+    sizes = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["constraints"]]
+    assert sizes == [
+        ("`1e-09 * x ** 2 <= 1e-09`", pytest.approx(1e-9)),
+        ("`thrust >= 500000.0`", pytest.approx(5e5)),
+        ("`x <= 10`", pytest.approx(10)),
+    ]
+    units = [(entry["name"].split(" (")[0], entry["size"]) for entry in report["auto_scale"]["variables"]]
+    assert units == [("`thrust`", pytest.approx(5e5)), ("`spare`", 1)]
+    assert "no scale  `spare`" in str(report)
+    assert "auto_scale=True" in str(report)
+    sol = opti.solve(verbose=False, auto_scale=True)
+    assert sol([x, thrust, spare]) == pytest.approx([1, 5e5, 0])
 
 
 def test_check_finds_nothing_in_good_problems():
