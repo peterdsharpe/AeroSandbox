@@ -1,5 +1,7 @@
 """Tests the velocities that horseshoe vortices and point sources induce: the base of all vortex methods here."""
 
+import math
+
 import casadi as cas
 import pytest
 
@@ -267,6 +269,32 @@ def test_solid_core_is_smooth():
     for q in (0.0, 1.0, 1.01):
         derivatives = cas.Function("g", [x], [cas.gradient(_get_solid_core_factor(x, 1.0), x)])
         assert float(derivatives(q)) == 0
+
+
+@pytest.mark.parametrize("leg", [(0, 0, 0), (0, 4.5e-4, 0)])
+def test_second_derivatives_near_a_bound_core_in_single_precision(leg):
+    """
+    In single precision, with a core about the bound leg, the second derivatives by the point and the leg's ends are
+    finite: for a leg that is a point (as a wing's bridge across a gap of zero at its root), and for a leg 0.45 mm long
+    seen from 1 m, whose squared length |a|^2 - 2 a.b + |b|^2 cancelled to 0, in place of which 1e-18 made them NaN.
+    """
+    torch = pytest.importorskip("torch")
+
+    def get_velocity(q):
+        components = [q[i : i + 1] for i in range(9)]
+        return torch.cat(
+            calculate_induced_velocity_horseshoe(
+                *components, vortex_core_radius=1e-8, bound_solid_core_radius=0.04
+            )
+        )
+
+    angle = 2 * math.pi * 22 / 40
+    direction = (math.cos(angle), 0.3 * math.sin(angle), math.sin(angle))
+    distance = math.sqrt(sum(c * c for c in direction))
+    q = torch.tensor([*(c / distance for c in direction), 0, 0, 0, *leg], dtype=torch.float32)
+    hessian = torch.func.hessian(get_velocity)(q)
+    assert hessian.dtype == torch.float32
+    assert torch.isfinite(hessian).all()
 
 
 def test_velocity_on_a_vortex_is_finite():

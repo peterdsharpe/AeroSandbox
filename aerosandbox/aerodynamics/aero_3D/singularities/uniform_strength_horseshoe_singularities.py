@@ -530,10 +530,15 @@ def calculate_induced_velocity_horseshoe(
     if bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
-        a_dot_leg = norm_a**2 - a_dot_b
-        leg_squared = a_dot_leg + norm_b**2 - a_dot_b
-        # The leg can be a point. A smaller number would give infinite derivatives in single precision
-        t = np.clip(a_dot_leg / (leg_squared + 1e-18), 0, 1)
+        # From the leg itself, its squared length cancels nothing. |a|^2 - 2 a.b + |b|^2 cancels to noise, 0 or below,
+        # where the leg is shorter than sqrt(eps) times the distance to it: 3e-4 in single precision, as a short strip
+        # seen from the other end of a wing.
+        leg_x, leg_y, leg_z = a_x - b_x, a_y - b_y, a_z - b_z
+        a_dot_leg = a_x * leg_x + a_y * leg_y + a_z * leg_z
+        leg_squared = leg_x**2 + leg_y**2 + leg_z**2
+        # The leg can be a point, as a wing's bridge across a gap of zero at its root: there, any t is right. A tiny
+        # number in place of its squared length made second derivatives NaN in single precision (1 / tiny^3).
+        t = np.clip(a_dot_leg / np.where(leg_squared > 0, leg_squared, 1), 0, 1)
         term1 = _times_solid_core_factor(
             term1,
             np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
