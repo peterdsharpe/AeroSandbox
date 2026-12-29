@@ -3572,7 +3572,7 @@ class Opti:
 
         * Values and derivatives that are NaN or infinite at the initial guess, with the
           constraint and the variables that they come from, and the step where they start,
-          such as "`np.sqrt` (wing.py:12), of a negative number". It also looks for NaN and
+          such as "`np.sqrt`, of a negative number". It also looks for NaN and
           infinite values where the solver has to go: where all equality constraints on a
           single variable hold, such as `opti.subject_to(speed[0] == 0)`.
 
@@ -3591,11 +3591,14 @@ class Opti:
 
         * Steps that kink or jump where the variables move them: `np.abs()`, `np.maximum()`,
           `np.where()` on a comparison of variables, `np.floor()`, `np.interp()`, and the
-          functions written with them, such as `np.clip()` and `np.sort()`, by the line that
-          calls them. A `np.where()` whose two branches meet with the same value and slope,
-          such as `np.where(x < 0, (x + 1) ** 2, 2 * x + 1)`, is smooth, and passes: it is
-          tested where its switch is, near the initial guess. The library's own known kinks
-          are listed apart, once, and are not problems.
+          functions written with them, such as `np.clip()` and `np.sort()`. Each is named by
+          the constraint (or the objective) that it is in, with that one's line: building a
+          problem records no lines of its steps, so that it costs nothing more. A `np.where()`
+          whose two branches meet with the same value and slope, such as
+          `np.where(x < 0, (x + 1) ** 2, 2 * x + 1)`, passes, and so does a smooth function
+          such as `np.softmax()`: they are tested where the switch is, near the initial guess.
+          Only those shown smooth pass: one that cannot be tested is listed as such. The
+          library's own known kinks are listed apart, once, and are not problems.
 
         All of these are certain, but for the derivatives at the initial guess. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled. For the scaling, it lists the variables and constraints
@@ -3980,9 +3983,16 @@ class Opti:
 
         ### Look for steps that kink or jump: the user's, and the library's known ones apart
         tolerance = cast(float, (self._engine_settings or {}).get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default))
+        def describe_output(k: int) -> str:
+            if k == 0:
+                return "the objective"
+            description, location = self._describe_constraint(problem.constraints[k - 1])
+            return f"`{description}` ({location})"
+
         kinks, known_kinks, nearest = _graph_check.report_switches(
-            self._evaluators, outputs, problem.variables, _get_engine(), initial.values, None if at is None else at.values, tolerance
-        )
+            self._evaluators, outputs, describe_output, problem.variables, _get_engine(), initial.values,
+            None if at is None else at.values, tolerance,
+        )  # fmt: skip
         if kinks:
             add_problem(
                 "kink",

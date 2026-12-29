@@ -314,8 +314,7 @@ def test_check_names_where_a_nan_starts(function, init_guess, name, why):
     ((kind, message),) = get_problems(opti)
     assert kind == "not finite"
     start = message.index("It starts at `np.")
-    assert message[start:].startswith(f"It starts at `np.{name}` (test_opti_check.py:")
-    assert f"), {why}" in message
+    assert message[start:].startswith(f"It starts at `np.{name}`, {why}")
     assert "`span` (test_opti_check.py:" in message
 
 
@@ -327,7 +326,7 @@ def test_check_names_a_kink_at_the_optimum():
     sol = opti.solve(verbose=False)
     ((kind, message),) = get_problems(opti)
     assert kind == "kink"
-    assert "`np.where` (test_opti_check.py:" in message
+    assert "`np.where` in the objective, a kink" in message
     report = opti.check(at=sol)
     [nearest] = report["switches"]
     assert nearest["is_on"] and nearest["kind"] == "kink" and nearest["distance"] <= 1e-8
@@ -336,18 +335,21 @@ def test_check_names_a_kink_at_the_optimum():
     ### Of `np.maximum()` and `np.clip()`, by the user's lines; the point need not be a solution
     opti = asb.Opti()
     y = opti.variable(init_guess=np.array([0.5, 3.0]))
-    opti.minimize(np.sum(np.maximum(y, 2 - y)) + np.sum(np.clip(y, 0, 1) ** 2))
+    opti.minimize(np.sum(np.maximum(y, 3 - y)) + np.sum(np.clip(y, 0, 1) ** 2))
     ((kind, message),) = get_problems(opti)
-    assert "`np.maximum` (test_opti_check.py:" in message and "`np.clip` (test_opti_check.py:" in message
-    names = [entry["name"].split(" (")[0] for entry in opti.check(at=opti.initial())["switches"]]
-    assert names == ["`np.clip`", "`np.maximum`"]  # 0.5 from 1, then 0.5 from 1, in the units of y (1)
+    assert "`np.maximum` in the objective, a kink" in message and "`np.clip` in the objective, a kink" in message
+    names = [entry["name"].split(" in ")[0] for entry in opti.check(at=opti.initial())["switches"]]
+    assert names == ["`np.clip`", "`np.maximum`"]  # 0.5 from 0 and 1, then 2 from 1.5, in units of y
 
 
 def test_check_passes_a_smooth_where():
-    """Both branches have the value 1 and the slope 2 at the switch; the library's own `np.where()`s are not listed."""
+    """
+    Both branches have the value 1 and the slope 2 at the switch. `np.logaddexp()` and `np.softmax()`, smooth, are tested
+    as a whole, though steps in them kink.
+    """
     opti = asb.Opti()
     x = opti.variable(init_guess=3)
-    opti.minimize(np.where(x < 0, (x + 1) ** 2, 2 * x + 1) + np.logaddexp(x, 0))
+    opti.minimize(np.where(x < 0, (x + 1) ** 2, 2 * x + 1) + np.logaddexp(x, 0) + np.softmax(x, 2 * x, softness=1))
     sol = opti.solve(verbose=False)
     report = opti.check(at=sol)
     assert report["problems"] == [] and report["switches"] == [] and report["known_kinks"] == []
@@ -361,8 +363,7 @@ def test_check_lists_known_kinks_of_the_library_apart():
     opti.minimize((fraction_between(x, 0.0, 1.0) - 0.5) ** 2)
     report = opti.check()
     assert report["problems"] == []
-    assert report["known_kinks"] and all("in `fraction_between()` (common.py:" in k for k in report["known_kinks"])
-    assert all(", from test_opti_check.py:" in k for k in report["known_kinks"])
+    assert report["known_kinks"] == ["`fraction_between()`, first in the objective"]
     assert "known kinks" in str(report)
 
 
@@ -391,6 +392,19 @@ def test_check_finds_repeated_and_implied_constraints():
     assert implied[1].startswith("`other <= 5` (") and "`other - 1 <= 3` (" in implied[1]
     opti.solve(verbose=False)  # Reported, but kept
 
+    ### Offsets outside a factor, and a variable with a scale, whose bound is a product, too
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2, lower_bound=1)
+    y = opti.variable(init_guess=5, scale=10, lower_bound=1)
+    z = opti.variable(init_guess=1)
+    opti.subject_to([2 * x + 1 >= 3.5, y + 1 >= 5, z == 1.5, 2 * z + 3 == 6, 3 * (z + 1) == 7.5, -z + 1 == -0.5])
+    opti.minimize(x + y + z**2)
+    problems = dict(get_problems(opti))
+    assert set(problems) == {"overdetermined", "repeated"}  # (Four equations for z)
+    message = problems["repeated"]
+    assert "conflict" not in message
+    assert all(f"`{c}` (" in message for c in ("2 * z + 3 == 6", "3 * (z + 1) == 7.5", "-z + 1 == -0.5"))
+
 
 def test_check_finds_dependent_equality_constraints():
     """At the guess (1, 1), the derivatives of the circle's constraint are twice those of the line's."""
@@ -416,4 +430,24 @@ def test_check_names_a_black_box_where_a_nan_starts():
     b = opti.variable(init_guess=1.0)
     opti.minimize(np.sum(block(np.stack([a, b]))) + a**2)
     ((kind, message),) = get_problems(opti)
-    assert kind == "not finite" and "It starts at `black box` (test_opti_check.py:" in message
+    assert kind == "not finite" and "It starts at `black box`, from finite inputs" in message
+
+
+def test_check_names_wheres_that_it_cannot_test():
+    """Only a where shown smooth passes: one whose switch has no slope at the guess, and one on two comparisons."""
+    for where in (lambda x: np.where(x**2 > 1, 3 * x, x), lambda x: np.where((x > 0) & (x < 1), x, 2 * x)):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0)
+        opti.minimize(where(x) + x**2)
+        ((kind, message),) = get_problems(opti)
+        assert kind == "kink" and "`np.where` in the objective, not tested" in message
+
+
+def test_check_gives_no_distance_without_a_slope():
+    """`np.round()` holds its inner `np.floor(up / 2)` still: the nearest switch is that of `np.floor(x + 0.5)`, at 0.5."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.3, scale=1)
+    opti.minimize(np.round(x) + x**2)
+    [nearest] = opti.check(at=opti.initial())["switches"]
+    assert nearest["name"] == "`np.round` in the objective" and nearest["kind"] == "jump"
+    assert nearest["distance"] == pytest.approx(0.2) and not nearest["is_on"]

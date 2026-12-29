@@ -143,7 +143,7 @@ opti.maximize(airspeed * sine)  # rate of climb, m/s
 print(opti.check())
 ```
 
-The check names the step where the invalid number starts: `np.arcsin` in `np.arcsind()`, called from the line of `climb_angle`. In a long model, many steps can lie between the variable and the constraint: to see why that one fails, evaluate the steps before it at the initial guess, with `opti.initial()`:
+The check names the step where the invalid number starts: `np.arcsin`, of a number beyond -1 or 1, in the constraint on `climb_angle`. In a long model, many steps can lie between the variable and the constraint: to see why that one fails, evaluate the steps before it at the initial guess, with `opti.initial()`:
 
 ```{python}
 steps = {"drag": drag, "sine": sine, "climb_angle": climb_angle}
@@ -160,7 +160,7 @@ The sine is larger than 1, so there is no such angle. The physical reason: at 18
 - **More equations than variables.**
 - **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower_bound=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
 - **Equality constraints whose derivatives depend on those of others** at the initial guess, to machine precision: the same trouble, but maybe only there.
-- **Steps that kink or jump,** such as `np.maximum()`, by your lines. See [Kinks](kinks-and-smoothing.qmd#sec-find-kinks).
+- **Steps that kink or jump,** such as `np.maximum()`, by the constraint that each is in. See [Kinks](kinks-and-smoothing.qmd#sec-find-kinks).
 
 It removes nothing. Here, the area of a wing is set twice:
 

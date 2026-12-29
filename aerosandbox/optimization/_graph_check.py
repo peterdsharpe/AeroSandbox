@@ -1,13 +1,12 @@
 """
 What `Opti.check()` finds by walking the recorded graph of a problem: where a NaN or an infinity starts, the steps that
 can kink or jump, and constraints that repeat others or that others imply. The numbers come from the engine, as in
-`check()`; the source lines from `_unsolved.sources`, which keeps them only for these steps.
+`check()`. Nothing is kept while a problem is built, but the results of the functions that `_unsolved.mark()` notes: a
+step is named by the constraint (or the objective) that it is in, with that one's line.
 """
 
-import dataclasses
 import functools
 import operator
-import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
@@ -15,12 +14,12 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _dispatch, _unsolved
-from aerosandbox.numpy._unsolved import Node, Source, Unsolved
+from aerosandbox.numpy._unsolved import Node, Unsolved
 
 _COMPARISONS = {onp.less, onp.less_equal, onp.greater, onp.greater_equal}
 _LOGICAL = {onp.logical_and, onp.logical_or, onp.logical_not, onp.logical_xor, onp.bitwise_and, onp.bitwise_or}
 _LOGICAL |= {onp.bitwise_xor, onp.invert}
-_JUMPS = {onp.floor, onp.ceil, onp.sign, onp.mod, onp.fmod, onp.floor_divide}
+
 
 def _name(fn) -> str:
     """The name of a step's function, as a user writes it, such as "np.maximum"."""
@@ -30,25 +29,6 @@ def _name(fn) -> str:
     if isinstance(fn, _unsolved.Operation):
         return name.replace("_", " ")
     return f"np.{ {'absolute': 'abs', 'amax': 'max', 'amin': 'min'}.get(name, name) }"
-
-
-def _short(file: str, line: int) -> str:
-    return f"{os.path.basename(file)}:{line}"
-
-
-def describe_source(fn, source: Source | None) -> str:
-    """Describe a step and where it is, such as "`np.maximum` (wing.py:41)", or, in AeroSandbox, with the user's line."""
-    name = _name(source.within if source is not None and source.within is not None else fn)
-    if source is None:
-        return f"`{name}`"
-    if not source.is_library or isinstance(fn, _unsolved.Operation):  # (The line of an `Operation` is where it is used)
-        return f"`{name}` ({_short(source.user_file, source.user_line)})"
-    where = _short(source.file, source.line)
-    return f"`{name}` in `{source.function}()` ({where}), from {_short(source.user_file, source.user_line)}"
-
-
-def _is_known(fn, source: Source) -> bool:
-    return _unsolved.is_known(fn, source.file, source.function, source.within)
 
 
 ##### Where a NaN or an infinity starts
@@ -139,7 +119,7 @@ def describe_origins(outputs: list, values: dict) -> str:
     done = dict(values)
     _unsolved.evaluate([Unsolved(n) for n in origins], done, keep=True)
     first = origins[0]
-    text = f"It starts at {describe_source(first.fn, _unsolved.sources.get(first))}, {_why(first, done)}"
+    text = f"It starts at `{_name(first.fn)}`, {_why(first, done)}"
     if len(origins) > 1:
         text += f" (and {len(origins) - 1} more {'step' if len(origins) == 2 else 'steps'})"
     return text
@@ -153,31 +133,43 @@ class Switch:
     """
     A step that can kink or jump where a variable moves it: where the switch function `switch` changes its sign (for
     "jump"s of `np.floor()` and the like, where it crosses an integer, and for `np.interp()`, where it is zero for any of
-    its columns). For `np.where()`, `comparison` is the one in its condition that switches it.
+    its columns).
+
+    It is tested where it switches if it is a `np.where()` (on `comparison`), or in a function that `_unsolved.mark()`
+    noted (`unit`, whose result `output` is a function of `input_nodes`, flattened as `inputs`). For a where on its own,
+    `inputs` are its two choices (swapped by `logical_not` if `is_negated`); in a function, `sides` are what the step
+    gives on its two sides, such as `a` and `b` for `np.maximum(a, b)`.
     """
 
     node: Node
-    source: Source
     kind: str  # "kink", "jump", or "where"
+    owner: int  # The first of the `outputs` of `find_switches()` that depends on it
     switch: Any = None  # A vector, or None if this cannot say how far it is (`np.max()` of an array)
-    comparison: Node | None = None
-    # For `np.where()`: the arrays that its result is a function of, which `check()` differentiates by the variables, and
-    # that result: that of the function of NumPy that it is in, such as `np.logaddexp()`, or None for its own two choices
-    # (`inputs`, swapped by `logical_not` if `is_negated`). Without `inputs`, its condition joins several comparisons.
-    inputs: list = field(default_factory=list)
-    input_nodes: list = field(default_factory=list)  # Of the function that it is in, whose `np.ravel()` are `inputs`
-    output: Node | None = None
-    is_negated: bool = False
     rule: str = "sign"  # "sign", "integer" (the nearest integer), or "columns" (the closest of the last axis)
     columns: int = 1
+    comparison: Node | None = None
+    inputs: list = field(default_factory=list)
+    input_nodes: list = field(default_factory=list)
+    output: Node | None = None
+    sides: tuple = ()
+    is_negated: bool = False
+    unit: str | None = None
+    is_known: bool = False
     rows: list = field(default_factory=list)  # Where `switch` and the `inputs` are among the engine's rows
 
     @property
-    def is_known(self) -> bool:
-        return self.source.is_library and _is_known(self.node.fn, self.source)
+    def is_tested(self) -> bool:
+        return bool(self.inputs) and (self.kind == "where" or self.output is not None)
 
-    def describe(self) -> str:
-        return describe_source(self.node.fn, self.source)
+    def name(self) -> str:
+        return f"`{self.unit or _name(self.node.fn)}`"
+
+    def signature(self) -> tuple:
+        """What tells two steps of one formula apart (such as one line that many calls run), to test it once."""
+        node = self.node
+        shapes = tuple(onp.shape(a.value) if type(a) is Node else onp.shape(a) for a in node.args)
+        kinds = tuple(getattr(a.fn, "__name__", None) if type(a) is Node else "number" for a in node.args)
+        return self.unit, getattr(node.fn, "__name__", None), shapes, kinds, self.output is not None
 
 
 def _array(x, shape=None):
@@ -185,13 +177,35 @@ def _array(x, shape=None):
     return x if shape is None else np.broadcast_to(x, shape)
 
 
+def _owners(outputs: list) -> dict:
+    """The first of the outputs that each step is in, by one walk over the graph."""
+    owner: dict = {}
+    for k, output in enumerate(outputs):
+        for node in _unsolved.in_order([output], is_done=owner.__contains__):
+            owner[node] = k
+    return owner
+
+
+def _units_of(order: list) -> dict:
+    """For each step in a function that `_unsolved.mark()` noted, the outermost such function: (result, name, inputs, known)."""
+    units, sizes = {}, {}
+    for output in order:
+        if output not in _unsolved.units:
+            continue
+        name, inputs, is_known = _unsolved.units[output]
+        stop = set(inputs)
+        inside = [n for n in _unsolved.in_order([output], is_done=stop.__contains__) if n not in stop]
+        for node in inside:
+            if len(inside) > sizes.get(node, 0):
+                units[node], sizes[node] = (output, name, inputs, is_known), len(inside)
+    return units
+
+
 def find_switches(outputs: list) -> list[Switch]:
-    """
-    Return the steps of `outputs` that can kink or jump where a variable moves them, in the order of the record. Those of
-    AeroSandbox itself only if known (see `_unsolved.KNOWN_KINKS`): it does not test them.
-    """
-    sources = _unsolved.sources
+    """Return the steps of `outputs` that can kink or jump where a variable moves them, in the order of the record."""
     order = _unsolved.in_order(outputs)
+    owner = _owners(outputs)
+    units = _units_of(order)
     booleans, values_of = set(), set()  # Comparisons of variables (and logical steps of them), and those used as values
     for node in order:
         fn = node.fn
@@ -213,37 +227,38 @@ def find_switches(outputs: list) -> list[Switch]:
 
     switches = []
     for node in order:
-        fn, source = node.fn, sources.get(node)
-        if source is None or not node.is_variable or fn not in _unsolved.SWITCHES:
-            continue
-        if source.is_library and not _is_known(fn, source):
+        fn = node.fn
+        if not node.is_variable or fn not in _unsolved.SWITCHES:
             continue
         shape = onp.shape(node.value)
-        add = functools.partial(_add, switches, node, source)
+        output, unit, unit_inputs, is_known = units.get(node, (None, None, (), False))
+        in_unit = {} if output is None or is_known else {
+            "output": output, "input_nodes": list(unit_inputs), "inputs": [np.ravel(Unsolved(i)) for i in unit_inputs]
+        }  # fmt: skip
+        add = functools.partial(_add, switches, node, owner.get(node, 0), unit=unit, is_known=is_known)
         if fn is onp.where:
             condition, a, b = node.args
             if type(condition) is Node and condition in booleans:
-                entry = _unsolved.composite_outputs.get(node)
-                output = None if entry is None else entry[0]()
                 for comparison in comparisons_in(condition):
-                    if output is not None and entry is not None:
-                        inputs = [np.ravel(Unsolved(i)) for i in entry[1]]
-                        add("where", difference(comparison, shape), comparison=comparison, inputs=inputs, output=output,
-                            input_nodes=list(entry[1]))
+                    if in_unit:
+                        add("where", difference(comparison, shape), comparison=comparison, **in_unit)
                     elif condition is comparison or (condition.fn in (onp.logical_not, onp.invert) and condition.args[0] is comparison):
-                        inputs = [np.ravel(_array(np.asarray(x) * 1.0 if type(x) is not Node else x, shape)) for x in (a, b)]
-                        add("where", difference(comparison, shape), comparison=comparison, inputs=inputs,
-                            is_negated=condition is not comparison)
+                        branches = [np.ravel(_array(np.asarray(x) * 1.0 if type(x) is not Node else x, shape)) for x in (a, b)]
+                        add("where", difference(comparison, shape), comparison=comparison, inputs=branches,
+                            is_negated=condition is not comparison)  # fmt: skip
                     else:
                         add("where", difference(comparison, shape), comparison=comparison)
         elif fn in _COMPARISONS:
             if node in values_of:
                 add("jump", difference(node, shape))
-        elif fn is onp.absolute or fn is onp.sign:
-            add("kink" if fn is onp.absolute else "jump", np.ravel(_array(node.args[0])))
+        elif fn is onp.absolute:
+            u = _array(node.args[0])
+            add("kink", np.ravel(u), sides=(u, -u) if in_unit else (), **in_unit)
+        elif fn is onp.sign:
+            add("jump", np.ravel(_array(node.args[0])))
         elif fn in (onp.maximum, onp.minimum, onp.fmax, onp.fmin):
-            a, b = node.args[:2]
-            add("kink", np.ravel(_array(_array(a) - _array(b), shape)))
+            a, b = (_array(x) for x in node.args[:2])
+            add("kink", np.ravel(_array(a - b, shape)), sides=(a, b) if in_unit else (), **in_unit)
         elif fn in (onp.floor, onp.ceil):
             add("jump", np.ravel(_array(node.args[0])), rule="integer")
         elif fn in (onp.mod, onp.fmod, onp.floor_divide):
@@ -251,15 +266,17 @@ def find_switches(outputs: list) -> list[Switch]:
             add("jump", np.ravel(_array(_array(a) / _array(b), shape)), rule="integer")
         elif fn is _unsolved._interp_plain:
             x, xp = (_array(i) for i in node.args[:2])
-            n = onp.size(_unsolved.value_of(xp))
-            add("kink", np.ravel(np.expand_dims(x, -1) - np.reshape(xp, (1,) * np.ndim(x) + (-1,))), rule="columns", columns=n)
+            if _unsolved.is_unsolved([x, xp]) and any(type(i) is Unsolved and i.node.is_variable for i in (x, xp)):
+                n = onp.size(_unsolved.value_of(xp))
+                add("kink", np.ravel(np.expand_dims(x, -1) - np.reshape(xp, (1,) * np.ndim(x) + (-1,))), rule="columns",
+                    columns=n)  # fmt: skip
         else:  # `np.max()` and `np.min()` of an array
             add("kink")
     return switches
 
 
-def _add(switches: list, node: Node, source: Source, kind: str, switch: Any = None, **kwargs) -> None:
-    switches.append(Switch(node, source, kind, switch, **kwargs))
+def _add(switches: list, node: Node, owner: int, kind: str, switch: Any = None, **kwargs) -> None:
+    switches.append(Switch(node, kind, owner, switch, **kwargs))
 
 
 def _rows_of(switches: list[Switch]) -> list:
@@ -277,7 +294,7 @@ def _rows_of(switches: list[Switch]) -> list:
 
 @dataclass(eq=False)
 class _Evaluator:
-    """The values of the rows of all switches and their derivatives by the variables, at any point."""
+    """The values of the rows of some switches and their derivatives by the variables, at any point."""
 
     rows_at: Callable
     entry_rows: onp.ndarray
@@ -313,7 +330,10 @@ def make_evaluator(switches: list[Switch], variables: list, engine) -> _Evaluato
 
 
 def _distances(s: Switch, numbers: onp.ndarray, jacobian) -> onp.ndarray:
-    """How far the point is from each element's switch, in the solver's units (to first order), by element."""
+    """
+    How far the point is from each element's switch, in the solver's units (to first order), by element. Infinite where
+    the switch function's slope is zero, since no variable moves the point onto it (or off it) there.
+    """
     if s.switch is None:
         return onp.full(1, onp.nan)
     rows = s.rows[0]
@@ -322,7 +342,7 @@ def _distances(s: Switch, numbers: onp.ndarray, jacobian) -> onp.ndarray:
         values = values - onp.round(values)
     slopes = onp.sqrt(onp.asarray(jacobian[rows].multiply(jacobian[rows]).sum(axis=1))).ravel()
     with onp.errstate(divide="ignore", invalid="ignore"):
-        distances = onp.where(values == 0, 0.0, onp.abs(values) / slopes)
+        distances = onp.where(slopes == 0, onp.inf, onp.abs(values) / slopes)
     if s.rule == "columns":
         distances = onp.min(onp.reshape(distances, (-1, s.columns)), axis=-1)
     return distances
@@ -330,14 +350,14 @@ def _distances(s: Switch, numbers: onp.ndarray, jacobian) -> onp.ndarray:
 
 def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, tolerance: float, engine) -> str | None:
     """
-    How the two sides of a `np.where()` meet where its switch is, near this element's point: "smooth" with the same value
-    and slope, else "kink" or "jump"; None if it cannot reach the switch, or if its condition joins several comparisons.
-    Newton steps along the switch function's gradient move there, as long as each at least halves it. There, it compares
-    the where's two choices, or the result of the function of NumPy that it is in (such as `np.logaddexp()`) with this
-    element of the comparison True and False, by their values and exact derivatives by the variables. They agree if they
-    differ by at most the solver's tolerance, relative to their sizes.
+    How the two sides of a step meet where its switch is, near this element's point: "smooth" with the same value and
+    slope, else "kink" or "jump"; None if it cannot be tested (see `Switch`), or cannot reach the switch. Newton steps
+    along the switch function's gradient move there, as long as each at least halves it. There, it compares the where's
+    two choices, or the result of the function that the step is in (such as `np.logaddexp()` or `np.softmax()`) with this
+    element on either side, by their values and exact derivatives by the variables. They agree if they differ by at most
+    the solver's tolerance, relative to their sizes.
     """
-    if not s.inputs:
+    if not s.is_tested:
         return None
     row = s.rows[0][element]
     best = None
@@ -363,22 +383,28 @@ def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, toler
     else:  # The result of the function that it is in, by its inputs, times their derivatives by the variables
         from scipy import sparse
 
-        comparison = s.comparison
-        assert comparison is not None
         rows = onp.concatenate(s.rows[1:])
         nodes = s.input_nodes
-        shapes = [onp.shape(n.value) for n in nodes]
         parts = onp.split(numbers[rows], onp.cumsum([onp.size(x.node.value) for x in s.inputs])[:-1])
-        known = {n: onp.reshape(p, shape) for n, p, shape in zip(nodes, parts, shapes)}
-        [now] = _unsolved.evaluate([Unsolved(comparison)], known)
-        shape = onp.shape(comparison.value)
-        place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(shape), onp.shape(s.node.value)).ravel()[element]
+        known = {n: onp.reshape(p, onp.shape(n.value)) for n, p in zip(nodes, parts)}
         stand_ins = [_unsolved.make_input(known[n], "input") for n in nodes]
+        given = dict(zip(nodes, stand_ins))
+        shape = onp.shape(s.node.value)
+        is_element = onp.zeros(shape, bool)
+        is_element.flat[element] = True
         results = []
-        for side in (True, False):
-            forced = onp.array(now, dtype=bool).reshape(shape).copy()
-            forced.flat[place] = side
-            [result] = _unsolved.evaluate([Unsolved(s.output)], {**dict(zip(nodes, stand_ins)), comparison: forced})
+        for side in (0, 1):
+            if s.comparison is not None:  # This element of the comparison True, and then False
+                comparison = s.comparison
+                [now] = _unsolved.evaluate([Unsolved(comparison)], known)
+                place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(onp.shape(now)), shape).ravel()[element]
+                forced = onp.array(now, dtype=bool).copy()
+                forced.flat[place] = side == 0
+                replaced = {comparison: forced.reshape(onp.shape(now))}
+            else:  # This element of the step as on one side, such as `a` or `b` for `np.maximum(a, b)`
+                this, own = _unsolved.evaluate([_array(s.sides[side], shape), Unsolved(s.node)], dict(given))
+                replaced = {s.node: np.where(is_element, this, own)}
+            [result] = _unsolved.evaluate([Unsolved(s.output)], {**given, **replaced})
             results.append(np.ravel(result * 1.0))
         local_rows, local_columns, at = engine.jacobian_at(np.concatenate(results), stand_ins)
         side_values, entries = at({x.node: known[n] for x, n in zip(stand_ins, nodes)})
@@ -401,24 +427,6 @@ def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, toler
     return "smooth"
 
 
-def _join_by_line(
-    s: Switch, values: dict, variables: list, tolerance: float, engine, cache: dict, element: int | None = None
-) -> str | None:
-    """
-    `_join_of()` for a `np.where()`, once for each line of code (as `cache` keeps it): at the element nearest to its
-    switch, by the values at the initial guess, unless `element` is given. Only this where's rows are evaluated.
-    """
-    name = s.describe()
-    if name not in cache:
-        own = dataclasses.replace(s, rows=[])
-        evaluator = make_evaluator([own], variables, engine) if s.inputs else None
-        if evaluator is not None and element is None:
-            distance, element = judge([own], evaluator, values)[own]
-            evaluator = evaluator if onp.isfinite(distance) else None
-        cache[name] = None if evaluator is None else _join_of(own, int(element or 0), values, evaluator, tolerance, engine)
-    return cache[name]
-
-
 def judge(switches: list[Switch], evaluator: _Evaluator, values: dict) -> dict[Switch, tuple[float, int]]:
     """Return how far the point is from each switch, and from which element (by `_distances()`; NaN if it cannot say)."""
     numbers, jacobian = evaluator(values)
@@ -431,57 +439,91 @@ def judge(switches: list[Switch], evaluator: _Evaluator, values: dict) -> dict[S
     return judged
 
 
+def _join_once(
+    s: Switch, values: dict, variables: list, tolerance: float, engine, cache: dict, element: int | None = None
+) -> str | None:
+    """
+    `_join_of()` once for each formula (`Switch.signature()`, as `cache` keeps it): at the element nearest to its switch
+    at these values, unless `element` is given. Only this step's rows are evaluated.
+    """
+    key = s.signature()
+    if cache.get(key) is None:  # (Not yet, or not for another step of the same formula: then this one may say)
+        own = Switch(**{f.name: getattr(s, f.name) for f in s.__dataclass_fields__.values()})
+        evaluator = make_evaluator([own], variables, engine) if own.is_tested else None
+        if evaluator is not None and element is None:
+            distance, element = judge([own], evaluator, values)[own]
+            evaluator = evaluator if onp.isfinite(distance) else None
+        cache[key] = None if evaluator is None else _join_of(own, int(element or 0), values, evaluator, tolerance, engine)
+    return cache[key]
+
+
 @dataclass(eq=False)
 class _Found:
     """What `report_switches()` keeps until the problem changes."""
 
     switches: list[Switch]
     evaluator: _Evaluator | None = None
-    joins: dict = field(default_factory=dict)  # By line, at the initial guess: see `_join_by_line()`
+    joins: dict = field(default_factory=dict)  # At the initial guess: see `_join_once()`
+
+
+def _verdict(s: Switch, join: str | None) -> str | None:
+    """What to report of a step: "a kink", "a jump", "not tested ...", or None if it is smooth."""
+    if s.kind == "where" or s.is_tested:
+        if join == "smooth":
+            return None
+        if join is None:
+            return "not tested: it could not reach its switch, or its condition joins several comparisons"
+        return f"a {join}"
+    return f"a {s.kind}"
 
 
 def report_switches(
-    cache: dict, outputs: list, variables: list, engine, initial: dict, at: dict | None, tolerance: float
-) -> tuple[list[str], list[str], list[dict] | None]:
+    cache: dict, outputs: list, describe: Callable[[int], str], variables: list, engine, initial: dict,
+    at: dict | None, tolerance: float,
+) -> tuple[list[str], list[str], list[dict] | None]:  # fmt: skip
     """
-    Return, for `check()`, the user's steps that kink or jump (each described, with "a kink" or "a jump"), the library's
-    known kinks, and, at the point `at` if given, up to 5 steps that kink or jump, the nearest first. `cache` keeps the
-    switches, and what it found at the initial guess, until the problem changes.
+    Return, for `check()`, the steps that kink or jump (each named by its function and the output that it is in, by
+    `describe()`, with "a kink", "a jump" or why it is not tested), the library's known kinks, and, at the point `at` if
+    given, up to 5 steps that kink or jump, the nearest first. `cache` keeps the switches, and what it found at the initial
+    guess, until the problem changes.
     """
     found = cache.get("check switches")
     if not isinstance(found, _Found):
         found = cache["check switches"] = _Found(find_switches(outputs))
     switches = found.switches
-    joins = {
-        s: _join_by_line(s, initial, variables, tolerance, engine, found.joins)
-        for s in switches
-        if s.kind == "where" and not s.source.is_library
-    }
-    kinks = [
-        f"{s.describe()}, a {joins[s] if s.kind == 'where' else s.kind}"
-        for s in switches
-        if not s.source.is_library and (s.kind != "where" or joins[s] in ("kink", "jump"))
-    ]
-    known = list(dict.fromkeys(s.describe() for s in switches if s.is_known))
+    tested = [s for s in switches if not s.is_known and s.is_tested]
+    for s in tested:  # Each formula once, at the first of its steps that can be tested
+        _join_once(s, initial, variables, tolerance, engine, found.joins)
+    kinks = []
+    for s in switches:
+        if s.is_known:
+            continue
+        verdict = _verdict(s, found.joins.get(s.signature()) if s.is_tested else None)
+        if verdict is not None:
+            kinks.append(f"{s.name()} in {describe(s.owner)}, {verdict}")
+    known: dict = {}  # Once for each function, with the first output that it is in
+    for s in switches:
+        if s.is_known:
+            known.setdefault(s.name(), f"{s.name()}, first in {describe(s.owner)}")
     if at is None or not switches:
-        return kinks, known, None if at is None else []
+        return kinks, list(known.values()), None if at is None else []
     if found.evaluator is None:
         found.evaluator = make_evaluator(switches, variables, engine)
     assert found.evaluator is not None
     judged = judge(switches, found.evaluator, at)
     nearest: list[dict] = []
-    there: dict = {}  # How each line's `np.where()` joins near this point
+    there: dict = {}  # How each formula joins near this point
     for distance, _, s in sorted((d, i, s) for i, (s, (d, _)) in enumerate(judged.items()) if onp.isfinite(d)):
-        name = s.describe()
+        name = f"{s.name()} in {describe(s.owner)}"
         if len(nearest) == 5 or name in [e["name"] for e in nearest]:
             continue
-        kind = s.kind
-        if kind == "where":
-            kind = _join_by_line(s, at, variables, tolerance, engine, there, judged[s][1])
-            if kind not in ("kink", "jump"):
-                continue
+        join = _join_once(s, at, variables, tolerance, engine, there, judged[s][1]) if s.is_tested else None
+        verdict = _verdict(s, join)
+        if verdict is None:
+            continue
+        kind = verdict[2:] if verdict.startswith("a ") else "not tested"
         nearest.append({"name": name, "distance": distance, "kind": kind, "is_on": distance <= tolerance})
-    return kinks, known, nearest
+    return kinks, list(known.values()), nearest
 
 
 ##### Constraints that repeat others, or that others imply
@@ -493,14 +535,14 @@ def _affine(node: Node) -> tuple[Any, Any, Any]:
     while True:
         fn, args = node.fn, node.args
         numbers = [not (type(a) is Node) and isinstance(a, (int, float, onp.ndarray, onp.generic)) for a in args]
-        if fn is onp.negative:
-            factor, offset, node = -factor, -offset, args[0]
+        if fn is onp.negative:  # g = f * (-inner) + o
+            factor, node = -factor, args[0]
             continue
         if fn in (onp.multiply, onp.divide, onp.add, onp.subtract) and len(args) == 2 and sum(numbers) == 1:
             k = onp.asarray(args[numbers.index(True)], dtype=float)
             inner = args[numbers.index(False)]
             if fn is onp.multiply:
-                factor, offset = factor * k, offset * k  # g = f * (k * inner) + o
+                factor = factor * k  # g = f * (k * inner) + o
             elif fn is onp.divide and numbers[1]:
                 factor = factor / k
             elif fn is onp.add:

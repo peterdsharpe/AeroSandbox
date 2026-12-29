@@ -3,6 +3,7 @@ import warnings
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _unsolved
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable, Literal
@@ -342,7 +343,10 @@ def airmass(
 
     sun_is_visible = (
         _lowest_altitude_of_ray(
-            np.fmin(solar_elevation_angle_deg + _REFRACTION_AT_HORIZON, 0), altitude
+            _unsolved.mark(  # A known kink of the solar flux
+                np.fmin(solar_elevation_angle_deg + _REFRACTION_AT_HORIZON, 0), [solar_elevation_angle_deg], "airmass()", is_known=True
+            ),
+            altitude,
         )
         >= 0
     )
@@ -649,7 +653,9 @@ def _flux_parts(
 
     u = solar_elevation / _SUN_RADIUS
     absorption_and_scattering_losses = (flux_outside_atmosphere - direct_normal_irradiance) * (
-        np.where(u > 0, np.sind(solar_elevation), 0)
+        _unsolved.mark(  # A known kink of the solar flux, at sunrise
+            np.where(u > 0, np.sind(solar_elevation), 0), [u, solar_elevation], "solar_flux()", is_known=True
+        )
         + np.radians(_SUN_RADIUS) * _rounding_of_ramp_by_sun(u)
     )
     # Per unit of horizontal area, over which a beam from a low sun spreads out: the sine of the elevation of the sun's

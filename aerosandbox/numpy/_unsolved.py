@@ -17,12 +17,10 @@ import hashlib
 import inspect
 import math
 import operator
-import os
 import string
-import sys
 import types
 import weakref
-from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
 
 import numpy as np
 
@@ -545,17 +543,9 @@ def _record_new(fn, args, kwargs):
             contextlib.suppress(np.linalg.LinAlgError, NoValueYet),
         ):
             fn(*value_of(args), **value_of(kwargs))  # So NumPy checks the arguments
-        _within.append(fn)
-        try:
-            result = COMPOSITES[fn](*args, **kwargs)
-        finally:
-            _within.pop()
-        if _inside and not _within:  # The steps of `sources` in it belong to its result
-            if type(result) is Unsolved:
-                inputs = tuple(nodes_of([args, kwargs]))
-                for node in _inside:
-                    composite_outputs[node] = weakref.ref(result.node), inputs
-            _inside.clear()
+        result = COMPOSITES[fn](*args, **kwargs)
+        if fn in SWITCHING_COMPOSITES:
+            mark(result, [args, kwargs], f"np.{fn.__name__}", is_known=fn is np.sort)
         if result is not NotImplemented:
             return result
     inputs = []
@@ -568,122 +558,32 @@ def _record_new(fn, args, kwargs):
     if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
         _check_shapes(values)
     # (Steps that compute no numbers have no floating-point errors to hide, but a cast's, as in NumPy: most are moves.)
-    # A floating-point error is where a NaN or an infinity starts: `_NOTE_ERROR` marks it, for `opti.check()`.
-    with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="call", call=_note_error):
+    with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="ignore"):
         try:
             value = fn(*values, **kwvalues)
         except np.linalg.LinAlgError:  # Singular at the initial guess
             matrix, *others = values
             regular = np.broadcast_to(np.eye(*np.shape(matrix)[-2:]), np.shape(matrix))
             value = fn(regular, *others) * np.nan
-            _errors.append(fn)
-    has_error = bool(_errors)
-    if has_error:
-        _errors.clear()
     if fn in ONLY_SHAPE:
         return value
-    node = Node(value, fn, args, kwargs, inputs=inputs)
-    is_switch = node.is_variable and fn in SWITCHES
-    if is_switch or has_error or (type(fn) is Operation and not _is_finite(value)):
-        source = _find_source(fn if is_switch and not has_error else None)
-        if source is not None:
-            sources[node] = source
-            if _within:
-                _inside.append(node)
-    return node
+    return Node(value, fn, args, kwargs, inputs=inputs)
 
 
-# Where in the code some steps were recorded: those that can kink or jump where a variable moves them (`SWITCHES`), and
-# those whose values had a floating-point error, or were not finite after an `Operation`. Only these: finding the line of
-# every step would make each build slower. Each is a `Source`.
-sources: "weakref.WeakKeyDictionary[Node, Source]" = weakref.WeakKeyDictionary()
-_errors: list = []  # The floating-point errors of the step that is being computed
-_within: list = []  # The functions of `COMPOSITES` that are running, the outermost first
-_inside: list = []  # The steps of `sources` that the outermost of them recorded so far
-# For the steps of `sources` in a function of `COMPOSITES`, its result, which `opti.check()` tests as a whole, and its inputs
-composite_outputs: "weakref.WeakKeyDictionary[Node, tuple[weakref.ref, tuple]]" = weakref.WeakKeyDictionary()
-_NUMPY_FOLDERS = (os.path.dirname(__file__) + os.sep, os.path.dirname(np.__file__) + os.sep)
-# The modules of `aerosandbox.numpy` that only pass calls on. Its others have functions of their own, such as `np.softmax()`,
-# whose steps are the library's.
-_PLUMBING = {os.path.join(os.path.dirname(__file__), f"{name}.py") for name in ("_unsolved", "_dispatch", "__init__")}
-_PACKAGE_FOLDER = os.path.dirname(os.path.dirname(__file__)) + os.sep
+# The results of functions that `opti.check()` tests as a whole for kinks, as `mark()` notes them: by their node, their
+# name, their inputs, and whether their kinks are known and kept
+units: "weakref.WeakKeyDictionary[Node, tuple[str, tuple, bool]]" = weakref.WeakKeyDictionary()
 
 
-class Source(NamedTuple):
+def mark(result, inputs, name: str, is_known: bool = False):
     """
-    Where a step was recorded: the line that called a function of NumPy (`file`, `line`, in the function `function`), and,
-    if that is in AeroSandbox itself, the first line outside of it (`user_file`, `user_line`), else the same. `within` is
-    the function of NumPy that the user called, if it is written with others (such as `np.clip()`, with `np.where()`).
+    Note that `result` is that of a function of `inputs`, named `name`, which `opti.check()` tests as a whole where a step
+    in it can kink or jump (so that a smooth one, such as `np.softmax()`, passes), or, if `is_known`, lists apart as a
+    known kink of the library, such as its piecewise-linear geometry. Return `result`. This costs nothing for numbers.
     """
-
-    file: str
-    line: int
-    function: str
-    user_file: str
-    user_line: int
-    within: Any
-
-    @property
-    def is_library(self) -> bool:
-        """Whether the line that called NumPy is in AeroSandbox itself (its tests are the user's)."""
-        return self.file != self.user_file or self.line != self.user_line
-
-
-def _note_error(kind: str, _) -> None:
-    if kind != "underflow":  # (Underflow gives no NaN or infinity)
-        _errors.append(1)
-
-
-# The library's own kinks that are known and kept (its piecewise-linear geometry, `np.sort()`, the solar flux), by the file
-# and the function that call NumPy, and the functions of NumPy there (None: all). `opti.check()` lists them apart.
-KNOWN_KINKS: dict[tuple[str, str], set | None] = {
-    (os.path.join("geometry", "common.py"), "fraction_between"): None,
-    (os.path.join("library", "power_solar.py"), "*"): {np.fmax, np.fmin},
-}
-
-
-def is_known(fn, file: str, function: str, within) -> bool:
-    """Whether a step of `fn`, called in `function` of `file` (and in `within`, see `Source`), is a known kink."""
-    if within is np.sort:
-        return True
-    file = file[len(_PACKAGE_FOLDER) :]
-    return any(
-        file == known_file and name in ("*", function) and (functions is None or fn in functions)
-        for (known_file, name), functions in KNOWN_KINKS.items()
-    )
-
-
-def _is_finite(value) -> bool:
-    values = value if isinstance(value, (list, tuple)) else [value]
-    return all(np.all(np.isfinite(v)) for v in values)
-
-
-def _is_users(file: str) -> bool:
-    return not file.startswith(_PACKAGE_FOLDER) or os.path.basename(file).startswith(("test_", "conftest"))
-
-
-def _find_source(switch=None) -> "Source | None":
-    """
-    Return where the step that is being recorded was called, see `Source`. For a step of `SWITCHES` (its function), None if
-    that is in the library, and not one of its `KNOWN_KINKS`: `opti.check()` reports only those, and the way out to the
-    user's line can be long.
-    """
-    frame = call = sys._getframe(2)
-    while frame.f_back is not None and frame.f_code.co_filename.startswith(_NUMPY_FOLDERS):
-        if frame.f_code.co_filename.startswith(_NUMPY_FOLDERS[0]) and frame.f_code.co_filename not in _PLUMBING:
-            call = frame  # In a function of `aerosandbox.numpy`, such as `np.softmax()`
-        frame = frame.f_back
-    if not call.f_code.co_filename.startswith(_NUMPY_FOLDERS[0]) or call.f_code.co_filename in _PLUMBING:
-        call = frame
-    within = _within[0] if _within else None
-    if switch is not None and not _is_users(call.f_code.co_filename):
-        if not is_known(switch, call.f_code.co_filename, call.f_code.co_name, within):
-            return None
-    while frame.f_back is not None and not _is_users(frame.f_code.co_filename):
-        frame = frame.f_back
-    return Source(
-        call.f_code.co_filename, call.f_lineno, call.f_code.co_name, frame.f_code.co_filename, frame.f_lineno, within
-    )
+    if type(result) is Unsolved:
+        units[result.node] = name, tuple(nodes_of(inputs)), is_known
+    return result
 
 
 def make_input(value, name: str) -> Unsolved:
@@ -1245,11 +1145,17 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
 }  # fmt: skip
 
 
-# The steps that can kink or jump where a variable moves them, see `sources`. (`np.where()` only if its condition is a
-# comparison of variables, which `opti.check()` finds. Most other ones are written with these, see `COMPOSITES`.)
+# The steps that can kink or jump where a variable moves them. (`np.where()` only if its condition is a comparison of
+# variables, which `opti.check()` finds.) Most other ones are written with these, see `COMPOSITES`: those of
+# `SWITCHING_COMPOSITES` are tested as a whole.
 SWITCHES = {
     np.absolute, np.maximum, np.minimum, np.fmax, np.fmin, np.max, np.min, np.amax, np.amin, np.where, np.floor, np.ceil,
     np.sign, np.mod, np.fmod, np.floor_divide, np.less, np.less_equal, np.greater, np.greater_equal, _interp_plain,
+}  # fmt: skip
+SWITCHING_COMPOSITES = {
+    np.clip, np.sort, np.quantile, np.median, np.round, np.around, np.rint, np.logaddexp, np.logaddexp2, np.interp,
+    np.linalg.norm, np.heaviside, np.copysign, np.trunc, np.fix, np.ptp, np.nanmax, np.nanmin, np.digitize,
+    np.searchsorted, np.isclose, np.allclose, np.signbit,
 }  # fmt: skip
 
 
