@@ -1005,8 +1005,8 @@ class Wing(AeroSandboxObject):
         moments = self._moments_of_curve() if self.loft == "smooth" else {}
         sectional_volumes: Any = None
         if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
-            directions = self._get_span_directions()
-            coordinates, frames = self._outline_coordinates(), self._skin_frames(span_directions=directions)
+            directions, _, frames = self._skin_geometry()
+            coordinates = self._outline_coordinates()
             if self.loft != "smooth":
                 self._check_folds("its volume would be wrong", True, frames, coordinates, directions)
             if np.is_number(coordinates):  # From moments of the airfoils, which are numbers: as many terms as sections
@@ -1072,10 +1072,9 @@ class Wing(AeroSandboxObject):
         >>> # A core of foam, covered with glass and epoxy, with a carbon tube as the spar
         >>> wing.mass_properties(density=30, areal_density=0.1, linear_density=0.05)
         """
-        directions = self._get_span_directions()
-        analysis_frames = self._compute_frames(span_directions=directions)  # Once, for the skin and the center line
-        coordinates = self._outline_coordinates()
-        points, frames = self._skin_outlines(coordinates=coordinates, frames=analysis_frames, span_directions=directions)
+        geometry = self._skin_geometry()  # For the skin and the center line
+        analysis_frames, coordinates = geometry[1], self._outline_coordinates()
+        points, frames = self._skin_outlines(coordinates=coordinates, geometry=geometry)
         from aerosandbox.weights.mass_properties_of_shapes import (
             _mass_properties_from_moments,
             _mass_properties_of_loft,
@@ -2780,20 +2779,48 @@ class Wing(AeroSandboxObject):
         return [_cached(("joined", tuple(keys), keys[k]), functools.partial(outline, k)) for k in range(len(airfoils))]
 
     def _skin_outlines(
-        self, cut: bool = True, coordinates: list | None = None, frames: tuple | None = None, span_directions=None
+        self, cut: bool = True, coordinates: list | None = None, geometry: tuple | None = None
     ) -> tuple[np.ndarray, tuple]:
         """
         The points of the airfoils on the skin (see `_skin_frames()`, and `_outline_coordinates()` for which), (point,
-        xsec, xyz), and the skin's frames, as `_skin_frames()` gives them. (Without `cut`, the root's frame as the
-        analyses see it.) `coordinates`, `frames` (of `_compute_frames()`) and `span_directions`, if the caller has them.
+        xsec, xyz), and the skin's frames, as `_skin_frames()` gives them (see `_skin_geometry()`). (Without `cut`, the
+        root's frame as the analyses see it.) `coordinates` and `geometry`: `_outline_coordinates()` and
+        `_skin_geometry()`, if the caller has them.
         """
         coordinates = self._outline_coordinates() if coordinates is None else coordinates
-        if cut:
-            frames = self._skin_frames(frames, span_directions)
-        else:
-            frames = (stack_attribute(self.xsecs, "xyz_le"), *(self._compute_frames() if frames is None else frames))
+        _, frames, skin_frames = self._skin_geometry() if geometry is None else geometry
+        frames = skin_frames if cut else (stack_attribute(self.xsecs, "xyz_le"), *frames)
         x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
         return self._skin_points(x, z, frames), frames
+
+    def _skin_geometry(self) -> tuple[tuple, tuple, tuple]:
+        """
+        `_get_span_directions()`, `_compute_frames()` and `_skin_frames()`, computed once. Of a wing of numbers, kept by
+        `_cached()` under its numbers (`_numbers_key()`) for the next calls, as one array that these are views of.
+        """
+
+        def compute() -> tuple:
+            directions = self._get_span_directions()
+            frames = self._compute_frames(span_directions=directions)
+            return directions, frames, self._skin_frames(frames, directions)
+
+        key = _numbers_key(self)
+        if key is None:
+            return compute()
+        n, parts = len(self.xsecs), []
+
+        def packed():
+            parts.append(compute())
+            (directions, has_span), frames, skin_frames = parts[0]
+            return onp.concatenate([onp.ravel(a) for a in (directions, has_span, *frames, *skin_frames)])
+
+        values = _cached(("skin geometry", key), packed)
+        if parts:  # Just computed: as `compute()` gave them
+            return parts[0]
+        ends = onp.cumsum([0, 3 * (n - 1), n - 1] + [3 * n] * 7)
+        directions, has_span, *axes = (values[a:b] for a, b in zip(ends[:-1], ends[1:]))
+        axes = [a.reshape(n, 3) for a in axes]
+        return (directions.reshape(-1, 3), has_span == 1), tuple(axes[:3]), tuple(axes[3:])
 
     def _skin_points(self, x_nondim, z_nondim=0, frames: tuple | None = None) -> np.ndarray:
         """Compute points in the planes of the cross-sections, as `_compute_points()`, for the skin (see
