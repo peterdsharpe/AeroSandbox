@@ -2512,6 +2512,32 @@ def test_diamond_of_two_wings_is_the_diamond_of_one(h):
         assert parts[k] == pytest.approx(one[k], rel=1e-9, abs=1e-12)
 
 
+@pytest.mark.parametrize("h", [0.3, 0.45, 0.461, 1.0])
+def test_c_wing_of_three_wings_is_the_c_wing_of_one(h):
+    """
+    A C-wing (chord 1, half span 4, its top part at height h folding inward by 2) drawn as three symmetric wings: the
+    fin's root on the main wing's tip, the top part's tip on the fin's. The top part was a group of its own, as the
+    fin's root was taken, and the feedback between both groups had a loop gain up to 1.65 at small heights, passing 1
+    near h = 0.46: a pole, with CD 2.2 at 0.461 (multi32, fold38). Chained through the fin, the three are one wing of all,
+    as the C-wing drawn as one wing: CL to 2e-6 and CD to 7e-5 of each, the side force and the moments to 2e-5 (CY differs
+    by up to 1.1e-5 and Cl by 1.5e-6, not yet traced: fold38 §4).
+    """
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    af = asb.Airfoil("naca0010")
+    points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
+
+    def run(parts):
+        wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=q, chord=1, airfoil=af) for q in part]) for part in parts]
+        return asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8), op_point).run()
+
+    one, parts = run([points]), run(list(zip(points[:-1], points[1:])))
+    assert 0.01 < parts["CD"] < 0.02
+    assert parts["CL"] == pytest.approx(one["CL"], rel=1e-5)
+    assert parts["CD"] == pytest.approx(one["CD"], rel=1e-4)
+    for k in ("CY", "Cl", "Cm", "Cn"):
+        assert parts[k] == pytest.approx(one[k], abs=2e-5)
+
+
 @pytest.mark.parametrize(
     "z, y_root",
     [(0.0, 0.0), (0.001, 0.0), (0.015, 0.0), (0.0, 0.05), (0.0, 0.5)],
@@ -2563,39 +2589,33 @@ def _folded(points, split):
     return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)).run()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Known fault: a C-wing of three Wings has a pole (the coupling of its groups has a loop gain up to 1.65 over "
-    "heights of 0.05 to 0.45 of its upper part; CD 2.2 at 0.461). Drawn as one Wing, it has none (the guide AeroBuildup, "
-    "'Known limitations')",
-)
 def test_c_wing_of_three_wings_has_no_pole():
     """
     A C-wing (chord 1, half span 4) whose upper part, at a height h, folds inward to y = 2, drawn as three symmetric
-    Wings: over the heights near the end of its pole, CD stays within 10% of the same C-wing drawn as one Wing (0.0134 to
-    0.0136 there), as it is at h = 0.3.
+    Wings: over the heights near the end of the pole it had (the coupling of two groups, with a loop gain up to 1.65;
+    CD 2.2 at 0.461), CD stays within 10% of the same C-wing drawn as one Wing (0.0134 to 0.0136 there), as it is at
+    h = 0.3. The three now chain into one group (fold38).
     """
     for h in (0.44, 0.45, 0.455, 0.46, 0.465, 0.47):
         points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
         assert float(_folded(points, split=True)["CD"]) == pytest.approx(float(_folded(points, split=False)["CD"]), rel=0.1), h
 
 
-@pytest.mark.xfail(
+_BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="Known fault: a box or a C-wing drawn as three Wings differs from the same one drawn as one Wing (the box at a "
-    "height of 2: Cl -0.0026 against -0.0101; the C-wing folded by 1: Cm 0.0056 against 0.0025). Draw it as one Wing "
-    "(the guide AeroBuildup, 'Known limitations')",
+    reason="Known fault: a box drawn as three Wings differs from the same one drawn as one Wing (at a height of 2: Cl "
+    "-0.0026 against -0.0101). Draw it as one Wing (the guide AeroBuildup, 'Known limitations')",
 )
+
+
 @pytest.mark.parametrize(
     "points",
     [
-        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]],
-        [[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]],
-        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 3, 1]],
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]], marks=_BOX_OF_THREE_WINGS_FAULT, id="box 1"),
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]], marks=_BOX_OF_THREE_WINGS_FAULT, id="box 2"),
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 3, 1]], id="C-wing folded by 1"),  # (Cm 0.0056 against 0.0025 before fold38)
     ],
-    ids=["box 1", "box 2", "C-wing folded by 1"],
 )
 def test_box_and_c_wing_of_three_wings_are_the_drawing_of_one(points):
     """
@@ -5270,6 +5290,41 @@ def test_plate_field_of_far_apart_wings_is_exact(monkeypatch):
     coarse = coefficients()
     monkeypatch.setattr(tw, "_END_NODES", 32)
     assert coefficients() == pytest.approx(coarse, rel=1e-7, abs=1e-9)
+
+
+def test_plate_field_of_far_apart_wings_in_one_call(monkeypatch):
+    """
+    The far form of the plate field (`trefftz_wake._plate_wash_far`) runs once per wake, for all its far pairs, at the
+    most nodes that one of them takes: each pair's own count gives its field to rounding already, so more nodes move it
+    only below that, and the coefficients stay the same to rounding with twice as many for every pair. (One call per
+    count, up to 16, cost a NumPy call of AeroBuildup up to 14%.)
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    af = asb.Airfoil("naca0010")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=af), asb.WingXSec(xyz_le=[0.02, 1.25, 0.05], chord=0.12, airfoil=af)])
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[1, 0, 0.05], chord=0.1, airfoil=af), asb.WingXSec(xyz_le=[1.04, 0.25, 0.23], chord=0.07, airfoil=af)])
+    airplane = asb.Airplane(wings=[wing, tail], xyz_ref=[0.06, 0, 0], s_ref=0.4, c_ref=0.2, b_ref=2.5)
+    op = asb.OperatingPoint(velocity=10, alpha_deg=3, beta_deg=2)
+    original, counts = tw._plate_wash_far, []
+
+    def coefficients():
+        aero = asb.AeroBuildup(airplane, op).run()
+        return onp.array([float(aero[k]) for k in ("CL", "CY", "Cl", "Cm", "Cn")])
+
+    def counted(*args, K, **kwargs):
+        counts.append(K)
+        return original(*args, K=K, **kwargs)
+
+    monkeypatch.setattr(tw, "_plate_wash_far", counted)
+    merged = coefficients()
+    assert len(counts) == 1
+    monkeypatch.setattr(tw, "_plate_wash_far", lambda *args, K, **kwargs: original(*args, K=2 * tw._FAR_NODES, **kwargs))
+    assert coefficients() == pytest.approx(merged, rel=1e-12, abs=1e-15)
 
 
 def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():

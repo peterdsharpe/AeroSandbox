@@ -1316,26 +1316,28 @@ def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp
     def per_pair(x: onp.ndarray) -> onp.ndarray:
         return onp.reshape(x, (-1, n_c))
 
-    def far(s: list, scale: float) -> tuple[onp.ndarray, onp.ndarray]:  # Whether far, and the K, per pair
-        rho = onp.min([onp.asarray(_bernstein(sr, si, scale), dtype=float) for sr, si in s], axis=0)
+    def ellipse(s: list, scale: float) -> onp.ndarray:  # Of the nearest singularity, per point
+        return onp.min([onp.asarray(_bernstein(sr, si, scale), dtype=float) for sr, si in s], axis=0)
+
+    def far(rho: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:  # Whether far, and the K, per pair
         K = onp.ceil(-onp.log(onp.finfo(float).eps) / (2 * onp.log(onp.fmax(rho, _RHO_FAR))))
         return onp.all(per_pair(rho >= _RHO_FAR), axis=1), onp.max(per_pair(K), axis=1).astype(int)
 
-    def near(s: list, scale: float) -> onp.ndarray:
-        rho = onp.min([onp.asarray(_bernstein(sr, si, scale), dtype=float) for sr, si in s], axis=0)
+    def near(rho: onp.ndarray) -> onp.ndarray:
         return onp.all(per_pair(rho <= _RHO_FAR / 2), axis=1)
 
     def decide(*values) -> onp.ndarray:
         if any(np.library_of(v) is not None for v in values):
             return onp.full(len(rows) // n_c, -1)
         s = at(*values)
-        is_far, K = far(s, far_scale)
-        return onp.where(is_far, K, onp.where(near(s, near_scale), 0, -1))
+        rho = ellipse(s, far_scale)
+        is_far, K = far(rho)
+        return onp.where(is_far, K, onp.where(near(rho if near_scale == far_scale else ellipse(s, near_scale)), 0, -1))
 
     def same(held: onp.ndarray, new: onp.ndarray, *values) -> bool:
-        s = at(*values)
-        is_far, K = far(s, 1.0)
-        return bool(onp.all(onp.where(held > 0, is_far & (K <= held), onp.where(held == 0, near(s, 1.0), True))))
+        rho = ellipse(at(*values), 1.0)
+        is_far, K = far(rho)
+        return bool(onp.all(onp.where(held > 0, is_far & (K <= held), onp.where(held == 0, near(rho), True))))
 
     return hold(
         decide, points, left, right, chord, same=same,
@@ -4087,30 +4089,40 @@ class _Wake:
             # Pairs far apart take the Gauss rule (`_plate_wash_far`), near ones `_plate_wash`, and those between both, by
             # `_far_weight`: a structure, held (`_far_pairs`)
             K_of_pair = _far_pairs(q, ap.left, ap.right, ap.chord, rows, columns, n_c)
-            values, order = [], []
-            for K in onp.unique(K_of_pair):
-                chosen = onp.flatnonzero(K_of_pair == K)
+
+            def args_of(chosen: onp.ndarray) -> tuple:
                 r = (n_c * strips_of[chosen, None] + onp.arange(n_c)).ravel()
                 c_ = onp.repeat(panels_of[chosen], n_c)
                 # (Each point with its strip's ends in the y-z plane, from the strip's point: where another plate's sheet
                 # crosses the strip, its chordwise jump is taken by the strip's fraction on each side)
-                args = (
+                return (
                     [q[r, c] for c in range(3)], [ap.left[c_, c] for c in range(3)], ap.chord[c_], [x[c_] for x in frames],
                     [st["zg"][r // n_c, c] for c in range(3)], [[(end - center)[r // n_c, c] for c in range(3)] for end in (q1, q2)],
                 )
-                if K > 0:
-                    per_point = _plate_wash_far(*args, K=int(K))
-                elif K == 0:
-                    per_point = _plate_wash(*args)
-                else:
-                    co = _plate_coordinates(*args[:5])  # (X, Y, n1, n2, length, along, B, kappa, chord2, e2, c_n)
-                    weight = _far_weight(_singularities(co[0], co[1], co[5], co[4], co[6], co[7], co[8], co[10]))
-                    far = _plate_wash_far(*args, K=_FAR_NODES, used=weight > 0)
-                    per_point = weight * far + (1 - weight) * _plate_wash(*args)
-                # Thin-airfoil weights of the points, summed per pair of strip and panel
-                values.append(np.reshape(per_point, (-1, n_c)) @ wash_weight)
-                order.append(chosen)
-            of_pairs = values[0] if len(values) == 1 else np.concatenate(values)[onp.argsort(onp.concatenate(order))]
+
+            # Each form in one call, for all the pairs that take it: the far form for the far pairs and those between, at
+            # the most nodes that one of them takes (each pair's own K gives its field to rounding already, so more nodes
+            # move it only below that), and the near form for the near pairs and those between
+            far, between, near = (onp.flatnonzero(K_of_pair > 0), onp.flatnonzero(K_of_pair < 0), onp.flatnonzero(K_of_pair == 0))
+            if len(between):
+                co = _plate_coordinates(*args_of(between)[:5])  # (X, Y, n1, n2, length, along, B, kappa, chord2, e2, c_n)
+                weight = _far_weight(_singularities(co[0], co[1], co[5], co[4], co[6], co[7], co[8], co[10]))
+            if len(far) + len(between):
+                used = np.concatenate([onp.ones(n_c * len(far)), weight]) > 0 if len(between) else None
+                K = _FAR_NODES if len(between) else int(onp.max(K_of_pair))
+                far_field = _plate_wash_far(*args_of(onp.concatenate([far, between])), K=K, used=used)
+            if len(near) + len(between):
+                near_field = _plate_wash(*args_of(onp.concatenate([near, between])))
+            parts = []  # Of each kind of pair: the pairs, and the field at their points
+            if len(far):
+                parts.append((far, far_field[: n_c * len(far)] if len(between) else far_field))
+            if len(near):
+                parts.append((near, near_field[: n_c * len(near)] if len(between) else near_field))
+            if len(between):
+                parts.append((between, weight * far_field[n_c * len(far) :] + (1 - weight) * near_field[n_c * len(near) :]))
+            # Thin-airfoil weights of the points, summed per pair of strip and panel
+            values = [np.reshape(per_point, (-1, n_c)) @ wash_weight for _, per_point in parts]
+            of_pairs = values[0] if len(values) == 1 else np.concatenate(values)[onp.argsort(onp.concatenate([p for p, _ in parts]))]
             # Put in place (or 0, the last element, for the others)
             of_pairs = np.concatenate([of_pairs, onp.zeros(1)])
             bound_wash = np.reshape(of_pairs[place.ravel()], (n_r, ap.n))
