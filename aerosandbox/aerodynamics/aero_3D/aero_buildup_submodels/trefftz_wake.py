@@ -669,7 +669,7 @@ class _WingPanels:
         # The sheet of the middle vertex of a wing that may have two halves follows the wing through that vertex, in two
         # pieces with the vorticity evenly along both, as the sheets of both roots of a symmetric wing do: in a V, a
         # straight sheet would cut across. `pieces` (pieces x vertices) puts the pieces' kernels together (None: one each).
-        self.pieces = None
+        self.pieces = self.piece_vertices = None  # (And the vertex of each piece)
         if not wing.symmetric and may_have_two_halves:
             v = (k // 2 if not self.n_splits else middle_vertex) if (self.n_splits or k % 2 == 0) else None
             if v is not None and 0 < v < k:
@@ -680,7 +680,7 @@ class _WingPanels:
                 n_v = k + 1
                 rows = onp.concatenate([onp.arange(v + 1), [v], onp.arange(v + 1, n_v)])
                 share = np.concatenate([onp.ones(v), first / (first + second), second / (first + second), onp.ones(n_v - v - 1)])
-                self.pieces = tall(share) * _placement(rows, n_v).T
+                self.pieces, self.piece_vertices = tall(share) * _placement(rows, n_v).T, rows
         self.owners = weights  # The strips take the drag of the panels with the weights of their loads
         self.n = len(self.chain)
         # For a narrow part of a split panel: its load interpolated linearly between the middles of its neighbours on the
@@ -1428,6 +1428,26 @@ def _stacked(rows: tuple[Array, Array, Array, Array], columns: tuple[Array, Arra
     return covers * near * apart
 
 
+def _sections_of(pn: "_WingPanels") -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    Where a wing's panels and vertices lie along it, for `_near_trailing`: the section of each panel, and the first and last
+    section that each vertex bounds, numbered along the wing by its sections with a span (a step in the chord belongs to
+    the next). Of panels not split by sections (`_WingPanels.n_splits`) all are in one; a bridge's vertices bound all.
+    """
+    n_v = pn.D.shape[0]
+    if not pn.n_splits:
+        return onp.zeros(pn.n), onp.zeros(n_v), onp.zeros(n_v)
+    of = onp.array([i for i, _ in pn.vertex_section[1:]], dtype=float)  # (The cross-section that starts its section)
+    spanned = onp.unique(of[onp.array([v is not None for _, v in pn.vertex_section[1:]], dtype=bool)])
+    rank = onp.sum(wide(spanned) < tall(of), axis=1) * 1.0
+    first = onp.concatenate([rank[:1], rank])  # (The root starts the first section)
+    last = onp.concatenate([first[1:], first[-1:]])
+    sides = 1 if pn.bridge_row is None else 2
+    rest = n_v - sides * len(first)
+    panel = onp.concatenate([onp.tile(rank, sides), onp.full(pn.n - sides * len(rank), rank[0])])
+    return panel, onp.concatenate([onp.tile(first, sides), onp.full(rest, first.min())]), onp.concatenate([onp.tile(last, sides), onp.full(rest, last.max())])
+
+
 def _near_trailing(
     panels: list["_WingPanels"], members: list[int], S_R: onp.ndarray | None, rows_of: onp.ndarray, points: Array,
     normals: Array, spread: Scalar, floor2: Scalar, trailing: Array, trefftz: bool = False, among: onp.ndarray | None = None,
@@ -1435,7 +1455,8 @@ def _near_trailing(
 ) -> Array | float:
     """
     For the Weissinger solve of a group (`_Wake`), the change of `trailing` (`_trailing_velocity` at the rows' 3/4-chord
-    `points`, x the group's vertices) where a trailing vortex of another wing, or of the other side, lies nearer a row's
+    `points`, x the group's vertices) where a trailing vortex of another wing, of the other side, or of a section of the
+    same side that does not touch the row's (a wing folded back over itself, `_sections_of`), lies nearer a row's
     point than the row's ends do, in the y-z plane, by the weight `_flat_step(1 - r^2 / r_left^2) _flat_step(1 - r^2 /
     r_right^2)` (r, r_left, r_right: the distances of the vertex and of the row's ends from the point): to the trailing
     sheets of a load linear between the panels' middles (`_WingPanels.sheet_a`, `sheet_b`), their 2D wash averaged over
@@ -1445,7 +1466,7 @@ def _near_trailing(
     vortex is near.
     `S_R`: of a symmetric group, the rows of the right sides among its panels (None: all). With `trefftz`, of the wash in
     the Trefftz plane (section 2, `trailing` of infinite vortices at the vertices): the fraction is 1 there. `among`: the
-    pairs of rows and vertices to take (None: all).
+    pairs of rows and vertices to take (None: all), besides those of sections apart.
     `chained`: (a, b, w) of the members a, b chained by w (`WingStrips._pair_halves`): by w, one wing, whose side's own
     vortices keep the line as within one wing (a wing folded back over itself, as a joined wing near its common tip or a
     winglet past vertical, then is the same drawn as one Wing or as two).
@@ -1458,9 +1479,18 @@ def _near_trailing(
     vertex_sides = onp.concatenate([side(panels[i]) for i in members])
     vertex_of = onp.concatenate([onp.full(panels[i].D.shape[0], m) for m, i in enumerate(members)])
     row_sides = onp.ones(len(rows_of)) if S_R is not None else onp.concatenate([_panel_sides(panels[i]) for i in members])
+    # Of the same wing and side, the vertices of sections that do not touch the row's: a wing that folds back over itself
+    # (a C-wing's top part over its main wing), which takes them as a wing of its own (and as Wings chained, whose members
+    # that touch keep the line, below)
+    sections = [_sections_of(panels[i]) for i in members]
+    row_section = on_rows(onp.concatenate([s[0] for s in sections]))
+    first, last = (onp.concatenate([s[c] for s in sections]) for c in (1, 2))
+    apart = (wide(first) - tall(row_section) >= 2) | (tall(row_section) - wide(last) >= 2)
     other = (tall(rows_of) != wide(vertex_of)) | (tall(row_sides) != wide(vertex_sides))
+    apart = apart & ~other
     if among is not None:
         other = other & among
+    other = other | apart
     if not onp.any(other):
         return 0.0
     yz = onp.array([0.0, 1.0, 1.0])
@@ -1490,7 +1520,10 @@ def _near_trailing(
     )
     piece_of = onp.concatenate([onp.full(pn.D.shape[0] if pn.pieces is None else np.shape(pn.pieces)[0], m) for m, pn in enumerate(panels[i] for i in members)])
     piece_sides = onp.concatenate([side(pn) if pn.pieces is None else onp.ones(np.shape(pn.pieces)[0]) for pn in (panels[i] for i in members)])
-    pieces_near = (tall(rows_of) != wide(piece_of)) | (tall(row_sides) != wide(piece_sides))
+    piece_vertex = onp.concatenate(
+        [starts[m] + (onp.arange(pn.D.shape[0]) if pn.pieces is None else pn.piece_vertices) for m, pn in enumerate(panels[i] for i in members)]
+    )
+    pieces_near = (tall(rows_of) != wide(piece_of)) | (tall(row_sides) != wide(piece_sides)) | apart[:, piece_vertex]
     if np.library_of(weight) is None:  # Numbers: only the pairs of a row and a piece of a vertex it weighs (the rest is 0 times 0)
         pieces_near = pieces_near & ((weight != 0) @ (to_vertices != 0).T)
     rows, columns, place = _pairs(pieces_near)
