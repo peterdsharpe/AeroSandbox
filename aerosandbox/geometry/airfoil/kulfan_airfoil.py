@@ -512,13 +512,15 @@ class KulfanAirfoil(Airfoil):
         Parameters
         ----------
         name : str
-            Name of the airfoil. If `lower_weights` and `upper_weights` are not given, this name
+            Name of the airfoil. If neither `lower_weights` nor `upper_weights` is given, this name
             is also used to try to look up the airfoil (as a NACA airfoil, or from the UIUC
             airfoil database) and fit Kulfan parameters to it.
         lower_weights : ArrayLike | None
-            The Kulfan (CST) weights to use for the lower surface.
+            The Kulfan (CST) weights to use for the lower surface. Give both `lower_weights` and
+            `upper_weights`, or neither.
         upper_weights : ArrayLike | None
-            The Kulfan (CST) weights to use for the upper surface.
+            The Kulfan (CST) weights to use for the upper surface. Give both `lower_weights` and
+            `upper_weights`, or neither.
         leading_edge_weight : Scalar
             The strength of the leading-edge camber mode shape of the airfoil.
         TE_thickness : Scalar
@@ -530,6 +532,13 @@ class KulfanAirfoil(Airfoil):
         """
         ### Handle the airfoil name
         self.name = name
+
+        if (lower_weights is None) != (upper_weights is None):
+            given = "lower_weights" if upper_weights is None else "upper_weights"
+            raise ValueError(
+                f"Only `{given}` was given: give both `lower_weights` and `upper_weights`, or neither "
+                "(to look up the airfoil by its `name`)."
+            )
 
         ### Check to see if the airfoil is a "known" airfoil, based on its name.
         if (
@@ -1730,7 +1739,8 @@ class KulfanAirfoil(Airfoil):
             powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
-    def LE_radius(self, relative_softness: float = 0.03):  # ty: ignore[lost-keyword-for-regular-parameter]  # Unused here
+    # On purpose: `relative_softness` (unused, kept for old calls) is not the `softness` of `Airfoil.LE_radius()`
+    def LE_radius(self, relative_softness: float = 0.03):  # ty: ignore[lost-keyword-for-regular-parameter]
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
 
@@ -1855,7 +1865,7 @@ class KulfanAirfoil(Airfoil):
             N2=self.N2,
         )
 
-    def blend_with_another_airfoil(  # ty: ignore[incompatible-method-override]  # Blends parameters, not points
+    def blend_with_another_airfoil(  # ty: ignore[incompatible-method-override]  # On purpose: blends parameters, so no `n_points_per_side`
         self,
         airfoil: "KulfanAirfoil | Airfoil",
         blend_fraction: Scalar = 0.5,
