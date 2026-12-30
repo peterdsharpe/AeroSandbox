@@ -4589,6 +4589,66 @@ def test_staggered_close_sheets_against_a_converged_vortex_lattice():
         assert float(results["CY"]) == pytest.approx(CY_lattice, rel=0.06)
 
 
+def test_close_sheets_whose_lattices_are_not_aligned_are_finite():
+    """
+    Another wing's trailing vortex within much less than a panel's width of a collocation point (lane sheetA28, sheet27's
+    N1b-d): fins 1% of the chord apart at different heights, a fin whose root is within half a percent of the tail's span
+    of the tail's tip, and twin fins at the tail's tips. The trailing line passed the point by 0.003-0.006 m and the
+    group's 3D factor became negative (NaN, of its power 0.2), or the point vortex in the Trefftz plane gave a negative
+    drag; as continuous sheets there (`_near_trailing`, in the lifting-line solve and in the Trefftz plane), finite.
+    """
+    import math
+
+    af = asb.Airfoil("naca0010")
+    wing = lambda points, chords, symmetric=False: asb.Wing(
+        symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=q, chord=c, airfoil=af) for q, c in zip(points, chords)]
+    )
+    op, op_tail = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3), asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=4)
+    airplanes = [
+        asb.Airplane(wings=[wing([[0, 0.0025, z], [0, 0.0025, z + 1]], [0.5, 0.5]), wing([[0, -0.0025, 0], [0, -0.0025, 1]], [0.5, 0.5])], s_ref=1, c_ref=0.5, b_ref=1)
+        for z in (0.0125, 0.325, 0.5)
+    ]
+    for y in (1.19425, 1.1975):  # (At 1.19425 the fin's root vortex passed the tail's point in the Trefftz plane: CD -1.79)
+        airplanes.append(
+            asb.Airplane(
+                wings=[
+                    wing([[0, 0, 0], [0.1, 4, 0.2]], [1.0, 0.6], symmetric=True),
+                    wing([[4, 0, 0.3], [4.2, 1.2, 0.3]], [0.5, 0.3], symmetric=True),
+                    wing([[4, y, 0.3], [4.3, y, 1.2]], [0.5, 0.3]),
+                ],
+                xyz_ref=[0.3, 0, 0], s_ref=6.4, c_ref=0.8, b_ref=8,
+            )
+        )
+    tail_fin = lambda y: wing([[0, y, 0], [0.15, y, 0.6]], [0.5, 0.35])
+    airplanes.append(asb.Airplane(wings=[wing([[0, 0, 0], [0, 1, 0]], [0.5, 0.5], symmetric=True), tail_fin(0.998177), tail_fin(-0.998177)], s_ref=1, c_ref=0.5, b_ref=2))
+    for k, airplane in enumerate(airplanes):
+        results = asb.AeroBuildup(airplane, op_tail if k in (3, 4) else op).run()
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert math.isfinite(float(results[key])), (k, key)
+        assert 0 < float(results["CD"]) < 0.05
+
+
+def test_parallel_fins_end_to_end_across_the_plane_are_no_halves():
+    """
+    Two fins 1% of the chord apart across y = 0, one's root 0.3-0.8% of the chord below the other's tip (lane nan33): both
+    ends lie on the plane and on each other, and the fins' mean y are opposite, but neither runs as the other's mirror
+    image does, so they are no halves of one wing. Paired as halves, their right side's mean normal was 0, and the pair's
+    lift ratio 0 / 0 (NaN at 0.992-0.997).
+    """
+    import math
+
+    af = asb.Airfoil("naca0010")
+    fin = lambda y, z: asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, z + dz], chord=0.5, airfoil=af) for dz in (0, 1)])
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+    CY = []
+    for z in (0.99, 0.993, 0.997):
+        results = asb.AeroBuildup(asb.Airplane(wings=[fin(0.0025, z), fin(-0.0025, 0.0)], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+        for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            assert math.isfinite(float(results[key])), (z, key)
+        CY.append(float(results["CY"]))
+    assert max(abs(c - CY[0]) for c in CY) < 0.1 * abs(CY[0])
+
+
 def test_biplane_against_a_converged_vortex_lattice():
     """
     Two stacked rectangles (aspect ratio 8, chord 1) a quarter chord apart: each sees the other's bound vorticity as a

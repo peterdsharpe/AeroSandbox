@@ -516,6 +516,14 @@ class WingStrips:
                     continue
                 cosine = -2 * mean_y[i] * mean_y[j] / (mean_y[i] ** 2 + mean_y[j] ** 2 + 1e-30)
                 apart = _smooth_step((cosine - 0.5) / 0.4)
+                # And each runs as the other's mirror image does, drawn toward +y (in the y-z plane, from its first end to its
+                # last: d_j = (d_i,y, -d_i,z), the same for both ways), by the same step of the cosine: two parallel fins end
+                # to end across the plane (one's root just below the other's tip, both within 1% of the chord of y = 0) lie
+                # on opposite sides by their mean y, but are no halves of one wing, whose right side's mean normal is then 0
+                # (the pair's lift ratio 0 / 0: nan33)
+                d_i, d_j = (ends_of[k][1][0] - ends_of[k][0][0] for k in (i, j))
+                runs = (d_i[1] * d_j[1] - d_i[2] * d_j[2]) / ((d_i[1] ** 2 + d_i[2] ** 2) * (d_j[1] ** 2 + d_j[2] ** 2) + 1e-30) ** 0.5
+                apart = apart * _smooth_step((runs - 0.5) / 0.4)
                 pi, pj = wing_properties[i]["positions"], wing_properties[j]["positions"]
                 xi, xj = strips[i]["position"], strips[j]["position"]
                 # Orientation 1: i starts at the junction, j ends there; 2: the other way
