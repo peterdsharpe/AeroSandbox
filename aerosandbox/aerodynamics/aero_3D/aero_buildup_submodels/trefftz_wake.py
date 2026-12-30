@@ -1044,7 +1044,7 @@ def _plate_wash(
     distance along the leg from the end of station X's line, kappa = chord s_x (a swept leg's ends move along it with x),
     and Q = chord^2 xi^2 - 2 u kappa xi + u^2 + B the squared distance from the end of station x's line (B = (c Y)^2).
     It is split as t(0) mu(xi) + t'(0) xi mu(xi) + the rest, with mu = 2 m(rho) - m(sqrt(2) rho), m(w) = w^2 / (xi^2 + w^2)
-    (1 with slope 0 at X, and its tail rho^4 / xi^4) and rho^2 = Q(0) / chord^2 the scale on which t changes at X: the
+    (1 with slope 0 at X, and its tail 2 rho^4 / xi^4) and rho^2 = Q(0) / chord^2 the scale on which t changes at X: the
     first two are exact, and their fields are closed form, (w / 2 i) (D(X + i w) - D(X - i w)) for m(w) and (w^2 / 2)
     (D(X + i w) + D(X - i w)) for xi m(w) (D below). So a sheet's kink across its plane, the jump of the slope of its normal wash by the local
     d(g F) / dx, stays only where F_X is 1, within the span: beyond the plate's ends the field is smooth, as is that of
@@ -1167,7 +1167,7 @@ def _plate_wash(
     c0 = u / s0 - u * (scale * S0 + tl)
     c1 = -kappa * B / (Q0 * s0) - kappa * (scale * (2 * u**2 * S2 - S0) - tl)
     # ... times the fields of mu = 2 m(rho) - m(sqrt(2) rho) and of xi mu, with m(w) = w^2 / (xi^2 + w^2), rho^2 = Q0 /
-    # chord^2 the scale of t at X: 1 and slope 0 at X (xi mu: 0 and slope 1), and their tails rho^4 / xi^4 (rho^4 / xi^3),
+    # chord^2 the scale of t at X: 1 and slope 0 at X (xi mu: 0 and slope 1), and their tails 2 rho^4 / xi^4 (2 rho^4 / xi^3),
     # so that where X lies off the chord and Q0 below the rule's range, their part on the chord falls as (Q0 / m_c)^2.
     # The fields of m(w) and xi m(w): (w / 2 i) (D(X + i w) - D(X - i w)) and (w^2 / 2) (D(X + i w) + D(X - i w))
     w2 = onp.array([1.0, 2.0])[:, None, None] * (Q0 / chord2)
