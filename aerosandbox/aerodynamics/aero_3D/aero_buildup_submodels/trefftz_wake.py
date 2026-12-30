@@ -242,9 +242,11 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     def decide(w: ArrayLike) -> bool:
         if np.library_of(w) == "jax":  # Traced, with no reference
             warnings.warn(
-                "JAX traces this geometry without values, so AeroBuildup builds every case of its structure (wings that "
-                "join, pairs of halves): exact, but slower to compile and to run. For the structure of one design, as with "
-                "numbers, trace `np.hold_at(f, *reference)` instead of `f`, with arguments `reference` of that design.",
+                "JAX traces this geometry without values, so AeroBuildup can't decide its structure (wings that join, "
+                "pairs of halves): it builds every case, or keeps their weights in its formulas, which is slower and, with "
+                "several Wings, can give other numbers than with values (a V of two Wings, twin fins on a tail). For the "
+                "structure of one design, as with numbers, trace `np.hold_at(f, *reference)` instead of `f`, with "
+                "arguments `reference` of that design.",
                 stacklevel=2,
             )
         return np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0))
