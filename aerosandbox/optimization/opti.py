@@ -6387,6 +6387,12 @@ class OptiSol:
         variable. A positive one pushes it up, a negative one down, and the variable is where they cancel. It takes no
         solve, and only exact derivatives.
 
+        At a point that is not a converged optimum (a failed solve's, `opti.debug`, `opti.initial()`), the multipliers
+        are fitted to this condition by bounded least squares instead of the solver's: equality constraints free, and
+        inequalities within IPOPT's `acceptable_constr_viol_tol` (that of the solve's options, 1e-2 by default, in units
+        of their `scale`) of a limit with the sign that pushes away from it, the others zero. How well the condition then
+        holds is "stationarity", and the sum of the pushes on each element shows what is left of it there.
+
         All other variables stay as they are, except the states: variables that equations of the problem determine, such
         as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
         `sensitivity()`, and the equations that determine states push nothing. The split depends on which variables
@@ -6423,7 +6429,9 @@ class OptiSol:
               takes a dense decomposition of a group that repeats itself: about 40 s for one of 4,000 rows.
 
             * "residual": the sum of all pushes, for each element: zero at an exact optimum. "states": how many elements
-              follow along, by as many equations.
+              follow along, by as many equations. "multipliers": "solver", or "fitted" at a point that is not a
+              converged optimum; then "stationarity" is the size of the fit's residual relative to the objective's
+              gradient (by the held variables, with the states following), else None.
 
         Examples
         --------
@@ -6439,7 +6447,7 @@ class OptiSol:
         from scipy import sparse
         from scipy.sparse import linalg
 
-        problem = self._solved_problem
+        problem = self.problem
         opti = self.opti
         symbols, constraints = problem.variables, problem.constraints
         engine = _get_engine()
@@ -6519,6 +6527,37 @@ class OptiSol:
                 return result - weights.T @ g[E][:, columns].toarray()
             return result - rows[:, S] @ factors.solve(g[E][:, columns].toarray())
 
+        ### The multipliers: the solver's at an optimum. Elsewhere, such as after a failed solve, or at `opti.debug`, they
+        # are fitted to stationarity (with the states following) by least squares: equalities free, and inequalities
+        # within the solver's own acceptable violation of a limit (IPOPT's `acceptable_constr_viol_tol`, as the solve
+        # had it) of the sign that pushes away from it, the others zero.
+        g_values, lower, upper = self._get_constraints()
+        f_value = float(self._get_numbers(problem.f))  # As minimized
+        stats = self._stats
+        is_optimum = stats is not None and bool(stats["success"])
+        stationarity = None
+        if not is_optimum:
+            from scipy import optimize
+
+            options = cast(dict, (opti._engine_settings or {}).get("options") or {})
+            near = float(options.get("ipopt.acceptable_constr_viol_tol", 1e-2))
+            with _onp.errstate(invalid="ignore"):
+                at_lower, at_upper = (g_values - lower <= near) & ~is_equality, (upper - g_values <= near) & ~is_equality
+            fitted = _onp.setdiff1d(_onp.flatnonzero(is_equality | at_lower | at_upper), E)
+            held = _onp.setdiff1d(_onp.arange(int(ends[-1])), S)
+            gradients = total(g[fitted], held).T
+            target = -total(objective, held).ravel()
+            free = is_equality[fitted] | (at_lower & at_upper)[fitted]
+            bounds = (
+                _onp.where(free | ~at_upper[fitted], -_onp.inf, 0),
+                _onp.where(free | ~at_lower[fitted], _onp.inf, 0),
+            )
+            dual = _onp.zeros(m)
+            if fitted.size:
+                dual[fitted] = optimize.lsq_linear(gradients, target, bounds=bounds, method="bvls").x
+            norm = float(_onp.linalg.norm(target))
+            stationarity = float(_onp.linalg.norm(gradients @ dual[fitted] - target)) / (norm or 1.0)
+
         ### The pushes, per unit of each element of the variable
         pushes = -total(sparse.vstack([objective, g]).tocsr(), D) / per_unit
         pushes[1:] *= dual[:, None]
@@ -6536,10 +6575,9 @@ class OptiSol:
         # divided by the smallest nonzero singular value (Wedin's bound). A component skips the SVD where its Gram
         # matrix's sparse symmetric LU has no pivot within the LU's backward error, k eps / (1 - k eps) |||L| |U|||_1
         # (Higham, Theorem 9.3): its rows are then farther from each other's span than the SVD's tolerance.
-        g_values, lower, upper = self._get_constraints()
         with _onp.errstate(invalid="ignore"):
             slack = _onp.fmin(g_values - lower, upper - g_values)
-            tight = is_equality | _is_tight(_onp.abs(dual), slack, opti._get_constraint_limits(problem, self), self._objective)
+            tight = is_equality | _is_tight(_onp.abs(dual), slack, opti._get_constraint_limits(problem, self), f_value)
         tight[E] = False
         tight = _onp.flatnonzero(tight)
         dependent = _onp.zeros(m, dtype=bool)
@@ -6628,11 +6666,25 @@ class OptiSol:
         rows.append(("  sum (0 at an optimum)", *[f"{v:+.2g}" for v in residual[:max_columns]], ""))
         lines = [
             *textwrap.wrap(
-                f"What sets {name} at this optimum: the push of each term, in units of the objective per unit of the "
-                f"variable (+: up, -: down). Objective: {self._objective:.6g} "
+                f"What sets {name} at this {'optimum' if is_optimum else 'point'}: the push of each term, in units of "
+                "the objective per unit of the "
+                f"variable (+: up, -: down). Objective: {-f_value if self._maximize else f_value:.6g} "
                 f"({'maximized' if self._maximize else 'minimized'}). "
                 + (f"Following along: {_count(S.size, 'element')} of states, by as many equations." if S.size else "No states."),
                 91,
+            ),
+            *(
+                []
+                if stationarity is None
+                else textwrap.wrap(
+                    f"Not a converged optimum ({'no solve' if stats is None else stats['return_status']}): the "
+                    "multipliers are fitted to the optimality condition by least squares, which holds there to "
+                    f"{stationarity:.2g} of the objective's gradient (by the held variables, the states following), "
+                    f"and the point violates a constraint by up to {self.violation['scaled']:.2g} (in units of its "
+                    "scale). The sum below is what is left of the condition for this variable; the pushes also move "
+                    "with the point's distance from an optimum.",
+                    91,
+                )
             ),
             "",
             *_format_table(rows, "<" + ">" * min(len(labels), max_columns) + "<"),
@@ -6665,6 +6717,8 @@ class OptiSol:
             terms=ranked,
             residual=residual.reshape(shape)[()],
             states=int(S.size),
+            multipliers="solver" if is_optimum else "fitted",
+            stationarity=stationarity,
         )
 
     def show_infeasibilities(self, tol: float = 1e-3) -> None:

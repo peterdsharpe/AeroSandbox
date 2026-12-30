@@ -687,6 +687,33 @@ def test_explain_which_splits_are_unique():
     assert flags["start"] and not flags["dynamics"] and not flags["dup"]
 
 
+def test_explain_away_from_an_optimum():
+    """Where the solver stopped short, the multipliers are fitted, and the pushes are those of the optimum nearby."""
+    opti, depth, share = _beam()
+    converged = opti.solve(verbose=False, tolerance=1e-12).explain(depth, states=[share])
+    assert converged["multipliers"] == "solver" and converged["stationarity"] is None
+    expected = {t["term"]: t["push"] for t in converged["terms"]}
+
+    opti, depth, share = _beam()
+    with pytest.raises(RuntimeError, match="Maximum_Iterations_Exceeded"):
+        opti.solve(verbose=False, max_iter=5)
+    report = opti.debug.explain(depth, states=[share])
+    assert report["multipliers"] == "fitted" and report["stationarity"] < 1e-6
+    pushes = {t["term"]: t["push"] for t in report["terms"]}
+    for name in expected:
+        assert pushes[name] == pytest.approx(expected[name], abs=1e-4)
+    assert sum(pushes.values()) == pytest.approx(report["residual"], abs=1e-12)
+    assert "Not a converged optimum (Maximum_Iterations_Exceeded)" in str(report)
+
+    # Farther from it, before the deflection limit is near, the optimality condition can't hold, and the report says so
+    opti, depth, share = _beam()
+    with pytest.raises(RuntimeError, match="Maximum_Iterations_Exceeded"):
+        opti.solve(verbose=False, max_iter=3)
+    early = opti.debug.explain(depth, states=[share])
+    assert early["stationarity"] > 0.1
+    assert abs(early["residual"][0]) > 0.1
+
+
 def test_explain_errors():
     opti, depth, share = _beam()
     sol = opti.solve(verbose=False)
