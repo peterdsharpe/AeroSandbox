@@ -824,8 +824,6 @@ def test_bad_input():
         analyze(EI=np.ones(5))
     with pytest.raises(ValueError, match="not on the flexible wing"):
         analyze(point_masses=[asb.MassProperties(mass=1, y_cg=-2)])
-    with pytest.raises(ValueError, match="single operating point"):
-        analyze(op_point=asb.OperatingPoint(velocity=np.array([10, 20])))
     with pytest.raises(RuntimeError, match="too soft"):
         analyze(EI=0.1, GJ=1e9).run()
 
@@ -891,3 +889,66 @@ def test_symmetric_wing_given_from_the_tip():
     expected = analyze(1)
     for order, side in [(-1, 1), (1, -1), (-1, -1)]:
         assert analyze(order, side) == pytest.approx(expected, rel=1e-6, abs=1e-9), (order, side)
+
+
+def test_a_batch_of_operating_points():
+    """
+    A grid of angles of attack by speeds, (2, 2), gives single points, one after the other: with numbers, in an
+    optimization, and with PyTorch and JAX, whose gradients are those of single points. Divergence and flutter take one
+    point.
+    """
+    kwargs = dict(
+        airplane=asb.Airplane(wings=[make_wing(3, 1, x_over_c=0.4)]),
+        EI=2e4,
+        GJ=1e4,
+        axis_x_over_c=0.4,
+        mass_per_length=2,
+        spanwise_resolution=3,
+        chordwise_resolution=2,
+    )
+    alpha, velocity = np.array([[2.0], [4.0]]), np.array([20.0, 30.0])
+
+    def run(alpha, velocity, **more):
+        op_point = asb.OperatingPoint(velocity=velocity, alpha_deg=alpha)
+        return asb.AeroelasticAnalysis(op_point=op_point, **kwargs, **more).run()
+
+    grid = run(alpha, velocity)
+    assert np.shape(grid["CL"]) == (2, 2)
+    assert np.shape(grid["twist_deg"]) == (2, 2, 2)  # One for each cross-section
+    for i, j in np.ndindex(2, 2):
+        point = run(alpha[i, 0], velocity[j])
+        for key in ("CL", "CD", "twist_deg", "heave", "bending_moment"):
+            assert np.array_equal(grid[key][i, j], point[key]), key
+
+    opti = asb.Opti()
+    angle = opti.variable(init_guess=np.zeros((2, 1)))
+    aero = run(angle, velocity, opti=opti)
+    opti.subject_to(angle == alpha)
+    sol = opti.solve(verbose=False)
+    assert sol(aero["CL"]) == pytest.approx(grid["CL"], rel=1e-6)
+    assert sol(aero["twist_deg"]) == pytest.approx(grid["twist_deg"], rel=1e-5)
+
+    torch = pytest.importorskip("torch")
+    angles = torch.tensor(alpha, requires_grad=True)
+    (gradient,) = torch.autograd.grad(run(angles, velocity)["CL"].sum(), angles)
+    for i in range(2):
+        angle = torch.tensor(alpha[i, 0], requires_grad=True)
+        CL = sum(run(angle, V)["CL"] for V in velocity)
+        assert float(gradient[i, 0]) == pytest.approx(
+            float(torch.autograd.grad(CL, angle)[0]), rel=1e-9
+        )
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        jax_gradient = jax.grad(lambda a: jax.numpy.sum(run(a, velocity)["CL"]))(
+            jax.numpy.asarray(alpha)
+        )
+    assert [float(g) for g in jax_gradient.ravel()] == pytest.approx(
+        gradient.numpy().ravel(), rel=1e-9
+    )
+
+    analysis = asb.AeroelasticAnalysis(
+        op_point=asb.OperatingPoint(velocity=velocity), **kwargs
+    )
+    with pytest.raises(ValueError, match="single operating point"):
+        analysis.get_divergence_speed()

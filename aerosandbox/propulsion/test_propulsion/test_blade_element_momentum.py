@@ -315,7 +315,7 @@ def test_arrays_and_scalars_agree():
     ).run()
     n_stations = len(aero["r"])
     assert aero["thrust"].shape == (3,)
-    assert aero["alpha_deg"].shape == (n_stations, 3)
+    assert aero["alpha_deg"].shape == (3, n_stations)
     assert aero["power"][2] < 0  # It windmills
 
     # The totals belong to the distributions. The coefficients are those of the UIUC Propeller Database.
@@ -326,7 +326,7 @@ def test_arrays_and_scalars_agree():
         ("thrust", "thrust_per_length"),
         ("torque", "torque_per_length"),
     ]:
-        assert aero[total] == pytest.approx(2 * dr @ aero[distribution])
+        assert aero[total] == pytest.approx(2 * aero[distribution] @ dr)
     assert aero["power"] == pytest.approx(2 * np.pi * n * aero["torque"])
     assert aero["J"] == pytest.approx(velocity / (n * diameter))
     assert aero["CT"] == pytest.approx(aero["thrust"] / (rho * n**2 * diameter**4))
@@ -336,7 +336,7 @@ def test_arrays_and_scalars_agree():
         (aero["J"] * aero["CT"] / aero["CP"])[1]
     )
     assert aero["alpha_deg"] + aero["phi_deg"] == pytest.approx(
-        np.reshape(aero["twist_deg"], (-1, 1)) * np.ones(3)
+        np.ones((3, 1)) * aero["twist_deg"]
     )
 
     for i in range(3):
@@ -350,9 +350,7 @@ def test_arrays_and_scalars_agree():
         assert aero_i["alpha_deg"].shape == (n_stations,)
         assert aero_i["thrust"] == pytest.approx(aero["thrust"][i])
         assert aero_i["power"] == pytest.approx(aero["power"][i])
-        np.testing.assert_allclose(
-            aero_i["alpha_deg"], aero["alpha_deg"][:, i], atol=1e-6
-        )
+        np.testing.assert_allclose(aero_i["alpha_deg"], aero["alpha_deg"][i], atol=1e-6)
 
 
 def test_only_axial_velocity_counts():
@@ -395,10 +393,10 @@ def test_solves_everywhere():
         )
 
         # Axial momentum: thrust = mass flow * final induced velocity, with a tip loss factor of at most 1
-        r = aero["r"].reshape(-1, 1)
+        r = aero["r"]
         u_i = aero["axial_induced_velocity"]
         rho = asb.Atmosphere().density()
-        max_thrust = 4 * np.pi * r * rho * np.abs(velocity + u_i) * np.abs(u_i)
+        max_thrust = 4 * np.pi * r * rho * np.abs(velocity[:, None] + u_i) * np.abs(u_i)
         assert np.all(2 * np.abs(aero["thrust_per_length"]) <= max_thrust + 1e-6)
         assert np.all(aero["thrust_per_length"] * u_i >= -1e-9)
 
@@ -551,8 +549,6 @@ def test_bad_inputs_fail_loudly():
         ).run()
     with pytest.raises(ValueError, match="no solution of the momentum equations"):
         asb.BladeElementMomentum(make_propeller(-0.1), op_point, rpm=10).run()
-    with pytest.raises(ValueError, match="1D"):
-        asb.BladeElementMomentum(propeller, op_point, rpm=np.ones((2, 2))).run()
     with pytest.raises(ValueError, match="increase"):
         asb.BladeElementMomentum(
             asb.Propeller(xsecs=propeller.xsecs[::-1]), op_point, rpm=5000
@@ -579,4 +575,63 @@ def test_many_operating_points_at_once():
     for i in (0, 30, 59):
         alone = run(velocities[i])
         assert together["thrust"][i] == pytest.approx(alone["thrust"], rel=1e-6)
-        assert together["phi_deg"][:, i] == pytest.approx(alone["phi_deg"], abs=1e-6)
+        assert together["phi_deg"][i] == pytest.approx(alone["phi_deg"], abs=1e-6)
+
+
+def test_a_grid_of_operating_points():
+    """
+    A batch of any shape, here speeds by rpm (2, 3), gives its flat batch, reshaped with the stations last, and single
+    points to rounding: with numbers, in an optimization, and with PyTorch and JAX (also in `jax.jit()`, whose finite
+    check folds into NaN), with finite gradients.
+    """
+    propeller = make_propeller()
+    velocity, rpm = np.array([[5.0], [12.0]]), np.array([5000.0, 6000.0, 7000.0])
+
+    def run(velocity, rpm, **kwargs):
+        return asb.BladeElementMomentum(
+            propeller,
+            asb.OperatingPoint(velocity=velocity),
+            rpm,
+            radial_resolution=2,
+            model_size="xsmall",
+            **kwargs,
+        ).run()
+
+    grid = run(velocity, rpm)
+    n_stations = len(grid["r"])
+    assert np.shape(grid["thrust"]) == (2, 3)
+    assert np.shape(grid["phi_deg"]) == (2, 3, n_stations)
+    V, rpms = np.broadcast_arrays(velocity, rpm)
+    flat = run(V.ravel(), rpms.ravel())
+    for key in ("thrust", "power", "phi_deg", "CL"):
+        assert np.array_equal(np.reshape(grid[key], np.shape(flat[key])), flat[key])
+    for i, j in np.ndindex(2, 3):
+        point = run(V[i, j], rpms[i, j])
+        assert grid["thrust"][i, j] == pytest.approx(point["thrust"], rel=1e-6)
+        assert grid["phi_deg"][i, j] == pytest.approx(point["phi_deg"], abs=1e-6)
+
+    opti = asb.Opti()
+    rpm_variable = opti.variable(init_guess=0.9 * rpm)
+    aero = run(velocity, rpm_variable, opti=opti)
+    opti.subject_to(rpm_variable == rpm)
+    sol = opti.solve(verbose=False)
+    assert np.shape(sol(aero["phi_deg"])) == (2, 3, n_stations)
+    assert sol(aero["thrust"]) == pytest.approx(grid["thrust"], rel=1e-6)
+
+    torch = pytest.importorskip("torch")
+    rpm_tensor = torch.tensor(rpm, requires_grad=True)
+    thrust = run(torch.tensor(velocity), rpm_tensor)["thrust"]
+    assert thrust.detach().numpy() == pytest.approx(grid["thrust"], rel=1e-9)
+    (gradient,) = torch.autograd.grad(thrust.sum(), rpm_tensor)
+    assert np.all(np.isfinite(gradient.numpy())) and np.all(gradient.numpy() > 0)
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        get_thrust = jax.jit(
+            jax.value_and_grad(lambda rpm: jax.numpy.sum(run(velocity, rpm)["thrust"]))
+        )
+        value, jax_gradient = get_thrust(jax.numpy.asarray(rpm))
+        assert float(value) == pytest.approx(np.sum(grid["thrust"]), rel=1e-9)
+        assert np.asarray(jax_gradient) == pytest.approx(gradient.numpy(), rel=1e-6)
+        value, _ = get_thrust(jax.numpy.asarray(-rpm))  # Must be positive
+        assert np.isnan(float(value))

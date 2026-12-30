@@ -195,3 +195,80 @@ def test_in_optimization():
     opti.subject_to(beam.heave[-1] == 0)
     sol = opti.solve(verbose=False)
     assert sol(strut_force) == pytest.approx(-3 / 8 * 100 * L, rel=2e-3)
+
+
+def test_a_batch_of_load_cases():
+    """
+    Loads in proportion to the dynamic pressures of 3 operating points, of the shape (3, len(y)), with a load factor and
+    point loads for each, give a batch of beams: the same as a loop over the cases, with numbers, in an optimization,
+    and with PyTorch and JAX, whose gradients agree with differences (the beam is linear in its loads).
+    """
+    y = np.linspace(0, L, 11)
+    q = np.array([100.0, 300.0, 600.0])  # Dynamic pressures [Pa]
+    load_factor = np.array([1.0, 2.0, 3.5])
+    tip_force = np.array([5.0, 0.0, -5.0])
+
+    def per_case(x):
+        return np.reshape(x, np.shape(x) + (1,))
+
+    def make(q, load_factor=1.0, tip_force=0.0):
+        return CantileverBeam(
+            y=y,
+            EI=EI * (1 - 0.5 * y / L),
+            GJ=GJ,
+            EI_chordwise=3 * EI,
+            force_per_length=0.4 * per_case(q) * (1 - (y / L) ** 2),
+            torque_per_length=-0.02 * per_case(q) * np.ones(11),
+            chordwise_force_per_length=0.01 * per_case(q),
+            point_forces={L: tip_force},
+            point_torques={L / 2: tip_force},
+            mass_per_length=1.5,
+            point_masses={2.0: 3.0},
+            load_factor=load_factor,
+        )
+
+    names = [
+        "shear",
+        "bending_moment",
+        "chordwise_shear",
+        "chordwise_bending_moment",
+        "torque",
+        "heave",
+        "slope",
+        "chordwise_deflection",
+        "twist_deg",
+    ]
+    batch = make(q, load_factor, tip_force)
+    for i in range(3):
+        one = make(q[i], load_factor[i], tip_force[i])
+        for name in names:
+            assert np.shape(getattr(batch, name)) == (3, 11), name
+            assert getattr(batch, name)[i] == pytest.approx(
+                getattr(one, name), rel=1e-13, abs=1e-13
+            ), name
+
+    # A propped cantilever for each case carries 3/8 of its uniform load at the prop at its tip
+    opti = asb.Opti()
+    strut_force = opti.variable(init_guess=np.zeros(3), scale=100)
+    beam = CantileverBeam(
+        y=np.linspace(0, L, 41),
+        EI=EI,
+        force_per_length=per_case(q) * 0.4,
+        point_forces={L: strut_force},
+    )
+    opti.subject_to(beam.heave[:, -1] == 0)
+    sol = opti.solve(verbose=False)
+    assert sol(strut_force) == pytest.approx(-3 / 8 * 0.4 * q * L, rel=2e-3)
+
+    differences = make(q + 1).heave[:, -1] - make(q).heave[:, -1]
+    torch = pytest.importorskip("torch")
+    pressures = torch.tensor(q, requires_grad=True)
+    (gradient,) = torch.autograd.grad(make(pressures).heave[:, -1].sum(), pressures)
+    assert gradient.numpy() == pytest.approx(differences, rel=1e-9)
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        jax_gradient = jax.grad(lambda q: jax.numpy.sum(make(q).heave[:, -1]))(
+            jax.numpy.asarray(q)
+        )
+    assert [float(g) for g in jax_gradient] == pytest.approx(differences, rel=1e-9)

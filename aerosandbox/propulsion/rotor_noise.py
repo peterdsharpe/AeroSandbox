@@ -393,7 +393,7 @@ class RotorNoise(ExplicitAnalysis):
         has_scalar_inputs = np.ndim(results["thrust"]) == 0
 
         def results_at_stations(key):  # One row per station, one column per point
-            return np.reshape(results[key], (n_stations, -1))
+            return np.transpose(np.reshape(results[key], (-1, n_stations)))
 
         thrust_per_length = results_at_stations("thrust_per_length")
         torque_per_length = results_at_stations("torque_per_length")

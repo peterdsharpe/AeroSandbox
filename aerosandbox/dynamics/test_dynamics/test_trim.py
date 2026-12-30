@@ -810,3 +810,99 @@ def test_static_margin_over_a_range_of_angles_of_attack():
     margin = in_opti.get_static_margin(alpha_step_deg=2)
     expected = asb.Trim(**kwargs).get_static_margin(alpha_step_deg=2)
     assert opti.solve(verbose=False)(margin) == pytest.approx(expected, rel=1e-6)
+
+
+class OnePointAero:
+    """`SimpleAero`, as an analysis of the user's that takes only single operating points."""
+
+    def __init__(self, airplane, op_point):
+        self.airplane, self.op_point = airplane, op_point
+
+    def run(self):
+        assert self.op_point._batch_shape() == ()
+        return SimpleAero(airplane=self.airplane, op_point=self.op_point).run()
+
+
+def test_a_batch_of_any_shape():
+    """
+    A grid of speeds by masses, (2, 3), gives the trims of its flat batch, reshaped, and those of single points within
+    the solver's tolerance: with `AeroBuildup`, which takes the flat batch at once, in an optimization, with an analysis
+    that runs once for each point, and with PyTorch and JAX, whose gradients agree.
+    """
+    velocity, mass = onp.array([14.0, 20.0, 30.0]), onp.array([[1.2], [1.8]])
+    V, m = onp.broadcast_arrays(velocity, mass)
+
+    def trim_at(velocity, mass, **kwargs):
+        return asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=mass, x_cg=0.08, Iyy=0.12),
+            controls=["Elevator"],
+            **kwargs,
+        )
+
+    def get_results(trim):
+        return [
+            trim.op_point.alpha_deg,
+            trim.deflections_deg["Elevator"],
+            trim.thrust,
+            trim.aero["CD"],
+            trim.aero.get("F_g"),  # Not of `SimpleAero`
+        ]
+
+    grid = trim_at(velocity, mass)
+    flat = trim_at(V.ravel(), m.ravel())
+    for result, expected in zip(get_results(grid), get_results(flat)):
+        assert np.shape(result) == (2, 3) + np.shape(expected)[1:]
+        assert onp.array_equal(onp.reshape(result, np.shape(expected)), expected)
+    assert np.shape(grid.static_margin) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        single = trim_at(V[i, j], m[i, j])
+        assert single.op_point.alpha_deg == pytest.approx(
+            grid.op_point.alpha_deg[i, j], abs=1e-5
+        )
+        assert single.thrust == pytest.approx(grid.thrust[i, j], rel=1e-5)
+
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=velocity)
+    trim = trim_at(speed, mass, opti=opti)
+    opti.subject_to(speed == velocity)
+    trim = opti.solve(verbose=False)(trim)
+    assert trim.op_point.alpha_deg == pytest.approx(grid.op_point.alpha_deg, abs=1e-5)
+
+    ### One run of the analysis for each point
+    simple, each = (
+        trim_at(velocity, mass, analysis=a) for a in (SimpleAero, OnePointAero)
+    )
+    for result, expected in zip(get_results(each)[:4], get_results(simple)):
+        assert np.shape(result) == (2, 3)
+        assert result == pytest.approx(expected, rel=1e-12, abs=1e-12)
+
+    ### Derivatives of a glide angle by the speeds
+    def glide(velocity, mass=mass):
+        return trim_at(
+            velocity, mass, thrust=0, analysis=SimpleAero
+        ).flight_path_angle_deg
+
+    torch = pytest.importorskip("torch")
+    speeds = torch.tensor(velocity, requires_grad=True)
+    angles = glide(speeds)
+    assert tuple(angles.shape) == (2, 3)
+    assert angles.detach().numpy().ravel() == pytest.approx(
+        glide(V.ravel(), m.ravel()), rel=1e-12, abs=1e-12
+    )
+    (gradient,) = torch.autograd.grad(angles.sum(), speeds)
+    assert onp.all(onp.isfinite(gradient.numpy()))
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        jax_gradient = jax.grad(lambda v: jax.numpy.sum(glide(v)))(
+            jax.numpy.asarray(velocity)
+        )
+    assert onp.asarray(jax_gradient) == pytest.approx(gradient.numpy(), rel=1e-6)
+
+    ### Points without a trim, by their indices in the grid
+    with pytest.raises(asb.Trim.TrimError, match=r"\[\[0, 0\],\s+\[1, 0\]\]") as error:
+        trim_at(onp.array([3.0, 14.0]), mass, analysis=SimpleAero)
+    alpha = error.value.trim.op_point.alpha_deg
+    assert onp.all(onp.isnan(alpha[:, 0])) and not onp.any(onp.isnan(alpha[:, 1]))
