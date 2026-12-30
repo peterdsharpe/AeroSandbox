@@ -166,14 +166,16 @@ def test_batches_as_long_as_the_points_or_xyz_in_opti():
     """
     points = np.reshape(np.arange(9.0), (3, 3))
     rates = np.array([0.1, -0.2, 0.3])
-    for name in "pqr":
-        expected = asb.OperatingPoint(**{name: rates}).compute_rotation_velocity_geometry_axes(points)
+    for axis in range(3):  # A batch of p, q or r
+
+        def get_velocities(batch):
+            p, q, r = (batch if i == axis else 0.0 for i in range(3))
+            return asb.OperatingPoint(p=p, q=q, r=r).compute_rotation_velocity_geometry_axes(points)
+
         opti = asb.Opti()
-        velocities = asb.OperatingPoint(
-            **{name: opti.parameter(rates)}
-        ).compute_rotation_velocity_geometry_axes(points)
+        velocities = get_velocities(opti.parameter(rates))
         assert np.shape(velocities) == (3, 3, 3)
-        assert opti.value(velocities) == pytest.approx(expected, abs=1e-14)
+        assert opti.value(velocities) == pytest.approx(get_velocities(rates), abs=1e-14)
 
     speeds = np.array([10.0, 20.0, 30.0])
     expected = asb.OperatingPoint(velocity=speeds, alpha_deg=5).compute_freestream_velocity_geometry_axes()

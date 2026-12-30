@@ -477,18 +477,23 @@ def test_values_and_derivatives_in_opti(propeller):
     assert -sol(opti.lam_g)[0] == pytest.approx(derivative, rel=1e-4)
 
 
-def test_three_points_in_opti(propeller):
+@pytest.mark.parametrize("as_many", ["points as x, y, z", "Gauss nodes as parts"])
+def test_as_many_as_a_fixed_vector_in_opti(propeller, as_many):
     """
-    In an `Opti`, at 3 points, the velocities are those of numbers: a column of the points' distances and a vector of x,
-    y, z would be an ambiguous pair, which arrays of an optimization refuse.
+    In an `Opti`, at 3 points, and with as many Gauss nodes (n_terms + 4) as parts between the hub, the stations and the
+    tip, the velocities are those of numbers: a column of the points' distances and a vector of x, y, z, or one of the
+    parts and a vector of the nodes, would be an ambiguous pair, which arrays of an optimization refuse.
     """
-    points = np.linspace(0.2, 1, 3)[:, None] * np.array([1.0, 0.3, 0.1])
-    slipstream, _ = _analyze(propeller, 10.0, alpha_deg=5)
-    opti = asb.Opti()
-    op_point = asb.OperatingPoint(velocity=opti.parameter(10.0), alpha_deg=5)
-    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=6000, opti=opti).run()
-    velocities = asb.PropellerSlipstream(propeller, op_point, results)(points)
-    assert np.shape(velocities) == (3, 3)
+    op_point = asb.OperatingPoint(velocity=10.0, alpha_deg=5)
+    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=6000).run()
+    n_points, n_terms = (3, N_TERMS) if as_many == "points as x, y, z" else (2, np.size(results["chord"]) + 1 - 4)
+    points = np.linspace(0.2, 1, n_points)[:, None] * np.array([1.0, 0.3, 0.1])
+    slipstream = asb.PropellerSlipstream(propeller, op_point, results, n_terms=n_terms)
+    opti = asb.Opti()  # The diameter an unknown, so that the stations are, too
+    in_opti = asb.Propeller.from_diameter_and_pitch(diameter=opti.parameter(0.25), pitch=0.13, xyz_c=[0.1, 0.4, -0.05])
+    results = asb.BladeElementMomentum(propeller=in_opti, op_point=op_point, rpm=6000, opti=opti).run()
+    velocities = asb.PropellerSlipstream(in_opti, op_point, results, n_terms=n_terms)(points)
+    assert np.shape(velocities) == (n_points, 3)
     sol = opti.solve(verbose=False, max_runtime=60)
     assert sol(velocities) == pytest.approx(slipstream(points), rel=1e-6, abs=1e-9)
 
