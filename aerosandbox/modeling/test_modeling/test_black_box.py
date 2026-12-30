@@ -768,3 +768,22 @@ def test_black_box_complex_step_where_it_cannot_be_checked():
                 J(0.0)
         else:
             assert float(J(0.0)) == pytest.approx(4.1e5, rel=1e-15)
+
+    # With "nan", a constant input is not stepped, neither by the complex step nor by its check: it has no colour of its
+    # own. Checked at the first call (from 0.3), and again at a later call, after a warning (from 1e-7, at a NaN)
+    def h(x, a):
+        return np.stack([np.sqrt(x[0]) * x[0] * a, x[1] ** 2 + a])
+
+    for start, n_warnings in [(0.3, 0), (1e-7, 1)]:
+        results = []
+        for function in [h, black_box(h, n_in=[2, 1], n_out=2, fd_method="complex", sparsity="nan")]:
+            opti = asb.Opti()
+            x = opti.variable(init_guess=np.array([start, 0.5]), lower_bound=0)
+            with warnings.catch_warnings(record=True) as caught:  # The first check is at the trace, in the call
+                warnings.simplefilter("always")
+                y = function(x, 2.0)
+                opti.minimize((y[0] - 3) ** 2 + (y[1] - 4) ** 2)
+                results.append(opti.solve(verbose=False)(x))
+            if function is not h:
+                assert sum("could not be checked for the inputs x[0]," in str(w.message) for w in caught) == n_warnings
+        np.testing.assert_allclose(results[1], results[0], atol=1e-8)

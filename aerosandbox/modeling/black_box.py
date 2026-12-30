@@ -344,17 +344,18 @@ def black_box(
         vector = as_vector(g, name)
         D = _complex_step(vector, x, rows, groups)
         todo = unchecked.setdefault(name, set(range(n)))
-        if todo:
+        differentiated = {j for group in groups for j in group.tolist()}  # Not the constants, which are not stepped
+        if todo & differentiated:
             steps = _numpy.full(n, fd_step) if fd_step is not None else None
             to_check = [group for group in groups if todo.intersection(group.tolist())]
             failed = _check_complex_step(vector, x, D, to_check, steps, name)
             todo.difference_update(j for group in to_check for j in group.tolist())
             todo.update(failed)
-            if todo and name not in is_warned:
+            if todo & differentiated and name not in is_warned:
                 is_warned.add(name)
                 warnings.warn(
                     f'With `fd_method="complex"`, the complex step of `{name}` could not be checked for the inputs '
-                    f"{', '.join(names[j] for j in sorted(todo))}, since central differences are not finite there (such "
+                    f"{', '.join(names[j] for j in sorted(todo & differentiated))}, since central differences are not finite there (such "
                     "as outside of the domain of the code). It is checked at the next calls at which they are.",
                     stacklevel=2,
                 )
@@ -422,7 +423,10 @@ def black_box(
             cas.Callback.__init__(self)
             self.pattern = pattern
             self.checked = _numpy.ones(starts[-1], bool) if checked is None else checked  # The inputs to check
-            self.groups = _colours(pattern, n) if is_complex else []  # Of inputs, for the complex step
+            # The groups of inputs for the complex step and its check. Constants are not stepped: their derivatives are not
+            # taken, and the pattern has no entries for them, so their colours can be any.
+            self.groups = [g[self.checked[g]] for g in _colours(pattern, n)] if is_complex else []
+            self.groups = [g for g in self.groups if len(g) > 0]
             self.construct(name, {} if is_hessian_exact else options)
 
         def get_n_in(self):
@@ -784,7 +788,7 @@ def _complex_step(
     g: Callable[[np.ndarray], np.ndarray], x: np.ndarray, pattern: np.ndarray | None, groups: list[np.ndarray]
 ) -> np.ndarray:
     """The derivatives [output, input] of g at the real point x by the complex step, one call for each group of inputs."""
-    D = None
+    D = None if groups else _numpy.zeros((len(g(x)), len(x)))  # Without groups, all inputs are constants
     for group in groups:
         z = x.astype(complex)
         z[group] += 1j * _COMPLEX_STEP
