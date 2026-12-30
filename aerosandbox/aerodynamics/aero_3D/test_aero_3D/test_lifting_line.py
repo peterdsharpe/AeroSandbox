@@ -1875,3 +1875,35 @@ def test_draw_a_batch_of_one():
     analysis = asb.LiftingLine(make_wing_and_tail_airplane(), op_point, spanwise_resolution=2)
     analysis.run()
     analysis.draw(backend="plotly", show=False, draw_streamlines=False)
+
+
+def test_explain_with_the_residuals_constrained_outside():
+    """
+    With `run(solve=False)`, the user's constraint on the residuals determines the vortex strengths, so `explain()` holds
+    them by default, and lets them follow that constraint if they are among its `states`.
+    """
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=5, lower_bound=0, upper_bound=10)
+    analysis = asb.NonlinearLiftingLine(
+        airplane=make_rectangular_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=10, alpha_deg=alpha),
+        spanwise_resolution=2,
+        opti=opti,
+    )
+    aero = analysis.run(solve=False)
+    opti.subject_to(aero["residuals"] == 0)
+    opti.subject_to(aero["CL"] >= 0.3, name="lift")
+    opti.minimize(alpha)
+    sol = opti.solve(verbose=False)
+
+    following = sol.explain(alpha, states=[analysis.vortex_strengths])
+    pushes = {t["term"]: t["push"] for t in following["terms"]}
+    assert following["states"] == np.size(analysis.vortex_strengths)
+    assert pushes.pop("objective") == pytest.approx(-1)
+    assert pushes.pop("lift") == pytest.approx(1)
+    assert list(pushes.values()) == pytest.approx([0] * len(pushes), abs=1e-6)  # Bounds
+
+    held = sol.explain(alpha)  # The constraint on the residuals pushes too
+    assert held["states"] == 0
+    assert sum(t["push"] for t in held["terms"]) == pytest.approx(0, abs=1e-8)
+    assert any("residuals" in t["term"] for t in held["terms"])
