@@ -144,7 +144,7 @@ def solve_rocket(guesses, scales=(None, None, None, None), **settings):
     return sol.iterations, sol.status, sol(mass[-1])
 ```
 
-We compare guesses of zero (for all but the mass), the same with rough scales, realistic guesses, and at last guesses of zero with another linear solver:
+We compare guesses of zero (for all but the mass), the same with rough scales, realistic guesses, and finally guesses of zero with another linear solver:
 
 ```{python}
 rough_scales = (1e5, 1e3, 5e5, 5e6)
