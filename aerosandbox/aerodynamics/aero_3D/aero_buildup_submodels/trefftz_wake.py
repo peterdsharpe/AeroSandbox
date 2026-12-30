@@ -1293,7 +1293,10 @@ def _near_trailing(
     )
     piece_of = onp.concatenate([onp.full(pn.D.shape[0] if pn.pieces is None else np.shape(pn.pieces)[0], m) for m, pn in enumerate(panels[i] for i in members)])
     piece_sides = onp.concatenate([side(pn) if pn.pieces is None else onp.ones(np.shape(pn.pieces)[0]) for pn in (panels[i] for i in members)])
-    rows, columns, place = _pairs((tall(rows_of) != wide(piece_of)) | (tall(row_sides) != wide(piece_sides)))
+    pieces_near = (tall(rows_of) != wide(piece_of)) | (tall(row_sides) != wide(piece_sides))
+    if np.library_of(weight) is None:  # Numbers: only the pairs of a row and a piece of a vertex it weighs (the rest is 0 times 0)
+        pieces_near = pieces_near & ((weight != 0) @ (to_vertices != 0).T)
+    rows, columns, place = _pairs(pieces_near)
     ln = _mean_ln_between_sheets(
         np.concatenate([right - ramp, left - ramp, joined("sheet_a")]),
         np.concatenate([right + ramp, left + ramp, joined("sheet_b")]),
