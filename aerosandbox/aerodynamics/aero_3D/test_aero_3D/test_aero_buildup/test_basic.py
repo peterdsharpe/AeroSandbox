@@ -2510,6 +2510,24 @@ def test_c_wing_drawn_as_one_wing_whose_top_part_lies_close_over_its_main_part()
         assert float(parts[k]) == pytest.approx(float(values[3][k]), rel=1e-5, abs=1e-7), k
 
 
+@pytest.mark.parametrize("fin", [False, True])
+def test_c_wing_whose_top_part_lies_close_over_its_main_part_with_a_tail(fin):
+    """
+    The C-wing above, drawn as one Wing, with a tail behind it (and a fin on the tail, off its vertices). The C-wing folds,
+    so its own terms take the split panels, which have no pole; but the tail, which does not fold, took its induced drag
+    from the C-wing's plain panels too, cut across its folds, whose solve is singular near h = 0.0502: CD 0.037 at 0.0505
+    and -0.005 at 0.05125 (jump43). The drag between them now takes the split panels where either folds: CD is flat in h,
+    as the tail's share of a vortex lattice's induced drag is (7.9e-4 at h 0.05 and at 0.3).
+    """
+    af = asb.Airfoil("naca0010")
+    others = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=q, chord=c, airfoil=af) for q, c in (([4, 0, 0.3], 0.5), ([4.2, 1.2, 0.3], 0.3))])]
+    if fin:
+        others.append(asb.Wing(xsecs=[asb.WingXSec(xyz_le=q, chord=c, airfoil=af) for q, c in (([4.05, 0.37, 0.3], 0.45), ([4.35, 0.37, 1.2], 0.3))]))
+    heights = (0.045, 0.05, 0.0502, 0.0505, 0.05075, 0.05125, 0.056)
+    CD = [float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False, others=others)["CD"]) for h in heights]
+    assert max(CD) - min(CD) < 1e-4, CD
+
+
 @pytest.mark.parametrize("h", [0.26, 0.2813, 0.2814, 0.4, 1.0])
 def test_diamond_of_two_wings_is_the_diamond_of_one(h):
     """

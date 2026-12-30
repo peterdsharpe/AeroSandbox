@@ -2386,7 +2386,7 @@ def _joined_plain(
     if not segments:
         return None
     of_wings = lambda values: np.concatenate([values[m] * np.ones(n_s[m]) for m in range(n)])
-    extra_R, extra_TR, extra_owners, extra_folds = [], [], [], []
+    extra_R, extra_TR, extra_owners, extra_folds, extra_other = [], [], [], [], []
     TR, wash = plain.TR, plain.wash
     F_equal, F_opposite, F_lifting_line = plain.F_ratio_equal, plain.F_ratio_opposite, plain.F_lifting_line
     spread_equal, spread_ruled, cross = plain.spread_equal, plain.spread_ruled, plain.cross
@@ -2468,6 +2468,7 @@ def _joined_plain(
         extra_R.append(guard(J.R[rows_J][:, perm2] * wide(sign2)))
         extra_TR.append(guard(J.TR[rows_J][:, perm2] * wide(sign2)))
         extra_owners.append(guard(W * J.owners[rows_J][:, perm]))
+        extra_other.append(J.other_groups[rows_J][:, perm2])
         extra_folds += [folds[members[0]] * np.ones(J.panels[0].n)] + [folds[m] * np.ones(J.panels[new_of[m]].n) for m in blended if m not in members]
         if others:
             outside = onp.concatenate([panels_of(m) for m in others])
@@ -2506,6 +2507,7 @@ def _joined_plain(
         R=np.concatenate([plain.R] + extra_R, axis=0),
         TR=np.concatenate([TR] + extra_TR, axis=0),
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
+        other_groups=onp.concatenate([plain.other_groups] + extra_other, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
         wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
         cross=cross, pair_spread=pair_spread, response=plain.response, pair_response=pair_response,
@@ -3040,7 +3042,7 @@ def _tee_blend(
             F_lifting_line=x.F_lifting_line,
             spread_equal=x.spread_equal, spread_ruled=x.spread_ruled, cross=x.cross, pair_spread=x.pair_spread,
             panel_folds=np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, x.panels)]),
-            response=x.response, pair_response=x.pair_response,
+            response=x.response, pair_response=x.pair_response, other_groups=x.other_groups,
         ))
     if len(parts) == 1:  # (Its weight is 1)
         return parts[0]
@@ -3055,6 +3057,7 @@ def _tee_blend(
         R=np.concatenate([x.R for x in wakes], axis=0),
         TR=np.concatenate([x.TR for x in wakes], axis=0),
         owners=np.concatenate([weight * x.owners for weight, x in zip(weights, wakes)], axis=0),
+        other_groups=onp.concatenate([x.other_groups for x in wakes], axis=0),
         wash=mix([x.wash for x in wakes]),
         F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
         F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
@@ -3197,6 +3200,15 @@ class AirplaneWake:
         self.R = np.concatenate([P.R, split.R], axis=0)
         self.TR = np.concatenate([P.TR, split.TR], axis=0)
         self.owners = np.concatenate([tall(1 - of_plain) * P.owners, tall(of_split) * split.owners], axis=0)
+        # The induced drag of a pair of wings in different groups takes the split panels where either folds: the plain ones
+        # by (1 - f_a) (1 - f_b), with f_a the fold weight of the wing of the panel and f_b of the strip whose load induces
+        # it. Else a wing that does not fold (a tail) took the loads of a folding wing's plain panels, which cut across
+        # its folds (jump43: a C-wing's plain solve is singular at a height of 0.05 c, where its own terms take the split one)
+        to_split = wide(np.concatenate([of_strips, of_strips]))
+        if not _is_zero_here(split.other_groups * to_split):
+            self.R = np.concatenate([self.R, split.R], axis=0)
+            self.TR = np.concatenate([P.TR * (1 - P.other_groups * to_split), split.TR, split.TR * split.other_groups * to_split], axis=0)
+            self.owners = np.concatenate([self.owners, tall(1 - of_split) * split.owners], axis=0)
         inducing = tall(np.concatenate([of_strips, of_strips]))
         self.wash = (1 - inducing) * P.wash + inducing * split.wash
         self.F_ratio_equal = (1 - of_strips) * P.F_ratio_equal + of_strips * split.F_ratio_equal
@@ -4219,6 +4231,12 @@ class _Wake:
             self.blocks = list(zip(panels_of, strips_of))
         else:
             self.TR = self.T @ self.R
+        # (Of TR: 1 where the panel and the strip are in different groups, for `AirplaneWake`)
+        group_of = onp.zeros(n_wings, dtype=int)
+        for k, members in enumerate(self.groups):
+            group_of[members] = k
+        apart = (tall(onp.repeat(group_of, [pn.n for pn in panels])) != wide(onp.repeat(group_of, n_s))) * 1.0
+        self.other_groups = onp.concatenate([apart, apart], axis=1)
 
         ### 3. Velocities on the strips of other groups. Bound legs: a continuous flat plate's (`_plate_wash`), and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).
