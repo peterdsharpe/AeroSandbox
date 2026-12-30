@@ -85,14 +85,14 @@ def pie(
         sort_key = sort_by
 
     order = np.argsort(sort_key)
-    names = [names[i] for i in order]
+    names = np.array(names)[order].tolist()
     values = np.array(values)[order]
 
     if colors is None:
         # Set default colors
         colors = sns.color_palette("husl", n_colors=n_wedges)
     else:
-        colors = [colors[i] for i in order]
+        colors = np.array(colors)[order].tolist()
 
     ### Compute percentages
     values = np.array(values).astype(float)

@@ -7,6 +7,7 @@ from typing import Any
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
 from matplotlib.patches import Wedge
 from matplotlib.text import Annotation
@@ -264,6 +265,19 @@ def test_pie(sort_by, order):
         assert wedge.theta2 - wedge.theta1 == pytest.approx(360 * values[name] / 8)
         color = {"a": "green", "b": "blue", "c": "red"}[name]
         assert wedge.get_facecolor() == mpl.colors.to_rgba(color)
+
+
+def test_pie_of_series_with_another_index():
+    """Names and colors go with the values by position, not by index label."""
+    _, ax = plt.subplots()
+    data = [("values", [2, 5, 1]), ("names", "cab"), ("colors", ["r", "g", "b"])]
+    series: dict[str, Any] = {  # pandas data, which users pass
+        key: pd.Series(list(column), index=[10, 11, 12]) for key, column in data
+    }
+    p.pie(**series, sort_by="values")
+    assert [text.get_text() for text in ax.texts if text.get_text()] == list("bca")
+    colors = [wedge.get_facecolor() for wedge in ax.patches]
+    assert colors == [mpl.colors.to_rgba(color) for color in "brg"]
 
 
 def test_pie_errors():
