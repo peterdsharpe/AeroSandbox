@@ -98,24 +98,24 @@ def declare_domain(
             break
     else:
         return  # Numbers: nothing to do
-    for name, (_, lower, upper) in inputs.items():
+    caller = sys._getframe(2)  # (This function, the model, its caller)
+    code, line = caller.f_code, caller.f_lineno
+    first = x.node  # The first unknown, which also keeps the numbers
+    for name, (x, lower, upper) in inputs.items():  # (One pass: this is all that a declaration costs)
         if not -_INF < lower < upper < _INF:
             raise ValueError(
                 f"The range of {name!r} of {model!r} is from {lower} to {upper}, but it must be from a finite number to a "
                 "larger one."
             )
-    caller = sys._getframe(2)  # (This function, the model, its caller)
-    code, line = caller.f_code, caller.f_lineno
-    first = x.node  # The first unknown, which also keeps the numbers
-    for name, (x, lower, upper) in inputs.items():
-        is_unknown = type(x) is Unsolved
-        node = x.node if is_unknown else first
-        record = (model, name, None if is_unknown else x, lower, upper, source, code, line)
+        if type(x) is Unsolved:
+            node, record = x.node, (model, name, None, lower, upper, source, code, line)
+        else:
+            node, record = first, (model, name, x, lower, upper, source, code, line)
         records = getattr(node, "_domains", None)  # (Without raising, which takes longer)
         if records is None:
-            node._domains = [record]
+            node._domains = (record,)  # (A tuple of numbers and strings, which the garbage collector leaves alone)
         elif records[-1] != record:  # (The same call again, as of a loop, adds nothing)
-            records.append(record)
+            node._domains = (*records, record)
 
 
 # What evaluating at a point raises for an array that has no value there, such as of a variable declared after the solve
@@ -322,11 +322,12 @@ def validity_report(sol: OptiSol) -> _Report:
             table.append(
                 (
                     f"  {row['confidence']:.3f}",
+                    "a NeuralFoil analysis",  # (The graph holds no wing, section or airfoil name for it)
                     f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}",
                     _place(row),
                 )
             )
-        lines += [*_format_table(table, "<<<"), *_more(lowest, max_rows)]
+        lines += [*_format_table(table, "<<<<"), *_more(lowest, max_rows)]
         lines += [
             "  (The airfoil of each is in \"kulfan_0\" to \"kulfan_17\" of the data: NeuralFoil's step holds no name. The angle",
             "  and the Reynolds number are those of the normalized airfoil.)",
