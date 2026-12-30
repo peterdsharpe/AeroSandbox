@@ -389,7 +389,8 @@ def _join_in_unit(s: Switch, element: int, values: dict, tolerance: float, engin
     """
     from scipy import sparse
 
-    nodes = s.input_nodes
+    nodes, output = s.input_nodes, s.output
+    assert output is not None
     numbers = _unsolved.evaluate([Unsolved(n) for n in nodes], values, keep=True)
     known = {n: onp.asarray(_dispatch.get_value(v), dtype=float).reshape(onp.shape(n.value)) for n, v in zip(nodes, numbers)}
     stand_ins = [_unsolved.make_input(known[n], "input") for n in nodes]
@@ -432,7 +433,7 @@ def _join_in_unit(s: Switch, element: int, values: dict, tolerance: float, engin
         else:  # This element of the step as on one side, such as `a` or `b` for `np.maximum(a, b)`
             this, own = _unsolved.evaluate([_array(s.sides[side], shape), Unsolved(s.node)], dict(given))
             replaced = {s.node: np.where(is_element, this, own)}
-        [result] = _unsolved.evaluate([Unsolved(s.output)], {**given, **replaced})
+        [result] = _unsolved.evaluate([Unsolved(output)], {**given, **replaced})
         results.append(np.ravel(result * 1.0))
     local_rows, local_columns, at = engine.jacobian_at(np.concatenate(results), stand_ins)
     side_values, entries = at(point)
