@@ -24,6 +24,23 @@ def test_lazy_import_keeps_a_loaded_module():
     assert sys.modules["aerosandbox"] is asb
 
 
+def test_lazy_import_of_a_missing_module(monkeypatch):
+    """It raised an AttributeError about `None`."""
+    import importlib.machinery
+    import importlib.util
+
+    with pytest.raises(ModuleNotFoundError, match="no_such_module"):
+        importing_module.lazy_import("no_such_module")
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: importlib.machinery.ModuleSpec(name, None),
+    )
+    with pytest.raises(ImportError, match="No loader"):
+        importing_module.lazy_import("no_loader")
+    assert "no_loader" not in sys.modules
+
+
 def test_lazy_import_standalone():
     """
     `importlib.util` is a submodule that a bare `import importlib` does not
