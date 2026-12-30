@@ -359,7 +359,7 @@ def test_constraints_whose_last_step_moves_their_elements():
         assert calls[-1] == pytest.approx(by_element(sol, duals, moved), rel=1e-12)
         steps = opti._engine._solver.get_function("nlp_g")
         assert cas.OP_GETNONZEROS not in [steps.instruction_id(k) for k in range(steps.n_instructions())]
-        opti.set_initial_from_sol(sol, initialize_duals=True)
+        opti.set_initial(sol, initialize_duals=True)
         warm = opti.solve({p: 1.1}, verbose=False)
         sweep = opti.solve_sweep({p: onp.array([0.8, 1.2])}, verbose=False)
         element = "(element [1, 1, 1] of 12" if moved else "limits[..., 1]` (element [1, 1] of 6"
@@ -1188,7 +1188,7 @@ def test_warm_start(initialize_duals):
     sol = opti.solve(verbose=False)
     n_cold = sol.iterations
 
-    opti.set_initial_from_sol(sol, initialize_duals=initialize_duals)
+    opti.set_initial(sol, initialize_duals=initialize_duals)
     assert get_initial_guess(opti, a) == pytest.approx(sol(a))
     sol = opti.solve({distance: 1.001}, verbose=False)
     assert sol(x[-1]) == pytest.approx(1.001)
@@ -1209,7 +1209,7 @@ def test_warm_start_from_a_problem_with_other_scales():
     sol = opti.solve(verbose=False)
     for guess, log_transform in [(10, False), (10, True)]:
         other, y = make_problem(guess, log_transform)
-        other.set_initial_from_sol(sol, initialize_duals=not log_transform)
+        other.set_initial(sol, initialize_duals=not log_transform)
         assert get_initial_guess(other, y) == pytest.approx(sol(x))
         if not log_transform:  # The derivative of x**2 at 2, for the scaled bound
             assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
@@ -1297,9 +1297,9 @@ def test_warm_start_from_a_solution():
     n_cold = sol.iterations
 
     assert opti.solve(verbose=False, warm_start=sol).iterations <= 1
-    opti.set_initial_from_sol(sol, initialize_duals=True)
+    opti.set_initial(sol, initialize_duals=True)
     n_duals = opti.solve({distance: 1.001}, verbose=False).iterations
-    opti.set_initial_from_sol(sol)
+    opti.set_initial(sol)
     warm = opti.solve({distance: 1.001}, verbose=False, warm_start=sol)
     assert warm(x[-1]) == pytest.approx(1.001)
     assert warm.iterations <= n_duals < n_cold
@@ -1372,13 +1372,28 @@ def test_checkpoints(tmp_path):
 
     ### A new `Opti` resumes from the same variables and duals, bit for bit
     other, *_ = make_problem()
-    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), iterates[n][0])
     assert onp.array_equal(other.initial()(other.lam_g), iterates[n][3])
     assert other.solve(verbose=False)(other.x) == pytest.approx(sol(opti.x))
-    other.set_initial_from_checkpoint(path)  # The variables only
+    other.set_initial(path)  # The variables only
     opti.set_initial(opti.x, iterates[n][0])
     assert onp.array_equal(other.solve(verbose=False)(other.x), opti.solve(verbose=False)(opti.x))
+
+    ### The old names still work, and warn
+    for start, old in [(path, "set_initial_from_checkpoint"), (sol, "set_initial_from_sol")]:
+        old_way, *_ = make_problem()
+        with pytest.warns(DeprecationWarning, match=r"is now `opti\.set_initial\((path|sol)\)`") as caught:
+            getattr(old_way, old)(start, initialize_duals=True)
+        assert caught[0].filename == __file__
+        new_way, *_ = make_problem()
+        new_way.set_initial(start, initialize_duals=True)
+        assert onp.array_equal(old_way.initial()(old_way.x), new_way.initial()(new_way.x))
+        assert onp.array_equal(old_way.initial()(old_way.lam_g), new_way.initial()(new_way.lam_g))
+    with pytest.raises(TypeError, match="alone"):
+        other.set_initial(sol, 1.0)  # ty: ignore[no-matching-overload]
+    with pytest.raises(TypeError, match="needs a value"):
+        other.set_initial(other.x)  # ty: ignore[no-matching-overload]
 
     ### A failed solve saves where it stopped
     failing, *_ = make_problem()
@@ -1398,25 +1413,25 @@ def test_checkpoints(tmp_path):
 
     edited, x_edited, _ = edited_problem()
     with pytest.warns(UserWarning, match=r"taken in the order in which they were made.*`x \(test_opti.py:\d+\)` as"):
-        edited.set_initial_from_checkpoint(path)
+        edited.set_initial(path)
     assert edited.initial()(x_edited) == pytest.approx(onp.load(path)[x_key], rel=1e-15)
 
     ### Neither by name nor by order: an error that says what differs
     third = asb.Opti()
     third.variable(init_guess=[1.0, 2.0, 3.0])
     with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
-        third.set_initial_from_checkpoint(path)
+        third.set_initial(path)
     with pytest.raises(ValueError, match="does not fit"):
-        asb.Opti().set_initial_from_checkpoint(path)
+        asb.Opti().set_initial(path)
     with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product`"):
-        edited.set_initial_from_checkpoint(path, initialize_primals=False, initialize_duals=True)
+        edited.set_initial(path, initialize_primals=False, initialize_duals=True)
     assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])
 
     ### Nothing changes if anything does not fit: here, the constraints
     unconstrained, x_unconstrained, _ = edited_problem(constraints=False)
     with pytest.raises(ValueError, match="does not fit.*constraints"), warnings.catch_warnings():
         warnings.simplefilter("ignore")  # Of the variables, which fit by their order
-        unconstrained.set_initial_from_checkpoint(path, initialize_duals=True)
+        unconstrained.set_initial(path, initialize_duals=True)
     assert get_initial_guess(unconstrained, x_unconstrained) == pytest.approx([2, 3])
 
 
@@ -1460,7 +1475,7 @@ def test_a_start_across_changed_problems(tmp_path, capsys):
     assert labels[-1].startswith("span (test_opti.py:")
 
     new, new_twist, new_load, new_alphas, new_span = make_problem(11, ["turn", "climb"], [1.0, 1.5, 2.5, 3.0])
-    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    new.set_initial(path, initialize_duals=True, verbose=True)
     start = new.initial()
     eta = onp.linspace(0, 1, 11)
     assert start(new_twist) == pytest.approx(onp.interp(eta, onp.linspace(0, 1, 9), sol(twist)), rel=1e-12)
@@ -1479,12 +1494,12 @@ def test_a_start_across_changed_problems(tmp_path, capsys):
     new_sol = new.solve(verbose=False)
     assert new_sol(new_twist) == pytest.approx(4 * eta**2, abs=1e-6)
     assert new_sol(new_alphas[2.5]) == pytest.approx(2.5**2, rel=1e-6)
-    new.set_initial_from_checkpoint(path)  # Without `verbose`, it prints nothing
+    new.set_initial(path)  # Without `verbose`, it prints nothing
     assert capsys.readouterr().out == ""
 
     ### A label of a dictionary of guesses or of a row of `asb.load_records()` is read in the same way, without axes
     other, other_twist, _, other_alphas, _ = make_problem(11, ["turn"], [2.0])
-    other.set_initial_from_checkpoint({"envelope[speed_ratio=1.5]/alpha_deg": 3.0, "twist": onp.ones(9)})
+    other.set_initial({"envelope[speed_ratio=1.5]/alpha_deg": 3.0, "twist": onp.ones(9)})
     assert other.initial()(other_twist) == pytest.approx(onp.zeros(11))  # Of other stations, without their coordinates
     assert other.initial()(other_alphas[2.0]) == 3  # Held at the end
 
@@ -1525,10 +1540,10 @@ def test_a_start_fits_nothing_by_a_count(tmp_path, capsys):
         new, variables = make_problem(["chord", "mass"], named)
         if not named:
             with pytest.raises(ValueError, match="does not fit"):
-                new.set_initial_from_checkpoint(path, verbose=True)
+                new.set_initial(path, verbose=True)
             assert new.initial()(variables["chord"]) == 1
             continue
-        new.set_initial_from_checkpoint(path, verbose=True)
+        new.set_initial(path, verbose=True)
         assert new.initial()([variables["chord"], variables["mass"]]) == pytest.approx([2, 500])
         assert "copied 2; not in this problem: 1 (span)" in capsys.readouterr().out
 
@@ -1542,7 +1557,7 @@ def test_a_start_fits_nothing_by_a_count(tmp_path, capsys):
     a = new.variable(init_guess=0.0, name="twice")
     once = new.variable(init_guess=0.0, name="once")
     plain = new.variable(init_guess=0.0)
-    new.set_initial_from_checkpoint(tmp_path / "twice.npz", verbose=True)
+    new.set_initial(tmp_path / "twice.npz", verbose=True)
     assert new.initial()([a, once, plain]) == pytest.approx([0, 5, 0])
     assert "copied 1; kept your guess: 2 (twice, plain (test_opti.py:" in " ".join(capsys.readouterr().out.split())
 
@@ -1558,7 +1573,7 @@ def test_a_start_fits_nothing_by_a_count(tmp_path, capsys):
     x = new.variable(init_guess=onp.full(3, 7.0), log_transform=True, name="x", axes={"i": [0.0, 0.5, 1.0]})
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        new.set_initial_from_checkpoint(tmp_path / "plain.npz")
+        new.set_initial(tmp_path / "plain.npz")
     assert new.initial()(x) == pytest.approx([7, 7, 2])
 
     ### Parameters, and frozen variables, are named in their scope too
@@ -1660,7 +1675,7 @@ def test_solve_sweep_continues_with_the_duals():
     opti.set_initial(x, np.ones(5))
     for value in values:
         sol = opti.solve({p: value}, verbose=False)
-        opti.set_initial_from_sol(sol)
+        opti.set_initial(sol)
         primal.append(sol.iterations)
         # (Where `x[0] <= 2 * x[1]` is only just active, the solutions differ by up to the square root of the tolerance.)
         assert sol(opti.f) == pytest.approx(sols[len(primal) - 1](opti.f), rel=1e-7)
@@ -2063,7 +2078,7 @@ def test_simple_bounds_in_a_callback_and_a_warm_start():
     sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.debug(duals[2])))
     assert len(values) == sol.iterations + 1
     assert values[-1] == sol(duals[2]) == pytest.approx(1, abs=1e-7)
-    opti.set_initial_from_sol(sol, initialize_duals=True)
+    opti.set_initial(sol, initialize_duals=True)
     again = opti.solve(verbose=False, detect_simple_bounds=True)
     assert again(duals[2]) == pytest.approx(1, abs=1e-7)
     assert again.iterations < sol.iterations

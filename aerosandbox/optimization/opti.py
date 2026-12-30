@@ -1142,13 +1142,13 @@ class Opti:
             >>> deflection = opti.variable(equal_to=np.mean(1 / thickness**3))
         name : str | None
             [Optional] A name for the variable, such as "twist", which labels it in checkpoints and records (see
-            `Opti.set_initial_from_checkpoint()`) in place of its code and line, so that the label stays when the
+            `Opti.set_initial()`) in place of its code and line, so that the label stays when the
             script changes. Within `with opti.named(...)`, the name of the scope comes first.
         axes : dict[str, ArrayLike | Sequence[str]] | None
             [Optional] Names for the axes of the variable, the first axis first, each with its coordinates, as in
             `axes={"station": eta}` for a twist at the spanwise stations `eta`: numbers, or labels such as
             `["cruise", "turn"]`. Records save them, so that a start from a record of other stations is
-            interpolated along them (see `Opti.set_initial_from_checkpoint()`).
+            interpolated along them (see `Opti.set_initial()`).
 
             >>> opti = asb.Opti()
             >>> eta = np.linspace(0, 1, 11)
@@ -1380,7 +1380,7 @@ class Opti:
         labelled in checkpoints and records as "envelope[speed_ratio=1.7]/alpha_deg", and a constraint's `name` and a
         requirement's begin with the scope. Scopes nest, each with coordinates of its own names.
 
-        The coordinates place what is declared: `opti.set_initial_from_checkpoint()` interpolates a start along a number,
+        The coordinates place what is declared: `opti.set_initial(path)` interpolates a start along a number,
         as from a record of the speed ratios 1.4 and 2.0 to 1.7, and matches a text, such as `case="turn"`, by itself.
         A scope names and places; a variable's `category` says what to freeze.
 
@@ -2004,9 +2004,127 @@ class Opti:
             )
         self._assign(x, value)
 
-    def set_initial(self, x: Unsolved, value: Vectorizable) -> None:
-        """Set the initial guess of a variable, or of some of its elements."""
-        self._assign(x, value)
+    # A variable, or some of its elements, and its value
+    @overload
+    def set_initial(self, x: Unsolved, value: Vectorizable) -> None: ...
+
+    # A whole start: a solution of this problem
+    @overload
+    def set_initial(
+        self, x: "OptiSol", /, *, initialize_primals: bool = ..., initialize_duals: bool = ...
+    ) -> None: ...
+
+    # A whole start: a checkpoint or record file, a dictionary of initial guesses by label, or a row of a table
+    @overload
+    def set_initial(
+        self,
+        x: "str | Path | dict[str, Any] | pd.Series",
+        /,
+        *,
+        initialize_primals: bool = ...,
+        initialize_duals: bool = ...,
+        verbose: bool = ...,
+    ) -> None: ...
+
+    def set_initial(
+        self,
+        x: "Unsolved | OptiSol | str | Path | dict[str, Any] | pd.Series",
+        value: Vectorizable | None = None,
+        *,
+        initialize_primals: bool = True,
+        initialize_duals: bool = False,
+        verbose: bool = False,
+    ) -> None:
+        """
+        Set the initial guess: of a variable, or some of its elements, with `opti.set_initial(x, value)`; or the whole
+        start, with one argument:
+
+        * `opti.set_initial(sol)`: the variables of a solution of this problem, perhaps with other parameter values,
+          such as to start the next solve from it.
+        * `opti.set_initial(path)`: an iterate that `opti.solve(checkpoint=path)` saved, or a record of `sol.save()`,
+          for example to resume a solve that stopped when the computer ran out of memory; also a dictionary of initial
+          guesses by label, or a row of `asb.load_records()` as it is, `table.loc[i]` (its variables, without those
+          that its record has not).
+
+        A whole start, with `initialize_duals=True`, also sets the dual variables, and then the following solves start
+        from these too. This saves iterations if the new solution is close to the start, as in a fine sweep. If it is
+        not, the solve can fail, or end in a worse optimum. A checkpoint does not restore the rest of the solver's state
+        at that iterate, such as its barrier parameter or the memory of L-BFGS, so a resumed solve takes other steps,
+        and usually more iterations, than one that was not interrupted.
+
+        In a checkpoint or a record, the variables and the constraints are found by their labels: a `name`, such as
+        `"twist"` or `"LD_min"`, or else the code and where it is, such as `"span (design.py:12)"`, each after the scopes
+        of `Opti.named()` that it is in, as in `"envelope[speed_ratio=1.7]/alpha_deg"`. If some labels differ, as after
+        an edit of the script above them or in a notebook whose kernel restarted, but the file has as many of them,
+        made in the same order and of the same shapes, they are found by that order, with a warning that lists the old
+        and the new labels. (Not where two names differ: these are other variables.)
+
+        Otherwise, the start is fitted to this problem, as after a change of the study, by name alone:
+
+        * A variable with a `name`, or in a scope of `Opti.named()`, takes the start of the one of the same label but for
+          the numbers of its scopes, and with the same texts, such as `case="turn"`. Never by a count or an order: a
+          variable without either keeps your guess, and so does a label made more than once ("... #2"), here or there,
+          as by a helper or a loop outside of a scope. Give such variables a `name`.
+        * If the numbers of its scopes differ, as for a new speed ratio of 1.7, its start is interpolated linearly between
+          the nearest ones of the file on both sides of the first such number, and held at the ends.
+        * Along its named `axes`, as for other stations, the start is interpolated linearly in the coordinates, and
+          held at the ends; with texts as coordinates, matched by label (a new one keeps your guess).
+        * Interpolation is in the units that the solver sees, but for the `scale`: in the logarithm, for a
+          log-transformed variable.
+        * Other variables keep your initial guess. The dual variables are set only for the constraints with a `name` or a
+          scope of the same label and size, made once, and the others keep theirs.
+
+        With `verbose`, this prints what was copied, interpolated, kept, and left out (in the file, but not in this
+        problem). If nothing fits, or no constraint has a name or a scope for the duals, this raises an error that names
+        what differs, as for problems without names before. All of this is checked before any value
+        changes, so after an error, the initial guess is as it was.
+
+        Parameters
+        ----------
+        x : Unsolved | OptiSol | str | Path | dict[str, Any] | pandas.Series
+            A variable, or some of its elements, such as `x[2:]`; or a whole start: a solution, a checkpoint or record
+            file, a dictionary of initial guesses by label (in your units), or a row of `asb.load_records()`, or its
+            "variables".
+        value : Vectorizable | None
+            For a variable: its initial guess, an array of its shape or a number for all elements. Not for a whole start.
+        initialize_primals : bool
+            For a whole start: if True, sets the initial values of the variables. From a checkpoint, where the scale of a
+            variable is the same as when it was saved, its values are the solver's own numbers, bit for bit.
+        initialize_duals : bool
+            For a whole start: if True, also sets the initial values of the dual variables of the constraints.
+        verbose : bool
+            For a checkpoint: if True, prints what was copied, interpolated, kept, and left out, if the start was fitted
+            to this problem.
+
+        Examples
+        --------
+        >>> import tempfile
+        >>> path = f"{tempfile.mkdtemp()}/run.npz"
+        >>> def solve(stations):
+        ...     opti = asb.Opti()
+        ...     eta = np.linspace(0, 1, stations)
+        ...     twist = opti.variable(init_guess=np.zeros(stations), scale=1, name="twist", axes={"station": eta})
+        ...     opti.minimize(np.sum((twist - 4 * eta) ** 2))
+        ...     return opti
+        >>> solve(9).solve(verbose=False).save(path)
+        >>> opti = solve(11)  # More stations
+        >>> opti.set_initial(path, verbose=True)  # Interpolated along them
+        """
+        if isinstance(x, OptiSol):
+            if value is not None or verbose:
+                raise TypeError("`opti.set_initial(sol)` takes a solution alone, without a value or `verbose`.")
+            self._set_initial_from_sol(x, initialize_primals, initialize_duals)
+        elif isinstance(x, (str, Path, dict)) or _is_row(x):
+            if value is not None:
+                raise TypeError("`opti.set_initial(path)` takes a checkpoint, record or dictionary alone, without a value.")
+            self._set_initial_from_checkpoint(x, initialize_primals, initialize_duals, verbose)
+        elif value is None:
+            raise TypeError(
+                "`opti.set_initial(x, value)` needs a value for a variable. A whole start, alone, is a solution, a "
+                "checkpoint or record file, a dictionary of initial guesses by label, or a row of `asb.load_records()`."
+            )
+        else:
+            self._assign(cast(Unsolved, x), value)
 
     def _get_values(self, inputs: Sequence[_Input]) -> Values:
         return {i.symbol.node: i.value.copy() for i in inputs}
@@ -2425,7 +2543,7 @@ class Opti:
         warm_start : OptiSol | None
             [Optional] Start from this solution of the same problem (possibly with other parameter
             values): from its variables and dual variables, which this sets as the initial guess,
-            as `opti.set_initial_from_sol(sol, initialize_duals=True)` does (later solves start from
+            as `opti.set_initial(sol, initialize_duals=True)` does (later solves start from
             the duals only if that was called). The solver moves this start off the bounds by only
             1e-9, so that it stays at the point it is given rather than moving inside first. (IPOPT:
             `warm_start_init_point` and the `warm_start_*_push` options, the same for every warm
@@ -2447,7 +2565,7 @@ class Opti:
             [Optional] A file (`.npz`) where the iterate is saved every `checkpoint_every`
             iterations, from iteration 0 on, and once more where the solve ends, as it is or fails
             (also a solve that JAX traces, when it runs), each time over the last one.
-            `opti.set_initial_from_checkpoint()` resumes from it; `numpy.load()` reads it. Its arrays:
+            `opti.set_initial(path)` resumes from it; `numpy.load()` reads it. Its arrays:
 
             * The values of each variable in your units, named by the variable and where it was
               declared, such as `"span (design.py:12)"` (`"... #2"` for the second one declared
@@ -2529,7 +2647,7 @@ class Opti:
             engine_options.update({_ACCEPTABLE[k]: v for k, v in acceptable.items()})
         if warm_start is not None:
             warm_start_duals = self._warm_start_duals
-            self.set_initial_from_sol(warm_start, initialize_duals=True)
+            self.set_initial(warm_start, initialize_duals=True)
             self._warm_start_duals = warm_start_duals  # Only for this solve
             # Constants, so that the solver is kept from one warm start to the next
             engine_options.update({f"ipopt.warm_start_{k}_push": 1e-9 for k in ("bound", "slack_bound", "mult_bound")})
@@ -2776,7 +2894,7 @@ class Opti:
                 "The model made these choices at the initial guess and held them while the optimizer moved the design, "
                 "but at the solution, they are other ones: " + "; ".join(changed) + ". What depends on them may be wrong "
                 "there, such as a load factor too conservative or the names of modes. To choose again, build the problem "
-                "again, in a new `Opti` with the solution as its initial guess, and solve it: `opti.set_initial_from_sol()` "
+                "again, in a new `Opti` with the solution as its initial guess, and solve it: `opti.set_initial(sol)` "
                 "alone does not choose again.",
                 stacklevel=4,  # Where `opti.solve()` was called
             )
@@ -2968,7 +3086,7 @@ class Opti:
                     # After a large change of the parameters, the duals of the solution before can mislead: again from its
                     # variables alone
                     warm_start_duals = self._warm_start_duals
-                    self.set_initial_from_sol(warm_start)
+                    self.set_initial(warm_start)
                     self._warm_start_duals = warm_start_duals
                     sol = solve(None)
             except _ViolatedParametricConstraint:
@@ -3031,7 +3149,7 @@ class Opti:
                             sol = run(index, label, design)
                         else:
                             warm_start_duals = self._warm_start_duals
-                            self.set_initial_from_sol(design)
+                            self.set_initial(design)
                             self._warm_start_duals = warm_start_duals
                             sol = run(index, label)
                         score = self._score_of(sol)
@@ -3048,7 +3166,7 @@ class Opti:
             self.set_initial(cast(Unsolved, self.x), initial_x)
         if last_index is not None:  # The initial guess is the last solution, as after each solve
             warm_start_duals = self._warm_start_duals
-            self.set_initial_from_sol(sols[last_index])
+            self.set_initial(sols[last_index])
             self._warm_start_duals = warm_start_duals
         if verbose and resolved:
             print(
@@ -3134,9 +3252,9 @@ class Opti:
             Starts of your own, solved after your initial guess and before the generated ones,
             such as the optima of other studies of the same problem. Each is a solution of this
             problem (perhaps with other parameter values; its variables are the start, as
-            `opti.set_initial_from_sol()` takes them); a checkpoint file of `solve(checkpoint=...)`
+            `opti.set_initial(sol)` takes them); a checkpoint file of `solve(checkpoint=...)`
             or a record of `sol.save()`, or a row of `asb.load_records()`, such as `table.loc[i]`
-            (as `opti.set_initial_from_checkpoint()` reads them); or a dictionary of initial guesses
+            (as `opti.set_initial(path)` reads them); or a dictionary of initial guesses
             by variable, such as `{span: 3, chords: [0.3, 0.2]}`, or by the label of a variable in a
             checkpoint or record, such as `{"span (design.py:12)": 3}`, with your initial guess for
             the other variables. Only the variables are taken, not the dual variables.
@@ -3232,9 +3350,9 @@ class Opti:
             for k, start in enumerate(starts, 1):
                 self.set_initial(x, initial_x)
                 if isinstance(start, OptiSol):
-                    self.set_initial_from_sol(start)
+                    self.set_initial(start)
                 elif isinstance(start, (str, Path)) or _is_row(start):
-                    self.set_initial_from_checkpoint(cast("str | Path | pd.Series", start))
+                    self.set_initial(cast("str | Path | pd.Series", start))
                 elif isinstance(start, dict):
                     by_label = dict(self._checkpoint_keys())
                     for variable, value in start.items():
@@ -4404,35 +4522,13 @@ class Opti:
 
     ### Advanced Methods
 
-    def set_initial_from_sol(
-        self,
-        sol: "OptiSol",
-        initialize_primals=True,
-        initialize_duals=False,
-    ) -> None:
-        """
-        Set the initial value of all variables to the solution of another Opti instance.
+    def set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool = True, initialize_duals: bool = False) -> None:
+        """The old name of `opti.set_initial(sol)`, which still works, with a `DeprecationWarning`."""
+        _warn_renamed("`opti.set_initial_from_sol(sol)`", "`opti.set_initial(sol)`")
+        self._set_initial_from_sol(sol, initialize_primals, initialize_duals)
 
-        Useful for warm-starting an Opti instance based on the result of another instance.
-
-        Parameters
-        ----------
-        sol : OptiSol
-            Takes in the solution object. Assumes that `sol` corresponds to exactly the same
-            optimization problem as this Opti instance, perhaps with different parameter
-            values.
-        initialize_primals : bool
-            If True, sets the initial values of the primal (decision) variables.
-        initialize_duals : bool
-            If True, also sets the initial values of the dual variables, and makes the following
-            solves start from these. This saves iterations if the new solution is close to `sol`,
-            as in a fine sweep. If it is not, the solve can fail, or end in a worse optimum.
-
-        Returns
-        -------
-        None
-            Modifies this Opti instance in-place.
-        """
+    def _set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool, initialize_duals: bool) -> None:
+        """Start from a solution of this problem: see `set_initial()`."""
         own, other = self._problem, sol.problem
         # The scales can differ, as they come from the initial guesses by default. So this uses the user's units.
         if initialize_primals:
@@ -4518,74 +4614,18 @@ class Opti:
         initialize_duals: bool = False,
         verbose: bool = False,
     ) -> None:
-        """
-        Set the initial guess to an iterate that `opti.solve(checkpoint=path)` saved, as `set_initial_from_sol()` does
-        for a solution: to resume a solve that stopped, for example when the computer ran out of memory.
+        """The old name of `opti.set_initial(path)`, which still works, with a `DeprecationWarning`."""
+        _warn_renamed("`opti.set_initial_from_checkpoint(path)`", "`opti.set_initial(path)`")
+        self._set_initial_from_checkpoint(path, initialize_primals, initialize_duals, verbose)
 
-        This restores the variables and, with `initialize_duals`, the dual variables, and then the following solves
-        start from these too, as after `set_initial_from_sol(sol, initialize_duals=True)`. It does not restore the rest of
-        the solver's state at that iterate, such as its barrier parameter or the memory of L-BFGS, so a resumed solve
-        takes other steps, and usually more iterations, than one that was not interrupted.
-
-        The variables and the constraints are found by their labels in the file: a `name`, such as `"twist"` or
-        `"LD_min"`, or else the code and where it is, such as `"span (design.py:12)"`, each after the scopes of
-        `Opti.named()` that it is in, as in `"envelope[speed_ratio=1.7]/alpha_deg"`. If some labels differ, as after an
-        edit of the script above them or in a notebook whose kernel restarted, but the file has as many of them, made
-        in the same order and of the same shapes, they are found by that order, with a warning that lists the old and
-        the new labels. (Not where two names differ: these are other variables.)
-
-        Otherwise, the start is fitted to this problem, as after a change of the study, by name alone:
-
-        * A variable with a `name`, or in a scope of `Opti.named()`, takes the start of the one of the same label but for
-          the numbers of its scopes, and with the same texts, such as `case="turn"`. Never by a count or an order: a
-          variable without either keeps your guess, and so does a label made more than once ("... #2"), here or there,
-          as by a helper or a loop outside of a scope. Give such variables a `name`.
-        * If the numbers of its scopes differ, as for a new speed ratio of 1.7, its start is interpolated linearly between
-          the nearest ones of the file on both sides of the first such number, and held at the ends.
-        * Along its named `axes`, as for other stations, the start is interpolated linearly in the coordinates, and
-          held at the ends; with texts as coordinates, matched by label (a new one keeps your guess).
-        * Interpolation is in the units that the solver sees, but for the `scale`: in the logarithm, for a
-          log-transformed variable.
-        * Other variables keep your initial guess. The dual variables are set only for the constraints with a `name` or a
-          scope of the same label and size, made once, and the others keep theirs.
-
-        With `verbose`, this prints what was copied, interpolated, kept, and left out (in the file, but not in this
-        problem). If nothing fits, or no constraint has a name or a scope for the duals, this raises an error that names
-        what differs, as for problems without names before. All of this is checked before any value
-        changes, so after an error, the initial guess is as it was.
-
-        A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, without duals, and
-        a row of `asb.load_records()` as it is, `table.loc[i]` (its variables, without those that its record has not).
-        As a file, these give every variable of the problem, found by label or else by order, not only some of them,
-        as `opti.set_initial(variable, value)` does.
-
-        Parameters
-        ----------
-        path : str | Path | dict[str, Any] | pandas.Series
-            The checkpoint file, a dictionary of initial guesses by label (in your units), or a row of
-            `asb.load_records()`, or its "variables".
-        initialize_primals : bool
-            If True, sets the initial values of the variables. Where the scale of a variable is the same as when it was
-            saved, its values are the solver's own numbers, bit for bit.
-        initialize_duals : bool
-            If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
-        verbose : bool
-            If True, prints what was copied, interpolated, kept, and left out, if the start was fitted to this problem.
-
-        Examples
-        --------
-        >>> import tempfile
-        >>> path = f"{tempfile.mkdtemp()}/run.npz"
-        >>> def solve(stations):
-        ...     opti = asb.Opti()
-        ...     eta = np.linspace(0, 1, stations)
-        ...     twist = opti.variable(init_guess=np.zeros(stations), scale=1, name="twist", axes={"station": eta})
-        ...     opti.minimize(np.sum((twist - 4 * eta) ** 2))
-        ...     return opti
-        >>> solve(9).solve(verbose=False).save(path)
-        >>> opti = solve(11)  # More stations
-        >>> opti.set_initial_from_checkpoint(path, verbose=True)  # Interpolated along them
-        """
+    def _set_initial_from_checkpoint(
+        self,
+        path: "str | Path | dict[str, Any] | pd.Series",
+        initialize_primals: bool,
+        initialize_duals: bool,
+        verbose: bool,
+    ) -> None:
+        """Start from a checkpoint, a record, a dictionary of initial guesses by label, or a row: see `set_initial()`."""
         if not isinstance(path, (str, Path)):
             if initialize_duals:
                 raise ValueError("A dictionary of initial guesses has no duals; for them, pass the file of the record.")
@@ -5565,7 +5605,7 @@ class OptiSol:
     ) -> None:
         """
         Save a record of this run: what went in, what came out, and how the solve went. `asb.load_records()` reads many
-        records into one table, and a record is a start: `opti.set_initial_from_checkpoint(path)` takes it.
+        records into one table, and a record is a start: `opti.set_initial(path)` takes it.
 
         A record is a checkpoint (see `Opti.solve(checkpoint=...)`) at this point, with these arrays as well:
 

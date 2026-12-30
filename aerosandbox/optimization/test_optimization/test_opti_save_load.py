@@ -330,19 +330,19 @@ def test_a_record_is_a_start(tmp_path):
     assert table["variables"].isna().values.tolist() == [[False, False, True], [True, True, False]]
     row = table.loc[0, "variables"].dropna().to_dict()
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(table.loc[0])  # The row as it is
+    other.set_initial(table.loc[0])  # The row as it is
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
     assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(row)
+    other.set_initial(row)
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     with pytest.raises(ValueError, match="no duals"):
-        other.set_initial_from_checkpoint(row, initialize_duals=True)
+        other.set_initial(row, initialize_duals=True)
     with pytest.raises(ValueError, match="does not fit"):
-        other.set_initial_from_checkpoint({"span (design.py:1)": 1.0})
+        other.set_initial({"span (design.py:1)": 1.0})
 
 
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):

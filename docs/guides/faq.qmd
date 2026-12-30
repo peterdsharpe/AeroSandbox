@@ -84,7 +84,7 @@ print(f"Width:    {sol(width):.2f} m")
 print(f"Diagonal: {sol(np.sqrt(width**2 + length**2)):.2f} m")
 ```
 
-To start the next solve from this solution, call `opti.set_initial_from_sol(sol)`. [`opti.solve_sweep()`](design-sweeps.qmd) can do this for a whole series of solves.
+To start the next solve from this solution, call `opti.set_initial(sol)`. [`opti.solve_sweep()`](design-sweeps.qmd) can do this for a whole series of solves.
 
 ### Do I need to supply gradients or Hessians? {#sec-faq-gradients}
 

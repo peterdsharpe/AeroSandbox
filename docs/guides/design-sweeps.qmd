@@ -143,7 +143,7 @@ The saving is `{python} f"{saving:.0f}"`% here, in a problem that takes millisec
 
 There is a risk. If the problem has several local optima, a sweep can follow one of them past the point where another becomes better, or a solve from your initial guess can end in a worse one. With `check_neighbors=True`, after the sweep, `solve_sweep()` evaluates the design of each point's neighbors with this point's parameters. If one of them is feasible there and better, this point's solution is surely not the best, and it is solved again from that design. This repeats until no point changes; `sol.stats()["resolved_from"]` says from which neighbor. Each check costs an evaluation of the model, which is why it is off by default; turn it on for a sweep of a requirement or of a weight. It finds no optimum that no point of the sweep reached, so for that, solve a few points again from other guesses, as below.
 
-You can also do this by hand: `opti.set_initial_from_sol(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables, as `opti.solve(warm_start=sol)` does for one solve. That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
+You can also do this by hand: `opti.set_initial(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables, as `opti.solve(warm_start=sol)` does for one solve. That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
 
 ## Start from several initial guesses {#sec-solvers-multistart}
 
@@ -217,7 +217,7 @@ The elements of a vector variable move together, so the initial guess of a traje
 
 ## Good to know
 
-- After a sweep with warm starts, the initial guesses have moved, too. Set them back with `opti.set_initial_from_sol()`, or make the problem in a function and call it again.
+- After a sweep with warm starts, the initial guesses have moved, too. Set them back with `opti.set_initial(sol)`, or make the problem in a function and call it again.
 - `nan` or `None` means that the solver failed, and the reason can be the solver. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `solve_kwargs={"max_iter": 1000}`.
 - Look at the variables, too. Without `log_transform=True` or a lower bound, some solves of such a sweep can end at a negative airspeed, where the equations also hold.
 - By default, `solve_sweep()` prints a line for each solve, which helps in long sweeps. `verbose=False` turns that off.

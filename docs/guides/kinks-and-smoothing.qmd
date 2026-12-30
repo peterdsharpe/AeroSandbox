@@ -154,7 +154,7 @@ print(f"Engine power: {sol(engine_power):.2f} kW")
 
 The result is a little too high, never too low: at most by `softness * np.log(n)` for `n` inputs, which is `{python} f"{0.5 * np.log(2):.2f}"` kW here. The error is largest where the inputs are equal, as at our optimum.
 
-With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial_from_sol(sol)`, and solve again with `opti.solve({softness: 0.05})`.
+With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial(sol)`, and solve again with `opti.solve({softness: 0.05})`.
 
 `np.softmin()` does the same for `min()`, and `np.softplus(x, beta=1 / softness)` for `max(x, 0)`. For `abs(x)`, write `np.softmax(x, -x, softness=...)`. If you don't know the size of your inputs, `np.softmax_scalefree()` takes 1% of it as softness.
 

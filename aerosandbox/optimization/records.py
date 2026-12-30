@@ -29,8 +29,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
 
     A value that is an array is one cell; where a record has no value, as of an output that another record has, the
     cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
-    `opti.set_initial_from_checkpoint(table.loc[i])`, or with the duals too, from its file:
-    `opti.set_initial_from_checkpoint(table.loc[i, ("run", "path")], initialize_duals=True)`.
+    `opti.set_initial(table.loc[i])`, or with the duals too, from its file:
+    `opti.set_initial(table.loc[i, ("run", "path")], initialize_duals=True)`.
 
     Parameters
     ----------

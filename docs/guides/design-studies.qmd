@@ -23,7 +23,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 | Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
 | Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
-| Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial_from_checkpoint()` | [below](#sec-studies-starts) |
+| Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial(path)` | [below](#sec-studies-starts) |
 | What if a part is decided? | categories and `variable_categories_to_freeze` | [FAQ](faq.qmd#sec-faq-freeze) |
 | Why are the solves slow, or why do they fail? | starts, invalid numbers, the barrier | [below](#sec-studies-solver) |
 
@@ -310,7 +310,7 @@ old = build_envelope(9, speed_ratios=[1.0, 1.4, 2.0])
 old.solve(verbose=False).save(folder / "envelope.npz")
 
 new = build_envelope(11, speed_ratios=[1.0, 1.4, 1.7, 2.0])  # More stations, one more speed
-new.set_initial_from_checkpoint(folder / "envelope.npz", initialize_duals=True, verbose=True)
+new.set_initial(folder / "envelope.npz", initialize_duals=True, verbose=True)
 ```
 
 Where the labels differ, the start is fitted to the new problem: each variable by its name, linearly along the numbers of its axes and scopes (in the logarithm, for a log-transformed variable), held at the ends, and by label along texts, such as `case="turn"`. What has no start keeps your guess, and so does a variable without a name or a scope, unless every label fits: a start is never fitted by a count or an order. The duals carry over only where a constraint with a name or a scope has the same label and size. Without `verbose=True`, it prints nothing.
@@ -378,7 +378,7 @@ print(f"Static margin: {'met' if held_margin['met'] else 'MISSED'}, "
 
 In a large study, most of the time goes into iterations, and a few solves that wander or fail cost more than all the others. What we learned from a larger glider problem, of 306 variables and 672 constraints:
 
-- **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial_from_checkpoint(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
+- **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
 - **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region, and [Invalid numbers](invalid-numbers.qmd) shows how to keep a model inside its domain.
 - **Look at the barrier.** If a good start drifts away, and the `lg(mu)` column of the log rises within the first few iterations, see [Cap the barrier](when-a-solve-fails.qmd#cap-the-barrier): when it helps, and when it hurts.
 - **Scale the problem.** Variables and constraints of very different sizes slow the solver down: see [Scaling](scaling.qmd), and for more, [Speed up a slow optimization](speed-up-a-solve.qmd).

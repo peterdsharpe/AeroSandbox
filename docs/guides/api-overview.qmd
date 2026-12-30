@@ -36,7 +36,7 @@ Besides `variable()`, `parameter()`, `subject_to()`, `minimize()`, `maximize()`,
 | `opti.solve_multistart()` | Solves from several initial guesses, and returns the distinct local optima. | [Design sweeps](design-sweeps.qmd) |
 | `opti.check()` | Looks for mistakes in the model, without solving it. | [When a solve fails](when-a-solve-fails.qmd) |
 | `opti.explain_infeasibility()` | Names the constraints that conflict, and a small change that resolves it. | [When a solve fails](when-a-solve-fails.qmd) |
-| `opti.set_initial_from_sol()` | Starts the next solve from an earlier solution. | [Design sweeps](design-sweeps.qmd) |
+| `opti.set_initial(sol)` | Starts the next solve from an earlier solution. | [Design sweeps](design-sweeps.qmd) |
 | `sol.sensitivity()`, `sol.sensitivity_report()` | How much the optimum changes with a parameter; which constraints drive the design. | [Sensitivities](sensitivities.qmd) |
 | `sol.show_infeasibilities()` | Which constraints the last iterate of a failed solve violates. | [When a solve fails](when-a-solve-fails.qmd) |
 | `sol.success`, `sol.status`, `sol.iterations`, `sol.stats()` | Whether the solve converged, its status, its iteration count; all statistics, with the times. | [The solver's log and settings](solver-output-and-settings.qmd) |

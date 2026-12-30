@@ -42,7 +42,7 @@ def altitude(feet):
     return {ahead["cruise_altitude"]: feet * 0.3048}
 
 
-ahead["opti"].set_initial_from_sol(jet)
+ahead["opti"].set_initial(jet)
 lh2 = solve_variant(hydrogen_properties)
 saving_any_span = energy_saving({ahead["span_limit"]: 100})
 saving_low, saving_high = (energy_saving(altitude(feet)) for feet in (31000, 35000))
@@ -395,7 +395,7 @@ At this long range, an error of 1% in the empty mass becomes an error of `{pytho
 One kilogram of liquid hydrogen has 2.8 times the energy of a kilogram of jet fuel, but takes up 12 times the space. Its insulated tanks weigh a third of the fuel in them, and it needs heavier pumps and lines. Change the properties of the fuel, and solve again:
 
 ```{python}
-opti.set_initial_from_sol(sol)
+opti.set_initial(sol)
 hydrogen = opti.solve(
     parameter_mapping={fuel[k]: fuels["Liquid hydrogen"][k] for k in fuel},
     verbose=False,
@@ -474,7 +474,7 @@ Published studies disagree, too. For 400 passengers and without a span limit, Lo
 ranges = np.array([3000, 4500, 6000, 7000, 7500, 8000, 8500])  # nmi
 takeoff_masses, energies = {}, {}
 for name, properties in fuels.items():
-    opti.set_initial_from_sol(sol)
+    opti.set_initial(sol)
     sweep = opti.solve_sweep(
         {
             mission_range: ranges * u.naut_mile,

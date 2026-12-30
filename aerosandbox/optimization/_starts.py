@@ -1,6 +1,6 @@
 """
 Starts that carry across changed problems: the labels of checkpoints by name and coordinates, and how a saved start
-fits the variables of another problem (see `Opti.named()` and `Opti.set_initial_from_checkpoint()`).
+fits the variables of another problem (see `Opti.named()` and `Opti.set_initial()`).
 """
 
 import ast

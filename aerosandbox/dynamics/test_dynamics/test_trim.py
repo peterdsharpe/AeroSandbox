@@ -426,7 +426,7 @@ def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
     ]
 
     new, new_trims = make_problem([1.0, 1.4, 1.7, 2.0])
-    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    new.set_initial(path, initialize_duals=True, verbose=True)
     start = new.initial()
     for r in (1.0, 1.4, 2.0):
         assert start(new_trims[r].op_point.alpha_deg) == sol(trims[r].op_point.alpha_deg)
