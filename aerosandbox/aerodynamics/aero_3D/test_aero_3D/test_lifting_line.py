@@ -1401,6 +1401,48 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
         assert sol(aero[key]) == pytest.approx(expected[key], rel=1e-8, abs=1e-12), key
 
 
+def test_nonlinear_lifting_line_in_opti_starts_from_lifting_line():
+    """
+    In an `Opti`, the vortex strengths start at the solution of `LiftingLine` at the problem's initial guess. From zeros,
+    IPOPT cycled for 100 iterations here: at 10 m/s, the tail's naca0010 runs at a Reynolds number of about 5e4, where
+    NeuralFoil's lift jumps by about 0.2 within half a degree (a laminar separation bubble), and the solution lies on
+    that jump. From `LiftingLine`, it takes 11. The solution is that of numbers.
+    """
+    foil, tail_foil = asb.Airfoil("naca2412"), asb.Airfoil("naca0010")
+
+    def wing(name, xsecs, **kwargs):
+        return asb.Wing(
+            name=name,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz, chord=chord, twist_deg=twist, airfoil=af)
+                for xyz, chord, twist, af in xsecs
+            ],
+            **kwargs,
+        )
+
+    airplane = asb.Airplane(
+        wings=[
+            wing("wing", [([0, 0, 0], 0.25, 2, foil), ([0.05, 1, 0.08], 0.12, -1, foil)], symmetric=True),
+            wing("htail", [([1, 0, 0.05], 0.12, -3, tail_foil), ([1.04, 0.3, 0.05], 0.07, -3, tail_foil)], symmetric=True),
+            wing("vtail", [([1, 0, 0.05], 0.14, 0, tail_foil), ([1.06, 0, 0.3], 0.08, 0, tail_foil)]),
+        ],
+        xyz_ref=[0.08, 0, 0],
+    )
+
+    def make_op_point(alpha):
+        return asb.OperatingPoint(velocity=10, alpha_deg=alpha, beta_deg=-2, p=0.1, q=0.05, r=-0.1)
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=4, lower_bound=-5, upper_bound=12)
+    aero = asb.NonlinearLiftingLine(airplane, make_op_point(alpha)).run_with_stability_derivatives()
+    opti.subject_to(aero["CL"] == 0.4)
+    opti.minimize(aero["CD"] + 0.1 * aero["Cma"] ** 2)
+    sol = opti.solve(verbose=False, max_iter=20)
+
+    expected = asb.NonlinearLiftingLine(airplane, make_op_point(sol(alpha))).run()
+    assert expected["CL"] == pytest.approx(0.4, abs=1e-6)
+
+
 @pytest.mark.parametrize("beta", [0, 2])
 def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(beta):
     """
