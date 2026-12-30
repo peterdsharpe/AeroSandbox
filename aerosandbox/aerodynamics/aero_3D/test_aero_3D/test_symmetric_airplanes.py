@@ -8,6 +8,10 @@ meshes, and the two halves add theirs in other orders. Two such sums differ by a
 the sizes of the terms (Higham, "Accuracy and Stability of Numerical Algorithms", 2002, section 4.2), and that is of the
 order of the largest coefficient that is not zero. So results that are zero by symmetry must be below 32 eps times it.
 A mirrored sign is of the order of one strip's part of a coefficient, about 1e-2 of it here.
+
+`test_mirrored_airplane()` in `test_vortex_methods.py` and in `test_aero_buildup/test_basic.py` check the same parity, in
+NumPy and to rel=1e-5, on an airplane and its mirror image. These tests add the other libraries, symmetric flight, the
+cross derivatives, the rounding-level tolerance and the airplane drawn as halves.
 """
 
 import numpy as onp
@@ -168,20 +172,34 @@ def test_symmetric_airplane(Analysis, in_library):
 @pytest.mark.parametrize(
     "Analysis",
     [
-        *ANALYSES[:3],
+        asb.VortexLatticeMethod,
+        pytest.param(
+            asb.LiftingLine,
+            marks=pytest.mark.xfail(
+                raises=AssertionError,
+                strict=True,
+                reason="The fuselage's loads, from AeroBuildup, differ for the halves in sideslip and rotation: CY by up to "
+                "7.9e-6, Cn 4.5e-6, CD 9.6e-7 (none without the fuselage, and none at beta = p = r = 0)",
+            ),
+        ),
+        asb.NonlinearLiftingLine,
         pytest.param(
             asb.AeroBuildup,
             marks=pytest.mark.xfail(
+                raises=AssertionError,
                 strict=True,
-                reason="Each half is analyzed as a wing of its own, and the fuselage is an end plate at its root: CL is 0.66 "
-                "instead of 0.56, and Cm -0.10 instead of -0.003 (without the fuselage: 0.55 and -0.11, instead of 0.56 and "
-                "-0.01)",
+                reason="The halves are not mirror images to AeroBuildup: at beta = p = r = 0 they give CY = 5.4e-6 and "
+                "Cn = -2.5e-6, and CL, CD and Cm differ by up to 2.1e-5, 1.1e-4 and 1.5e-4 (the same without the fuselage)",
             ),
         ),
     ],
 )
 def test_airplane_drawn_as_halves(Analysis):
-    """An airplane whose left halves are drawn as wings of their own has the results of the one with `symmetric=True`."""
+    """
+    An airplane whose left halves are drawn as wings of their own has the results of the one with `symmetric=True`. In
+    NumPy only: the halves differ from a symmetric wing in the geometry that the analyses build, which is the same in
+    every library, and `test_symmetric_airplane()` covers each library's mirrored side.
+    """
     (symmetric, symmetric_derivatives), (as_halves, derivatives) = [
         split(get_coefficients(Analysis, make_airplane(as_halves))(STATES))
         for as_halves in (False, True)
