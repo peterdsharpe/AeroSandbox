@@ -1480,6 +1480,80 @@ class Airplane(AeroSandboxObject):
             )
         return deflected_airplane
 
+    def find(self, name: str) -> AeroSandboxObject:
+        """
+        Return the part of the airplane that has this name, from the whole tree of parts, children included.
+
+        It is the part as given, so changing it changes the airplane. On an airplane that an analysis has
+        (`analysis.airplane`), the parts are read-only copies in airplane axes, and a symmetric part's children (and the
+        mirror image of a symmetric fuselage, propulsor or volume) are parts of their own, of the same name: change a
+        `copy()` of one, and give it to `replace()`.
+
+        Parameters
+        ----------
+        name : str
+            The name of the part. Exactly one part of the airplane must have it.
+
+        Returns
+        -------
+        Wing | Fuselage | Propulsor | Volume | Group
+            The part, with its frame and its children.
+        """
+        parts = list(_walk(self.parts))
+        names = [getattr(part, "name", None) for part in parts]
+        if names.count(name) != 1:
+            raise ValueError(
+                f"`name` must be the name of one part of the airplane, but {names.count(name)} have the name "
+                f"{name!r}. The names are: {names}."
+            )
+        return parts[names.index(name)]
+
+    def replace(self, name: str, part: AeroSandboxObject) -> "Airplane":
+        """
+        Return a copy of the airplane in which a copy of `part` takes the place of the part of this name (see `find()`).
+
+        The whole subtree is replaced: the old part goes with all of its children, such as the parts attached `On` it,
+        and the new part comes with its own children, under the old part's parent. If the new part has no `frame`, it
+        gets the old part's, so it sits where the old one sat. This airplane, and `part`, stay as they are; the copy
+        shares the variables of an `Opti` with them, as `copy()` does.
+
+        In an optimization, choose the part where the problem is built rather than replace it afterwards: the variables
+        of a replaced part are left in the problem, with no effect (`opti.check()` lists them).
+
+        Parameters
+        ----------
+        name : str
+            The name of the part to replace. Exactly one part of the airplane must have it.
+        part : Wing | Fuselage | Propulsor | Volume | Group
+            The new part, with its children.
+
+        Returns
+        -------
+        Airplane
+            A copy of the airplane with the new part. On an airplane that an analysis has, its parts as given are the
+            parts in airplane axes, which can change.
+
+        Examples
+        --------
+        >>> larger = airplane.find("Horizontal Stabilizer").copy()
+        >>> for xsec in larger.xsecs:
+        >>>     xsec.chord *= 1.2
+        >>> variant = airplane.replace("Horizontal Stabilizer", larger)  # `airplane` is as it was
+        """
+        airplane = self.copy()
+        if type(airplane.parts) is _ReadOnlyList:  # Placed: parts that can change
+            airplane.parts = _editable(airplane.parts)
+        old = airplane.find(name)
+        new = part.copy()
+        if getattr(new, "frame", None) is None:
+            new.frame = getattr(old, "frame", None)
+        for holder in (airplane, *_walk(airplane.parts)):
+            siblings = getattr(holder, "parts", ())
+            for i, sibling in enumerate(siblings):
+                if sibling is old:
+                    siblings[i] = new
+        return airplane
+
     def generate_cadquery_geometry(
         self,
         minimum_airfoil_TE_thickness: float = 0.001,
