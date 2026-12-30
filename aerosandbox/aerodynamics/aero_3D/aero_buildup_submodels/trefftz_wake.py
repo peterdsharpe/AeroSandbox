@@ -220,14 +220,14 @@ def _stretched(u: onp.ndarray, moves: dict, fixed: list) -> Array:
 
 def _is_zero_here(weight: ArrayLike) -> bool:
     """
-    Whether a weight of structure (a fold, wings that join) is 0 at the values: known to be 0, or, of an optimization, 0
-    at the initial guess, as whether there is a T (`_tee_layouts`). Its terms are then left out: they are 0 with all their
-    derivatives wherever the weight is, since every such weight is flat where it is 0 (`_smooth_step`). An optimization
-    whose initial guess has none builds none, also where the optimizer then takes the weight above 0 (the model without
-    them, smooth); the same airplane with numbers has them. The choice is held (`np._dispatch.hold()`): made at the
-    initial guess as it is when the model is built, and the `Opti` warns before a solve if the initial guess or a
-    parameter changed since, so that the choice would differ (build the problem again then), and after a solve if it
-    differs at the solution.
+    Whether a weight of structure (wings that join or fold, a trailing vortex near another wing's or side's panel) is 0
+    at the values: known to be 0, or, of an optimization, 0 at the initial guess, as whether there is a T
+    (`_tee_layouts`). Its terms are then left out: they are 0 with all their derivatives wherever the weight is, since
+    every such weight is flat where it is 0 (`_smooth_step`). An optimization whose initial guess has none builds none,
+    also where the optimizer then takes the weight above 0 (the model without them, smooth); the same airplane with
+    numbers has them. The choice is held (`np._dispatch.hold()`): made at the initial guess as it is when the model is
+    built, and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the choice
+    would differ (build the problem again then), and after a solve if it differs at the solution.
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
@@ -245,7 +245,8 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     return hold(
         decide,
         weight,
-        message="whether a weight of structure in AeroBuildup's wake (a fold, wings that join) is 0",
+        message="whether a weight of structure in AeroBuildup's wake (wings that join or fold, a trailing vortex near "
+        "another wing's or side's panel) is 0",
     )
 
 

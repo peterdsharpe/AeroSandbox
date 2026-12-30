@@ -4183,6 +4183,31 @@ def test_structure_held_from_an_initial_guess_that_changes_warns():
         opti.solve(verbose=False)
 
 
+def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trailing_vortex():
+    """
+    Feather's V-tail (feather.py), with its twist a variable: a twist turns each root section about its own axis, which
+    the dihedral tilts, so the trailing points of the two halves' roots, one point at 0 twist, cross the plane of
+    symmetry. Each half's root vortex then lies within the other half's root panel (`_near_trailing`'s weight, 0 at the
+    initial guess and above 0 at the solution), and the solve warns. The warning names that weight: before, it named
+    only folds and wings that join, which this airplane has none of.
+    """
+    airfoil = asb.Airfoil("naca0008")
+    opti = asb.Opti()
+    twist = opti.variable(init_guess=0)
+    dihedral = np.rotation_matrix_3D(angle=np.radians(37), axis="X")
+    vtail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=dihedral @ np.array([x, y, 0]), chord=c, twist_deg=twist, airfoil=airfoil)
+            for x, y, c in [(0, 0, 0.07), (0.016, 0.1, 0.052), (0.044, 0.152, 0.019)]
+        ],
+    )
+    asb.AeroBuildup(asb.Airplane(wings=[vtail]), asb.OperatingPoint(velocity=10, alpha_deg=2)).run()
+    opti.minimize((twist + 2.5) ** 2)
+    with pytest.warns(UserWarning, match="a trailing vortex near another wing's or side's panel"):
+        opti.solve(verbose=False)
+
+
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
 def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     """
