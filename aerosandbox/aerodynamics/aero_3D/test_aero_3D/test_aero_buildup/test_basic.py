@@ -5269,6 +5269,41 @@ def test_plate_field_of_far_apart_wings_is_exact(monkeypatch):
     assert coefficients() == pytest.approx(coarse, rel=1e-7, abs=1e-9)
 
 
+def test_plate_field_of_far_apart_wings_in_one_call(monkeypatch):
+    """
+    The far form of the plate field (`trefftz_wake._plate_wash_far`) runs once per wake, for all its far pairs, at the
+    most nodes that one of them takes: each pair's own count gives its field to rounding already, so more nodes move it
+    only below that, and the coefficients stay the same to rounding with twice as many for every pair. (One call per
+    count, up to 16, cost a NumPy call of AeroBuildup up to 14%.)
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    af = asb.Airfoil("naca0010")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=af), asb.WingXSec(xyz_le=[0.02, 1.25, 0.05], chord=0.12, airfoil=af)])
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[1, 0, 0.05], chord=0.1, airfoil=af), asb.WingXSec(xyz_le=[1.04, 0.25, 0.23], chord=0.07, airfoil=af)])
+    airplane = asb.Airplane(wings=[wing, tail], xyz_ref=[0.06, 0, 0], s_ref=0.4, c_ref=0.2, b_ref=2.5)
+    op = asb.OperatingPoint(velocity=10, alpha_deg=3, beta_deg=2)
+    original, counts = tw._plate_wash_far, []
+
+    def coefficients():
+        aero = asb.AeroBuildup(airplane, op).run()
+        return onp.array([float(aero[k]) for k in ("CL", "CY", "Cl", "Cm", "Cn")])
+
+    def counted(*args, K, **kwargs):
+        counts.append(K)
+        return original(*args, K=K, **kwargs)
+
+    monkeypatch.setattr(tw, "_plate_wash_far", counted)
+    merged = coefficients()
+    assert len(counts) == 1
+    monkeypatch.setattr(tw, "_plate_wash_far", lambda *args, K, **kwargs: original(*args, K=2 * tw._FAR_NODES, **kwargs))
+    assert coefficients() == pytest.approx(merged, rel=1e-12, abs=1e-15)
+
+
 def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
     """
     An outer panel drawn as its own symmetric `Wing` beyond an inner wing's tip, in its plane, with a gap between both:
