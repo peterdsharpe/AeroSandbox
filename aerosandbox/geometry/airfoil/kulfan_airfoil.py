@@ -108,23 +108,26 @@ def _get_Cp_at_crest(
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
+    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(Cp) == 1
     x, modes = _crest_mode_shapes()
+    # A row for each airfoil, and a column for each x, also for one airfoil: a vector of x would multiply a column of as
+    # many airfoils (32) as an ambiguous pair, which arrays of an optimization refuse
+    x = np.reshape(x, (1, -1))
     y = np.transpose(
         modes
         @ np.concatenate(
             [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
         )
-    )  # A row for each airfoil, and a column for each x
-    y = (y[0] if n == 1 else y) + sign * x * np.expand_dims(
-        kulfan_parameters["TE_thickness"], -1
-    ) / 2
+    )
+    y = y + sign * x * np.expand_dims(kulfan_parameters["TE_thickness"], -1) / 2
 
     def by_x(value):  # A column, to go with each x
         return np.expand_dims(value, -1)
 
     heights = sign * (y * by_x(np.cosd(alpha)) - x * by_x(np.sind(alpha)))
     crest_height = np.softmax(heights, softness=0.0005, axis=-1)
-    return np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    Cp_crest = np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    return Cp_crest[0] if is_scalar else Cp_crest
 
 
 _OLD_NEURALFOIL = (
