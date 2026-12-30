@@ -155,6 +155,10 @@ def test_set_ticks():
         all_ticks = np.sort(np.concatenate([major_ticks, axis.get_minorticklocs()]))
         assert np.diff(all_ticks) == pytest.approx(minor)
 
+    plt.subplots()  # Gave an AttributeError
+    with pytest.raises(ValueError, match="3D axes"):
+        p.set_ticks(z_major=1)
+
 
 def test_equal():
     _, ax = plt.subplots()
