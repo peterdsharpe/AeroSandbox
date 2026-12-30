@@ -3637,7 +3637,8 @@ class Opti:
             [Optional] A point, such as a solution, at which it also says how far it is from the
             switch of each step that kinks or jumps, the nearest first, and which it sits on:
             those within the solver's tolerance (that of the last solve, else 1e-8), in the
-            units of the solver's variables. Everything else is at the initial guess.
+            units of the solver's variables. This needs `kinks=True`: without it, `at` changes
+            nothing. Everything else is at the initial guess.
         kinks : bool
             [Optional] If True, it tests each step that can kink or jump where its switch is
             (see above), and lists those that do as problems. This builds a function for each
@@ -3678,7 +3679,7 @@ class Opti:
         >>> x = opti.variable(init_guess=3)
         >>> opti.minimize(np.maximum(x - 1, 1 - x) + x / 2)
         >>> sol = opti.solve(verbose=False, behavior_on_failure="return_last")
-        >>> print(opti.check(at=sol))  # Names np.maximum, and how close the point is to its switch.
+        >>> print(opti.check(at=sol, kinks=True))  # Names np.maximum, and how close the point is to its switch.
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """

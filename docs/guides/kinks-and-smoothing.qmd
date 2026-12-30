@@ -92,10 +92,10 @@ A kink that the solver never meets does no harm. One at the optimum usually does
 
 ## Find the kinks in a model {#sec-find-kinks}
 
-`opti.check()` lists the steps of your model that can kink or jump where the variables move them, untested, grouped by function and by the constraint (or the objective) that it is in, with that one's line. (Building a problem records no lines of its steps, so that it costs nothing more.) Give it the point where the solver stopped, and it also says how far that point is from each switch, the nearest first:
+`opti.check()` lists the steps of your model that can kink or jump where the variables move them, untested, grouped by function and by the constraint (or the objective) that it is in, with that one's line. (Building a problem records no lines of its steps, so that it costs nothing more.) With `kinks=True` and the point where the solver stopped, it also says how far that point is from each switch, the nearest first:
 
 ```{python}
-print(opti.check(at=opti.debug))
+print(opti.check(at=opti.debug, kinks=True))
 ```
 
 The distance is in the units that the solver sees, those of the variables' `scale`, to first order. A point sits on a switch if it is within the solver's tolerance. Here, the nearest switch to where the solver stopped is the kink of `np.maximum()`, a tiny distance away: that is why the solver could not finish.

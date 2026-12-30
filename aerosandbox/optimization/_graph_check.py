@@ -575,7 +575,7 @@ def report_switches(
     for s in switches:
         if s.is_known:
             known.setdefault(s.name(), f"{s.name()}, first in {describe(s.owner)}")
-    if not test and at is None:
+    if not test:  # (Also with `at`: the distances need the same functions)
         groups: dict = {}
         for s in switches:
             if not s.is_known:

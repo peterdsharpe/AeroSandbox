@@ -327,7 +327,7 @@ def test_check_names_a_kink_at_the_optimum():
     ((kind, message),) = get_problems(opti, kinks=True)
     assert kind == "kink"
     assert "`np.where` in the objective, a kink" in message
-    report = opti.check(at=sol)
+    report = opti.check(at=sol, kinks=True)
     [nearest] = report["switches"]
     assert nearest["is_on"] and nearest["kind"] == "kink" and nearest["distance"] <= 1e-8
     assert "on it" in str(report)
@@ -338,7 +338,7 @@ def test_check_names_a_kink_at_the_optimum():
     opti.minimize(np.sum(np.maximum(y, 3 - y)) + np.sum(np.clip(y, 0, 1) ** 2))
     ((kind, message),) = get_problems(opti, kinks=True)
     assert "`np.maximum` in the objective, a kink" in message and "`np.clip` in the objective, a kink" in message
-    names = [entry["name"].split(" in ")[0] for entry in opti.check(at=opti.initial())["switches"]]
+    names = [entry["name"].split(" in ")[0] for entry in opti.check(at=opti.initial(), kinks=True)["switches"]]
     assert names == ["`np.clip`", "`np.maximum`"]  # 0.5 from 0 and 1, then 2 from 1.5, in units of y
 
 
@@ -448,7 +448,7 @@ def test_check_gives_no_distance_without_a_slope():
     opti = asb.Opti()
     x = opti.variable(init_guess=0.3, scale=1)
     opti.minimize(np.round(x) + x**2)
-    [nearest] = opti.check(at=opti.initial())["switches"]
+    [nearest] = opti.check(at=opti.initial(), kinks=True)["switches"]
     assert nearest["name"] == "`np.round` in the objective" and nearest["kind"] == "jump"
     assert nearest["distance"] == pytest.approx(0.2) and not nearest["is_on"]
 
@@ -478,3 +478,5 @@ def test_check_lists_kinks_untested_by_default():
     assert any(u.startswith("`np.abs` in `np.sum(np.abs(x)) <= 10` (test_opti_check.py:") for u in report["untested"])
     assert "not tested. `opti.check(kinks=True)` tests" in " ".join(str(report).split())
     assert [p["kind"] for p in opti.check(kinks=True)["problems"]] == ["kink"]
+    at = opti.check(at=opti.initial())  # The point needs `kinks=True` as well
+    assert "switches" not in at and at["untested"] == report["untested"]
