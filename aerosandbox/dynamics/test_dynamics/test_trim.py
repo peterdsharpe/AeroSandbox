@@ -338,6 +338,18 @@ def test_trim_in_an_optimization_problem():
     opti.subject_to(trim.thrust / weight == 0)
     opti.maximize(glide_angle)
     sol = opti.solve(verbose=False)
+
+    ### What sets the glide angle: the trim's angles follow along, so only the thrust of zero holds it down
+    report = sol.explain(glide_angle)
+    assert report["states"] == 2  # The angle of attack and the elevator's
+    pushes = {t["term"]: t["push"] for t in report["terms"]}
+    assert pushes.pop("objective") == pytest.approx(1)
+    assert pushes.pop("trim.thrust / weight == 0") == pytest.approx(-1)
+    assert list(pushes.values()) == pytest.approx([0] * len(pushes), abs=1e-6)  # Bounds
+    # At the best glide, the speed is free: nothing pushes it
+    speed = sol.explain(velocity)["terms"]
+    assert [t["push"] for t in speed] == pytest.approx([0] * len(speed), abs=1e-4)
+
     trim, velocity, glide_angle = sol(trim), sol(velocity), sol(glide_angle)
 
     CL = (SimpleAero.CD0 / SimpleAero.CDi) ** 0.5

@@ -5,6 +5,7 @@ from typing import (
     Callable,
     Any,
     Concatenate,
+    Generator,
     Iterator,
     Literal,
     ParamSpec,
@@ -14,6 +15,7 @@ from typing import (
     overload,
 )
 import ast
+import contextlib
 import copy
 import dis
 import functools
@@ -222,6 +224,8 @@ class _Input:
     size: Unsolved | np.ndarray | float = 1  # Its `scale` as given, in the units of x (also if it is log-transformed)
     # Nothing says its size: declared with no `scale`, a guess of 0 and no log transform (`solve(auto_scale=True)`)
     is_free: bool = False
+    # A state of an analysis of AeroSandbox, which its own equations determine, such as a `Trim`'s (see `Opti._adding_states()`)
+    is_state: bool = False
     array: Unsolved | None = None  # x
     # The initial guess of the symbol, if JAX knows it only later
     traced_value: Any = None
@@ -243,6 +247,8 @@ class _Constraint(Constraint):
     unit: Unsolved | np.ndarray | float = 1
     # For log-transformed variables: the bound itself
     log_bound: Unsolved | np.ndarray | float | None = None
+    # An equation of the states of an analysis of AeroSandbox (see `Opti._adding_states()`)
+    of_states: bool = False
 
     @property
     def user_dual(self) -> Unsolved:
@@ -459,6 +465,22 @@ class _Report(dict):
 
     def __repr__(self) -> str:
         return self._text
+
+
+class _Explanation(_Report):
+    """What `OptiSol.explain()` returns: a report that prints as a table, with `to_pandas()`."""
+
+    def to_pandas(self) -> "pd.DataFrame":
+        """Return the terms as a pandas DataFrame: one row per term, one column of pushes per element of the variable."""
+        import pandas as pd
+
+        return pd.DataFrame(
+            [
+                {"term": t["term"], "kind": t["kind"], **dict(zip(self["elements"], _onp.ravel(t["push"]))),
+                 "unique": t["unique"], "location": t["location"]}
+                for t in self["terms"]
+            ]
+        ).set_index("term")  # fmt: skip
 
 
 def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
@@ -3341,6 +3363,33 @@ class Opti:
         limits = _flatten(limits)
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
+    @contextlib.contextmanager
+    def _adding_states(self) -> Generator[None, None, None]:
+        """
+        Within this, an analysis of AeroSandbox adds its states, the variables that its own equations determine (such as
+        a `Trim`'s angles), or these equations: `OptiSol.explain()` lets the states follow along these equations.
+        """
+        n_variables, n_constraints = len(self._variables), len(self._constraints)
+        yield
+        for v in self._variables[n_variables:]:
+            v.is_state = True
+        for c in self._constraints[n_constraints:]:
+            c.of_states = c.lower is c.upper
+
+    def _jacobian_at(self) -> tuple:
+        """
+        `Engine.jacobian_at()` of the objective and the constraints, one below the other (row 0 is the objective), by the
+        variables: the solver's own, or one kept until the problem changes.
+        """
+        found = None if self._engine is None else self._engine.own_jacobian_at()
+        if found is None:
+            if "check" not in self._evaluators:
+                problem = self._problem
+                rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
+                self._evaluators["check"] = _get_engine().jacobian_at(rows, problem.variables)
+            found = self._evaluators["check"]
+        return found
+
     @_restores_parameters
     def explain_infeasibility(
         self, parameter_mapping: dict[Unsolved, Vectorizable] | None = None
@@ -3699,13 +3748,7 @@ class Opti:
         x = self.x
         outputs = [problem.f, *(c.g for c in problem.constraints)]
         rows = _flatten(outputs)
-        # One function of the values and the derivatives, as numbers: the solver's own, or one kept until the problem changes
-        found = None if self._engine is None else self._engine.own_jacobian_at()
-        if found is None:
-            if "check" not in self._evaluators:
-                self._evaluators["check"] = _get_engine().jacobian_at(rows, problem.variables)
-            found = self._evaluators["check"]
-        entry_rows, entry_columns, rows_at = found
+        entry_rows, entry_columns, rows_at = self._jacobian_at()
 
         def evaluate_model(point: OptiSol) -> list:
             lower = _flatten([0, *(c.lower for c in problem.constraints)])
@@ -6329,6 +6372,254 @@ class OptiSol:
             parameters=parameters,
             constraints=constraints,
             **({"of": names} if of is not None else {}),
+        )
+
+    def explain(
+        self, variable: Vectorizable, states: Sequence[Vectorizable] | None = None
+    ) -> _Explanation:
+        """
+        Say what sets a variable at this optimum: how hard the objective and each constraint push it up or down.
+
+        At an optimum, the derivative of the objective by each variable, plus those of the constraints, each times its
+        multiplier, is zero (the KKT conditions). This splits that sum into its terms, one for the objective and one for
+        each constraint (or requirement, or bound) as written in the code, ranked by size. Each is a push: what this term
+        alone would gain the objective per unit that the variable grows, in units of the objective per unit of the
+        variable. A positive one pushes it up, a negative one down, and the variable is where they cancel. It takes no
+        solve, and only exact derivatives.
+
+        All other variables stay as they are, except the states: variables that equations of the problem determine, such
+        as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
+        `sensitivity()`, and the equations that determine states push nothing. The split depends on which variables
+        follow: it answers "what sets this variable, with the others held". The states are those of AeroSandbox's
+        analyses that solve equations of their own (each `Trim` and `LiftingLine`), which follow these equations, and
+        those that you add (`states`), which follow all other equality constraints that involve them.
+
+        Parameters
+        ----------
+        variable : Vectorizable
+            A variable, as `opti.variable()` returned it, or elements of one, such as `chord[-1]`.
+        states : Sequence[Vectorizable] | None
+            Your own states: variables (or elements of them) that follow along, such as a beam's displacements, besides
+            those of AeroSandbox's analyses. The equality constraints that involve them (other than those of the
+            analyses) are the equations that they follow, so there must be as many elements of these as of the states,
+            and they must determine them.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as a readable table, i.e., `print(sol.explain(x))`, and has `to_pandas()`. For use in
+            scripts, it contains:
+
+            * "variable": its name. "elements": the label of each element. "values": their values at the optimum.
+
+            * "terms": a list with one dictionary per term, the largest first, with the keys "term" ("objective", or the
+              constraint as in `sensitivity_report()`: its name or its code, merged over the constraints of one line),
+              "kind" ("objective", "requirement", "constraint" or "bound"), "push" (an array, one for each element),
+              "unique" and "location". "unique" is False where tight constraints repeat each other (their derivatives,
+              with the states following, are linearly dependent): then their multipliers, and so the split between
+              them, are not unique. Only their sum is. The equations that determine the states are not listed.
+
+            * "residual": the sum of all pushes, for each element: zero at an exact optimum. "states": how many elements
+              follow along, by as many equations.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> width = opti.variable(init_guess=1)
+        >>> height = opti.variable(init_guess=1)
+        >>> opti.minimize(width + height)  # The perimeter
+        >>> opti.subject_to(width * height >= 4, name="area")
+        >>> sol = opti.solve(verbose=False)
+        >>> report = sol.explain(width)  # The area pushes `width` up by 1 per unit, the objective down by 1
+        >>> table = report.to_pandas()
+        """
+        from scipy import sparse
+        from scipy.sparse import linalg
+
+        problem = self._solved_problem
+        opti = self.opti
+        symbols, constraints = problem.variables, problem.constraints
+        engine = _get_engine()
+        ends = _onp.cumsum([x.size for x in symbols], dtype=int)
+        inputs = {v.symbol.node: v for v in opti._variables}
+
+        def columns_of(y: Vectorizable, what: str) -> tuple[_onp.ndarray, _onp.ndarray]:
+            """Return the column of the variables of each element of `y`, a selection of them, and its derivative by it."""
+            y = as_array(y)
+            if type(y) is Unsolved and _depends_on_variables(y):
+                rows, columns, entries = engine.jacobian(np.ravel(y), symbols)
+                entries = _onp.ravel(_onp.asarray(self._get_numbers(entries), dtype=float))
+                rows, columns, entries = (i[entries != 0] for i in (rows, columns, entries))
+                if _onp.array_equal(_onp.sort(rows), _onp.arange(y.size)) and _onp.unique(columns).size == y.size:
+                    order = _onp.argsort(rows)
+                    return columns[order], entries[order]
+            raise ValueError(
+                f"`{what}` must be variables of this problem, as `opti.variable()` returned them, or elements of them, "
+                "such as `chord[-1]`: not numbers, parameters, frozen variables, or expressions of several elements."
+            )
+
+        def owner(column: int) -> tuple[_Input, int]:
+            """Return the variable of a column, and the index of its element there."""
+            i = int(_onp.searchsorted(ends, column, side="right"))
+            return inputs[symbols[i].node], int(column - (ends[i] - symbols[i].size))
+
+        ### The columns of the variable, and those of the states
+        D, per_unit = columns_of(variable, "variable")
+        analyses = [_onp.arange(end - x.size, end) for x, end in zip(symbols, ends) if inputs[x.node].is_state]
+        own = [columns_of(s, "states")[0] for s in states or []]
+        analyses, own = (_onp.unique(_onp.concatenate([_onp.zeros(0, dtype=int), *x])) for x in (analyses, own))
+        own = _onp.setdiff1d(own, analyses)
+        S = _onp.union1d(analyses, own)
+        if _onp.isin(D, S).any():
+            raise ValueError("`variable` is among the `states`: these follow along, so nothing can push them.")
+
+        ### The derivatives, and the equations that the states follow
+        if problem is opti._problem_so_far:
+            entry_rows, entry_columns, rows_at = opti._jacobian_at()
+        else:
+            rows = _flatten([problem.f, *(c.g for c in constraints)])
+            entry_rows, entry_columns, rows_at = engine.jacobian_at(rows, symbols)
+        m = sum(c.g.size for c in constraints)
+        _, entries = rows_at(self.values)
+        jacobian = sparse.csr_matrix((entries, (entry_rows, entry_columns)), shape=(m + 1, int(ends[-1])))
+        objective, g = jacobian[:1], jacobian[1:]
+        dual = _onp.concatenate([_onp.zeros(0), *(_onp.ravel(self.values[c.dual.node]) for c in constraints)])
+        is_equality, of_states = (
+            _onp.concatenate([_onp.zeros(0, dtype=bool), *(_onp.full(c.g.size, f(c)) for c in constraints)])
+            for f in (lambda c: c.lower is c.upper, lambda c: c.of_states)
+        )
+        # The analyses' states follow their own equations, and the others all other equations that involve them
+        E = _onp.flatnonzero(of_states | is_equality & (_onp.asarray(abs(g[:, own]).sum(axis=1)).ravel() > 0))
+        if E.size != S.size:
+            raise ValueError(
+                f"The states have {_count(S.size, 'element')}, but {_count(E.size, 'equation')} (elements of equality "
+                "constraints) involve them, so these can't be the equations that they follow. Pass `states` that as "
+                f"many equations determine. Your states: {', '.join(self.opti._describe_variables(own)) or 'none'}."
+            )
+        held = _onp.setdiff1d(_onp.arange(int(ends[-1])), S)
+        factors = None
+        if S.size:
+            try:
+                factors = linalg.splu(sparse.csc_matrix(g[E][:, S]))
+            except RuntimeError:  # Singular
+                raise ValueError(
+                    "The equality constraints that involve the states don't determine them: their Jacobian by the states "
+                    "is singular here. Pass other `states`."
+                ) from None
+
+        def total(rows: Any, columns: _onp.ndarray) -> _onp.ndarray:
+            """Return the derivatives of rows of the Jacobian by some columns that are held, with the states following."""
+            result = rows[:, columns].toarray()
+            if factors is None or not rows.shape[0]:
+                return result
+            if rows.shape[0] <= columns.size:  # (The rows) @ (the equations' Jacobian by the states)^-1, first
+                weights = factors.solve(rows[:, S].toarray().T, trans="T")
+                return result - weights.T @ g[E][:, columns].toarray()
+            return result - rows[:, S] @ factors.solve(g[E][:, columns].toarray())
+
+        ### The pushes, per unit of each element of the variable
+        pushes = -total(sparse.vstack([objective, g]).tocsr(), D) / per_unit
+        pushes[1:] *= dual[:, None]
+        residual = pushes.sum(axis=0)
+        pushes[1 + E] = 0  # (They are, but for the rounding.)
+
+        ### Where the multipliers are not unique: dependent derivatives of the tight constraints, by all held variables
+        g_values, lower, upper = self._get_constraints()
+        with _onp.errstate(invalid="ignore"):
+            slack = _onp.fmin(g_values - lower, upper - g_values)
+            tight = is_equality | _is_tight(_onp.abs(dual), slack, opti._get_constraint_limits(problem, self), self._objective)
+        tight[E] = False
+        tight = _onp.flatnonzero(tight)
+        dependent = _onp.zeros(m, dtype=bool)
+        if tight.size:
+            derivatives = total(g[tight], held)
+            derivatives /= _onp.fmax(_onp.linalg.norm(derivatives, axis=1, keepdims=True), 1e-300)
+            u, s, _ = _onp.linalg.svd(derivatives, full_matrices=True)
+            s = _onp.concatenate([s, _onp.zeros(tight.size - s.size)])
+            null = u[:, s < 1e-8 * max(1.0, s[0])]
+            dependent[tight] = _onp.linalg.norm(null, axis=1) > 1e-6
+
+        ### Merge the constraints of one line of code, as `sensitivity_report()` does
+        required = {r.name for r in self._requirements}
+        terms: dict[tuple[str, str], dict[str, Any]] = {("objective", ""): {"term": "objective", "kind": "objective", "push": pushes[0], "unique": True, "location": ""}}  # fmt: skip
+        end = 0
+        for c in constraints:
+            start, end = end, end + c.g.size
+            if _onp.isin(_onp.arange(start, end), E).all():
+                continue
+            description, location = opti._describe_constraint(c)
+            kind = "requirement" if c.name in required else "bound" if c.role is not None else "constraint"
+            entry = terms.setdefault(
+                (description, location),
+                {"term": description, "kind": kind, "push": 0.0, "unique": True, "location": location},
+            )
+            entry["push"] = entry["push"] + pushes[1 + start : 1 + end].sum(axis=0)
+            entry["unique"] = entry["unique"] and not dependent[start:end].any()
+        ranked = sorted(terms.values(), key=lambda t: -_onp.max(_onp.abs(t["push"])))
+
+        ### Write the text
+        shape = np.shape(as_array(variable))
+        values = _onp.reshape(self._get_numbers(as_array(variable)), shape)
+        first = owner(int(D[0]))[0]
+        name = first.name or _describe_declaration(first.declaration)[0]
+        if all(owner(int(column))[0] is first for column in D):
+            labels = [f"{name}[{_get_index(owner(int(column))[1], first.symbol.shape)}]" for column in D]
+            if first.symbol.size == 1:
+                labels = [name]
+        else:
+            labels = [f"[{_get_index(i, shape)}]" for i in range(len(D))]
+        for t in ranked:
+            t["push"] = t["push"].reshape(shape)[()]
+        largest = max((_onp.max(_onp.abs(t["push"])) for t in ranked), default=0.0) or 1.0
+        shown = [t for t in ranked if _onp.max(_onp.abs(t["push"])) > 1e-6 * largest]
+        max_rows, max_columns = 20, 8
+
+        def numbers(x) -> list[str]:
+            return [f"{v:+.3g}" if abs(v) > 1e-6 * largest else "0" for v in _onp.ravel(x)[:max_columns]]
+
+        rows: list[tuple[str, ...]] = [("", *labels[:max_columns], ""), ("  value", *[f"{v:.4g}" for v in values.ravel()[:max_columns]], "")]
+        for t in shown[:max_rows]:
+            rows.append((f"  {t['term']}" + ("" if t["unique"] else " *"), *numbers(t["push"]), t["location"]))
+        rows.append(("  sum (0 at an optimum)", *[f"{v:+.2g}" for v in residual[:max_columns]], ""))
+        lines = [
+            *textwrap.wrap(
+                f"What sets {name} at this optimum: the push of each term, in units of the objective per unit of the "
+                f"variable (+: up, -: down). Objective: {self._objective:.6g} "
+                f"({'maximized' if self._maximize else 'minimized'}). "
+                + (f"Following along: {_count(S.size, 'element')} of states, by as many equations." if S.size else "No states."),
+                91,
+            ),
+            "",
+            *_format_table(rows, "<" + ">" * min(len(labels), max_columns) + "<"),
+        ]
+        if len(shown) > max_rows:
+            lines.append(f"  ... and {len(shown) - max_rows} more")
+        if len(ranked) > len(shown):
+            lines.append(f"  ({_count(len(ranked) - len(shown), 'term')} under 1e-6 of the largest not shown)")
+        if len(labels) > max_columns:
+            lines.append(f"  ({len(labels) - max_columns} more elements: see `to_pandas()`)")
+        if not all(t["unique"] for t in shown):
+            lines.append(
+                "* These tight constraints repeat each other here, so the split between them is not unique: only their "
+                "sum is."
+            )
+        lines += [
+            "",
+            *textwrap.wrap(
+                "A push is what the term alone would gain the objective per unit that the variable grows, with the "
+                "other variables held and the states following: for a constraint, its multiplier times its derivative. "
+                "At an optimum, they cancel.",
+                91,
+            ),
+        ]
+        return _Explanation(
+            "\n".join(lines),
+            variable=name,
+            elements=labels,
+            values=values[()],
+            terms=ranked,
+            residual=residual.reshape(shape)[()],
+            states=int(S.size),
         )
 
     def show_infeasibilities(self, tol: float = 1e-3) -> None:

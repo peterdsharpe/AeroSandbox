@@ -571,3 +571,79 @@ def test_sensitivity_to_an_expression():
         sol.sensitivity_to(V**3)  # Made after the solve
     with pytest.raises(ValueError, match="same shape"):
         planted_sol.sensitivity([added, planted.parameter(np.ones(2))])
+
+
+def _beam(maximize: bool = False):
+    """
+    A cantilever of two segments, sized for the least depth: each segment's share of the tip deflection is a state,
+    `share * depth ** 3 == c`. The deflection limit sets the root's depth, and the stress limit the tip's (1.5).
+    """
+    opti = asb.Opti()
+    depth = opti.variable(init_guess=[2, 2], lower_bound=0.1)
+    share = opti.variable(init_guess=[1, 1])  # Of the tip deflection
+    opti.subject_to(share * depth**3 == np.array([8, 1]))
+    opti.subject_to(np.sum(share) <= 2, name="tip deflection")
+    opti.subject_to(np.array([2, 2.25]) / depth**2 <= 1, name="stress")
+    if maximize:
+        opti.maximize(-np.sum(depth))
+    else:
+        opti.minimize(np.sum(depth))
+    return opti, depth, share
+
+
+@pytest.mark.parametrize("maximize", [False, True])
+def test_explain_beam(maximize):
+    opti, depth, share = _beam(maximize)
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    root = (8 / (2 - 1 / 1.5**3)) ** (1 / 3)
+    assert sol(depth) == pytest.approx([root, 1.5])
+    from_deflection = root**4 / (8 * 1.5**4)  # 3 * multiplier * c[1] / depth[1] ** 4, with multiplier = root ** 4 / (3 * c[0])
+
+    report = sol.explain(depth, states=[share])
+    terms = {t["term"]: t for t in report["terms"]}
+    assert terms["objective"]["push"] == pytest.approx([-1, -1])
+    assert terms["tip deflection"]["push"] == pytest.approx([1, from_deflection])
+    assert terms["stress"]["push"] == pytest.approx([0, 1 - from_deflection], abs=1e-6)
+    assert terms["depth (lower bound)"]["push"] == pytest.approx([0, 0], abs=1e-6)
+    assert len(terms) == 4  # The equations of the states push nothing
+    assert all(t["unique"] for t in report["terms"])
+    assert report["terms"][0]["term"] == "objective"
+    assert report["residual"] == pytest.approx([0, 0], abs=1e-8)
+    assert report["states"] == 2 and report["elements"] == ["depth[0]", "depth[1]"]
+    text = str(report)
+    assert "tip deflection" in text and "+1" in text and "share * depth" not in text
+    table = report.to_pandas()
+    assert table.loc["stress", "depth[1]"] == pytest.approx(1 - from_deflection, abs=1e-6)
+
+    # Elements of a variable, alone
+    tip = sol.explain(depth[1], states=[share])
+    assert {t["term"]: t["push"] for t in tip["terms"]}["stress"] == pytest.approx(1 - from_deflection, abs=1e-6)
+
+    # Without states, the shares stay as they are: the equations that set them push instead
+    held = {t["term"]: t["push"] for t in sol.explain(depth)["terms"]}
+    assert held["tip deflection"] == pytest.approx([0, 0], abs=1e-6)
+    assert sum(held.values()) == pytest.approx([0, 0], abs=1e-8)
+
+
+def test_explain_tight_constraints_that_repeat_each_other():
+    opti, depth, share = _beam()
+    opti.subject_to(depth[1] >= 1.5, name="stress, again")
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    report = sol.explain(depth, states=[share])
+    terms = {t["term"]: t for t in report["terms"]}
+    assert not terms["stress"]["unique"] and not terms["stress, again"]["unique"]
+    assert terms["tip deflection"]["unique"]
+    root = (8 / (2 - 1 / 1.5**3)) ** (1 / 3)
+    assert terms["stress"]["push"][1] + terms["stress, again"]["push"][1] == pytest.approx(1 - root**4 / (8 * 1.5**4))
+    assert "not unique" in str(report)
+
+
+def test_explain_errors():
+    opti, depth, share = _beam()
+    sol = opti.solve(verbose=False)
+    with pytest.raises(ValueError, match="must be variables"):
+        sol.explain(depth[0] + depth[1])
+    with pytest.raises(ValueError, match="3 elements, but 2 equations"):
+        sol.explain(depth[1], states=[share, depth[0]])
+    with pytest.raises(ValueError, match="among the `states`"):
+        sol.explain(share, states=[share])

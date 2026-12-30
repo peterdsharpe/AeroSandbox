@@ -259,17 +259,18 @@ class Trim(ImplicitAnalysis):
 
         ##### Solve
         def add_to_opti():
-            solution = {
-                name: self.opti.variable(
-                    init_guess=init_guess,
-                    scale=5,
-                    lower_bound=lower_bound[name],
-                    upper_bound=upper_bound[name],
-                )
-                for name in unknowns
-            }
-            self._set_state(airplane, op_point, solution)
-            self.opti.subject_to([error == 0 for error in self._get_errors()])
+            with self.opti._adding_states():  # (For `OptiSol.explain()`)
+                solution = {
+                    name: self.opti.variable(
+                        init_guess=init_guess,
+                        scale=5,
+                        lower_bound=lower_bound[name],
+                        upper_bound=upper_bound[name],
+                    )
+                    for name in unknowns
+                }
+                self._set_state(airplane, op_point, solution)
+                self.opti.subject_to([error == 0 for error in self._get_errors()])
 
         inputs = (
             airplane,
