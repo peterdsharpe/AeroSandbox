@@ -182,6 +182,8 @@ def kulfan_airfoil(x):
         airfoil.LE_radius(),
         airfoil.local_thickness(0.3),
         airfoil.local_thickness(0.3 * x[0]),
+        airfoil.slope(np.array([0.2, 0.8]), side="upper"),
+        airfoil.curvature(np.array([0.2, 0.8]), side="lower"),
         airfoil.scale(1, x[1]).coordinates,
         airfoil.normalize().upper_weights,
     ]

@@ -29,6 +29,11 @@ The checks, each a `Finding.check`:
   circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
   placed, also after `airplane.wings = [...]`; where the airplane's wing at its place differs, by how much.
+- "film bridges": where a `mfg.Film` covers a hollow (concave) stretch of a side, at each rib (at each cross-section
+  of the wing, if the structure has no ribs), the film bridges it, so that the wing flies a shape other than the
+  design's: each such stretch, from where the film leaves the surface to where it meets it again, with the depth of
+  the gap under the straight film, deepest first. They are listed whatever their depth; to design them away, see
+  `KulfanAirfoil.curvature()`.
 
 Sizes in the messages and in `Finding.amount` are in mm (areas in mm^2, volumes in mm^3); the design is in m. A check
 never changes the design.
@@ -62,7 +67,8 @@ _ON_THE_BOARD = ("rail", "incidence_gauge", "web_square")  # Jigs of `mfg.jigs` 
 _BUILDING = (*_ON_THE_BOARD, "cradle")  # The jigs of `mfg.jigs` that build a half on its tabs
 _JOINING = ("rest", "dihedral_gauge", "tip_stand")  # And those that hold the halves once the tabs are off
 
-CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing")
+CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing",
+          "film bridges")  # fmt: skip
 """The names of the checks, as in `Finding.check`."""
 
 
@@ -177,9 +183,11 @@ def check(
     judged = []  # (part, name, its wing, its jig tabs' outlines) for the check of the skin
     tabbed: dict[str, list] = {}  # A rib's name -> the outlines of the jig tabs it has, which come off before covering
     ruled: dict[tuple[str, int], float] = {}  # Covers' departures from ribs' insets (`_ruled_departure()`) [m]
+    bridges: list[Finding] = []
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
+            bridges += _film_bridges(structure)
             own = list(structure._placed_volumes())
             tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
             outlines = [_tab_outlines(v, wing, tabs) if tabs and v.group == "rib" else [] for v in own]  # Once each
@@ -196,6 +204,7 @@ def check(
     _cut_widths(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
+    out += sorted(bridges, key=lambda finding: -finding.amount)
     return Findings(out, skipped)
 
 
@@ -1047,3 +1056,58 @@ def _structure_wing(structure, wings: list, out: list) -> "Wing | None":
                            f"'{wings[k].name}' at its place by up to {1e3 * differences[k]:.3f} mm; to build it for the "
                            "new wing, put it in that wing's `parts`", 1e3 * differences[k], "mm"))  # fmt: skip
     return wings[k]
+
+
+##### Hollows that a film bridges
+
+
+def _film_bridges(structure) -> list[Finding]:
+    """
+    Where a structure's films bridge a hollow of the wing's surface, at each rib (at each cross-section of the wing, if
+    the structure has no ribs): a film stretched over a side follows the convex hull of the side's points that it
+    covers, and leaves a gap under each straight stretch of the hull that skips points. Each gap, by its depth (the
+    farthest point's distance from that stretch), its x/c from end to end, and that of its deepest point. A gap less
+    deep than `_SAME` is none: rounding, as of points on a straight line. One half of a symmetric wing.
+    """
+    from aerosandbox.manufacturing.wing_structure import Film, _Build, _covers_edge
+
+    films = [item for item in structure.items if isinstance(item, Film)]
+    if not films or structure._wing is None:
+        return []
+    build = _Build(structure, structure._wing)
+    if build.ribs:
+        stations = [(f"rib {r + 1}", *build._rib_plane(item, f)) for item in build.ribs for r, f in enumerate(item.stations)]
+    else:
+        wing = build.wing.name or "wing"
+        stations = [(f"{wing} cross-section {i + 1}", float(f), None) for i, f in enumerate(build.xsec_fractions)]
+    out = []
+    for part, f, plane in stations:
+        st = build.station(f, plane)
+        for c, film in enumerate(films):
+            label = "the film" if len(films) == 1 else f"film {c + 1}"
+            for side, turn in (("upper", -1), ("lower", 1)):  # Outward is to the left of the lower side, to the right of the upper one
+                points, xc = st.side(side)  # From the leading edge to the trailing edge
+                covered = onp.array([_covers_edge(film, side, x) for x in xc])
+                points, xc = points[covered], xc[covered]
+                hull: list[int] = []
+                for k in range(len(points)):
+                    while len(hull) > 1 and turn * _cross(points[hull[-1]] - points[hull[-2]], points[k] - points[hull[-2]]) <= 0:
+                        hull.pop()
+                    hull.append(k)
+                for i, j in zip(hull[:-1], hull[1:]):
+                    if j - i < 2:
+                        continue
+                    along = (points[j] - points[i]) / onp.linalg.norm(points[j] - points[i])
+                    depths = onp.abs(_cross(along, points[i + 1 : j] - points[i]))
+                    deepest = int(onp.argmax(depths))
+                    depth = float(depths[deepest])
+                    if depth > _SAME:
+                        out.append(Finding(part, "film bridges",
+                                           f"{label} bridges a hollow of its {side} side from x/c {xc[i]:.3f} to {xc[j]:.3f}, "
+                                           f"{1e3 * depth:.3f} mm deep at x/c {xc[i + 1 + deepest]:.3f}", 1e3 * depth, "mm"))  # fmt: skip
+    return out
+
+
+def _cross(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """The cross product of 2D vectors (..., 2), a number each."""
+    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
