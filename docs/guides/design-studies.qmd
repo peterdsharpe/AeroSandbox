@@ -249,7 +249,7 @@ new = build_envelope(11, speed_ratios=[1.0, 1.4, 1.7, 2.0])  # More stations, on
 new.set_initial_from_checkpoint(folder / "envelope.npz", initialize_duals=True, verbose=True)
 ```
 
-Where the labels differ, the start is fitted to the new problem: each variable by its name, linearly along the numbers of its axes and scopes (in the logarithm, for a log-transformed variable), held at the ends, and by label along texts, such as `case="turn"`. What has no start keeps your guess. The duals carry over only where a constraint has the same label and size. Without `verbose=True`, it prints nothing.
+Where the labels differ, the start is fitted to the new problem: each variable by its name, linearly along the numbers of its axes and scopes (in the logarithm, for a log-transformed variable), held at the ends, and by label along texts, such as `case="turn"`. What has no start keeps your guess, and so does a variable without a name or a scope, unless every label fits: a start is never fitted by a count or an order. The duals carry over only where a constraint with a name or a scope has the same label and size. Without `verbose=True`, it prints nothing.
 
 Before a long solve, `print(new.check())` also lists the five constraints that the start violates most, by name and amount, and `new.initial().show_infeasibilities()` all of them, the worst first.
 

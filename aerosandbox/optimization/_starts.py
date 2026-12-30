@@ -4,6 +4,7 @@ fits the variables of another problem (see `Opti.named()` and `Opti.set_initial_
 """
 
 import ast
+import collections
 import re
 from typing import Any
 
@@ -11,6 +12,7 @@ import numpy as np
 
 _LOCATION = re.compile(r" \([^()]*:\d+\)(?=(?: #\d+)?$)")  # " (design.py:12)", before a " #2"
 _COORDINATES = re.compile(r"\[([^\[\]/]*)\]/")  # "[speed_ratio=1.7, case='turn']/", of a scope
+_COUNT = re.compile(r" #\d+$")  # Of a label made again, as by a helper or a loop: "... #2"
 
 
 def format_scope(name: str, coordinates: dict[str, Any]) -> str:
@@ -34,7 +36,7 @@ def has_location(label: str) -> bool:
 
 
 def parse_label(label: str) -> tuple[str, dict[str, Any]]:
-    """The name in a label, without the coordinates of its scopes and its location, and these coordinates."""
+    """The name in a label, without the coordinates of its scopes, and these coordinates."""
     coordinates: dict[str, Any] = {}
 
     def take(match: re.Match) -> str:
@@ -49,7 +51,7 @@ def parse_label(label: str) -> tuple[str, dict[str, Any]]:
         coordinates.update(found)
         return "/"
 
-    return _LOCATION.sub("", _COORDINATES.sub(take, label)), coordinates
+    return _COORDINATES.sub(take, label), coordinates
 
 
 def _along_axes(
@@ -61,7 +63,7 @@ def _along_axes(
     """
     if values.ndim != len(shape):
         return None
-    known, notes = np.ones(values.shape, dtype=bool), []
+    known, notes = np.isfinite(values), []
     old_axes, new_axes = list((old or {}).items()), list((new or {}).items())
     for i, n in enumerate(shape):
         o = old_axes[i] if i < len(old_axes) else None
@@ -91,33 +93,48 @@ def _along_axes(
     return values, known, notes
 
 
+def unique_names(labels: list[str]) -> set[str]:
+    """The labels whose name, with its coordinates, is given once: not made again ("... #2") by a helper or a loop."""
+    def name_of(label: str) -> tuple:
+        name, coordinates = parse_label(_COUNT.sub("", label))
+        return name, tuple(coordinates.items())
+
+    counts = collections.Counter(map(name_of, labels))
+    return {label for label in labels if counts[name_of(label)] == 1}
+
+
 def remap(
-    own: list[tuple[str, tuple, dict[str, list] | None, bool]],
+    own: list[tuple[str, tuple, dict[str, list] | None, bool, bool]],
     saved: dict[str, np.ndarray],
     saved_axes: dict[str, dict[str, list]],
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, str | None, str] | None], set[str]]:
     """
-    Fit a saved start to the variables here, each (label, shape, axes, is it log-transformed): by name and the text
-    coordinates of its scopes, then linearly along one number of its scopes, and along its named axes (in the
-    logarithm, for a log-transformed variable), held at the ends.
+    Fit a saved start to the variables here, each (label, shape, axes, is it log-transformed, has it a name or a
+    scope): only those with a name, by that name and the text coordinates of its scopes, then linearly along one number
+    of its scopes, and along its named axes (in the logarithm, for a log-transformed variable), held at the ends. A
+    name given more than once, here or there, fits nothing: that would be by a count.
 
     Returns, for each variable, None (no start for it), or its values (in your units), where they are known, how they
     were interpolated (None if copied) and from which label; and the saved labels that are used.
     """
     by_name: dict[str, list[tuple[dict[str, Any], str]]] = {}
-    for label in saved:
+    for label in unique_names(list(saved)):
         name, coordinates = parse_label(label)
         by_name.setdefault(name, []).append((coordinates, label))
     results: list[tuple[np.ndarray, np.ndarray, str | None, str] | None] = []
     used: set[str] = set()
-    for label, shape, axes, is_log in own:
+    unique = unique_names([entry[0] for entry in own])
+    for label, shape, axes, is_log, is_named in own:
+        if not is_named or label not in unique:
+            results.append(None)
+            continue
         name, here = parse_label(label)
 
         def same(there: dict[str, Any], but: str | None = None) -> bool:
             return there.keys() == here.keys() and all(there[k] == here[k] for k in here if k != but)
 
         candidates = by_name.get(name, [])
-        sources, along = [label] if label in saved else [c for t, c in candidates if same(t)], None
+        sources, along = [c for t, c in candidates if same(t)], None
         if not sources:  # Along a number of the scopes, the first one with any start
             for along, x in here.items():
                 group = [c for t, c in candidates if same(t, along) and not isinstance(t[along], str)]
@@ -130,7 +147,8 @@ def remap(
             continue
         order = np.argsort(coordinates, kind="stable")
         points = np.asarray(coordinates, dtype=float)[order]
-        fits = [_along_axes(np.log(saved[c]) if is_log else saved[c], saved_axes.get(c), axes, shape) for c in sources]
+        with np.errstate(divide="ignore", invalid="ignore"):  # A value of 0 or less is no start for a logarithm
+            fits = [_along_axes(np.log(saved[c]) if is_log else saved[c], saved_axes.get(c), axes, shape) for c in sources]
         fitted = [fit for k in order if (fit := fits[k]) is not None]
         if len(fitted) < len(fits):
             results.append(None)
@@ -142,7 +160,8 @@ def remap(
         else:
             (low, known_low, notes), (high, known_high, _) = fitted[j - 1], fitted[j]
             weight = (target - points[j - 1]) / (points[j] - points[j - 1])
-            values, known = (1 - weight) * low + weight * high, known_low & known_high
+            with np.errstate(invalid="ignore"):  # Of values that are not known
+                values, known = (1 - weight) * low + weight * high, known_low & known_high
         if along:
             notes = [*notes, f"along {along}"]
         results.append((np.exp(values) if is_log else values, known, ", ".join(notes) or None, sources[0]))

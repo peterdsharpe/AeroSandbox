@@ -48,6 +48,7 @@ from aerosandbox.optimization._engine import (
     plan_scaling,
 )
 from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
+from aerosandbox.optimization._starts import format_scope, has_location, parse_label, remap, unique_names
 from aerosandbox.tools import inspect_tools
 
 if TYPE_CHECKING:
@@ -1155,6 +1156,8 @@ class Opti:
         self._refuse_while_checking()
         if name is not None and not isinstance(name, str):
             raise TypeError(f"The name of a variable is a string, not {type(name).__name__}.")
+        if name is not None and parse_label(name)[1]:
+            raise ValueError(f"The name {name!r} looks like one in a scope: use `with opti.named(...)` for its coordinates.")
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -1362,7 +1365,7 @@ class Opti:
         """
         Name what is declared within: its variables and constraints, those of analyses such as `asb.Trim` among them, are
         labelled in checkpoints and records as "envelope[speed_ratio=1.7]/alpha_deg", and a constraint's `name` and a
-        requirement's begin with the scope. Scopes nest.
+        requirement's begin with the scope. Scopes nest, each with coordinates of its own names.
 
         The coordinates place what is declared: `opti.set_initial_from_checkpoint()` interpolates a start along a number,
         as from a record of the speed ratios 1.4 and 2.0 to 1.7, and matches a text, such as `case="turn"`, by itself.
@@ -1382,9 +1385,9 @@ class Opti:
         ...     with opti.named("envelope", speed_ratio=r):
         ...         alpha = opti.variable(init_guess=5.0, name="alpha_deg")
         """
-        from aerosandbox.optimization._starts import format_scope
-
         scope = self._scope
+        if repeated := set(coordinates) & set(parse_label(scope)[1]):
+            raise ValueError(f"A scope around this one has the coordinates {sorted(repeated)} already: give each once.")
         self._scope = scope + format_scope(name, coordinates)
         try:
             yield
@@ -1918,7 +1921,8 @@ class Opti:
         value = np.array(value, dtype=float)
         symbol = _unsolved.make_input(value, name or "parameter")
         _owners[symbol.node] = weakref.ref(self)
-        self._parameters.append(_Input(symbol, value, declaration, name))
+        name = None if name is None else self._scope + name
+        self._parameters.append(_Input(symbol, value, declaration, name, scope=self._scope))
         self._stores[symbol.node] = value, lambda x, _: x
         return Unsolved(symbol.node)  # The user can change this one, as in `p[0] = 5`
 
@@ -4505,21 +4509,24 @@ class Opti:
         in the same order and of the same shapes, they are found by that order, with a warning that lists the old and
         the new labels. (Not where two names differ: these are other variables.)
 
-        Otherwise, the start is fitted to this problem, as after a change of the study:
+        Otherwise, the start is fitted to this problem, as after a change of the study, by name alone:
 
-        * A variable takes the start of the one of its name, without the location ("span" for "span (design.py:12)")
-          and with the same texts of its scopes, such as `case="turn"`.
+        * A variable with a `name`, or in a scope of `Opti.named()`, takes the start of the one of the same label but for
+          the numbers of its scopes, and with the same texts, such as `case="turn"`. Never by a count or an order: a
+          variable without either keeps your guess, and so does a label made more than once ("... #2"), here or there,
+          as by a helper or a loop outside of a scope. Give such variables a `name`.
         * If the numbers of its scopes differ, as for a new speed ratio of 1.7, its start is interpolated linearly between
           the nearest ones of the file on both sides of the first such number, and held at the ends.
         * Along its named `axes`, as for other stations, the start is interpolated linearly in the coordinates, and
           held at the ends; with texts as coordinates, matched by label (a new one keeps your guess).
         * Interpolation is in the units that the solver sees, but for the `scale`: in the logarithm, for a
           log-transformed variable.
-        * Other variables keep your initial guess. The dual variables are set only for the constraints of the same
-          label and size, and the others keep theirs.
+        * Other variables keep your initial guess. The dual variables are set only for the constraints with a `name` or a
+          scope of the same label and size, made once, and the others keep theirs.
 
         With `verbose`, this prints what was copied, interpolated, kept, and left out (in the file, but not in this
-        problem). If nothing fits, this raises an error that names what differs. All of this is checked before any value
+        problem). If nothing fits, or no constraint has a name or a scope for the duals, this raises an error that names
+        what differs, as for problems without names before. All of this is checked before any value
         changes, so after an error, the initial guess is as it was.
 
         A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, without duals, and
@@ -4554,7 +4561,6 @@ class Opti:
         >>> opti = solve(11)  # More stations
         >>> opti.set_initial_from_checkpoint(path, verbose=True)  # Interpolated along them
         """
-        from aerosandbox.optimization._starts import remap
         if not isinstance(path, (str, Path)):
             if initialize_duals:
                 raise ValueError("A dictionary of initial guesses has no duals; for them, pass the file of the record.")
@@ -4583,7 +4589,7 @@ class Opti:
             else:
                 axes = json.loads(str(saved["axes"])) if "axes" in saved else {}
                 fitted, used = remap(
-                    [(key, v.value.shape, v.axes, v.is_log) for key, v in keys], {n: saved[n] for n in names}, axes
+                    [(key, v.value.shape, v.axes, v.is_log, v.name is not None or bool(v.scope)) for key, v in keys], {n: saved[n] for n in names}, axes
                 )
                 pairs = [(v, *fit) for (_, v), fit in zip(keys, fitted) if fit is not None]
                 if not pairs:
@@ -4603,12 +4609,17 @@ class Opti:
             parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
             if order is not None:
                 duals = [(c, parts[i]) for i, c in zip(order, self._constraints)]
-            else:  # Only where a constraint fits exactly
+            else:  # Only where a constraint with a name (or a scope) fits exactly, never by a count
                 index = {entry: i for i, entry in enumerate(saved_sizes)}
-                duals = [(c, parts[index[entry]]) for entry, c in zip(own, self._constraints) if entry in index]
-                if not duals:
-                    raise self._does_not_fit(path, "constraints", saved_sizes, own)
-                report.append(f"duals of {len(duals)} of {_count(len(own), 'constraint')}, those of the same label and size")
+                unique = unique_names([label for label, _ in saved_sizes]) & unique_names([label for label, _ in own])
+                if not any(c.name is not None or c.scope for c in self._constraints):
+                    raise self._does_not_fit(path, "constraints", saved_sizes, own)  # As before names
+                duals = [
+                    (c, parts[index[entry]])
+                    for entry, c in zip(own, self._constraints)
+                    if entry in index and entry[0] in unique and (c.name is not None or c.scope)
+                ]
+                report.append(f"duals of {len(duals)} of {_count(len(own), 'constraint')}, those with a name and the same label and size")
 
         for variable, values, known, interpolated, name in pairs:
             here = cast(Unsolved, variable.array)
@@ -4632,8 +4643,6 @@ class Opti:
         order if the shapes are and no two names differ, with a warning, else None.
         """
         import warnings
-
-        from aerosandbox.optimization._starts import has_location
 
         if dict(saved) == dict(own):
             index = {label: i for i, (label, _) in enumerate(saved)}
@@ -4660,10 +4669,9 @@ class Opti:
         differ = [f"{label} {shape}" for label, shape in own if saved_shapes.get(label) != shape]
         unknown = [f"{label} {shape}" for label, shape in saved if label not in own_shapes]
         return ValueError(
-            f"{path} does not fit this problem, neither by the labels of its {what}, nor by their order and shapes, nor "
-            f"by their names ({len(saved)} there, {len(own)} here), so nothing was changed. {what.capitalize()} here that "
-            f"it has not, or of another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: "
-            f"{', '.join(unknown) or 'none'}."
+            f"{path} does not fit this problem, neither by the labels of its {what} nor by their order and shapes "
+            f"({len(saved)} there, {len(own)} here), so nothing was changed. {what.capitalize()} here that it has not, or of "
+            f"another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: {', '.join(unknown) or 'none'}."
         )
 
     def jacobian(self, y: Vectorizable, x: Unsolved | None = None) -> Unsolved | np.ndarray:
