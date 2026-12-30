@@ -261,7 +261,7 @@ Save this as a file and run it with `python many_designs.py`. In a notebook, the
 
 ## A faster linear solver for large problems {#smf-solver}
 
-In each iteration, IPOPT solves a large system of linear equations. AeroSandbox installs the package [smf-solver](https://github.com/danlil240/smf-solver) for this, on Linux with glibc 2.17 or newer (x86-64 and ARM), on Windows (x86-64), and on Macs with macOS 11 or newer (Apple and Intel processors). There, `Opti` uses it for every problem. On other computers, pip leaves it out, and `Opti` uses MUMPS, which comes with CasADi. Before version 5, AeroSandbox always used MUMPS. An old computer with an old Linux may need [one more step](../get-started/01-installation.qmd#illegal-instruction).
+In each iteration, IPOPT solves a large system of linear equations. AeroSandbox installs the package [smf-solver](https://github.com/danlil240/smf-solver) for this, on Linux with glibc 2.17 or newer (x86-64 and ARM), on Windows (x86-64), and on Macs with macOS 11 or newer (Apple and Intel processors). There, `Opti` uses it for every problem. On other computers, pip leaves it out, and `Opti` uses MUMPS, which comes with CasADi. Before version 5, AeroSandbox always used MUMPS. On x86-64 Linux with a glibc older than 2.27, smf-solver needs a processor with AVX2: see [what to do without it](../get-started/01-installation.qmd#illegal-instruction).
 
 It helps with large problems, such as trajectories with thousands of points. In our tests, IPOPT itself used 3.7 to 6 times as much processor time with MUMPS as with smf-solver:
 

@@ -68,7 +68,7 @@ In each new terminal, activate the environment again.
 
 **"No matching distribution found".** Often, your Python is older than 3.11. `python --version` shows it.
 
-[]{#illegal-instruction}**"Illegal instruction" at the first `opti.solve()`, on Linux.** Your Linux is old (its glibc is older than 2.27, which `ldd --version` shows), and so is your processor: it has no AVX2, such as Intel's before 2013. The package smf-solver, which the optimizer uses, doesn't work there. Type `pip uninstall smf-solver`, and the optimizer uses another solver, MUMPS.
+[]{#illegal-instruction}**"Illegal instruction" at `opti.solve()`, on Linux.** On an x86-64 processor without AVX2, with a glibc older than 2.27 (`ldd --version` shows it), the package smf-solver doesn't work. `opti.solve(options={"ipopt.linear_solver": "mumps"})` avoids it.
 
 **A certificate error in the network of a company.** Ask your IT department for the certificate, or, if you trust the network, add `--trusted-host pypi.org --trusted-host files.pythonhosted.org` to the command.
 
