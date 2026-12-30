@@ -124,7 +124,7 @@ def test_multistart_raises_if_all_solves_fail():
         pytest.raises(RuntimeError, match="failed from each of the 3"),
     ):
         opti.solve_multistart(
-            n_starts=3, solve_kwargs={"behavior_on_failure": "return_last"}
+            n_starts=3, solve_kwargs={"on_failure": "last"}
         )
     assert opti.debug.value(x, opti.initial()) == 1
 

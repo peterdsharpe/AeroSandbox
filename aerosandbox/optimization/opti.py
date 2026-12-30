@@ -76,6 +76,18 @@ _ACCEPTABLE = {
     "violation": "ipopt.acceptable_constr_viol_tol",
 }
 
+OnFailure = Literal["raise", "last", "best"]  # What `Opti.solve()` does if the solve fails: see its `on_failure`
+_OLD_ON_FAILURE: dict[str, OnFailure] = {"raise": "raise", "return_last": "last", "return_best": "best"}
+
+
+def _warn_renamed(old: str, new: str) -> None:
+    """Warn that an old spelling, which still works, is now another one."""
+    import warnings
+
+    from aerosandbox.common import _user_stacklevel
+
+    warnings.warn(f"{old} is now {new}. The old spelling still works.", DeprecationWarning, stacklevel=_user_stacklevel())
+
 
 def _is_unknown(x) -> bool:
     """Return whether this is an unsolved array, or a matrix of CasADi, which stands for one."""
@@ -2164,7 +2176,7 @@ class Opti:
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.value(p)`.",
             "return_status": "Use `sol.status`, or `opti.debug.stats()` after a failed solve.",
-            "solve_limited": "Use `opti.solve(behavior_on_failure='return_last')`.",
+            "solve_limited": "Use `opti.solve(on_failure='last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
             "copy": "Make the problem again, for example in a function that returns it.",
             "set_domain": "IPOPT has no integer variables: solve once for each integer, as with `opti.solve_sweep()`.",
@@ -2283,13 +2295,14 @@ class Opti:
         detect_simple_bounds: bool = False,
         expand: bool = False,
         options: dict | None = None,
-        behavior_on_failure: Literal["raise", "return_last", "return_best"] = "raise",
+        on_failure: OnFailure = "raise",
         feasibility_tolerance: float | None = None,
         acceptable: dict[str, float] | None = None,
         warm_start: "OptiSol | None" = None,
         checkpoint: str | Path | None = None,
         checkpoint_every: int = 25,
         auto_scale: bool = False,
+        behavior_on_failure: Literal["raise", "return_last", "return_best"] | None = None,
     ) -> "OptiSol":
         """
         Solve the optimization problem with IPOPT.
@@ -2371,17 +2384,17 @@ class Opti:
             with `ipopt.`, such as `{"ipopt.mu_strategy": "monotone"}`, which is worth a try if a
             solve fails, or if you optimize the shape of an airfoil. See the IPOPT documentation for
             a list of them. Code that uses them depends on the engine, so prefer the arguments here.
-        behavior_on_failure : Literal["raise", "return_last", "return_best"]
+        on_failure : Literal["raise", "last", "best"]
             [Optional] What should we do if the optimization fails? Options are:
 
             * "raise": Raise an exception. This is the default behavior.
 
-            * "return_last": Returns the solution from the last iteration, and raises a
+            * "last": Returns the solution from the last iteration, and raises a
               warning.
 
               NOTE: The returned solution may not be feasible! (It also may not be optimal.)
 
-            * "return_best": Returns, with a warning, the iterate of least objective among those
+            * "best": Returns, with a warning, the iterate of least objective among those
               whose largest constraint violation is at most `feasibility_tolerance`, unless the
               last one is as good. This is for solves that wander off a good point, as L-BFGS
               (`exact_hessian=False`) can near an optimum. The solver's own iterates are
@@ -2389,7 +2402,7 @@ class Opti:
               the last one. `sol.stats()["best_iteration"]` says which iterate it is, if not the
               last; `sol.violation` gives its largest violation, and `opti.debug` is this point, too.
         feasibility_tolerance : float | None
-            [Optional] For "return_best" only (otherwise, giving it is an error): the largest
+            [Optional] For `on_failure="best"` only (otherwise, giving it is an error): the largest
             violation of a constraint that an iterate may have, in the units of `opti.g`: each
             constraint divided by its `scale`, also with `auto_scale` (whose own sizes the solver
             sees, not this). So with `auto_scale`, an iterate that IPOPT finds feasible may still
@@ -2423,8 +2436,8 @@ class Opti:
             exact ones, kept only if it is better:
 
             >>> rough = opti.solve(exact_hessian=False, acceptable=dict(tolerance=5e-2, objective_change=1e-4),
-            >>>                    behavior_on_failure="return_best", feasibility_tolerance=1e-3)
-            >>> polished = opti.solve(warm_start=rough, max_iter=200, behavior_on_failure="return_best",
+            >>>                    on_failure="best", feasibility_tolerance=1e-3)
+            >>> polished = opti.solve(warm_start=rough, max_iter=200, on_failure="best",
             >>>                       feasibility_tolerance=1e-3)
             >>> is_better = polished.success or (
             >>>     polished(opti.f) < rough(opti.f) and polished.violation["scaled"] <= 1e-3
@@ -2472,6 +2485,9 @@ class Opti:
             and `feasibility_tolerance` stay in your units, as without it. The sizes are numbers
             of each solve, so a solve with other parameter values or a warm start doesn't build
             the problem again. It costs one evaluation of the constraints' derivatives per solve.
+        behavior_on_failure : Literal["raise", "return_last", "return_best"] | None
+            The old name of `on_failure`, whose values were "return_last" and "return_best". It still
+            works, with a `DeprecationWarning`.
 
         Returns
         -------
@@ -2490,10 +2506,19 @@ class Opti:
         self._set_parameters(parameter_mapping)
         self._check_parametric_constraints()
 
-        if behavior_on_failure not in ("raise", "return_last", "return_best"):
+        if behavior_on_failure is not None:
+            if on_failure != "raise":
+                raise TypeError("Give `on_failure` alone: `behavior_on_failure` is its old name.")
+            if behavior_on_failure not in _OLD_ON_FAILURE:
+                raise ValueError(
+                    f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
+                    f'but it must be one of "raise", "return_last" or "return_best".'
+                )
+            on_failure = _OLD_ON_FAILURE[behavior_on_failure]
+            _warn_renamed(f"`behavior_on_failure={behavior_on_failure!r}`", f"`on_failure={on_failure!r}`")
+        if on_failure not in ("raise", "last", "best"):
             raise ValueError(
-                f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
-                f'but it must be one of "raise", "return_last" or "return_best".'
+                f'Invalid value of `on_failure`: got {on_failure!r}, but it must be one of "raise", "last" or "best".'
             )
         ### The settings in IPOPT's terms, which `options` overrides
         engine_options = {}
@@ -2510,9 +2535,9 @@ class Opti:
             engine_options.update({f"ipopt.warm_start_{k}_push": 1e-9 for k in ("bound", "slack_bound", "mult_bound")})
         engine_options.update(options or {})
         keep_best = None
-        if feasibility_tolerance is not None and behavior_on_failure != "return_best":
-            raise ValueError('`feasibility_tolerance` is for `behavior_on_failure="return_best"`.')
-        if behavior_on_failure == "return_best":
+        if feasibility_tolerance is not None and on_failure != "best":
+            raise ValueError('`feasibility_tolerance` is for `on_failure="best"`.')
+        if on_failure == "best":
             keep_best = feasibility_tolerance
             if keep_best is None:
                 keep_best = engine_options.get("ipopt.constr_viol_tol", 1e-4)
@@ -2575,7 +2600,7 @@ class Opti:
         run = functools.partial(
             self._run,
             self._engine,
-            behavior_on_failure,
+            on_failure,
             callback=on_iteration,
             on_end=save_the_last,
         )
@@ -2637,7 +2662,7 @@ class Opti:
     def _run(
         self,
         engine: Engine,
-        behavior_on_failure: Literal["raise", "return_last", "return_best"],
+        on_failure: OnFailure,
         start: Values,
         has_derivatives: bool = True,
         callback: Callable[[int, Values], Any] | None = None,
@@ -2663,7 +2688,7 @@ class Opti:
                 "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
                 "conflict, run `print(opti.explain_infeasibility())`. " + _MAPPING_HINT
             )
-            if behavior_on_failure == "raise":
+            if on_failure == "raise":
                 error = _SolveFailed(
                     f"Solver failed: its return_status is '{stats['return_status']}'. `opti.debug(x)` gives the values "
                     "where it stopped."
@@ -2673,8 +2698,8 @@ class Opti:
 
             import warnings
 
-            returned = "Returning last solution"  # The words of before "return_best", which filters may match
-            if behavior_on_failure == "return_best":
+            returned = "Returning last solution"  # The words of before `on_failure="best"`, which filters may match
+            if on_failure == "best":
                 returned = (
                     f"Returning the best iterate, of iteration {stats['best_iteration']}"
                     if "best_iteration" in stats
@@ -3811,7 +3836,7 @@ class Opti:
         >>> opti = asb.Opti()
         >>> x = opti.variable(init_guess=3)
         >>> opti.minimize(np.maximum(x - 1, 1 - x) + x / 2)
-        >>> sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        >>> sol = opti.solve(verbose=False, on_failure="last")
         >>> print(opti.check(at=sol, kinks=True))  # Names np.maximum, and how close the point is to its switch.
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.

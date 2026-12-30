@@ -169,7 +169,7 @@ def test_cache_only_has_solutions(tmp_path):
     opti.minimize(x)
     opti.solve(verbose=False)
     with pytest.warns(UserWarning, match="Optimization failed"):
-        opti.solve({x_min: 4}, verbose=False, behavior_on_failure="return_last")
+        opti.solve({x_min: 4}, verbose=False, on_failure="last")
     ((cached_x,),) = opti.get_solution_dict_from_cache().values()
     assert cached_x == pytest.approx(2)
 
@@ -368,7 +368,7 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     """A failed run has a record too; a value that a record has not is missing; what is no record is an error"""
     opti, span, chord = make_record_problem()
     with pytest.warns(UserWarning, match="Optimization failed"):
-        failed = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+        failed = opti.solve(verbose=False, max_iter=1, on_failure="last")
     failed.save(tmp_path / "a.npz", outputs={"area": span * np.mean(chord)})
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])

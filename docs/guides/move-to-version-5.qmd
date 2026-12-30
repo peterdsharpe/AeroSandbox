@@ -316,6 +316,7 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
 | A filter of 4.6's warnings, such as `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` | Nothing: version 5 gives none of them. The class stays, so the line still works. |
 | `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
+| `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
 
 : {tbl-colwidths="[50,50]"}
 

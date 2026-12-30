@@ -533,7 +533,7 @@ def _problem_of_many_sizes(by_hand=False):
 
 @pytest.mark.parametrize(
     "settings",
-    [{}, {"exact_hessian": False}, {"detect_simple_bounds": True}, {"behavior_on_failure": "return_best"}],
+    [{}, {"exact_hessian": False}, {"detect_simple_bounds": True}, {"on_failure": "best"}],
 )
 def test_auto_scale_keeps_your_units(settings):
     """
@@ -823,7 +823,7 @@ def test_variables_of_another_opti():
 
 
 def test_failed_solves():
-    """By default, they raise an error with advice. With "return_last", there is a result and a warning."""
+    """By default, they raise an error with advice. With `on_failure="last"`, there is a result and a warning."""
     opti = asb.Opti()
     x = opti.variable(init_guess=0)
     opti.subject_to([x >= 10, x <= 5])
@@ -832,14 +832,23 @@ def test_failed_solves():
         opti.solve(verbose=False)
     assert "explain_infeasibility" in error.value.__notes__[0]
     with pytest.warns(UserWarning, match="Optimization failed"):
-        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, on_failure="last")
     assert not sol.success
     assert np.isfinite(sol(x))
 
-    with pytest.raises(
-        ValueError, match="behavior_on_failure"
-    ):  # Was: UnboundLocalError
-        opti.solve(verbose=False, behavior_on_failure="return-last")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="on_failure"):  # Was: UnboundLocalError
+        opti.solve(verbose=False, on_failure="return-last")  # ty: ignore[invalid-argument-type]
+
+    # The old name, with its old values, still works
+    for old, new in [("return_last", "last"), ("return_best", "best")]:
+        with pytest.warns(DeprecationWarning, match=f"is now `on_failure='{new}'`") as caught:
+            old_sol = opti.solve(verbose=False, behavior_on_failure=old)  # ty: ignore[invalid-argument-type]
+        assert caught[0].filename == __file__  # At the line that gives it
+        with pytest.warns(UserWarning, match="Optimization failed"):
+            new_sol = opti.solve(verbose=False, on_failure=new)
+        assert not old_sol.success and old_sol(x) == new_sol(x)
+    with pytest.raises(TypeError, match="old name"):
+        opti.solve(verbose=False, on_failure="last", behavior_on_failure="return_last")
 
 
 def test_solver_limits_and_options():
@@ -849,7 +858,7 @@ def test_solver_limits_and_options():
 
     def get_stats(**kwargs):
         with pytest.warns(UserWarning, match="Optimization failed"):
-            sol = opti.solve(verbose=False, behavior_on_failure="return_last", **kwargs)
+            sol = opti.solve(verbose=False, on_failure="last", **kwargs)
         return sol.stats()
 
     stats = get_stats(max_iter=3)
@@ -1080,7 +1089,7 @@ def test_smf_solver(monkeypatch):
     opti, x = make_trajectory()
     opti.subject_to(x[50] >= 2)  # Infeasible: MUMPS doesn't try again.
     with pytest.warns(UserWarning, match="Optimization failed"):
-        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, on_failure="last")
     assert sol.status == "Infeasible_Problem_Detected"
     assert sol.stats()["linear_solver"] == "smf"
 
@@ -1092,7 +1101,7 @@ def test_smf_solver(monkeypatch):
     # MUMPS gets what is left of the iterations, and the callback's count goes on.
     iterations = []
     with pytest.warns(UserWarning, match="Optimization failed"):
-        sol = opti.solve(verbose=False, max_iter=n_smf + 3, callback=iterations.append, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, max_iter=n_smf + 3, callback=iterations.append, on_failure="last")
     assert sol.stats()["linear_solver"] == "mumps"
     assert sol.iterations == 3
     assert iterations == list(range(n_smf + 5))
@@ -1102,7 +1111,7 @@ def test_smf_solver(monkeypatch):
     opti, x = make_trajectory(3000)
     for verbose in (False, True):
         with pytest.warns(UserWarning, match="Optimization failed"):
-            sol = opti.solve(verbose=verbose, max_runtime=0.01, behavior_on_failure="return_last")
+            sol = opti.solve(verbose=verbose, max_runtime=0.01, on_failure="last")
         assert sol.stats()["linear_solver"] == "smf"
 
 
@@ -1228,21 +1237,21 @@ def test_return_best(n, max_iter, tolerance):
 
     settings = dict(verbose=False, exact_hessian=False, max_iter=max_iter)
     with pytest.warns(UserWarning, match="Optimization failed. Returning last solution"):
-        last = opti.solve(callback=record, behavior_on_failure="return_last", **settings)
+        last = opti.solve(callback=record, on_failure="last", **settings)
     feasible = [i for i, (_, violation, _) in enumerate(iterates) if violation <= (tolerance or 1e-4)]
     best = min(feasible, key=lambda i: iterates[i][0])
     assert best < max_iter  # The last one is worse, or infeasible
 
     with pytest.warns(UserWarning, match=f"Returning the best iterate, of iteration {best}"):
-        sol = opti.solve(behavior_on_failure="return_best", feasibility_tolerance=tolerance, **settings)
+        sol = opti.solve(on_failure="best", feasibility_tolerance=tolerance, **settings)
     assert sol.stats()["best_iteration"] == best
     assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
     assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
     assert sol.violation["scaled"] <= (tolerance or 1e-4)
     assert opti.debug(x) == pytest.approx(sol(x))
 
-    # A solve that succeeds returns its solution, also with "return_best"
-    sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+    # A solve that succeeds returns its solution, also with `on_failure="best"`
+    sol = opti.solve(verbose=False, on_failure="best")
     assert sol.success and "best_iteration" not in sol.stats()
 
 
@@ -1252,9 +1261,9 @@ def test_return_best_without_a_feasible_iterate():
     opti.subject_to([x >= 10, x <= 5])
     opti.minimize(x)
     with pytest.warns(UserWarning, match="no other iterate was feasible"):
-        sol = opti.solve(verbose=False, behavior_on_failure="return_best")
+        sol = opti.solve(verbose=False, on_failure="best")
     assert "best_iteration" not in sol.stats() and sol.violation["value"] > 1
-    with pytest.raises(ValueError, match="return_best"):
+    with pytest.raises(ValueError, match='on_failure="best"'):
         opti.solve(verbose=False, feasibility_tolerance=1e-3)
 
 
@@ -1303,7 +1312,7 @@ def test_warm_starts_keep_the_solver(new_solvers):
     roughs = []
     for max_iter in (5, 8):
         with pytest.warns(UserWarning, match="Optimization failed"):
-            roughs.append(opti.solve(verbose=False, exact_hessian=False, max_iter=max_iter, behavior_on_failure="return_last"))  # fmt: skip
+            roughs.append(opti.solve(verbose=False, exact_hessian=False, max_iter=max_iter, on_failure="last"))  # fmt: skip
     n_solvers = len(new_solvers)
     polished = [opti.solve(verbose=False, warm_start=rough) for rough in roughs]
     assert len(new_solvers) == n_solvers + 1
@@ -1374,7 +1383,7 @@ def test_checkpoints(tmp_path):
     ### A failed solve saves where it stopped
     failing, *_ = make_problem()
     with pytest.warns(UserWarning, match="Optimization failed"):
-        failing.solve(verbose=False, max_iter=2, checkpoint=path, checkpoint_every=3, behavior_on_failure="return_last")
+        failing.solve(verbose=False, max_iter=2, checkpoint=path, checkpoint_every=3, on_failure="last")
     assert int(onp.load(path)["iteration"]) == 2
 
     ### Other labels, as after an edit above the variables: by their order and shapes, with a warning
@@ -1801,7 +1810,7 @@ def test_ctrl_c_stops_a_sweep(where):
     opti.minimize(f)
     # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
     options = {
-        "behavior_on_failure": "return_last",
+        "on_failure": "last",
         "tolerance": 1e-300,
         "max_iter": 10_000,
         "options": {"ipopt.acceptable_iter": 0},
@@ -1843,7 +1852,7 @@ def test_error_of_a_black_box_of_the_parameters_alone(capfd):
         with pytest.raises(RuntimeError) as error:
             opti.solve(verbose=False)
         assert (getattr(opti._engine, "_parametric", None) is not None) == of_parameter
-        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, on_failure="last")
         with pytest.raises(RuntimeError) as failed:
             opti.solve_multistart(n_starts=2, verbose=False)
         assert "The box failed." in capfd.readouterr().err

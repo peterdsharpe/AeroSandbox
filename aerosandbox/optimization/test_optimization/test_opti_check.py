@@ -301,7 +301,7 @@ def test_check_builds_nothing_again(monkeypatch, make, settings):
     first = opti.check()
     assert opti.check() == first and len(built) == 1
 
-    opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last", **settings)
+    opti.solve(verbose=False, max_iter=1, on_failure="last", **settings)
     kept, own = opti._evaluators["check"], opti._engine.own_jacobian_at()
     # CasADi's simple bounds leave rows out. (Ours find none in `make_with_parameters()`: its bounds are parameters.)
     assert own is None or "options" not in settings

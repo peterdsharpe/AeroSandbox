@@ -320,7 +320,7 @@ def test_sensitivity_errors():
 
     opti.subject_to(x <= 1)
     with pytest.warns(UserWarning):
-        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, on_failure="last")
     with pytest.raises(RuntimeError, match="did not converge"):
         sol.sensitivity(x_min)
 

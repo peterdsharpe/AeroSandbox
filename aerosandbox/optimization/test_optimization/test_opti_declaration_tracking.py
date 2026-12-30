@@ -204,7 +204,7 @@ def test_constraints_by_name():
     opti.subject_to(x[1] <= 0.2, name="too small")
     assert "too small" in str(opti.explain_infeasibility())
     with pytest.warns(UserWarning, match="failed"):
-        failed = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+        failed = opti.solve(verbose=False, max_iter=0, on_failure="last")
     assert failed.violation["constraint"] == "too small"
 
     # A constraint without variables that does not hold, by its name

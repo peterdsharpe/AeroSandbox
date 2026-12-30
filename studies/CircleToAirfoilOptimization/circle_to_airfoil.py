@@ -71,7 +71,7 @@ opti.minimize(aero["CD"] / aero["analysis_confidence"])
 
 sol = opti.solve(
     max_iter=30000000,
-    behavior_on_failure="return_last",
+    on_failure="last",
     # verbose=False,
     options={
         "ipopt.mu_strategy": "monotone",
