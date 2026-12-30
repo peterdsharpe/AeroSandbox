@@ -55,21 +55,96 @@ def test_variable_and_bounds(log_transform):
         return solve_for_distance(target, log_transform=log_transform, **kwargs)
 
     assert solve(3, init_guess=10) == pytest.approx(3)
-    assert solve(3, init_guess=10, lower_bound=5) == pytest.approx(5)
-    assert solve(3, init_guess=10, upper_bound=2) == pytest.approx(2)
-    assert solve(3, init_guess=1, lower_bound=0.5, upper_bound=4) == pytest.approx(3)
+    assert solve(3, init_guess=10, lower=5) == pytest.approx(5)
+    assert solve(3, init_guess=10, upper=2) == pytest.approx(2)
+    assert solve(3, init_guess=1, lower=0.5, upper=4) == pytest.approx(3)
 
     ### Vectors, with bounds for all elements or for each one
-    assert solve(3, init_guess=1, n_vars=2) == pytest.approx([3, 3])
+    assert solve(3, init_guess=1, shape=2) == pytest.approx([3, 3])
     target = np.array([1, 2, 3])
     guess = np.array([5, 1, 1])
     assert solve(target, init_guess=guess) == pytest.approx(target)
-    assert solve(target, init_guess=guess, upper_bound=1.5) == pytest.approx(
+    assert solve(target, init_guess=guess, upper=1.5) == pytest.approx(
         [1, 1.5, 1.5]
     )
     assert solve(
-        target, init_guess=guess, lower_bound=np.array([2, 1, 4])
+        target, init_guess=guess, lower=np.array([2, 1, 4])
     ) == pytest.approx([2, 2, 4])
+
+
+def test_shape_of_variables_and_parameters():
+    """
+    `shape=` has any number of axes, as in `np.full(shape, value)`. The initial guess, the scale, the bounds and
+    `equal_to` are broadcast to it as NumPy would, and an error names the one that can't be.
+    """
+    opti = asb.Opti()
+    x = opti.variable(1, shape=(2, 3), scale=np.array([1, 2, 3]), lower=0, upper=np.array([[5], [2]]))
+    p = opti.parameter(3, shape=(2, 3))
+    total = opti.variable(equal_to=np.sum(x), shape=2)
+    positive = opti.variable(
+        np.array([1, 2]), shape=(3, 2), log_transform=True, name="positive", axes={"i": [0, 1, 2]}
+    )
+    frozen = opti.variable(4, shape=2, freeze=True)
+    assert x.shape == p.shape == (2, 3) and total.shape == (2,)
+    assert positive.shape == (3, 2) and frozen.shape == (2,)
+    assert get_initial_guess(opti, positive) == pytest.approx(np.tile([1, 2], (3, 1)))
+    opti.minimize(np.sum((x - p) ** 2) + np.sum((positive - frozen) ** 2))
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(onp.array([[3, 3, 3], [2, 2, 2]]))
+    assert sol(total) == pytest.approx([15, 15])
+    assert sol(positive) == pytest.approx(4 * onp.ones((3, 2)))
+
+    ### The same as the shape of the initial guess
+    opti = asb.Opti()
+    assert opti.variable(np.zeros((2, 3)), shape=(2, 3)).shape == (2, 3)
+    assert opti.variable(5, shape=()).shape == ()
+    assert opti.parameter(np.arange(3), shape=3).shape == (3,)
+
+    ### Mismatches
+    y = opti.variable(np.zeros(2))
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("init_guess", {"init_guess": np.ones(2)}),
+        ("scale", {"init_guess": 1, "scale": np.ones((2, 3))}),
+        ("lower", {"init_guess": 1, "lower": np.zeros(4)}),
+        ("upper", {"init_guess": 1, "upper": np.ones((3, 3))}),
+        ("equal_to", {"equal_to": 2 * y}),
+    ]
+    for argument, kwargs in cases:
+        with pytest.raises(ValueError, match=f"`{argument}` doesn't fit a variable of the shape \\(3,\\)"):
+            opti.variable(shape=3, **kwargs)
+    with pytest.raises(ValueError, match="broadcast"):
+        opti.parameter(np.ones(2), shape=3)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [({"n_vars": 3}, {"shape": 3}), ({"lower_bound": 2}, {"lower": 2}), ({"upper_bound": 0.5}, {"upper": 0.5})],
+)
+def test_old_names_of_arguments_of_variable(old, new):
+    """They still work, with a warning at the user's line that names the new one. Both together are an error."""
+    (old_name,), (new_name,) = old, new
+    with pytest.warns(DeprecationWarning, match=f"`{old_name}` is now `{new_name}`") as record:
+        result = solve_for_distance(1, init_guess=1.5, **old)
+    assert record[0].filename == __file__
+    assert result == pytest.approx(solve_for_distance(1, init_guess=1.5, **new))
+    with pytest.raises(TypeError, match=f"give `{new_name}` only"):
+        asb.Opti().variable(1.5, **old, **new)
+
+
+@pytest.mark.filterwarnings("ignore:.*is now:DeprecationWarning")
+def test_old_rule_of_n_vars_and_n_params():
+    """`n_vars` keeps an initial guess with that many elements as it is; `n_params` is the length."""
+    opti = asb.Opti()
+    assert opti.variable(np.ones((2, 3)), n_vars=6).shape == (2, 3)
+    assert opti.variable(2, n_vars=3).shape == (3,)
+    with pytest.raises(ValueError, match="length 2, but `n_vars` is 3"):
+        opti.variable([1, 2], n_vars=3)
+    with pytest.warns(DeprecationWarning, match="`n_params` is now `shape`") as record:
+        p = opti.parameter(2, n_params=3)
+    assert record[0].filename == __file__
+    assert p.shape == (3,) and get_initial_guess(opti, p) == pytest.approx([2, 2, 2])
+    with pytest.raises(TypeError, match="give `shape` only"):
+        opti.parameter(2, shape=3, n_params=3)
 
 
 def test_variable_scale():
@@ -103,7 +178,7 @@ def test_variable_equal_to_an_expression():
 
     def stiffen_spar(by_hand: bool):
         opti = asb.Opti()
-        thickness = opti.variable(init_guess=np.ones(50), lower_bound=0.1)
+        thickness = opti.variable(init_guess=np.ones(50), lower=0.1)
         deflection = np.mean(1 / thickness**3)
         if by_hand:
             tip = opti.variable(init_guess=1)
@@ -120,7 +195,7 @@ def test_variable_equal_to_an_expression():
 
     opti = asb.Opti()
     x = opti.variable(init_guess=2 * np.ones((2, 3)))
-    y = opti.variable(equal_to=10 * x**2 + 1, lower_bound=0)
+    y = opti.variable(equal_to=10 * x**2 + 1, lower=0)
     z = opti.variable(equal_to=np.sum(x), init_guess=1)
     assert y.shape == (2, 3) and z.shape == ()
     assert get_initial_guess(opti, y) == pytest.approx(41 * onp.ones((2, 3)))
@@ -143,8 +218,8 @@ def test_variable_with_invalid_options():
     cases: list[tuple[type[Exception], str, dict[str, Any]]] = [
         (
             ValueError,
-            "length 2, but `n_vars` is 3",
-            {"init_guess": [1, 2], "n_vars": 3},
+            r"`init_guess` doesn't fit a variable of the shape \(3,\)",
+            {"init_guess": [1, 2], "shape": 3},
         ),
         (ValueError, "scale", {"init_guess": 1, "scale": -1}),
         (ValueError, "scale", {"init_guess": 1, "scale": 0}),
@@ -156,9 +231,9 @@ def test_variable_with_invalid_options():
             opti.variable(**kwargs)
     # These used to give NaN in a constraint, and an unclear error of the solver.
     all_bounds: list[dict[str, Any]] = [
-        {"lower_bound": -1},
-        {"upper_bound": -1},
-        {"upper_bound": 0},
+        {"lower": -1},
+        {"upper": -1},
+        {"upper": 0},
     ]
     for bounds in all_bounds:
         with pytest.raises(ValueError, match="log-transformed"):
@@ -168,7 +243,7 @@ def test_variable_with_invalid_options():
 @pytest.mark.filterwarnings("ignore:divide by zero")
 def test_log_transform_with_a_lower_bound_of_zero():
     assert solve_for_distance(
-        2, init_guess=1, log_transform=True, lower_bound=0
+        2, init_guess=1, log_transform=True, lower=0
     ) == pytest.approx(2)
 
 
@@ -182,19 +257,19 @@ def test_default_initial_guess_is_within_bounds():
         return get_initial_guess(opti, x)
 
     assert get_default() == 0
-    assert get_default(lower_bound=-1, upper_bound=1) == 0
-    assert get_default(lower_bound=5, upper_bound=60) == 5
-    assert get_default(upper_bound=-2) == -2
+    assert get_default(lower=-1, upper=1) == 0
+    assert get_default(lower=5, upper=60) == 5
+    assert get_default(upper=-2) == -2
     assert get_default(log_transform=True) == 1
-    assert get_default(log_transform=True, lower_bound=20) == pytest.approx(20)
-    assert get_default(n_vars=3, lower_bound=np.array([-1, 0, 2])) == pytest.approx(
+    assert get_default(log_transform=True, lower=20) == pytest.approx(20)
+    assert get_default(shape=3, lower=np.array([-1, 0, 2])) == pytest.approx(
         [0, 0, 2]
     )
 
     # A bound that is a parameter
     opti = asb.Opti()
     with pytest.warns(UserWarning, match="Defaulting to 7"):
-        x = opti.variable(lower_bound=opti.parameter(7))
+        x = opti.variable(lower=opti.parameter(7))
     opti.minimize((np.log(x - 6) - 1) ** 2)
     assert opti.solve(verbose=False)(x) == pytest.approx(6 + np.exp(1))
 
@@ -218,7 +293,7 @@ def test_vector_with_elements_of_different_sizes():
     x = opti.variable(
         init_guess=sizes * np.array([10, 3, 0.1]),
         log_transform=True,
-        lower_bound=sizes * np.array([1e-3, 2, 1e-3]),
+        lower=sizes * np.array([1e-3, 2, 1e-3]),
     )
     opti.minimize(np.sum(sizes / x + x / sizes))
     assert opti.solve(verbose=False)(x) / sizes == pytest.approx([1, 2, 1], rel=1e-3)
@@ -250,13 +325,13 @@ def test_frozen_variables(by, freeze_style):
         "all": "all",
     }
     opti = asb.Opti(
-        variable_categories_to_freeze=categories[by], freeze_style=freeze_style
+        freeze=categories[by], freeze_style=freeze_style
     )
     frozen = opti.variable(
-        init_guess=5, category="Wing", freeze=by == "argument", upper_bound=5
+        init_guess=5, category="Wing", freeze=by == "argument", upper=5
     )
     vector = opti.variable(
-        init_guess=2, n_vars=3, category="Wing", freeze=by == "argument"
+        init_guess=2, shape=3, category="Wing", freeze=by == "argument"
     )
     free = opti.variable(init_guess=1)
     opti.minimize((frozen - 3) ** 2 + np.sum(vector**2) + (free - frozen) ** 2)
@@ -268,7 +343,27 @@ def test_frozen_variables(by, freeze_style):
     assert np.is_symbolic(frozen) == (freeze_style == "parameter")
 
     with pytest.raises(RuntimeError, match="infeasible"):
-        opti.variable(init_guess=5, freeze=True, lower_bound=6)
+        opti.variable(init_guess=5, freeze=True, lower=6)
+
+
+@pytest.mark.parametrize("categories", [["Wing"], "all"])
+def test_old_name_of_freeze(categories):
+    """`variable_categories_to_freeze` still works, with a warning at the user's line. Both together are an error."""
+
+    def solve(**kwargs):
+        opti = asb.Opti(**kwargs)
+        wing = opti.variable(init_guess=5, category="Wing")
+        free = opti.variable(init_guess=1)
+        opti.minimize((wing - 3) ** 2 + (free - wing) ** 2)
+        return opti.solve(verbose=False)([wing, free])
+
+    with pytest.warns(DeprecationWarning, match="`variable_categories_to_freeze` is now `freeze`") as record:
+        result = solve(variable_categories_to_freeze=categories)
+    assert record[0].filename == __file__
+    assert result == pytest.approx([5, 1 if categories == "all" else 5])
+    assert result == pytest.approx(solve(freeze=categories))
+    with pytest.raises(TypeError, match="give `freeze` only"):
+        asb.Opti(freeze=categories, variable_categories_to_freeze=categories)
 
 
 def test_invalid_freeze_style():
@@ -282,8 +377,10 @@ def test_frozen_variable_from_another_expression():
     opti = asb.Opti(freeze_style="float")
     x = opti.variable(init_guess=1)
     y = opti.variable(init_guess=2 * x, freeze=True)
+    z = opti.variable(init_guess=2 * x, shape=(2, 3), freeze=True)
     opti.minimize((x - 3) ** 2)
     assert opti.solve(verbose=False)(y) == pytest.approx(6)
+    assert opti.solve(verbose=False)(z) == pytest.approx(6 * onp.ones((2, 3)))
 
 
 ### `Opti.subject_to()`
@@ -438,7 +535,7 @@ def test_auto_scale_rocket_from_zero():
     """
     opti = asb.Opti()
     n = 100
-    altitude, velocity, mass, thrust = [opti.variable(init_guess=guess, n_vars=n) for guess in (0, 0, 500e3, 0)]
+    altitude, velocity, mass, thrust = [opti.variable(init_guess=guess, shape=n) for guess in (0, 0, 500e3, 0)]
     dt = 100 / (n - 1)
     opti.subject_to([
         altitude[0] == 0, altitude[-1] == 100e3,
@@ -465,7 +562,7 @@ def test_auto_scale_wing_starts(seed, with_runway, drag):
     density, viscosity, weight_without_wing = 1.23, 1.78e-5, 4940
     opti = asb.Opti()
     aspect_ratio, area, airspeed, weight = [
-        opti.variable(init_guess=guess * factor, log_transform=True, upper_bound=100 if i == 2 else None)
+        opti.variable(init_guess=guess * factor, log_transform=True, upper=100 if i == 2 else None)
         for i, (guess, factor) in enumerate(zip([10, 10, 50, 7000], factors))
     ]
     chord = (area / aspect_ratio) ** 0.5
@@ -517,7 +614,7 @@ def _problem_of_many_sizes(by_hand=False):
     with the scales that `auto_scale` gives them.
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, n_vars=3)
+    x = opti.variable(init_guess=1, shape=3)
     y = opti.variable(init_guess=2, log_transform=True)
     z = opti.variable(scale=1e3 if by_hand else None)  # Free: no scale, a guess of 0
     p = opti.parameter(1e3)
@@ -578,7 +675,7 @@ def test_auto_scale_solves_again_without_building(tmp_path):
 def test_constraints_in_any_container(container):
     """Those from a generator used to be dropped without a message."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=5, n_vars=3)
+    x = opti.variable(init_guess=5, shape=3)
     opti.subject_to(container([x[0] >= 1, x[1] >= 2, [x[2] >= 3, x <= 9]]))
     opti.minimize(np.sum(x))
     assert opti.solve(verbose=False)(x) == pytest.approx([1, 2, 3])
@@ -615,7 +712,7 @@ def test_constraints_on_parameters_are_checked_when_solving():
     """These used to be checked only when declared, so that solves with other values ignored them."""
     opti = asb.Opti()
     p = opti.parameter(1)
-    frozen = opti.variable(init_guess=1, freeze=True, upper_bound=3)
+    frozen = opti.variable(init_guess=1, freeze=True, upper=3)
     x = opti.variable(init_guess=1)
     opti.subject_to([x >= 0, p <= 2, opti.bounded(0, p, 2)])
     opti.minimize((x - p * frozen) ** 2)
@@ -677,8 +774,8 @@ def test_parameters():
     opti = asb.Opti()
     p = opti.parameter(5)
     vector = opti.parameter([1, 1])
-    same = opti.parameter(2, n_params=2)
-    x = opti.variable(init_guess=1, n_vars=2)
+    same = opti.parameter(2, shape=2)
+    x = opti.variable(init_guess=1, shape=2)
     opti.minimize(np.sum((x - p - vector * same) ** 2))
 
     assert opti.solve(verbose=False)(x) == pytest.approx([7, 7])
@@ -706,7 +803,7 @@ def test_a_value_for_one_solve_holds_only_for_it():
     """The parameter used to keep it, so that later solves used it, too. The solution and `opti.value()` know it."""
     opti = asb.Opti()
     p = opti.parameter(1)
-    x = opti.variable(init_guess=1, upper_bound=10)
+    x = opti.variable(init_guess=1, upper=10)
     opti.subject_to(x >= p)
     opti.minimize(x**2)
 
@@ -913,7 +1010,7 @@ def test_dense_second_derivatives(objective):
 @pytest.mark.parametrize("option", ["expand", "detect_simple_bounds"])
 def test_other_forms_of_the_problem(option):
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, n_vars=3, upper_bound=2)
+    x = opti.variable(init_guess=1, shape=3, upper=2)
     opti.subject_to(np.sum(x) == 5)
     opti.minimize(np.sum(np.exp(-x * np.array([1, 2, 3]))))
     expected = opti.solve(verbose=False)(x)
@@ -979,8 +1076,8 @@ def make_trajectory(n=100):
     time = np.linspace(0, 1, n)
     opti = asb.Opti()
     x = opti.variable(init_guess=time)
-    v = opti.variable(init_guess=1, n_vars=n)
-    a = opti.variable(init_guess=0, n_vars=n, lower_bound=-8, upper_bound=8)
+    v = opti.variable(init_guess=1, shape=n)
+    a = opti.variable(init_guess=0, shape=n, lower=-8, upper=8)
     opti.constrain_derivative(v, x, with_respect_to=time)
     opti.constrain_derivative(a - np.sin(3 * x), v, with_respect_to=time)
     opti.subject_to([x[0] == 0, x[-1] == 1, v[0] == 0, v[-1] == 0])
@@ -1170,8 +1267,8 @@ def test_warm_start(initialize_duals):
     opti = asb.Opti()
     distance = opti.parameter(1)
     x = opti.variable(init_guess=time)
-    v = opti.variable(init_guess=1, n_vars=N)
-    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-5, upper_bound=5)
+    v = opti.variable(init_guess=1, shape=N)
+    a = opti.variable(init_guess=0, shape=N, lower=-5, upper=5)
     opti.constrain_derivative(v, x, with_respect_to=time)
     opti.constrain_derivative(a, v, with_respect_to=time)
     opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
@@ -1192,7 +1289,7 @@ def test_warm_start_from_a_problem_with_other_scales():
 
     def make_problem(guess, log_transform):
         opti = asb.Opti()
-        x = opti.variable(init_guess=guess, lower_bound=2, log_transform=log_transform)
+        x = opti.variable(init_guess=guess, lower=2, log_transform=log_transform)
         opti.minimize(x**2)
         return opti, x
 
@@ -1278,8 +1375,8 @@ def test_warm_start_from_a_solution():
     opti = asb.Opti()
     distance = opti.parameter(1)
     x = opti.variable(init_guess=time)
-    v = opti.variable(init_guess=1, n_vars=N)
-    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-5, upper_bound=5)
+    v = opti.variable(init_guess=1, shape=N)
+    a = opti.variable(init_guess=0, shape=N, lower=-5, upper=5)
     opti.constrain_derivative(v, x, with_respect_to=time)
     opti.constrain_derivative(a, v, with_respect_to=time)
     opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
@@ -1720,7 +1817,7 @@ def test_solve_sweep_without_numpy_warnings():
     warning "divide by zero encountered in run (vectorized)".
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, lower_bound=0)
+    x = opti.variable(init_guess=1, lower=0)
     p = opti.parameter(value=1)
     opti.minimize(x + p / x)
     with warnings.catch_warnings():
@@ -1735,7 +1832,7 @@ def test_solve_sweep_without_numpy_warnings():
 def test_solve_sweep_of_a_vector():
     opti = asb.Opti()
     p = opti.parameter(1)
-    x = opti.variable(init_guess=1, n_vars=2)
+    x = opti.variable(init_guess=1, shape=2)
     opti.subject_to([x[0] >= p, x[1] == 2 * p, x <= 5])
     opti.minimize(np.sum(x**2))
     get_values = opti.solve_sweep(
@@ -1923,7 +2020,7 @@ def test_constrain_derivative_that_is_constant(kind):
     t = np.linspace(0, 1, 11)
 
     opti = asb.Opti()
-    x = opti.variable(init_guess=0, n_vars=11)
+    x = opti.variable(init_guess=0, shape=11)
     slope = opti.variable(init_guess=1)
     opti.subject_to([x[0] == 0, slope == 2])
     opti.constrain_derivative(
@@ -1949,7 +2046,7 @@ def test_constrain_derivatives_with_a_forgotten_state():
     opti = asb.Opti()
     dyn = asb.DynamicsPointMass1DHorizontal(
         mass_props=asb.MassProperties(mass=1),
-        u_e=opti.variable(init_guess=1, n_vars=11),  # And no x_e
+        u_e=opti.variable(init_guess=1, shape=11),  # And no x_e
     )
     with pytest.raises(ValueError, match=r"'x_e'(.|\n)*forgot to pass a state"):
         dyn.constrain_derivatives(opti, np.linspace(0, 1, 11))
@@ -1958,7 +2055,7 @@ def test_constrain_derivatives_with_a_forgotten_state():
 
 def test_derivative_of_vectors_with_different_lengths():
     opti = asb.Opti()
-    x = opti.variable(init_guess=0, n_vars=5)
+    x = opti.variable(init_guess=0, shape=5)
     with pytest.raises(ValueError, match="same length"):
         opti.derivative_of(x, np.linspace(0, 1, 4), derivative_init_guess=1)
 
@@ -2016,8 +2113,8 @@ def get_n_rows(opti) -> int:
 def make_problem_with_bounds():
     """Bounds of every kind that IPOPT gets as bounds of the variables, and three constraints that stay rows."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=np.ones(4), scale=2, lower_bound=0.5)
-    y = opti.variable(init_guess=3.0, scale=10, log_transform=True, upper_bound=2)
+    x = opti.variable(init_guess=np.ones(4), scale=2, lower=0.5)
+    y = opti.variable(init_guess=3.0, scale=10, log_transform=True, upper=2)
     p = opti.parameter(0.2)
     constraints = [
         x[1:3] <= 0.8,  # A slice
@@ -2063,7 +2160,7 @@ def test_simple_bounds_in_a_callback_and_a_warm_start():
 @pytest.mark.parametrize("upper", [1, 0.5])
 def test_simple_bounds_that_meet_or_cross_stay_constraints(upper):
     opti = asb.Opti()
-    x = opti.variable(init_guess=0.0, n_vars=2)
+    x = opti.variable(init_guess=0.0, shape=2)
     opti.subject_to([x >= 1, x[0] <= upper])
     opti.minimize(np.sum(x**2))
     if upper < 1:

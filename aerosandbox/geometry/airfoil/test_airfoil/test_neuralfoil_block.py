@@ -580,8 +580,8 @@ def test_many_points(monkeypatch):
 
 def make_problem():
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=12)
-    chord = opti.variable(init_guess=1, lower_bound=0.1)
+    alpha = opti.variable(init_guess=3, lower=-5, upper=12)
+    chord = opti.variable(init_guess=1, lower=0.1)
     Re = opti.parameter(1e6)
     aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
         alpha_deg=alpha, Re=Re * chord, model_size="xsmall"

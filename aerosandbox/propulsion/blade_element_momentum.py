@@ -99,7 +99,7 @@ class BladeElementMomentum(ImplicitAnalysis):
     Inside an optimization problem, where any input may be a variable, pass `opti` as well:
 
     >>> opti = asb.Opti()
-    >>> rpm = opti.variable(init_guess=6000, lower_bound=1000)
+    >>> rpm = opti.variable(init_guess=6000, lower=1000)
     >>> aero = asb.BladeElementMomentum(
     ...     propeller=propeller,
     ...     op_point=asb.OperatingPoint(velocity=10),
@@ -465,8 +465,8 @@ class BladeElementMomentum(ImplicitAnalysis):
                         _from_batch_first(np.clip(initial_phi, 1, 89), n_stations), -1
                     ),
                     scale=10,
-                    lower_bound=0,
-                    upper_bound=90,
+                    lower=0,
+                    upper=90,
                     name="phi_deg",
                 ),
                 (n_stations, n_points),

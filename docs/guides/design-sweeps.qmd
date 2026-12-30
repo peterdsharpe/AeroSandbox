@@ -162,8 +162,8 @@ def energy_per_km(altitude, airspeed):  # Wh/km
 
 
 opti = asb.Opti()
-altitude = opti.variable(init_guess=1000, lower_bound=0, upper_bound=8000)  # m
-airspeed = opti.variable(init_guess=40, lower_bound=20)  # m/s
+altitude = opti.variable(init_guess=1000, lower=0, upper=8000)  # m
+airspeed = opti.variable(init_guess=40, lower=20)  # m/s
 energy = energy_per_km(altitude, airspeed)
 opti.minimize(energy)
 
@@ -206,7 +206,7 @@ plt.show()
 
 What to know about its settings:
 
-- **`within_bounds=True`** decides where the starts go, as here. A variable with a `lower_bound` and an `upper_bound`, as the altitude, then takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones), and the others stay within their bounds. This searches the whole box, so the solves take more iterations, and starts far from any good design can fail where the bounds are loose.
+- **`within_bounds=True`** decides where the starts go, as here. A variable with a `lower` and an `upper` bound, as the altitude, then takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones), and the others stay within their bounds. This searches the whole box, so the solves take more iterations, and starts far from any good design can fail where the bounds are loose.
 - **`spread`** says how far the starts move otherwise, as a multiple of each variable's `scale`. If you set no scale, that is the size of the initial guess. So the default of 0.5 varies our guess of 1,000 m from 500 to 1,500 m, too little to find the upper layer, and the airspeed of 40 m/s from 20 to 60 m/s. With `log_transform=True`, a variable is multiplied or divided by up to $e^\text{spread}$ instead.
 - **`n_starts`** is the number of generated starts, and so the cost: 20 by default. Those that fail are left out. `print(optima)` shows each start's status, objective, violation and iterations (`optima.runs`), how many starts reached each optimum (`optima.counts`), and the best, median and worst objective.
 - **`starts`** adds starts of your own, such as the optima of earlier studies: solutions, checkpoint files of `solve(checkpoint=...)`, or dictionaries of initial guesses, as in `starts=[{altitude: 5000}]`.

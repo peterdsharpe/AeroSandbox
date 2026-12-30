@@ -191,7 +191,7 @@ def test_step_in_the_radius():
 def test_lift_and_drag_in_optimization():
     """Finds the angles with the best lift-to-drag ratio of a body with a blunt base, and with the least drag."""
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=1, lower_bound=0, upper_bound=30)
+    alpha = opti.variable(init_guess=1, lower=0, upper=30)
     beta = opti.variable(init_guess=1)
     airplane = make_airplane(
         [
@@ -233,7 +233,7 @@ def test_shape_optimization_that_starts_from_a_cylinder():
     def optimize(init_guess):
         opti = asb.Opti()
         radii = opti.variable(
-            init_guess=np.array(init_guess), lower_bound=0.05, upper_bound=1
+            init_guess=np.array(init_guess), lower=0.05, upper=1
         )
         airplane = make_airplane(
             [(x, radii[i]) for i, x in enumerate((0, 1, 3, 4))], xyz_ref=[2, 0, 0]

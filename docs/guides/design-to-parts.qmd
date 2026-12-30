@@ -60,8 +60,8 @@ The root chord and the angle of attack are unknowns, sized for the least drag in
 
 ```{python}
 opti = asb.Opti()
-chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)  # Root [m]
-alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=10)  # [deg]
+chord = opti.variable(init_guess=0.2, lower=0.1, upper=0.4)  # Root [m]
+alpha = opti.variable(init_guess=3, lower=-5, upper=10)  # [deg]
 half_span = 0.75  # [m]
 
 foil, tail_foil = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")

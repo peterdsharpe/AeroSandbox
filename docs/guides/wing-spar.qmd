@@ -183,7 +183,7 @@ def size_spar(span=34, diameter=None, point_forces=None):
     opti = asb.Opti()
     if diameter is None:  # The optimizer chooses a straight taper
         root = opti.variable(init_guess=0.01 * span)  # m
-        tip = opti.variable(init_guess=0.005 * span, lower_bound=0.02)  # m
+        tip = opti.variable(init_guess=0.005 * span, lower=0.02)  # m
         opti.subject_to(tip <= root)
         diameter = lambda y: root + (tip - root) * 2 * y / span
     beam, spar_mass = add_spar(opti, diameter, span, point_forces)

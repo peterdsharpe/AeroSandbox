@@ -817,8 +817,8 @@ def test_in_an_optimization():
     """
     observers = [[0.3, 0, 2]]
     opti = asb.Opti()
-    chord = opti.variable(init_guess=0.025, lower_bound=0.01, upper_bound=0.05)
-    rpm = opti.variable(init_guess=6000, lower_bound=2000, upper_bound=12000)
+    chord = opti.variable(init_guess=0.025, lower=0.01, upper=0.05)
+    rpm = opti.variable(init_guess=6000, lower=2000, upper=12000)
 
     def make(chord, rpm, opti=None):
         rotor = asb.Propeller(

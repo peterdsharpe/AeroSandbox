@@ -267,7 +267,7 @@ class RotorNoise(ExplicitAnalysis):
     Inside an optimization problem, pass the results of the analysis as well, so that it runs only once:
 
     >>> opti = asb.Opti()
-    >>> rpm = opti.variable(init_guess=5000, lower_bound=1000)
+    >>> rpm = opti.variable(init_guess=5000, lower=1000)
     >>> analysis = asb.BladeElementMomentum(
     ...     propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm, opti=opti
     ... )

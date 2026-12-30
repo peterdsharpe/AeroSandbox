@@ -430,7 +430,7 @@ def _same(a, b) -> bool:
 
 def test_structure_with_unknowns_lets_analyses_run(tmp_path):
     opti = asb.Opti()
-    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.3)
+    chord = opti.variable(init_guess=0.2, lower=0.1, upper=0.3)
     airplane = _sized_airplane(chord)
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
     for analysis in (asb.VortexLatticeMethod, asb.LiftingLine):

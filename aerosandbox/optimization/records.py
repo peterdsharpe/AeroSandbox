@@ -49,7 +49,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
     >>> for weight in [10, 20, 40]:
     ...     opti = asb.Opti()
-    ...     span = opti.variable(init_guess=10, lower_bound=1)
+    ...     span = opti.variable(init_guess=10, lower=1)
     ...     opti.minimize(span + weight**2 / span)
     ...     sol = opti.solve(verbose=False)
     ...     sol.save(f"{folder}/weight_{weight}.npz", inputs={"weight": weight}, outputs={"span": span})

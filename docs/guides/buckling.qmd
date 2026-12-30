@@ -63,8 +63,8 @@ In an optimization, each way to fail becomes a constraint of its own:
 
 ```{python}
 opti = asb.Opti()
-radius = opti.variable(init_guess=0.030, lower_bound=0.005)  # m
-wall = opti.variable(init_guess=0.001, lower_bound=0.0001)  # m
+radius = opti.variable(init_guess=0.030, lower=0.005)  # m
+wall = opti.variable(init_guess=0.001, lower=0.0001)  # m
 
 loads = failure_loads(radius, wall)
 prices = {name: opti.subject_to(20e3 / load <= 1) for name, load in loads.items()}

@@ -295,8 +295,8 @@ Which flat wing without twist has the least induced drag for a given span, area,
 opti = asb.Opti()
 num = 12  # cross-sections on the right half of the wing
 y = np.sinspace(0, 1, num, reverse_spacing=True)  # m, dense near the tip
-chords = opti.variable(init_guess=np.full(num, 0.125), lower_bound=1e-3)  # m
-alpha = opti.variable(init_guess=5, lower_bound=0, upper_bound=30)  # degrees
+chords = opti.variable(init_guess=np.full(num, 0.125), lower=1e-3)  # m
+alpha = opti.variable(init_guess=5, lower=0, upper=30)  # degrees
 
 shape = asb.Wing(symmetric=True, xsecs=[
     asb.WingXSec(xyz_le=[-chords[i] / 4, y[i], 0], chord=chords[i],

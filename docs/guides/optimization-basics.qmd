@@ -154,7 +154,7 @@ You will need these forms often:
 |---|---|
 | Equality, for example in level flight | `opti.subject_to(lift == weight)` |
 | Several constraints at once | `opti.subject_to([x >= 0, x <= 5])` |
-| Limits of one variable | `opti.variable(init_guess=1, lower_bound=0, upper_bound=5)` |
+| Limits of one variable | `opti.variable(init_guess=1, lower=0, upper=5)` |
 | The largest value | `opti.maximize(f)`, the same as `opti.minimize(-f)` |
 
 `<` and `<=` mean the same to the solver. The order of the declarations does not matter, as long as all of them come before `opti.solve()`.
@@ -180,7 +180,7 @@ for i in [0, 25, 75, 99]:
 
 Where the limit is negative, $x_i$ reaches zero. Where the limit is positive, $x_i$ stops there. Each constraint is active only where it is needed.
 
-- `opti.variable(init_guess=1, n_vars=100)` is short for a vector in which all guesses are 1.
+- `opti.variable(init_guess=1, shape=100)` is short for a vector in which all guesses are 1.
 - `x[0]`, `x[10:20]`, and `x[-1]` work as usual, for example in `opti.subject_to(x[0] == 0)`.
 - For a table of variables, such as the lift of 5 wings at 20 times, give a table of guesses: `opti.variable(init_guess=np.ones((5, 20)))`. Rows, columns, and sums along an `axis` work as in NumPy, with any number of dimensions.
 - A vector is [much faster](speed-up-a-solve.qmd) than a list of scalar variables.

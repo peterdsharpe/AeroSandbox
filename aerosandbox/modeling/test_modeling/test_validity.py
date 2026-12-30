@@ -26,7 +26,7 @@ def _fit() -> asb.FittedModel:
 
 def test_report_finds_a_model_pushed_outside():
     opti = asb.Opti()
-    span = opti.variable(init_guess=30, lower_bound=1)
+    span = opti.variable(init_guess=30, lower=1)
     mass = mass_wing_spar(span=span, mass_supported=100)
     opti.subject_to(span <= 150)
     opti.minimize(mass - 10 * span)  # Pushes the span to 150 m, beyond the fit's 3 to 120 m
@@ -193,7 +193,7 @@ def test_chained_build():
     """A climb of 1000 Euler steps, each through `Atmosphere`: the report finds the declaration of every step."""
     n = 1000
     opti = asb.Opti()
-    rate = opti.variable(init_guess=1.0, n_vars=n)
+    rate = opti.variable(init_guess=1.0, shape=n)
     h, heights = 0.0, []
     for i in range(n):
         heights.append(h)

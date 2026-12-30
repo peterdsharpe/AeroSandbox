@@ -214,7 +214,7 @@ You can put a derivative into an optimization like any other result. How small c
 
 ```{python}
 opti = asb.Opti()
-half_span = opti.variable(init_guess=0.2, lower_bound=0.05)  # m
+half_span = opti.variable(init_guess=0.2, lower=0.05)  # m
 
 new_tail = asb.Wing(symmetric=True, xsecs=[
     asb.WingXSec(xyz_le=[0.65, y, 0], chord=0.1, twist_deg=-1, airfoil=naca0008)

@@ -40,8 +40,8 @@ def test_multistart_hock_schittkowski():
     Source: W. Hock and K. Schittkowski, "Test Examples for Nonlinear Programming Codes", 1981, problems 16 and 33.
     """
     opti = asb.Opti()
-    x1 = opti.variable(init_guess=-2, lower_bound=-0.5, upper_bound=0.5)
-    x2 = opti.variable(init_guess=1, upper_bound=1)
+    x1 = opti.variable(init_guess=-2, lower=-0.5, upper=0.5)
+    x2 = opti.variable(init_guess=1, upper=1)
     opti.subject_to([x1 + x2**2 >= 0, x1**2 + x2 >= 0])
     opti.minimize(100 * (x2 - x1**2) ** 2 + (1 - x1) ** 2)
     assert opti.solve(verbose=False)(opti.f) > 20
@@ -49,7 +49,7 @@ def test_multistart_hock_schittkowski():
     assert best(opti.f) == pytest.approx(0.25, rel=1e-6)
 
     opti = asb.Opti()
-    x1, x2, x3 = (opti.variable(init_guess=v, lower_bound=0) for v in (0, 0, 3))
+    x1, x2, x3 = (opti.variable(init_guess=v, lower=0) for v in (0, 0, 3))
     opti.subject_to([x3**2 >= x2**2 + x1**2, x1**2 + x2**2 + x3**2 >= 4, x3 <= 5])
     opti.minimize((x1 - 1) * (x1 - 2) * (x1 - 3) + x3)
     best = opti.solve_multistart(verbose=False)[0]
@@ -192,9 +192,9 @@ def test_multistart_starts_within_the_bounds():
     and keep a variable with one bound within it.
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=0, lower_bound=-1, upper_bound=3, scale=1)
-    y = opti.variable(init_guess=1, log_transform=True, lower_bound=0.01, upper_bound=100)
-    z = opti.variable(init_guess=np.array([1, 2]), upper_bound=2.5)
+    x = opti.variable(init_guess=0, lower=-1, upper=3, scale=1)
+    y = opti.variable(init_guess=1, log_transform=True, lower=0.01, upper=100)
+    z = opti.variable(init_guess=np.array([1, 2]), upper=2.5)
     opti.minimize(x**2 + np.log(y) ** 2 + np.sum((z - 1) ** 2))
 
     def get_starts(**kwargs):
@@ -264,7 +264,7 @@ def test_multistart_counts_one_optimum_once_far_from_its_scale():
     stops at 999.75, 2.5e-4 away, with an objective 3e-8 higher, which counts as another.)
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, lower_bound=1e-3)
+    x = opti.variable(init_guess=1, lower=1e-3)
     opti.minimize(x / 1000 + 1000 / x)
     result = opti.solve_multistart(spread=3, verbose=False)
     at_1000 = [k for k, sol in enumerate(result) if sol(x) == pytest.approx(1000, rel=1e-4)]

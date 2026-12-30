@@ -468,11 +468,11 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         >>>
         >>> opti = asb.Opti()
         >>> time = np.linspace(0, 5, 50)
-        >>> thrust = opti.variable(init_guess=9.81, n_vars=50)
+        >>> thrust = opti.variable(init_guess=9.81, shape=50)
         >>> dyn = asb.DynamicsPointMass1DVertical(
         >>>     mass_props=asb.MassProperties(mass=1),
         >>>     z_e=opti.variable(init_guess=np.linspace(0, -10, 50)),  # Down is positive
-        >>>     w_e=opti.variable(init_guess=-2, n_vars=50),
+        >>>     w_e=opti.variable(init_guess=-2, shape=50),
         >>> )
         >>> add_forces(dyn, thrust)
         >>> dyn.constrain_derivatives(opti, time)

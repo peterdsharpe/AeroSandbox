@@ -436,12 +436,12 @@ def test_quaternion_flip_in_an_optimization():
     dyn = asb.DynamicsRigidBody3DBodyQuaternion(
         mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1),
         **attitude,
-        p=opti.variable(init_guess=0, n_vars=n),
-        q=opti.variable(init_guess=np.pi / duration, n_vars=n),
-        r=opti.variable(init_guess=0, n_vars=n),
+        p=opti.variable(init_guess=0, shape=n),
+        q=opti.variable(init_guess=np.pi / duration, shape=n),
+        r=opti.variable(init_guess=0, shape=n),
     )
     moments = {
-        name: opti.variable(init_guess=0, n_vars=n) for name in ("Mx", "My", "Mz")
+        name: opti.variable(init_guess=0, shape=n) for name in ("Mx", "My", "Mz")
     }
 
     def add_moments(dyn, Mx, My, Mz):
@@ -562,15 +562,15 @@ def test_minimum_time_block_move():
     """Move 1 kg by 1 m, from rest to rest, with at most 1 N: push for 1 s, then brake for 1 s."""
     opti = asb.Opti()
     n = 41
-    duration = opti.variable(init_guess=1, lower_bound=0)
+    duration = opti.variable(init_guess=1, lower=0)
     time = np.linspace(0, duration, n)
     dyn = asb.DynamicsPointMass1DHorizontal(
         mass_props=asb.MassProperties(mass=1),
         x_e=opti.variable(init_guess=np.linspace(0, 1, n)),
-        u_e=opti.variable(init_guess=1, n_vars=n),
+        u_e=opti.variable(init_guess=1, shape=n),
     )
     force = opti.variable(
-        init_guess=np.linspace(1, -1, n), lower_bound=-1, upper_bound=1
+        init_guess=np.linspace(1, -1, n), lower=-1, upper=1
     )
     dyn.add_force(Fx=force)
     dyn.constrain_derivatives(opti=opti, time=time)
@@ -614,12 +614,12 @@ def test_rocket():
     n = 81
     time = np.linspace(0, duration, n)
     dyn = asb.DynamicsPointMass1DVertical(
-        mass_props=asb.MassProperties(mass=opti.variable(init_guess=m_0, n_vars=n)),
+        mass_props=asb.MassProperties(mass=opti.variable(init_guess=m_0, shape=n)),
         z_e=opti.variable(init_guess=np.linspace(0, -h, n)),
-        w_e=opti.variable(init_guess=-h / duration, n_vars=n),
+        w_e=opti.variable(init_guess=-h / duration, shape=n),
     )
     thrust = opti.variable(
-        init_guess=g * m_0, n_vars=n, lower_bound=0, upper_bound=thrust_max
+        init_guess=g * m_0, shape=n, lower=0, upper=thrust_max
     )
     dyn.add_gravity_force()
     dyn.add_force(Fz=-thrust)

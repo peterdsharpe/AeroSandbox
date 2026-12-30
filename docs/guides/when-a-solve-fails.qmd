@@ -158,7 +158,7 @@ The sine is larger than 1, so there is no such angle. The physical reason: at 18
 - **Invalid numbers on the way.** Suppose that a takeoff run starts with `speed[0] == 0`, and that its duration is `np.sum(length / speed)`, with the length of each segment. The initial guess can be fine, but the constraint forces the solver to divide by zero. Use the average speed of each segment instead: it is not zero, and exact for constant acceleration.
 - **Variables without effect** on the objective or any other variable.
 - **More equations than variables.**
-- **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower_bound=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
+- **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
 - **Equality constraints whose derivatives depend on those of others** at the initial guess, to machine precision: the same trouble, but maybe only there.
 - **Steps that kink or jump,** such as `np.maximum()`, by the constraint that each is in: untested, unless you ask with `opti.check(kinks=True)`. See [Kinks](kinks-and-smoothing.qmd#sec-find-kinks).
 
@@ -166,8 +166,8 @@ It removes nothing. Here, the area of a wing is set twice:
 
 ```{python}
 opti = asb.Opti()
-span = opti.variable(init_guess=10, lower_bound=1)  # m
-chord = opti.variable(init_guess=1, lower_bound=0.1)  # m
+span = opti.variable(init_guess=10, lower=1)  # m
+chord = opti.variable(init_guess=1, lower=0.1)  # m
 area = span * chord
 opti.subject_to([
     area == 12,

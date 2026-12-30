@@ -296,7 +296,7 @@ def test_show_infeasibilities(capsys):
     for log_transform in (False, True):
         opti = asb.Opti()
         x = opti.variable(
-            init_guess=1, scale=10, lower_bound=5e3, log_transform=log_transform
+            init_guess=1, scale=10, lower=5e3, log_transform=log_transform
         )
         opti.subject_to(x >= 2e3, scale=1e3)
         opti.minimize(x)
@@ -358,8 +358,8 @@ def make_glider(held_at: onp.ndarray, **require: Any) -> tuple[asb.Opti, Any]:
     the tail's Reynolds number make it), least at 1.2 V0: between the speeds 0.9, 1.4 and 2.0 V0.
     """
     opti = asb.Opti()
-    tail_volume = opti.variable(init_guess=1.0, lower_bound=0)
-    span = opti.variable(init_guess=2.0, scale=10, upper_bound=3)
+    tail_volume = opti.variable(init_guess=1.0, lower=0)
+    span = opti.variable(init_guess=2.0, scale=10, upper=3)
     chord = opti.variable(init_guess=0.3)
     opti.subject_to(chord >= 0.2, name="chord_min", scale=0.01)
     opti.subject_to(span <= 10)  # Loose
@@ -495,7 +495,7 @@ def make_trimmed_glider(check_over: onp.ndarray | None) -> tuple[asb.Opti, Any, 
         ]
     )
     opti = asb.Opti()
-    x_cg = opti.variable(init_guess=0.05, lower_bound=-0.2, upper_bound=0.4)
+    x_cg = opti.variable(init_guess=0.05, lower=-0.2, upper=0.4)
     mass_props = asb.MassProperties(mass=1.5, x_cg=x_cg, Iyy=0.12)
     opti.maximize(x_cg)
     opti.require(

@@ -367,7 +367,7 @@ def test_optimize_through_control_surface_deflections():
 
     opti = asb.Opti()
 
-    d = opti.variable(init_guess=5, lower_bound=-90, upper_bound=90)
+    d = opti.variable(init_guess=5, lower=-90, upper=90)
 
     afd = af.add_control_surface(deflection_deg=d, hinge_point_x=0.75)
 
@@ -383,7 +383,7 @@ def test_optimize_through_control_surface_deflections_for_CL():
 
     opti = asb.Opti()
 
-    d = opti.variable(init_guess=5, lower_bound=-90, upper_bound=90)
+    d = opti.variable(init_guess=5, lower=-90, upper=90)
 
     aero = af.get_aero_from_neuralfoil(
         alpha_deg=0,

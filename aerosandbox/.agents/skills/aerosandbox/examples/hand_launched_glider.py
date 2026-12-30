@@ -67,10 +67,10 @@ def drag_coefficients(span, chord, speed, alpha):
 
 ##### Optimize
 opti = asb.Opti()
-span = opti.variable(init_guess=1.2, lower_bound=0.5, upper_bound=span_limit)  # m
-chord = opti.variable(init_guess=0.15, lower_bound=0.05, upper_bound=0.5)  # m
-speed = opti.variable(init_guess=6, lower_bound=2, upper_bound=15)  # m/s
-alpha = opti.variable(init_guess=4, lower_bound=-2, upper_bound=10)  # deg, wing section
+span = opti.variable(init_guess=1.2, lower=0.5, upper=span_limit)  # m
+chord = opti.variable(init_guess=0.15, lower=0.05, upper=0.5)  # m
+speed = opti.variable(init_guess=6, lower=2, upper=15)  # m/s
+alpha = opti.variable(init_guess=4, lower=-2, upper=10)  # deg, wing section
 
 wing_area = span * chord
 weight = total_mass(span, chord) * g

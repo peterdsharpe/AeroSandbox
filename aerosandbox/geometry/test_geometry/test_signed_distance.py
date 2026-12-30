@@ -779,7 +779,7 @@ def test_derivatives_opti():
 def test_packing(guess):
     """The shortest cylinder around two boxes in a row reaches its known length from any first guess."""
     opti = asb.Opti()
-    length = opti.variable(init_guess=2.0, lower_bound=0.1)
+    length = opti.variable(init_guess=2.0, lower=0.1)
     x = opti.variable(init_guess=guess[0])
     z = opti.variable(init_guess=guess[1])
     body = asb.Fuselage(

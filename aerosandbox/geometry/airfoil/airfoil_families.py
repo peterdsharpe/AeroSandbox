@@ -552,9 +552,9 @@ def get_kulfan_parameters(
             return y
 
         opti = Opti()
-        lower_weights = opti.variable(init_guess=0, n_vars=n_weights_per_side)
-        upper_weights = opti.variable(init_guess=0, n_vars=n_weights_per_side)
-        TE_thickness = opti.variable(init_guess=0, lower_bound=0)
+        lower_weights = opti.variable(init_guess=0, shape=n_weights_per_side)
+        upper_weights = opti.variable(init_guess=0, shape=n_weights_per_side)
+        TE_thickness = opti.variable(init_guess=0, lower=0)
         if use_leading_edge_modification:
             leading_edge_weight = opti.variable(init_guess=0)
         else:

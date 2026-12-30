@@ -123,13 +123,13 @@ def make_airfoil(opti):
     return asb.KulfanAirfoil(
         name="Optimized",
         lower_weights=opti.variable(
-            init_guess=start.lower_weights, lower_bound=-0.5, upper_bound=0.25
+            init_guess=start.lower_weights, lower=-0.5, upper=0.25
         ),
         upper_weights=opti.variable(
-            init_guess=start.upper_weights, lower_bound=-0.25, upper_bound=0.5
+            init_guess=start.upper_weights, lower=-0.25, upper=0.5
         ),
         leading_edge_weight=opti.variable(
-            init_guess=0, lower_bound=-1, upper_bound=1
+            init_guess=0, lower=-1, upper=1
         ),
         TE_thickness=0,
     )
@@ -175,8 +175,8 @@ def design_airfoil(CL, importance=1, film=False):
     airfoil = make_airfoil(opti)
     alpha = opti.variable(  # One angle of attack for each point [degrees]
         init_guess=np.degrees(CL / (2 * np.pi)),
-        lower_bound=-5,
-        upper_bound=18,
+        lower=-5,
+        upper=18,
     )
     aero = airfoil.get_aero_from_neuralfoil(
         alpha_deg=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03

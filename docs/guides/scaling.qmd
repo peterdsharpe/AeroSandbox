@@ -127,7 +127,7 @@ def solve_rocket(guesses, scales=(None, None, None, None), **settings):
     opti = asb.Opti()
     n = 100  # Points in time
     altitude, velocity, mass, thrust = [  # m, m/s, kg, N
-        opti.variable(init_guess=guess, n_vars=n, scale=scale)
+        opti.variable(init_guess=guess, shape=n, scale=scale)
         for guess, scale in zip(guesses, scales)
     ]
     dt = 100 / (n - 1)  # Time step, s

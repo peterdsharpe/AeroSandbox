@@ -109,7 +109,7 @@ def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
     lower_var, lower_log, upper_log = (opti.parameter(v) for v in (1.2, 1.3, 0.3))
     unused = opti.parameter(1)
 
-    x = opti.variable(init_guess=5, n_vars=8)
+    x = opti.variable(init_guess=5, shape=8)
     opti.subject_to(
         [
             x[0] >= lower,
@@ -120,10 +120,10 @@ def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
             x[5:] >= lower_vector,
         ]
     )
-    y = opti.variable(init_guess=2, lower_bound=lower_var)
-    z = opti.variable(init_guess=2, scale=3, log_transform=True, lower_bound=lower_log)
+    y = opti.variable(init_guess=2, lower=lower_var)
+    z = opti.variable(init_guess=2, scale=3, log_transform=True, lower=lower_log)
     w = opti.variable(
-        init_guess=0.1, scale=3, log_transform=True, upper_bound=upper_log
+        init_guess=0.1, scale=3, log_transform=True, upper=upper_log
     )
     f = 3 + np.sum(x**2) + y**2 + z**2 + 1 / w
     if maximize:
@@ -189,7 +189,7 @@ def make_simpleac(maximize=False, **opti_kwargs):
 
     AR = positive(10, category="Aspect ratio")
     S = positive(10)
-    V = positive(100, lower_bound=p["V_cruise_min"])
+    V = positive(100, lower=p["V_cruise_min"])
     W = positive(10000)
     C_L = positive(1)
     W_f = positive(3000)
@@ -270,7 +270,7 @@ def test_coarse_sweep_with_warm_starts():
 
 def test_sensitivity_of_maximized_objective_to_frozen_variable():
     opti, W_f, parameters, AR = make_simpleac(
-        maximize=True, variable_categories_to_freeze=["Aspect ratio"]
+        maximize=True, freeze=["Aspect ratio"]
     )
     sol = assert_sensitivities_match_resolves(
         opti, -W_f, [parameters["Range"], parameters["V_min"], AR]
@@ -331,15 +331,15 @@ def test_sensitivity_report_with_zero_and_infinite_limits():
     """
     terrain = np.array([0, 100, 200, 300])
     opti = asb.Opti()
-    h = opti.variable(init_guess=100, n_vars=4)
+    h = opti.variable(init_guess=100, shape=4)
     opti.subject_to(h >= terrain)
-    w = opti.variable(init_guess=10, n_vars=4)
+    w = opti.variable(init_guess=10, shape=4)
     for i in range(4):
         opti.subject_to(w[i] >= terrain[i])
     only_zero = opti.variable(init_guess=1)
     opti.subject_to(only_zero >= 0)
     partly_bounded = opti.variable(
-        init_guess=np.ones(2), lower_bound=0.5, upper_bound=np.array([np.inf, 2])
+        init_guess=np.ones(2), lower=0.5, upper=np.array([np.inf, 2])
     )
     opti.minimize(np.sum(h) + np.sum(w) + only_zero + np.sum(partly_bounded))
     report = opti.solve(verbose=False).sensitivity_report()
@@ -383,10 +383,10 @@ def test_sensitivity_report_as_text():
     opti = asb.Opti()
     load = opti.parameter(2)
     vector = opti.parameter(np.ones(3))
-    x = opti.variable(init_guess=1, n_vars=25)
+    x = opti.variable(init_guess=1, shape=25)
     for i in range(25):
         opti.subject_to(x[i] >= load * (i + 1))
-    y = opti.variable(init_guess=1, lower_bound=0)
+    y = opti.variable(init_guess=1, lower=0)
     opti.minimize(np.sum(x) + y + np.sum(vector))
     text = str(opti.solve(verbose=False).sensitivity_report())
 
@@ -579,7 +579,7 @@ def _beam(maximize: bool = False):
     `share * depth ** 3 == c`. The deflection limit sets the root's depth, and the stress limit the tip's (1.5).
     """
     opti = asb.Opti()
-    depth = opti.variable(init_guess=[2, 2], lower_bound=0.1)
+    depth = opti.variable(init_guess=[2, 2], lower=0.1)
     share = opti.variable(init_guess=[1, 1])  # Of the tip deflection
     opti.subject_to(share * depth**3 == np.array([8, 1]))
     opti.subject_to(np.sum(share) <= 2, name="tip deflection")
@@ -667,7 +667,7 @@ def test_explain_which_splits_are_unique():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
     with opti._adding_states():
-        s = opti.variable(init_guess=1, upper_bound=3)
+        s = opti.variable(init_guess=1, upper=3)
         opti.subject_to(s == 2 * x)
     opti.subject_to(s <= 3, name="user s max")
     opti.maximize(x)

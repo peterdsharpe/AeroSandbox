@@ -644,7 +644,7 @@ def test_optimization():
     (a tip chord at its lower limit), and where a battery has to be for a given center of gravity.
     """
     opti = asb.Opti()
-    tip_chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.3)
+    tip_chord = opti.variable(init_guess=0.2, lower=0.1, upper=0.3)
     x_battery = opti.variable(init_guess=0)
     wing = make_wing(
         ([0, 0, 0], 0.4 - tip_chord, 0, sd7037),

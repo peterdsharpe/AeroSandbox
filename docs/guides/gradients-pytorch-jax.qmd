@@ -185,8 +185,8 @@ def find_best_span(payload, spar_factor):  # kg, 1/m
     spar_factor = np.asarray(spar_factor)  # So that tensor * NumPy array works
     opti = asb.Opti()
     ones = np.ones(len(payload))
-    span = opti.variable(init_guess=2 * ones, lower_bound=0.1)  # m
-    chord = opti.variable(init_guess=0.2 * ones, lower_bound=0.02)  # m
+    span = opti.variable(init_guess=2 * ones, lower=0.1)  # m
+    chord = opti.variable(init_guess=0.2 * ones, lower=0.02)  # m
 
     spar = spar_factor * payload * span**2 / chord  # kg
     skin = 1.0 * span * chord  # kg, for 1 kg/m²
@@ -284,7 +284,7 @@ surrogate = asb.black_box(network, n_in=[2], library="torch")
 
 opti = asb.Opti()
 first = np.linspace(-1, 1, 100)
-second = opti.variable(init_guess=np.zeros(100), lower_bound=-2, upper_bound=2)
+second = opti.variable(init_guess=np.zeros(100), lower=-2, upper=2)
 inputs = np.stack([first, second], axis=1)  # 100 points of 2 inputs
 opti.minimize(np.sum(surrogate(inputs)))
 sol = opti.solve(verbose=False)

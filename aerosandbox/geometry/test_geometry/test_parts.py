@@ -679,7 +679,7 @@ def test_opti_solves_a_tilt_and_a_place():
     """The tilt of a nacelle, and the place of a pod along the span, as variables of an optimization."""
     opti = asb.Opti()
     tilt = opti.variable(init_guess=10)
-    span = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=1)
+    span = opti.variable(init_guess=0.5, lower=0, upper=1)
     airplane = make_airplane(tilt=tilt, cases="1")
     airplane.parts[0].parts.append(P(name="pod", frame=Frame(on=On(span))))
     nose = by_name(airplane.fuselages, "nacelle")[0].xsecs[0].xyz_c

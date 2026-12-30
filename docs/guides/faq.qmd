@@ -64,7 +64,7 @@ Yes, for three reasons:
 - **It sets the scale of the variable**, unless you give a `scale`. A guess of zero has no size, so the scale becomes 1. See [Scaling](scaling.qmd).
 - **The model must give finite numbers there.** Otherwise, the solver stops before its first step. See [Invalid numbers](invalid-numbers.qmd).
 
-A rough but realistic value is enough. Without one, you get a warning, and the guess is 0, or the closest value between `lower_bound` and `upper_bound`.
+A rough but realistic value is enough. Without one, you get a warning, and the guess is 0, or the closest value between `lower` and `upper`.
 
 ### How do I get results out of a solution? {#sec-faq-extract}
 
@@ -74,8 +74,8 @@ Call the solution like a function. It takes variables, expressions, and whole li
 import aerosandbox.numpy as np
 
 opti = asb.Opti()
-width = opti.variable(init_guess=1, lower_bound=0)  # m
-length = opti.variable(init_guess=1, lower_bound=0)  # m
+width = opti.variable(init_guess=1, lower=0)  # m
+length = opti.variable(init_guess=1, lower=0)  # m
 opti.subject_to(width * length == 12)
 opti.minimize(width + length)
 sol = opti.solve(verbose=False)
@@ -95,7 +95,7 @@ No. AeroSandbox computes exact first and second derivatives by itself, with auto
 Suppose that the wing is built, and you want the best airspeed for it. Give the variables categories, and freeze one of them. Its variables then keep their initial guess:
 
 ```{python}
-opti = asb.Opti(variable_categories_to_freeze=["geometry"])
+opti = asb.Opti(freeze=["geometry"])
 wing_area = opti.variable(init_guess=10, category="geometry")  # m², frozen
 airspeed = opti.variable(init_guess=30, category="operations")  # m/s
 
@@ -107,7 +107,7 @@ print(f"{sol(airspeed):.1f} m/s with a wing area of {sol(wing_area):.0f} m²")
 ```
 
 - For a single variable, use `opti.variable(init_guess=10, freeze=True)`.
-- To freeze an earlier result, first give `asb.Opti()` the arguments `cache_filename="design.json"` and `save_to_cache_on_solve=True`, and solve. Then build the same model again, with the same `cache_filename`, `load_frozen_variables_from_cache=True`, and `variable_categories_to_freeze=["geometry"]`.
+- To freeze an earlier result, first give `asb.Opti()` the arguments `cache_filename="design.json"` and `save_to_cache_on_solve=True`, and solve. Then build the same model again, with the same `cache_filename`, `load_frozen_variables_from_cache=True`, and `freeze=["geometry"]`.
 - If a constraint contains only frozen variables and does not hold, you get an error, from `subject_to()` or from `solve()`. To skip such constraints, give `asb.Opti()` the argument `ignore_violated_parametric_constraints=True`.
 
 ## Files and airfoils

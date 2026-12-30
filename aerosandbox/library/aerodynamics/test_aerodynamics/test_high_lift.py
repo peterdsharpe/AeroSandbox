@@ -1093,7 +1093,7 @@ def test_gradients_of_a_wing():
 def test_optimize_a_flap():
     """Find the smallest flap deflection that gives a wing the lift it needs."""
     opti = asb.Opti()
-    deflection = opti.variable(init_guess=10, lower_bound=0, upper_bound=60)
+    deflection = opti.variable(init_guess=10, lower=0, upper=60)
     result = high_lift_wing(
         make_wing(deflection),
         asb.OperatingPoint(velocity=40),

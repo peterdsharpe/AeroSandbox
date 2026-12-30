@@ -50,12 +50,12 @@ spar_density = 1600.0  # kg/m^3, carbon composite
 
 ##### Design variables. The bounds only keep the solver in a sensible region.
 opti = asb.Opti()
-span = opti.variable(init_guess=2.5, lower_bound=0.5, upper_bound=20)  # m
-chord = opti.variable(init_guess=0.25, lower_bound=0.05, upper_bound=1)  # m
-speed = opti.variable(init_guess=15, lower_bound=5, upper_bound=40)  # m/s, cruise
-battery_mass = opti.variable(init_guess=1, lower_bound=0.01, upper_bound=50)  # kg
-total_mass = opti.variable(init_guess=5, lower_bound=0.1, upper_bound=100)  # kg
-alpha = opti.variable(init_guess=4, lower_bound=-5, upper_bound=12)  # deg, wing section
+span = opti.variable(init_guess=2.5, lower=0.5, upper=20)  # m
+chord = opti.variable(init_guess=0.25, lower=0.05, upper=1)  # m
+speed = opti.variable(init_guess=15, lower=5, upper=40)  # m/s, cruise
+battery_mass = opti.variable(init_guess=1, lower=0.01, upper=50)  # kg
+total_mass = opti.variable(init_guess=5, lower=0.1, upper=100)  # kg
+alpha = opti.variable(init_guess=4, lower=-5, upper=12)  # deg, wing section
 
 ##### Aerodynamics
 atmo = asb.Atmosphere(altitude=altitude)

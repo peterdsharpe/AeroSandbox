@@ -183,7 +183,7 @@ Here, the mass of a spar comes from a fit to wings of 3 to 120 m span. A long sp
 from aerosandbox.library.mass_structural import mass_wing_spar
 
 opti = asb.Opti()
-span = opti.variable(init_guess=30, lower_bound=1)  # m
+span = opti.variable(init_guess=30, lower=1)  # m
 altitude = opti.variable(init_guess=10e3)  # m
 spar_mass = mass_wing_spar(span=span, mass_supported=100)  # kg
 atmosphere = asb.Atmosphere(altitude=altitude)

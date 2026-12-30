@@ -32,7 +32,7 @@ def plan_flight(n_points, altitude_guess=150):
 
     opti = asb.Opti()
     slope_limit = opti.parameter(0.10)
-    altitude = opti.variable(init_guess=altitude_guess, n_vars=n_points)  # m
+    altitude = opti.variable(init_guess=altitude_guess, shape=n_points)  # m
     slope = np.diff(altitude) / np.diff(distance)
     opti.subject_to(altitude >= ground + 30)
     opti.subject_to([slope <= slope_limit, slope >= -slope_limit])
@@ -185,7 +185,7 @@ Some models have one number that depends on all variables and enters every other
 ```{python}
 def stiffen_spar(n_pieces, deflection_as_variable):
     opti = asb.Opti()
-    thickness = opti.variable(init_guess=np.ones(n_pieces), lower_bound=0.1)  # mm
+    thickness = opti.variable(init_guess=np.ones(n_pieces), lower=0.1)  # mm
     deflection = np.mean(1 / thickness**3)  # Of the tip, from all pieces [-]
     if deflection_as_variable:
         deflection = opti.variable(equal_to=deflection)

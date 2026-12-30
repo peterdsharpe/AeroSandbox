@@ -85,7 +85,7 @@ def test_worst_altitude_in_optimization(init_guess):
     """
     opti = asb.Opti()
     altitude = opti.variable(
-        init_guess=init_guess, scale=1000, lower_bound=0, upper_bound=15000
+        init_guess=init_guess, scale=1000, lower=0, upper=15000
     )
     opti.maximize(flight_envelope(**light_airplane, altitude=altitude)["n_max"])
     sol = opti.solve(verbose=False)
@@ -311,7 +311,7 @@ def test_flight_envelope_gradient_matches_finite_differences(airplane):
 def test_flight_envelope_in_optimization():
     """Find the smallest wing loading at which the gusts are no worse than the maneuvers."""
     opti = asb.Opti()
-    wing_area = opti.variable(init_guess=12, lower_bound=3)
+    wing_area = opti.variable(init_guess=12, lower=3)
     envelope = flight_envelope(
         **{
             **light_airplane,
@@ -335,7 +335,7 @@ def test_flight_envelope_is_smooth_where_stall_starts_to_limit_gusts(init_guess)
     jump there: that made this problem fail.
     """
     opti = asb.Opti()
-    CL_max = opti.variable(init_guess=init_guess, lower_bound=1.1, upper_bound=1.245)
+    CL_max = opti.variable(init_guess=init_guess, lower=1.1, upper=1.245)
     envelope = flight_envelope(
         mass=600,
         wing_area=12,

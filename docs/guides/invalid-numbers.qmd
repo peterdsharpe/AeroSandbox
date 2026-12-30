@@ -161,7 +161,7 @@ The friction drag of a strut is proportional to chord$^{0.8}$. At a chord of zer
 ```{python}
 for smallest_chord in [0, 0.01]:  # m
     opti = asb.Opti()
-    chord = opti.variable(init_guess=0.3, lower_bound=smallest_chord)  # m
+    chord = opti.variable(init_guess=0.3, lower=smallest_chord)  # m
     drag = 2 * chord**0.8  # N, for one meter of the strut, at 20 m/s
     opti.minimize(drag)
     try:
