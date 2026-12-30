@@ -9,7 +9,12 @@ import jax.core
 import jax.numpy as jnp
 import numpy as np
 
-from aerosandbox.numpy._dispatch import factorize, library_of, split_aux
+from aerosandbox.numpy._dispatch import (
+    factorize,
+    is_at_reference,
+    library_of,
+    split_aux,
+)
 
 _TAKES_LISTS = {
     "array", "asarray", "stack", "concatenate", "hstack", "vstack", "dstack", "column_stack", "einsum",
@@ -26,7 +31,14 @@ def _without_derivatives(x):
 
 
 def is_symbolic(x) -> bool:
-    return isinstance(_without_derivatives(x), jax.core.Tracer)
+    # At the reference of `hold_at()`, as traced, so that its run takes the trace's path
+    return isinstance(_without_derivatives(x), jax.core.Tracer) or is_at_reference()
+
+
+def value(x) -> np.ndarray:
+    """The value of `x`, also at the reference of `hold_at()`: NaN where JAX traces it."""
+    x = _without_derivatives(x)
+    return np.full(np.shape(x), np.nan) if isinstance(x, jax.core.Tracer) else np.asarray(x)
 
 
 def get_value(x) -> np.ndarray:
@@ -49,7 +61,7 @@ def get_cases(x) -> np.ndarray | None:
 
 
 def needs_derivatives(x) -> bool:
-    return isinstance(x, jax.core.Tracer)
+    return isinstance(x, jax.core.Tracer) or is_at_reference()
 
 
 def change_precision(x, dtype=None):

@@ -29,6 +29,20 @@ def reflect_over_XZ_plane(input_vector):
 def stack_attribute(xsecs: list, name: str) -> np.ndarray:
     """Return an attribute of all cross-sections, such as "chord", as an array with a value or a row for each."""
     shape = (3,) if name.startswith("xyz") else ()
+    # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
+    if len(xsecs):
+        try:  # One call, instead of one for each cross-section: the shape of the result shows whether all fit
+            stacked = np.array([getattr(xsec, name) for xsec in xsecs])
+            if np.shape(stacked) == (len(xsecs), *shape):
+                return stacked
+        except Exception:  # Such as NumPy's ValueError for values of different shapes: the check below finds which
+            pass
+    return _stack_attribute_one_by_one(xsecs, name)
+
+
+def _stack_attribute_one_by_one(xsecs: list, name: str) -> np.ndarray:
+    """`stack_attribute()`, with the shape of each cross-section's value checked on its own."""
+    shape = (3,) if name.startswith("xyz") else ()
     values = [getattr(xsec, name) for xsec in xsecs]
     for i, value in enumerate(values):
         if (() if type(value) in (float, int) else value.shape if type(value) is np.ndarray else np.shape(value)) != shape:

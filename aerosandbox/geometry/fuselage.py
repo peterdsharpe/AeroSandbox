@@ -1416,8 +1416,8 @@ class FuselageXSec(AeroSandboxObject):
 
     def __init__(
         self,
-        xyz_c: np.ndarray | Sequence[float] | None = None,
-        xyz_normal: np.ndarray | Sequence[float] | None = None,
+        xyz_c: ArrayLike | None = None,
+        xyz_normal: ArrayLike | None = None,
         radius: Scalar | None = None,
         width: Scalar | None = None,
         height: Scalar | None = None,
@@ -1459,10 +1459,10 @@ class FuselageXSec(AeroSandboxObject):
 
         Parameters
         ----------
-        xyz_c : np.ndarray | Sequence[float] | None
+        xyz_c : ArrayLike | None
             An array-like that represents the xyz-coordinates of the center of this fuselage
             cross-section, in geometry axes.
-        xyz_normal : np.ndarray | Sequence[float] | None
+        xyz_normal : ArrayLike | None
             An array-like that represents the xyz-coordinates of the normal vector of this
             fuselage cross-section, in geometry axes.
         radius : Scalar | None
@@ -1537,11 +1537,8 @@ class FuselageXSec(AeroSandboxObject):
             analysis_specific_options = {}
 
         ### Set width and height
-        radius_specified = radius is not None
-        width_height_specified = [(width is not None), (height is not None)]
-
-        if radius_specified:
-            if any(width_height_specified):
+        if radius is not None:
+            if width is not None or height is not None:
                 raise ValueError(
                     "Cannot specify both `radius` and (`width`, `height`) parameters - must be one or the other."
                 )
@@ -1550,7 +1547,7 @@ class FuselageXSec(AeroSandboxObject):
             self.height = 2 * radius
 
         else:
-            if not all(width_height_specified):
+            if width is None or height is None:
                 raise ValueError(
                     "Must specify either `radius` or both (`width`, `height`) parameters."
                 )

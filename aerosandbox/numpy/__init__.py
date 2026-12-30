@@ -81,6 +81,7 @@ from aerosandbox.numpy._dispatch import (
     change_precision,
     get_value,
     gradient_of,
+    hold_at,
     is_casadi_type,
     is_number,
     is_symbolic,

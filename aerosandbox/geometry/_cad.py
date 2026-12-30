@@ -280,7 +280,7 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
 
     xsec_wires = []
     for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
-        height, width = float(xsec.height), float(xsec.width)  # ty: ignore[invalid-argument-type]
+        height, width = float(xsec.height), float(xsec.width)
         if height < fuselage_tol or width < fuselage_tol:  # Effectively a point: big enough to loft
             xsec = copy.deepcopy(xsec)
             xsec.height, xsec.width = max(height, fuselage_tol), max(width, fuselage_tol)

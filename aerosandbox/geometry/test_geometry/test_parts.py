@@ -835,11 +835,9 @@ def test_turned_wings_in_analyses_and_files(tmp_path):
     for key in ("CL", "CY", "Cm", "Cn", "CD"):
         assert a[key] == pytest.approx(b[key], rel=1e-10, abs=1e-14)
     a, b = (asb.AeroBuildup(x, op).run() for x in airplanes)
-    for key in ("CL", "CY", "CD"):
+    # The neutral point of each strip moves along its own chord, which the turn and the twist turn alike
+    for key in ("CL", "CY", "CD", "Cm", "Cn", "Cl"):
         assert a[key] == pytest.approx(b[key], rel=1e-10, abs=1e-14)
-    # The neutral point of each strip moves along the chord of a turned wing, but along x for a twisted one
-    for key in ("Cm", "Cn", "Cl"):
-        assert a[key] == pytest.approx(b[key], abs=1e-4)
     in_file = airplanes[0].wings[1]._in_file_axes("AVL")
     assert [x.twist_deg for x in in_file.xsecs] == pytest.approx([-4, -4], abs=1e-12)
     for i in (0, 1):
