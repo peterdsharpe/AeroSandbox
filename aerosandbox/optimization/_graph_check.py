@@ -579,9 +579,10 @@ def report_switches(
         groups: dict = {}
         for s in switches:
             if not s.is_known:
-                groups[s.name(), s.owner] = groups.get((s.name(), s.owner), 0) + 1
+                where = f"{s.name()} in {describe(s.owner)}"  # (Several outputs can have one line)
+                groups[where] = groups.get(where, 0) + 1
         ranked = sorted(groups.items(), key=lambda item: -item[1])
-        untested = [f"{name} in {describe(owner)}: {_count(n, 'step')}" for (name, owner), n in ranked]
+        untested = [f"{where}: {_count(n, 'step')}" for where, n in ranked]
         return [], list(known.values()), None, untested
     if found.joins_at != (key := _key_of(initial)):  # A new initial guess
         formulas: dict = {}
