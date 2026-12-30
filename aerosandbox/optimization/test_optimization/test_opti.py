@@ -128,7 +128,7 @@ def test_old_names_of_arguments_of_variable(old, new):
         result = solve_for_distance(1, init_guess=1.5, **old)
     assert record[0].filename == __file__
     assert result == pytest.approx(solve_for_distance(1, init_guess=1.5, **new))
-    with pytest.raises(TypeError, match=f"give `{new_name}` only"):
+    with pytest.raises(TypeError, match=f"Give `{new_name}` alone"):
         asb.Opti().variable(1.5, **old, **new)
 
 
@@ -144,7 +144,7 @@ def test_old_rule_of_n_vars_and_n_params():
         p = opti.parameter(2, n_params=3)
     assert record[0].filename == __file__
     assert p.shape == (3,) and get_initial_guess(opti, p) == pytest.approx([2, 2, 2])
-    with pytest.raises(TypeError, match="give `shape` only"):
+    with pytest.raises(TypeError, match="Give `shape` alone"):
         opti.parameter(2, shape=3, n_params=3)
 
 
@@ -363,7 +363,7 @@ def test_old_name_of_freeze(categories):
     assert record[0].filename == __file__
     assert result == pytest.approx([5, 1 if categories == "all" else 5])
     assert result == pytest.approx(solve(freeze=categories))
-    with pytest.raises(TypeError, match="give `freeze` only"):
+    with pytest.raises(TypeError, match="Give `freeze` alone"):
         asb.Opti(freeze=categories, variable_categories_to_freeze=categories)
 
 
@@ -946,7 +946,7 @@ def test_failed_solves():
         with pytest.warns(UserWarning, match="Optimization failed"):
             new_sol = opti.solve(verbose=False, on_failure=new)  # ty: ignore[invalid-argument-type]
         assert not old_sol.success and old_sol(x) == new_sol(x)
-    with pytest.raises(TypeError, match="old name"):
+    with pytest.raises(TypeError, match="its old spelling"):
         opti.solve(verbose=False, on_failure="last", behavior_on_failure="return_last")
 
 
@@ -1855,7 +1855,7 @@ def test_solve_sweep_with_options():
     # Both ways at once are an error
     with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
         count_iterations(max_iter=2, solve_kwargs={"max_iter": 3})
-    with pytest.raises(TypeError, match="old name"):
+    with pytest.raises(TypeError, match="its old spelling"):
         count_iterations(warm_start=True, update_initial_guesses_between_solves=True)
     with pytest.raises(TypeError, match="both directly and in `solve_kwargs`"), pytest.warns(DeprecationWarning):
         count_iterations(warm_start=True, solve_kwargs={"warm_start": None})

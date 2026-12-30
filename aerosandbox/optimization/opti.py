@@ -82,13 +82,26 @@ _OnFailure = Literal["raise", "last", "best"]  # What `Opti.solve()` does if the
 _OLD_ON_FAILURE: dict[str, _OnFailure] = {"raise": "raise", "return_last": "last", "return_best": "best"}
 
 
-def _warn_renamed(old: str, new: str) -> None:
-    """Warn that an old spelling, which still works, is now another one."""
+def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -> Any:
+    """
+    Return an argument given by its new spelling `new` or, with a `DeprecationWarning` at the user's line that names the
+    new one, by its old spelling `old` (if `old_value` is not None). Giving both is a `TypeError`. With the defaults, as
+    for a renamed method, this only warns.
+    """
+    if old_value is None:
+        return new_value
+    if new_value is not None:
+        raise TypeError(f"Give {new} alone: {old} is its old spelling.")
     import warnings
 
     from aerosandbox.common import _user_stacklevel
 
-    warnings.warn(f"{old} is now {new}. The old spelling still works.", DeprecationWarning, stacklevel=_user_stacklevel())
+    warnings.warn(
+        f"{old} is now {new}. The old spelling still works, but may be removed in a later version.",
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return old_value
 
 
 class _SolveOptions(TypedDict, total=False):
@@ -121,7 +134,7 @@ class _MultistartSolveOptions(_SolveOptions, total=False):
 def _solve_kwargs(solve_kwargs: dict | None, solve_options: dict) -> dict:
     """The keywords of each solve of a sweep or a multistart: by default quiet, and at most 200 iterations."""
     if solve_kwargs is not None:
-        _warn_renamed("`solve_kwargs={...}`", "the keywords of `solve()` themselves, such as `max_iter=500`")
+        _renamed("`solve_kwargs={...}`", "the keywords of `solve()` themselves, such as `max_iter=500`")
         both = solve_kwargs.keys() & solve_options.keys()
         if both:
             given = ", ".join(f"`{k}`" for k in sorted(both))
@@ -180,26 +193,6 @@ def _hold(decide, args, decision, message: str, same) -> None:
     opti = get_opti(args)
     if opti is not None:
         opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start]
-
-
-def _renamed_argument(owner: str, old: str, old_value: Any, new: str, new_value: Any) -> Any:
-    """
-    Return an argument given by its new name or, with a `DeprecationWarning`, by its old one (not None if given). Giving
-    both is an error.
-    """
-    if old_value is None:
-        return new_value
-    if new_value is not None:
-        raise TypeError(f"{owner}: give `{new}` only; `{old}` is its old name.")
-    import warnings
-    from aerosandbox.common import _user_stacklevel
-
-    warnings.warn(
-        f"{owner}: `{old}` is now `{new}`. The old name still works, but may be removed in a later version.",
-        DeprecationWarning,
-        stacklevel=_user_stacklevel(),
-    )
-    return old_value
 
 
 def _start_values(args) -> list | None:
@@ -967,9 +960,7 @@ class Opti:
         variable_categories_to_freeze : Sequence[str] | str | None
             The old name of `freeze`, which still works, with a `DeprecationWarning`.
         """
-        freeze = _renamed_argument(
-            "Opti()", "variable_categories_to_freeze", variable_categories_to_freeze, "freeze", freeze
-        )
+        freeze = _renamed("`variable_categories_to_freeze`", "`freeze`", variable_categories_to_freeze, freeze)
         self.variable_categories_to_freeze = freeze or []
         self.cache_filename = cache_filename
         self.load_frozen_variables_from_cache = load_frozen_variables_from_cache
@@ -1251,11 +1242,11 @@ class Opti:
         if name is not None and parse_label(name)[1]:
             raise ValueError(f"The name {name!r} looks like one in a scope: use `with opti.named(...)` for its coordinates.")
         if n_vars is not None:  # A shape only for vectors, with its own rule, see below
-            _renamed_argument("Opti.variable()", "n_vars", n_vars, "shape", shape)
+            _renamed("`n_vars`", "`shape`", n_vars, shape)
         if shape is not None:
             shape = _onp.broadcast_shapes(shape)  # As NumPy: a tuple of non-negative integers
-        lower = _renamed_argument("Opti.variable()", "lower_bound", lower_bound, "lower", lower)
-        upper = _renamed_argument("Opti.variable()", "upper_bound", upper_bound, "upper", upper)
+        lower = _renamed("`lower_bound`", "`lower`", lower_bound, lower)
+        upper = _renamed("`upper_bound`", "`upper`", upper_bound, upper)
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -2018,7 +2009,7 @@ class Opti:
             The parameter itself, an array with the shape of `value`, or `shape`. Use it as a NumPy array.
         """
         self._refuse_while_checking()
-        shape = _renamed_argument("Opti.parameter()", "n_params", n_params, "shape", shape)
+        shape = _renamed("`n_params`", "`shape`", n_params, shape)
         shape = np.shape(value) if shape is None else _onp.broadcast_shapes(shape)
         return self._add_parameter(
             _spread(value, shape), self._get_declaration(_stacklevel + 1), name
@@ -2804,15 +2795,18 @@ class Opti:
         self._check_parametric_constraints()
 
         if behavior_on_failure is not None:
-            if on_failure != "raise":
-                raise TypeError("Give `on_failure` alone: `behavior_on_failure` is its old name.")
             if behavior_on_failure not in _OLD_ON_FAILURE:
                 raise ValueError(
                     f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
                     f'but it must be one of "raise", "return_last" or "return_best".'
                 )
-            on_failure = _OLD_ON_FAILURE[behavior_on_failure]
-            _warn_renamed(f"`behavior_on_failure={behavior_on_failure!r}`", f"`on_failure={on_failure!r}`")
+            new = _OLD_ON_FAILURE[behavior_on_failure]
+            on_failure = _renamed(
+                f"`behavior_on_failure={behavior_on_failure!r}`",
+                f"`on_failure={new!r}`",
+                new,
+                None if on_failure == "raise" else on_failure,
+            )
         if on_failure not in ("raise", "last", "best"):
             raise ValueError(
                 f'Invalid value of `on_failure`: got {on_failure!r}, but it must be one of "raise", "last" or "best".'
@@ -3178,19 +3172,18 @@ class Opti:
         solve_kwargs = _solve_kwargs(solve_kwargs, dict(solve_options))
         is_chained = warm_start is True  # Each run from the last solution
         if update_initial_guesses_between_solves is not None:
-            if warm_start is not False:
-                raise TypeError("Give `warm_start` alone: `update_initial_guesses_between_solves` is its old name.")
-            _warn_renamed(
+            is_chained = _renamed(
                 f"`update_initial_guesses_between_solves={update_initial_guesses_between_solves}`",
                 f"`warm_start={update_initial_guesses_between_solves}`",
+                update_initial_guesses_between_solves,
+                None if warm_start is False else warm_start,
             )
-            is_chained = update_initial_guesses_between_solves
         if "warm_start" in solve_kwargs and warm_start is not False:
             raise TypeError("`warm_start` was given both directly and in `solve_kwargs`: give it once, directly.")
         # For each run that doesn't continue from the last one
         given_start = warm_start if isinstance(warm_start, OptiSol) else solve_kwargs.pop("warm_start", None)
         if return_callable:
-            _warn_renamed("`solve_sweep(..., return_callable=True)`", "the result itself, which can be called: `sweep(x)`")
+            _renamed("`solve_sweep(..., return_callable=True)`", "the result itself, which can be called: `sweep(x)`")
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -4670,7 +4663,7 @@ class Opti:
 
     def set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool = True, initialize_duals: bool = False) -> None:
         """The old name of `opti.set_initial(sol)`, which still works, with a `DeprecationWarning`."""
-        _warn_renamed("`opti.set_initial_from_sol(sol)`", "`opti.set_initial(sol)`")
+        _renamed("`opti.set_initial_from_sol(sol)`", "`opti.set_initial(sol)`")
         self._set_initial_from_sol(sol, initialize_primals, initialize_duals)
 
     def _set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool, initialize_duals: bool) -> None:
@@ -4761,7 +4754,7 @@ class Opti:
         verbose: bool = False,
     ) -> None:
         """The old name of `opti.set_initial(path)`, which still works, with a `DeprecationWarning`."""
-        _warn_renamed("`opti.set_initial_from_checkpoint(path)`", "`opti.set_initial(path)`")
+        _renamed("`opti.set_initial_from_checkpoint(path)`", "`opti.set_initial(path)`")
         self._set_initial_from_checkpoint(path, initialize_primals, initialize_duals, verbose)
 
     def _set_initial_from_checkpoint(
