@@ -273,6 +273,51 @@ def test_box_of_three_wings_in_every_library(library, request):
     assert float(slope) == pytest.approx(difference, rel=1e-4)
 
 
+@pytest.mark.parametrize("layout", ["fin on a tail", "V of two Wings", "V of two Wings apart", "twin fins on a tail"])
+def test_touching_wings_in_float32(layout):
+    """
+    PyTorch in float32, on the commonest layouts of wings that touch: float64's values to float32's precision, and finite
+    slopes in the fins' height. The touching wings were m equal modes of `_modes_and_totals`, kept apart only by a
+    regularization of 1e-9 of their size, which float32 (epsilon 1.2e-7) loses: its solve was singular. So was a V's wing
+    alone in its block, in a plane neither horizontal nor vertical (its modes up and sideways one but for rounding), or
+    3e-3 off where its roots are apart.
+    """
+    torch = pytest.importorskip("torch")
+    af = asb.Airfoil("naca0010")
+
+    def wing(points, chords, symmetric=False):
+        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)])
+
+    def airplane(h):
+        if layout == "fin on a tail":
+            wings = [
+                wing([[0, 0, 0], [0.1, 4, 0.2]], [1.0, 0.6], symmetric=True),
+                wing([[4, 0, 0.3], [4.2, 1.2, 0.3]], [0.5, 0.3], symmetric=True),
+                wing([[4, 0, 0.3], [4.3, 0, 0.3 + h]], [0.5, 0.3]),
+            ]
+        elif layout.startswith("V of two Wings"):  # Both roots at y = 0, or 10% of a chord apart; 30 degrees from the vertical
+            y = 0.025 if layout.endswith("apart") else 0.0
+            wings = [wing([[0, side * y, 0], [0, side * (y + 0.577 * h), h]], [0.5, 0.5]) for side in (1, -1)]
+        else:
+            tail = wing([[0, 0, 0], [0, 1, 0]], [0.5, 0.5], symmetric=True)
+            wings = [tail] + [wing([[0, y, 0], [0.15, y, h]], [0.5, 0.35]) for y in (0.4, 0.55)]
+        return asb.Airplane(wings=wings, xyz_ref=[0.125, 0, 0], s_ref=1, c_ref=0.5, b_ref=2)
+
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    results = {}
+    for dtype in (torch.float32, torch.float64):
+        h = torch.tensor(0.8, dtype=dtype, requires_grad=True)
+        aero = asb.AeroBuildup(airplane(h), asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3)).run()
+        values = torch.stack([torch.as_tensor(aero[key]).reshape(()) for key in keys])
+        assert values.dtype == dtype
+        slopes = [torch.autograd.grad(value, h, retain_graph=True)[0] for value in values]
+        results[dtype] = values.detach().double().numpy(), torch.stack(slopes).double().numpy()
+    (values, slopes), (expected, expected_slopes) = results[torch.float32], results[torch.float64]
+    assert np.all(np.isfinite(slopes))
+    assert values == pytest.approx(expected, rel=1e-4, abs=1e-6)
+    assert slopes == pytest.approx(expected_slopes, rel=1e-2, abs=1e-4)
+
+
 def test_winglet_past_vertical_where_the_root_crosses_the_plane():
     """
     A winglet past vertical, a symmetric Wing given from the main wing's tip, joins it by a reversed chain, by the

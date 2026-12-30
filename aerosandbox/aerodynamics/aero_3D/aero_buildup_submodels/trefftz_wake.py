@@ -34,7 +34,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Wing
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import _precision, hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
@@ -1390,10 +1390,13 @@ def _modes_and_totals(
     P = np.concatenate([(of_panel * tall(width * normal[:, 2])).T, (of_panel * tall(width * normal[:, 1])).T], axis=0)
     Q = np.concatenate([(of_strip * tall(span * n_z)).T, (of_strip * tall(span * n_y)).T], axis=0)
     PU = P @ U
-    # A wing in one plane has no sideways load: a tiny multiple of the identity keeps this invertible then, and changes
-    # nothing else
+    # A wing in one plane has no load across it (its modes up and sideways are one): a tiny multiple of the identity keeps
+    # this invertible then, and changes nothing else. 1e-9 of the trace, or where the precision is too low for that
+    # (float32), the bound of the rounding of PU's sums of n terms, n eps of their size: what rounding leaves of that
+    # empty mode is below it
+    small = max(1e-9, onp.shape(P)[1] * _precision(PU))
     if m == 1:
-        PU = PU + 1e-9 * (PU[0, 0] + PU[1, 1]) * np.eye(2)
+        PU = PU + small * (PU[0, 0] + PU[1, 1]) * np.eye(2)
         det = PU[0, 0] * PU[1, 1] - PU[0, 1] * PU[1, 0]
         inverse = np.stack([np.stack([PU[1, 1], -PU[0, 1]]), np.stack([-PU[1, 0], PU[0, 0]])]) / det
         A = U @ inverse
@@ -1402,7 +1405,7 @@ def _modes_and_totals(
         trace = diagonal[:k] + diagonal[k:]
         if sizes is not None:
             trace = trace / sizes
-        PU = PU + np.eye(2 * k) * tall(1e-9 * np.concatenate([trace, trace]))
+        PU = PU + np.eye(2 * k) * tall(small * np.concatenate([trace, trace]))
         A = np.linalg.solve(PU.T, U.T).T
     return A @ Q, G - A @ (P @ G)
 
@@ -3580,18 +3583,22 @@ class _Wake:
                             labels = [labels[a] if k == labels[b] else k for k in labels]
                     partition = tuple(labels.index(k) for k in labels)  # (The same partition, however its labels came)
                     partitions[partition] = c_state if partition not in partitions else partitions[partition] + c_state
-            if len(partitions) > 1:
-                of_states = []
-                for partition, c_state in partitions.items():
-                    heads = sorted(set(partition))
-                    membership = onp.array([[1.0 if partition[a] == b else 0.0 for b in heads] for a in range(m)])
-                    of_states.append((c_state, _modes_and_totals(*of_group, T=membership, sizes=onp.sum(membership, axis=0))))
+            # Each block's wings are one mode of the solve (`sizes`), not m equal modes kept apart by the regularization alone,
+            # which float32 loses (a fin on a tail was singular there): also where every weight is 0 or 1, one state
+            of_states = []
+            for partition, c_state in partitions.items():
+                heads = sorted(set(partition))
+                membership = onp.array([[1.0 if partition[a] == b else 0.0 for b in heads] for a in range(m)])
+                of_states.append((c_state, _modes_and_totals(*of_group, T=membership, sizes=onp.sum(membership, axis=0))))
+            if len(of_states) > 1:
                 (c_0, (R_a, R_b)), *rest = of_states
                 R_a, R_b = c_0 * R_a, c_0 * R_b
                 for c_state, (a_s, b_s) in rest:
                     R_a, R_b = R_a + c_state * a_s, R_b + c_state * b_s
-            else:  # Every weight is 0 or 1 here
-                R_a, R_b = _modes_and_totals(*of_group, T=touching if m > 1 else None)
+            elif of_states:  # Every weight is 0 or 1 here: the one state, by the weight 1
+                R_a, R_b = of_states[0][1]
+            else:  # One wing
+                R_a, R_b = _modes_and_totals(*of_group)
             R_of_groups.append(np.concatenate([R_a, R_b], axis=1))
             offset_p = 0
             for i in members:
