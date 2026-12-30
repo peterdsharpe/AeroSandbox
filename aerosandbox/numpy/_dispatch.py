@@ -9,11 +9,13 @@ look into lists, so the call passes by there, too.
 So AeroSandbox writes each formula once, with the functions from here, and it does not know which library it works with.
 """
 
+import contextlib
 import contextvars
 import functools
 import importlib
 import sys
 import types
+from collections.abc import Iterator
 from typing import Any, Callable
 
 import numpy as _numpy
@@ -285,7 +287,8 @@ def hold(decide, *args, message: str, same=None):
     choice where the solver starts is another one, and after a solve if the choice at the solution is another one. The same
     choice of the same arrays, made again (a model built again), replaces the one before. `message` says what
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
-    traces have no values: `decide()` then gets the arrays, and gives a formula, unless `hold_at()` gives a reference.
+    traces have no values: `decide()` then gets the arrays, and gives a formula, unless `hold_at()` gives a reference;
+    within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError` instead.
     """
     is_unsolved = library_of(args) == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
@@ -295,6 +298,17 @@ def hold(decide, *args, message: str, same=None):
     if choices is not None and library_of(args) == "jax":  # (Of numbers, by their values, also where a cache skips them)
         return choices.make(decide, args, values, message)
     if any(_numpy.any(_numpy.isnan(v)) for v in values):
+        name = _decides_by_values.get()
+        if (
+            name is not None
+            and library_of(args) == "jax"
+            and any(library_of(x) == "jax" and _get_cases(x) is None for x in sys.modules["jax"].tree_util.tree_leaves(args))
+        ):  # Traced by `jax.jit()` without a reference (a batch of `jax.vmap()` alone has values)
+            raise ValueError(
+                f"{name} can't decide {message} here: JAX traces the arrays without values, as in `jax.jit()`. "
+                "Decide it at one design and hold it, as an `Opti` does at its initial guess: "
+                "`jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for that design."
+            )
         return decide(*args)  # Traced by JAX, or a bare symbol of CasADi: the formula
     decision = decide(*values)
     if is_unsolved:
@@ -327,6 +341,21 @@ class _Choices:
 
 
 _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
+_decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar("decides_by_values", default=None)
+
+
+@contextlib.contextmanager
+def decides_by_values(name: str) -> Iterator[None]:
+    """
+    Within it (or a function that it decorates), `hold()` raises a `ValueError` that names `hold_at()` where JAX traces
+    its arrays without values and without a reference, in place of the formula: for an analysis, `name`, whose
+    structure comes from values only, so that `jax.jit()` without a reference stops at its first such choice.
+    """
+    token = _decides_by_values.set(name)
+    try:
+        yield
+    finally:
+        _decides_by_values.reset(token)
 
 
 def is_at_reference() -> bool:
@@ -340,7 +369,8 @@ def hold_at(f: Callable, *reference: Any) -> Callable:
     Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` while JAX traces it, as by
     `jax.jit(hold_at(f, *reference))`, and held, as an `Opti` makes them at its initial guess. Arrays that JAX traces
     have no values, so without a reference these choices are formulas, or every case of a structure, as of a wing's
-    halves: exact, but slower. Called with values, `f` decides by them, as without `hold_at()`.
+    halves: exact, but slower. `AeroBuildup` raises an error then (`decides_by_values()`). Called with values, `f`
+    decides by them, as without `hold_at()`.
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
     at them as JAX traces it, so that the run takes the same path as the trace; so `f` must have no side effects.

@@ -401,8 +401,8 @@ def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(librar
     The joined wing above, in both bands of its chain's orientation: the same values in every library, and exact,
     finite derivatives. The orientation's states are blended also where its weight has no value (`jax.jit`); with the
     weight in the equations there, `jax.jit` gave NaN at 0.4825 where NumPy gave numbers. Under `jax.jit`, values
-    only (each compilation takes long): without a reference, of every state, with a warning that names `np.hold_at()`;
-    with one (`np.hold_at()`), of the reference's states, as NumPy's.
+    only (each compilation takes long): without a reference, an error that names `np.hold_at()`; with one
+    (`np.hold_at()`), of the reference's states, as NumPy's.
     """
     import numpy as onp
 
@@ -423,11 +423,11 @@ def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(librar
     if library.startswith("jax.jit"):
         jax = request.getfixturevalue("jax_with_double_precision")
         if library == "jax.jit":
-            compiled = jax.jit(results)  # One compilation for both points
-            with pytest.warns(UserWarning, match=r"np\.hold_at\(f, \*reference\)"):
-                values = [compiled(jax.numpy.asarray(y)) for y in (0.4825, 0.5181)]
-        else:  # In the first band, where the reference takes two of the three states
-            values = [jax.jit(np.hold_at(results, 0.4825))(jax.numpy.asarray(0.4825))]
+            with pytest.raises(ValueError, match=r"np\.hold_at\(f, \*reference\)"):
+                jax.jit(results)(jax.numpy.asarray(0.4825))
+            return
+        # In the first band, where the reference takes two of the three states
+        values = [jax.jit(np.hold_at(results, 0.4825))(jax.numpy.asarray(0.4825))]
         for y, value in zip((0.4825, 0.5181), values):
             assert onp.asarray(value) == pytest.approx(onp.asarray(results(y), dtype=float), rel=1e-10, abs=1e-12), y
         return
@@ -453,6 +453,45 @@ def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(librar
         assert onp.all(onp.isfinite(value)) and onp.all(onp.isfinite(derivative)), y
         assert value == pytest.approx(expected, rel=1e-10, abs=1e-12), y
         assert derivative == pytest.approx(slope, rel=1e-4, abs=1e-6 * onp.max(onp.abs(slope))), y
+
+
+@pytest.mark.parametrize("layout", ["wing alone", "wing and tail", "V of two Wings"])
+def test_jax_jit_without_a_reference_raises_and_with_one_gives_numpys_results(layout, request):
+    """
+    Under `jax.jit()`, the geometry has no values, so AeroBuildup can't decide its structure (which way a wing runs,
+    which wings join or pair): it raises a `ValueError` that names `np.hold_at()` at the first such choice, also for a
+    wing alone. (It warned, and with several Wings gave other numbers than NumPy: a V of two Wings by up to 8.7 times a
+    coefficient.) With `np.hold_at()`, the structure is decided at the reference and held: NumPy's results, to rounding.
+    """
+    import numpy as onp
+
+    jax = request.getfixturevalue("jax_with_double_precision")
+    af = asb.Airfoil("naca0010")
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+
+    def make_wing(points, chords, symmetric=False):
+        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)])
+
+    def results(s):
+        if layout == "V of two Wings":  # Two fins at 30 degrees from the vertical, their roots s apart
+            t = onp.tan(onp.radians(30))
+            wings = [make_wing([[0, side * s / 2, 0], [0, side * (s / 2 + t), 1]], [0.5, 0.5]) for side in (1, -1)]
+        else:  # Of semispan s
+            wings = [make_wing([[0, 0, 0], [0.1, s, 0.1]], [0.6, 0.4], symmetric=True)]
+            if layout == "wing and tail":
+                wings.append(make_wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4], symmetric=True))
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.125, 0, 0], s_ref=1, c_ref=0.5, b_ref=2),
+            asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3),
+        ).run()
+        return np.stack([np.reshape(aero[key], ()) for key in keys])
+
+    s = 0.0 if layout == "V of two Wings" else 2.0
+    with pytest.raises(ValueError, match=r"np\.hold_at\(f, \*reference\)"):
+        jax.jit(results)(jax.numpy.asarray(s))
+    if layout != "wing alone":
+        value = jax.jit(np.hold_at(results, s))(jax.numpy.asarray(s))
+        assert onp.asarray(value) == pytest.approx(onp.asarray(results(s), dtype=float), rel=1e-10, abs=1e-12)
 
 
 @pytest.mark.parametrize(

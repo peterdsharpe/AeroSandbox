@@ -257,7 +257,7 @@ print(jax.grad(get_drag)(jax.numpy.array([3.0, 0.2, 1.0])))
 
 Set the double precision like this, for the whole script: `with jax.enable_x64(True):` does not work together with `jax.jit()`.
 
-The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(jax.grad(get_drag))` again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
+The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(np.hold_at(jax.grad(get_drag), x0))`, with `x0 = jax.numpy.array([3.0, 0.2, 1.0])`, again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
 
 ## Your own network inside an optimization {#sec-gradients-network}
 
@@ -321,7 +321,7 @@ The solver works in double precision. A network, that is, a `torch.nn.Module`, r
 - **SciPy needs numbers.** A function for `scipy.optimize.fsolve()` and the like must return `np.get_value(y)` instead of a tensor `y`. The solution then has no derivatives. From [an `Opti` problem](#sec-gradients-optimum), it has them.
 - **First and second derivatives of an optimum are exact.** Higher ones are wrong, without an error. The same goes for all analyses that solve equations.
 - **`torch.vmap()` does not go through a solver.** Put several cases into one problem, as above, or use a loop. `jax.vmap()` works, and solves one case after the other.
-- **Under `jax.jit()`, the geometry has no values,** so `asb.AeroBuildup` can't tell which wings join or pair. It builds every case, or keeps their weights in its formulas: slower, and with several Wings it can give other numbers than with values. It warns. For the structure of one design, as with numbers, compile `jax.jit(np.hold_at(get_drag, x0))`, where `x0` are the inputs of that design. The structure is then decided there and held, as in an `Opti` at its initial guess.
+- **Under `jax.jit()`, the geometry has no values,** so `asb.AeroBuildup` can't tell which wings join or pair, and raises a `ValueError`. Compile `jax.jit(np.hold_at(get_drag, x0))` instead, where `x0` are the inputs of one design. The structure is then decided there and held, as in an `Opti` at its initial guess.
 - **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()`, and not with `events` or `dense_output`.
 - **Some results never have derivatives:** those of `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs, and those of `asb.black_box()` of a function without `library`.
 

@@ -23,7 +23,6 @@ operating point costs a few products of small matrices. The lifting-line solve o
 import functools
 import itertools
 import math
-import warnings
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 
@@ -229,7 +228,8 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     initial guess as it is when the model is built, and the `Opti` warns before a solve if the initial guess or a
     parameter changed since, so that the choice would differ (build the problem again then), and after a solve if it
     differs at the solution.
-    Without values (`jax.jit()`), only what is known, or what `np.hold_at()` decides at its reference.
+    Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
+    `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
     if are_known_to_be_equal(weight, 0.0):
         return True
@@ -240,15 +240,6 @@ def _is_zero_here(weight: ArrayLike) -> bool:
         return False
 
     def decide(w: ArrayLike) -> bool:
-        if np.library_of(w) == "jax":  # Traced, with no reference
-            warnings.warn(
-                "JAX traces this geometry without values, so AeroBuildup can't decide its structure (wings that join, "
-                "pairs of halves): it builds every case, or keeps their weights in its formulas, which is slower and, with "
-                "several Wings, can give other numbers than with values (a V of two Wings, twin fins on a tail). For the "
-                "structure of one design, as with numbers, trace `np.hold_at(f, *reference)` instead of `f`, with "
-                "arguments `reference` of that design.",
-                stacklevel=2,
-            )
         return np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0))
 
     return hold(
@@ -898,7 +889,7 @@ def _far_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: 
     Of the pairs of sheets of `_mean_ln_between_sheets`, those that take its series alone: a structure, held
     (`np._dispatch.hold()`), where the blend is all series, rho = (L1 + L2) / (2 |Z|) <= `_FAR`[0]. Its terms reach
     rounding up to `_FAR`[1], twice that, so a solve may bring such a pair twice as close; the `Opti` warns after a solve
-    where one lies beyond it. Without values (`jax.jit()` without `np.hold_at()`): none.
+    where one lies beyond it. Without values (a bare symbol of CasADi): none.
     """
 
     def rho(a, b, floor2) -> onp.ndarray:
@@ -1307,7 +1298,7 @@ def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp
     So a solve may move each pair to half or twice its distance with the same result as the formula (the blend of both
     forms by `_far_weight`, which every library computes); the `Opti` warns after a solve where a pair lies beyond. Of
     arrays that no solve moves (numbers, tensors, `np.hold_at()`'s reference), at their own distance. Without values
-    (`jax.jit()` without `np.hold_at()`): the formula, -1.
+    (a bare symbol of CasADi): the formula, -1.
     """
     near_scale, far_scale = (2.0, 0.5) if np.library_of((points, left, right, chord)) == "unsolved" else (1.0, 1.0)
 

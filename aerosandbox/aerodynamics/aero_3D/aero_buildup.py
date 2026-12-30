@@ -17,7 +17,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import decides_by_values, hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -459,8 +459,8 @@ def _two_halves_states(wings: list[Wing]) -> list[tuple[Scalar, list[Wing]]] | N
     by w, as copies of the wings with that answer of `Wing._has_two_halves()` given. The two have different strips (the
     middle cross-section that `_split_middle_section` adds) and wakes, so a wing in one structure with w in its
     formulas jumped where its end crossed the plane, by 0.35% in CD (struct27, N4). None where every wing is in the
-    state that its own structure gives. Without values (`jax.jit()`), the structure is the wing's own, with w in its
-    formulas (`_two_halves`).
+    state that its own structure gives. Without values (a bare symbol of CasADi), the structure is the wing's own, with
+    w in its formulas (`_two_halves`).
     """
     choices: list[list[tuple[Scalar, bool | None]]] = []
     for wing in wings:
@@ -633,7 +633,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       slipstreams of two inboard propellers add too much lift: 43% where a vortex lattice gives 31%.
     - In an optimization, some facts of the drawing (a step in a wing's chord or in a fuselage, which end of a fin is
       its root, whether close fins on a tail share a vertex) are decided at the initial guess, and held while the
-      optimizer moves the geometry.
+      optimizer moves the geometry. Under `jax.jit()`, the geometry has no values, so `run()` raises a `ValueError` at
+      the first such fact: compile `jax.jit(np.hold_at(f, *reference))`, which decides them at the arguments
+      `reference` of one design.
 
     `VortexLatticeMethod`, `LiftingLine` and `AVL` solve for the distribution of lift.
 
@@ -872,6 +874,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     @_runs_on_batches()
     @_prepares_airplane
+    @decides_by_values("AeroBuildup")
     def run(
         self,
     ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
