@@ -263,7 +263,7 @@ def _get_outline(curve: dict, kind: int, note: Callable) -> np.ndarray:
 
 def _get_parameters(xml: ET.Element, path: str) -> dict[str, float]:
     return {
-        p.tag: float(p.get("Value"))
+        p.tag: float(p.get("Value", "nan"))
         for p in xml.iterfind(path)
         if "nan" not in p.get("Value", "nan")
     }
@@ -387,7 +387,7 @@ def _make_wing(
         if height < 0:
             xsec.airfoil = Airfoil(
                 f"{xsec.airfoil.name} (upside down)",
-                xsec.airfoil.coordinates[::-1] * np.array([1, -1]),
+                xsec.airfoil._known_coordinates()[::-1] * np.array([1, -1]),
             )
     error = np.max(abs(wing._compute_points(1) - points[:, 1])) / np.max(chords)
     return wing, error

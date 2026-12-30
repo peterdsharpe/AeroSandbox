@@ -1,7 +1,9 @@
 import aerosandbox.numpy as np
 import re
 import os
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from aerosandbox.numpy.typing import Array, Scalar, Vector
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airfoil import Airfoil
@@ -81,7 +83,7 @@ def get_NACA_coordinates(
         thickness = int(nacanumber[2:]) * 0.01
 
     else:
-        if not all(params_specified):
+        if max_camber is None or camber_loc is None or thickness is None:
             raise ValueError(
                 "Must specify either `name` or all three (`max_camber`, `camber_loc`, `thickness`) parameters."
             )
@@ -142,10 +144,10 @@ def get_NACA_coordinates(
 
 
 def get_kulfan_coordinates(
-    lower_weights: np.ndarray = -0.2 * np.ones(8),
-    upper_weights: np.ndarray = 0.2 * np.ones(8),
-    leading_edge_weight: float = 0.0,
-    TE_thickness: float = 0.0,
+    lower_weights: Vector = -0.2 * np.ones(8),
+    upper_weights: Vector = 0.2 * np.ones(8),
+    leading_edge_weight: Scalar = 0.0,
+    TE_thickness: Scalar = 0.0,
     n_points_per_side: int = _default_n_points_per_side,
     N1: float = 0.5,
     N2: float = 1.0,
@@ -171,13 +173,13 @@ def get_kulfan_coordinates(
 
     Parameters
     ----------
-    lower_weights : np.ndarray
+    lower_weights : Vector
         The Kulfan weights to use for the lower surface.
-    upper_weights : np.ndarray
+    upper_weights : Vector
         The Kulfan weights to use for the upper surface.
-    leading_edge_weight : float
+    leading_edge_weight : Scalar
         The strength of the leading-edge camber mode shape of the airfoil.
-    TE_thickness : float
+    TE_thickness : Scalar
         The trailing-edge thickness to add, in terms of y/c.
     n_points_per_side : int
         The number of points to discretize with, when generating the coordinates.
@@ -379,7 +381,7 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
 
 
 def get_kulfan_parameters(
-    coordinates: np.ndarray,
+    coordinates: Array,
     n_weights_per_side: int = 8,
     N1: float = 0.5,
     N2: float = 1.0,
@@ -387,7 +389,7 @@ def get_kulfan_parameters(
     normalize_coordinates: bool = True,
     use_leading_edge_modification: bool = True,
     method: Literal["least_squares", "opti"] = "least_squares",
-) -> dict[str, np.ndarray | float]:
+) -> dict[str, Any]:
     """
     Given a set of airfoil coordinates, reconstruct the Kulfan parameters for that airfoil.
 
@@ -409,7 +411,7 @@ def get_kulfan_parameters(
 
     Parameters
     ----------
-    coordinates : np.ndarray
+    coordinates : Array
         The coordinates of the airfoil as an Nx2 array.
     n_weights_per_side : int
         The number of Kulfan weights to use per side of the airfoil.
@@ -432,7 +434,7 @@ def get_kulfan_parameters(
 
     Returns
     -------
-    dict[str, np.ndarray | float]
+    dict[str, Vector | Scalar]
         A dictionary containing the Kulfan parameters. The keys are:
 
         * "lower_weights" (np.ndarray): The weights corresponding to the lower surface of the
@@ -613,7 +615,7 @@ def get_kulfan_parameters(
 
         if normalize_coordinates:
             airfoil = Airfoil(name="Target Airfoil", coordinates=coordinates)
-            coordinates = _add_leading_edge(airfoil).normalize().coordinates
+            coordinates = _add_leading_edge(airfoil).normalize()._known_coordinates()
 
         n_coordinates = np.length(coordinates)
 
@@ -845,7 +847,7 @@ if __name__ == "__main__":
     af.draw(backend="plotly")
 
     kulfan_params = get_kulfan_parameters(
-        coordinates=af.coordinates,
+        coordinates=af._known_coordinates(),
         n_weights_per_side=8,
     )
 

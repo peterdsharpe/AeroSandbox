@@ -18,8 +18,8 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy._dispatch import hold
-from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar, Vector
-from typing import TYPE_CHECKING, Literal, cast
+from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -479,7 +479,10 @@ class KulfanAirfoil(Airfoil):
     >>> opti.subject_to(airfoil.sides_apart() > 0)
     """
 
-    TE_thickness: float = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
+    lower_weights: Vector
+    upper_weights: Vector
+    leading_edge_weight: Scalar
+    TE_thickness: Scalar = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
 
     # Whether to return only the coefficients of the forces and the confidence, to save time
     _only_forces: bool = False
@@ -572,7 +575,7 @@ class KulfanAirfoil(Airfoil):
         return f"Airfoil {self.name} (Kulfan / CST parameterization)"
 
     @property
-    def kulfan_parameters(self):
+    def kulfan_parameters(self) -> dict[str, Any]:
         """
         Return a dictionary of the Kulfan parameters of this airfoil.
         """
@@ -584,11 +587,11 @@ class KulfanAirfoil(Airfoil):
         }
 
     @property
-    def coordinates(self) -> np.ndarray:
+    def coordinates(self) -> Array:
         """
         Return the [x, y] coordinates of this airfoil, as computed from its Kulfan parameters.
         """
-        return self.to_airfoil().coordinates
+        return self.to_airfoil()._known_coordinates()
 
     @coordinates.setter
     def coordinates(self, value):
@@ -658,10 +661,19 @@ class KulfanAirfoil(Airfoil):
             spacing_function_per_side=spacing_function_per_side,
         )
 
+    @overload
+    def normalize(self, return_dict: Literal[False] = False) -> "KulfanAirfoil": ...
+
+    @overload
+    def normalize(self, return_dict: Literal[True]) -> dict[str, Any]: ...
+
+    @overload
+    def normalize(self, return_dict: bool) -> "KulfanAirfoil | dict[str, Any]": ...
+
     def normalize(
         self,
         return_dict: bool = False,
-    ) -> "KulfanAirfoil | dict[str, KulfanAirfoil | float]":
+    ) -> "KulfanAirfoil | dict[str, Any]":
         """
         Return a copy of the Airfoil with a normalized set of `coordinates`.
 
@@ -720,7 +732,7 @@ class KulfanAirfoil(Airfoil):
 
         Returns
         -------
-        KulfanAirfoil | dict[str, KulfanAirfoil | float]
+        KulfanAirfoil | dict[str, Any]
             Depending on the value of `return_dict`, either:
 
             - A copy of the airfoil with the new coordinates (default), or
@@ -745,7 +757,7 @@ class KulfanAirfoil(Airfoil):
                 }
             )
 
-    def _normalize_to_kulfan_airfoil(self) -> dict:
+    def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
         return self.normalize(return_dict=True)
 
     def draw(self, *args, draw_markers=False, **kwargs):
@@ -1464,7 +1476,7 @@ class KulfanAirfoil(Airfoil):
         Between the 99 points, the sides could still cross, but with both edges kept, only by tiny amounts (under 1e-7
         of the chord in the tutorial's optimizations).
         """
-        upper, lower = (cast(Vector, w) for w in (self.upper_weights, self.lower_weights))
+        upper, lower = self.upper_weights, self.lower_weights
         TE_factor = 0.99 / 0.01**self.N2
         edges = [upper[0] - lower[0], upper[-1] - lower[-1] + TE_factor * self.TE_thickness]
         return np.concatenate([self.local_thickness(np.linspace(0.01, 0.99, 99)), np.stack(edges)])
@@ -1560,7 +1572,7 @@ class KulfanAirfoil(Airfoil):
             return slope[0], curvature[0]
         return slope, curvature
 
-    def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
+    def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> Scalar:
         """
         Return the maximum camber of the airfoil, as a fraction of chord.
 
@@ -1578,14 +1590,14 @@ class KulfanAirfoil(Airfoil):
 
         Returns
         -------
-        float
+        Scalar
             The maximum camber, as a fraction of chord.
         """
         return self._crest((0.5, 0.5), x_over_c_sample)
 
     def max_thickness(
         self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)
-    ) -> float:
+    ) -> Scalar:
         """
         Return the maximum thickness of the airfoil, as a fraction of chord.
 
@@ -1607,12 +1619,12 @@ class KulfanAirfoil(Airfoil):
 
         Returns
         -------
-        float
+        Scalar
             The maximum thickness, as a fraction of chord.
         """
         return self._crest((1, -1), x_over_c_sample)
 
-    def _crest(self, factors: tuple, x_over_c_sample) -> float:
+    def _crest(self, factors: tuple, x_over_c_sample) -> Scalar:
         """
         Return the largest value of `factors[0] * upper + factors[1] * lower` surface: Newton steps from the largest sample
         to where its slope is zero. If that sample is the first or the last one, return it.
@@ -1633,7 +1645,7 @@ class KulfanAirfoil(Airfoil):
             _CRESTS.pop(next(iter(_CRESTS)), None)
         return np.copy(value)
 
-    def _crest_steps(self, factors: tuple, x_over_c_sample) -> float:
+    def _crest_steps(self, factors: tuple, x_over_c_sample) -> Scalar:
         """`_crest()`, computed."""
         c, a, b, constant_slope, powers = self._power_terms(factors, x_over_c_sample)
         x = np.reshape(np.array(x_over_c_sample), (-1,))
@@ -1718,7 +1730,7 @@ class KulfanAirfoil(Airfoil):
             powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
-    def LE_radius(self, relative_softness: float = 0.03):
+    def LE_radius(self, relative_softness: float = 0.03):  # ty: ignore[lost-keyword-for-regular-parameter]  # Unused here
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
 
@@ -1763,7 +1775,7 @@ class KulfanAirfoil(Airfoil):
 
     def set_TE_thickness(
         self,
-        thickness: float = 0.0,
+        thickness: Scalar = 0.0,
     ) -> "KulfanAirfoil":
         """
         Create a modified copy of the KulfanAirfoil that has a specified trailing-edge thickness.
@@ -1773,7 +1785,7 @@ class KulfanAirfoil(Airfoil):
 
         Parameters
         ----------
-        thickness : float
+        thickness : Scalar
             The target trailing-edge thickness, given nondimensionally (e.g., as a fraction of
             chord).
 
@@ -1794,20 +1806,20 @@ class KulfanAirfoil(Airfoil):
 
     def scale(
         self,
-        scale_x: float = 1.0,
-        scale_y: float = 1.0,
+        scale_x: Scalar = 1.0,
+        scale_y: Scalar = 1.0,
     ) -> "KulfanAirfoil":
         """
         Scale a KulfanAirfoil about the origin.
 
         Parameters
         ----------
-        scale_x : float
+        scale_x : Scalar
             Amount to scale in the x-direction. Note: not supported by KulfanAirfoil due to
             inherent limitations of the parameterization; only given here so that argument
             symmetry to Airfoil.scale() is retained. Raises a ValueError if modified, along with
             instructions to use `Airfoil` if needed.
-        scale_y : float
+        scale_y : Scalar
             Amount to scale in the y-direction. Scaling by a negative y-value will result in
             `lower_weights` and `upper_weights` being flipped as appropriate.
 
@@ -1843,10 +1855,10 @@ class KulfanAirfoil(Airfoil):
             N2=self.N2,
         )
 
-    def blend_with_another_airfoil(
+    def blend_with_another_airfoil(  # ty: ignore[incompatible-method-override]  # Blends parameters, not points
         self,
         airfoil: "KulfanAirfoil | Airfoil",
-        blend_fraction: float = 0.5,
+        blend_fraction: Scalar = 0.5,
     ) -> "KulfanAirfoil":
         """
         Blend this airfoil with another airfoil, by blending their Kulfan parameters.
@@ -1856,7 +1868,7 @@ class KulfanAirfoil(Airfoil):
         airfoil : KulfanAirfoil | Airfoil
             The other airfoil to blend with. If this is a coordinate-parameterized Airfoil, it
             is first converted to a KulfanAirfoil.
-        blend_fraction : float
+        blend_fraction : Scalar
             The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%).
 
         Returns

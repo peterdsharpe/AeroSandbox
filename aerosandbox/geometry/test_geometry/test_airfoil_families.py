@@ -1,12 +1,19 @@
 import pytest
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Array
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airfoil.airfoil_families import (
     get_kulfan_coordinates,
     get_kulfan_parameters,
     get_NACA_coordinates,
 )
+
+
+def coordinates_of(airfoil: Airfoil) -> Array:
+    """The coordinates of an airfoil that has them."""
+    assert airfoil.coordinates is not None
+    return airfoil.coordinates
 
 
 def test_NACA_airfoil_from_a_name_or_numbers():
@@ -153,7 +160,7 @@ def test_get_kulfan_parameters_without_normalization():
     )
 
     with pytest.raises(ValueError, match="normalize_coordinates=True"):
-        get_kulfan_parameters(2 * airfoil.coordinates, normalize_coordinates=False)
+        get_kulfan_parameters(2 * coordinates_of(airfoil), normalize_coordinates=False)
 
 
 @pytest.mark.parametrize("use_leading_edge_modification", [True, False])
