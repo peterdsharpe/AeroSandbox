@@ -1194,6 +1194,7 @@ def test_a_solve_interrupted_without_a_callback_is_at_its_start(solves_before, e
     with pytest.raises(raised):
         opti.solve({p: 3}, verbose=False)
     assert (opti.success, opti.status, opti.iterations) == (False, "Interrupted", 0)
+    assert opti.stats()["wall_time"] >= 0 and opti.stats()["cpu_time"] >= 0  # As `stats()` promises
     assert opti.value([x, p]) == [0.5, 3]  # The start, with the parameter as mapped
     assert opti.initial()(p) == 1
 

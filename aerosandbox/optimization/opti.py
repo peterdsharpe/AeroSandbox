@@ -2993,12 +2993,13 @@ class Opti:
         try:
             values, stats = engine.solve(start, callback)
         except BaseException:
+            times = {"wall_time": time.perf_counter() - wall_time, "cpu_time": time.process_time() - cpu_time}
             if self._newest_stats is not None and self._newest_stats["return_status"] == "Running":
                 # The callback raised an error, or Ctrl-C: the newest iterate stays the point
-                self._newest_stats = {**self._newest_stats, "return_status": "Interrupted"}
+                self._newest_stats = {**self._newest_stats, "return_status": "Interrupted", **times}
             else:  # No callback reported an iterate of this solve: the point is its start, never an older solve
                 self._newest_values = start
-                self._newest_stats = {"success": False, "return_status": "Interrupted", "iter_count": 0}
+                self._newest_stats = {"success": False, "return_status": "Interrupted", "iter_count": 0, **times}
             raise
         finally:
             if on_end is not None:
