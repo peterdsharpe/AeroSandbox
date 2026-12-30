@@ -25,6 +25,7 @@ import itertools
 import math
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
+from typing import Literal
 
 import numpy as onp
 
@@ -811,7 +812,7 @@ def _put_pairs(values: Array, place: onp.ndarray) -> Array:
     return np.reshape(np.concatenate([values, onp.zeros(1)])[place.ravel()], place.shape)
 
 
-def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray, form: str = "held") -> Array:
+def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray, form: Literal["held", "series", "both"] = "held") -> Array:
     """
     Mean over both sheets a -> b of ln of the distance between their points, in the y-z plane, for the pairs of sheets
     `rows` and `columns`: the mutual potential of two uniform sheets, C1 also where one crosses the other (the mean from a
@@ -1798,7 +1799,7 @@ def _panel_sides(pn: "_WingPanels") -> onp.ndarray:
     return onp.concatenate([onp.ones(k), -onp.ones(k), onp.zeros(pn.n - 2 * k)])
 
 
-def _touching(end: Array, chord: Scalar, other: "_WingPanels | SimpleNamespace", at_its_ends: bool | str = False) -> Scalar:
+def _touching(end: Array, chord: Scalar, other: "_WingPanels | SimpleNamespace", at_its_ends: bool | Literal["roots", "tips", "first", "last"] = False) -> Scalar:
     """
     Whether a wing's end (a quarter-chord point, of a cross-section with this chord) lies on another wing's quarter-chord
     line: 1 within 1% of its chord of that line in the y-z plane and within the mean of both chords along x, 0 beyond
