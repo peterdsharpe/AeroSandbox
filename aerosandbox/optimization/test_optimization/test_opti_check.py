@@ -451,3 +451,14 @@ def test_check_gives_no_distance_without_a_slope():
     [nearest] = opti.check(at=opti.initial())["switches"]
     assert nearest["name"] == "`np.round` in the objective" and nearest["kind"] == "jump"
     assert nearest["distance"] == pytest.approx(0.2) and not nearest["is_on"]
+
+
+def test_check_tests_again_at_a_new_guess():
+    """What it found at one initial guess is kept for the next call, but not for another guess."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0, scale=1)
+    opti.minimize(np.where(x**2 > 1, 3 * x, x) + x**2)
+    assert "`np.where` in the objective, not tested" in get_problems(opti)[0][1]
+    opti.set_initial(x, 2)
+    ((kind, message),) = get_problems(opti)
+    assert "`np.where` in the objective, a jump" in message

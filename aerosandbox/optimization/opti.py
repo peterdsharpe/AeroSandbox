@@ -3606,6 +3606,10 @@ class Opti:
           such as `np.softmax()`: they are tested where the switch is, near the initial guess.
           Only those shown smooth pass: one that cannot be tested is listed as such. The
           library's own known kinks are listed apart, once, and are not problems.
+          Each formula is tested once, with a function of its own: on a large model this
+          takes long (about 3 minutes for a glider of 306 variables and 672 constraints with
+          NeuralFoil, against half a minute for the rest of the check). A second call at the
+          same initial guess reuses all of it (3 s there).
 
         All of these are certain, but for the derivatives at the initial guess. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled. For the scaling, it lists the variables and constraints

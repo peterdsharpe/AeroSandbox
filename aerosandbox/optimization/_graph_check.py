@@ -6,6 +6,7 @@ step is named by the constraint (or the objective) that it is in, with that one'
 """
 
 import functools
+import hashlib
 import operator
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -497,13 +498,49 @@ def _join_once(
     return cache[key]
 
 
+def _join_formula(steps: list[Switch], values: dict, variables: list, tolerance: float, engine) -> str | None:
+    """
+    `_join_of()` for one formula (the steps of one `Switch.signature()`), at the first of its steps that it can test, each
+    at its element nearest to its switch at these values.
+    """
+    if steps[0].output is not None:  # In a function: by its inputs alone
+        for s in steps:
+            [switch] = _unsolved.evaluate([s.switch], values, keep=True)
+            sizes = onp.abs(onp.ravel(onp.asarray(_dispatch.get_value(switch), dtype=float)))
+            element = int(onp.argmin(onp.where(onp.isfinite(sizes), sizes, onp.inf)))
+            join = _join_in_unit(s, element, values, tolerance, engine)
+            if join is not None:
+                return join
+        return None
+    for step in steps:  # Each with a function of its own rows (one of many rows takes far longer to build and to run)
+        s = Switch(**{f.name: getattr(step, f.name) for f in step.__dataclass_fields__.values()})
+        evaluator = make_evaluator([s], variables, engine)
+        if evaluator is None:
+            continue
+        distance, element = judge([s], evaluator, values)[s]
+        if onp.isfinite(distance):
+            join = _join_of(s, element, values, evaluator, tolerance, engine)
+            if join is not None:
+                return join
+    return None
+
+
+def _key_of(values: dict) -> bytes:
+    """What tells two points apart, by all their values."""
+    digest = hashlib.blake2b()
+    for value in values.values():
+        digest.update(onp.ascontiguousarray(_dispatch.get_value(value), dtype=float).tobytes())
+    return digest.digest()
+
+
 @dataclass(eq=False)
 class _Found:
     """What `report_switches()` keeps until the problem changes."""
 
     switches: list[Switch]
     evaluator: _Evaluator | None = None
-    joins: dict = field(default_factory=dict)  # At the initial guess: see `_join_once()`
+    joins: dict = field(default_factory=dict)  # By formula, at the initial guess whose `_key_of()` is `joins_at`
+    joins_at: bytes = b""
 
 
 def _verdict(s: Switch, join: str | None) -> str | None:
@@ -531,10 +568,14 @@ def report_switches(
     if not isinstance(found, _Found):
         found = cache["check switches"] = _Found(find_switches(outputs))
     switches = found.switches
-    tested = [s for s in switches if not s.is_known and s.is_tested]
-    numbers = dict(initial)  # The values of the steps at the initial guess, as far as needed
-    for s in tested:  # Each formula once, at the first of its steps that can be tested
-        _join_once(s, numbers, variables, tolerance, engine, found.joins)
+    if found.joins_at != (key := _key_of(initial)):  # A new initial guess
+        formulas: dict = {}
+        for s in switches:
+            if not s.is_known and s.is_tested:
+                formulas.setdefault(s.signature(), []).append(s)
+        numbers = dict(initial)  # The values of the steps at the initial guess, as far as needed
+        found.joins = {k: _join_formula(steps, numbers, variables, tolerance, engine) for k, steps in formulas.items()}
+        found.joins_at = key
     kinks = []
     for s in switches:
         if s.is_known:
