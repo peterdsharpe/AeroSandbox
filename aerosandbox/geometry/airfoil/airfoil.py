@@ -1189,7 +1189,7 @@ class Airfoil(Polygon):
         """
         return np.max(self.local_thickness(x_over_c=x_over_c_sample))
 
-    def draw(  # ty: ignore[incompatible-method-override]  # Its own options, not those of `Polygon.draw()`
+    def draw(  # ty: ignore[incompatible-method-override]  # On purpose: its own options, not those of `Polygon.draw()`
         self, draw_mcl=False, draw_markers=True, backend: Literal["matplotlib", "plotly"] = "matplotlib", show=True
     ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure | None":
         """
@@ -1279,6 +1279,14 @@ class Airfoil(Polygon):
         Equivalent to Airfoil.coordinates[:,0].
         """
         return self._known_coordinates()[:, 0]
+
+    def y(self) -> np.ndarray:
+        """
+        Return the y coordinates of the airfoil.
+
+        Equivalent to Airfoil.coordinates[:,1].
+        """
+        return self._known_coordinates()[:, 1]
 
     def _known_coordinates(self) -> Array:
         """The coordinates; a `ValueError` that says why if there are none."""
