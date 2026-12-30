@@ -48,6 +48,7 @@ PAPER_SIZES: dict[str, tuple[float, float]] = {  # (long side, short side) [mm]
     "a4": (297.0, 210.0),
     "a3": (420.0, 297.0),
 }
+_Paper = Literal["letter", "tabloid", "a4", "a3"]  # The keys of `PAPER_SIZES` (also in capitals)
 SCALES: tuple[float, ...] = (1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000)
 """Drafting scales 1:n (ISO 5455's, with 2.5, 25, 250 and 2500); a three-view goes on to 1:20000, 1:50000, ... to fit."""
 _FONT_SIZE = 7.0  # [pt]
@@ -181,11 +182,11 @@ class DrawingStyle:
     ##### Units
 
     @property
-    def unit(self) -> str:
+    def unit(self) -> Literal["mm", "m"]:
         """The unit of lengths: "mm" or "m" ("mm" while `units` is "auto" and not yet `resolved()`)."""
         return "m" if self.units == "m" else "mm"
 
-    def units_for(self, airplane: "Airplane | None") -> str:
+    def units_for(self, airplane: "Airplane | None") -> Literal["mm", "m"]:
         """The units of this airplane's three-view: `units`, or for "auto", mm if its longest extent is 2 m or less."""
         return self.resolved(airplane).unit
 
@@ -448,7 +449,7 @@ class Sheet:
 
     def __init__(
         self,
-        paper: str = "letter",
+        paper: _Paper = "letter",
         orientation: Literal["landscape", "portrait"] = "landscape",
         margin: float = 10.0,
         title: str = "",
@@ -776,7 +777,7 @@ class DrawingPackage:
         self,
         airplane: "Airplane | None" = None,
         name: str | None = None,
-        paper: str = "letter",
+        paper: _Paper = "letter",
         design_id: str | None = None,
         style: DrawingStyle | None = None,
     ):
@@ -1104,7 +1105,7 @@ class ThreeView:
         airplane: "Airplane | None" = None,
         mass_props: "MassProperties | None" = None,
         op_point: "OperatingPoint | None" = None,
-        paper: str | None = None,
+        paper: _Paper | None = None,
         scale: float | None = None,
         design_id: str | None = None,
         style: DrawingStyle | None = None,
@@ -1128,12 +1129,12 @@ class ThreeView:
         airplane = package.airplane if self.airplane is None else self.airplane
         return [self._draw(airplane, self.paper or package.paper, package._style_of(airplane), package.design_id)]
 
-    def draw(self, airplane: "Airplane | None" = None, paper: str | None = None) -> Sheet:
+    def draw(self, airplane: "Airplane | None" = None, paper: _Paper | None = None) -> Sheet:
         """Draw the three-view on a new sheet (landscape `paper`, default "letter") and return it."""
         airplane = self.airplane if airplane is None else airplane
         return self._draw(airplane, paper, (self.style or DrawingStyle()).resolved(airplane))
 
-    def _draw(self, airplane: "Airplane | None", paper: str | None, style: DrawingStyle,
+    def _draw(self, airplane: "Airplane | None", paper: _Paper | None, style: DrawingStyle,
               design_id: str | None = None) -> Sheet:
         airplane = self.airplane if airplane is None else airplane
         if airplane is None:
@@ -1650,7 +1651,7 @@ def _is_number(text: str) -> bool:
 
 
 def _paged(package: DrawingPackage, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]],
-           paper: str | None, footer: Sequence[str] = (), style: DrawingStyle | None = None,
+           paper: _Paper | None, footer: Sequence[str] = (), style: DrawingStyle | None = None,
            units: str | None = None) -> list[Sheet]:
     """
     A table on as many sheets as it takes, its header on each, `footer` lines after its last row; in `style` (default:
@@ -1681,7 +1682,7 @@ class _Tiles:
     """
 
     def __init__(self, extent: tuple[float, float, float, float], title: str, package: DrawingPackage,
-                 paper: str | None, occupied: Sequence[Any] = (), style: DrawingStyle | None = None):
+                 paper: _Paper | None, occupied: Sequence[Any] = (), style: DrawingStyle | None = None):
         self.extent = extent  # (x0, y0, x1, y1) [mm] of the drawing, on paper
         self.title, self.package, self.paper = title, package, paper
         self.style = style or package.style  # Of its sheets
@@ -1832,7 +1833,7 @@ class WingPlan:
         The drafting scale 1:n (default: the largest that fits).
     """
 
-    def __init__(self, wing: "str | Wing", paper: str | None = None, scale: float | None = None):
+    def __init__(self, wing: "str | Wing", paper: _Paper | None = None, scale: float | None = None):
         self.wing = wing
         self.paper = paper
         self.scale = scale
@@ -2013,7 +2014,7 @@ class PartsAtScale:
         The paper (default: the package's).
     """
 
-    def __init__(self, group: str | None = "rib", scale: float = 1, gap: float = 0.5e-3, paper: str | None = None,
+    def __init__(self, group: str | None = "rib", scale: float = 1, gap: float = 0.5e-3, paper: _Paper | None = None,
                  airplane: "Airplane | None" = None):
         self.group = group
         self.scale = scale
@@ -2239,7 +2240,7 @@ class SectionView:
     """
 
     def __init__(self, wing: "str | Wing", span_fraction: float = 0.5, scale: float | None = None,
-                 paper: str | None = None):
+                 paper: _Paper | None = None):
         self.wing = wing
         self.span_fraction = span_fraction
         self.scale = scale
@@ -2380,7 +2381,7 @@ class SparSchedule:
         The paper (default: the package's).
     """
 
-    def __init__(self, wing: "str | Wing", paper: str | None = None):
+    def __init__(self, wing: "str | Wing", paper: _Paper | None = None):
         self.wing = wing
         self.paper = paper
         self.dimensions: list[Dimension] = []
@@ -2462,7 +2463,7 @@ class BillOfMaterialsSheet:
     with its group, stock, count, size and masses in g, and the total. Its total is kept in `dimensions`.
     """
 
-    def __init__(self, airplane: "Airplane | None" = None, paper: str | None = None):
+    def __init__(self, airplane: "Airplane | None" = None, paper: _Paper | None = None):
         self.airplane = airplane
         self.paper = paper
         self.dimensions: list[Dimension] = []
@@ -2505,7 +2506,7 @@ class MassTable:
     """
 
     def __init__(self, model: dict | None = None, tolerance: float = 0.05, airplane: "Airplane | None" = None,
-                 paper: str | None = None):
+                 paper: _Paper | None = None):
         self.model = model
         self.tolerance = tolerance
         self.airplane = airplane
@@ -2583,7 +2584,7 @@ class Notes:
         More notes, first.
     """
 
-    def __init__(self, findings: Any = None, notes: Sequence[str] = (), paper: str | None = None):
+    def __init__(self, findings: Any = None, notes: Sequence[str] = (), paper: _Paper | None = None):
         self.findings = findings
         self.notes = list(notes)
         self.paper = paper
@@ -2639,7 +2640,7 @@ class Notes:
         return _paged_blocks(package, "NOTES", blocks, self.paper, header, start)
 
 
-def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], paper: str | None,
+def _paged_blocks(package: DrawingPackage, title: str, blocks: list[list[str]], paper: _Paper | None,
                   header: str | None = None, header_from: int = 0) -> list[Sheet]:
     """
     Lines on as many sheets as they take, each block of lines whole on one sheet; each sheet that continues the blocks
@@ -2679,7 +2680,7 @@ class BoardPlan:
         The paper (default: the package's).
     """
 
-    def __init__(self, jigs: Any, wing: "str | Wing | None" = None, paper: str | None = None):
+    def __init__(self, jigs: Any, wing: "str | Wing | None" = None, paper: _Paper | None = None):
         self.jigs = jigs
         self.wing = wing
         self.paper = paper
