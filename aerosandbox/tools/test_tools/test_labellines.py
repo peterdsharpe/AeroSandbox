@@ -1,5 +1,6 @@
 import datetime
 import warnings
+from fractions import Fraction
 
 import matplotlib.dates
 import matplotlib.pyplot as plt
@@ -54,6 +55,20 @@ def test_labels_are_on_their_lines():
     assert text.get_position() == pytest.approx((0.9, 0.9))
     with pytest.raises(Exception, match="outside data range"):
         labelLine(ax.get_lines()[0], 3)
+
+
+@pytest.mark.parametrize(
+    "yoffsets",
+    [0.1, np.array(0.1), Fraction(1, 10), (offset for offset in [0.1, 0.1])],
+    ids=["float", "0-d array", "Fraction", "generator"],
+)
+def test_yoffsets(yoffsets):
+    """Anything `float()` takes is the offset of every line; anything else, one per line."""
+    _, ax = plt.subplots()
+    ax.plot(X, X, label="a")
+    ax.plot(X, 2 * X, label="b")
+    texts = labelLines(lines=ax.get_lines(), xvals=[0.5, 0.5], yoffsets=yoffsets)
+    assert [text.get_position()[1] for text in texts] == pytest.approx([0.6, 1.1])
 
 
 def test_lines_that_are_short():
