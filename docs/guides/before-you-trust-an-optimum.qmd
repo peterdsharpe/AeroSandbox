@@ -77,16 +77,15 @@ Now we solve both for many aspect ratios. The optimizer chooses everything else.
 ```{python}
 ratios_1 = np.geomspace(4, 4000, 200)
 drags_1 = simple.solve_sweep(
-    {aspect_ratio_1: ratios_1}, verbose=False, return_callable=True
+    {aspect_ratio_1: ratios_1}, verbose=False
 )(drag_1)  # N
 
 ratios_2 = np.arange(3, 24, 0.25)
 drags_2 = better.solve_sweep(
     {aspect_ratio_2: ratios_2},
-    update_initial_guesses_between_solves=True,
+    warm_start=True,
     verbose=False,
-    return_callable=True,
-    solve_kwargs={"options": {"show_eval_warnings": False}},
+    options={"show_eval_warnings": False},
 )(drag_2)  # N, or NaN where the solver finds no design
 
 best_1 = ratios_1[np.nanargmin(drags_1)]

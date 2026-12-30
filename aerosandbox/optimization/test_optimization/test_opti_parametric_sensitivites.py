@@ -260,7 +260,7 @@ def test_coarse_sweep_with_warm_starts():
     opti, W_f, parameters, _ = make_simpleac()
     sols = opti.solve_sweep(
         {parameters["W_0"]: np.linspace(1000, 20000, 6)},
-        update_initial_guesses_between_solves=True,
+        warm_start=True,
         verbose=False,
     )
     assert [sol(W_f) for sol in sols] == pytest.approx(

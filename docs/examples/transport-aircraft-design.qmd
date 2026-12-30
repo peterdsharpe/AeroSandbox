@@ -480,8 +480,7 @@ for name, properties in fuels.items():
             mission_range: ranges * u.naut_mile,
             **{fuel[k]: properties[k] for k in fuel},
         },
-        update_initial_guesses_between_solves=True,
-        return_callable=True,
+        warm_start=True,
         verbose=False,
     )
     takeoff_masses[name] = sweep(takeoff_mass) / 1e3  # t

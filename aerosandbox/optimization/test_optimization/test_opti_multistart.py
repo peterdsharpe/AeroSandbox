@@ -32,6 +32,15 @@ def test_multistart_six_hump_camel():
     sols_again = opti.solve_multistart(spread=3, verbose=False)
     assert [sol(x) for sol in sols_again] == [sol(x) for sol in sols]
 
+    # The result can be called, as a sweep's, and takes the keywords of `solve()`, also in the old way, with a warning
+    assert onp.array_equal(sols(x), [sol(x) for sol in sols])
+    with pytest.warns(DeprecationWarning, match="solve_kwargs") as caught:
+        old = opti.solve_multistart(spread=3, verbose=False, solve_kwargs={"max_iter": 100})
+    assert caught[0].filename == __file__
+    assert onp.array_equal(old(x), opti.solve_multistart(spread=3, verbose=False, max_iter=100)(x))
+    with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
+        opti.solve_multistart(verbose=False, max_iter=100, solve_kwargs={"max_iter": 100})
+
 
 def test_multistart_hock_schittkowski():
     """
@@ -124,7 +133,7 @@ def test_multistart_raises_if_all_solves_fail():
         pytest.raises(RuntimeError, match="failed from each of the 3"),
     ):
         opti.solve_multistart(
-            n_starts=3, solve_kwargs={"on_failure": "last"}
+            n_starts=3, on_failure="last"
         )
     assert opti.debug.value(x, opti.initial()) == 1
 
@@ -203,7 +212,7 @@ def test_multistart_starts_within_the_bounds():
             n_starts=64,
             spread=1,
             verbose=False,
-            solve_kwargs={"callback": lambda i: i == 0 and starts.append(opti.debug([x, y, z]))},
+            callback=lambda i: i == 0 and starts.append(opti.debug([x, y, z])),
             **kwargs,
         )
         assert len(starts) == 64

@@ -10,7 +10,9 @@ from typing import (
     Literal,
     ParamSpec,
     Sequence,
+    TypedDict,
     TypeVar,
+    Unpack,
     cast,
     overload,
 )
@@ -87,6 +89,44 @@ def _warn_renamed(old: str, new: str) -> None:
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(f"{old} is now {new}. The old spelling still works.", DeprecationWarning, stacklevel=_user_stacklevel())
+
+
+class _SolveOptions(TypedDict, total=False):
+    """The keywords of `Opti.solve()` that `solve_sweep()` and `solve_multistart()` pass on to each solve."""
+
+    max_iter: int
+    max_runtime: float
+    tolerance: float
+    exact_hessian: bool
+    callback: Callable[[int], Any] | None
+    jit: bool
+    detect_simple_bounds: bool
+    expand: bool
+    options: dict | None
+    on_failure: OnFailure
+    feasibility_tolerance: float | None
+    acceptable: dict[str, float] | None
+    checkpoint: str | Path | None
+    checkpoint_every: int
+    auto_scale: bool
+    behavior_on_failure: Literal["raise", "return_last", "return_best"] | None
+
+
+class _MultistartSolveOptions(_SolveOptions, total=False):
+    """The keywords of `Opti.solve()` that `solve_multistart()` passes on to each solve: also `parameter_mapping`."""
+
+    parameter_mapping: dict[Unsolved, Vectorizable] | None
+
+
+def _solve_kwargs(solve_kwargs: dict | None, solve_options: dict) -> dict:
+    """The keywords of each solve of a sweep or a multistart: by default quiet, and at most 200 iterations."""
+    if solve_kwargs is not None:
+        _warn_renamed("`solve_kwargs={...}`", "the keywords of `solve()` themselves, such as `max_iter=500`")
+        both = solve_kwargs.keys() & solve_options.keys()
+        if both:
+            given = ", ".join(f"`{k}`" for k in sorted(both))
+            raise TypeError(f"{given} given both directly and in `solve_kwargs`: give each once, directly.")
+    return {"verbose": False, "max_iter": 200, **(solve_kwargs or {}), **solve_options}
 
 
 def _is_unknown(x) -> bool:
@@ -2117,7 +2157,8 @@ class Opti:
         elif isinstance(x, (str, Path, dict)) or _is_row(x):
             if value is not None:
                 raise TypeError("`opti.set_initial(path)` takes a checkpoint, record or dictionary alone, without a value.")
-            self._set_initial_from_checkpoint(x, initialize_primals, initialize_duals, verbose)
+            path = cast("str | Path | dict[str, Any] | pd.Series", x)
+            self._set_initial_from_checkpoint(path, initialize_primals, initialize_duals, verbose)
         elif value is None:
             raise TypeError(
                 "`opti.set_initial(x, value)` needs a value for a variable. A whole start, alone, is a solution, a "
@@ -2899,57 +2940,20 @@ class Opti:
                 stacklevel=4,  # Where `opti.solve()` was called
             )
 
-    @overload
-    def solve_sweep(
-        self,
-        /,  # As in `_restores_parameters()`
-        parameter_mapping: dict[Unsolved, ArrayLike],
-        update_initial_guesses_between_solves: bool = ...,
-        verbose: bool = ...,
-        solve_kwargs: dict | None = ...,
-        return_callable: Literal[False] = ...,
-        garbage_collect_between_runs: bool = ...,
-        check_neighbors: bool = ...,
-    ) -> np.ndarray: ...
-
-    @overload
-    def solve_sweep(
-        self,
-        /,  # As in `_restores_parameters()`
-        parameter_mapping: dict[Unsolved, ArrayLike],
-        update_initial_guesses_between_solves: bool = ...,
-        verbose: bool = ...,
-        solve_kwargs: dict | None = ...,
-        *,
-        return_callable: Literal[True],
-        garbage_collect_between_runs: bool = ...,
-        check_neighbors: bool = ...,
-    ) -> Callable[[Any], np.ndarray]: ...
-
-    @overload
-    def solve_sweep(
-        self,
-        /,  # As in `_restores_parameters()`
-        parameter_mapping: dict[Unsolved, ArrayLike],
-        update_initial_guesses_between_solves: bool,
-        verbose: bool,
-        solve_kwargs: dict | None,
-        return_callable: Literal[True],
-        garbage_collect_between_runs: bool = ...,
-        check_neighbors: bool = ...,
-    ) -> Callable[[Any], np.ndarray]: ...
-
     @_restores_parameters
     def solve_sweep(
         self,
         parameter_mapping: dict[Unsolved, ArrayLike],
-        update_initial_guesses_between_solves: bool = False,
+        warm_start: "bool | OptiSol" = False,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
         check_neighbors: bool = False,
-    ) -> np.ndarray | Callable[[Any], np.ndarray]:
+        *,
+        update_initial_guesses_between_solves: bool | None = None,
+        **solve_options: Unpack[_SolveOptions],
+    ) -> "SweepResult":
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
 
@@ -2982,22 +2986,23 @@ class Opti:
             parameters are given, the value arrays are broadcast against each other (using
             NumPy broadcasting rules), and one solve is performed for each element of the
             broadcasted result. Afterwards, the parameters have the values from before.
-        update_initial_guesses_between_solves : bool
+        warm_start : bool | OptiSol
             If True, each successful solve warm-starts the next one, from its variables and its
             dual variables, as `opti.solve(warm_start=sol)` does. Useful for continuation of a
             sweep along a parameter: on a fine sweep, a point then often takes about half the
             iterations of a start from the variables alone. If such a solve fails, as it can after
             a large step of the parameters, it is solved again from the variables alone.
-            (Afterwards, the initial guess is the last solution.)
+            (Afterwards, the initial guess is the last solution.) If a solution, each run starts
+            from it, as `opti.solve(warm_start=sol)` does.
         verbose : bool
             If True, prints a progress line for each run, along with its parameter values
             and whether it succeeded or failed.
         solve_kwargs : dict | None
-            A dictionary of keyword arguments to pass through to each underlying
-            `Opti.solve()` call. (Defaults to `dict(verbose=False, max_iter=200)`; any
-            options you provide are merged on top of these.)
+            The old way to give the keywords of each solve, as a dictionary. It still works, with a
+            `DeprecationWarning`.
         return_callable : bool
-            Changes the return type of this method; see below.
+            The old way to get a function of the solutions: the result can be called anyway. It still
+            works, with a `DeprecationWarning`.
         garbage_collect_between_runs : bool
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
@@ -3008,32 +3013,40 @@ class Opti:
             requirement or of the weight of a weighted sum, where one run can end in a worse optimum
             than its neighbors. Off by default, as it costs evaluations of the model; leave it off
             to follow one branch of solutions on purpose, such as for hysteresis.
+        update_initial_guesses_between_solves : bool | None
+            The old name of `warm_start=True`. It still works, with a `DeprecationWarning`.
+        **solve_options
+            The keywords of `Opti.solve()` for each solve, such as `max_iter=500` or
+            `on_failure="last"`, but `verbose`, which is this method's own, and `warm_start`. By
+            default, each solve is quiet, and stops after 200 iterations.
 
         Returns
         -------
-        np.ndarray | Callable[[Any], np.ndarray]
-            If `return_callable` is False (default): a NumPy object-array of `OptiSol`
-            objects, with the same shape as the broadcasted parameter value arrays. Runs
-            where the solver failed contain None instead of an `OptiSol`.
-
-            If `return_callable` is True: a function which, given any expression `x` (e.g.,
-            a variable or a function of variables), returns an array of that expression's
-            value in each solution (i.e., elementwise `sol.value(x)`), with NaN entries for
-            runs where the solver failed. If `x` is a vector, its elements are along the last
-            axis of this array. If `x` is another object, such as an `Airplane`, this is an
-            array of solved objects.
+        SweepResult
+            A NumPy object-array of `OptiSol` objects, with the same shape as the broadcasted
+            parameter value arrays. Runs where the solver failed contain None instead of an
+            `OptiSol`. Called with any expression `x` (e.g., a variable or a function of
+            variables), as in `sweep(x)`, it returns an array of that expression's value in each
+            solution (i.e., elementwise `sol.value(x)`), with NaN entries for runs where the
+            solver failed. If `x` is a vector, its elements are along the last axis of this array.
+            If `x` is another object, such as an `Airplane`, this is an array of solved objects.
         """
-        # Handle defaults
-        if solve_kwargs is None:
-            solve_kwargs = {}
-        solve_kwargs = {
-            **dict(
-                verbose=False,
-                max_iter=200,
-            ),
-            **solve_kwargs,
-        }
-        given_start = solve_kwargs.pop("warm_start", None)  # For each run that doesn't continue from the last one
+        solve_kwargs = _solve_kwargs(solve_kwargs, dict(solve_options))
+        is_chained = warm_start is True  # Each run from the last solution
+        if update_initial_guesses_between_solves is not None:
+            if warm_start is not False:
+                raise TypeError("Give `warm_start` alone: `update_initial_guesses_between_solves` is its old name.")
+            _warn_renamed(
+                f"`update_initial_guesses_between_solves={update_initial_guesses_between_solves}`",
+                f"`warm_start={update_initial_guesses_between_solves}`",
+            )
+            is_chained = update_initial_guesses_between_solves
+        if "warm_start" in solve_kwargs and warm_start is not False:
+            raise TypeError("`warm_start` was given both directly and in `solve_kwargs`: give it once, directly.")
+        # For each run that doesn't continue from the last one
+        given_start = warm_start if isinstance(warm_start, OptiSol) else solve_kwargs.pop("warm_start", None)
+        if return_callable:
+            _warn_renamed("`solve_sweep(..., return_callable=True)`", "the result itself, which can be called: `sweep(x)`")
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -3109,7 +3122,7 @@ class Opti:
         last, last_index = None, None
         for index in indices:
             sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
-            if update_initial_guesses_between_solves and sols[index] is not None:
+            if is_chained and sols[index] is not None:
                 last, last_index = sols[index], index
 
         ### Check each run against its neighbors' designs, until no run changes
@@ -3145,7 +3158,7 @@ class Opti:
                         if not (violation <= feasible and f < better):
                             continue
                         label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
-                        if update_initial_guesses_between_solves:
+                        if is_chained:
                             sol = run(index, label, design)
                         else:
                             warm_start_duals = self._warm_start_duals
@@ -3162,7 +3175,7 @@ class Opti:
                         sols[index], scores[index], resolved[index] = sol, score, other
                         versions[index] += 1
                         is_changed = True
-        if resolved and not update_initial_guesses_between_solves:
+        if resolved and not is_chained:
             self.set_initial(cast(Unsolved, self.x), initial_x)
         if last_index is not None:  # The initial guess is the last solution, as after each solve
             warm_start_duals = self._warm_start_duals
@@ -3174,30 +3187,9 @@ class Opti:
                 "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
             )
 
-        if return_callable:
-
-            def get_vals(x: Unsolved) -> np.ndarray:
-                values = [None if sol is None else sol.value(x) for sol in sols.flat]
-
-                if not (_is_unknown(x) or isinstance(x, (int, float, np.ndarray))):
-                    # Another type of object, such as an airplane
-                    result = np.full(sols.shape, np.nan, dtype=object)
-                    for index, value in zip(np.ndindex(sols.shape), values):
-                        if value is not None:
-                            result[index] = value
-                    return result
-
-                solved = [value for value in values if value is not None]
-                shape = np.shape(solved[0] if solved else self.initial()(x))
-                return np.array(
-                    [np.full(shape, np.nan) if v is None else v for v in values],
-                    dtype=float,
-                ).reshape(sols.shape + shape)
-
-            return get_vals
-
-        else:
-            return sols
+        result = sols.view(SweepResult)
+        result.opti = self
+        return result
 
     def solve_multistart(
         self,
@@ -3210,6 +3202,7 @@ class Opti:
         processes: int = 1,
         within_bounds: bool = False,
         build: Callable[[], "Opti"] | None = None,
+        **solve_options: Unpack[_MultistartSolveOptions],
     ) -> "MultistartResult":
         """
         Solve the optimization problem from several initial guesses, and return the distinct local optima.
@@ -3245,9 +3238,8 @@ class Opti:
         verbose : bool
             If True, prints the result (see below).
         solve_kwargs : dict | None
-            A dictionary of keyword arguments to pass through to each underlying
-            `Opti.solve()` call. (Defaults to `dict(verbose=False, max_iter=200)`; any
-            options you provide are merged on top of these.)
+            The old way to give the keywords of each solve, as a dictionary. It still works, with a
+            `DeprecationWarning`.
         starts : Sequence[OptiSol | str | Path | dict[Unsolved | str, Vectorizable] | pandas.Series]
             Starts of your own, solved after your initial guess and before the generated ones,
             such as the optima of other studies of the same problem. Each is a solution of this
@@ -3269,15 +3261,21 @@ class Opti:
         build : Callable[[], Opti] | None
             For `processes`: a function that builds this problem and returns its `Opti`, which each
             process calls once. Then the processes start anew (`spawn`), on any system. It, and
-            `solve_kwargs`, must be picklable: a function of a module, not a lambda or a function
+            the keywords of the solves, must be picklable: a function of a module, not a lambda or a function
             in a function. It must build the same problem, with the same variables, constraints and
             parameters in the same order; the values of the parameters come from its `Opti`.
+        **solve_options
+            The keywords of `Opti.solve()` for each solve, such as `max_iter=500`, but `verbose`,
+            which is this method's own, and `warm_start`. By default, each solve is quiet, and stops
+            after 200 iterations.
 
         Returns
         -------
         MultistartResult
             The distinct local optima, as a list of their solutions, with the best one first.
             Solves that fail are left out; if all of them fail, this raises a RuntimeError.
+            Called with an expression `x`, as in `optima(x)`, it gives the value of `x` at each
+            optimum, along the first axis.
             Its attribute `runs` has, for each start in order, a dictionary of its "start" ("initial
             guess", "given 1", ... or "Sobol' 1", ...), the solver's "status", "success", the
             "objective" (as you gave it to `minimize()` or `maximize()`), the largest "violation" of
@@ -3309,6 +3307,7 @@ class Opti:
         >>> sols = opti.solve_multistart(spread=3)
         >>> sols[0](x)  # -2.03, the best optimum
         >>> sols[1](x)  # 1.97, another local optimum
+        >>> sols(x)  # x at each optimum: -2.03 and 1.97
         >>> print(sols)  # Each start, and how many reached each optimum
         >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]])  # Starts of your own, too
 
@@ -3317,7 +3316,7 @@ class Opti:
         """
         from scipy.stats import qmc
 
-        solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
+        solve_kwargs = _solve_kwargs(solve_kwargs, dict(solve_options))
         if n_starts < 0 or n_starts + len(starts) == 0:
             raise ValueError("`n_starts` is the number of generated starts, at least 0, and there must be some start.")
         if processes < 1:
@@ -5240,6 +5239,47 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
+def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> np.ndarray:
+    """The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed."""
+    values = [None if sol is None else sol.value(x) for sol in sols.flat]
+
+    if not (_is_unknown(x) or isinstance(x, (int, float, np.ndarray))):
+        # Another type of object, such as an airplane
+        result = np.full(sols.shape, np.nan, dtype=object)
+        for index, value in zip(np.ndindex(sols.shape), values):
+            if value is not None:
+                result[index] = value
+        return result
+
+    solved = [value for value in values if value is not None]
+    shape = np.shape(solved[0]) if solved else np.shape(opti.initial()(x)) if opti is not None else ()
+    return np.array(
+        [np.full(shape, np.nan) if v is None else v for v in values],
+        dtype=float,
+    ).reshape(sols.shape + shape)
+
+
+class SweepResult(_onp.ndarray):
+    """
+    What `Opti.solve_sweep()` returns: a NumPy object-array of the solutions of its runs, of the shape of the parameters'
+    values, with None where a run failed. `sweep[i]` is the solution of run `i`, and `sweep(x)` is the value of `x` in
+    each run, with NaN where a run failed.
+    """
+
+    opti: "Opti | None" = None
+
+    def __array_finalize__(self, obj: Any) -> None:
+        self.opti = getattr(obj, "opti", None)  # Also in a part, such as `sweep[1:]`
+
+    def __call__(self, x: Any) -> np.ndarray:
+        """
+        The value of `x` in each run, with NaN where a run failed. If `x` is a vector, its elements are along the last
+        axis. If `x` is another object, such as an `Airplane`, this is an array of solved objects, with NaN where a run
+        failed.
+        """
+        return _values_across(self, x, self.opti)
+
+
 class MultistartResult(list):
     """
     What `Opti.solve_multistart()` found: the distinct local optima, as a list of their solutions, the best one first; and
@@ -5251,6 +5291,13 @@ class MultistartResult(list):
         super().__init__(optima)
         self.runs = runs
         self.counts = counts
+
+    def __call__(self, x: Any) -> np.ndarray:
+        """The value of `x` at each optimum, the best one first. If `x` is a vector, its elements are along the last axis."""
+        sols = _onp.empty(len(self), dtype=object)
+        for i, sol in enumerate(self):
+            sols[i] = sol
+        return _values_across(sols, x, self[0].opti)
 
     def __str__(self) -> str:
         converged = [run for run in self.runs if run["success"]]
@@ -5579,17 +5626,17 @@ class OptiSol:
     @property
     def success(self) -> bool:
         """Whether the solve converged: `True` also for the status "Solved_To_Acceptable_Level"."""
-        return bool(self.success)
+        return bool(self.stats()["success"])
 
     @property
     def status(self) -> str:
         """How the solve ended, in the solver's words, such as "Solve_Succeeded" or "Maximum_Iterations_Exceeded"."""
-        return self.status
+        return self.stats()["return_status"]
 
     @property
     def iterations(self) -> int:
         """How many iterations the solve took."""
-        return int(self.iterations)
+        return int(self.stats()["iter_count"])
 
     @property
     def objective(self) -> Any:

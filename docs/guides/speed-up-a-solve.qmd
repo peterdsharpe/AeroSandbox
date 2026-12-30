@@ -216,7 +216,6 @@ limits = np.array([0.05, 0.10, 0.15, 0.20])
 solutions = opti.solve_sweep(
     {slope_limit: limits},
     verbose=False,
-    return_callable=True,
 )
 for limit, altitudes in zip(limits, solutions(altitude)):
     print(f"Slope limit {limit:.0%}: mean altitude {np.mean(altitudes):.0f} m")

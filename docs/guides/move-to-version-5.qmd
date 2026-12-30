@@ -318,6 +318,9 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
 | `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
+| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
+| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)` |
+| `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
 
 : {tbl-colwidths="[50,50]"}
 

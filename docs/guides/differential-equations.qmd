@@ -127,7 +127,7 @@ Since `a` is a parameter, you can solve again for other flows without building t
 
 ```{python}
 exponents = np.array([-0.09, 0, 0.3, 2])
-sweep = opti.solve_sweep({a: exponents}, verbose=False, return_callable=True)
+sweep = opti.solve_sweep({a: exponents}, verbose=False)
 profiles = sweep(U)  # One row per exponent
 ```
 

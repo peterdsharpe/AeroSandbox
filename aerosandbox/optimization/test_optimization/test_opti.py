@@ -630,7 +630,7 @@ def test_constraints_on_parameters_are_checked_when_solving():
 
     # They are infeasible points of a sweep.
     get_values = opti.solve_sweep(
-        {p: np.array([3, 1, 2]), frozen: 1}, verbose=False, return_callable=True
+        {p: np.array([3, 1, 2]), frozen: 1}, verbose=False
     )
     assert get_values(x) == pytest.approx([np.nan, 1, 2], nan_ok=True)
 
@@ -646,7 +646,7 @@ def test_violated_constraints_on_parameters_in_other_methods():
         with pytest.raises(RuntimeError, match="p <= 2"):
             method()
     (sol,) = opti.solve_multistart(
-        n_starts=2, verbose=False, solve_kwargs={"parameter_mapping": {p: 2}}
+        n_starts=2, verbose=False, parameter_mapping={p: 2}
     )
     assert sol(x) == pytest.approx(2)
 
@@ -845,7 +845,7 @@ def test_failed_solves():
             old_sol = opti.solve(verbose=False, behavior_on_failure=old)  # ty: ignore[invalid-argument-type]
         assert caught[0].filename == __file__  # At the line that gives it
         with pytest.warns(UserWarning, match="Optimization failed"):
-            new_sol = opti.solve(verbose=False, on_failure=new)
+            new_sol = opti.solve(verbose=False, on_failure=new)  # ty: ignore[invalid-argument-type]
         assert not old_sol.success and old_sol(x) == new_sol(x)
     with pytest.raises(TypeError, match="old name"):
         opti.solve(verbose=False, on_failure="last", behavior_on_failure="return_last")
@@ -1391,9 +1391,9 @@ def test_checkpoints(tmp_path):
         assert onp.array_equal(old_way.initial()(old_way.x), new_way.initial()(new_way.x))
         assert onp.array_equal(old_way.initial()(old_way.lam_g), new_way.initial()(new_way.lam_g))
     with pytest.raises(TypeError, match="alone"):
-        other.set_initial(sol, 1.0)  # ty: ignore[no-matching-overload]
+        other.set_initial(sol, 1.0)
     with pytest.raises(TypeError, match="needs a value"):
-        other.set_initial(other.x)  # ty: ignore[no-matching-overload]
+        other.set_initial(other.x)
 
     ### A failed solve saves where it stopped
     failing, *_ = make_problem()
@@ -1631,7 +1631,7 @@ def test_solve_sweep(capsys):
     assert ["Failed" in line for line in lines[1:]] == [False, True, False] * 2
     assert ["Solved" in line for line in lines[1:]] == [True, False, True] * 2
 
-    get_values = opti.solve_sweep(values, verbose=False, return_callable=True)
+    get_values = opti.solve_sweep(values, verbose=False)
     assert get_values(q * x**2) == pytest.approx(
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
@@ -1639,7 +1639,7 @@ def test_solve_sweep(capsys):
 
 
 def test_solve_sweep_with_options():
-    """`solve_kwargs` go to each solve, and each solve can start from the last one."""
+    """The keywords of `solve()` go to each solve, and each solve can start from the last one."""
     opti = asb.Opti()
     x = opti.variable(init_guess=30)
     p = opti.parameter(1)
@@ -1651,9 +1651,31 @@ def test_solve_sweep_with_options():
 
     n = count_iterations(garbage_collect_between_runs=True)
     assert min(n) > 5
-    assert count_iterations(solve_kwargs={"max_iter": 2}) == [None] * 3
-    n_continued = count_iterations(update_initial_guesses_between_solves=True)
+    assert count_iterations(max_iter=2) == [None] * 3
+    n_continued = count_iterations(warm_start=True)
     assert n_continued[0] == n[0] and n_continued[2] < n[2]
+
+    # The old spellings still work, and warn
+    for old, new, message in [
+        (dict(solve_kwargs={"max_iter": 2}), dict(max_iter=2), r"the keywords of `solve\(\)` themselves"),
+        (dict(update_initial_guesses_between_solves=True), dict(warm_start=True), "`warm_start=True`"),
+    ]:
+        opti.set_initial(x, 30)  # (A sweep with warm starts leaves its last solution as the initial guess.)
+        expected = count_iterations(**new)
+        opti.set_initial(x, 30)
+        with pytest.warns(DeprecationWarning, match=f"is now {message}") as caught:
+            assert count_iterations(**old) == expected
+        assert caught[0].filename == __file__
+    with pytest.warns(DeprecationWarning, match="can be called") as caught:
+        sweep = opti.solve_sweep({p: [1, 2]}, verbose=False, return_callable=True)
+    assert caught[0].filename == __file__ and sweep(x) == pytest.approx([1, 2], rel=1e-3)
+    # Both ways at once are an error
+    with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
+        count_iterations(max_iter=2, solve_kwargs={"max_iter": 3})
+    with pytest.raises(TypeError, match="old name"):
+        count_iterations(warm_start=True, update_initial_guesses_between_solves=True)
+    with pytest.raises(TypeError, match="both directly and in `solve_kwargs`"), pytest.warns(DeprecationWarning):
+        count_iterations(warm_start=True, solve_kwargs={"warm_start": None})
 
 
 def test_solve_sweep_continues_with_the_duals():
@@ -1664,11 +1686,11 @@ def test_solve_sweep_continues_with_the_duals():
     opti.subject_to([np.sum(x) >= p, x >= 0.1 * p, x[0] <= 2 * x[1]])
     opti.minimize(np.sum(x**2 * np.arange(1, 6)))
     values = np.linspace(1, 2, 8)
-    sols = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
+    sols = opti.solve_sweep({p: values}, verbose=False, warm_start=True)
     warm = [sol.iterations for sol in sols]
     assert opti.initial()(x) == pytest.approx(sols[-1](x), abs=1e-12)  # Afterwards, the last solution, as in 4.x
     # A warm start of one's own goes to each run
-    given = opti.solve_sweep({p: values}, verbose=False, solve_kwargs={"warm_start": sols[0]})
+    given = opti.solve_sweep({p: values}, verbose=False, warm_start=sols[0])
     assert [sol(opti.f) for sol in given] == pytest.approx([sol(opti.f) for sol in sols], rel=1e-7)
 
     primal = []  # From the variables alone, as before
@@ -1763,7 +1785,7 @@ def test_solve_sweep_of_a_vector():
     opti.subject_to([x[0] >= p, x[1] == 2 * p, x <= 5])
     opti.minimize(np.sum(x**2))
     get_values = opti.solve_sweep(
-        {p: np.array([[7, 1, 2]])}, verbose=False, return_callable=True
+        {p: np.array([[7, 1, 2]])}, verbose=False
     )
     assert get_values(x) == pytest.approx(
         np.array([[[np.nan, np.nan], [1, 2], [2, 4]]]), nan_ok=True, abs=1e-3
@@ -1779,7 +1801,7 @@ def test_solve_sweep_of_an_object():
     opti.subject_to([x >= p, x <= 5])
     opti.minimize(x**2)
     get_values = opti.solve_sweep(
-        {p: np.array([7, 1, 2])}, verbose=False, return_callable=True
+        {p: np.array([7, 1, 2])}, verbose=False
     )
     failed, first, second = get_values(asb.OperatingPoint(velocity=x))
     assert np.isnan(failed)
@@ -1801,7 +1823,7 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
         opti.solve_sweep(
             {p: np.array([1, 2])},
             verbose=verbose,
-            solve_kwargs={"options": {"ipopt.nonsense": 1}},
+            options={"ipopt.nonsense": 1},
         )
 
 
@@ -1824,7 +1846,7 @@ def test_ctrl_c_stops_a_sweep(where):
         is_solving.append(True)
     opti.minimize(f)
     # Else IPOPT stops at an "acceptable" point after 28 iterations, or at the sweep's 200, before the timer with smf-solver.
-    options = {
+    options: dict = {
         "on_failure": "last",
         "tolerance": 1e-300,
         "max_iter": 10_000,
@@ -1839,7 +1861,7 @@ def test_ctrl_c_stops_a_sweep(where):
     handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         with pytest.raises(KeyboardInterrupt):
-            opti.solve_sweep({p: np.ones(3)}, verbose=False, solve_kwargs=options)
+            opti.solve_sweep({p: np.ones(3)}, verbose=False, **options)
     finally:
         timer.cancel()
         signal.signal(signal.SIGINT, handler)

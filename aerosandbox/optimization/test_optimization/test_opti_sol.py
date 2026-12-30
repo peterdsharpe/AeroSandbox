@@ -40,16 +40,17 @@ def test_values(solved):
 def test_outcome_of_a_solve_as_attributes():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
-    opti.maximize(3 - (x - 2) ** 2)
+    opti.maximize(3 - (x - 2) ** 4)
     sol = opti.solve(verbose=False)
     stats = sol.stats()  # Still with all keys
     assert (sol.success, sol.status, sol.iterations) == (stats["success"], stats["return_status"], stats["iter_count"])
     assert sol.success is True and sol.status == "Solve_Succeeded" and type(sol.iterations) is int
-    assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 2)  # As given to maximize()
+    assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 4)  # As given to maximize()
+    opti.set_initial(x, 1)
     with pytest.warns(UserWarning, match="Optimization failed"):
         failed = opti.solve(max_iter=1, on_failure="last", verbose=False)
     assert (failed.success, failed.status, failed.iterations) == (False, "Maximum_Iterations_Exceeded", 1)
-    assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 2))  # Also where the solve stopped
+    assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
     with pytest.raises(RuntimeError, match="did not run yet"):
         opti.initial().success
 

@@ -310,8 +310,7 @@ ranges = np.linspace(3000e3, 250e3, 111)  # m, every 25 km
 opti.set_initial(sol)
 sweep = opti.solve_sweep(
     {mission_range: ranges},
-    update_initial_guesses_between_solves=True,
-    return_callable=True,
+    warm_start=True,
     verbose=False,
 )
 
