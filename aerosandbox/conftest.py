@@ -48,3 +48,33 @@ def jax_with_double_precision():
     jax.config.update("jax_enable_x64", True)
     yield jax
     jax.config.update("jax_enable_x64", before)
+
+
+@pytest.fixture(params=["numpy", "Opti", "torch", "jax"])
+def in_library(request):
+    """
+    A function `in_library(f, x)` that returns `f(x)` for a NumPy array `x`, computed in one library, in double
+    precision, as a NumPy array. In an `Opti`, `x` is a parameter, and the problem is solved if `f` adds unknowns, as an
+    implicit analysis does. JAX runs `jax.jit(f)`.
+    """
+    import numpy as onp
+
+    library = request.param
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        return lambda f, x: f(torch.tensor(x, dtype=torch.float64)).detach().numpy()
+    if library == "jax":
+        jax = request.getfixturevalue("jax_with_double_precision")
+        return lambda f, x: onp.asarray(jax.jit(f)(jax.numpy.asarray(x)))
+    if library == "Opti":
+        import aerosandbox as asb
+
+        def in_opti(f, x):
+            opti = asb.Opti()
+            y = f(opti.parameter(x))
+            return onp.asarray(
+                opti.solve(verbose=False)(y) if opti.nx > 0 else opti.value(y), float
+            )
+
+        return in_opti
+    return lambda f, x: onp.asarray(f(onp.asarray(x, float)), float)
