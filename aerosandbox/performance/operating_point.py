@@ -592,9 +592,11 @@ class OperatingPoint(AeroSandboxObject):
 
         Its shape is that of the batch of operating points, and then 3.
         """
-        return self.compute_freestream_direction_geometry_axes() * np.expand_dims(
-            self.velocity, -1
-        )
+        direction = self.compute_freestream_direction_geometry_axes()
+        speed = np.expand_dims(self.velocity, -1)
+        # The direction with the speed's rank: a vector of 3 would multiply a column of 3 speeds as an ambiguous pair, which
+        # arrays of an optimization refuse
+        return np.reshape(direction, (1,) * (np.ndim(speed) - np.ndim(direction)) + np.shape(direction)) * speed
 
     def compute_rotation_velocity_geometry_axes(self, points):
         """
@@ -612,7 +614,10 @@ class OperatingPoint(AeroSandboxObject):
         """
         # Signs convert from body axes to geometry axes
         a = [np.expand_dims(x, -1) for x in (-self.p, self.q, -self.r)]
-        b = [points[:, i] for i in range(3)]
+        # A row of the points for a batch of rates: a vector would multiply a column of as many rates as an ambiguous pair,
+        # which arrays of an optimization refuse
+        ndim = max(np.ndim(x) for x in (self.p, self.q, self.r))
+        b = [np.reshape(points[:, i], (1,) * ndim + (-1,)) for i in range(3)]
 
         rotation_velocity_geometry_axes = np.stack(
             np.broadcast_arrays(

@@ -223,7 +223,9 @@ class PropellerSlipstream(AeroSandboxObject):
         # polynomials of a degree that Gauss's rule of n_terms + 4 points integrates exactly
         hub = np.reshape(hub_radius / tip_radius, (1,)) ** 2
         ends = np.concatenate([(1 - np.concatenate([hub, at_stations])) ** 0.5, np.zeros(1)])
-        nodes, node_weights = onp.polynomial.legendre.leggauss(n_terms + 4)
+        # The nodes a row: a vector would go with a column of as many parts as an ambiguous pair, which arrays of an
+        # optimization refuse
+        nodes, node_weights = (onp.reshape(v, (1, -1)) for v in onp.polynomial.legendre.leggauss(n_terms + 4))
         outer, inner = np.reshape(ends[:-1], (-1, 1)), np.reshape(ends[1:], (-1, 1))
         t = (outer + inner) / 2 + (outer - inner) / 2 * nodes
         x = 1 - t**2
@@ -278,6 +280,9 @@ class PropellerSlipstream(AeroSandboxObject):
 
         ##### Each point, relative to the slipstream's axis
         vectors = _as_points(points) - np.array(propeller.xyz_c)
+        # The xyz vectors as rows of the points' rank: a vector of 3 would multiply a column of 3 points as an ambiguous
+        # pair, which arrays of an optimization refuse
+        axis, skew = (np.reshape(v, (1,) * (np.ndim(vectors) - 1) + (3,)) for v in (axis, skew))
         z = np.sum(vectors * axis, axis=-1)[..., None]
         offsets = vectors - z * axis - z * skew  # From the skewed axis, in the disk's plane
         r2 = np.sum(offsets**2, axis=-1)[..., None]

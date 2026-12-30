@@ -455,6 +455,28 @@ def test_batch_axes_lead():
         make_airplane(tilt=tilts, cases="1").fuselages[0].area_wetted()
 
 
+def test_batch_of_spans_as_long_as_the_sections_in_opti():
+    """
+    In an `Opti`, a batch of 3 spans `On` a wing of 3 sections places the pod as numbers do: a column of the spans and a
+    vector of the sections' starts would be an ambiguous pair, which arrays of an optimization refuse.
+    """
+    spans = onp.array([0.2, 0.5, 0.9])
+
+    def pod_on(span):
+        pod = nacelle(frame=Frame(on=On(span=span, chord=0.25)))
+        main = W(
+            name="main",
+            xsecs=[X([0.1 * i, 1.0 * i, 0.05 * i], 1 - 0.1 * i, airfoil=N12) for i in range(4)],
+            parts=[pod],
+        )
+        return asb.Airplane(wings=[main]).fuselages[0].xsecs[0].xyz_c
+
+    opti = asb.Opti()
+    batch = pod_on(opti.parameter(spans))
+    assert onp.shape(batch) == (3, 3)
+    assert opti.value(batch) == pytest.approx(pod_on(spans), abs=1e-12)
+
+
 def test_children_follow_the_mirror_image():
     """A child of a symmetric wing has a mirror image, unless it says `symmetric=False` (a pod on the center line)."""
 
