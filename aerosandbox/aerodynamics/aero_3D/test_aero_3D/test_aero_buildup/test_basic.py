@@ -395,6 +395,57 @@ def test_joined_wing_whose_roots_both_lie_off_the_plane_is_finite_where_its_chai
             assert min(ends) - 0.01 < float(values["Cm"]) < max(ends) + 0.01, y
 
 
+@pytest.mark.parametrize("library", ["Opti", "torch", "jax.jit"])
+def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(library, request):
+    """
+    The joined wing above, in both bands of its chain's orientation: the same values in every library, and exact,
+    finite derivatives. The orientation's states are blended also where its weight has no value (`jax.jit`); with the
+    weight in the equations there, `jax.jit` gave NaN at 0.4825 where NumPy gave numbers.
+    """
+    import numpy as onp
+
+    af = asb.Airfoil("naca0010")
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+
+    def results(y_rear):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=p, chord=1.0, airfoil=af) for p in points])
+            for points in ([[0, 0.5, 0], [0, 4, 0]], [[1.5, y_rear, 1.0], [0, 4, 0]])
+        ]
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3),
+        ).run()
+        return np.stack([np.reshape(aero[key], ()) for key in keys])
+
+    if library == "jax.jit":
+        jax = request.getfixturevalue("jax_with_double_precision")
+        both = jax.jit(lambda y: jax.jvp(results, (y,), (jax.numpy.ones(()),)))  # One compilation for both points
+        of = lambda y: [onp.asarray(x) for x in both(jax.numpy.asarray(y))]
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        of = lambda y: [
+            x.detach().numpy() for x in torch.func.jvp(results, (torch.tensor(y, dtype=torch.float64),), (torch.tensor(1.0, dtype=torch.float64),))
+        ]
+    else:
+        from aerosandbox.numpy._dispatch import jacobian_of
+
+        def of(y):
+            opti = asb.Opti()
+            x = opti.variable(init_guess=y)
+            sol = opti.initial()
+            return [onp.ravel(onp.asarray(sol(z), dtype=float)) for z in (results(x), jacobian_of(results, x))]
+
+    h = 1e-7
+    for y in (0.4825, 0.5181):
+        expected = onp.asarray(results(y), dtype=float)
+        slope = (onp.asarray(results(y + h), dtype=float) - onp.asarray(results(y - h), dtype=float)) / (2 * h)
+        value, derivative = of(y)
+        assert onp.all(onp.isfinite(value)) and onp.all(onp.isfinite(derivative)), y
+        assert value == pytest.approx(expected, rel=1e-10, abs=1e-12), y
+        assert derivative == pytest.approx(slope, rel=1e-4, abs=1e-6 * onp.max(onp.abs(slope))), y
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [

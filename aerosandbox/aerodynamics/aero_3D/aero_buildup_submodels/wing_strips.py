@@ -651,26 +651,27 @@ class WingStrips:
                 links_partial.append((way, w))
         found = [link for link in found if not _is_zero_here(link[2])]
         into = [[w for _, j, w, reverse, _ in found if j == m and not reverse] for m in range(n)]  # Of each wing's root
-        orientations = []  # Of chains tip to tip whose orientation is partial here: (its key in `force`, its weight)
+        orientations: dict = {}  # Of each pair of wings tip to tip: its ways whose orientation is partial here, by weight
         for i, j, w, reverse, fold in found:
             if reverse and rooted_off[i]:
                 # Tip to tip, where i's root lies off the plane too (a wing on a fuselage's side), the joint is found from
                 # both wings: the chain starts at the root nearer the plane, as `_root_gap` takes a wing's root, by the
                 # junctions' band (`_root_gap_weight`: 0 up to 1% of i's root chord nearer, 1 from 2% on), and only at
                 # roots on no other wing's tip (a wing joined at both ends, as a box's fin, is in no chain: `_add_chains`).
-                # Where that orientation is partial, a state of its own (`pair_states`): the chain's wing of all may be
-                # degenerate (a joined wing folded back to its root), and its aspect ratios blended with the wing's own by
-                # a partial weight gave a negative 3D factor, a NaN of its power 0.2. Without values (`jax.jit()`, a
-                # batch of `vmap`), the weight in the formulas, as there every weight of structure is
+                # Where that orientation is partial, a state of its own (`pair_states`), in every library: the chain's
+                # wing of all may be degenerate (a joined wing folded back to its root), and its aspect ratios blended with
+                # the wing's own by a partial weight gave a negative 3D factor, a NaN of its power 0.2. Both ways of a pair
+                # are one choice: they are never both above 0 (d above 1% of i's root chord, or below -1% of j's), so
+                # without values (`jax.jit()`, a batch of `vmap`) it has three states, neither way or one, not four.
                 d, c = wing_properties[j]["root_gap"] - wing_properties[i]["root_gap"], wing_properties[i]["chords"][0]
                 orientation = _smooth_step((d * np.abs(d) / (0.01 * c) ** 2 - 1) / 3)
                 way = ("orientation", i, j)
                 if way in force:
                     orientation = force[way]
-                elif not (_is_zero_here(orientation) or _is_zero_here(1 - orientation)) and (
-                    np.library_of(orientation) == "unsolved" or not np.is_symbolic(orientation)
-                ):
-                    orientations.append((way, orientation))
+                elif not (_is_zero_here(orientation) or _is_zero_here(1 - orientation)):
+                    orientations.setdefault((min(i, j), max(i, j)), []).append((way, orientation))
+                if _is_zero_here(orientation):  # (Its link is 0, also in a state without values)
+                    continue
                 w = w * orientation
                 for w_root in into[i] + into[j]:
                     w = w * (1 - w_root)
@@ -688,12 +689,12 @@ class WingStrips:
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         # The states (`_states`): of each pair, off or each way on; of several pairs, every combination
         choices = []
-        for ways in partial.values():
+        for ways in [*partial.values(), *orientations.values()]:  # (Of a pair tip to tip: neither way, or one)
             off = 1.0
             for _, w in ways:
                 off = off - w
             choices.append([(off, {way: 0.0 for way, _ in ways})] + [(w, {other: 1.0 if other == way else 0.0 for other, _ in ways}) for way, w in ways])
-        choices += [[(1 - w, {way: 0.0}), (w, {way: 1.0})] for way, w in orientations + links_partial]
+        choices += [[(1 - w, {way: 0.0}), (w, {way: 1.0})] for way, w in links_partial]
         states = [(c, {way: w for of_way in options for way, w in of_way.items()}) for c, options in _states(choices)]
         self.pair_states = states
         # By the values (`_is_zero_here`), as in every library: chains whose segments all have the weight 0 (a box, whose
