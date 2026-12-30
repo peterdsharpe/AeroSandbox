@@ -2539,8 +2539,8 @@ def test_c_wing_of_three_wings_is_the_c_wing_of_one(h):
     fin's root on the main wing's tip, the top part's tip on the fin's. The top part was a group of its own, as the
     fin's root was taken, and the feedback between both groups had a loop gain up to 1.65 at small heights, passing 1
     near h = 0.46: a pole, with CD 2.2 at 0.461 (multi32, fold38). Chained through the fin, the three are one wing of all,
-    as the C-wing drawn as one wing: CL to 2e-6 and CD to 7e-5 of each, the side force and the moments to 2e-5 (CY differs
-    by up to 1.1e-5 and Cl by 1.5e-6, not yet traced: fold38 §4).
+    as the C-wing drawn as one wing (since cwing41, which gives the chain the split panels of the wing of all too, to
+    rounding; before, CY differed by up to 1.1e-5 and Cl by 1.5e-6: fold38 §4).
     """
     op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
     af = asb.Airfoil("naca0010")
@@ -2559,11 +2559,17 @@ def test_c_wing_of_three_wings_is_the_c_wing_of_one(h):
 
 
 @pytest.mark.parametrize(
-    "z, y_root",
-    [(0.0, 0.0), (0.001, 0.0), (0.015, 0.0), (0.0, 0.05), (0.0, 0.5)],
-    ids=["coplanar", "0.1% c apart", "1.5% c apart", "rooted at y 0.05", "rooted at y 0.5"],
+    "z, y_root, inner",
+    [
+        (0.0, 0.0, ()), (0.001, 0.0, ()), (0.015, 0.0, ()), (0.0, 0.05, ()), (0.0, 0.5, ()), (0.0, 0.0, (3.985,)),
+        (0.0, 0.0, tuple(4 * np.sin(np.linspace(0, np.pi / 2, 25))[1:-1])),
+    ],
+    ids=[
+        "coplanar", "0.1% c apart", "1.5% c apart", "rooted at y 0.05", "rooted at y 0.5", "a section 1.5% c from the tips",
+        "25 sine-spaced sections",
+    ],
 )
-def test_tandem_whose_tips_line_up(z, y_root):
+def test_tandem_whose_tips_line_up(z, y_root, inner):
     """
     Two rectangular wings (chord 1, semispan 4), one behind the other a gap of 0.02 to 0.16 chords, in one plane or up to
     1.5% of a chord apart, the rear one's root on the plane or off it: their tips lie within the band in which wings chain
@@ -2573,6 +2579,8 @@ def test_tandem_whose_tips_line_up(z, y_root):
     root on the plane as smooth over the gap as beyond the band (gaps of 0.1 and more, where no version chains them).
     (With the root off the plane, the rear root, an end, lies on the front wing's line in the y-z plane: within the x band
     of `_touching`, the wake takes it as a T, a smooth rise of CL by 5-8% toward a gap of 0.1, which this test leaves.)
+    Also with cross-sections near the tips (`inner`, along the same line): within 4% of a chord of the junction, they
+    once did not count as lying on the other wing's line, and the NaN came back (int41).
     """
     import numpy as onp
 
@@ -2581,7 +2589,7 @@ def test_tandem_whose_tips_line_up(z, y_root):
     keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
 
     def wing(x, z, y_root=0.0):
-        return asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[x, y, z], chord=1, airfoil=af) for y in (y_root, 4)])
+        return asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[x, y, z], chord=1, airfoil=af) for y in (y_root, *inner, 4)])
 
     def run(gap):
         airplane = asb.Airplane(wings=[wing(0, 0), wing(1 + gap, z, y_root)], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
@@ -2600,11 +2608,11 @@ def test_tandem_whose_tips_line_up(z, y_root):
         assert onp.max(onp.abs(fit - values[:, k])) < 0.02 * onp.ptp(values[:, k]), key
 
 
-def _folded(points, split):
-    """A wing of chord 1 through `points` (half span 4), as one symmetric Wing, or as one per part (`split`)."""
+def _folded(points, split, others=()):
+    """A wing of chord 1 through `points` (half span 4), as one symmetric Wing, or as one per part (`split`), and `others`."""
     af = asb.Airfoil("naca0010")
     parts = list(zip(points[:-1], points[1:])) if split else [points]
-    wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=list(q), chord=1, airfoil=af) for q in part]) for part in parts]
+    wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=list(q), chord=1, airfoil=af) for q in part]) for part in parts] + list(others)
     airplane = asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
     return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)).run()
 
@@ -2619,6 +2627,49 @@ def test_c_wing_of_three_wings_has_no_pole():
     for h in (0.44, 0.45, 0.455, 0.46, 0.465, 0.47):
         points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
         assert float(_folded(points, split=True)["CD"]) == pytest.approx(float(_folded(points, split=False)["CD"]), rel=0.1), h
+
+
+@pytest.mark.parametrize(
+    "h, fin", [(1e-6, False), (1e-4, False), (1e-3, False), (0.01, False), (0.015, False), (0.03, False), (0.3, False), (1e-4, True)]
+)
+def test_c_wing_of_three_wings_at_small_heights_is_the_c_wing_of_one(h, fin):
+    """
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole`, its upper part at heights h down to 1e-6 of the chord. Below
+    0.04 the vertical part, shorter than the bands in which ends touch, seemed folded back onto the main part and had
+    both ends on each tip, so no chain joined the three; the upper part's ends were T's on the main part; and the
+    vertical part's narrow panels kept their own equations: NaN at h 1e-6, 1e-5, 0.003 and 0.01, CL -305 and CD 4,368 at
+    1e-4 (cwing41). Chained, with the split panels of the wing of all, the three are the C-wing drawn as one Wing. Also
+    with a tail and a fin standing on it off its vertices (`fin`), a T on the split panels, whose layouts took no wing of
+    all: CL -3.1 and CD 44.5 off at 1e-4 (int41).
+    """
+    points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
+    af = asb.Airfoil("naca0010")
+    others = [
+        asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[4, 0, 0.3], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[4.2, 1.2, 0.3], chord=0.3, airfoil=af)]),
+        asb.Wing(xsecs=[asb.WingXSec(xyz_le=[4.05, 0.37, 0.3], chord=0.45, airfoil=af), asb.WingXSec(xyz_le=[4.35, 0.37, 1.2], chord=0.3, airfoil=af)]),
+    ] if fin else []
+    one, parts = _folded(points, split=False, others=others), _folded(points, split=True, others=others)
+    for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(parts[k]) == pytest.approx(float(one[k]), rel=1e-9, abs=1e-12), k
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault: a C-wing whose upper part lies 1e-4 to 2e-3 of its chord over its main part has poles in CD at "
+    "several heights (narrow: CD above 1 within about 1e-6 of a chord of each, 7.5e9 at 1.79782974e-3, against 0.012 "
+    "beside them), drawn as one Wing or as three (cwing41, int41: in the band where narrow panels of the split layout "
+    "blend their own equations with their neighbours' interpolation)",
+)
+def test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles():
+    """
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing, at heights of its upper part 1.79e-3 to
+    1.81e-3 of the chord: CD within 1% of that at 1.7e-3.
+    """
+    CD = lambda h: float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)["CD"])
+    reference = CD(1.7e-3)
+    for h in (1.7980e-3, 1.7989e-3, 1.8030e-3):
+        assert CD(h) == pytest.approx(reference, rel=0.01), h
 
 
 _BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(

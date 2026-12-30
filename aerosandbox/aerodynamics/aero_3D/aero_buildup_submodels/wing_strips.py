@@ -620,10 +620,17 @@ class WingStrips:
                 qc_i, qc_j = wing_properties[i]["quarter_chords"], pj["quarter_chords"]
                 folds = [_junction_fold(qc_i[-2], qc_i[-1], q) for q in (qc_j[1], qc_j[-2])]
                 end_j = pj["quarter_chords"][-1]
-                for at_root, touch, fold in (
-                    (True, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), folds[0]),
-                    (False, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), folds[1]),
-                ):
+                on_root = gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips")
+                on_tip = _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips")
+                if not (_is_zero_here(on_root) or _is_zero_here(on_tip)):
+                    # Both ends of j on i's tip (j shorter than the band, as a C-wing's vertical part at a small height):
+                    # j joins at the end nearer i's tip, by the halves' shares of the squared distances (above), so that
+                    # an end on it exactly takes all of it (cwing41: else j was reached at both ends, in no chain)
+                    d_root, d_tip = (np.sum((q - qc_i[-1]) ** 2) for q in (qc_j[0], end_j))
+                    tiny = 1e-30 * (c**2 + pj["chords"][-1] ** 2)
+                    share = (d_tip + tiny) / (d_root + d_tip + 2 * tiny)
+                    on_root, on_tip = on_root * (1 - on_tip * (1 - share)), on_tip * (1 - on_root * share)
+                for at_root, touch, fold in ((True, on_root, folds[0]), (False, on_tip, folds[1])):
                     found.append((i, j, _unless_folded_back(touch, wing_properties[i], pj, at_root), not at_root, fold))
         for i, j in tips_meet:  # j's tip on i's tip, both roots on the plane: the loop closes at both roots
             from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
@@ -1104,20 +1111,29 @@ def _tolerance(chords: Array) -> Scalar:
     return ends + pointed * 0.01 * np.mean(chords)
 
 
-def _on_trace(points: list, width: Scalar, line: Array) -> Scalar:
+def _on_trace(points: list, width: Scalar, line: Array, junction_first: bool) -> Scalar:
     """
-    How far all these points lie on a wing's quarter-chord line (its points, n x 3) in the y-z plane, whatever x: of each,
-    1 within `width` of the line, 0 beyond twice it, and C-infinity between (`_touching`'s step in
-    the y-z plane, from the squared distance to each segment, which is C1); over the line's segments by their union, as
-    `_touching`; over the points by their product.
+    How far all these points lie on a wing's quarter-chord line (its points, n x 3) in the y-z plane, whatever x, other
+    than all at its end where the junction is (its first point, or with `junction_first` False its last): of each, 1
+    within `width` of the line, 0 beyond twice it, and C-infinity between (`_touching`'s step in the y-z plane, from the
+    squared distance to each segment, which is C1); over the line's segments by their union, as `_touching`; over the
+    points by their product; less the product over the points of the same step of the distance to that end, which is
+    part of the line, so that the result is >= 0. Where the nearest point of the line to each point is that end (a part
+    shorter than the band, as a C-wing's vertical part at a small height), it is exactly 0: the end's term is its
+    segment's own, clipped there (cwing41). Where any point lies beyond twice `width` of that end, it is the product
+    alone, exactly: a point near the end that lies along the line (a cross-section near a tandem's tips) still counts
+    as on it (int41; referee36 B1).
     """
     a, d = line[:-1], line[1:] - line[:-1]
-    weight = 1.0
+    end, at = (0, 0.0) if junction_first else (-1, 1.0)
+    on, at_end = 1.0, 1.0
     for p in points:
         t = np.clip(((p[1] - a[:, 1]) * d[:, 1] + (p[2] - a[:, 2]) * d[:, 2]) / (d[:, 1] ** 2 + d[:, 2] ** 2 + 1e-30), 0, 1)
         yz2 = (p[1] - a[:, 1] - t * d[:, 1]) ** 2 + (p[2] - a[:, 2] - t * d[:, 2]) ** 2
-        weight = weight * (1 - np.prod(1 - _smooth_step((4 - yz2 / width**2) / 3)))
-    return weight
+        yz2_end = (p[1] - a[end, 1] - at * d[end, 1]) ** 2 + (p[2] - a[end, 2] - at * d[end, 2]) ** 2
+        off = 1 - _smooth_step((4 - np.concatenate([yz2, np.reshape(yz2_end, (1,))]) / width**2) / 3)  # (In one call)
+        on, at_end = on * (1 - np.prod(off[:-1])), at_end * (1 - off[-1])
+    return on - at_end
 
 
 def _folded_back(p_i: dict, p_j: dict, j_at_root: bool) -> Scalar:
@@ -1132,8 +1148,8 @@ def _folded_back(p_i: dict, p_j: dict, j_at_root: bool) -> Scalar:
     qc_i, qc_j = p_i["quarter_chords"], p_j["quarter_chords"]
     rest_i = [qc_i[k] for k in range(len(qc_i) - 1)]
     rest_j = [qc_j[k] for k in (range(1, len(qc_j)) if j_at_root else range(len(qc_j) - 1))]
-    on_i = _on_trace(rest_j, 2 * _tolerance(p_j["chords"]), qc_i)
-    on_j = _on_trace(rest_i, 2 * _tolerance(p_i["chords"]), qc_j)
+    on_i = _on_trace(rest_j, 2 * _tolerance(p_j["chords"]), qc_i, junction_first=False)
+    on_j = _on_trace(rest_i, 2 * _tolerance(p_i["chords"]), qc_j, junction_first=j_at_root)
     return 1 - (1 - on_i) * (1 - on_j)
 
 
