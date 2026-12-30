@@ -13,6 +13,7 @@ from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.geometry.parts import (
     Volume,
+    Group,
     _PlacedParts,
     _is_as_given,
     _is_flat,
@@ -1480,7 +1481,7 @@ class Airplane(AeroSandboxObject):
             )
         return deflected_airplane
 
-    def find(self, name: str) -> AeroSandboxObject:
+    def find(self, name: str) -> "Wing | Fuselage | Propulsor | Volume | Group":
         """
         Return the part of the airplane that has this name, from the whole tree of parts, children included.
 
@@ -1508,7 +1509,9 @@ class Airplane(AeroSandboxObject):
             )
         return parts[names.index(name)]
 
-    def replace(self, name: str, part: AeroSandboxObject) -> "Airplane":
+    def replace(
+        self, name: str, part: "Wing | Fuselage | Propulsor | Volume | Group"
+    ) -> "Airplane":
         """
         Return a copy of the airplane in which a copy of `part` takes the place of the part of this name (see `find()`).
 
@@ -1530,8 +1533,10 @@ class Airplane(AeroSandboxObject):
         Returns
         -------
         Airplane
-            A copy of the airplane with the new part. On an airplane that an analysis has, its parts as given are the
-            parts in airplane axes, which can change.
+            A copy of the airplane with the new part. On an airplane that an analysis has (`analysis.airplane`), whose
+            parts are placed in airplane axes without children, only the part of that name goes, and the parts that hung
+            from it stay, as parts of their own. The copy is not placed: its parts are copies that can change, in
+            airplane axes, and an analysis places them again.
 
         Examples
         --------
@@ -1549,9 +1554,8 @@ class Airplane(AeroSandboxObject):
             new.frame = getattr(old, "frame", None)
         for holder in (airplane, *_walk(airplane.parts)):
             siblings = getattr(holder, "parts", ())
-            for i, sibling in enumerate(siblings):
-                if sibling is old:
-                    siblings[i] = new
+            if any(sibling is old for sibling in siblings):  # A new list: `parts` may be a tuple
+                holder.parts = [new if sibling is old else sibling for sibling in siblings]
         return airplane
 
     def generate_cadquery_geometry(

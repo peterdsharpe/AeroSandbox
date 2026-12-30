@@ -635,6 +635,13 @@ def test_replace_swaps_a_subtree_in_a_copy():
     # Without a frame of its own, it sits where the old part sat
     root = lambda a, name: by_name(a.wings, name)[0].xsecs[0].xyz_le
     assert root(new, "bare pylon") == pytest.approx(root(airplane, "pylon"), abs=1e-12)
+    # A part's children may be a tuple
+    tupled = make_airplane()
+    tupled.parts[0].parts = tuple(tupled.parts[0].parts)
+    assert root(tupled.replace("pylon", bare), "bare pylon") == pytest.approx(
+        root(airplane, "pylon"), abs=1e-12
+    )
+    assert isinstance(tupled.parts[0].parts, tuple)
     # With one, it keeps it: a winglet at half the span
     winglet = W(
         name="mid",
@@ -656,6 +663,13 @@ def test_replace_swaps_a_subtree_in_a_copy():
     assert len(swapped.wings) == len(given.wings)
     with pytest.raises(AttributeError, match="Cannot set"):
         given.find("fin").name = "other"
+    # There, the parts that hung from the old part are parts of their own, and stay;
+    # the copy is not placed, so its parts can change
+    kept = given.replace("pylon", bare)
+    names_of = lambda a: [part.name for part in a.parts]
+    assert names_of(kept).count("nacelle") == names_of(given).count("nacelle") == 4
+    assert "bare pylon" in names_of(kept) and "pylon" not in names_of(kept)
+    kept.find("fin").name = "other"
 
 
 ##### Derivatives and optimization
