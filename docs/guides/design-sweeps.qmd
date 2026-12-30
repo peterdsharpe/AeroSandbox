@@ -225,6 +225,7 @@ The elements of a vector variable move together, so the initial guess of a traje
 ## Related pages
 
 - [Sensitivities](sensitivities.qmd): the effect of small changes, without a further solve.
+- [Design studies](design-studies.qmd): trades, configurations, records of runs, and starts from other designs, in one study.
 - [Speed up a slow optimization](speed-up-a-solve.qmd): when the sweep takes too long.
 - [When a solve fails](when-a-solve-fails.qmd): how to find out why a point of a sweep has no solution.
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): sweeps of a complete airplane design.

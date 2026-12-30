@@ -1,0 +1,296 @@
+---
+title: "Design studies: ask many questions of one model"
+description: "Sweeps, trades, configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A design is rarely one solve. What if the climb requirement were stricter? What does one more hour of building buy? Which construction wins? Is this optimum the best one, and does the design meet its requirements between the points where they are held? Each answer is a solve, or many. In a large model, the solves take nearly all of the time, so a study is fast if it builds each problem once, starts each solve well, catches a worse optimum when one happens, and keeps a record of each run.
+
+This page shows the tools for each step, once, on a small glider. The guides linked from each section say more.
+
+| Question | Tool | More in |
+|---|---|---|
+| How does the best design change with an input? | `opti.parameter()`, `opti.solve_sweep()` | [Design sweeps](design-sweeps.qmd) |
+| What does one more hour, or kilogram, cost? | a bound as a parameter, `sol.sensitivity()` | [Sensitivities](sensitivities.qmd) |
+| Which configuration is best? | one function that builds each configuration | this page |
+| Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
+| Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
+| Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
+| What if a part is decided? | categories and `variable_categories_to_freeze` | [FAQ](faq.qmd#sec-faq-freeze) |
+| Why are the solves slow, or why do they fail? | starts, invalid numbers, the barrier | [below](#sec-studies-solver) |
+
+## The model: one function, two constructions {#sec-studies-model}
+
+A glider carries 0.6 kg of fuselage, radio, and ballast. Its wing can be built in two ways: of balsa ribs and spars, which is light but takes 4 hours of work per meter of span, or of a foam core, which is heavier but quicker to make. Its tail is fixed. It should sink as slowly as possible, at a speed that the optimizer chooses, with a static margin of at least 5% from 9 to 16 m/s.
+
+Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary with the mass and the hours of each construction. A variant is the base with changes, so each configuration is a line, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+wing_airfoil = asb.KulfanAirfoil("sd7037")
+tail_airfoil = asb.KulfanAirfoil("naca0008")
+
+BUILT_UP = dict(wing_mass_per_area=0.25, hours_per_meter=4.0)  # kg/m², h/m
+FOAM = BUILT_UP | dict(wing_mass_per_area=0.6, hours_per_meter=1.5)  # A variant
+
+
+def build(config, freeze=()):
+    """The problem of the glider, with the categories `freeze` held at their guesses."""
+    opti = asb.Opti(variable_categories_to_freeze=list(freeze))
+    hours_allowed = opti.parameter(8, name="hours allowed")  # h of building
+    payload = opti.parameter(0.6, name="payload")  # kg
+    span = opti.variable(init_guess=2, log_transform=True, category="planform")  # m
+    chord = opti.variable(init_guess=0.2, log_transform=True, category="planform")  # m
+    x_cg = opti.variable(init_guess=0.05)  # m, behind the wing's leading edge
+    speed = opti.variable(init_guess=9, log_transform=True)  # m/s, of the glide
+
+    elevator = asb.ControlSurface("Elevator", symmetric=True)
+    glider = asb.Airplane(wings=[
+        asb.Wing(symmetric=True, xsecs=[  # Tapered from the root chord to half of it
+            asb.WingXSec([0, 0, 0], chord, twist_deg=2, airfoil=wing_airfoil),
+            asb.WingXSec([0.1 * chord, span / 2, 0.05 * span], 0.5 * chord,
+                         airfoil=wing_airfoil),
+        ]),
+        asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec([0.9, 0, 0], 0.11, airfoil=tail_airfoil,
+                         control_surfaces=[elevator]),
+            asb.WingXSec([0.93, 0.25, 0], 0.07, airfoil=tail_airfoil),
+        ]),
+    ])
+    spar_mass = 0.08 * span**3  # kg, a rough rule
+    mass = payload + config["wing_mass_per_area"] * glider.wings[0].area() + spar_mass
+    mass_props = asb.MassProperties(mass=mass, x_cg=x_cg, Iyy=0.05)
+
+    glide = asb.Trim(glider, asb.OperatingPoint(velocity=speed), mass_props,
+                     controls=["Elevator"], thrust=0)
+    sink = -speed * np.sind(glide.flight_path_angle_deg)  # m/s
+    hours = config["hours_per_meter"] * span  # h
+    opti.subject_to(hours <= hours_allowed, name="hours")
+    opti.subject_to(glide.op_point.alpha_deg <= 8, name="stall")
+
+    def static_margin(op_point):  # Of the glider, trimmed at each speed
+        trim = asb.Trim(glider, op_point, mass_props, controls=["Elevator"])
+        return trim.static_margin
+
+    opti.require(
+        "static margin", static_margin, lower=0.05,
+        at=asb.OperatingPoint(velocity=np.array([9.0, 12, 16])),  # m/s
+        check_over=asb.OperatingPoint(velocity=np.linspace(9, 16, 29)),
+    )
+    opti.minimize(sink)
+    quantities = dict(span=span, chord=chord, x_cg=x_cg, speed=speed, sink=sink,
+                      mass=mass, hours=hours, hours_allowed=hours_allowed,
+                      payload=payload)
+    return opti, quantities
+
+
+built_up, g = build(BUILT_UP)
+foam, f = build(FOAM)
+```
+
+`asb.Trim` adds its own unknowns, the angle of attack and the elevator, to each problem. The hours are not in the objective: they are a limit, `hours <= hours_allowed`, and the limit is a parameter.
+
+## A trade is a bound: sweep it {#sec-studies-trade}
+
+How much slower would the glider sink if we spent more hours on it? A sweep of the hours allowed answers it, for each construction. The sweep builds nothing: each problem was built once, above.
+
+```{python}
+hours_allowed = np.array([4.0, 6, 8, 10, 12, 14])  # h
+sweeps = {
+    name: opti.solve_sweep(
+        {q["hours_allowed"]: hours_allowed},
+        update_initial_guesses_between_solves=True,
+        check_neighbors=True,
+        verbose=False,
+    )
+    for name, opti, q in [("built-up", built_up, g), ("foam", foam, f)]
+}
+
+print(f"{'Hours allowed [h]':24}" + "".join(f"{hours:7.0f}" for hours in hours_allowed))
+for name, q in [("built-up", g), ("foam", f)]:
+    sinks = [sol(q["sink"]) for sol in sweeps[name]]
+    rates = [round(sol.sensitivity(q["hours_allowed"]), 3) + 0 for sol in sweeps[name]]
+    print(f"{name + ' sink [m/s]':24}" + "".join(f"{sink:7.3f}" for sink in sinks))
+    print(f"{'  rate [m/s per h]':24}" + "".join(f"{rate:7.3f}" for rate in rates))
+```
+
+```{python}
+#| include: false
+_bu = sweeps["built-up"]
+_fo = sweeps["foam"]
+_bu_sink = np.array([s(g["sink"]) for s in _bu])
+_fo_sink = np.array([s(f["sink"]) for s in _fo])
+_fo_hours = np.array([s(f["hours"]) for s in _fo])
+_fo_free = _fo_hours < hours_allowed - 1e-3  # Where the foam wing doesn't use all the hours
+_resolved = sum("resolved_from" in s.stats() for sweep in sweeps.values() for s in sweep)
+```
+
+The *rate* is the trade rate, d(sink)/d(hours allowed): `sol.sensitivity()` of the parameter, from the dual variable of the bound, with no further solve. It is exact for a small change, and it is the slope of each curve in @fig-trade. Where a wing doesn't use all the hours that it may, as the foam wing from `{python} f"{hours_allowed[_fo_free][0]:.0f}"` h on, the bound is loose, and its rate is zero.
+
+A bound gives every point of the trade, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
+
+Two settings of the sweep help in studies:
+
+- **`update_initial_guesses_between_solves=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
+- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. Here, it solved `{python} _resolved` points again.
+
+```{python}
+#| label: fig-trade
+#| fig-cap: "The slowest sink for each limit on the hours of building, for each construction. The short lines have the slope of the trade rate at each point."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 4.2))
+for name, q, color in [("built-up", g, "C0"), ("foam", f, "C1")]:
+    sinks = np.array([sol(q["sink"]) for sol in sweeps[name]])
+    rates = np.array([sol.sensitivity(q["hours_allowed"]) for sol in sweeps[name]])
+    ax.plot(hours_allowed, sinks, "o-", color=color)
+    for hours, sink, rate in zip(hours_allowed, sinks, rates):
+        ax.plot([hours - 0.8, hours + 0.8], [sink - 0.8 * rate, sink + 0.8 * rate],
+                color="k", linewidth=1)
+    below = 0.03 if name == "foam" else 0  # m/s, under the line
+    ax.text(hours_allowed[0] + 0.4, sinks[0] - below, name, color=color,
+            weight="bold", va="center")
+ax.set_xlim(3, 15)
+ax.set_xlabel("Hours of building allowed [h]")
+ax.set_ylabel("Slowest sink [m/s]")
+ax.set_title("Foam wins when time is short")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in [line for line in ax.lines if line.get_color() == "k"]:
+    _line.remove()
+_common.card(ax, (5.2, _bu_sink[0], "built-up", "C0"), (9, _fo_sink[3] - 0.03, "foam", "C1"))
+```
+
+## Keep a record of each run {#sec-studies-records}
+
+`sol.save()` writes a record of a run: every variable, the outputs that you name, the inputs that you give, how the solve went, and which version of AeroSandbox and which commit of your code ran it. `asb.load_records()` reads many of them into one table:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # Or a folder of your own, such as "runs"
+for name, q in [("built-up", g), ("foam", f)]:
+    for hours, sol in zip(hours_allowed, sweeps[name]):
+        sol.save(
+            folder / f"{name}_{hours:.0f}h.npz",
+            inputs={"construction": name, "hours allowed": hours},
+            outputs={"sink": q["sink"], "span": q["span"], "mass": q["mass"]},
+        )
+
+table = asb.load_records(folder / "*.npz")
+columns = [("inputs", "construction"), ("inputs", "hours allowed"),
+           ("outputs", "sink"), ("outputs", "span"), ("stats", "iterations")]
+print(table[columns].sort_values(("outputs", "sink")).head(5).round(3).to_string())
+```
+
+The columns have two levels: `table["inputs"]`, `table["outputs"]`, `table["stats"]` (status, iterations, times, objective, violation), `table["run"]` (when, which file, which versions), and `table["variables"]`, each named by the line where it was declared. Outputs by name are the columns to compare runs by, since they stay when the script changes. A record is also a start for a later solve, as the next section shows.
+
+## Is it the best optimum? Start from other designs {#sec-studies-multistart}
+
+IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its own guess, from the records of the built-up wing at 10 hours and more, and from a generated start:
+
+```{python}
+foam.set_value(f["hours_allowed"], 8)
+others = table[(table["inputs", "construction"] == "built-up")
+               & (table["inputs", "hours allowed"] >= 10)]
+optima = foam.solve_multistart(
+    starts=[others.loc[i] for i in others.index],
+    n_starts=2,  # Your initial guess, and one Sobol' point
+    verbose=False,
+)
+print("\n".join(str(optima).splitlines()[:-len(optima.runs) - 2]))
+for run in optima.runs:
+    print(f"  {run['start']:14} {run['status']:28} {run['objective']:.4f} m/s")
+```
+
+`optima[0]` is the best design, and `optima.counts` says how many starts reached each optimum. The spread of the objectives says how much a single solve could have missed. A record's variables are found by their labels, the name and the line where each was declared, so the record of another configuration fits if the same function built both problems with the same variables.
+
+- **`processes=4`** solves four starts at once, each in its own process. On macOS and Windows, it needs `build=`, a function of a module that builds the problem. [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) says more, also on `within_bounds` and `spread`.
+- If all starts reach one optimum, that is a good sign, not a proof.
+
+## Does the requirement hold between the points? {#sec-studies-requirements}
+
+The solve holds the static margin at 9, 12 and 16 m/s. After it, `sol.requirements()` trims the solved glider at the 29 speeds of `check_over`, with numbers, and says where the margin is least:
+
+```{python}
+sol = sweeps["built-up"][2]  # At 8 hours
+report = sol.requirements()
+margin = report.rows[0]
+print(f"Static margin: {'met' if margin['met'] else 'MISSED'}, "
+      f"least at {margin['worst_point']['velocity']:.2f} m/s, "
+      f"where it is {round(margin['margin'], 4) + 0:+.4f} from its limit of 0.05")
+```
+
+```{python}
+#| include: false
+_short = margin["margin"] < 0
+```
+
+`{python} "Between the speeds held, the margin falls below its limit: hold it there too, or at all 29 speeds, and solve again." if _short else "It holds at every speed checked."` `print(report)` also shows the multiplier of each requirement, and every other constraint that binds, with its own. [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) reads such a report line by line.
+
+## What drives the design? {#sec-studies-sensitivities}
+
+A solution also knows how its results would move. `sol.sensitivity(p, of=y)` gives dy/dp with the design optimized again, and `sol.sensitivity_to(expression)` the effect of a small amount added to an expression of the model, such as any added mass:
+
+```{python}
+speed_per_kg = sol.sensitivity(g["payload"], of=g["speed"])  # m/s per kg
+sink_per_kg = sol.sensitivity_to(g["mass"], of=g["sink"])  # m/s per kg
+print(f"One more kilogram of payload: {speed_per_kg:+.2f} m/s of glide speed")
+print(f"Any added kilogram of mass:   {sink_per_kg:+.3f} m/s of sink")
+```
+
+These cost one linear solve each, and hold while the same constraints bind. [Sensitivities](sensitivities.qmd) shows them all at once, with `sol.sensitivity_report()`.
+
+## Free, then held {#sec-studies-freeze}
+
+Some choices are made once and then fixed: here, the chord, which sets the size of the ribs. Solve with everything free, round what must be rounded, then hold it and solve for the rest. The variables of a category in `variable_categories_to_freeze` are parameters, so their values are set as a parameter's are, with no new build for each value:
+
+```{python}
+held, h = build(BUILT_UP, freeze=["planform"])
+chord = np.round(sol(g["chord"]), 2)  # m, rounded to a whole centimeter
+fixed = held.solve({h["span"]: sol(g["span"]), h["chord"]: chord}, verbose=False)
+change = fixed(h["sink"]) - sol(g["sink"])  # m/s
+print(f"Chord {chord:.2f} m instead of {sol(g['chord']):.4f} m: "
+      f"{1000 * change:+.2f} mm/s of sink")
+```
+
+A whole set of stock sizes is one `held.solve_sweep({h["chord"]: sizes})`. A held design must still meet its requirements: check `fixed.requirements()` too.
+
+## When solves are slow, or fail {#sec-studies-solver}
+
+In a large study, most of the time goes into iterations, and a few solves that wander or fail cost more than all the others. What we learned from a larger glider problem, of 306 variables and 672 constraints:
+
+- **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial_from_checkpoint(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
+- **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region.
+- **Look at the barrier.** If the log shows `mu` jumping up within the first few iterations, the solver is pushing a good start away from its limits. On that problem, started from earlier designs, `options={"ipopt.mu_max": 1e-3}` let 3 of 4 starts reach a design within 5% of the best known one, against none without it. Try it for your warm starts; it is no default, since it is measured on one problem only. [Read the log](solver-output-and-settings.qmd#sec-solvers-output) says what `mu` is.
+- **Scale the problem.** Variables and constraints of very different sizes slow the solver down: see [Scaling](scaling.qmd), and for more, [Speed up a slow optimization](speed-up-a-solve.qmd).
+
+## Good to know
+
+- After a sweep with `update_initial_guesses_between_solves=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
+- `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
+- A record from another configuration is a start if both problems have the same variables, in the same order and of the same shapes. If an edit of the script moved their lines, they are found by their order, with a warning.
+- For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).
+
+## Related pages
+
+- [Design sweeps](design-sweeps.qmd): carpet plots, warm starts, and several starting points, in detail.
+- [Sensitivities](sensitivities.qmd): the price of every input and constraint.
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd): signs that an optimum exploits a gap in the model.
+- [When a solve fails](when-a-solve-fails.qmd) and [Solver output and settings](solver-output-and-settings.qmd): what the solver says, and what to change.
