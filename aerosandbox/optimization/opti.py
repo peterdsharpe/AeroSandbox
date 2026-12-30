@@ -3571,6 +3571,7 @@ class Opti:
         parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         second_derivatives: bool = False,
         at: "OptiSol | None" = None,
+        kinks: bool = False,
     ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
@@ -3606,10 +3607,7 @@ class Opti:
           such as `np.softmax()`: they are tested where the switch is, near the initial guess.
           Only those shown smooth pass: one that cannot be tested is listed as such. The
           library's own known kinks are listed apart, once, and are not problems.
-          Each formula is tested once, with a function of its own: on a large model this
-          takes long (about 3 minutes for a glider of 306 variables and 672 constraints with
-          NeuralFoil, against half a minute for the rest of the check). A second call at the
-          same initial guess reuses all of it (3 s there).
+          It tests them only with `kinks=True`; by default, it lists them, untested.
 
         All of these are certain, but for the derivatives at the initial guess. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled. For the scaling, it lists the variables and constraints
@@ -3640,6 +3638,13 @@ class Opti:
             switch of each step that kinks or jumps, the nearest first, and which it sits on:
             those within the solver's tolerance (that of the last solve, else 1e-8), in the
             units of the solver's variables. Everything else is at the initial guess.
+        kinks : bool
+            [Optional] If True, it tests each step that can kink or jump where its switch is
+            (see above), and lists those that do as problems. This builds a function for each
+            formula, and evaluates it a few times: about 3 minutes for a glider of 306 variables
+            and 672 constraints with NeuralFoil, where the rest takes half a minute, and about 3
+            s again for the same initial guess. By default, it lists these steps untested, under
+            the key "untested", by function and by the constraint that they are in.
 
         Returns
         -------
@@ -4000,16 +4005,16 @@ class Opti:
             description, location = self._describe_constraint(problem.constraints[k - 1])
             return f"`{description}` ({location})"
 
-        kinks, known_kinks, nearest = _graph_check.report_switches(
+        found_kinks, known_kinks, nearest, untested = _graph_check.report_switches(
             self._evaluators, outputs, describe_output, problem.variables, _get_engine(), initial.values,
-            None if at is None else at.values, tolerance,
+            None if at is None else at.values, tolerance, kinks,
         )  # fmt: skip
-        if kinks:
+        if found_kinks:
             add_problem(
                 "kink",
                 "These steps kink or jump where the variables move them, but the solver needs smooth functions, whose "
                 "slopes are continuous (see the guide on kinks and smoothing):",
-                kinks,
+                found_kinks,
             )
 
         ### Write the text.
@@ -4027,6 +4032,13 @@ class Opti:
             lines += ["", "The library's own known kinks, which this model reaches (see the guide on kinks and smoothing):"]
             lines += [f"    {item}" for item in known_kinks[:10]]
             lines += [f"    ... and {len(known_kinks) - 10} more"] if len(known_kinks) > 10 else []
+        if untested:
+            lines += ["", (
+                "Steps that can kink or jump where the variables move them, not tested. `opti.check(kinks=True)` tests "
+                "them exactly, once for each formula, which can take minutes on a large model:"
+            )]  # fmt: skip
+            lines += [f"    {item}" for item in untested[:5]]
+            lines += [f"    ... and {len(untested) - 5} more groups"] if len(untested) > 5 else []
         if nearest is not None:
             lines += ["", (
                 "At the given point, the steps that kink or jump, by how far it is from their switch, the nearest first "
@@ -4077,7 +4089,7 @@ class Opti:
             ]
             lines += ["    " + row for row in _format_table(rows, "><")]
 
-        results = {"known_kinks": known_kinks} | ({} if nearest is None else {"switches": nearest})
+        results = {"known_kinks": known_kinks, "untested": untested} | ({} if nearest is None else {"switches": nearest})
         return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload

@@ -324,7 +324,7 @@ def test_check_names_a_kink_at_the_optimum():
     x = opti.variable(init_guess=0)
     opti.minimize(np.where(x < 1, (x - 1) ** 2 + 2 * (1 - x), 0.5 * (x - 1) ** 2))
     sol = opti.solve(verbose=False)
-    ((kind, message),) = get_problems(opti)
+    ((kind, message),) = get_problems(opti, kinks=True)
     assert kind == "kink"
     assert "`np.where` in the objective, a kink" in message
     report = opti.check(at=sol)
@@ -336,7 +336,7 @@ def test_check_names_a_kink_at_the_optimum():
     opti = asb.Opti()
     y = opti.variable(init_guess=np.array([0.5, 3.0]))
     opti.minimize(np.sum(np.maximum(y, 3 - y)) + np.sum(np.clip(y, 0, 1) ** 2))
-    ((kind, message),) = get_problems(opti)
+    ((kind, message),) = get_problems(opti, kinks=True)
     assert "`np.maximum` in the objective, a kink" in message and "`np.clip` in the objective, a kink" in message
     names = [entry["name"].split(" in ")[0] for entry in opti.check(at=opti.initial())["switches"]]
     assert names == ["`np.clip`", "`np.maximum`"]  # 0.5 from 0 and 1, then 2 from 1.5, in units of y
@@ -351,7 +351,7 @@ def test_check_passes_a_smooth_where():
     x = opti.variable(init_guess=3)
     opti.minimize(np.where(x < 0, (x + 1) ** 2, 2 * x + 1) + np.logaddexp(x, 0) + np.softmax(x, 2 * x, softness=1))
     sol = opti.solve(verbose=False)
-    report = opti.check(at=sol)
+    report = opti.check(at=sol, kinks=True)
     assert report["problems"] == [] and report["switches"] == [] and report["known_kinks"] == []
 
 
@@ -439,7 +439,7 @@ def test_check_names_wheres_that_it_cannot_test():
         opti = asb.Opti()
         x = opti.variable(init_guess=0)
         opti.minimize(where(x) + x**2)
-        ((kind, message),) = get_problems(opti)
+        ((kind, message),) = get_problems(opti, kinks=True)
         assert kind == "kink" and "`np.where` in the objective, not tested" in message
 
 
@@ -458,7 +458,23 @@ def test_check_tests_again_at_a_new_guess():
     opti = asb.Opti()
     x = opti.variable(init_guess=0, scale=1)
     opti.minimize(np.where(x**2 > 1, 3 * x, x) + x**2)
-    assert "`np.where` in the objective, not tested" in get_problems(opti)[0][1]
+    assert "`np.where` in the objective, not tested" in get_problems(opti, kinks=True)[0][1]
     opti.set_initial(x, 2)
-    ((kind, message),) = get_problems(opti)
+    ((kind, message),) = get_problems(opti, kinks=True)
     assert "`np.where` in the objective, a jump" in message
+
+
+def test_check_lists_kinks_untested_by_default():
+    """Without `kinks=True`, the steps that can switch are listed by function and output, with their numbers, untested."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([0.5, 3.0]))
+    opti.subject_to(np.sum(np.abs(x)) <= 10)
+    opti.minimize(np.sum(np.maximum(x, 3 - x)) + np.sum(np.where(x < 0, (x + 1) ** 2, 2 * x + 1)))
+    report = opti.check()
+    assert report["problems"] == []
+    assert len(report["untested"]) == 3
+    assert "`np.maximum` in the objective: 1 step" in report["untested"]
+    assert "`np.where` in the objective: 1 step" in report["untested"]
+    assert any(u.startswith("`np.abs` in `np.sum(np.abs(x)) <= 10` (test_opti_check.py:") for u in report["untested"])
+    assert "not tested. `opti.check(kinks=True)` tests" in " ".join(str(report).split())
+    assert [p["kind"] for p in opti.check(kinks=True)["problems"]] == ["kink"]

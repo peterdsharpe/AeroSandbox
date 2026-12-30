@@ -556,18 +556,33 @@ def _verdict(s: Switch, join: str | None) -> str | None:
 
 def report_switches(
     cache: dict, outputs: list, describe: Callable[[int], str], variables: list, engine, initial: dict,
-    at: dict | None, tolerance: float,
-) -> tuple[list[str], list[str], list[dict] | None]:  # fmt: skip
+    at: dict | None, tolerance: float, test: bool = True,
+) -> tuple[list[str], list[str], list[dict] | None, list[str]]:  # fmt: skip
     """
     Return, for `check()`, the steps that kink or jump (each named by its function and the output that it is in, by
     `describe()`, with "a kink", "a jump" or why it is not tested), the library's known kinks, and, at the point `at` if
     given, up to 5 steps that kink or jump, the nearest first. `cache` keeps the switches, and what it found at the initial
     guess, until the problem changes.
+
+    Without `test`, it tests nothing, and the first list is empty: the last one then gives the steps that can switch, by
+    function and output, with their numbers, the most first.
     """
     found = cache.get("check switches")
     if not isinstance(found, _Found):
         found = cache["check switches"] = _Found(find_switches(outputs))
     switches = found.switches
+    known: dict = {}  # Once for each function, with the first output that it is in
+    for s in switches:
+        if s.is_known:
+            known.setdefault(s.name(), f"{s.name()}, first in {describe(s.owner)}")
+    if not test and at is None:
+        groups: dict = {}
+        for s in switches:
+            if not s.is_known:
+                groups[s.name(), s.owner] = groups.get((s.name(), s.owner), 0) + 1
+        ranked = sorted(groups.items(), key=lambda item: -item[1])
+        untested = [f"{name} in {describe(owner)}: {_count(n, 'step')}" for (name, owner), n in ranked]
+        return [], list(known.values()), None, untested
     if found.joins_at != (key := _key_of(initial)):  # A new initial guess
         formulas: dict = {}
         for s in switches:
@@ -583,12 +598,8 @@ def report_switches(
         verdict = _verdict(s, found.joins.get(s.signature()) if s.is_tested else None)
         if verdict is not None:
             kinks.append(f"{s.name()} in {describe(s.owner)}, {verdict}")
-    known: dict = {}  # Once for each function, with the first output that it is in
-    for s in switches:
-        if s.is_known:
-            known.setdefault(s.name(), f"{s.name()}, first in {describe(s.owner)}")
     if at is None or not switches:
-        return kinks, list(known.values()), None if at is None else []
+        return kinks, list(known.values()), None if at is None else [], []
     if found.evaluator is None:
         found.evaluator = make_evaluator(switches, variables, engine)
     assert found.evaluator is not None
@@ -606,7 +617,11 @@ def report_switches(
             continue
         kind = verdict[2:] if verdict.startswith("a ") else "not tested"
         nearest.append({"name": name, "distance": distance, "kind": kind, "is_on": distance <= tolerance})
-    return kinks, list(known.values()), nearest
+    return kinks, list(known.values()), nearest, []
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 ##### Constraints that repeat others, or that others imply
