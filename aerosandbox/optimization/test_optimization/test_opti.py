@@ -1169,6 +1169,35 @@ def test_value_is_where_the_solver_is(capsys):
     assert capsys.readouterr().out == printed != ""
 
 
+@pytest.mark.parametrize("solves_before", [0, 1])
+@pytest.mark.parametrize("error, raised", [(KeyboardInterrupt, KeyboardInterrupt), (ValueError, RuntimeError)])
+def test_a_solve_interrupted_without_a_callback_is_at_its_start(solves_before, error, raised):
+    """
+    Without a callback or checkpoint, the newest iterate of a solve that Ctrl-C or an error of the model stopped is not
+    known: `opti.value()` and the statistics are at the start of that solve, "Interrupted", never at an older solve.
+    """
+    opti = asb.Opti()
+    p = opti.parameter(1.0)
+    x = opti.variable(init_guess=0.5)
+    is_solving = []
+
+    def box(y):
+        if is_solving:
+            raise error  # An error of the model, or Ctrl-C while it runs
+        return y
+
+    opti.minimize((x - p) ** 2 + 1e-3 * asb.black_box(box)(x))
+    if solves_before:
+        opti.solve(verbose=False)  # Ends at x = 1 with p = 1, and succeeds
+        assert opti.success and opti.value(x) == pytest.approx(1, abs=1e-3)
+    is_solving.append(True)
+    with pytest.raises(raised):
+        opti.solve({p: 3}, verbose=False)
+    assert (opti.success, opti.status, opti.iterations) == (False, "Interrupted", 0)
+    assert opti.value([x, p]) == [0.5, 3]  # The start, with the parameter as mapped
+    assert opti.initial()(p) == 1
+
+
 def make_trajectory(n=100):
     """A problem whose matrices are large enough that the linear solver matters."""
     time = np.linspace(0, 1, n)

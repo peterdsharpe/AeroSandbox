@@ -242,6 +242,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
 | `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
 | `can't decide ... JAX traces the arrays without values, as in jax.jit()` | `AeroBuildup` decides at the values of the geometry which wings join or pair, and `jax.jit()` traces them without values. | `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design |
+| `` `init_guess` doesn't fit a variable of the shape (5,) ``, from `opti.variable(guess, 5)` | The second argument is the shape now, as `shape=5`, and the guess must broadcast to it. Version 4 took it as the number of elements, so a guess of five in another shape, such as `(5, 1)`, kept its shape. | `opti.variable(guess)`, or `opti.variable(guess, shape=(5, 1))` |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `opti.status` for `opti.return_status()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
@@ -251,7 +252,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 
 []{#sec-v5-names}
 
-These arguments have other names:
+These arguments, methods and keys have other names:
 
 | Version 4 | Version 5 |
 |---|---|
@@ -263,8 +264,15 @@ These arguments have other names:
 | `opti.variable(init_guess=0, n_vars=5)`, `opti.parameter(value=1, n_params=5)` | `opti.variable(init_guess=0, shape=5)`, `opti.parameter(value=1, shape=5)`, also with more axes: `shape=(5, 3)` |
 | `opti.variable(lower_bound=0, upper_bound=1)` | `opti.variable(lower=0, upper=1)` |
 | `asb.Opti(variable_categories_to_freeze=["wing"])` | `asb.Opti(freeze=["wing"])` |
+| `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
+| `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
+| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)` |
+| `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
+| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
+| `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
+| `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
 
-On the right is what works in both versions, except for `Opti`: its old names still work in version 5, with a `DeprecationWarning`. The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
+On the right is what works in both versions, except for `Opti`: its old names still work in version 5, with a `DeprecationWarning` (the keys of `sol.stats()` without one). The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
 
 ## Angles in degrees {#sec-v5-angles}
 
@@ -318,13 +326,6 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | `opti=opti` in analyses, such as `asb.Trim` | Nothing, if you pass a variable: they find its problem. |
 | `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
 | A filter of 4.6's warnings, such as `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` | Nothing: version 5 gives none of them. The class stays, so the line still works. |
-| `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
-| `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
-| `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
-| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
-| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)` |
-| `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
-| `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug`, which now warn | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
 
 : {tbl-colwidths="[50,50]"}
 

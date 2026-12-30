@@ -2249,7 +2249,8 @@ class Opti:
 
         * during `opti.solve()`, as in its `callback`: the newest iterate;
         * after a solve: where it ended, whether it converged or failed (or the newest iterate, if the callback raised
-          an error or Ctrl-C stopped it);
+          an error or Ctrl-C or an error of the model stopped it; without a callback or checkpoint the newest iterate
+          is not known, so the point is the start of the interrupted solve, with 0 iterations);
         * after `opti.solve_multistart()`: the best optimum that it found, with one process or several;
         * before any solve: the initial guess, `opti.initial()`.
 
@@ -2289,7 +2290,8 @@ class Opti:
     def status(self) -> str:
         """
         `sol.status` of the point where the solver is or was last (see `value()`): during a solve, "Running"; after one
-        that a callback's error or Ctrl-C stopped, "Interrupted".
+        that a callback's error, an error of the model or Ctrl-C stopped, "Interrupted" (without a callback or
+        checkpoint, at the start of that solve, since its newest iterate is not known).
         """
         return self._point().status
 
@@ -2994,6 +2996,9 @@ class Opti:
             if self._newest_stats is not None and self._newest_stats["return_status"] == "Running":
                 # The callback raised an error, or Ctrl-C: the newest iterate stays the point
                 self._newest_stats = {**self._newest_stats, "return_status": "Interrupted"}
+            else:  # No callback reported an iterate of this solve: the point is its start, never an older solve
+                self._newest_values = start
+                self._newest_stats = {"success": False, "return_status": "Interrupted", "iter_count": 0}
             raise
         finally:
             if on_end is not None:
