@@ -377,39 +377,71 @@ def _join_of(s: Switch, element: int, values: dict, evaluator: _Evaluator, toler
         return None
     _, _, numbers, jacobian = best
 
-    if s.output is None:  # The two choices of the where itself
-        sides = [r[element] for r in s.rows[1:]][:: -1 if s.is_negated else 1]
-        side_values, slopes = numbers[sides], jacobian[sides].toarray()
-    else:  # The result of the function that it is in, by its inputs, times their derivatives by the variables
-        from scipy import sparse
+    sides = [r[element] for r in s.rows[1:]][:: -1 if s.is_negated else 1]  # The two choices of the where
+    return _compare(numbers[sides], jacobian[sides].toarray(), tolerance)
 
-        rows = onp.concatenate(s.rows[1:])
-        nodes = s.input_nodes
-        parts = onp.split(numbers[rows], onp.cumsum([onp.size(x.node.value) for x in s.inputs])[:-1])
-        known = {n: onp.reshape(p, onp.shape(n.value)) for n, p in zip(nodes, parts)}
-        stand_ins = [_unsolved.make_input(known[n], "input") for n in nodes]
-        given = dict(zip(nodes, stand_ins))
-        shape = onp.shape(s.node.value)
-        is_element = onp.zeros(shape, bool)
-        is_element.flat[element] = True
-        results = []
-        for side in (0, 1):
-            if s.comparison is not None:  # This element of the comparison True, and then False
-                comparison = s.comparison
-                [now] = _unsolved.evaluate([Unsolved(comparison)], known)
-                place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(onp.shape(now)), shape).ravel()[element]
-                forced = onp.array(now, dtype=bool).copy()
-                forced.flat[place] = side == 0
-                replaced = {comparison: forced.reshape(onp.shape(now))}
-            else:  # This element of the step as on one side, such as `a` or `b` for `np.maximum(a, b)`
-                this, own = _unsolved.evaluate([_array(s.sides[side], shape), Unsolved(s.node)], dict(given))
-                replaced = {s.node: np.where(is_element, this, own)}
-            [result] = _unsolved.evaluate([Unsolved(s.output)], {**given, **replaced})
-            results.append(np.ravel(result * 1.0))
-        local_rows, local_columns, at = engine.jacobian_at(np.concatenate(results), stand_ins)
-        side_values, entries = at({x.node: known[n] for x, n in zip(stand_ins, nodes)})
-        local = sparse.csr_array((entries, (local_rows, local_columns)), shape=(len(side_values), len(rows)))
-        slopes = (local @ jacobian[rows]).toarray()
+
+def _join_in_unit(s: Switch, element: int, values: dict, tolerance: float, engine) -> str | None:
+    """
+    `_join_of()` for a step in a function that `_unsolved.mark()` noted, as a function of that one's inputs alone (so
+    that nothing before it is evaluated again): Newton steps move its inputs onto the switch, where its result on the
+    two sides is compared, by the derivatives by its inputs.
+    """
+    from scipy import sparse
+
+    nodes = s.input_nodes
+    numbers = _unsolved.evaluate([Unsolved(n) for n in nodes], values, keep=True)
+    known = {n: onp.asarray(_dispatch.get_value(v), dtype=float).reshape(onp.shape(n.value)) for n, v in zip(nodes, numbers)}
+    stand_ins = [_unsolved.make_input(known[n], "input") for n in nodes]
+    given = dict(zip(nodes, stand_ins))
+    [switch] = _unsolved.evaluate([s.switch], dict(given))
+    rows, columns, at = engine.jacobian_at(np.reshape(switch, -1)[element : element + 1], stand_ins)
+    point = {x.node: known[n] for x, n in zip(stand_ins, nodes)}
+    sizes = [int(onp.size(x.node.value)) for x in stand_ins]
+    best = None
+    for _ in range(64):  # (Each step at least halves the switch function: far more steps than a float has digits.)
+        [value], entries = at(point)
+        slope = onp.zeros(sum(sizes))
+        slope[columns] = entries
+        size = slope @ slope
+        if not onp.isfinite(value) or not onp.isfinite(size) or size == 0:
+            break
+        if best is not None and abs(value) > abs(best[0]) / 2:
+            break
+        best = value, size, dict(point)
+        if value == 0:
+            break
+        step = onp.split(-value * slope / size, onp.cumsum(sizes)[:-1])
+        point = {k: onp.reshape(onp.ravel(v) + d, onp.shape(v)) for (k, v), d in zip(point.items(), step)}
+    if best is None or abs(best[0]) / onp.sqrt(best[1]) > tolerance:
+        return None
+    point = best[2]
+    known = {n: point[x.node] for x, n in zip(stand_ins, nodes)}
+    shape = onp.shape(s.node.value)
+    is_element = onp.zeros(shape, bool)
+    is_element.flat[element] = True
+    results = []
+    for side in (0, 1):
+        if s.comparison is not None:  # This element of the comparison True, and then False
+            comparison = s.comparison
+            [now] = _unsolved.evaluate([Unsolved(comparison)], dict(known))
+            place = onp.broadcast_to(onp.arange(onp.size(now)).reshape(onp.shape(now)), shape).ravel()[element]
+            forced = onp.array(now, dtype=bool).copy()
+            forced.flat[place] = side == 0
+            replaced = {comparison: forced.reshape(onp.shape(now))}
+        else:  # This element of the step as on one side, such as `a` or `b` for `np.maximum(a, b)`
+            this, own = _unsolved.evaluate([_array(s.sides[side], shape), Unsolved(s.node)], dict(given))
+            replaced = {s.node: np.where(is_element, this, own)}
+        [result] = _unsolved.evaluate([Unsolved(s.output)], {**given, **replaced})
+        results.append(np.ravel(result * 1.0))
+    local_rows, local_columns, at = engine.jacobian_at(np.concatenate(results), stand_ins)
+    side_values, entries = at(point)
+    slopes = sparse.csr_array((entries, (local_rows, local_columns)), shape=(len(side_values), sum(sizes))).toarray()
+    return _compare(side_values, slopes, tolerance)
+
+
+def _compare(side_values: onp.ndarray, slopes: onp.ndarray, tolerance: float) -> str:
+    """Compare the two halves of values and slopes, see `_join_of()`."""
     n = len(side_values) // 2
     gaps = onp.abs(side_values[:n] - side_values[n:])
     slope_gaps = onp.sqrt(onp.sum((slopes[:n] - slopes[n:]) ** 2, axis=1))
@@ -448,6 +480,13 @@ def _join_once(
     """
     key = s.signature()
     if cache.get(key) is None:  # (Not yet, or not for another step of the same formula: then this one may say)
+        if s.output is not None:  # In a function: by its inputs alone, at the element nearest to its switch
+            [switch] = _unsolved.evaluate([s.switch], values, keep=True)
+            sizes = onp.abs(onp.ravel(onp.asarray(_dispatch.get_value(switch), dtype=float)))
+            if element is None:
+                element = int(onp.argmin(onp.where(onp.isfinite(sizes), sizes, onp.inf)))
+            cache[key] = _join_in_unit(s, element, values, tolerance, engine)
+            return cache[key]
         own = Switch(**{f.name: getattr(s, f.name) for f in s.__dataclass_fields__.values()})
         evaluator = make_evaluator([own], variables, engine) if own.is_tested else None
         if evaluator is not None and element is None:
@@ -492,8 +531,9 @@ def report_switches(
         found = cache["check switches"] = _Found(find_switches(outputs))
     switches = found.switches
     tested = [s for s in switches if not s.is_known and s.is_tested]
+    numbers = dict(initial)  # The values of the steps at the initial guess, as far as needed
     for s in tested:  # Each formula once, at the first of its steps that can be tested
-        _join_once(s, initial, variables, tolerance, engine, found.joins)
+        _join_once(s, numbers, variables, tolerance, engine, found.joins)
     kinks = []
     for s in switches:
         if s.is_known:
@@ -513,11 +553,12 @@ def report_switches(
     judged = judge(switches, found.evaluator, at)
     nearest: list[dict] = []
     there: dict = {}  # How each formula joins near this point
+    numbers = dict(at)
     for distance, _, s in sorted((d, i, s) for i, (s, (d, _)) in enumerate(judged.items()) if onp.isfinite(d)):
         name = f"{s.name()} in {describe(s.owner)}"
         if len(nearest) == 5 or name in [e["name"] for e in nearest]:
             continue
-        join = _join_once(s, at, variables, tolerance, engine, there, judged[s][1]) if s.is_tested else None
+        join = _join_once(s, numbers, variables, tolerance, engine, there, judged[s][1]) if s.is_tested else None
         verdict = _verdict(s, join)
         if verdict is None:
             continue
