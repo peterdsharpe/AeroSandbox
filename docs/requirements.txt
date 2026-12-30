@@ -1,6 +1,7 @@
 # What `python docs/build.py` needs. The pages run with this AeroSandbox from PyPI, not with the one in this repository.
-aerosandbox[full]  # Nothing else that a page needs, except for PyTorch: readers install only this
+aerosandbox[full]  # Nothing else that a page needs, except for PyTorch and array-api-compat: readers install only this
 great-docs==0.18.*
 torch  # For guides/gradients-pytorch-jax.qmd. `uv pip install --torch-backend cpu` avoids gigabytes for graphics cards
+array-api-compat  # For guides/aerosandbox-numpy.qmd
 ipykernel
 nbclient

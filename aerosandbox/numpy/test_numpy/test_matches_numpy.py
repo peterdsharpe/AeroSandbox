@@ -175,6 +175,32 @@ CASES = [
         for keepdims in (False, True)
     ],
     ("var, ddof", lambda np, x: np.var(x, ddof=1), ARRAYS),
+    # The array API's names and arguments
+    ("std, correction", lambda np, x: np.std(x, axis=0, keepdims=True, correction=1), [(M,)]),
+    ("var, where", lambda np, x: np.var(x, axis=1, where=MASK, correction=0.5), [(M,)]),
+    ("var, mean", lambda np, x: np.var(x, axis=1, mean=onp.full((3, 1), 0.4)), [(M,)]),
+    *[
+        (
+            f"vector_norm, {ord=}, {axis=}",
+            lambda np, x, ord=ord, axis=axis: np.linalg.vector_norm(x, ord=ord, axis=axis, keepdims=axis == 1),
+            [(V,), (M,)] if axis is None else [(M,)],
+        )
+        for ord in (2, 1, 3, -1, onp.inf, -onp.inf)
+        for axis in (None, 1, (1, 0))
+    ],
+    *[
+        (
+            f"matrix_norm, {ord=}",
+            lambda np, x, ord=ord: np.linalg.matrix_norm(x, ord=ord, keepdims=ord == 1),
+            [(M,), (SQ,)],
+        )
+        for ord in ("fro", 1, -1, onp.inf, -onp.inf)
+    ],
+    ("linalg.vecdot", lambda np, x, y: np.linalg.vecdot(x, y, axis=0), [(M, M), (COL, M)]),
+    ("linalg.trace", lambda np, x: np.linalg.trace(x, offset=1), [(M,), (SQ,)]),
+    ("cumulative_sum", lambda np, x: np.cumulative_sum(x, include_initial=True), [(V,)]),
+    ("cumulative_sum, axis", lambda np, x: np.cumulative_sum(x, axis=1, include_initial=True), [(M,)]),
+    ("cholesky, upper", lambda np, x: np.linalg.cholesky(x @ x.T + onp.eye(3), upper=True), [(SQ,)]),
     (
         "sum of comparisons",  # True + True is True
         lambda np, x: ((x > 0.2) + (x > 0.5)) * x,
@@ -567,12 +593,16 @@ class Definitions:
 
     trapezoid = staticmethod(scipy.integrate.trapezoid)
     cumulative_trapezoid = staticmethod(scipy.integrate.cumulative_trapezoid)
+    sort = staticmethod(
+        lambda a, axis=-1, descending=False: onp.flip(onp.sort(a, axis), axis) if descending else onp.sort(a, axis)
+    )
 
 
 DEFINITIONS = Definitions()
 
 ### Functions that only AeroSandbox has. The references are in `Definitions`.
 AEROSANDBOX_CASES = [
+    ("sort, descending", lambda np, x: np.sort(x, axis=0, descending=True), [(V,), (M,)]),
     *[
         (name, lambda np, x, name=name: getattr(np, name)(x), ONE)
         for name in [
@@ -1277,3 +1307,82 @@ def test_import_does_not_load_slow_packages():
     slow |= {"scipy.integrate", "scipy.interpolate", "scipy.optimize", "scipy.special"}
     slow |= {"scipy", "dill"}
     assert slow.isdisjoint(modules)
+
+
+SCIPY_SPECIAL = {
+    "erf": lambda special, x: special.erf(x),
+    "erfc": lambda special, x: special.erfc(x),
+    "expit": lambda special, x: special.expit(20 * x - 10),
+    "log_expit": lambda special, x: special.log_expit(20 * x - 10),
+    "logit": lambda special, x: special.logit(x),
+    "xlogy": lambda special, x: special.xlogy(x, 2 * x),
+    "exp2": lambda special, x: special.exp2(x),
+}
+
+
+@pytest.mark.parametrize("name", SCIPY_SPECIAL)
+def test_scipy_special(name):
+    """The ufuncs of `scipy.special` that CasADi has, or that are written with its steps, with exact derivatives."""
+    from scipy import special
+
+    function = SCIPY_SPECIAL[name]
+    value = _make_input(V, seed=0)
+    symbol, x = _make_unknown(value)
+    result = to_casadi(function(special, x))
+    y, jacobian = cas.Function("f", [symbol], [result, cas.jacobian(result, symbol)])(value)
+    assert y.full()[:, 0] == pytest.approx(function(special, value), rel=1e-12)
+    expected = _finite_differences(lambda v: function(special, v), [value], 0)
+    assert jacobian.full() == pytest.approx(expected, rel=1e-5, abs=1e-5)
+
+
+def test_scipy_special_far_out():
+    """Without overflow, and with `xlogy(0, 0) == 0`, as in SciPy."""
+    from scipy import special
+
+    value = onp.array([-800.0, 0.0, 800.0])
+    symbol, x = _make_unknown(value)
+    results = [special.expit(x), special.log_expit(x), special.xlogy(x * 0, x)]
+    results = [to_casadi(r) for r in results]
+    f = cas.Function("f", [symbol], [*results, *[cas.diag(cas.jacobian(r, symbol)) for r in results]])
+    expit, log_expit, xlogy, *slopes = [r.full()[:, 0] for r in f(value)]
+    assert expit == pytest.approx(special.expit(value)) and xlogy == pytest.approx([0, 0, 0])
+    assert log_expit == pytest.approx(special.log_expit(value))
+    assert slopes[0] == pytest.approx([0, 0.25, 0]) and slopes[1] == pytest.approx([1, 0.5, 0])
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda x: np.linalg.eigvalsh(x @ x.T),
+        lambda x: np.linalg.svd(x, compute_uv=False),
+        lambda x: np.linalg.qr(x),
+        lambda x: np.linalg.matrix_rank(x),
+        lambda x: np.linalg.matrix_norm(x, ord=2),
+        lambda x: np.linalg.vector_norm(x, ord=2) + np.linalg.matrix_norm(x, ord="nuc"),
+    ],
+)
+def test_functions_without_formulas_raise_when_recorded(function):
+    """At once, with the reason, and not only when the problem is solved."""
+    _, x = _make_unknown(_make_input(SQ, seed=0))
+    with pytest.raises(NotImplementedError, match="CasADi does not have|whole number"):
+        function(x)
+
+
+def test_errors_name_the_module_of_the_function():
+    from scipy import special
+
+    _, x = _make_unknown(_make_input(SQ, seed=0))
+    with pytest.raises(NotImplementedError, match=r"`np\.linalg\.cond\(\)` does not work"):
+        to_casadi(np.linalg.cond(x))
+    with pytest.raises(NotImplementedError, match=r"`scipy\.special\.gammaln\(\)` does not work"):
+        to_casadi(special.gammaln(x))
+
+
+def test_array_api_attributes():
+    x = asb.Opti().variable(init_guess=onp.ones(3))
+    assert np.__array_api_version__ == "2023.12"
+    assert x.__array_namespace__(api_version="2023.12") is np
+    assert x.device == "cpu" and x.to_device("cpu") is x
+    y = np.astype(x > 0.5, np.float64) + onp.astype(x, onp.float32, copy=False)
+    symbols = cas.symvar(to_casadi(x))
+    assert cas.Function("f", symbols, [to_casadi(y)])([0, 1, 2]).full()[:, 0] == pytest.approx([0, 2, 3])

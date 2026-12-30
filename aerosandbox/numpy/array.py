@@ -106,6 +106,13 @@ def dot(a, b, *, manual: bool = False, **kwargs) -> Array:
     return _onp.dot(a, b, **kwargs)
 
 
+def sort(a, axis: int | None = -1, kind=None, order=None, *, stable=None, descending: bool = False) -> Array:
+    """Return `numpy.sort(a)`, or with `descending=True`, from the largest element to the smallest, as in the array API."""
+    options = {k: v for k, v in dict(kind=kind, order=order, stable=stable).items() if v is not None}
+    result = _onp.sort(a, axis, **options)
+    return _onp.flip(result, axis=-1 if axis is None else axis) if descending else result
+
+
 def inner(a, b, *, manual: bool = False) -> Array:
     """Return `numpy.inner(a, b)`. See `dot()` for `manual=True`."""
     return dot(a, b, manual=True) if manual else _onp.inner(a, b)

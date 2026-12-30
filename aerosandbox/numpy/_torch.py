@@ -693,6 +693,9 @@ _OF_ONE_ARRAY = dict(
     array=lambda a, dtype=None: _convert(a, dtype).clone(),
     asarray=lambda a, dtype=None: _convert(a, dtype),
     asanyarray=lambda a: a,
+    astype=lambda x, dtype, /, *, copy=True, device=None: x.to(
+        dtype if isinstance(dtype, torch.dtype) else torch.from_numpy(np.empty(0, dtype)).dtype
+    ),
     copy=lambda a: a.clone(),
     positive=lambda x: x.clone(),
     conjugate=lambda x: x.clone(),

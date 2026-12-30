@@ -18,6 +18,7 @@ import inspect
 import math
 import operator
 import string
+import sys
 import types
 import weakref
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
@@ -148,7 +149,14 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             "`sol(x)`."
         )
 
-    __bool__ = __float__ = __int__ = __index__ = item = tolist = _no_value
+    __bool__ = __float__ = __int__ = __index__ = __complex__ = __dlpack__ = item = tolist = _no_value
+    device = "cpu"  # As the array API standard asks, and as array-api-compat says for NumPy's arrays
+
+    def to_device(self, device, /, *, stream=None) -> "Unsolved":
+        if device != "cpu":
+            raise ValueError(f"An unsolved array is on the CPU, and cannot go to {device!r}.")
+        return self
+
     __format__ = lambda self, spec: self._no_value() if spec else str(self)
     __round__ = lambda self, ndigits=0: np.round(self, ndigits)
     __copy__ = copy = lambda self: record(np.copy, self)
@@ -528,10 +536,17 @@ def _record_new(fn, args, kwargs):
         )
     if fn in INDICES:
         raise TypeError(
-            f"`np.{fn.__name__}()` gives positions, which are known only after `opti.solve()` and have no derivatives. For "
+            f"`{path_of(fn)}()` gives positions, which are known only after `opti.solve()` and have no derivatives. For "
             "the position at the solution, use `sol(x)` as its input. For values, use `np.max()`, `np.min()`, `np.sort()`, "
             "`np.where()` or `np.interp()`."
         )
+    if fn in REFUSED:
+        raise NotImplementedError(
+            f"`{path_of(fn)}()` {REFUSED[fn]}, so it cannot be in an optimization. For the value at the solution, use "
+            "`sol(x)` as its input."
+        )
+    if type(fn) is np.ufunc and fn.__name__ in SPECIAL and fn is _special(fn.__name__):
+        return SPECIAL[fn.__name__](*args, **kwargs)
     if fn in COMPOSITES:
         if fn not in LISTS:
             args = [np.array(x) if type(x) is list else x for x in map(as_array, args)]
@@ -617,6 +632,7 @@ ONLY_SHAPE = {
     np.ones_like,
     np.empty_like,
     np.result_type,
+    np.can_cast,
     np.iscomplexobj,
     np.iscomplex,
     np.isreal,
@@ -658,6 +674,28 @@ INDICES = {
     np.argmax, np.argmin, np.argsort, np.argpartition, np.lexsort, np.nonzero, np.flatnonzero, np.argwhere, np.unique,
     np.unique_all, np.unique_counts, np.unique_inverse, np.unique_values, np.nanargmax, np.nanargmin,
 }  # fmt: skip
+# The functions that no formula of an optimization gives, and why
+REFUSED = {
+    **dict.fromkeys(
+        [np.linalg.eig, np.linalg.eigh, np.linalg.eigvals, np.linalg.eigvalsh, np.linalg.svd, np.linalg.svdvals, np.linalg.qr],
+        "needs a decomposition of a matrix, which CasADi does not have",
+    ),
+    np.linalg.matrix_rank: "gives a whole number, which has no derivatives",
+    **dict.fromkeys([np.left_shift, np.right_shift], "shifts the bits of integers, and the unknowns are floats"),
+}  # fmt: skip
+
+
+def path_of(fn) -> str:
+    """Return the name of a function with its module, as users write it, such as `np.linalg.vector_norm`."""
+    name = fn.__name__
+    if type(fn) is np.ufunc and getattr(np, name, None) is not fn and fn is _special(name):
+        return f"scipy.special.{name}"
+    return ("np.linalg." if "linalg" in (getattr(fn, "__module__", None) or "") else "np.") + name
+
+
+def _special(name: str):
+    """Return the function of `scipy.special` of this name, if SciPy has it loaded (it is slow to load, so only if used)."""
+    return getattr(sys.modules.get("scipy.special"), name, None)
 
 # Functions that are written with others, once, so that no engine has to know them.
 
@@ -678,7 +716,10 @@ def _norm(x, ord=None, axis=None, keepdims=False):
     if len(axes) == 1 and not isinstance(ord, str) and np.isfinite(ord):
         return _root(np.sum(np.abs(x) ** ord, axis=axes, keepdims=keepdims), ord)
     if ord not in (1, -1, np.inf, -np.inf):
-        raise NotImplementedError(f"np.linalg.norm() of a matrix with {ord=}")
+        raise NotImplementedError(
+            f"The norm of a matrix with {ord=} needs its singular values, which CasADi does not have, so it cannot be in an "
+            "optimization."
+        )
     sizes = np.abs(x)
     if len(axes) == 2:
         sizes = np.sum(sizes, axis=axes[0 if abs(ord) == 1 else 1], keepdims=True)
@@ -890,7 +931,7 @@ def _apply_along_axis(func1d, axis, arr, *args, **kwargs):
 
 def _average(a, axis=None, weights=None, *, keepdims=False):
     if weights is None:
-        return _mean(a, axis, keepdims)
+        return _mean(a, axis, keepdims=keepdims)
     if np.shape(weights) != np.shape(a):
         weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
     total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
@@ -914,7 +955,7 @@ def _cov(m, y=None, rowvar=True, bias=False, ddof=None):
         if x is not None
     ]
     m = np.concatenate([m, *others]) if others else m
-    m = m - _mean(m, 1, True)
+    m = m - _mean(m, 1, keepdims=True)
     ddof = 0 if bias else 1 if ddof is None else ddof
     return np.squeeze(m @ np.transpose(m)) / (np.shape(m)[1] - ddof)
 
@@ -1011,9 +1052,17 @@ def _linspace(start, stop, num=50, endpoint=True):
     return (1 - f) * start + f * stop
 
 
-def _mean(a, axis=None, keepdims=False):
-    total = np.sum(a, axis=axis, keepdims=keepdims)
-    return total / (np.size(a) / max(np.size(total), 1))
+def _count(a, total, axis, keepdims, where):
+    """Return how many elements of `a` gave each of the sums `total`: those where `where` is true."""
+    if where is True:
+        return np.size(a) / max(np.size(total), 1)
+    return np.sum(np.broadcast_to(where, np.shape(a)), axis=axis, keepdims=keepdims)
+
+
+# (These and the other formulas compute in float64, whatever `dtype` asks, as `astype()` does.)
+def _mean(a, axis=None, dtype=None, out=None, keepdims=False, *, where=True):
+    total = np.sum(a if where is True else np.where(where, a, 0), axis=axis, keepdims=keepdims)
+    return total / _count(a, total, axis, keepdims, where)
 
 
 def _trapezoid(y, x=None, dx=1.0, axis=-1):
@@ -1056,9 +1105,30 @@ def _isclose(a, b, rtol=1e-05, atol=1e-08):
     return np.abs(a - b) <= atol + rtol * np.abs(b)
 
 
-def _var(a, axis=None, ddof=0, keepdims=False):
-    total = np.sum((a - _mean(a, axis, True)) ** 2, axis=axis, keepdims=keepdims)
-    return total / (np.size(a) / max(np.size(total), 1) - ddof)
+def _var(a, axis=None, dtype=None, out=None, ddof=0, keepdims=False, *, where=True, mean=None, correction=None):
+    mean = _mean(a, axis, keepdims=True, where=where) if mean is None else mean
+    squares = (a - mean) ** 2
+    total = np.sum(squares if where is True else np.where(where, squares, 0), axis=axis, keepdims=keepdims)
+    return total / (_count(a, total, axis, keepdims, where) - (ddof if correction is None else correction))
+
+
+def _vector_norm(x, /, *, axis=None, keepdims=False, ord=2):
+    axes = tuple(range(np.ndim(x))) if axis is None else axis if isinstance(axis, tuple) else (axis,)
+    if ord in (np.inf, -np.inf):
+        return (np.max if ord > 0 else np.min)(np.abs(x), axis=axes, keepdims=keepdims)
+    if ord == 0:
+        return np.sum(x != 0, axis=axes, keepdims=keepdims)
+    return _root(np.sum(x**2 if ord == 2 else np.abs(x) ** ord, axis=axes, keepdims=keepdims), ord)
+
+
+def _cumulative_sum(x, /, *, axis=None, dtype=None, include_initial=False):
+    axis = 0 if axis is None else axis
+    total = np.cumsum(x, axis=axis)
+    if not include_initial:
+        return total
+    shape = list(np.shape(total))
+    shape[axis] = 1
+    return np.concatenate([np.zeros(shape), total], axis=axis)
 
 
 def _pad(a, pad_width, mode="constant", constant_values=0):
@@ -1114,7 +1184,12 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.outer: lambda a, b: np.reshape(a, (-1, 1)) * np.reshape(b, (1, -1)),
     np.inner: lambda a, b: a * b if np.ndim(a) == 0 or np.ndim(b) == 0 else _tensordot(a, b, (-1, -1)),
     np.matmul: _matmul, np.einsum: _einsum, np.tensordot: _tensordot, np.kron: _kron,
-    np.vecdot: lambda a, b, axis=-1: np.sum(np.moveaxis(a, axis, -1) * np.moveaxis(b, axis, -1), axis=-1),
+    **dict.fromkeys([np.vecdot, np.linalg.vecdot], lambda a, b, axis=-1: np.sum(np.moveaxis(a, axis, -1) * np.moveaxis(b, axis, -1), axis=-1)),
+    np.linalg.vector_norm: _vector_norm,
+    np.linalg.matrix_norm: lambda x, /, *, keepdims=False, ord="fro": _norm(x, ord, (-2, -1), keepdims),
+    np.cumulative_sum: _cumulative_sum, np.astype: lambda x, dtype, /, *, copy=True, device=None: x.astype(dtype),
+    np.linalg.trace: lambda x, /, *, offset=0, dtype=None: np.sum(np.diagonal(x, offset, -2, -1), axis=-1),
+    np.imag: lambda val: np.zeros(np.shape(val)), np.bitwise_xor: lambda a, b: np.logical_xor(a, b) if np.result_type(a, b) == bool else NotImplemented,
     np.trace: lambda a, offset=0, axis1=0, axis2=1: np.sum(np.diagonal(a, offset, axis1, axis2), axis=-1),
     np.sort: _sort, np.quantile: _quantile,
     np.median: lambda a, axis=None, keepdims=False: _quantile(a, 0.5, axis, keepdims),
@@ -1143,6 +1218,17 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.logaddexp: _logaddexp, np.log2: lambda x: np.log(x) / np.log(2),
     np.full_like: lambda a, fill, **k: np.ones(np.shape(a)) * fill,
 }  # fmt: skip
+# The ufuncs of `scipy.special` that are written with others, by their names: SciPy is slow to load, so it is not loaded
+# for them. (The engine knows `erf`, a step of CasADi, and `cbrt`, `expm1` and `log1p`, by their names. CasADi's `erfinv`
+# is off by up to 1e-5, so `erfinv` stays out.)
+SPECIAL = {
+    "erfc": lambda x: 1 - _special("erf")(x),  # (Only to 1e-16 of 1, not relative to its value, far out)
+    "expit": lambda x: np.exp(-np.logaddexp(0, -x)),
+    "log_expit": lambda x: -np.logaddexp(0, -x),
+    "logit": lambda p: np.log(p) - np.log1p(-p),
+    "xlogy": lambda x, y: x * np.log(np.where((x == 0) & (y <= 0), 1, y)),  # 0 where x is 0
+    "exp2": COMPOSITES[np.exp2],
+}
 
 
 # The steps that can kink or jump where a variable moves them. (`np.where()` only if its condition is a comparison of
@@ -1155,7 +1241,7 @@ SWITCHES = {
 SWITCHING_COMPOSITES = {
     np.clip, np.sort, np.quantile, np.median, np.round, np.around, np.rint, np.logaddexp, np.logaddexp2, np.interp,
     np.linalg.norm, np.heaviside, np.copysign, np.trunc, np.fix, np.ptp, np.nanmax, np.nanmin, np.digitize,
-    np.searchsorted, np.isclose, np.allclose, np.signbit,
+    np.searchsorted, np.isclose, np.allclose, np.signbit, np.linalg.vector_norm, np.linalg.matrix_norm,
 }  # fmt: skip
 
 

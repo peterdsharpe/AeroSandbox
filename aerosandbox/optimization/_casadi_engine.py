@@ -272,7 +272,7 @@ def _mod(x, y):
 
 ELEMENTWISE = {
     **{n: getattr(operator, o) for n, o in dict(add="add", subtract="sub", multiply="mul", divide="truediv", less="lt", less_equal="le", greater="gt", greater_equal="ge", equal="eq", not_equal="ne", negative="neg").items()},
-    **{n: getattr(cas, n) for n in "sin cos tan sinh cosh tanh arcsinh arccosh arctanh exp log log10 log1p expm1 sqrt floor ceil sign fmin fmax hypot".split()},
+    **{n: getattr(cas, n) for n in "sin cos tan sinh cosh tanh arcsinh arccosh arctanh exp log log10 log1p expm1 sqrt floor ceil sign fmin fmax hypot erf".split()},
     "power": lambda x, y: x**y, "float_power": lambda x, y: x**y, "square": lambda x: x**2,
     "reciprocal": lambda x: 1 / x, "absolute": cas.fabs, "fabs": cas.fabs, "positive": lambda x: x,
     "arcsin": cas.asin, "arccos": cas.acos, "arctan": cas.atan, "arctan2": cas.atan2,
@@ -291,7 +291,7 @@ ELEMENTWISE = {
 MX_ELEMENTWISE = {
     **{n: _step(o) for n, o in dict(add="ADD", subtract="SUB", multiply="MUL", divide="DIV", less="LT", less_equal="LE", equal="EQ", not_equal="NE", fmin="FMIN", fmax="FMAX", hypot="HYPOT", arctan2="ATAN2", fmod="FMOD", power="POW", float_power="POW", logical_and="AND", logical_or="OR", bitwise_and="AND", bitwise_or="OR").items()},
     "greater": _step("LT", swap=True), "greater_equal": _step("LE", swap=True),
-    **{n: _step(n.upper(), 1) for n in "sin cos tan sinh cosh tanh exp log log1p expm1 sqrt floor ceil sign".split()},
+    **{n: _step(n.upper(), 1) for n in "sin cos tan sinh cosh tanh exp log log1p expm1 sqrt floor ceil sign erf".split()},
     **{n: _step(o, 1) for n, o in dict(negative="NEG", arcsinh="ASINH", arccosh="ACOSH", arctanh="ATANH", absolute="FABS", fabs="FABS", arcsin="ASIN", arccos="ACOS", arctan="ATAN", logical_not="NOT", invert="NOT").items()},
     "square": lambda x: _binary(cas.OP_POW, x, 2), "reciprocal": lambda x: _binary(cas.OP_DIV, 1, x),
     "where": _if_else,
@@ -791,7 +791,7 @@ OTHERS = {
     "inv": _each_matrix(lambda A: _solve(A, np.eye(A.shape[0]))),
     "pinv": _each_matrix(_pinv),
     "det": _by_elements(_det),
-    "cholesky": _by_elements(lambda a: cas.chol(a).T),
+    "cholesky": lambda A, upper=False: _by_elements(lambda a: cas.chol(a) if upper else cas.chol(a).T)(A),
     "cumsum": _accumulate(operator.add),
     "cumprod": _accumulate(operator.mul),
     "accumulate_max": _accumulate(_maximum),
@@ -823,7 +823,7 @@ def _translate(node, sparse=False):
     unknown = kwargs.keys() - {"axis", "keepdims", "dtype"} if kwargs else ()
     if (unknown or len(args) > 3) and name in ELEMENTWISE | REDUCTIONS:
         raise NotImplementedError(
-            f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
+            f"`{u.path_of(fn)}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
         )
     if isinstance(node.value, (list, tuple)) and name in MOVES:  # As from `np.split()`
         return _move(fn, args, kwargs, sparse)
@@ -867,7 +867,7 @@ def _translate(node, sparse=False):
     if name in OTHERS:
         return OTHERS[name](*args, **kwargs)
     raise NotImplementedError(
-        f"`np.{name}()` does not work with CasADi yet, so the optimizer cannot use it."
+        f"`{u.path_of(fn)}()` does not work with CasADi yet, so the optimizer cannot use it."
     )
 
 

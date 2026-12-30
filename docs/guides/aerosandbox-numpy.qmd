@@ -74,6 +74,35 @@ for name, library in [("numpy", plain_numpy), ("aerosandbox.numpy", np)]:
 
 `aerosandbox.numpy` also has [functions that NumPy does not have](#sec-numpy-more), and works with [the arrays of PyTorch and JAX](gradients-pytorch-jax.qmd).
 
+## Code that was not written for AeroSandbox {#sec-numpy-other-code}
+
+- **Plain NumPy** (`import numpy as np`) works with variables, except where NumPy turns a variable into one of its own arrays, which needs a value: `np.array([x, y])`, writing a variable into a NumPy array (`a = np.zeros(3)`, then `a[0] = x`), `np.vectorize()`, `math.sin(x)`, and `if`. Write `np.stack([x, y])` and `np.where()` instead.
+- **Code for the [array API standard](https://data-apis.org/array-api/2023.12/)**, which takes its functions from `xp = array_namespace(x)` of the package `array-api-compat`, works when you pass only variables to `array_namespace()`: for a variable, it gives `aerosandbox.numpy`. With a NumPy array, too, as in `array_namespace(x, weights)`, it raises a `TypeError`, since it does not mix libraries.
+- **Code written with the functions of PyTorch or JAX**, such as `torch.sin()`, cannot record a variable. [`asb.black_box(f, n_in=[3], library="torch")`](black-box-functions.qmd) (or `library="jax"`) puts it into an optimization, with exact derivatives from that library.
+
+This function is written for the array API. An optimization finds its minimum, and PyTorch gives its gradient there, which is zero:
+
+```{python}
+import torch
+from array_api_compat import array_namespace
+
+
+def cost(x):  # Takes the arrays of NumPy, PyTorch, JAX, and variables
+    xp = array_namespace(x)
+    return xp.sum(xp.exp(-x) + x**2) + xp.linalg.vector_norm(x - 1)
+
+
+opti = asb.Opti()
+x = opti.variable(init_guess=np.zeros(3))
+opti.minimize(cost(x))
+sol = opti.solve(verbose=False)
+print("Optimum:", np.round(sol(x), 4))
+
+tensor = torch.tensor(sol(x), requires_grad=True)
+cost(tensor).backward()
+print("Its gradient in PyTorch:", np.round(tensor.grad.numpy(), 6))
+```
+
 ## `if` statements, `max()`, and `while` {#sec-faq-no-if}
 
 `if airspeed > 8:` needs an answer now, but a variable has no value yet. So Python stops:
