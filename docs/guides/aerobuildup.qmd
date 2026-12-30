@@ -293,7 +293,7 @@ Each section takes its lift from its airfoil, corrected by a quick lifting line 
 
 ## Known limitations {#sec-aerobuildup-limitations}
 
-These faults of the model are known. Those that a test can state have one that fails until they are fixed. Where another drawing avoids a fault, its line says which.
+These faults of the model are known. Most of those that a test can state have one that fails until they are fixed; the drawings of the winglet and the V-tail below have none yet. Where another drawing avoids a fault, its line says which.
 
 - **A C-wing drawn as three `Wing`s** has a pole over a range of heights of its upper part: CD reaches about 1e8. Draw it as one `Wing`.
 - **A C-wing or a box wing drawn as three `Wing`s** differs from the same one drawn as one `Wing`: a box's `Cl` in sideslip is -0.0026 against -0.0101. Draw it as one `Wing`.
@@ -301,10 +301,10 @@ These faults of the model are known. Those that a test can state have one that f
 - **Two exactly vertical fins whose roots are within 0.8% of a chord of each other** have a wrong value at exactly 0° of splay, and only there: CY and `Cl` 7% off, `Cn` of the other sign. Splay them by any angle, such as 0.001°. We accept this exception to the rule that results are smooth.
 - **A biplane at exactly zero gap** has a kink, as flow about thin plates has: CL rises by 0.19% for each 0.1% of a chord of gap, to either side. We accept this exception too.
 - **A fin on a tail drawn as two halves** is off within 2% of its chord of the joint (up to 10% in `Cn`), and just beyond the tail's tip (`Cl` by 2.7%). Draw the tail as one symmetric `Wing`.
-- **Two halves with a gap at the root** have a bump in `Cm` as the gap closes, 1.27 times the difference between its ends.
-- **Where a fin lifts off its tail, and where a winglet moves off the tip,** CD has smooth bumps of up to about 0.8% whose accuracy we have not checked.
+- **Two halves with a gap at the root** have a bump in `Cm` as the gap closes, 1.27 times the change of `Cm` between the ends of a scan of the gap.
+- **Where a fin lifts off its tail, and where a winglet moves off the tip,** CD has smooth bumps of up to 0.8% of CD whose accuracy we have not checked.
 - **Close fins on a tail** stop sharing a vertex between 2% and 4% of a chord apart; there, the CL of twin fins is up to 0.8% further from that of a vortex lattice.
-- **A tandem whose rear root is off the plane of symmetry**, 2% to 10% of a chord behind the front wing, gets 5% to 8% more CL than further back, unchecked against a vortex lattice.
+- **A tandem whose rear root is off the plane of symmetry** gets 5% to 8% less CL at a gap of 2% of a chord than at 10% and beyond, unchecked against a vortex lattice.
 - **Chords at low Reynolds numbers:** a wing whose tips are pinched comes out ahead of the same wing with filled tips, where a nonlinear lifting line puts it behind. Choose such chords with `NonlinearLiftingLine`.
 
 ## Related pages

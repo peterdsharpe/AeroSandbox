@@ -655,17 +655,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       either way. An accepted exception to smoothness.
     - A fin on a tail drawn as two halves is off within 2% of its chord of the joint (`Cn` up to 10%) and just beyond
       the tip (`Cl` 2.7%). Draw the tail as one symmetric `Wing`.
-    - Two halves with a gap at the root have a bump in `Cm`, 1.27 times its ends' difference.
-    - Where a fin lifts off its tail, or a winglet moves off a tip, CD has smooth bumps (up to about 0.8%), unchecked.
+    - Two halves with a gap at the root have a bump in `Cm` as the gap closes, 1.27 times the change of `Cm` between
+      the ends of a scan of the gap.
+    - Where a fin lifts off its tail, or a winglet moves off a tip, CD has smooth bumps (up to 0.8% of CD), unchecked.
     - Close fins on a tail stop sharing a vertex between 2% and 4% of a chord apart: twin fins' CL up to 0.8% further
       from a vortex lattice's.
-    - A tandem whose rear root is off the plane of symmetry, 2% to 10% of a chord behind, gets 5% to 8% more CL than
-      further back, unchecked against a vortex lattice.
+    - A tandem whose rear root is off the plane of symmetry gets 5% to 8% less CL at a gap of 2% of a chord than at
+      10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
     - Choices held in an optimization are exact within their margins, with a warning after a solve that ends beyond
       them, but can be far off between the initial guess and the solution. Under `jax.jit(np.hold_at(...))`, nothing
-      warns beyond them (up to 1.8e-8 off).
+      warns beyond them: one case just beyond was 1.8e-8 off, and further beyond, a held choice can be far off.
 
     Examples
     --------

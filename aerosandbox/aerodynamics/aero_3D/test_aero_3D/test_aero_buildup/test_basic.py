@@ -2568,6 +2568,7 @@ def _folded(points, split):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="Known fault: a C-wing of three Wings has a pole (the coupling of its groups has a loop gain up to 1.65 over "
     "heights of 0.05 to 0.45 of its upper part; CD 2.2 at 0.461). Drawn as one Wing, it has none (the guide AeroBuildup, "
     "'Known limitations')",
@@ -2585,6 +2586,7 @@ def test_c_wing_of_three_wings_has_no_pole():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="Known fault: a box or a C-wing drawn as three Wings differs from the same one drawn as one Wing (the box at a "
     "height of 2: Cl -0.0026 against -0.0101; the C-wing folded by 1: Cm 0.0056 against 0.0025). Draw it as one Wing "
     "(the guide AeroBuildup, 'Known limitations')",
@@ -2610,6 +2612,7 @@ def test_box_and_c_wing_of_three_wings_are_the_drawing_of_one(points):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="Known fault: the rear root of a tandem rooted off the plane of symmetry lies on the front wing's line in the "
     "y-z plane, so the wake takes it as a T on the front wing: at a gap of 0.02 chords, CL 5.7% below that of the rear "
     "root on the plane and Cm 19% (beyond the gap of 0.1, 0.4 to 0.6% and 1.5% at most; int37 section 2)",
@@ -4934,6 +4937,7 @@ def test_fins_side_by_side_through_the_edge_of_their_junction():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="Known fault, an accepted exception (Peter, 2026-12-30): two exactly vertical fins whose roots are within 0.8% "
     "of a chord of each other don't pair at exactly 0 degrees of splay, where `Wing._span_sign()` breaks a tie (rootgap32 "
     "section 1): CY and Cl 7% off, Cn -0.0025 against +2.2e-5 at 1e-9 degrees, whose limits from both sides agree",

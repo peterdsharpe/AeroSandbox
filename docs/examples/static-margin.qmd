@@ -86,7 +86,7 @@ Each derivative says how much a force or moment coefficient changes per radian o
 | `Clb` | Air from the right rolls the airplane to the left, away from it | negative | `{python} f"{ex.aero['Clb']:.3f}"` |
 | `Cmq`, `Clp`, `Cnr` | Pitching, rolling, and yawing slow down by themselves | negative | `{python} f"{ex.aero['Cmq']:.1f}"`, `{python} f"{ex.aero['Clp']:.2f}"`, `{python} f"{ex.aero['Cnr']:.3f}"` |
 
-For an airplane with a fuselage, the real `Cnb` can differ much from the script's: for four airplanes, `AeroBuildup` gave from 53% too little to 28% too much, since the wing and the fuselage affect each other in ways that it models only in part.
+For an airplane with a fuselage, the script's `Cnb` can be far off: for four airplanes, `AeroBuildup` gave from 53% too little to 28% too much, since the wing and the fuselage affect each other in ways that it models only in part.
 
 ## Use it for your own airplane
 

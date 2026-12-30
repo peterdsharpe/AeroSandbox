@@ -65,7 +65,7 @@ If your script doesn't optimize anything, only its printed results count. They c
 
 ## A new model in `AeroBuildup` {#sec-v5-aerobuildup}
 
-`AeroBuildup` now sets the load along the span of each wing by a lifting line, with each airfoil's own lift slope, and takes the induced drag from the wake of that load. So all of its results change, mostly by a few percent. Twist and the shape of the chords now change the induced drag, as in a vortex lattice. Three changes matter most:
+`AeroBuildup` now sets the load along the span of each wing by a lifting line, with each airfoil's own lift slope, and takes the induced drag from the wake of that load. So all of its results change. Twist and the shape of the chords now change the induced drag, as in a vortex lattice. Three changes matter most:
 
 - **Neutral points move,** mostly forward: by 1.3% to 1.9% of the chord on the airplanes of our examples. Check the static margin of your design again. A design that was just stable may now be unstable at the initial guess of an optimization; then the damping ratio of its short period is NaN, and the solver stops at once.
 - **It takes longer:** about 1.4 times as long as version 4.5 for one run of a glider, and 0.8 to 1.5 times as long per iteration of an optimization in our tests; 3 times for a large design with several surfaces near each other.
