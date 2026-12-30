@@ -5706,9 +5706,9 @@ class OptiSol:
         >>> sol = opti.solve(verbose=False)
         >>> print(sol.validity_report())  # The span is 150 m: 26% of the range's width above its 3 to 120 m
         """
-        from aerosandbox.modeling.validity import validity_report
+        from aerosandbox.modeling.validity import _validity_report
 
-        return validity_report(self)
+        return _validity_report(self)
 
     def requirements(self, feasibility_tolerance: float | None = None) -> RequirementsReport:
         """

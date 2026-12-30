@@ -576,6 +576,7 @@ reference:
         - {name: InterpolatedModel, include_inherited: true}
         - {name: UnstructuredInterpolatedModel, include_inherited: true}
         - black_box
+        - declare_domain
         - modeling.surrogate_model.SurrogateModel
         - kind: page
           path: modeling.splines
