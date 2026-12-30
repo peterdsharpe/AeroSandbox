@@ -11,6 +11,7 @@ from aerosandbox.numpy.typing import Scalar, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
 def _from_batch_first(x: np.ndarray, n_stations: int) -> np.ndarray:
@@ -130,7 +131,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        model_size: str = "small",
+        model_size: ModelSize = "small",
     ):
         """
         Set up a blade element momentum analysis.

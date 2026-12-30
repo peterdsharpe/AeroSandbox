@@ -6,6 +6,7 @@ from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
@@ -153,7 +154,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
-        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "small",
+        model_size: ModelSize = "small",
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 4,

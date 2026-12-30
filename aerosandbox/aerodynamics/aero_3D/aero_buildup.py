@@ -26,7 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynami
     fuselage_form_factor,
     munk_apparent_mass_factor,
 )
-from aerosandbox.geometry.airfoil.airfoil import _as_vectors
+from aerosandbox.geometry.airfoil.airfoil import ModelSize, _as_vectors
 from aerosandbox.library.aerodynamics import transonic
 import aerosandbox.library.aerodynamics as aerolib
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
@@ -84,7 +84,7 @@ def _analyze_airfoils(
     Re: np.ndarray,
     mach: np.ndarray,
     control_surfaces: list[ControlSurface],
-    model_size: str,
+    model_size: ModelSize,
     set_sizes: Sequence[int] = (),
     **kwargs,
 ) -> dict[str, np.ndarray]:
@@ -725,7 +725,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: np.ndarray | list[float] | None = None,
-        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "xsmall",
+        model_size: ModelSize = "xsmall",
         include_wave_drag: bool = True,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
