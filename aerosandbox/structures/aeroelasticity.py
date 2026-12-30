@@ -799,7 +799,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if self.opti_provided:
             n_unknowns = beam.n * len(beam.flexibilities)
             rotations = self.opti.variable(
-                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n
+                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n, name="rotations"
             )
             shape, vlm, aero, forces, moments = self._compute(beam, rotations)
             self.opti.subject_to(
