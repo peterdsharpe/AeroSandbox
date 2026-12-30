@@ -488,9 +488,3 @@ def test_stability_derivatives_of_a_batch_against_a_loop(Analysis):
             assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), (
                 key
             )
-
-
-def test_trim_refuses_batches_of_operating_points():
-    op_point = asb.OperatingPoint(alpha_deg=onp.zeros((2, 3)))
-    with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
-        asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

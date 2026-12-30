@@ -455,6 +455,28 @@ def test_batch_axes_lead():
         make_airplane(tilt=tilts, cases="1").fuselages[0].area_wetted()
 
 
+def test_batch_of_spans_as_long_as_the_sections_in_opti():
+    """
+    In an `Opti`, a batch of 3 spans `On` a wing of 3 sections places the pod as numbers do: a column of the spans and a
+    vector of the sections' starts would be an ambiguous pair, which arrays of an optimization refuse.
+    """
+    spans = onp.array([0.2, 0.5, 0.9])
+
+    def pod_on(span):
+        pod = nacelle(frame=Frame(on=On(span=span, chord=0.25)))
+        main = W(
+            name="main",
+            xsecs=[X([0.1 * i, 1.0 * i, 0.05 * i], 1 - 0.1 * i, airfoil=N12) for i in range(4)],
+            parts=[pod],
+        )
+        return asb.Airplane(wings=[main]).fuselages[0].xsecs[0].xyz_c
+
+    opti = asb.Opti()
+    batch = pod_on(opti.parameter(spans))
+    assert onp.shape(batch) == (3, 3)
+    assert opti.value(batch) == pytest.approx(pod_on(spans), abs=1e-12)
+
+
 def test_children_follow_the_mirror_image():
     """A child of a symmetric wing has a mirror image, unless it says `symmetric=False` (a pod on the center line)."""
 
@@ -580,6 +602,74 @@ def test_copies_share_nothing():
     nose = lambda a: by_name(a.fuselages, "nacelle")[0].xsecs[0].xyz_c
     assert nose(airplane) == pytest.approx(nose(make_airplane(tilt=30)))
     assert nose(copy) == pytest.approx(nose(make_airplane(tilt=60)))
+
+
+##### Configurations: copies with changes
+
+
+def test_find_searches_the_whole_tree():
+    airplane = make_airplane()
+    main, body = airplane.parts[0], airplane.parts[-1]
+    assert airplane.find("pylon") is main.parts[1]
+    assert airplane.find("wheel") is body.parts[0].parts[1]  # In a group on the body
+    for name, count in (("nacelle", 2), ("tail", 0)):
+        message = rf"but {count} have the name '{name}'\. The names are: .*'wheel'"
+        with pytest.raises(ValueError, match=message):
+            airplane.find(name)
+
+
+def test_replace_swaps_a_subtree_in_a_copy():
+    airplane = make_airplane()
+    bare = W(
+        name="bare pylon",
+        xsecs=[X([0, 0, 0], 0.7, airfoil=N12), X([0, 0, -0.3], 0.7, airfoil=N12)],
+    )
+    new = airplane.replace("pylon", bare)
+    # The base and the part given are as they were; the old part's nacelle and rotor
+    # went with it
+    names = lambda a: [part.name for part in a._placed().parts]
+    assert names(airplane) == names(make_airplane()) and bare.frame is None
+    assert names(new).count("nacelle") == names(new).count("rotor") == 2
+    assert "pylon" not in names(new)
+    assert new.find("bare pylon") is new.parts[0].parts[1]
+    # Without a frame of its own, it sits where the old part sat
+    root = lambda a, name: by_name(a.wings, name)[0].xsecs[0].xyz_le
+    assert root(new, "bare pylon") == pytest.approx(root(airplane, "pylon"), abs=1e-12)
+    # A part's children may be a tuple
+    tupled = make_airplane()
+    tupled.parts[0].parts = tuple(tupled.parts[0].parts)
+    assert root(tupled.replace("pylon", bare), "bare pylon") == pytest.approx(
+        root(airplane, "pylon"), abs=1e-12
+    )
+    assert isinstance(tupled.parts[0].parts, tuple)
+    # With one, it keeps it: a winglet at half the span
+    winglet = W(
+        name="mid",
+        xsecs=[X([0, 0, 0], 0.5, airfoil=N12), X([0, 0, 0.5], 0.3, airfoil=N12)],
+        frame=Frame(on=On(span=0.5)),
+    )
+    assert root(airplane.replace("winglet", winglet), "mid") == pytest.approx(
+        frame_by_hand(0.5, 0.0)[0], abs=1e-12
+    )
+    # On an analysis's airplane, whose parts are read-only and in airplane axes
+    given = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30)).airplane
+    fin = W(
+        name="fin",
+        xsecs=[X([8.0, 0, 0.4], 1.4, airfoil=N12), X([9.0, 0, 2.0], 0.7, airfoil=N12)],
+    )
+    swapped = given.replace("fin", fin)
+    assert root(swapped, "fin") == pytest.approx([8.0, 0, 0.4])
+    assert root(given, "fin") == pytest.approx([8.6, 0, 0.4])
+    assert len(swapped.wings) == len(given.wings)
+    with pytest.raises(AttributeError, match="Cannot set"):
+        given.find("fin").name = "other"
+    # There, the parts that hung from the old part are parts of their own, and stay;
+    # the copy is not placed, so its parts can change
+    kept = given.replace("pylon", bare)
+    names_of = lambda a: [part.name for part in a.parts]
+    assert names_of(kept).count("nacelle") == names_of(given).count("nacelle") == 4
+    assert "bare pylon" in names_of(kept) and "pylon" not in names_of(kept)
+    kept.find("fin").name = "other"
 
 
 ##### Derivatives and optimization

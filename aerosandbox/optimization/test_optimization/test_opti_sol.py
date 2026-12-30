@@ -274,9 +274,10 @@ def test_show_infeasibilities(capsys):
         return capsys.readouterr().out
 
     output = get_output(lambda opti, x: x >= 3)
-    assert "(violation: 3.0)" in output
-    assert "opti.subject_to(constraint(opti, x))" in output  # Where it is in the code
+    assert "(violation: 3)" in output
+    assert "`constraint(opti, x)` (test_opti_sol.py:" in output  # Its code, and where it is
 
+    # One line per constraint, the worst first
     output = get_output(
         lambda opti, x: x <= -2,
         lambda opti, x: x == 7,
@@ -285,10 +286,10 @@ def test_show_infeasibilities(capsys):
         lambda opti, x: x <= -1e-4,
     )
     violations = [line for line in output.splitlines() if "violation" in line]
-    assert [line.split("violation: ")[1] for line in violations] == [
-        "2.0)",
-        "7.0)",
-        "4.0)",
+    assert [line.split(": ", 1)[1] for line in violations] == [
+        "7 == 0 (violation: 7)",
+        "4 < 0 < 9 (violation: 4)",
+        "0 < -2 (violation: 2)",
     ]
 
     # In the units of the constraint as written, or of the variable: not divided by the `scale` that the solver sees
@@ -305,10 +306,10 @@ def test_show_infeasibilities(capsys):
             )
         sol.show_infeasibilities()
         lines = capsys.readouterr().out.splitlines()
-        violations = [line.split(" (")[0] for line in lines if "violation" in line]
-        assert [float(v.split(" < ")[0]) for v in violations] == pytest.approx(
-            [5e3, 2e3]
-        )
+        violations = [line.split(": ", 1)[1].split(" (")[0] for line in lines if "violation" in line]
+        # The worst first, in the solver's units: the bound by about 5e3 / 10 (or log(5e3) / 10), the constraint 2e3 / 1e3
+        expected = [2e3, 5e3] if log_transform else [5e3, 2e3]
+        assert [float(v.split(" < ")[0]) for v in violations] == pytest.approx(expected)
         assert [float(v.split(" < ")[1]) for v in violations] == pytest.approx([1, 1])
 
 

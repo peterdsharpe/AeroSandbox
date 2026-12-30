@@ -11,6 +11,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _takes_batches,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
+from aerosandbox.modeling.validity import _declare_neuralfoil
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
@@ -108,23 +109,26 @@ def _get_Cp_at_crest(
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
+    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(Cp) == 1
     x, modes = _crest_mode_shapes()
+    # A row for each airfoil, and a column for each x, also for one airfoil: a vector of x would multiply a column of as
+    # many airfoils (32) as an ambiguous pair, which arrays of an optimization refuse
+    x = np.reshape(x, (1, -1))
     y = np.transpose(
         modes
         @ np.concatenate(
             [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
         )
-    )  # A row for each airfoil, and a column for each x
-    y = (y[0] if n == 1 else y) + sign * x * np.expand_dims(
-        kulfan_parameters["TE_thickness"], -1
-    ) / 2
+    )
+    y = y + sign * x * np.expand_dims(kulfan_parameters["TE_thickness"], -1) / 2
 
     def by_x(value):  # A column, to go with each x
         return np.expand_dims(value, -1)
 
     heights = sign * (y * by_x(np.cosd(alpha)) - x * by_x(np.sind(alpha)))
     crest_height = np.softmax(heights, softness=0.0005, axis=-1)
-    return np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    Cp_crest = np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    return Cp_crest[0] if is_scalar else Cp_crest
 
 
 _OLD_NEURALFOIL = (
@@ -278,7 +282,7 @@ def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
     a, b = _exponents(orders, N1, N2)
     x = np.reshape(np.array(x), (-1, 1))
-    return a, b, x**a * (1 - x) ** b
+    return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
 
 
 @functools.cache
@@ -900,6 +904,7 @@ class KulfanAirfoil(Airfoil):
             )
 
         ### Set up inputs
+        given = (alpha_deg, Re, mach)  # As you gave them, for `OptiSol.validity_report()`
         alpha, Re, mach, n_crit, xtr_upper, xtr_lower = (
             _as_vectors(  # `alpha` in degrees
                 alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower
@@ -958,6 +963,9 @@ class KulfanAirfoil(Airfoil):
                 nf_aero |= evaluate_neuralfoil_fast(
                     [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
+
+        if use_fast and library == "unsolved":  # For `OptiSol.validity_report()`
+            _declare_neuralfoil(nf_aero["CL"], self, *given)
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]
@@ -1607,7 +1615,9 @@ class KulfanAirfoil(Airfoil):
         except (AttributeError, TypeError):
             a, b = _exponents(orders, self.N1, self.N2)
             x = np.reshape(np.array(x_over_c), (-1, 1))
-            powers = x**a * (1 - x) ** b
+            # The exponents a row: a vector of the 18 terms would go with a column of 18 x as an ambiguous pair, which
+            # arrays of an optimization refuse
+            powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
     def LE_radius(self, relative_softness: float = 0.03):

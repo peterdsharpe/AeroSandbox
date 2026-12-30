@@ -6,7 +6,7 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
+from aerosandbox.common import ImplicitAnalysis, _unflatten, find_in, get_numbers
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
@@ -147,6 +147,13 @@ class Trim(ImplicitAnalysis):
             Gives the velocity and the atmosphere. Can contain arrays, to trim at many speeds or
             altitudes at once. Its sideslip angle is used if there are fewer than two controls.
             Its angle of attack and angular rates are not used, since they follow from the trim.
+
+            The batch can have any shape, such as (N, M) for a grid of speeds and altitudes: the
+            arrays of `op_point`, of `mass_props`, and of `bank_angle_deg`,
+            `flight_path_angle_deg`, and `thrust` broadcast together, as in NumPy. Each result then
+            has the shape of the batch, and vectors, such as `aero["F_g"]`, have their x, y, z
+            after it. Scalars give results without batch axes, and a batch of one keeps its axis.
+            Analyses other than `asb.AeroBuildup` run once for each point of the batch.
         mass_props : MassProperties
             The airplane's mass properties, in geometry axes. The moments are taken about its
             center of gravity, not about `airplane.xyz_ref`.
@@ -223,12 +230,6 @@ class Trim(ImplicitAnalysis):
             ):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
-        if len(op_point._batch_shape()) > 1:
-            raise ValueError(
-                f"Trim takes a single operating point, or a vector of them, but here the batch has the shape "
-                f"{op_point._batch_shape()}. Flatten it, such as `op_point[i]` in a loop, or arrays with `np.ravel()`."
-            )
-
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
@@ -239,11 +240,8 @@ class Trim(ImplicitAnalysis):
         self.g = g
 
         ##### Set up the unknowns
-        n = max(
-            np.length(x)
-            for x in (op_point, mass_props, bank_angle_deg, flight_path_angle_deg)
-            + (() if thrust is None else (thrust,))
-        )
+        shape = self._get_batch_shape(op_point)
+        n = int(_onp.prod(shape))
         unknowns = (
             ["alpha_deg", *self.controls]
             + (["beta_deg"] if len(controls) >= 2 else [])
@@ -251,7 +249,7 @@ class Trim(ImplicitAnalysis):
         )
         self._unknowns = unknowns
 
-        init_guess = 0.0 if n == 1 else _onp.zeros(n)
+        init_guess = 0.0 if shape == () else _onp.zeros(shape)
         upper_bound = {
             name: 89 if name == "flight_path_angle_deg" else 30 for name in unknowns
         }
@@ -261,17 +259,19 @@ class Trim(ImplicitAnalysis):
 
         ##### Solve
         def add_to_opti():
-            solution = {
-                name: self.opti.variable(
-                    init_guess=init_guess,
-                    scale=5,
-                    lower_bound=lower_bound[name],
-                    upper_bound=upper_bound[name],
-                )
-                for name in unknowns
-            }
-            self._set_state(airplane, op_point, solution)
-            self.opti.subject_to([error == 0 for error in self._get_errors()])
+            with self.opti._adding_states():  # (For `OptiSol.explain()`)
+                solution = {
+                    name: self.opti.variable(
+                        init_guess=init_guess,
+                        scale=5,
+                        lower_bound=lower_bound[name],
+                        upper_bound=upper_bound[name],
+                        name=name,
+                    )
+                    for name in unknowns
+                }
+                self._set_state(airplane, op_point, solution)
+                self.opti.subject_to([error == 0 for error in self._get_errors()])
 
         inputs = (
             airplane,
@@ -353,7 +353,9 @@ class Trim(ImplicitAnalysis):
                 "flight_path_angle_deg": trim.flight_path_angle_deg,
                 **trim.deflections_deg,
             }
-            x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
+            x = _onp.stack(
+                [_onp.broadcast_to(solution[i], shape).reshape(n) for i in unknowns], 1
+            )
             jacobian = None
             if is_exact:
                 jacobian = get_exact_jacobian(
@@ -452,7 +454,10 @@ class Trim(ImplicitAnalysis):
         is_trimmed = get_size(errors) <= tolerance
         if not _onp.all(is_trimmed):
             failed = _onp.flatnonzero(~is_trimmed)
-            velocities = _onp.broadcast_to(op_point.velocity, (n,))[failed]
+            velocities = _onp.broadcast_to(op_point.velocity, shape).reshape(n)[failed]
+            indices = failed
+            if len(shape) > 1:  # One row of indices for each
+                indices = _onp.argwhere(~is_trimmed.reshape(shape))
             i = failed[0]
             first_errors, first_x = errors[i], x[i]
             state = ", ".join(f"{k} = {v:.1f} deg" for k, v in zip(unknowns, first_x))
@@ -488,7 +493,7 @@ class Trim(ImplicitAnalysis):
 
             message = (
                 f"Found no trim for {len(failed)} of {n} operating point(s): those at the index(es) "
-                f"{show(failed)}, at velocity = {show(velocities)} m/s."
+                f"{show(indices)}, at velocity = {show(velocities)} m/s."
                 + (
                     " This error's `trim` holds the trims of the others, with NaN for these."
                     if _onp.any(is_trimmed)
@@ -512,7 +517,11 @@ class Trim(ImplicitAnalysis):
         trim: "Trim"
 
     def _set_nan_where(self, is_failed: _onp.ndarray) -> None:
-        """Replace the state at the operating points where `is_failed` (of numbers) by NaN, without running the analysis."""
+        """
+        Replace the state at the operating points where `is_failed` (of numbers, one for each point of the flat batch)
+        by NaN, without running the analysis.
+        """
+        shape = self._get_batch_shape(self.op_point)
 
         def mask(value):
             if not isinstance(value, (float, _onp.ndarray, _onp.number)):
@@ -522,7 +531,7 @@ class Trim(ImplicitAnalysis):
                 return value  # The same for all points, such as a given angle
             if len(is_failed) == 1:
                 return _onp.full_like(array, _onp.nan)
-            rows = is_failed.reshape(-1, *[1] * (array.ndim - 1))
+            rows = is_failed.reshape(shape + (1,) * (array.ndim - len(shape)))
             return _onp.where(rows, _onp.nan, array)
 
         self.deflections_deg = {k: mask(v) for k, v in self.deflections_deg.items()}
@@ -542,15 +551,46 @@ class Trim(ImplicitAnalysis):
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
         """
-        Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point.
+        Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point of
+        the flat batch.
         """
+        shape = self._get_batch_shape(op_point)
         solution = {
-            name: x[:, i] if len(x) > 1 else x[0, i]
+            name: x[0, i] if shape == () else np.reshape(x[:, i], shape)
             for i, name in enumerate(self._unknowns)
         }
         self._set_state(airplane, op_point, solution)
         errors = self._get_errors()
-        return np.stack([np.broadcast_to(e, (len(x),)) for e in errors], axis=1)
+        return np.stack(
+            [np.reshape(np.broadcast_to(e, shape), len(x)) for e in errors], axis=1
+        )
+
+    def _get_batch_shape(self, op_point: OperatingPoint) -> tuple[int, ...]:
+        """
+        Return the shape of the batch of operating points: those of `op_point`, of the mass properties, and of the bank
+        angle, the flight path angle, and the thrust that are given, broadcast together.
+        """
+        mass = self.mass_props
+        return np.broadcast_shapes(
+            op_point._batch_shape(),
+            *[
+                np.shape(x)
+                for x in (
+                    mass.mass,
+                    *mass.xyz_cg,
+                    mass.Ixx,
+                    mass.Iyy,
+                    mass.Izz,
+                    mass.Ixy,
+                    mass.Iyz,
+                    mass.Ixz,
+                    self.bank_angle_deg,
+                    self.flight_path_angle_deg,
+                    self._required_thrust,
+                )
+                if x is not None
+            ],
+        )
 
     def _set_state(
         self,
@@ -645,24 +685,36 @@ class Trim(ImplicitAnalysis):
                 f"Use another `analysis`, or do not pass `opti`."
             )
 
-        n = max(len(op_point), len(self.mass_props))
-        if n == 1 or isinstance(analysis, AeroBuildup):
+        shape = self._get_batch_shape(op_point)
+        n = int(_onp.prod(shape))
+        is_vectorized = isinstance(analysis, AeroBuildup)
+        if n == 1 or (is_vectorized and len(shape) == 1):
             return run(analysis)
 
-        def get_item(x, i):
-            return x[i] if np.length(x) > 1 else x
+        def flatten(x):  # To the flat batch
+            return np.reshape(np.broadcast_to(x, shape), n) if np.ndim(x) else x
+
+        def get_airplane(item=lambda x: x):
+            airplane = self.airplane.with_control_deflections(
+                deflections_deg={
+                    name: item(flatten(x)) for name, x in self.deflections_deg.items()
+                }
+            )
+            airplane.xyz_ref = [item(flatten(x)) for x in self.airplane.xyz_ref]
+            return airplane
+
+        flat_op_point = op_point._map_inputs(flatten)
+        # Arrays in the airplane only go with a vector of operating points
+        if is_vectorized:
+            results = run(
+                self.analysis(airplane=get_airplane(), op_point=flat_op_point)
+            )
+            return _unflatten(results, n, shape)
 
         results = []
         for i in range(n):
-            airplane = self.airplane.with_control_deflections(
-                deflections_deg={
-                    name: get_item(x, i) for name, x in self.deflections_deg.items()
-                }
-            )
-            airplane.xyz_ref = [get_item(x, i) for x in self.airplane.xyz_ref]
-            point = op_point.get_new_instance_with_state(
-                {key: get_item(x, i) for key, x in op_point.state.items()}
-            )
+            airplane = get_airplane(lambda x: x[i] if np.ndim(x) else x)
+            point = flat_op_point[i] if flat_op_point._batch_shape() else op_point
             results.append(run(self.analysis(airplane=airplane, op_point=point)))
 
         def is_numeric(value):  # Not, e.g., the results of single wings
@@ -673,8 +725,10 @@ class Trim(ImplicitAnalysis):
 
         def stack(values):
             if np.ndim(values[0]) == 1:  # A vector, such as "F_g"
-                return np.stack(values)
-            return np.array([np.reshape(value, -1)[0] for value in values])
+                return np.reshape(np.stack(values), (*shape, -1))
+            return np.reshape(
+                np.array([np.reshape(value, -1)[0] for value in values]), shape
+            )
 
         return {
             key: stack([result[key] for result in results])

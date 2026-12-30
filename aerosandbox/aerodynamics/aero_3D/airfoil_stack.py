@@ -178,6 +178,7 @@ class _AirfoilStack(Airfoil):
             The N airfoils.
         """
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
+        self._airfoils = airfoils  # For the names in `OptiSol.validity_report()`
         self._own_aerodynamics = {
             i: af for i, af in enumerate(airfoils) if _has_own_aerodynamics(af)
         }

@@ -1,6 +1,7 @@
 from typing import Any
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _unsolved
 
 
 def reflect_over_XZ_plane(input_vector):
@@ -74,11 +75,12 @@ def fraction_between(x, a, b):
     a step where two nodes coincide, as two cross-sections at one station do. So callers in a differentiated path should
     not move `x` across nodes, or should evaluate a smooth curve of the geometry instead.
     """
-    return np.where(
+    fraction = np.where(
         a == b,
         np.where(x > a, 1, 0),
         np.clip((x - a) / nonzero(b - a), 0, 1),
     )
+    return _unsolved.mark(fraction, [x, a, b], "fraction_between()", is_known=True)  # The known kinks of the geometry
 
 
 def _as_points(points):

@@ -309,8 +309,10 @@ class Wing(AeroSandboxObject):
         target = (
             (on.span * ends[-1])[..., None] if np.ndim(on.span) else on.span * ends[-1]
         )
-        # How far along each section
-        weights = np.clip((target - (ends - lengths)) / nonzero(lengths), 0, 1)
+        # How far along each section; the starts are a row for a batch of spans, which a vector of as many sections would
+        # multiply as an ambiguous pair, refused by arrays of an optimization
+        starts = np.reshape(ends - lengths, (1,) * np.ndim(on.span) + (-1,))
+        weights = np.clip((target - starts) / nonzero(lengths), 0, 1)
 
         def along(rows):
             return rows[0] + np.sum(

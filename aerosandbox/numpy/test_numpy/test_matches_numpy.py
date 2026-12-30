@@ -404,6 +404,8 @@ CASES = [
         [(V,)],
     ),
     ("isin", lambda np, x: np.isin(np.floor(5 * x), [1, 3]) * x, ARRAYS),
+    # As many values as elements: a column of the elements and a vector of the values would be an ambiguous pair
+    ("isin, as many values", lambda np, x: np.isin(np.floor(5 * x), [1, 3, 4, 7]) * x, [(V,)]),
     ("count_nonzero", lambda np, x: np.count_nonzero(x > 0.5, axis=0) * x[0], ARRAYS),
     ("average", lambda np, x, w: np.average(x, axis=-1, weights=w), [(V, V), (M, V)]),
     *[

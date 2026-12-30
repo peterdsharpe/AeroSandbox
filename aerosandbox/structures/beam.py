@@ -2,7 +2,7 @@ from collections.abc import Mapping
 
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
 
 def _integrate_twice(f: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -14,9 +14,9 @@ def _integrate_twice(f: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarr
     Parameters
     ----------
     f : np.ndarray
-        The values of the function at each point.
+        The values of the function at each point, along the last axis. Leading axes are a batch.
     x : np.ndarray
-        The points.
+        The points: a vector.
 
     Returns
     -------
@@ -25,8 +25,14 @@ def _integrate_twice(f: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarr
     """
     dx = np.diff(x)
     first = np.cumulative_trapezoid(f, x, initial=0)
-    second_steps = first[:-1] * dx + (2 * f[:-1] + f[1:]) * dx**2 / 6
-    return first, np.concatenate([np.zeros(1), np.cumsum(second_steps)])
+    second_steps = first[..., :-1] * dx + (2 * f[..., :-1] + f[..., 1:]) * dx**2 / 6
+    return first, _cumsum_from_zero(second_steps)
+
+
+def _cumsum_from_zero(steps: np.ndarray) -> np.ndarray:
+    """Return the sums of the steps along the last axis, up to each point: 0 and then one more than there are steps."""
+    zero = np.zeros(np.shape(steps)[:-1] + (1,))
+    return np.concatenate([zero, np.cumsum(steps, axis=-1)], axis=-1)
 
 
 class CantileverBeam(AeroSandboxObject):
@@ -39,6 +45,13 @@ class CantileverBeam(AeroSandboxObject):
     cantilever follow from the loads outboard alone, the beam adds no variables or constraints to an
     optimization problem.
 
+    For many load cases at once, such as a lift proportional to the dynamic pressure of each of N
+    operating points, give the quantities along the beam leading axes: a batch, as in
+    `force_per_length` of shape (N, len(y)). Those of the inputs broadcast together, as in NumPy, and
+    the load factor and the point loads take the shape of the batch, as (N,). Each result then has
+    the shape of the batch, followed by one value for each station, and is the same as a loop over
+    the cases.
+
     The beam follows Euler-Bernoulli theory for bending and St. Venant's theory for torsion (e.g.,
     Hodges and Pierce, "Introduction to Structural Dynamics and Aeroelasticity", 2nd ed., 2011,
     Section 2.3), which hold for small deflections: up to about 10% of the length. For a wing that
@@ -50,8 +63,8 @@ class CantileverBeam(AeroSandboxObject):
 
     Attributes
     ----------
-    All are arrays with one value for each station. Loads are those inside the beam, from everything
-    outboard.
+    All are arrays with one value for each station (after the axes of the batch, if any). Loads are
+    those inside the beam, from everything outboard.
 
     shear : np.ndarray
         The shear force [N]. Positive if the loads outboard pull up.
@@ -114,7 +127,7 @@ class CantileverBeam(AeroSandboxObject):
         chordwise_point_forces: Mapping[Scalar, Scalar] | None = None,
         mass_per_length: ArrayLike = 0.0,
         point_masses: Mapping[Scalar, Scalar] | None = None,
-        load_factor: Scalar = 1.0,
+        load_factor: Vectorizable = 1.0,
         g: float = 9.81,
     ):
         """
@@ -123,9 +136,11 @@ class CantileverBeam(AeroSandboxObject):
         Parameters
         ----------
         y : ArrayLike
-            The stations along the beam, from the root to the tip [m].
+            The stations along the beam, from the root to the tip [m]. A vector.
         EI : ArrayLike
-            The stiffness in up-and-down bending [N m^2], e.g., `TubeSection(...).EI`.
+            The stiffness in up-and-down bending [N m^2], e.g., `TubeSection(...).EI`. This and the
+            other quantities along the beam are single values, or arrays whose last axis has one
+            value for each station (or a single one); leading axes are a batch.
         GJ : ArrayLike | None
             The stiffness in torsion [N m^2]. If None, the beam does not twist.
         EI_chordwise : ArrayLike | None
@@ -138,7 +153,8 @@ class CantileverBeam(AeroSandboxObject):
             The aft force per length [N/m], such as the drag.
         point_forces : Mapping[Scalar, Scalar] | None
             Upward point forces, as {y [m]: force [N]}. For a strut, make its force an optimization
-            variable, and constrain the deflection where it attaches to be zero.
+            variable, and constrain the deflection where it attaches to be zero. The forces of
+            these mappings, and the point masses, can have the shape of the batch.
         point_torques : Mapping[Scalar, Scalar] | None
             Nose-up point torques, as {y [m]: torque [Nm]}.
         chordwise_point_forces : Mapping[Scalar, Scalar] | None
@@ -148,9 +164,9 @@ class CantileverBeam(AeroSandboxObject):
             At a positive load factor, its weight and inertia relieve the lift.
         point_masses : Mapping[Scalar, Scalar] | None
             Point masses, such as engines and batteries, as {y [m]: mass [kg]}.
-        load_factor : Scalar
+        load_factor : Vectorizable
             The load factor: 1 in level flight. It multiplies the weight of the masses, but not the
-            other loads, which you give for this load factor. [-]
+            other loads, which you give for this load factor. Can have the shape of the batch. [-]
         g : float
             Gravitational acceleration [m/s^2].
         """
@@ -161,19 +177,24 @@ class CantileverBeam(AeroSandboxObject):
                 raise ValueError("`y` must increase, from the root to the tip.")
 
         def at_stations(x, name):
-            if np.length(x) not in (1, n):
+            length = np.shape(x)[-1] if np.ndim(x) else 1
+            if length not in (1, n):
                 raise ValueError(
                     f"`{name}` must be a single value, or have one value for each of the {n} "
-                    f"stations in `y`, but it has {np.length(x)}."
+                    f"stations in `y` along its last axis, but it has {length}."
                 )
             return np.asarray(x) * np.ones(n)
 
+        def per_case(x):
+            """A quantity of each case of the batch, with an axis for the stations after it."""
+            return np.reshape(x, np.shape(x) + (1,)) if np.ndim(x) else x
+
         def get_internal_loads(load_per_length, point_loads):
             """Integrate loads from the tip to each station. Returns the total and its moment."""
-            total, moment = _integrate_twice(load_per_length[::-1], -y[::-1])
-            total, moment = total[::-1], moment[::-1]
+            total, moment = _integrate_twice(load_per_length[..., ::-1], -y[::-1])
+            total, moment = total[..., ::-1], moment[..., ::-1]
             for y_load, load in point_loads:
-                load = np.asarray(load)
+                load = per_case(np.asarray(load))
                 if not np.is_symbolic([y_load, y]) and not y[0] <= y_load <= y[-1]:
                     raise ValueError(
                         f"There is a point load at y = {y_load} m, which is not on the beam "
@@ -190,7 +211,7 @@ class CantileverBeam(AeroSandboxObject):
             return moment / at_stations(stiffness, name)
 
         weight_per_length = (
-            load_factor * g * at_stations(mass_per_length, "mass_per_length")
+            per_case(load_factor) * g * at_stations(mass_per_length, "mass_per_length")
         )
         weights = [
             (y_mass, -load_factor * g * mass)
@@ -221,11 +242,11 @@ class CantileverBeam(AeroSandboxObject):
 
         # A point torque makes a step in the torque. So integrate the flexibility up to it exactly.
         flexibility = get_curvature(np.ones(n), GJ, "GJ")
-        mean_flexibility = (flexibility[1:] + flexibility[:-1]) / 2
+        mean_flexibility = (flexibility[..., 1:] + flexibility[..., :-1]) / 2
         twist = np.cumulative_trapezoid(distributed_torque * flexibility, y, initial=0)
         for y_load, torque in point_torques.items():
             loaded_length = np.fmin(np.fmax(y_load - y[:-1], 0), np.diff(y))
-            twist = twist + torque * np.concatenate(
-                [np.zeros(1), np.cumsum(mean_flexibility * loaded_length)]
+            twist = twist + per_case(np.asarray(torque)) * _cumsum_from_zero(
+                mean_flexibility * loaded_length
             )
         self.twist_deg = np.degrees(twist)

@@ -1,5 +1,7 @@
 """Mass models of structures, and typical densities of materials."""
 
+from aerosandbox.modeling.validity import declare_domain
+
 material_densities = {  # [kg/m^3]
     # Foams. These come in many densities; the comments give the usual range.
     "EPS foam": 20,  # Expanded polystyrene, 11 to 32 [1]
@@ -203,6 +205,11 @@ def mass_wing_spar(
     else:
         raise ValueError("Bad value of n_booms!")
 
+    declare_domain(
+        "mass_wing_spar",
+        {"span": (span, 3, 120), "mass_supported": (mass_supported, 5, 3000)},
+        source="The data of its fit, `AeroSandbox/studies/MultiBoomSparMass_v2`",
+    )
     mass_eff = mass_supported * ultimate_load_factor
 
     spar_mass = c * (span / 40) ** span_exp * (mass_eff / 300) ** mass_exp

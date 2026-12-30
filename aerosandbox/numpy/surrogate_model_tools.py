@@ -8,6 +8,7 @@ import types
 from typing import Literal
 
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
+from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -95,7 +96,7 @@ def softmax(
                 _np.exp(_np.maximum(x - largest, -500)), axis=axis, keepdims=True
             )
         )
-        return _np.squeeze(out, axis=axis) * softness
+        return _mark(_np.squeeze(out, axis=axis) * softness, args, "np.softmax")
 
     if len(args) <= 1:
         raise ValueError(
@@ -115,7 +116,7 @@ def softmax(
         sum([_np.exp(_np.maximum(array - max, -500)) for array in args])
     )
     out = out * softness
-    return out
+    return _mark(out, args, "np.softmax")
 
 
 def softmin(

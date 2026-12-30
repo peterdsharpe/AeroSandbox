@@ -1,5 +1,6 @@
 from aerosandbox.common import (
     _Results,
+    _solve_later,
     ImplicitAnalysis,
     are_known_to_be_equal,
     find_in,
@@ -10,6 +11,11 @@ from aerosandbox.numpy.typing import Scalar, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
+
+
+def _from_batch_first(x: np.ndarray, n_stations: int) -> np.ndarray:
+    """Turn results along the blade, of the shape (*batch, n_stations), into one row per station and one column per point."""
+    return np.transpose(np.reshape(x, (-1, n_stations)))
 
 
 class BladeElementMomentum(ImplicitAnalysis):
@@ -87,6 +93,7 @@ class BladeElementMomentum(ImplicitAnalysis):
     ...     rpm=6000,
     ... ).run()
     >>> aero["thrust"], aero["power"], aero["efficiency"]  # Arrays with 20 elements
+    >>> aero["CL"]  # One row per operating point, and one column per station along the blade
 
     Inside an optimization problem, where any input may be a variable, pass `opti` as well:
 
@@ -135,12 +142,13 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller : Propeller
             The propeller to analyze.
         op_point : OperatingPoint
-            The operating point: airspeed [m/s] and atmosphere. With an array of airspeeds (or
-            altitudes, or angles of attack), each result is an array. Use a velocity of 0 for hover
-            or static thrust.
+            The operating point: airspeed [m/s] and atmosphere. With arrays of airspeeds (or
+            altitudes, or angles of attack), it is a batch of operating points, of any shape, such
+            as (N, M) for a grid; see `run()` for the shapes of the results. Use a velocity of 0 for
+            hover or static thrust.
         rpm : Vectorizable
-            Rotation speed of the propeller [rpm]. Must be positive. Can be an array, of the same
-            length as those in `op_point`, if any.
+            Rotation speed of the propeller [rpm]. Must be positive. Can be an array, which
+            broadcasts with those of `op_point`, as in NumPy.
         radial_resolution : int | None
             Number of stations in each section of the blade, that is, between two adjacent
             cross-sections. By default, as many as it takes for at least 20 stations in total.
@@ -202,7 +210,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         Returns
         -------
         dict[str, Vectorizable]
-            A dictionary. Results for the whole propeller, which are arrays if any input is one:
+            A dictionary. Results for the whole propeller, which have the shape of the batch of
+            operating points (that of the speed, the rpm and the atmosphere, broadcast together), or
+            none for a single one:
 
             - "thrust" : thrust, positive forwards [N]
             - "torque" : torque that the shaft must give [N m]
@@ -217,8 +227,8 @@ class BladeElementMomentum(ImplicitAnalysis):
             - "CP" : power coefficient, power / (rho * n^3 * D^5) [-]
             - "CQ" : torque coefficient, torque / (rho * n^2 * D^5) [-]
 
-            Results along the blade. These have one row per station, from hub to tip. If any input
-            is an array, they have one column per operating point:
+            Results along the blade. These have one value per station, from hub to tip, along
+            their last axis, after the axes of the batch: the shape (..., n_stations).
 
             - "r" : radius of each station [m]. Always 1D.
             - "chord", "twist_deg" : chord [m] and twist [degrees] of each station. Always 1D.
@@ -278,14 +288,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         atmosphere = self.op_point.atmosphere
 
         broadcaster = 0 * (axial_velocity + self.rpm + atmosphere.density())
-        if len(np.shape(broadcaster)) > 1 and not is_symbolic:
-            raise ValueError(
-                "The speed, the rpm, etc. can be scalars or 1D arrays. For a grid, flatten the arrays "
-                "first (e.g., with `np.ravel()`)."
-            )
-        has_scalar_inputs = np.length(broadcaster) == 1 and (
-            is_symbolic or np.shape(broadcaster) == ()
-        )
+        batch_shape = np.shape(broadcaster)
+        has_scalar_inputs = batch_shape == ()  # A batch of one keeps its axis
 
         def as_row(x):
             return np.reshape(x + broadcaster, (1, -1))
@@ -439,7 +443,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             typical_phi = np.maximum(
                 1, initial_twist[i] - np.minimum(6, initial_twist[i] / 2)
             )
-            typical_speed = np.ravel(initial["Vx"]) / np.tand(typical_phi)
+            typical_speed = np.reshape(
+                np.ravel(initial["Vx"]) / np.tand(typical_phi), batch_shape
+            )
             initial_phi = BladeElementMomentum(
                 propeller=initial["propeller"],
                 op_point=initial["op_point"],
@@ -454,10 +460,13 @@ class BladeElementMomentum(ImplicitAnalysis):
             ).run()["phi_deg"]
             phi = np.reshape(
                 self.opti.variable(
-                    init_guess=np.reshape(np.clip(initial_phi, 1, 89), -1),
+                    init_guess=np.reshape(
+                        _from_batch_first(np.clip(initial_phi, 1, 89), n_stations), -1
+                    ),
                     scale=10,
                     lower_bound=0,
                     upper_bound=90,
+                    name="phi_deg",
                 ),
                 (n_stations, n_points),
             )
@@ -473,17 +482,23 @@ class BladeElementMomentum(ImplicitAnalysis):
             def get_residual(phi):
                 return get_flow(phi)["cross_product"]
 
-            if find_in(self, np.library_of) is None:
+            library = find_in(self, np.library_of)
+            # Traced by `jax.jit()` or `jax.vmap()`
+            is_traced = library == "jax" and is_symbolic
+            if library is None:
                 phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
-                phi = np.differentiate_root(
-                    get_residual,
-                    np.reshape(
-                        get_numbers(self).run()["phi_deg"], (n_stations, n_points)
-                    ),
-                )
+
+                def solve(numbers):
+                    return (_from_batch_first(numbers.run()["phi_deg"], n_stations),)
+
+                if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
+                    (root,) = _solve_later(self, solve, ((n_stations, n_points),))
+                else:
+                    (root,) = solve(get_numbers(self))
+                phi = np.differentiate_root(get_residual, root)
             flow = get_flow(phi)
-            if np.any(flow["dot_product"] < 0):
+            if not is_traced and np.any(flow["dot_product"] < 0):
                 raise ValueError(
                     "Found no solution of the momentum equations at some stations (at least at one "
                     "operating point). This can happen if the twist is negative, and the propeller "
@@ -525,10 +540,13 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         def finalize(x):  # Results for the whole propeller
             x = np.reshape(x, -1)
-            return x[0] if has_scalar_inputs else x
+            return x[0] if has_scalar_inputs else np.reshape(x, batch_shape)
 
+        # From one column per point, to the axes of the batch first
         def finalize_stations(x):
-            return np.reshape(x, -1) if has_scalar_inputs else x
+            if has_scalar_inputs:
+                return np.reshape(x, -1)
+            return np.reshape(np.transpose(x), (*batch_shape, n_stations))
 
         return _Results(
             {

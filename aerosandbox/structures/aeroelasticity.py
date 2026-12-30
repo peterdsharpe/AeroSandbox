@@ -1,3 +1,4 @@
+import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,8 @@ from aerosandbox.common import (
     AeroSandboxObject,
     ImplicitAnalysis,
     _Default,
+    _runs_on_batches,
+    _solve_later,
     find_in,
     get_numbers,
     _Results,
@@ -244,7 +247,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         airplane : Airplane
             The airplane, in the shape that it has without loads (the jig shape).
         op_point : OperatingPoint
-            The operating point: a single one, without arrays.
+            The operating point. With arrays, `run()` takes a batch of operating points of any
+            shape, one after the other, and each of its results has the shape of the batch,
+            followed by its own axes (as `"heave"`, with one value for each cross-section). The
+            other methods take a single operating point.
         EI : ArrayLike
             The stiffness of the wing in up-and-down bending [N m^2]. See, e.g.,
             `aerosandbox.structures.TubeSection`.
@@ -311,7 +317,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         super().__init__()
 
         self.airplane = airplane
-        self.op_point = _get_single_operating_point(op_point, "AeroelasticAnalysis")
+        self.op_point = op_point
         self.EI = EI
         self.GJ = GJ
         self.axis_x_over_c = axis_x_over_c
@@ -754,9 +760,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
         return rotations, computed
 
+    @_runs_on_batches(one_at_a_time=True)
     def run(self) -> dict[str, Any]:
         """
-        Find the shape of the wing in flight, and the air loads on it.
+        Find the shape of the wing in flight, and the air loads on it, for each operating point of a batch.
 
         Raises a RuntimeError if the airplane flies faster than its wing diverges, or if no shape is
         found.
@@ -780,7 +787,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
               bends the tip aft.
             - 'torque' : the torque about the elastic axis [Nm]. Positive is nose-up.
 
-            Also, 'deformed_airplane': the airplane in its shape in flight, as an `asb.Airplane`.
+            Also, 'deformed_airplane': the airplane in its shape in flight, as an `asb.Airplane`. For a
+            batch, its numbers have the axes of the batch.
 
             The shear and the moments are along the axes of the deformed wing. Use them for
             `get_failure_indices()` of the spar.
@@ -791,20 +799,28 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if self.opti_provided:
             n_unknowns = beam.n * len(beam.flexibilities)
             rotations = self.opti.variable(
-                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n
+                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n, name="rotations"
             )
             shape, vlm, aero, forces, moments = self._compute(beam, rotations)
             self.opti.subject_to(
                 (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
-        elif find_in(self, np.library_of) in ("torch", "jax", "dual"):
+        elif (library := find_in(self, np.library_of)) in ("torch", "jax", "dual"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian
-            numbers = get_numbers(self)
-            numbers_beam = numbers._make_beam()
-            root, _ = numbers._solve(numbers_beam)
-            jacobian = jacobian_of(
-                lambda r: numbers._compute_residuals(numbers_beam, r), root
-            )
+            def solve(numbers):
+                numbers_beam = numbers._make_beam()
+                root, _ = numbers._solve(numbers_beam)
+                jacobian = jacobian_of(
+                    lambda r: numbers._compute_residuals(numbers_beam, r), root
+                )
+                return root, jacobian
+
+            if library == "jax" and find_in(self, lambda x: np.is_symbolic(x) or None):
+                # In `jax.jit()`: NaN without a solution
+                n = beam.n * len(beam.flexibilities)
+                root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
+            else:
+                root, jacobian = solve(get_numbers(self))
             rotations = np.differentiate_root(
                 lambda r: self._compute_residuals(beam, r), root, jacobian
             )
@@ -864,6 +880,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         """
         from scipy import optimize
 
+        if self.op_point._batch_shape():
+            analysis = self._at_single_point("get_divergence_speed()")
+            return analysis.get_divergence_speed()
         speed_of_sound = self.op_point.atmosphere.speed_of_sound()
         density = self.op_point.atmosphere.density()
 
@@ -916,6 +935,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 "To find the flutter speed, give `mass_x_over_c`: where along the chord the center of "
                 "the wing's mass is. Flutter depends on it more than on anything else."
             )
+        if self.op_point._batch_shape():
+            return self._at_single_point("get_flutter_speed()").get_flutter_speed()
         beam = self._make_beam()
         get_eigenvalues, frequencies = self._make_flutter_model(beam)
 
@@ -944,6 +965,14 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             middle = (lower + upper) / 2
             lower, upper = (lower, middle) if flutters(middle) else (middle, upper)
         return upper
+
+    def _at_single_point(self, method: str) -> "AeroelasticAnalysis":
+        """Return a copy at the single operating point of a batch of one, or raise an error for a larger batch."""
+        analysis = copy.copy(self)
+        analysis.op_point = _get_single_operating_point(
+            self.op_point, f"AeroelasticAnalysis.{method}"
+        )
+        return analysis
 
     def _make_flutter_model(
         self, beam: _Beam | None = None

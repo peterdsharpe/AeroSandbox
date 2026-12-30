@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import get_opti
 from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
@@ -29,7 +30,8 @@ def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
     the direction is that of the x-axis, and its derivatives are finite, so that an optimization can start from rest.
     Nothing changes at any other speed.
     """
-    return np.where(speed_squared < 1e-28, 1.0, 0.0)
+    is_at_rest = np.where(speed_squared < 1e-28, 1.0, 0.0)
+    return _unsolved.mark(is_at_rest, [speed_squared], "the guard at rest of the dynamics", is_known=True)
 
 
 class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):

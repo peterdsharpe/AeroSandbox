@@ -5,6 +5,7 @@ from typing import (
     Callable,
     Any,
     Concatenate,
+    Generator,
     Iterator,
     Literal,
     ParamSpec,
@@ -14,6 +15,7 @@ from typing import (
     overload,
 )
 import ast
+import contextlib
 import copy
 import dis
 import functools
@@ -36,6 +38,7 @@ from aerosandbox.numpy._dispatch import (
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+from aerosandbox.optimization import _graph_check
 from aerosandbox.optimization._engine import (
     Constraint,
     Engine,
@@ -45,6 +48,7 @@ from aerosandbox.optimization._engine import (
     plan_scaling,
 )
 from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
+from aerosandbox.optimization._starts import format_scope, has_location, parse_label, remap, unique_names
 from aerosandbox.tools import inspect_tools
 
 if TYPE_CHECKING:
@@ -221,9 +225,13 @@ class _Input:
     size: Unsolved | np.ndarray | float = 1  # Its `scale` as given, in the units of x (also if it is log-transformed)
     # Nothing says its size: declared with no `scale`, a guess of 0 and no log transform (`solve(auto_scale=True)`)
     is_free: bool = False
+    # A state of an analysis of AeroSandbox, which its own equations determine, such as a `Trim`'s (see `Opti._adding_states()`)
+    is_state: bool = False
     array: Unsolved | None = None  # x
     # The initial guess of the symbol, if JAX knows it only later
     traced_value: Any = None
+    scope: str = ""  # The scopes of `Opti.named()` that it was declared in, such as "envelope[speed_ratio=1.7]/"
+    axes: dict[str, list] | None = None  # As given to `variable(..., axes=...)`, as lists
 
 
 @dataclass(eq=False)
@@ -242,6 +250,9 @@ class _Constraint(Constraint):
     unit: Unsolved | np.ndarray | float = 1
     # For log-transformed variables: the bound itself
     log_bound: Unsolved | np.ndarray | float | None = None
+    # An equation of the states of an analysis of AeroSandbox (see `Opti._adding_states()`)
+    of_states: bool = False
+    scope: str = ""  # As for `_Input`; a `name` begins with it
 
     @property
     def user_dual(self) -> Unsolved:
@@ -458,6 +469,22 @@ class _Report(dict):
 
     def __repr__(self) -> str:
         return self._text
+
+
+class _Explanation(_Report):
+    """What `OptiSol.explain()` returns: a report that prints as a table, with `to_pandas()`."""
+
+    def to_pandas(self) -> "pd.DataFrame":
+        """Return the terms as a pandas DataFrame: one row per term, one column of pushes per element of the variable."""
+        import pandas as pd
+
+        return pd.DataFrame(
+            [
+                {"term": t["term"], "kind": t["kind"], **dict(zip(self["elements"], _onp.ravel(t["push"]))),
+                 "unique": t["unique"], "location": t["location"]}
+                for t in self["terms"]
+            ]
+        ).set_index("term")  # fmt: skip
 
 
 def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
@@ -710,6 +737,12 @@ def _describe_declaration(
     return description, f"{filename.name}:{lineno}"
 
 
+def _describe_variable(variable: _Input) -> tuple[str, str]:
+    """Describe a variable as `_describe_declaration()` does: by its scopes and its `name`, if it has one."""
+    description, location = _describe_declaration(variable.declaration)
+    return variable.scope + (variable.name or description), location
+
+
 def _name_in_list(name: str, list_index: int | None) -> str:
     """The name of a constraint, as given to `subject_to(..., name=...)`; in a list, with its index, as in `stall[2]`."""
     return name if list_index is None else f"{name}[{list_index}]"
@@ -881,6 +914,7 @@ class Opti:
         self._parametric_constraints = []
         self._named_duals: dict[str, Any] = {}  # What `subject_to(..., name=...)` returned, by the name
         self._requirements: list[_Requirement] = []  # See `require()`
+        self._scope = ""  # See `named()`
         self._adding_refused_by: str | None = None  # The requirement checked now, see `OptiSol.requirements()`
 
         # Should the solver start from the initial values of the dual variables?
@@ -918,6 +952,8 @@ class Opti:
         lower_bound: Vectorizable | None = None,
         upper_bound: Vectorizable | None = None,
         equal_to: Vectorizable | None = None,
+        name: str | None = None,
+        axes: dict[str, ArrayLike | Sequence[str]] | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved:
         """
@@ -1091,6 +1127,19 @@ class Opti:
             >>> opti = asb.Opti()
             >>> thickness = opti.variable(init_guess=np.ones(100), lower_bound=0.1)
             >>> deflection = opti.variable(equal_to=np.mean(1 / thickness**3))
+        name : str | None
+            [Optional] A name for the variable, such as "twist", which labels it in checkpoints and records (see
+            `Opti.set_initial_from_checkpoint()`) in place of its code and line, so that the label stays when the
+            script changes. Within `with opti.named(...)`, the name of the scope comes first.
+        axes : dict[str, ArrayLike | Sequence[str]] | None
+            [Optional] Names for the axes of the variable, the first axis first, each with its coordinates, as in
+            `axes={"station": eta}` for a twist at the spanwise stations `eta`: numbers, or labels such as
+            `["cruise", "turn"]`. Records save them, so that a start from a record of other stations is
+            interpolated along them (see `Opti.set_initial_from_checkpoint()`).
+
+            >>> opti = asb.Opti()
+            >>> eta = np.linspace(0, 1, 11)
+            >>> twist = opti.variable(init_guess=np.zeros(11), scale=1, name="twist", axes={"station": eta})
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where variables are declared in the event that they are subclassing
@@ -1105,6 +1154,10 @@ class Opti:
             `freeze_style="float"`, which works in the same places.)
         """
         self._refuse_while_checking()
+        if name is not None and not isinstance(name, str):
+            raise TypeError(f"The name of a variable is a string, not {type(name).__name__}.")
+        if name is not None and parse_label(name)[1]:
+            raise ValueError(f"The name {name!r} looks like one in a scope: use `with opti.named(...)` for its coordinates.")
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -1175,6 +1228,15 @@ class Opti:
             raise ValueError("The 'scale' argument must be a positive number.")
         if np.size(scale) == 1:
             scale = as_array(np.reshape(scale, ()))[()]
+        axes_lists = None if axes is None else {key: _onp.asarray(value).tolist() for key, value in axes.items()}
+        if axes_lists is not None and (
+            len(axes_lists) > len(shape)
+            or any(_onp.ndim(c) != 1 or len(c) != n for c, n in zip(axes_lists.values(), shape))
+        ):
+            raise ValueError(
+                f"`axes` names the axes of the variable, of the shape {shape}, the first first: each has a coordinate "
+                f"for each of its elements, but their lengths are {[_onp.shape(c) for c in axes_lists.values()]}."
+            )
 
         ### Make the variable
         declaration = self._get_declaration(_stacklevel + 1)
@@ -1183,13 +1245,14 @@ class Opti:
                 init_guess, scale, log_transform, declaration
             )
             self._variables[-1].is_free = bool(is_free)
+            self._variables[-1].name, self._variables[-1].axes = name, axes_lists
             if traced_guess is not None:
                 _, to_symbol = self._stores[var.node]
                 self._variables[-1].traced_value = to_symbol(
                     _spread(traced_guess, shape), self
                 )
         elif self.freeze_style == "parameter":
-            var = self._add_parameter(init_guess, declaration)
+            var = self._add_parameter(init_guess, declaration, name)
         elif self.freeze_style == "float":
             # Typed as `Unsolved`: what users do with that, they can do with a number or a NumPy array
             var = cast(
@@ -1290,11 +1353,46 @@ class Opti:
                 is_log=log_transform,
                 size=size,
                 array=Unsolved(var.node),
+                scope=self._scope,
             )
         )
         self._stores[symbol.node] = value, lambda x, _: x
         self._stores[var.node] = value, to_symbol
         return var, log_var, scale
+
+    @contextlib.contextmanager
+    def named(self, name: str, **coordinates: float | str) -> Generator[None, None, None]:
+        """
+        Name what is declared within: its variables and constraints, those of analyses such as `asb.Trim` among them, are
+        labelled in checkpoints and records as "envelope[speed_ratio=1.7]/alpha_deg", and a constraint's `name` and a
+        requirement's begin with the scope. Scopes nest, each with coordinates of its own names.
+
+        The coordinates place what is declared: `opti.set_initial_from_checkpoint()` interpolates a start along a number,
+        as from a record of the speed ratios 1.4 and 2.0 to 1.7, and matches a text, such as `case="turn"`, by itself.
+        A scope names and places; a variable's `category` says what to freeze.
+
+        Parameters
+        ----------
+        name : str
+            The name of the scope, such as "envelope", without "/", "[" or "]".
+        **coordinates : float | str
+            Where in the study this is, as numbers or texts, such as `speed_ratio=1.7` or `case="turn"`.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> for r in [1.0, 1.5]:
+        ...     with opti.named("envelope", speed_ratio=r):
+        ...         alpha = opti.variable(init_guess=5.0, name="alpha_deg")
+        """
+        scope = self._scope
+        if repeated := set(coordinates) & set(parse_label(scope)[1]):
+            raise ValueError(f"A scope around this one has the coordinates {sorted(repeated)} already: give each once.")
+        self._scope = scope + format_scope(name, coordinates)
+        try:
+            yield
+        finally:
+            self._scope = scope
 
     @overload
     def subject_to(
@@ -1404,6 +1502,7 @@ class Opti:
         if name is not None:
             if not isinstance(name, str):
                 raise TypeError(f"The name of a constraint is a string, not {type(name).__name__}.")
+            name = self._scope + name
             if name in self._named_duals:
                 raise ValueError(f"A constraint is named {name!r} already: give each name once.")
             n, n_parametric = len(self._constraints), len(self._parametric_constraints)
@@ -1465,6 +1564,7 @@ class Opti:
                 return upper - lower
         if _depends_on_variables(constraint):
             new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
+            new.scope = self._scope
             if scale is not None:
                 scale = np.asarray(scale)
                 if np.any(self._value_now(scale) <= 0):
@@ -1604,7 +1704,7 @@ class Opti:
             argument = "point"
         self._requirements.append(
             _Requirement(
-                name=name,
+                name=self._scope + name,
                 f=_rebind(f, lambda x: x),  # What it refers to now, also if a loop changes a variable that it reads
                 bounds=(lower, upper, equal),
                 quantity=quantity,
@@ -1821,7 +1921,8 @@ class Opti:
         value = np.array(value, dtype=float)
         symbol = _unsolved.make_input(value, name or "parameter")
         _owners[symbol.node] = weakref.ref(self)
-        self._parameters.append(_Input(symbol, value, declaration, name))
+        name = None if name is None else self._scope + name
+        self._parameters.append(_Input(symbol, value, declaration, name, scope=self._scope))
         self._stores[symbol.node] = value, lambda x, _: x
         return Unsolved(symbol.node)  # The user can change this one, as in `p[0] = 5`
 
@@ -3065,7 +3166,10 @@ class Opti:
         >>> sols[0](x)  # -2.03, the best optimum
         >>> sols[1](x)  # 1.97, another local optimum
         >>> print(sols)  # Each start, and how many reached each optimum
-        >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]], processes=8)  # Starts of your own, too
+        >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]])  # Starts of your own, too
+
+        On Linux, `processes=8` runs them in 8 processes. Where new processes start anew (macOS, Windows), it also needs
+        `build=`, a function of a module that builds the problem.
         """
         from scipy.stats import qmc
 
@@ -3281,10 +3385,10 @@ class Opti:
         Describe the variables that some elements of `opti.x` belong to, in a few words each.
         """
         symbols = self._problem.variables
-        declarations = {v.symbol.node: v.declaration for v in self._variables}
+        declarations = {v.symbol.node: v for v in self._variables}
         return self._describe_all(
             symbols,
-            lambda i: _describe_declaration(declarations[symbols[i].node]),
+            lambda i: _describe_variable(declarations[symbols[i].node]),
             indices,
         )
 
@@ -3306,6 +3410,7 @@ class Opti:
         description, location = _describe_declaration(
             constraint.declaration, constraint.list_index
         )
+        description = constraint.scope + description  # (A `name` begins with the scopes)
         if constraint.name is not None:
             description = _name_in_list(constraint.name, constraint.list_index)
         if constraint.role is not None:  # Then, this describes a variable.
@@ -3336,6 +3441,33 @@ class Opti:
         ]
         limits = _flatten(limits)
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
+
+    @contextlib.contextmanager
+    def _adding_states(self) -> Generator[None, None, None]:
+        """
+        Within this, an analysis of AeroSandbox adds its states, the variables that its own equations determine (such as
+        a `Trim`'s angles), or these equations: `OptiSol.explain()` lets the states follow along these equations.
+        """
+        n_variables, n_constraints = len(self._variables), len(self._constraints)
+        yield
+        for v in self._variables[n_variables:]:
+            v.is_state = True
+        for c in self._constraints[n_constraints:]:
+            c.of_states = c.lower is c.upper
+
+    def _jacobian_at(self) -> tuple:
+        """
+        `Engine.jacobian_at()` of the objective and the constraints, one below the other (row 0 is the objective), by the
+        variables: the solver's own, or one kept until the problem changes.
+        """
+        found = None if self._engine is None else self._engine.own_jacobian_at()
+        if found is None:
+            if "check" not in self._evaluators:
+                problem = self._problem
+                rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
+                self._evaluators["check"] = _get_engine().jacobian_at(rows, problem.variables)
+            found = self._evaluators["check"]
+        return found
 
     @_restores_parameters
     def explain_infeasibility(
@@ -3566,6 +3698,8 @@ class Opti:
         self,
         parameter_mapping: dict[Unsolved, Vectorizable] | None = None,
         second_derivatives: bool = False,
+        at: "OptiSol | None" = None,
+        kinks: bool = False,
     ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
@@ -3573,16 +3707,40 @@ class Opti:
         Use this when a solve fails, or before the first one. It finds:
 
         * Values and derivatives that are NaN or infinite at the initial guess, with the
-          constraint and the variables that they come from. It also looks for NaN and infinite
-          values where the solver has to go: where all equality constraints on a single
-          variable hold, such as `opti.subject_to(speed[0] == 0)`.
+          constraint and the variables that they come from, and the step where they start,
+          such as "`np.sqrt`, of a negative number". It also looks for NaN and
+          infinite values where the solver has to go: where all equality constraints on a
+          single variable hold, such as `opti.subject_to(speed[0] == 0)`.
 
         * Variables that affect neither the objective nor any other variable, so that their
           optimal value is arbitrary.
 
         * Equality constraints that have more equations than variables.
 
-        All of these are certain. If it finds none, the model can still be infeasible,
+        * Constraints that repeat others, or that others imply: those with the same
+          expression, up to a factor and an offset that are numbers, and limits that are
+          numbers. Bounds of variables count, too, as in `x >= 0` for a variable with
+          `lower_bound=1`. It removes none of them.
+
+        * Equality constraints whose derivatives at the initial guess are combinations of
+          those of the others, to machine precision. (Elsewhere, they may not be.)
+
+        * Steps that kink or jump where the variables move them: `np.abs()`, `np.maximum()`,
+          `np.where()` on a comparison of variables, `np.floor()`, `np.interp()`, and the
+          functions written with them, such as `np.clip()` and `np.sort()`. Each is named by
+          the constraint (or the objective) that it is in, with that one's line: building a
+          problem records no lines of its steps, so that it costs nothing more. A `np.where()`
+          whose two branches meet with the same value and slope, such as
+          `np.where(x < 0, (x + 1) ** 2, 2 * x + 1)`, passes, and so does a smooth function
+          such as `np.softmax()`: they are tested where the switch is, near the initial guess.
+          Only those shown smooth pass: one that cannot be tested is listed as such. The
+          library's own known kinks are listed apart, once, and are not problems.
+          It tests them only with `kinks=True`; by default, it lists them, untested.
+
+        It also prints the five constraints that the initial guess violates most, as `sol.show_infeasibilities()` does: a
+        start far from feasible can make the solver go far astray in its first iterations.
+
+        All of these are certain, but for the derivatives at the initial guess. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled. For the scaling, it lists the variables and constraints
         furthest from unit scale, the worst first, by their largest derivative at the initial
         guess, as IPOPT sees it after its own scaling: the derivative of the objective or of a
@@ -3606,6 +3764,19 @@ class Opti:
             invalid numbers and the check without it finds nothing. Everything else comes from one
             evaluation of the Jacobian at the initial guess, as numbers (and one more where the
             equality constraints on single variables hold).
+        at : OptiSol | None
+            [Optional] A point, such as a solution, at which it also says how far it is from the
+            switch of each step that kinks or jumps, the nearest first, and which it sits on:
+            those within the solver's tolerance (that of the last solve, else 1e-8), in the
+            units of the solver's variables. This needs `kinks=True`: without it, `at` changes
+            nothing. Everything else is at the initial guess.
+        kinks : bool
+            [Optional] If True, it tests each step that can kink or jump where its switch is
+            (see above), and lists those that do as problems. This builds a function for each
+            formula, and evaluates it a few times: about 3 minutes for a glider of 306 variables
+            and 672 constraints with NeuralFoil, where the rest takes half a minute, and about 3
+            s again for the same initial guess. By default, it lists these steps untested, under
+            the key "untested", by function and by the constraint that they are in.
 
         Returns
         -------
@@ -3620,7 +3791,13 @@ class Opti:
             zero at the initial guess, with a "size" of 0. Its key "auto_scale" says what
             `solve(auto_scale=True)` would do, in the same form: "constraints", the 5 whose sizes
             (by which it divides them) are furthest from 1, and "variables", up to 5 of those
-            that it gives a unit (the "size"), the furthest from 1 first.
+            that it gives a unit (the "size"), the furthest from 1 first. Its key "known_kinks" lists
+            the library's own known kinks that the model reaches. With `at`, its key "switches" lists up
+            to 5 steps that kink or jump, the nearest first, each with the keys "name", "distance",
+            "kind" ("kink" or "jump") and "is_on". Its key "violated" lists up to 5 constraints that the initial
+            guess violates, the worst first, each with the keys "constraint", "location", "violation" (as written),
+            "scaled" (in the solver's units) and "text". The kinds of problems that this adds are
+            "repeated", "implied", "dependent" and "kink".
 
         Examples
         --------
@@ -3628,6 +3805,14 @@ class Opti:
         >>> x = opti.variable(init_guess=-1)
         >>> opti.minimize(np.sqrt(x))
         >>> print(opti.check())  # Names x, and the line where it is declared.
+
+        A kink at the optimum:
+
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=3)
+        >>> opti.minimize(np.maximum(x - 1, 1 - x) + x / 2)
+        >>> sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        >>> print(opti.check(at=sol, kinks=True))  # Names np.maximum, and how close the point is to its switch.
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
@@ -3645,14 +3830,9 @@ class Opti:
         ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
         problem = self._problem
         x = self.x
-        rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
-        # One function of the values and the derivatives, as numbers: the solver's own, or one kept until the problem changes
-        found = None if self._engine is None else self._engine.own_jacobian_at()
-        if found is None:
-            if "check" not in self._evaluators:
-                self._evaluators["check"] = _get_engine().jacobian_at(rows, problem.variables)
-            found = self._evaluators["check"]
-        entry_rows, entry_columns, rows_at = found
+        outputs = [problem.f, *(c.g for c in problem.constraints)]
+        rows = _flatten(outputs)
+        entry_rows, entry_columns, rows_at = self._jacobian_at()
 
         def evaluate_model(point: OptiSol) -> list:
             lower = _flatten([0, *(c.lower for c in problem.constraints)])
@@ -3660,9 +3840,10 @@ class Opti:
             values, derivatives = rows_at(point.values)
             return [values, *(np.ravel(np.asarray(i, dtype=float)) for i in point([lower, upper])), derivatives]
 
-        def add_not_finite(bad_rows, bad_entries, what: str) -> None:
+        def add_not_finite(bad_rows, bad_entries, what: str, values: Values | None = None) -> None:
             """
-            Adds a problem for the objective and for each constraint in these rows, with the variables of these entries.
+            Adds a problem for the objective and for each constraint in these rows, with the variables of these entries,
+            and, at these values, the step where the NaN or infinite numbers start.
             """
             sizes = [c.g.size for c in self._constraints]
             starts = np.cumsum(np.array([0, 1, *sizes]))[:-1]
@@ -3682,6 +3863,10 @@ class Opti:
                 else:
                     name = self._describe_constraints(group_rows - 1)[0]
                 message = f"{name} {what}"
+                if values is not None:
+                    array = problem.f if group_rows[0] == 0 else self._constraints[group - 2].g
+                    origin = _graph_check.describe_origins([array], values)
+                    message += f". {origin}" if origin else ""
                 variables = self._describe_variables(columns)
                 if variables:
                     message += f". It comes from{' one of' * (len(variables) > 1)}:"
@@ -3716,6 +3901,7 @@ class Opti:
             np.flatnonzero(is_reported),
             ~np.isfinite(derivatives),
             "is NaN or infinite at the initial guess",
+            initial.values,
         )
         for entries, name in checked:
             is_bad = np.isin(np.arange(len(values)), entry_rows[~np.isfinite(entries)])
@@ -3744,9 +3930,8 @@ class Opti:
             ends = np.cumsum(np.array([v.size for v in problem.variables]))
             parts = zip(problem.variables, np.split(set_x, ends[:-1]))
             set_values = {v.node: part.reshape(v.shape) for v, part in parts}
-            values, _, _, derivatives = evaluate_model(
-                OptiSol(self, {**initial.values, **set_values})
-            )
+            set_point = OptiSol(self, {**initial.values, **set_values})
+            values, _, _, derivatives = evaluate_model(set_point)
             # This Newton step is exact only for linear constraints.
             tolerance = 1e-9 * (1 + np.abs(lbg[setting_rows]))
             if np.all(np.abs(values - lbg)[setting_rows] <= tolerance):
@@ -3756,6 +3941,7 @@ class Opti:
                     ~np.isfinite(derivatives)
                     & np.isin(entry_columns, np.flatnonzero(set_x != initial_x)),
                     "is NaN or infinite once the equality constraints on single variables hold",
+                    set_point.values,
                 )
 
         ### Look for variables without any effect.
@@ -3796,14 +3982,14 @@ class Opti:
                 for _, i, elements, size in sorted(ranked)[:5] + zero[:5]
             ]
 
-        declarations = {v.symbol.node: v.declaration for v in self._variables}
+        declarations = {v.symbol.node: v for v in self._variables}
         variables, constraints = problem.variables, problem.constraints
         scales = {
             "variables": rank(
                 column_sizes,
                 [v.size for v in variables],
                 lambda i, elements: _describe_elements(
-                    *_describe_declaration(declarations[variables[i].node]),
+                    *_describe_variable(declarations[variables[i].node]),
                     elements,
                     variables[i].shape,
                 ),
@@ -3848,7 +4034,7 @@ class Opti:
                 _onp.where(is_free, units, _onp.nan),
                 lengths,
                 lambda i, elements: _describe_elements(
-                    *_describe_declaration(declarations[variables[i].node]), elements, variables[i].shape
+                    *_describe_variable(declarations[variables[i].node]), elements, variables[i].shape
                 ),
             ),
         }
@@ -3861,7 +4047,7 @@ class Opti:
 
         without_effect = [
             _describe_elements(
-                *_describe_declaration(v.declaration),
+                *_describe_variable(v),
                 range(v.value.size),
                 v.value.shape,
             )
@@ -3891,6 +4077,74 @@ class Opti:
                 self._describe_constraints(equality_rows[equations] - 1),
             )
 
+        ### Look for constraints that repeat others, or that others imply, everywhere.
+        def describe(i: int) -> str:
+            c = self._constraints[i]
+            return _describe_elements(*self._describe_constraint(c), range(c.g.size), c.g.shape)
+
+        repeated = _graph_check.find_repeated(self._constraints, lbg[1:], ubg[1:])
+        for kind, message in (
+            ("repeats", (
+                "These equality constraints repeat others (up to a factor), which leaves the solver's linear systems "
+                "singular, and their duals not unique:"
+            )),
+            ("conflicts", (
+                "These equality constraints have the expression of others (up to a factor), but other values, so both "
+                "cannot hold:"
+            )),
+            ("implied", "These inequality constraints hold wherever others on the same expression hold, so they add nothing:"),
+        ):  # fmt: skip
+            items = [f"{describe(j)}, by {describe(i)}" for j, i, relation in repeated if relation == kind]
+            if items:
+                add_problem("repeated" if kind != "implied" else "implied", message, items)
+
+        ### Look for equality constraints whose derivatives are combinations of those of others at the initial guess.
+        starts = np.cumsum(np.array([1, *(c.g.size for c in self._constraints)]))
+        is_ranked = is_equality & np.isfinite(initial_values)
+        is_ranked &= ~np.isin(np.arange(len(lbg)), entry_rows[~np.isfinite(initial_derivatives)])
+        is_ranked[equality_rows[equations] if n_equations > n_variables else []] = False
+        for j, _, relation in repeated:
+            if relation != "implied":
+                is_ranked[starts[j] : starts[j + 1]] = False
+        ranked_rows = np.flatnonzero(is_ranked)
+        is_entry = is_ranked[entry_rows]
+        dependent = _graph_check.find_dependent(
+            np.searchsorted(ranked_rows, entry_rows[is_entry]), entry_columns[is_entry],
+            initial_derivatives[is_entry], (len(ranked_rows), x.size),
+        )  # fmt: skip
+        if dependent:
+            items = []
+            for row, others in dependent:
+                [this] = self._describe_constraints([ranked_rows[row] - 1])
+                those = self._describe_constraints(ranked_rows[others] - 1) if others else ["none: its derivatives are zero"]
+                items.append(f"{this}, from {', '.join(those)}")
+            add_problem(
+                "dependent",
+                "At the initial guess, the derivatives of these equality constraints are combinations of those of others, "
+                "which leaves the solver's linear systems singular there, and their duals not unique:",
+                items,
+            )
+
+        ### Look for steps that kink or jump: the user's, and the library's known ones apart
+        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default))
+        def describe_output(k: int) -> str:
+            if k == 0:
+                return "the objective"
+            description, location = self._describe_constraint(problem.constraints[k - 1])
+            return f"`{description}` ({location})"
+
+        found_kinks, known_kinks, nearest, untested = _graph_check.report_switches(
+            self._evaluators, outputs, describe_output, problem.variables, _get_engine(), initial.values,
+            None if at is None else at.values, tolerance, kinks,
+        )  # fmt: skip
+        if found_kinks:
+            add_problem(
+                "kink",
+                "These steps kink or jump where the variables move them, but the solver needs smooth functions, whose "
+                "slopes are continuous (see the guide on kinks and smoothing):",
+                found_kinks,
+            )
+
         ### Write the text.
         size = f"{_count(x.size, 'variable')} and {_count(self.ng, 'constraint')}"
         if problems:
@@ -3902,6 +4156,31 @@ class Opti:
                 f"No problems found (in a model of {size}).",
                 "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
+        violated = self.initial()._infeasibilities(tol=1e-3)
+        if violated:
+            lines += ["", (
+                f"The initial guess violates {_count(len(violated), 'constraint')}; the worst, as the solver scales them "
+                "(all of them: `opti.initial().show_infeasibilities()`):"
+            )]  # fmt: skip
+            lines += [f"    {entry['text']}" for entry in violated[:5]]
+        if known_kinks:
+            lines += ["", "The library's own known kinks, which this model reaches (see the guide on kinks and smoothing):"]
+            lines += [f"    {item}" for item in known_kinks[:10]]
+            lines += [f"    ... and {len(known_kinks) - 10} more"] if len(known_kinks) > 10 else []
+        if untested:
+            lines += ["", (
+                "Steps that can kink or jump where the variables move them, not tested. `opti.check(kinks=True)` tests "
+                "them exactly, once for each formula, which can take minutes on a large model:"
+            )]  # fmt: skip
+            lines += [f"    {item}" for item in untested[:5]]
+            lines += [f"    ... and {len(untested) - 5} more groups"] if len(untested) > 5 else []
+        if nearest is not None:
+            lines += ["", (
+                "At the given point, the steps that kink or jump, by how far it is from their switch, the nearest first "
+                f"(to first order, in the units of the solver's variables; it sits on it within its tolerance, {tolerance:.0e}):"
+            )]  # fmt: skip
+            table = [("on it" if e["is_on"] else "", f"{e['distance']:.0e}", str(e["kind"]), str(e["name"])) for e in nearest]
+            lines += ["    " + row for row in _format_table(table, "<><<")] if table else ["    none"]
         lines += [
             "",
             (
@@ -3945,7 +4224,9 @@ class Opti:
             ]
             lines += ["    " + row for row in _format_table(rows, "><")]
 
-        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale)
+        results = {"known_kinks": known_kinks, "untested": untested, "violated": violated[:5]}
+        results |= {} if nearest is None else {"switches": nearest}
+        return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload
     def find_variable_declaration(
@@ -4148,23 +4429,33 @@ class Opti:
         self._warm_start_duals = initialize_duals
 
     @staticmethod
-    def _labels(descriptions: list[tuple[str, str]]) -> list[str]:
-        """Labels in a checkpoint: "span (design.py:12)", and "... #2" for the second one of the same."""
+    def _labels(descriptions: list[tuple[str, str | None]]) -> list[str]:
+        """
+        Labels in a checkpoint: "span (design.py:12)", or a name alone (without a location), and "... #2" for the second
+        one of the same.
+        """
         labels, counts = [], {}
         for description, location in descriptions:
-            label = f"{description} ({location})"
+            label = description if location is None else f"{description} ({location})"
             counts[label] = counts.get(label, 0) + 1
             labels.append(label if counts[label] == 1 else f"{label} #{counts[label]}")
         return labels
 
     def _checkpoint_keys(self) -> list[tuple[str, _Input]]:
-        """The label of each variable in a checkpoint."""
-        labels = self._labels([_describe_declaration(v.declaration) for v in self._variables])
-        return list(zip(labels, self._variables))
+        """The label of each variable in a checkpoint: its scopes, and its name, or its code and its call site."""
+        labels = []
+        for v in self._variables:
+            description, location = (v.name, None) if v.name is not None else _describe_declaration(v.declaration)
+            labels.append((v.scope + description, location))
+        return list(zip(self._labels(labels), self._variables))
 
     def _constraint_labels(self) -> list[str]:
-        """The label of each constraint in a checkpoint: by its name, or its code, and its call site."""
-        return self._labels([self._describe_constraint(c) for c in self._constraints])
+        """The label of each constraint in a checkpoint: its name (with its scopes), or its scopes, code and call site."""
+        labels = []
+        for c in self._constraints:
+            description, location = self._describe_constraint(c)
+            labels.append((description, None if c.name is not None else location))
+        return self._labels(labels)
 
     def _save_checkpoint(self, path: Path, values: Values, iteration: int) -> None:
         """Save the variables and the duals at a point, see `solve(checkpoint=...)`."""
@@ -4190,6 +4481,9 @@ class Opti:
         for (key, variable), value in zip(keys, yours):
             arrays[key] = _onp.asarray(value, dtype=float)
             arrays[f"{key} [solver]"] = _onp.asarray(values[variable.symbol.node], dtype=float)
+        axes = {key: variable.axes for key, variable in keys if variable.axes}
+        if axes:  # The coordinates of `variable(..., axes=...)`, by label
+            arrays["axes"] = _onp.array(json.dumps(axes))
         return arrays
 
     def set_initial_from_checkpoint(
@@ -4197,6 +4491,7 @@ class Opti:
         path: "str | Path | dict[str, Any] | pd.Series",
         initialize_primals: bool = True,
         initialize_duals: bool = False,
+        verbose: bool = False,
     ) -> None:
         """
         Set the initial guess to an iterate that `opti.solve(checkpoint=path)` saved, as `set_initial_from_sol()` does
@@ -4207,11 +4502,31 @@ class Opti:
         the solver's state at that iterate, such as its barrier parameter or the memory of L-BFGS, so a resumed solve
         takes other steps, and usually more iterations, than one that was not interrupted.
 
-        The variables and the constraints are found by their labels in the file, such as `"span (design.py:12)"` and
-        `"LD_min (design.py:40)"` (a constraint's `name`, or its code). If some labels differ, as after an edit of the
-        script above them or in a notebook whose kernel restarted, but the file has as many of them, made in the same
-        order and of the same shapes, they are found by that order, with a warning that lists the old and the new
-        labels. Otherwise, this raises an error that names those that differ. All of this is checked before any value
+        The variables and the constraints are found by their labels in the file: a `name`, such as `"twist"` or
+        `"LD_min"`, or else the code and where it is, such as `"span (design.py:12)"`, each after the scopes of
+        `Opti.named()` that it is in, as in `"envelope[speed_ratio=1.7]/alpha_deg"`. If some labels differ, as after an
+        edit of the script above them or in a notebook whose kernel restarted, but the file has as many of them, made
+        in the same order and of the same shapes, they are found by that order, with a warning that lists the old and
+        the new labels. (Not where two names differ: these are other variables.)
+
+        Otherwise, the start is fitted to this problem, as after a change of the study, by name alone:
+
+        * A variable with a `name`, or in a scope of `Opti.named()`, takes the start of the one of the same label but for
+          the numbers of its scopes, and with the same texts, such as `case="turn"`. Never by a count or an order: a
+          variable without either keeps your guess, and so does a label made more than once ("... #2"), here or there,
+          as by a helper or a loop outside of a scope. Give such variables a `name`.
+        * If the numbers of its scopes differ, as for a new speed ratio of 1.7, its start is interpolated linearly between
+          the nearest ones of the file on both sides of the first such number, and held at the ends.
+        * Along its named `axes`, as for other stations, the start is interpolated linearly in the coordinates, and
+          held at the ends; with texts as coordinates, matched by label (a new one keeps your guess).
+        * Interpolation is in the units that the solver sees, but for the `scale`: in the logarithm, for a
+          log-transformed variable.
+        * Other variables keep your initial guess. The dual variables are set only for the constraints with a `name` or a
+          scope of the same label and size, made once, and the others keep theirs.
+
+        With `verbose`, this prints what was copied, interpolated, kept, and left out (in the file, but not in this
+        problem). If nothing fits, or no constraint has a name or a scope for the duals, this raises an error that names
+        what differs, as for problems without names before. All of this is checked before any value
         changes, so after an error, the initial guess is as it was.
 
         A record of `sol.save()` is a checkpoint too. So is a dictionary of initial guesses by label, without duals, and
@@ -4229,6 +4544,22 @@ class Opti:
             saved, its values are the solver's own numbers, bit for bit.
         initialize_duals : bool
             If True, also sets the initial values of the dual variables of the constraints, as the solver saw them.
+        verbose : bool
+            If True, prints what was copied, interpolated, kept, and left out, if the start was fitted to this problem.
+
+        Examples
+        --------
+        >>> import tempfile
+        >>> path = f"{tempfile.mkdtemp()}/run.npz"
+        >>> def solve(stations):
+        ...     opti = asb.Opti()
+        ...     eta = np.linspace(0, 1, stations)
+        ...     twist = opti.variable(init_guess=np.zeros(stations), scale=1, name="twist", axes={"station": eta})
+        ...     opti.minimize(np.sum((twist - 4 * eta) ** 2))
+        ...     return opti
+        >>> solve(9).solve(verbose=False).save(path)
+        >>> opti = solve(11)  # More stations
+        >>> opti.set_initial_from_checkpoint(path, verbose=True)  # Interpolated along them
         """
         if not isinstance(path, (str, Path)):
             if initialize_duals:
@@ -4246,61 +4577,98 @@ class Opti:
                 saved = {key: file[key] for key in file.files}
 
         ### First, find where everything goes, so that an error changes nothing
-        pairs, duals = [], []
+        pairs, duals, report = [], [], []  # pairs: (variable, its values, where they are known, interpolated?, label)
         if initialize_primals:
             keys = self._checkpoint_keys()
             names = [str(name) for name in saved["variables"]]
-            order = self._match(
-                path,
-                "variables",
-                [(name, saved[name].shape) for name in names],
-                [(key, variable.value.shape) for key, variable in keys],
-            )
-            pairs = [(names[i], variable) for i, (_, variable) in zip(order, keys)]
+            saved_shapes = [(name, saved[name].shape) for name in names]
+            own = [(key, variable.value.shape) for key, variable in keys]
+            order = self._match(path, "variables", saved_shapes, own)
+            if order is not None:
+                pairs = [(variable, saved[names[i]], True, None, names[i]) for i, (_, variable) in zip(order, keys)]
+            else:
+                axes = json.loads(str(saved["axes"])) if "axes" in saved else {}
+                fitted, used = remap(
+                    [(key, v.value.shape, v.axes, v.is_log, v.name is not None or bool(v.scope)) for key, v in keys], {n: saved[n] for n in names}, axes
+                )
+                pairs = [(v, *fit) for (_, v), fit in zip(keys, fitted) if fit is not None]
+                if not pairs:
+                    raise self._does_not_fit(path, "variables", saved_shapes, own)
+                interpolated = [f"{key} {fit[2]}" for (key, _), fit in zip(keys, fitted) if fit and fit[2]]
+                kept = [key for (key, _), fit in zip(keys, fitted) if fit is None]
+                left_out = [name for name in names if name not in used]
+                report = [f"copied {len(pairs) - len(interpolated)}"]
+                report += [f"interpolated {len(interpolated)}: {', '.join(interpolated)}"] if interpolated else []
+                report += [f"kept your guess: {len(kept)} ({', '.join(kept)})"] if kept else []
+                report += [f"not in this problem: {len(left_out)} ({', '.join(left_out)})"] if left_out else []
         if initialize_duals:
             sizes = saved["dual sizes"].tolist()
-            order = self._match(
-                path,
-                "constraints",
-                [(str(label), (size,)) for label, size in zip(saved["constraints"], sizes)],
-                [(label, (c.g.size,)) for label, c in zip(self._constraint_labels(), self._constraints)],
-            )
+            saved_sizes = [(str(label), (size,)) for label, size in zip(saved["constraints"], sizes)]
+            own = [(label, (c.g.size,)) for label, c in zip(self._constraint_labels(), self._constraints)]
+            order = self._match(path, "constraints", saved_sizes, own)
             parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
-            duals = [(c, parts[i]) for i, c in zip(order, self._constraints)]
+            if order is not None:
+                duals = [(c, parts[i]) for i, c in zip(order, self._constraints)]
+            else:  # Only where a constraint with a name (or a scope) fits exactly, never by a count
+                index = {entry: i for i, entry in enumerate(saved_sizes)}
+                unique = unique_names([label for label, _ in saved_sizes]) & unique_names([label for label, _ in own])
+                if not any(c.name is not None or c.scope for c in self._constraints):
+                    raise self._does_not_fit(path, "constraints", saved_sizes, own)  # As before names
+                duals = [
+                    (c, parts[index[entry]])
+                    for entry, c in zip(own, self._constraints)
+                    if entry in index and entry[0] in unique and (c.name is not None or c.scope)
+                ]
+                report.append(f"duals of {len(duals)} of {_count(len(own), 'constraint')}, those with a name and the same label and size")
 
-        for name, variable in pairs:
-            self.set_initial(cast(Unsolved, variable.array), saved[name])
+        for variable, values, known, interpolated, name in pairs:
+            here = cast(Unsolved, variable.array)
+            self.set_initial(here, values if _onp.all(known) else _onp.where(known, values, self.initial()(here)))
             solver = saved.get(f"{name} [solver]")
-            # The very numbers of the solver, if the scale of the variable is the same as then
-            if solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
+            # The very numbers of the solver, if copied and the scale of the variable is the same as then
+            if not interpolated and solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
                 variable.value[...] = solver
         for constraint, value in duals:
             self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
         self._warm_start_duals = initialize_duals
+        if verbose and report:
+            print(_wrap(f"The start from {path}, fitted to this problem: {'; '.join(report)}."))
 
     @staticmethod
-    def _match(path: str | Path, what: str, saved: list[tuple[str, tuple]], own: list[tuple[str, tuple]]) -> list[int]:
+    def _match(
+        path: str | Path, what: str, saved: list[tuple[str, tuple]], own: list[tuple[str, tuple]]
+    ) -> list[int] | None:
         """
         For each of `own` (label, shape), the index of its entry in `saved`: by label if all labels are the same, else by
-        order if the shapes are, with a warning, else an error.
+        order if the shapes are and no two names differ, with a warning, else None.
         """
         import warnings
 
-        saved_shapes, own_shapes = dict(saved), dict(own)
-        if saved_shapes == own_shapes:
+        if dict(saved) == dict(own):
             index = {label: i for i, (label, _) in enumerate(saved)}
             return [index[label] for label, _ in own]
-        if [shape for _, shape in saved] == [shape for _, shape in own]:
-            renamed = [f"`{old}` as `{new}`" for (old, _), (new, _) in zip(saved, own) if old != new]
+        renamed = [(old, new) for (old, _), (new, _) in zip(saved, own) if old != new]
+        if [shape for _, shape in saved] == [shape for _, shape in own] and all(
+            has_location(old) or has_location(new) for old, new in renamed
+        ):
+            renamed = [f"`{old}` as `{new}`" for old, new in renamed]
             warnings.warn(
                 f"Some {what} of {path} have other labels here, so they are taken in the order in which they were made, "
                 f"which has the same shapes: {'; '.join(renamed)}.",
                 stacklevel=3,
             )
             return list(range(len(own)))
+        return None
+
+    @staticmethod
+    def _does_not_fit(
+        path: str | Path, what: str, saved: list[tuple[str, tuple]], own: list[tuple[str, tuple]]
+    ) -> ValueError:
+        """The error for a start that fits none of the variables or constraints (`what`) here."""
+        saved_shapes, own_shapes = dict(saved), dict(own)
         differ = [f"{label} {shape}" for label, shape in own if saved_shapes.get(label) != shape]
         unknown = [f"{label} {shape}" for label, shape in saved if label not in own_shapes]
-        raise ValueError(
+        return ValueError(
             f"{path} does not fit this problem, neither by the labels of its {what} nor by their order and shapes "
             f"({len(saved)} there, {len(own)} here), so nothing was changed. {what.capitalize()} here that it has not, or of "
             f"another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: {', '.join(unknown) or 'none'}."
@@ -5520,6 +5888,50 @@ class OptiSol:
             element=_get_index(element, shape) if len(shape) else None,
         )
 
+    def validity_report(self) -> _Report:
+        """
+        Say where this point uses a model outside of the domain that it was made for.
+
+        Models declare their domains with `asb.declare_domain()`: the range of each input, as their source gives it. So
+        do interpolators and fitted models, by their data, and some correlations of `aerosandbox.library`. NeuralFoil gives
+        its `analysis_confidence`. This report evaluates these at this point, and ranks them, with the line of your code
+        that called each model. It takes no additional solves, and changes nothing. It lists the models whose results the
+        constraints or the objective use. One that AeroSandbox calls inside its own models, such as NeuralFoil inside
+        `AeroBuildup`, has "via": the first constraint (or the objective) that its input feeds, and that line.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as a readable table, i.e., `print(sol.validity_report())`. For use in scripts, it
+            contains:
+
+            * "domains": A list with one dictionary for each input of a model and line of code, the worst first, with
+              the keys "model", "input", "value" (that of its worst element), "element" (its index, if the input is
+              an array), "lower" and "upper" (the range), "distance", "source", "location" and "via". "distance" is how far
+              the value lies outside of the range, in units of the range's width: positive outside, and inside, minus
+              the distance to the nearer end. So all are ranked, with no cut-off: those inside but near an end come
+              right after those outside.
+
+            * "neuralfoil": A list with one dictionary for each line of code that ran NeuralFoil, the lowest confidence
+              first, with the keys "confidence" (the lowest of its analyses), "airfoil", "alpha_deg", "Re" and "mach"
+              (those of that analysis, as you gave them), "location" and "via". The report finds NeuralFoil's steps in
+              the graph of the problem.
+
+        Examples
+        --------
+        >>> from aerosandbox.library.mass_structural import mass_wing_spar
+        >>> opti = asb.Opti()
+        >>> span = opti.variable(init_guess=30, lower_bound=1)
+        >>> mass = mass_wing_spar(span=span, mass_supported=100)
+        >>> opti.minimize(mass - 10 * span)  # A longer span is worth more here than the spar's mass
+        >>> opti.subject_to(span <= 150)
+        >>> sol = opti.solve(verbose=False)
+        >>> print(sol.validity_report())  # The span is 150 m: 26% of the range's width above its 3 to 120 m
+        """
+        from aerosandbox.modeling.validity import _validity_report
+
+        return _validity_report(self)
+
     def requirements(self, feasibility_tolerance: float | None = None) -> RequirementsReport:
         """
         Report each requirement of `Opti.require()`, met or missed, where it holds least, and its multiplier, and then
@@ -6141,9 +6553,358 @@ class OptiSol:
             **({"of": names} if of is not None else {}),
         )
 
+    def explain(
+        self, variable: Vectorizable, states: Sequence[Vectorizable] | None = None
+    ) -> _Explanation:
+        """
+        Say what sets a variable at this optimum: how hard the objective and each constraint push it up or down.
+
+        At an optimum, the derivative of the objective by each variable, plus those of the constraints, each times its
+        multiplier, is zero (the KKT conditions). This splits that sum into its terms, one for the objective and one for
+        each constraint (or requirement, or bound) as written in the code, ranked by size. Each is a push: what this term
+        alone would gain the objective per unit that the variable grows, in units of the objective per unit of the
+        variable. A positive one pushes it up, a negative one down, and the variable is where they cancel. It takes no
+        solve, and only exact derivatives.
+
+        At a point that is not a converged optimum (a failed solve's, `opti.debug`, `opti.initial()`), the multipliers
+        are fitted to this condition by bounded least squares instead of the solver's: equality constraints free, and
+        inequalities within IPOPT's `acceptable_constr_viol_tol` (that of the solve's options, 1e-2 by default, in units
+        of their `scale`) of a limit with the sign that pushes away from it, the others zero. How well the condition then
+        holds is "stationarity", and the sum of the pushes on each element shows what is left of it there.
+
+        All other variables stay as they are, except the states: variables that equations of the problem determine, such
+        as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
+        `sensitivity()`, and the equations that determine states push nothing. The split depends on which variables
+        follow: it answers "what sets this variable, with the others held". The states are those of AeroSandbox's
+        analyses that solve equations of their own (each `Trim`, and each `NonlinearLiftingLine` that adds its equations:
+        not with `run(solve=False)`), which follow these equations, and
+        those that you add (`states`), which follow all other equality constraints that involve them.
+
+        Parameters
+        ----------
+        variable : Vectorizable
+            A variable, as `opti.variable()` returned it, or elements of one, such as `chord[-1]`.
+        states : Sequence[Vectorizable] | None
+            Your own states: variables (or elements of them) that follow along, such as a beam's displacements, besides
+            those of AeroSandbox's analyses. The equality constraints that involve them (other than those of the
+            analyses) are the equations that they follow, so there must be as many elements of these as of the states,
+            and they must determine them.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as a readable table, i.e., `print(sol.explain(x))`, and has `to_pandas()`. For use in
+            scripts, it contains:
+
+            * "variable": its name. "elements": the label of each element. "values": their values at the optimum.
+
+            * "terms": a list with one dictionary per term, the largest first, with the keys "term" ("objective", or the
+              constraint as in `sensitivity_report()`: its name or its code, merged over the constraints of one line),
+              "kind" ("objective", "requirement", "constraint" or "bound"), "push" (an array, one for each element),
+              "unique" and "location". "unique" is False where tight constraints repeat each other (their derivatives,
+              with the states following, are linearly dependent): then their multipliers, and so the split between
+              them, are not unique. Only their sum is. The equations that determine the states are not listed.
+              Telling this is cheap where the tight constraints fall into small independent groups, as usual, but it
+              takes a dense decomposition of a group that repeats itself: about 40 s for one of 4,000 rows.
+
+            * "residual": the sum of all pushes, for each element: zero at an exact optimum. "states": how many elements
+              follow along, by as many equations. "multipliers": "solver", or "fitted" at a point that is not a
+              converged optimum; then "stationarity" is the size of the fit's residual relative to the objective's
+              gradient (by the held variables, with the states following), else None.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> width = opti.variable(init_guess=1)
+        >>> height = opti.variable(init_guess=1)
+        >>> opti.minimize(width + height)  # The perimeter
+        >>> opti.subject_to(width * height >= 4, name="area")
+        >>> sol = opti.solve(verbose=False)
+        >>> report = sol.explain(width)  # The area pushes `width` up by 1 per unit, the objective down by 1
+        >>> table = report.to_pandas()
+        """
+        from scipy import sparse
+        from scipy.sparse import linalg
+
+        problem = self.problem
+        opti = self.opti
+        symbols, constraints = problem.variables, problem.constraints
+        engine = _get_engine()
+        ends = _onp.cumsum([x.size for x in symbols], dtype=int)
+        inputs = {v.symbol.node: v for v in opti._variables}
+
+        def columns_of(y: Vectorizable, what: str) -> tuple[_onp.ndarray, _onp.ndarray]:
+            """Return the column of the variables of each element of `y`, a selection of them, and its derivative by it."""
+            y = as_array(y)
+            if type(y) is Unsolved and _depends_on_variables(y):
+                rows, columns, entries = engine.jacobian(np.ravel(y), symbols)
+                entries = _onp.ravel(_onp.asarray(self._get_numbers(entries), dtype=float))
+                rows, columns, entries = (i[entries != 0] for i in (rows, columns, entries))
+                if _onp.array_equal(_onp.sort(rows), _onp.arange(y.size)) and _onp.unique(columns).size == y.size:
+                    order = _onp.argsort(rows)
+                    return columns[order], entries[order]
+            raise ValueError(
+                f"`{what}` must be variables of this problem, as `opti.variable()` returned them, or elements of them, "
+                "such as `chord[-1]`: not numbers, parameters, frozen variables, or expressions of several elements."
+            )
+
+        def owner(column: int) -> tuple[_Input, int]:
+            """Return the variable of a column, and the index of its element there."""
+            i = int(_onp.searchsorted(ends, column, side="right"))
+            return inputs[symbols[i].node], int(column - (ends[i] - symbols[i].size))
+
+        ### The columns of the variable, and those of the states
+        D, per_unit = columns_of(variable, "variable")
+        analyses = [_onp.arange(end - x.size, end) for x, end in zip(symbols, ends) if inputs[x.node].is_state]
+        own = [columns_of(s, "states")[0] for s in states or []]
+        analyses, own = (_onp.unique(_onp.concatenate([_onp.zeros(0, dtype=int), *x])) for x in (analyses, own))
+        own = _onp.setdiff1d(own, analyses)
+        S = _onp.union1d(analyses, own)
+        if _onp.isin(D, S).any():
+            raise ValueError("`variable` is among the `states`: these follow along, so nothing can push them.")
+
+        ### The derivatives, and the equations that the states follow
+        if problem is opti._problem_so_far:
+            entry_rows, entry_columns, rows_at = opti._jacobian_at()
+        else:
+            rows = _flatten([problem.f, *(c.g for c in constraints)])
+            entry_rows, entry_columns, rows_at = engine.jacobian_at(rows, symbols)
+        m = sum(c.g.size for c in constraints)
+        _, entries = rows_at(self.values)
+        jacobian = sparse.csr_matrix((entries, (entry_rows, entry_columns)), shape=(m + 1, int(ends[-1])))
+        objective, g = jacobian[:1], jacobian[1:]
+        dual = _onp.concatenate([_onp.zeros(0), *(_onp.ravel(self.values[c.dual.node]) for c in constraints)])
+        is_equality, of_states = (
+            _onp.concatenate([_onp.zeros(0, dtype=bool), *(_onp.full(c.g.size, f(c)) for c in constraints)])
+            for f in (lambda c: c.lower is c.upper, lambda c: c.of_states)
+        )
+        # The analyses' states follow their own equations, and the others all other equations that involve them
+        E = _onp.flatnonzero(of_states | is_equality & (_onp.asarray(abs(g[:, own]).sum(axis=1)).ravel() > 0))
+        if E.size != S.size:
+            raise ValueError(
+                f"The states have {_count(S.size, 'element')}, but {_count(E.size, 'equation')} (elements of equality "
+                "constraints) involve them, so these can't be the equations that they follow. Pass `states` that as "
+                f"many equations determine. Your states: {', '.join(self.opti._describe_variables(own)) or 'none'}."
+            )
+        factors = None
+        if S.size:
+            try:
+                factors = linalg.splu(sparse.csc_matrix(g[E][:, S]))
+            except RuntimeError:  # Singular
+                raise ValueError(
+                    "The equality constraints that involve the states don't determine them: their Jacobian by the states "
+                    "is singular here. Pass other `states`."
+                ) from None
+
+        def total(rows: Any, columns: _onp.ndarray) -> _onp.ndarray:
+            """Return the derivatives of rows of the Jacobian by some columns that are held, with the states following."""
+            result = rows[:, columns].toarray()
+            if factors is None or not rows.shape[0]:
+                return result
+            if rows.shape[0] <= columns.size:  # (The rows) @ (the equations' Jacobian by the states)^-1, first
+                weights = factors.solve(rows[:, S].toarray().T, trans="T")
+                return result - weights.T @ g[E][:, columns].toarray()
+            return result - rows[:, S] @ factors.solve(g[E][:, columns].toarray())
+
+        ### The multipliers: the solver's at an optimum. Elsewhere, such as after a failed solve, or at `opti.debug`, they
+        # are fitted to stationarity (with the states following) by least squares: equalities free, and inequalities
+        # within the solver's own acceptable violation of a limit (IPOPT's `acceptable_constr_viol_tol`, as the solve
+        # had it) of the sign that pushes away from it, the others zero.
+        g_values, lower, upper = self._get_constraints()
+        f_value = float(self._get_numbers(problem.f))  # As minimized
+        stats = self._stats
+        is_optimum = stats is not None and bool(stats["success"])
+        stationarity = None
+        if not is_optimum:
+            from scipy import optimize
+
+            options = cast(dict, (opti._engine_settings or {}).get("options") or {})
+            near = float(options.get("ipopt.acceptable_constr_viol_tol", 1e-2))
+            with _onp.errstate(invalid="ignore"):
+                at_lower, at_upper = (g_values - lower <= near) & ~is_equality, (upper - g_values <= near) & ~is_equality
+            fitted = _onp.setdiff1d(_onp.flatnonzero(is_equality | at_lower | at_upper), E)
+            held = _onp.setdiff1d(_onp.arange(int(ends[-1])), S)
+            gradients = total(g[fitted], held).T
+            target = -total(objective, held).ravel()
+            free = is_equality[fitted] | (at_lower & at_upper)[fitted]
+            bounds = (
+                _onp.where(free | ~at_upper[fitted], -_onp.inf, 0),
+                _onp.where(free | ~at_lower[fitted], _onp.inf, 0),
+            )
+            dual = _onp.zeros(m)
+            if fitted.size:
+                dual[fitted] = optimize.lsq_linear(gradients, target, bounds=bounds, method="bvls").x
+            norm = float(_onp.linalg.norm(target))
+            stationarity = float(_onp.linalg.norm(gradients @ dual[fitted] - target)) / (norm or 1.0)
+
+        ### The pushes, per unit of each element of the variable
+        pushes = -total(sparse.vstack([objective, g]).tocsr(), D) / per_unit
+        pushes[1:] *= dual[:, None]
+        residual = pushes.sum(axis=0)
+        pushes[1 + E] = 0  # (They are, but for the rounding.)
+
+        ### Where the multipliers are not unique: tight constraints whose derivatives, with the states following, are
+        # linearly dependent. A multiplier is unique iff no null vector of the transposed Jacobian of the tight rows (by
+        # the held variables, with the states following) involves it. These rows are dependent exactly where they are
+        # together with the states' equations, by all variables, since the states' own rows are independent; so this
+        # finds the null space of those rows, normalized. A null vector lives within one connected component of the
+        # graph of rows and columns, so each component is decided alone, by a dense SVD: its rank as in
+        # `numpy.linalg.matrix_rank()` (singular values above the largest times max(rows, columns) times eps), and a
+        # row involved where the null space's component along it exceeds that space's own error, the same tolerance
+        # divided by the smallest nonzero singular value (Wedin's bound). A component skips the SVD where its Gram
+        # matrix's sparse symmetric LU has no pivot within the LU's backward error, k eps / (1 - k eps) |||L| |U|||_1
+        # (Higham, Theorem 9.3): its rows are then farther from each other's span than the SVD's tolerance.
+        with _onp.errstate(invalid="ignore"):
+            slack = _onp.fmin(g_values - lower, upper - g_values)
+            tight = is_equality | _is_tight(_onp.abs(dual), slack, opti._get_constraint_limits(problem, self), f_value)
+        tight[E] = False
+        tight = _onp.flatnonzero(tight)
+        dependent = _onp.zeros(m, dtype=bool)
+        if tight.size:
+            from scipy.sparse import csgraph
+
+            eps = _onp.finfo(float).eps
+            rows_of_g = _onp.concatenate([E, tight])
+            rows = g[rows_of_g]
+            norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
+            rows = (sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows).tocsr()
+            k = rows.shape[0]
+            graph = sparse.bmat([[None, rows], [rows.T, None]], format="csr")
+            _, labels = csgraph.connected_components(graph != 0, directed=False)
+            for label in _onp.unique(labels[E.size : k]):  # The components with tight rows
+                members = _onp.flatnonzero(labels[:k] == label)
+                part = rows[members]
+                part = part[:, _onp.unique(part.indices)]
+                if csgraph.structural_rank(part) == members.size:  # Else certainly dependent
+                    gram = (part @ part.T).tocsc()
+                    shift = float(abs(gram).sum(axis=0).max()) * eps
+                    try:
+                        lu = linalg.splu(gram + shift * sparse.identity(members.size, format="csc"), permc_spec="MMD_AT_PLUS_A",
+                                         diag_pivot_thresh=0, options={"SymmetricMode": True})  # fmt: skip
+                        n = members.size
+                        error = float(abs(abs(lu.L) @ abs(lu.U)).sum(axis=0).max()) * n * eps / (1 - n * eps)
+                        if _onp.all(_onp.abs(lu.U.diagonal() - shift) > error):
+                            continue
+                    except RuntimeError:
+                        pass
+                dense = part.toarray()
+                if not dense.shape[1]:  # Rows without derivatives: any multiplier does
+                    dependent[rows_of_g[members[members >= E.size]]] = True
+                    continue
+                u, singular, _ = _onp.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
+                tolerance = singular.max() * max(dense.shape) * eps
+                rank = int(_onp.sum(singular > tolerance))
+                null = u[:, rank:]
+                if not null.shape[1]:
+                    continue
+                involved = _onp.linalg.norm(null, axis=1) > (tolerance / singular[rank - 1] if rank else 0)
+                involved &= members >= E.size
+                dependent[rows_of_g[members[involved]]] = True
+
+        ### Merge the constraints of one line of code, as `sensitivity_report()` does
+        required = {r.name for r in self._requirements}
+        terms: dict[tuple[str, str], dict[str, Any]] = {("objective", ""): {"term": "objective", "kind": "objective", "push": pushes[0], "unique": True, "location": ""}}  # fmt: skip
+        end = 0
+        for c in constraints:
+            start, end = end, end + c.g.size
+            if _onp.isin(_onp.arange(start, end), E).all():
+                continue
+            description, location = opti._describe_constraint(c)
+            kind = "requirement" if c.name in required else "bound" if c.role is not None else "constraint"
+            entry = terms.setdefault(
+                (description, location),
+                {"term": description, "kind": kind, "push": 0.0, "unique": True, "location": location},
+            )
+            entry["push"] = entry["push"] + pushes[1 + start : 1 + end].sum(axis=0)
+            entry["unique"] = entry["unique"] and not dependent[start:end].any()
+        ranked = sorted(terms.values(), key=lambda t: -_onp.max(_onp.abs(t["push"])))
+
+        ### Write the text
+        shape = np.shape(as_array(variable))
+        values = _onp.reshape(self._get_numbers(as_array(variable)), shape)
+        first = owner(int(D[0]))[0]
+        name = _describe_variable(first)[0]
+        if all(owner(int(column))[0] is first for column in D):
+            labels = [f"{name}[{_get_index(owner(int(column))[1], first.symbol.shape)}]" for column in D]
+            if first.symbol.size == 1:
+                labels = [name]
+        else:
+            labels = [f"[{_get_index(i, shape)}]" for i in range(len(D))]
+        for t in ranked:
+            t["push"] = t["push"].reshape(shape)[()]
+        largest = max((_onp.max(_onp.abs(t["push"])) for t in ranked), default=0.0) or 1.0
+        shown = [t for t in ranked if _onp.max(_onp.abs(t["push"])) > 1e-6 * largest]
+        max_rows, max_columns = 20, 8
+
+        def numbers(x) -> list[str]:
+            return [f"{v:+.3g}" if abs(v) > 1e-6 * largest else "0" for v in _onp.ravel(x)[:max_columns]]
+
+        rows: list[tuple[str, ...]] = [("", *labels[:max_columns], ""), ("  value", *[f"{v:.4g}" for v in values.ravel()[:max_columns]], "")]
+        for t in shown[:max_rows]:
+            rows.append((f"  {t['term']}" + ("" if t["unique"] else " *"), *numbers(t["push"]), t["location"]))
+        rows.append(("  sum (0 at an optimum)", *[f"{v:+.2g}" for v in residual[:max_columns]], ""))
+        lines = [
+            *textwrap.wrap(
+                f"What sets {name} at this {'optimum' if is_optimum else 'point'}: the push of each term, in units of "
+                "the objective per unit of the "
+                f"variable (+: up, -: down). Objective: {-f_value if self._maximize else f_value:.6g} "
+                f"({'maximized' if self._maximize else 'minimized'}). "
+                + (f"Following along: {_count(S.size, 'element')} of states, by as many equations." if S.size else "No states."),
+                91,
+            ),
+            *(
+                []
+                if stationarity is None
+                else textwrap.wrap(
+                    f"Not a converged optimum ({'no solve' if stats is None else stats['return_status']}): the "
+                    f"multipliers' best fit leaves {stationarity:.2g} of the objective's gradient unexplained (0: "
+                    "none, 1: all of it), so the pushes below are only as credible as that. The multipliers are fitted "
+                    "to the optimality condition by least squares (by the held variables, the states following), "
+                    f"and the point violates a constraint by up to {self.violation['scaled']:.2g} (in units of its "
+                    "scale). The sum below is what is left of the condition for this variable; the pushes also move "
+                    "with the point's distance from an optimum.",
+                    91,
+                )
+            ),
+            "",
+            *_format_table(rows, "<" + ">" * min(len(labels), max_columns) + "<"),
+        ]
+        if len(shown) > max_rows:
+            lines.append(f"  ... and {len(shown) - max_rows} more")
+        if len(ranked) > len(shown):
+            lines.append(f"  ({_count(len(ranked) - len(shown), 'term')} under 1e-6 of the largest not shown)")
+        if len(labels) > max_columns:
+            lines.append(f"  ({len(labels) - max_columns} more elements: see `to_pandas()`)")
+        if not all(t["unique"] for t in shown):
+            lines.append(
+                "* These tight constraints repeat each other here, so the split between them is not unique: only their "
+                "sum is."
+            )
+        lines += [
+            "",
+            *textwrap.wrap(
+                "A push is what the term alone would gain the objective per unit that the variable grows, with the "
+                "other variables held and the states following: for a constraint, its multiplier times its derivative. "
+                "At an optimum, they cancel.",
+                91,
+            ),
+        ]
+        return _Explanation(
+            "\n".join(lines),
+            variable=name,
+            elements=labels,
+            values=values[()],
+            terms=ranked,
+            residual=residual.reshape(shape)[()],
+            states=int(S.size),
+            multipliers="solver" if is_optimum else "fitted",
+            stationarity=stationarity,
+        )
+
     def show_infeasibilities(self, tol: float = 1e-3) -> None:
         """
-        Print a summary of any violated constraints in the solution.
+        Print the constraints that this point violates, one line each, the worst first: its name (or its code) and
+        where it is, its worst element, and by how much. At a start, `opti.check()` prints the first five of these.
 
         Parameters
         ----------
@@ -6155,38 +6916,38 @@ class OptiSol:
         -------
         None
             Prints to the console, in the units of the constraint as written (for a `lower_bound`
-            or `upper_bound`, of the variable), without its `scale`.
+            or `upper_bound`, of the variable), without its `scale`; "worst" is in the solver's units, with it, as
+            `sol.violation` has it.
         """
+        for entry in self._infeasibilities(tol):
+            print(entry["text"])
+
+    def _infeasibilities(self, tol: float) -> list[dict[str, Any]]:
+        """For `show_infeasibilities()`: each constraint violated by more than `tol` as written, the worst first."""
+        constraints = self.problem.constraints
         g, lbg, ubg = self._get_constraints_as_written()
-
-        constraint_violated = np.logical_or(g + tol < lbg, g - tol > ubg)
-
-        lbg_isfinite = np.isfinite(lbg)
-        ubg_isfinite = np.isfinite(ubg)
-
-        for i in np.arange(len(g)):
-            if constraint_violated[i]:
-                print("-" * 50)
-
-                if lbg_isfinite[i] and ubg_isfinite[i]:
-                    if lbg[i] == ubg[i]:
-                        print(
-                            f"{lbg[i]} == {g[i]} (violation: {np.abs(g[i] - lbg[i])})"
-                        )
-                    else:
-                        print(
-                            f"{lbg[i]} < {g[i]} < {ubg[i]} (violation: {np.maximum(lbg[i] - g[i], g[i] - ubg[i])})"
-                        )
-                elif lbg_isfinite[i] and not ubg_isfinite[i]:
-                    print(f"{lbg[i]} < {g[i]} (violation: {lbg[i] - g[i]})")
-                elif not lbg_isfinite[i] and ubg_isfinite[i]:
-                    print(f"{g[i]} < {ubg[i]} (violation: {g[i] - ubg[i]})")
-                else:
-                    raise ValueError(
-                        "Contact the AeroSandbox developers if you see this message; it should be impossible."
-                    )
-
-                self.opti.find_constraint_declaration(index=i)
+        scaled_g, scaled_lbg, scaled_ubg = self._get_constraints()
+        with _onp.errstate(invalid="ignore"):
+            violation, scaled = _onp.fmax(lbg - g, g - ubg), _onp.fmax(scaled_lbg - scaled_g, scaled_g - scaled_ubg)
+        entries, end = [], 0
+        for c in constraints:
+            start, end = end, end + c.g.size
+            if not _onp.any(violation[start:end] > tol):
+                continue
+            worst = start + int(_onp.argmax(_onp.where(violation[start:end] > tol, scaled[start:end], -_onp.inf)))
+            low, value, high = lbg[worst], g[worst], ubg[worst]
+            if low == high:
+                relation = f"{low:.6g} == {value:.6g}"
+            else:
+                relation = " < ".join([f"{low:.6g}"] * bool(_onp.isfinite(low)) + [f"{value:.6g}"] + [f"{high:.6g}"] * bool(_onp.isfinite(high)))  # fmt: skip
+            description, location = self.opti._describe_constraint(c)
+            text = f"{_describe_elements(description, location, [worst - start], c.g.shape)}: {relation} (violation: {violation[worst]:.4g}"
+            if scaled[worst] != violation[worst]:
+                text += f"; {scaled[worst]:.4g} in units of its scale"
+            entries.append(
+                {"constraint": description, "location": location, "violation": float(violation[worst]), "scaled": float(scaled[worst]), "text": text + ")"}
+            )  # fmt: skip
+        return sorted(entries, key=lambda entry: -entry["scaled"])
 
 
 class _Debug(OptiSol):

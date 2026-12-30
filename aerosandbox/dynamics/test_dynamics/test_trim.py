@@ -338,6 +338,18 @@ def test_trim_in_an_optimization_problem():
     opti.subject_to(trim.thrust / weight == 0)
     opti.maximize(glide_angle)
     sol = opti.solve(verbose=False)
+
+    ### What sets the glide angle: the trim's angles follow along, so only the thrust of zero holds it down
+    report = sol.explain(glide_angle)
+    assert report["states"] == 2  # The angle of attack and the elevator's
+    pushes = {t["term"]: t["push"] for t in report["terms"]}
+    assert pushes.pop("objective") == pytest.approx(1)
+    assert pushes.pop("trim.thrust / weight == 0") == pytest.approx(-1)
+    assert list(pushes.values()) == pytest.approx([0] * len(pushes), abs=1e-6)  # Bounds
+    # At the best glide, the speed is free: nothing pushes it
+    speed = sol.explain(velocity)["terms"]
+    assert [t["push"] for t in speed] == pytest.approx([0] * len(speed), abs=1e-4)
+
     trim, velocity, glide_angle = sol(trim), sol(velocity), sol(glide_angle)
 
     CL = (SimpleAero.CD0 / SimpleAero.CDi) ** 0.5
@@ -357,6 +369,48 @@ def test_trim_in_an_optimization_problem():
         direct_trim.deflections_deg["Elevator"], abs=1e-3
     )
     assert direct_trim.thrust == pytest.approx(0, abs=1e-5 * weight)
+
+
+def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
+    """
+    A trim at each speed ratio of an envelope, in a scope: from a record of 3 speeds, a problem of 4 starts with the
+    trims of these, and the new one's interpolated between its neighbours.
+    """
+
+    def make_problem(ratios):
+        opti = asb.Opti()
+        trims = {}
+        for r in ratios:
+            with opti.named("envelope", speed_ratio=r):
+                trims[r] = asb.Trim(
+                    airplane=make_airplane(),
+                    op_point=asb.OperatingPoint(velocity=12 * r),
+                    mass_props=mass_props,
+                    controls=["Elevator"],
+                    analysis=SimpleAero,
+                    opti=opti,
+                )
+        return opti, trims
+
+    opti, trims = make_problem([1.0, 1.4, 2.0])
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "envelope.npz"
+    sol.save(path)
+    assert onp.load(path)["variables"].tolist() == [
+        f"envelope[speed_ratio={r}]/{name}" for r in (1.0, 1.4, 2.0) for name in ("alpha_deg", "Elevator")
+    ]
+
+    new, new_trims = make_problem([1.0, 1.4, 1.7, 2.0])
+    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    start = new.initial()
+    for r in (1.0, 1.4, 2.0):
+        assert start(new_trims[r].op_point.alpha_deg) == sol(trims[r].op_point.alpha_deg)
+    for get in (lambda t: t.op_point.alpha_deg, lambda t: t.deflections_deg["Elevator"]):
+        assert start(get(new_trims[1.7])) == pytest.approx((sol(get(trims[1.4])) + sol(get(trims[2.0]))) / 2, rel=1e-12)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "copied 6; interpolated 2: envelope[speed_ratio=1.7]/alpha_deg along speed_ratio" in text
+    new_sol = new.solve(verbose=False)
+    assert new_sol(new_trims[1.4].op_point.alpha_deg) == pytest.approx(sol(trims[1.4].op_point.alpha_deg), rel=1e-6)
 
 
 class AeroWithStall(asb.AeroBuildup):
@@ -810,3 +864,141 @@ def test_static_margin_over_a_range_of_angles_of_attack():
     margin = in_opti.get_static_margin(alpha_step_deg=2)
     expected = asb.Trim(**kwargs).get_static_margin(alpha_step_deg=2)
     assert opti.solve(verbose=False)(margin) == pytest.approx(expected, rel=1e-6)
+
+
+class OnePointAero:
+    """`SimpleAero`, as an analysis of the user's that takes only single operating points."""
+
+    def __init__(self, airplane, op_point):
+        self.airplane, self.op_point = airplane, op_point
+
+    def run(self):
+        assert self.op_point._batch_shape() == ()
+        return SimpleAero(airplane=self.airplane, op_point=self.op_point).run()
+
+
+def test_a_batch_of_any_shape():
+    """
+    A grid of speeds by masses, (2, 3), gives the trims of its flat batch, reshaped, and those of single points within
+    the solver's tolerance: with `AeroBuildup`, which takes the flat batch at once, in an optimization, with an analysis
+    that runs once for each point, and with PyTorch and JAX, whose gradients agree.
+    """
+    velocity, mass = onp.array([14.0, 20.0, 30.0]), onp.array([[1.2], [1.8]])
+    V, m = onp.broadcast_arrays(velocity, mass)
+
+    def trim_at(velocity, mass, **kwargs):
+        return asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=mass, x_cg=0.08, Iyy=0.12),
+            controls=["Elevator"],
+            **kwargs,
+        )
+
+    def get_results(trim):
+        return [
+            trim.op_point.alpha_deg,
+            trim.deflections_deg["Elevator"],
+            trim.thrust,
+            trim.aero["CD"],
+            trim.aero.get("F_g"),  # Not of `SimpleAero`
+        ]
+
+    grid = trim_at(velocity, mass)
+    flat = trim_at(V.ravel(), m.ravel())
+    for result, expected in zip(get_results(grid), get_results(flat)):
+        assert np.shape(result) == (2, 3) + np.shape(expected)[1:]
+        assert onp.array_equal(onp.reshape(result, np.shape(expected)), expected)
+    assert np.shape(grid.static_margin) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        single = trim_at(V[i, j], m[i, j])
+        assert single.op_point.alpha_deg == pytest.approx(
+            grid.op_point.alpha_deg[i, j], abs=1e-5
+        )
+        assert single.thrust == pytest.approx(grid.thrust[i, j], rel=1e-5)
+
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=velocity)
+    trim = trim_at(speed, mass, opti=opti)
+    opti.subject_to(speed == velocity)
+    trim = opti.solve(verbose=False)(trim)
+    assert trim.op_point.alpha_deg == pytest.approx(grid.op_point.alpha_deg, abs=1e-5)
+
+    ### One run of the analysis for each point
+    simple, each = (
+        trim_at(velocity, mass, analysis=a) for a in (SimpleAero, OnePointAero)
+    )
+    for result, expected in zip(get_results(each)[:4], get_results(simple)):
+        assert np.shape(result) == (2, 3)
+        assert result == pytest.approx(expected, rel=1e-12, abs=1e-12)
+
+    ### Derivatives of a glide angle by the speeds
+    def glide(velocity, mass=mass):
+        return trim_at(
+            velocity, mass, thrust=0, analysis=SimpleAero
+        ).flight_path_angle_deg
+
+    torch = pytest.importorskip("torch")
+    speeds = torch.tensor(velocity, requires_grad=True)
+    angles = glide(speeds)
+    assert tuple(angles.shape) == (2, 3)
+    assert angles.detach().numpy().ravel() == pytest.approx(
+        glide(V.ravel(), m.ravel()), rel=1e-12, abs=1e-12
+    )
+    (gradient,) = torch.autograd.grad(angles.sum(), speeds)
+    assert onp.all(onp.isfinite(gradient.numpy()))
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        jax_gradient = jax.grad(lambda v: jax.numpy.sum(glide(v)))(
+            jax.numpy.asarray(velocity)
+        )
+    assert onp.asarray(jax_gradient) == pytest.approx(gradient.numpy(), rel=1e-6)
+
+    ### Points without a trim, by their indices in the grid
+    with pytest.raises(asb.Trim.TrimError, match=r"\[\[0, 0\],\s+\[1, 0\]\]") as error:
+        trim_at(onp.array([3.0, 14.0]), mass, analysis=SimpleAero)
+    alpha = error.value.trim.op_point.alpha_deg
+    assert onp.all(onp.isnan(alpha[:, 0])) and not onp.any(onp.isnan(alpha[:, 1]))
+
+
+def test_a_batch_of_one_keeps_its_axis():
+    """In every library, also while JAX traces and in an optimization, a batch of one keeps its axis."""
+
+    def trim_at(velocity, **kwargs):
+        return asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=mass_props,
+            controls=["Elevator"],
+            thrust=0,
+            analysis=SimpleAero,
+            **kwargs,
+        )
+
+    def get_shapes(trim):
+        return [
+            tuple(np.shape(x))
+            for x in (trim.op_point.alpha_deg, trim.flight_path_angle_deg, trim.thrust)
+        ]
+
+    expected = [(1,)] * 3
+    assert get_shapes(trim_at(onp.array([14.0]))) == expected
+
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=onp.array([14.0]))
+    trim = trim_at(speed, opti=opti)
+    opti.subject_to(speed == 14)
+    assert get_shapes(trim) == expected
+    assert get_shapes(opti.solve(verbose=False)(trim)) == expected
+
+    torch = pytest.importorskip("torch")
+    assert get_shapes(trim_at(torch.tensor([14.0]))) == expected
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        velocity = jax.numpy.asarray([14.0])
+        angle, _ = jax.jvp(
+            lambda v: trim_at(v).flight_path_angle_deg, (velocity,), (velocity,)
+        )
+    assert np.shape(angle) == (1,)
