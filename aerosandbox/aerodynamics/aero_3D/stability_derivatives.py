@@ -134,10 +134,14 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
-    # One point at a time where `run()` runs so: each point's derivatives then come from its own run, also those by the
-    # unknowns that its equations determine in an optimization (`_get_equations()`), which only that run has. (A `run()`
-    # of a subclass without `_runs_on_batches()` takes the batch as it comes.)
-    @_runs_on_batches(one_at_a_time=lambda self: getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0)
+    # One point at a time where `run()` runs so and can add equations to an optimization (`_get_equations()`): each point's
+    # derivatives by the unknowns that its equations determine then come from its own run, which only has them. Elsewhere
+    # the batch goes into `run()` as it comes, which copies less per point. (So does a `run()` of a subclass without
+    # `_runs_on_batches()`.)
+    @_runs_on_batches(
+        one_at_a_time=lambda self: type(self)._get_equations is not _StabilityDerivatives._get_equations
+        and getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0
+    )
     @_prepares_airplane
     def run_with_stability_derivatives(
         self,
@@ -302,11 +306,11 @@ class _StabilityDerivatives:
             }
             for i, name in enumerate(radians)
         }
-        # What `run()` sets, but as plain numbers
-        attributes = _map_arrays(_dual.get_value, vars(analysis), ("dual",))
-        self.__dict__.update(
-            {k: v for k, v in attributes.items() if k not in ("op_point", "airplane")}
-        )
+        # What `run()` sets, but as plain numbers. (Not the airplane: mapping it would copy all of its parts.)
+        attributes = {
+            k: v for k, v in vars(analysis).items() if k not in ("op_point", "airplane")
+        }
+        self.__dict__.update(_map_arrays(_dual.get_value, attributes, ("dual",)))
         return _map_arrays(_dual.get_value, results, ("dual",)), derivatives
 
     def _run_with_derivatives_in_optimization(
