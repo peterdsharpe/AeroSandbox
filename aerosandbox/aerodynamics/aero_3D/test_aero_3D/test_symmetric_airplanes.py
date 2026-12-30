@@ -173,23 +173,17 @@ def test_symmetric_airplane(Analysis, in_library):
     "Analysis",
     [
         asb.VortexLatticeMethod,
-        pytest.param(
-            asb.LiftingLine,
-            marks=pytest.mark.xfail(
-                raises=AssertionError,
-                strict=True,
-                reason="The fuselage's loads, from AeroBuildup, differ for the halves in sideslip and rotation: CY by up to "
-                "7.9e-6, Cn 4.5e-6, CD 9.6e-7 (none without the fuselage, and none at beta = p = r = 0)",
-            ),
-        ),
+        asb.LiftingLine,
         asb.NonlinearLiftingLine,
         pytest.param(
             asb.AeroBuildup,
             marks=pytest.mark.xfail(
                 raises=AssertionError,
                 strict=True,
-                reason="The halves are not mirror images to AeroBuildup: at beta = p = r = 0 they give CY = 5.4e-6 and "
-                "Cn = -2.5e-6, and CL, CD and Cm differ by up to 2.1e-5, 1.1e-4 and 1.5e-4 (the same without the fuselage)",
+                reason="The halves differ from the symmetric Wing by up to 1.5e-12 in CY (12,000 eps of the scale), 1.5e-13 "
+                "in CD and Cm, and 6e-11 in the derivatives, also without the fuselage and the fin: a difference of the "
+                "model, as one ulp of the geometry moves the results by at most 38 eps (test_basic.py checks the halves to "
+                "1e-9)",
             ),
         ),
     ],
@@ -213,19 +207,22 @@ def test_airplane_drawn_as_halves(Analysis):
     )
 
 
-@pytest.mark.xfail(
-    raises=AttributeError,
-    strict=True,
-    reason="`_get_equations()` needs the vortex strengths of the analysis, which only the copies for each point of the "
-    "batch have",
-)
 def test_stability_derivatives_of_a_batch_in_an_optimization():
-    """`NonlinearLiftingLine` gives the stability derivatives of a batch of operating points also in an `Opti`."""
+    """
+    `NonlinearLiftingLine` gives the stability derivatives of a batch of operating points also in an `Opti`: those of each
+    point alone, in NumPy.
+    """
     airplane, states = make_airplane(), STATES[1:3]
-    expected = make_analysis(asb.NonlinearLiftingLine, airplane, states)
-    expected = expected.run_with_stability_derivatives()
+    expected = [
+        make_analysis(asb.NonlinearLiftingLine, airplane, states[i : i + 1]).run_with_stability_derivatives()
+        for i in range(len(states))
+    ]
     opti = asb.Opti()
     analysis = make_analysis(asb.NonlinearLiftingLine, airplane, opti.parameter(states))
     aero = analysis.run_with_stability_derivatives()
     sol = opti.solve(verbose=False)
-    assert sol(aero["Cnb"]) == pytest.approx(expected["Cnb"], rel=1e-6)
+    keys = [k + variable for k in LONGITUDINAL + LATERAL for variable in "abpqr"]
+    expected = onp.stack([onp.concatenate([e[key] for e in expected]) for key in keys])
+    assert onp.stack([sol(aero[key]) for key in keys]) == pytest.approx(
+        expected, rel=0, abs=1e-6 * onp.max(onp.abs(expected))
+    )

@@ -3244,23 +3244,30 @@ class _Wake:
             # On a half of a wing drawn as two (`half_pairs`, by w), the other half's rows see the end where this half's do,
             # and the end's wing sees the vortices of the junction off this half's chain (the other half's root, and the
             # bridges between both) at the end as this half's root, as a symmetric wing's sides and roots (`_tees_at_vertices`):
-            # by w, and as far as the end is no T on the other half too (at the junction, where each half's own T holds)
+            # by w, and as far as the end is no T on the other half too (at the junction, where each half's own T holds).
+            # A bridge's vertex lies at a root, and goes with that root: the other half's bridge to this half's root by w
+            # with this T, also where the end is a T on both halves (as a symmetric wing's root carries the bridge's jump).
+            # Else only the half with the bridge saw it there: at a central fin, the halves were no mirror images.
             of_pair = []
             for (x, y), w_pair in half_pairs.items():
                 if i not in (x, y) or panels[x].bridge_row is not None or panels[y].bridge_row is not None:
                     continue
                 q = y if x == i else x
                 w = w_pair * (1 - tee_ends[j][q][m])
-                if _is_zero_here(w):
-                    continue
                 root_of = lambda pn: 0 if not _is_zero_here(pn.root_weights[0]) else pn.n_real
                 at_root = [weights[k] for k, v in enumerate(indices) if v == root_of(panels[i])]
+                bridges_here = [
+                    (q, panels[q].n_real + 1 + b, w_pair * at_root[0]) for b, (_, k) in enumerate(panels[q].junction_bridges) if k == i
+                ] if at_root else []
+                if _is_zero_here(w):
+                    if bridges_here:
+                        of_pair.append(([], bridges_here))
+                    continue
                 extra = []
                 if at_root:
                     extra = [(q, root_of(panels[q]), w * at_root[0])] + [
-                        (h, panels[h].n_real + 1 + b, w * at_root[0])
-                        for h, o in ((i, q), (q, i)) for b, (_, k) in enumerate(panels[h].junction_bridges) if k == o
-                    ]
+                        (i, panels[i].n_real + 1 + b, w * at_root[0]) for b, (_, k) in enumerate(panels[i].junction_bridges) if k == q
+                    ] + bridges_here
                 of_pair.append(([(q, w)], extra))
             tee_moves.setdefault((i, j), []).append((vertex, weight, indices, weights, seen, side, *of_pair[:1]))
         for pn, touches, gap, cover in zip(panels, root_touch, gaps, covers):

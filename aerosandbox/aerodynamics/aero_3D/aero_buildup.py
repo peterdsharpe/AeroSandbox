@@ -1417,14 +1417,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         A wing given from tip to tip counts in proportion to `_is_wing_on_both_sides`, through its attachment.
         All wings are computed together, which keeps CasADi graphs small.
         """
-        wings = [wing for wing in self.airplane.wings if _may_be_on_both_sides(wing)]
         # A wing drawn as two halves (`WingStrips.pair_totals`) counts once, by its weight w, at its junction, in the order
-        # of its first half
+        # of its first half. Its pairs come from `_get_wing_strips()`, or, for the fuselages alone (as `LiftingLine` takes
+        # them), from the geometry, as `run()` finds them: else its halves counted as fins here, and not as a wing.
+        all_wings, junctions = list(self.airplane.wings), getattr(self, "_junctions_of_halves", None)
+        if junctions is None:
+            all_wings = list(_in_frame_order(self.airplane).wings)
+            junctions = [(all_wings[i], end, w) for i, end, w in WingStrips.pair_totals(all_wings)[1]]
+        wings = [wing for wing in all_wings if _may_be_on_both_sides(wing)]
         pairs: dict = {}  # Of the first half of each pair: its end at the junction, and w (one entry per pair)
-        for wing, end, w in getattr(self, "_junctions_of_halves", []):
+        for wing, end, w in junctions:
             pairs.setdefault(id(wing), []).append((int(end), w))
         if pairs:
-            wings = [wing for wing in self.airplane.wings if _may_be_on_both_sides(wing) or id(wing) in pairs]
+            wings = [wing for wing in all_wings if _may_be_on_both_sides(wing) or id(wing) in pairs]
         if not wings:
             return None
         xyz_c, heights = xsecs.xyz_c, xsecs.height

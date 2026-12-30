@@ -3568,23 +3568,31 @@ def test_wing_given_as_two_halves(right_half):
         assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
-@pytest.mark.parametrize("fins_y", [[0.35], [0.3, -0.3], [0.79]], ids=["one fin", "twin fins", "one fin at the tip"])
-def test_fin_on_a_tail_given_as_two_halves(fins_y):
+@pytest.mark.parametrize(
+    "fins_y, twist",
+    [([0.35], 0.0), ([0.3, -0.3], 0.0), ([0.79], 0.0), ([0.0], -2.0)],
+    ids=["one fin", "twin fins", "one fin at the tip", "a central fin on a twisted tail"],
+)
+def test_fin_on_a_tail_given_as_two_halves(fins_y, twist):
     """
     Fins standing on a tail given as two halves from the plane of symmetry must give the same results as on the same tail
     as one symmetric Wing: the halves are its two sides, so a T on one has its vertex on both, as on a symmetric wing,
     and loads both. The halves gave no vertex at the T, and the other half no part of the fin's load: one fin at 0.35 of
-    the semispan had 2.4% less CL, 20% less CY and 31% less Cm (referee33 M2).
+    the semispan had 2.4% less CL, 20% less CY and 31% less Cm (referee33 M2). A central fin on a twisted tail, whose
+    root is off the tail's quarter chord: the bridge between the halves sheds its vortex at the left half's root, which
+    only the right half's T took to the fin, so the halves were no mirror images (CY 5.4e-6 at beta = p = r = 0 on the
+    airplane of `test_symmetric_airplanes.py`).
     """
     af = asb.Airfoil("naca0010")
 
-    def wing(points, chords, symmetric=False):
-        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)])
+    def wing(points, chords, symmetric=False, twist=0.0):
+        xsecs = [asb.WingXSec(xyz_le=p, chord=c, twist_deg=twist, airfoil=af) for p, c in zip(points, chords)]
+        return asb.Wing(symmetric=symmetric, xsecs=xsecs)
 
     fins = [wing([[2, y, 0.2], [2.12, y, 0.68]], [0.4, 0.28]) for y in fins_y]
     tails = (
-        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4], symmetric=True)],
-        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4]), wing([[2, 0, 0.2], [2, -0.8, 0.2]], [0.4, 0.4])],
+        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4], symmetric=True, twist=twist)],
+        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4], twist=twist), wing([[2, 0, 0.2], [2, -0.8, 0.2]], [0.4, 0.4], twist=twist)],
     )
     symmetric, halves = [
         asb.AeroBuildup(
