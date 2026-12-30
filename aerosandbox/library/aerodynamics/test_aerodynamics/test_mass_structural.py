@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from aerosandbox.library.mass_structural import (
@@ -66,7 +68,7 @@ def test_mass_hpa_wing_spar(bracing, a, b):
     Cruz's main spars (same source): a * span + b * span^2, for a load of 2 * 100 kg, and 25% more
     for 3 * 100 kg. The rest of the primary structure adds 23%, as on Daedalus.
     """
-    kwargs = {"span": 30, "chord": 1, "n_ribs": 90, "vehicle_mass": 100}
+    kwargs: dict[str, Any] = {"span": 30, "chord": 1, "n_ribs": 90, "vehicle_mass": 100}
     ribs_and_skin = mass_hpa_wing(**kwargs, include_spar=False)
     for ultimate_load_factor, factor in [(2, 1), (3, 1.25)]:
         assert mass_hpa_wing(
@@ -78,7 +80,7 @@ def test_mass_hpa_wing_spar(bracing, a, b):
 
 def test_bad_options_raise():
     with pytest.raises(ValueError, match="type"):
-        mass_hpa_wing(30, 1, 100, 90, type="strutted")
+        mass_hpa_wing(30, 1, 100, 90, type="strutted")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match="n_booms"):
         mass_wing_spar(40, 200, n_booms=4)
 

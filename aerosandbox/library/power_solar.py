@@ -23,6 +23,9 @@ _REFRACTION_AT_HORIZON = 0.56  # [deg], of the sun's light by the air
 # the sun is 50' below the horizon: 34' of refraction and this). It varies by 1.7% over a year.
 _SUN_RADIUS = 16 / 60
 
+# The amounts of pollution in the air of `solar_flux()`
+_AirQuality = Literal["typical", "clean", "polluted"]
+
 
 def _dip_of_horizon_deg(altitude: Vectorizable) -> Vectorizable:
     """
@@ -265,7 +268,7 @@ def airmass(
     *,
     solar_elevation_angle_deg: Vectorizable,
     altitude: Vectorizable = 0.0,
-    method="Young",
+    method: Literal["Young"] = "Young",
 ) -> Vectorizable:
     """
     Compute the (relative) airmass as a function of the (true) solar elevation angle and altitude.
@@ -447,7 +450,7 @@ def solar_flux(
     altitude: Vectorizable = 0.0,
     panel_azimuth_angle_deg: Vectorizable = 0.0,
     panel_tilt_angle_deg: Vectorizable = 0.0,
-    air_quality: Literal["typical", "clean", "polluted"] = "typical",
+    air_quality: _AirQuality = "typical",
     albedo: Vectorizable = 0.2,
     **deprecated_kwargs,
 ) -> Vectorizable:
@@ -613,7 +616,7 @@ def _flux_parts(
     altitude: Vectorizable,
     panel_azimuth_angle_deg: Vectorizable,
     panel_tilt_angle_deg: Vectorizable,
-    air_quality: str,
+    air_quality: _AirQuality,
     albedo: Vectorizable,
 ) -> tuple:
     """
@@ -707,7 +710,7 @@ def solar_energy_per_day(
     altitude: Vectorizable = 0.0,
     panel_azimuth_angle_deg: Vectorizable = 0.0,
     panel_tilt_angle_deg: Vectorizable = 0.0,
-    air_quality: Literal["typical", "clean", "polluted"] = "typical",
+    air_quality: _AirQuality = "typical",
     albedo: Vectorizable = 0.2,
 ) -> Vectorizable:
     """

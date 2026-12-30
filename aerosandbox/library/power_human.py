@@ -1,10 +1,14 @@
+from typing import Literal
+
 import aerosandbox.numpy as np
 from aerosandbox.modeling.validity import declare_domain
 
 
 def power_human(
     duration: float,
-    dataset: str = "Healthy Men",
+    dataset: Literal[
+        "Healthy Men", "First-Class Athletes", "World-Class Athletes"
+    ] = "Healthy Men",
 ):
     """
     Find the power output that a human can sustain for a given duration.

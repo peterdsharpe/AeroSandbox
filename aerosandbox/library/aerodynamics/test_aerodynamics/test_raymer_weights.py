@@ -795,9 +795,9 @@ def test_general_aviation_flight_controls_need_the_main_wing_and_fuselage():
 
 def test_bad_names_raise():
     with pytest.raises(ValueError, match="kind"):
-        raymer_miscellaneous.mass_seat("window")
+        raymer_miscellaneous.mass_seat("window")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match="aircraft_type"):
-        raymer_miscellaneous.mass_lavatories(100, "airliner")
+        raymer_miscellaneous.mass_lavatories(100, "airliner")  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_cargo_transport_all_moving_hstab():

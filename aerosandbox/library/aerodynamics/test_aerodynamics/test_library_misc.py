@@ -42,7 +42,7 @@ def test_tire_size_by_hand(aircraft_type, diameter, width):
 
 def test_tire_size_bad_type_raises():
     with pytest.raises(ValueError, match="aircraft_type"):
-        tire_size(1000, "glider")
+        tire_size(1000, "glider")  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_diamond_airfoil():

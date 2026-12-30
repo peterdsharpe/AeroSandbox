@@ -1,4 +1,5 @@
 import warnings
+from typing import Any
 
 import pytest
 
@@ -41,7 +42,7 @@ def test_mass_motor_electric_bad_method_raises():
     if/elif chain and silently return None.
     """
     with pytest.raises(ValueError, match="method"):
-        mass_motor_electric(1000, method="hobby_king")  # [sic]: typo'd method
+        mass_motor_electric(1000, method="hobby_king")  # ty: ignore[invalid-argument-type]  # [sic]: typo'd method, on purpose
 
 
 def test_electric_propeller_propulsion_analysis_by_hand():
@@ -426,7 +427,7 @@ def test_mass_wires():
     product decides which metal is best; it is, in g mOhm/m^2, from Wikipedia, "Electrical
     resistivity and conductivity", section "Resistivity-density product".
     """
-    kwargs = {"wire_length": 10, "max_current": 100, "allowable_voltage_drop": 1}
+    kwargs: dict[str, Any] = {"wire_length": 10, "max_current": 100, "allowable_voltage_drop": 1}
     for material, product in {
         "sodium": 46,
         "lithium": 49,
@@ -443,7 +444,7 @@ def test_mass_wires():
         mass = mass_wires(**kwargs, material=material, insulated=False)
         assert mass == pytest.approx(product * 1e-6 * 10**2 * 100, rel=0.01), material
     with pytest.raises(ValueError, match="material"):
-        mass_wires(**kwargs, material="wood")
+        mass_wires(**kwargs, material="wood")  # ty: ignore[invalid-argument-type]  # On purpose
 
     # Copper: 16.78 mm^2 (AWG 5), and so 1.503 kg. A layer of silicone rubber of 0.2 mm around this
     # conductor of 4.62 mm in diameter adds to that.

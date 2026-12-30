@@ -1,3 +1,5 @@
+from typing import Literal
+
 import aerosandbox.tools.units as u
 
 # From Raymer, Aircraft Design: A Conceptual Approach, 5th Ed.
@@ -7,7 +9,7 @@ mass_passenger = 215 * u.lbm
 """The mass of a passenger with carry-on baggage [kg]."""
 
 
-def mass_seat(kind="passenger") -> float:
+def mass_seat(kind: Literal["passenger", "flight_deck", "troop"] = "passenger") -> float:
     """
     Compute the mass of an individual seat on an airplane.
 
@@ -38,7 +40,9 @@ def mass_seat(kind="passenger") -> float:
         raise ValueError("Bad value of `kind`!")
 
 
-def mass_lavatories(n_pax, aircraft_type="short-haul") -> float:
+def mass_lavatories(
+    n_pax, aircraft_type: Literal["long-haul", "short-haul", "business-jet"] = "short-haul"
+) -> float:
     """
     Compute the required mass of all lavatories on an airplane.
 

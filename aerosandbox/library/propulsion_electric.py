@@ -1,7 +1,7 @@
 import warnings
 
 import aerosandbox.numpy as np
-from typing import Any
+from typing import Any, Literal
 from aerosandbox.common import find_in, get_numbers
 from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
@@ -714,7 +714,7 @@ def mass_motor_electric(
     max_power,
     kv_rpm_volt=None,  # This is in rpm/volt, not rads/sec/volt!
     voltage=None,
-    method="hobbyking",
+    method: Literal["ndarc", "hobbyking", "burton", "astroflight"] = "hobbyking",
 ):
     r"""
     Estimate the mass of a brushless DC electric motor.
@@ -826,7 +826,19 @@ def mass_wires(
     wire_length,
     max_current,
     allowable_voltage_drop,
-    material="aluminum",
+    material: Literal[
+        "sodium",
+        "lithium",
+        "calcium",
+        "potassium",
+        "beryllium",
+        "aluminum",
+        "magnesium",
+        "copper",
+        "silver",
+        "gold",
+        "iron",
+    ] = "aluminum",
     insulated=True,
     max_voltage=600,
     wire_packing_factor=1,
