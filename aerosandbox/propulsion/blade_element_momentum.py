@@ -289,9 +289,7 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         broadcaster = 0 * (axial_velocity + self.rpm + atmosphere.density())
         batch_shape = np.shape(broadcaster)
-        has_scalar_inputs = np.length(broadcaster) == 1 and (
-            is_symbolic or np.shape(broadcaster) == ()
-        )
+        has_scalar_inputs = batch_shape == ()  # A batch of one keeps its axis
 
         def as_row(x):
             return np.reshape(x + broadcaster, (1, -1))

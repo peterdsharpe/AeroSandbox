@@ -952,3 +952,40 @@ def test_a_batch_of_operating_points():
     )
     with pytest.raises(ValueError, match="single operating point"):
         analysis.get_divergence_speed()
+
+
+def test_a_batch_of_one_keeps_its_axis():
+    """In every library, also while JAX traces and in an optimization, a batch of one keeps its axis."""
+    kwargs = dict(
+        airplane=asb.Airplane(wings=[make_wing(3, 1, x_over_c=0.4)]),
+        EI=2e4,
+        GJ=1e4,
+        axis_x_over_c=0.4,
+        spanwise_resolution=3,
+        chordwise_resolution=2,
+    )
+
+    def run(alpha, **more):
+        op_point = asb.OperatingPoint(velocity=np.array([20.0]), alpha_deg=alpha)
+        return asb.AeroelasticAnalysis(op_point=op_point, **kwargs, **more).run()
+
+    def get_shapes(aero):
+        return tuple(np.shape(aero["CL"])), tuple(np.shape(aero["twist_deg"]))
+
+    expected = ((1,), (1, 2))
+    assert get_shapes(run(3.0)) == expected
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=0.0)
+    aero = run(alpha, opti=opti)
+    opti.subject_to(alpha == 3)
+    assert get_shapes(opti.solve(verbose=False)(aero)) == expected
+
+    torch = pytest.importorskip("torch")
+    assert get_shapes(run(torch.tensor(3.0))) == expected
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        alpha = jax.numpy.asarray(3.0)
+        CL, _ = jax.jvp(lambda a: run(a)["CL"], (alpha,), (alpha,))
+    assert np.shape(CL) == (1,)

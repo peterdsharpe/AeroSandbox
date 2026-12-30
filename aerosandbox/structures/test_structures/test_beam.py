@@ -272,3 +272,19 @@ def test_a_batch_of_load_cases():
             jax.numpy.asarray(q)
         )
     assert [float(g) for g in jax_gradient] == pytest.approx(differences, rel=1e-9)
+
+
+def test_a_batch_of_one_keeps_its_axis():
+    """In every library, and in an optimization, a batch of one keeps its axis."""
+    y = np.linspace(0, L, 5)
+
+    def get_shape(q):
+        beam = CantileverBeam(y=y, EI=EI, force_per_length=q * np.ones((1, 5)))
+        return tuple(np.shape(beam.heave))
+
+    assert get_shape(100.0) == (1, 5)
+    assert get_shape(asb.Opti().variable(init_guess=100.0)) == (1, 5)
+    torch = pytest.importorskip("torch")
+    assert get_shape(torch.tensor(100.0)) == (1, 5)
+    jax = pytest.importorskip("jax")
+    assert get_shape(jax.numpy.asarray(100.0)) == (1, 5)

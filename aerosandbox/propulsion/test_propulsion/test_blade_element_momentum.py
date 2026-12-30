@@ -635,3 +635,41 @@ def test_a_grid_of_operating_points():
         assert np.asarray(jax_gradient) == pytest.approx(gradient.numpy(), rel=1e-6)
         value, _ = get_thrust(jax.numpy.asarray(-rpm))  # Must be positive
         assert np.isnan(float(value))
+
+
+def test_a_batch_of_one_keeps_its_axis():
+    """In every library, also in `jax.jit()` and in an optimization, a batch of one keeps its axis."""
+    propeller = make_propeller()
+
+    def get_shapes(rpm, **kwargs):
+        aero = asb.BladeElementMomentum(
+            propeller,
+            asb.OperatingPoint(velocity=np.array([5.0])),
+            rpm,
+            radial_resolution=2,
+            model_size="xsmall",
+            **kwargs,
+        ).run()
+        return aero, (tuple(np.shape(aero["thrust"])), tuple(np.shape(aero["CL"])))
+
+    expected = ((1,), (1, 2 * (len(propeller.xsecs) - 1)))
+    assert get_shapes(6000.0)[1] == expected
+
+    opti = asb.Opti()
+    rpm = opti.variable(init_guess=6000.0)
+    aero, shapes = get_shapes(rpm, opti=opti)
+    opti.subject_to(rpm == 6000)
+    sol = opti.solve(verbose=False)
+    assert shapes == expected
+    assert (np.shape(sol(aero["thrust"])), np.shape(sol(aero["CL"]))) == expected
+
+    torch = pytest.importorskip("torch")
+    assert get_shapes(torch.tensor(6000.0))[1] == expected
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        assert get_shapes(jax.numpy.asarray(6000.0))[1] == expected
+        thrust, CL = jax.jit(
+            lambda rpm: [get_shapes(rpm)[0][k] for k in ("thrust", "CL")]
+        )(jax.numpy.asarray(6000.0))
+    assert (np.shape(thrust), np.shape(CL)) == expected

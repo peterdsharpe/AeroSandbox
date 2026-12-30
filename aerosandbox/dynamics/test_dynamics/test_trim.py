@@ -906,3 +906,45 @@ def test_a_batch_of_any_shape():
         trim_at(onp.array([3.0, 14.0]), mass, analysis=SimpleAero)
     alpha = error.value.trim.op_point.alpha_deg
     assert onp.all(onp.isnan(alpha[:, 0])) and not onp.any(onp.isnan(alpha[:, 1]))
+
+
+def test_a_batch_of_one_keeps_its_axis():
+    """In every library, also while JAX traces and in an optimization, a batch of one keeps its axis."""
+
+    def trim_at(velocity, **kwargs):
+        return asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=mass_props,
+            controls=["Elevator"],
+            thrust=0,
+            analysis=SimpleAero,
+            **kwargs,
+        )
+
+    def get_shapes(trim):
+        return [
+            tuple(np.shape(x))
+            for x in (trim.op_point.alpha_deg, trim.flight_path_angle_deg, trim.thrust)
+        ]
+
+    expected = [(1,)] * 3
+    assert get_shapes(trim_at(onp.array([14.0]))) == expected
+
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=onp.array([14.0]))
+    trim = trim_at(speed, opti=opti)
+    opti.subject_to(speed == 14)
+    assert get_shapes(trim) == expected
+    assert get_shapes(opti.solve(verbose=False)(trim)) == expected
+
+    torch = pytest.importorskip("torch")
+    assert get_shapes(trim_at(torch.tensor([14.0]))) == expected
+
+    jax = pytest.importorskip("jax")
+    with jax.enable_x64(True):
+        velocity = jax.numpy.asarray([14.0])
+        angle, _ = jax.jvp(
+            lambda v: trim_at(v).flight_path_angle_deg, (velocity,), (velocity,)
+        )
+    assert np.shape(angle) == (1,)
