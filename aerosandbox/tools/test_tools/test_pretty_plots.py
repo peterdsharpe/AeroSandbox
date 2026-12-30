@@ -110,6 +110,15 @@ def test_show_plot_prefers_current_axes_for_legend():
     assert legend_texts(ax[1]) == ["a", "b"]
 
 
+def test_show_plot_lines_with_empty_labels():
+    """Lines with an empty label are unlabeled, as Matplotlib's legend counts them. Indexing the label raised."""
+    _, ax = plt.subplots()
+    ax.plot(X, X, label="")
+    ax.plot(X, X**2, label="")
+    p.show_plot(show=False)
+    assert ax.get_legend() is None
+
+
 @pytest.mark.parametrize("legend", [None, True, False])
 def test_show_plot_legend_of_a_single_line(legend):
     _, ax = plt.subplots()

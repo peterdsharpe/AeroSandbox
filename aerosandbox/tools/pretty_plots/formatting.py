@@ -376,7 +376,10 @@ def show_plot(
             ax
             for ax in axes
             if len(ax.get_lines()) > 1
-            and not all(line.get_label()[0] == "_" for line in ax.get_lines())
+            and not all(  # Unlabeled, as Matplotlib's legend counts them: no label, or one that starts with "_"
+                not line.get_label() or line.get_label().startswith("_")
+                for line in ax.get_lines()
+            )
         ]
         legend = len(axes_with_several_lines) > 0
 
