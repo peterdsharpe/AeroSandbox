@@ -42,12 +42,17 @@ def jax_with_double_precision():
     """
     JAX, in double precision until the test ends: its setting is global, so a test that left it on would change others.
     `with jax.enable_x64(True)` is not always enough: JAX runs an `Opti` solver in another thread, which does not see that.
+
+    JAX's caches are cleared afterwards: JAX 0.12 keeps, from a `jax.jit()` traced in double precision, the 64-bit
+    integers of a NumPy index array such as NeuralFoil's `flip_features()` indices, and a later single-precision
+    `x[..., indices]` of the same function then fails ("lax.add requires arguments to have the same dtypes").
     """
     jax = pytest.importorskip("jax")
     before = jax.config.jax_enable_x64
     jax.config.update("jax_enable_x64", True)
     yield jax
     jax.config.update("jax_enable_x64", before)
+    jax.clear_caches()
 
 
 @pytest.fixture(params=["numpy", "Opti", "torch", "jax"])
