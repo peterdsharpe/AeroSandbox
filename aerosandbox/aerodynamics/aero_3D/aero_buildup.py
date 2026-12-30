@@ -645,10 +645,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - A C-wing whose upper part is low gets too little lift: drawn as one `Wing` or as three, which are analyzed alike,
       below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
+    - A C-wing whose upper part lies very close over its main part, at heights of about 1e-4 to 2e-3 of its chord, has
+      narrow spikes in CD (0.36 at 1.8e-3, against 0.012 beside them), drawn as one `Wing` or as three.
     - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
       it as one `Wing`.
-    - A winglet on a wing that starts on a fuselage's side differs by 0.45% in CD drawn as a part of the wing or as its
-      own `Wing`; a notched V-tail by 2.7%, drawn with a cross-section added at the notch or without.
+    - A notched V-tail differs by 2.7% in CD, drawn with a cross-section added at the notch or without.
     - Two exactly vertical fins whose roots are within 0.8% of a chord of each other have one wrong value at exactly 0
       degrees of splay (CY and `Cl` 7% off, `Cn` of the other sign). An accepted exception to smoothness.
     - A biplane at exactly zero gap has a kink, as thin plates have: CL rises by 0.19% per 0.1% of a chord of gap,

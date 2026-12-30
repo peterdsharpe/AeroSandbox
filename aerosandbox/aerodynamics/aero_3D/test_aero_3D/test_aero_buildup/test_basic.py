@@ -2539,8 +2539,8 @@ def test_c_wing_of_three_wings_is_the_c_wing_of_one(h):
     fin's root on the main wing's tip, the top part's tip on the fin's. The top part was a group of its own, as the
     fin's root was taken, and the feedback between both groups had a loop gain up to 1.65 at small heights, passing 1
     near h = 0.46: a pole, with CD 2.2 at 0.461 (multi32, fold38). Chained through the fin, the three are one wing of all,
-    as the C-wing drawn as one wing: CL to 2e-6 and CD to 7e-5 of each, the side force and the moments to 2e-5 (CY differs
-    by up to 1.1e-5 and Cl by 1.5e-6, not yet traced: fold38 §4).
+    as the C-wing drawn as one wing (since cwing41, which gives the chain the split panels of the wing of all too, to
+    rounding; before, CY differed by up to 1.1e-5 and Cl by 1.5e-6: fold38 §4).
     """
     op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
     af = asb.Airfoil("naca0010")
@@ -2619,6 +2619,39 @@ def test_c_wing_of_three_wings_has_no_pole():
     for h in (0.44, 0.45, 0.455, 0.46, 0.465, 0.47):
         points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
         assert float(_folded(points, split=True)["CD"]) == pytest.approx(float(_folded(points, split=False)["CD"]), rel=0.1), h
+
+
+@pytest.mark.parametrize("h", [1e-6, 1e-4, 1e-3, 0.01, 0.015, 0.03, 0.3])
+def test_c_wing_of_three_wings_at_small_heights_is_the_c_wing_of_one(h):
+    """
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole`, its upper part at heights h down to 1e-6 of the chord. Below
+    0.04 the vertical part, shorter than the bands in which ends touch, seemed folded back onto the main part and had
+    both ends on each tip, so no chain joined the three; the upper part's ends were T's on the main part; and the
+    vertical part's narrow panels kept their own equations: NaN at h 1e-6, 1e-5, 0.003 and 0.01, CL -305 and CD 4,368 at
+    1e-4 (cwing41). Chained, with the split panels of the wing of all, the three are the C-wing drawn as one Wing.
+    """
+    points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
+    one, parts = _folded(points, split=False), _folded(points, split=True)
+    for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(parts[k]) == pytest.approx(float(one[k]), rel=1e-9, abs=1e-12), k
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault: a C-wing whose upper part lies 1e-4 to 2e-3 of its chord over its main part has narrow spikes in "
+    "CD (0.36 at 1.8e-3, against 0.012 beside them), drawn as one Wing or as three (cwing41: in the band where narrow "
+    "panels of the split layout blend their own equations with their neighbours' interpolation)",
+)
+def test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_spikes():
+    """
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing, at heights of its upper part 1.79e-3 to
+    1.81e-3 of the chord: CD within 1% of that at 1.7e-3.
+    """
+    CD = lambda h: float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)["CD"])
+    reference = CD(1.7e-3)
+    for h in (1.7980e-3, 1.7989e-3, 1.8030e-3):
+        assert CD(h) == pytest.approx(reference, rel=0.01), h
 
 
 _BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(

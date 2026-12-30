@@ -1953,7 +1953,7 @@ def _gap_cover(i: int, wings: list[Wing], wing_properties: list[dict]) -> Scalar
 
 def _junctions(
     panels: list["_WingPanels"], ends_outside: list | None = None, half_pairs: dict | None = None, chains: list | None = None,
-    apart: list | None = None, tees: dict | None = None,
+    apart: list | None = None, tees: dict | None = None, chain_pairs: dict | None = None,
 ) -> tuple[list[list[int]], list[list[Scalar]], list[Scalar], list[Scalar], list[Scalar], list[list[Scalar]], list, list[list[Scalar]], list]:
     """
     Which wings touch each other (a fin on a tail, a wing drawn as several wings), from the geometry, without branches
@@ -2054,6 +2054,10 @@ def _junctions(
     for (i, j), w in (half_pairs or {}).items():
         tee_ends[i][j] = [v * (1 - w) for v in tee_ends[i][j]]
         tee_ends[j][i] = [v * (1 - w) for v in tee_ends[j][i]]
+    # So are the members of a chain (`chain_pairs`, (i, j) -> the weight that both are in one wing of all): a C-wing's
+    # top part, whose ends lie on the main part at a small height, as drawn as one Wing (cwing41)
+    for (i, j), w in (chain_pairs or {}).items():
+        tee_ends[i][j] = [v * (1 - w) for v in tee_ends[i][j]]
     tee = [[union(tee_ends[i][j]) for j in range(n)] for i in range(n)]
     tees_partial = [
         ((i, j, m), v)
@@ -2291,7 +2295,7 @@ def _spread_of_one_side(K: Array, uniform: Array, weights: Array, two_halves: bo
 
 def _joined_plain(
     wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
-    halves: list | None, pairs: dict | None, chains: tuple, plain: "_Wake", folds: list,
+    halves: list | None, pairs: dict | None, chains: tuple, plain: "_Wake", folds: list, split: bool = False,
 ) -> SimpleNamespace | None:
     """
     The plain panels (today's, cosine spaced over the whole wing) of the wing of all members of each segment of a chain
@@ -2301,10 +2305,14 @@ def _joined_plain(
     folds by less than `FOLD_DEG[1]`, and the wings of other groups, whose fold weight is 0), the pieces and the one
     `Wing` differ.
 
-    Of each segment, one more `_Wake` (split=False): the wings with the segment's members replaced by the wing of all,
-    and without the links that reach them. A member that 5.0's rule gives from its tip (`flipped`) is in the wing of all
-    the other way round: its strips in the opposite order, its circulations and incidences with -1 (its normals point the
-    other way). Each term is the pieces' plus, of each segment, W times the difference of J's from the pieces':
+    With `split`, the same of the split panels (a vertex at every cross-section), in place of the pieces' own (`plain`
+    is then the pieces' split wake): a member's panels narrower than the wing of all's take the load interpolated from
+    their neighbours across the junctions, as drawn as one `Wing` (cwing41: a C-wing's vertical part at a small height).
+
+    Of each segment, one more `_Wake` (split=False, or `split`): the wings with the segment's members replaced by the
+    wing of all, and without the links that reach them. A member that 5.0's rule gives from its tip (`flipped`) is in
+    the wing of all the other way round: its strips in the opposite order, its circulations and incidences with -1 (its
+    normals point the other way). Each term is the pieces' plus, of each segment, W times the difference of J's from the pieces':
     - the induced drag of the panels of the wings in the plain groups that hold the segment: the pieces' by 1 - sum W,
       J's by W (more rows); of the panels of the other wings, the part from the segment's panels (from `T`);
     - of the strips of those wings: the 3D factors, the spreads and the cross loads (rows), and of all strips the wash
@@ -2358,7 +2366,7 @@ def _joined_plain(
         remap = lambda m: new_of[m]
         J = _Wake(
             [joined] + [wings[m] for m in rest], [p] + [wing_properties[m] for m in rest], [sJ] + [strips_list[m] for m in rest],
-            n_per_side, split=False, ends_outside=None if ends_outside is None else [None] + [ends_outside[m] for m in rest],
+            n_per_side, split=split, ends_outside=None if ends_outside is None else [None] + [ends_outside[m] for m in rest],
             halves=[None] + [None if halves is None or halves[m] is None else (halves[m][0], halves[m][1], [(w, remap(j), point, chord) for w, j, point, chord in halves[m][2]]) for m in rest],
             # (`pairs` also has the chains' links, by w: those of the members are the wing of all's own)
             pairs={(remap(i), remap(j)): w for (i, j), w in (pairs or {}).items() if i not in members and j not in members},
@@ -3109,6 +3117,12 @@ class AirplaneWake:
         if split.layouts:  # A vertex at each T on the split panels too, as on the plain ones
             split = _tee_blend(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, split.layouts, folds, split=True)
             of_split = split.panel_folds
+        elif chains is not None and chains[0]:
+            # The split panels of the wing of all of each chain, as drawn as one `Wing` (cwing41: a member's panels narrower
+            # than the wing of all's take the load interpolated from their neighbours across the junctions, as there)
+            joined_split = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, split, folds, split=True)
+            if joined_split is not None:
+                split, of_split = joined_split, joined_split.panel_folds
         # The spread over both halves of a pair, and their lifting line's response, blended as each wing's
         self.pair_spread = []
         for (members, w, a_parts), (_, _, b_parts) in zip(P.pair_spread, split.pair_spread):
@@ -3255,9 +3269,18 @@ class _Wake:
                     change = cover * (1 - c) * (pn.vertices[root] - pn.middles[2 * k])
                     pn.sheet_b = pn.sheet_b + tall(np.eye(np.shape(pn.sheet_b)[0])[root]) * wide(change)
         self.panels = panels  # For `AirplaneWake`: the panels of each wing
+        # Of each pair of members of a chain: the weight that both are in one wing of all, the sum of the weights of the
+        # segments that hold both (`WingStrips._add_chains`; the halves' entries, which have no junction folds, are
+        # `half_pairs`)
+        chain_pairs: dict = {}
+        for members, w, _, junction_folds in entries:
+            for a in members if junction_folds else []:
+                for b in members:
+                    if a != b:
+                        chain_pairs[(a, b)] = chain_pairs.get((a, b), 0.0) + w
         self.groups, junction, root_touch, outside, gaps, tee, tee_ends, edges, self.tees_partial = _junctions(
             panels, ends_outside, half_pairs, chain_list, chains[3] if chains and len(chains) > 3 else None,
-            chains[4] if chains and len(chains) > 4 else None,
+            chains[4] if chains and len(chains) > 4 else None, chain_pairs=chain_pairs,
         )
         self.tee_ends, self.half_pairs = tee_ends, half_pairs  # For `AirplaneWake`'s vertices at T's
         # The layouts of the T's that have weight (`_tee_layouts`): with moved vertices, `AirplaneWake` builds their wakes
