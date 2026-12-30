@@ -46,13 +46,14 @@ import re
 from dataclasses import dataclass
 from collections import Counter
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as onp
 
 from aerosandbox._optional_packages import optional_package
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry._cad import _Surface
     from aerosandbox.geometry.airplane import Airplane
     from aerosandbox.geometry.parts import Volume
     from aerosandbox.geometry.wing import Wing
@@ -68,8 +69,9 @@ _ON_THE_BOARD = ("rail", "incidence_gauge", "web_square")  # Jigs of `mfg.jigs` 
 _BUILDING = (*_ON_THE_BOARD, "cradle")  # The jigs of `mfg.jigs` that build a half on its tabs
 _JOINING = ("rest", "dihedral_gauge", "tip_stand")  # And those that hold the halves once the tabs are off
 
-CHECKS = ("valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut", "structure's wing",
-          "film bridges")  # fmt: skip
+_Check = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
+                 "structure's wing", "film bridges"]  # fmt: skip
+CHECKS = get_args(_Check)
 """The names of the checks, as in `Finding.check`."""
 
 
@@ -93,10 +95,10 @@ class Finding:
     """
 
     part: str
-    check: str
+    check: _Check
     what: str
     amount: float
-    unit: str
+    unit: Literal["mm", "mm^2", "mm^3"]
 
     def __str__(self) -> str:
         return f"{self.part}: {self.what} ({self.check})"
@@ -128,7 +130,7 @@ class Findings(list[Finding]):
 
 def check(
     airplane: "Airplane",
-    surface: Literal["faceted", "spline"] = "faceted",
+    surface: _Surface = "faceted",
     tolerance_mm: float = 0.05,
 ) -> Findings:
     """
@@ -286,7 +288,7 @@ def _valid_geometry(volumes, names, has_cad: bool, out: list) -> set[int]:
 ##### Tolerances of "exact"
 
 
-def _tolerances(wings: list, surface: str, tolerance_mm: float, has_cad: bool, out: list) -> None:
+def _tolerances(wings: list, surface: _Surface, tolerance_mm: float, has_cad: bool, out: list) -> None:
     for wing in wings:
         name = wing.name or "wing"
         smooth = wing._curve is not None

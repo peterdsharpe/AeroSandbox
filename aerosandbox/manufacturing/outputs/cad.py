@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as onp
 
@@ -20,6 +20,7 @@ from aerosandbox.geometry.part_shapes import _tessellation
 if TYPE_CHECKING:
     import cadquery as cq
 
+    from aerosandbox.geometry._cad import _Surface
     from aerosandbox.geometry.airplane import Airplane
     from aerosandbox.geometry.parts import Volume
 
@@ -142,7 +143,7 @@ def _color(color) -> "cq.Color":
 def export_step(
     airplane: "Airplane",
     path: str | Path,
-    surface: Literal["faceted", "spline"] = "faceted",
+    surface: _Surface = "faceted",
 ) -> "cq.Assembly":
     """
     Write the airplane as one STEP assembly, in mm, with a named and colored solid for each part: the outer surfaces of

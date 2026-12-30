@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Literal, Sequence
 
 import numpy as onp
 
@@ -144,7 +144,7 @@ class HotWireTemplate:
     wire, (u, v) are the machine's (X, Y).
     """
 
-    end: str
+    end: Literal["root", "tip"]
     """ "root" or "tip"."""
     outline: Polygon
     """The kerfed outline [m]: the section, offset outward by half the kerf, mitered (see `HotWireCut`)."""

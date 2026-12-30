@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.fuselage import Fuselage
     from aerosandbox.geometry.wing import Wing
 
+_Surface = Literal["faceted", "spline"]  # A wing's outer surface in CAD: AeroSandbox's straight loft, or splines
+
 SHARP = 1e-9
 """A trailing edge thinner than this [m] is sharp: its two points are one, a corner of the polygons."""
 
@@ -89,7 +91,7 @@ def _distance_to_polyline(samples: onp.ndarray, polyline: onp.ndarray) -> onp.nd
 
 def wing_surface(
     wing: "Wing",
-    surface: Literal["faceted", "spline"] = "faceted",
+    surface: _Surface = "faceted",
     minimum_airfoil_TE_thickness: float | None = None,
     split_leading_edge: bool = True,
     measure: bool = True,
