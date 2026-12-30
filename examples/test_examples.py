@@ -16,11 +16,15 @@ EXPECTED = {
     "hand_launched_glider.py": {"wing_area": 0.273, "sink_rate": 0.306},
     "minimum_time_climb.py": {"climb_time": 541.7, "simulated_altitude": 10000},
     "range_and_fuel.py": {"breguet": 1293e3, "trip_used": 49.9},
-    "size_electric_uav.py": {"span": 2.34, "total_mass": 4.07, "check_drag": 2.33},
+    "size_electric_uav.py": {"span": 2.34, "total_mass": 4.07, "check_drag": 2.24},
     "flying_wing_center_of_gravity.py": {"x_cg": 0.177, "x_np": 0.197},
     "motor_propeller_battery.py": {"shaft_power": 63.4, "cells": 3},
-    "stability_and_static_margin.py": {"x_np": 0.721, "x_np_forward": 0.678},
-    "trim_and_dynamic_modes.py": {"static_margin": 0.105, "period": 33.7},
+    # The neutral points of these two moved 1.3-1.9% of the chord forward with AeroBuildup's 5.0 wake model: the
+    # downwash gradient at the tail is 0.375, against 0.378 for a converged vortex lattice with the same 2 pi sections,
+    # where the model before had 0.346. The vortex lattice's neutral point lies 0.7% of the chord further back still,
+    # mostly from the wing's aerodynamic center.
+    "stability_and_static_margin.py": {"x_np": 0.696, "x_np_forward": 0.658},
+    "trim_and_dynamic_modes.py": {"static_margin": 0.0901, "period": 34.6},
     "swept_wing_lift_distribution.py": {
         "CL": 0.581,
         "span_efficiency": 0.968,

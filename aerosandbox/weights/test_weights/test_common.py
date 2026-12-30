@@ -382,6 +382,7 @@ def test_load_in_new_session(tmp_path):
 # analysis, should inherit from `asb.AeroSandboxObject` instead.
 _NOT_OBJECTS = {
     "AeroSandboxFutureWarning",
+    "AirplaneWake",  # AeroBuildup's wakes, made again by each analysis
     "Array",
     "BillOfMaterials",  # A table of aerosandbox.manufacturing, made again from the airplane
     "BillOfMaterialsSheet",  # A sheet source of the drawings of `aerosandbox.manufacturing`, made again from the airplane
