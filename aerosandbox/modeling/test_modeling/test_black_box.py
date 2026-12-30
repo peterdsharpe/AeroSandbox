@@ -593,11 +593,12 @@ def test_black_box_complex_step(function, n_in, n_out, x0, jacobian, pattern):
     n = np.size(x0)
     x, lam = cas.MX.sym("x", n), cas.DM(np.linspace(1, 2, n_out))
     results = {}
-    for name, options in [
+    cases: list[tuple[str, dict[str, Any]]] = [
         ("complex", {"fd_method": "complex"}),
         ("central", {"fd_method": "central"}),
         ("of jacobian", {"fd_method": "complex", "jacobian": jacobian}),  # The Hessian by the complex step
-    ]:
+    ]
+    for name, options in cases:
         y = black_box(counted, n_in=n_in, n_out=n_out, sparsity=pattern, fd_step_iter=False, **options)(x)
         derivatives = cas.Function("D", [x], [cas.jacobian(y, x), cas.hessian(cas.dot(lam, y), x)[0]])
         derivatives(x0)  # The first call also checks the complex step
