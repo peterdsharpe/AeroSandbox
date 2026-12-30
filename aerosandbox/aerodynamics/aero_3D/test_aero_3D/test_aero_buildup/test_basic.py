@@ -2490,6 +2490,26 @@ def test_wing_that_folds_back_over_itself_drawn_as_one_wing(points):
     assert 0.01 < one["CD"] < 0.03
 
 
+def test_c_wing_drawn_as_one_wing_whose_top_part_lies_close_over_its_main_part():
+    """
+    A C-wing (chord 1, half span 4) drawn as one Wing, its top part at a height h of 0.04 to 0.06 folding inward to y = 2.
+    The top part's trailing vortices pass 0.05 chords over the main part's 3/4-chord points, and within one wing they
+    stayed concentrated lines (as for the vertices of an aligned lattice), while drawn as Wings of their own they are
+    sheets: the lifting line had a pole near h = 0.0502 (CL 0.124 and CD < 0 at 0.05, NaN at 0.0502; cwing39). Sections
+    that do not touch now see each other's vortices as sheets, as Wings of their own do: smooth and finite, and the same
+    as the C-wing drawn as three Wings (chained into one group), to 2e-8 there.
+    """
+    heights = (0.04, 0.045, 0.05, 0.0502, 0.051, 0.055, 0.06)
+    values = [_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False) for h in heights]
+    assert all(np.isfinite(v[k]) for v in values for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"))
+    CL = [float(v["CL"]) for v in values]
+    assert max(CL) - min(CL) < 0.01 * min(CL)
+    assert all(0.01 < float(v["CD"]) < 0.02 for v in values)
+    parts = _folded([[0, 0, 0], [0, 4, 0], [0, 4, 0.0502], [0, 2, 0.0502]], split=True)
+    for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(parts[k]) == pytest.approx(float(values[3][k]), rel=1e-5, abs=1e-7), k
+
+
 @pytest.mark.parametrize("h", [0.26, 0.2813, 0.2814, 0.4, 1.0])
 def test_diamond_of_two_wings_is_the_diamond_of_one(h):
     """

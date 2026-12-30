@@ -643,7 +643,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     -----
     Known faults (the guide "AeroBuildup", section "Known limitations"):
 
-    - A C-wing whose upper part is low gets too little lift: drawn as three `Wing`s, it is analyzed as one `Wing`, and
+    - A C-wing whose upper part is low gets too little lift: drawn as one `Wing` or as three, which are analyzed alike,
       below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
     - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
       it as one `Wing`.
