@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as _onp
 
-from aerosandbox.common import _is_own_module
+from aerosandbox.common import _between_user_and_aerosandbox, _is_own_module
 from aerosandbox.numpy._unsolved import Node, Operation, Unsolved
 from aerosandbox.optimization.opti import OptiSol, _format_table, _Report
 
@@ -140,7 +140,7 @@ def _declare_neuralfoil(output: Any, airfoil: Any, alpha_deg: Any, Re: Any, mach
     if given is not None:
         airfoil, alpha_deg, Re, mach = given
     frame = sys._getframe(1)
-    while frame.f_back is not None and _is_own_module(frame.f_globals.get("__name__", "")):
+    while frame.f_back is not None and _between_user_and_aerosandbox(frame.f_globals.get("__name__", "")):
         frame = frame.f_back
     record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno, None)
     block._domains = (*getattr(block, "_domains", ()), record)

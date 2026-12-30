@@ -889,6 +889,31 @@ def test_warnings_of_constructors_name_the_users_line():
     assert (record[0].filename, record[0].lineno) == (__file__, line)
 
 
+def test_warnings_name_the_users_line_through_a_decorating_context_manager():
+    """
+    The frames of the standard library between the user's line and AeroSandbox's, such as `contextlib`'s where a context
+    manager decorates a function (as `decides_by_values()` decorates `AeroBuildup.run()`), are passed over too.
+    """
+    import contextlib
+    import inspect
+    import warnings
+
+    from aerosandbox.common import _user_stacklevel
+
+    @contextlib.contextmanager
+    def scope():
+        yield
+
+    namespace = {"__name__": "aerosandbox.fake_module", "warnings": warnings, "_user_stacklevel": _user_stacklevel}
+    exec("def warn():\n    warnings.warn('from AeroSandbox', UserWarning, stacklevel=_user_stacklevel())", namespace)
+    warn = scope()(namespace["warn"])  # Called through contextlib's frame
+
+    with pytest.warns(UserWarning, match="from AeroSandbox") as record:
+        line = inspect.stack()[0].lineno + 1
+        warn()
+    assert (record[0].filename, record[0].lineno) == (__file__, line)
+
+
 def _implicit_analyses(x) -> list:
     """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
     if not isinstance(x, asb.AeroSandboxObject):

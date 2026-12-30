@@ -30,13 +30,22 @@ def _is_own_module(name: str) -> bool:
     return parts[0] == "aerosandbox" and not any(p.startswith("test_") for p in parts)
 
 
+def _between_user_and_aerosandbox(name: str) -> bool:
+    """
+    Whether a frame of the module `name` lies between the user's code and AeroSandbox's: one of AeroSandbox's own, or of
+    Python's standard library, such as `contextlib`'s where a context manager decorates one of AeroSandbox's functions.
+    """
+    return _is_own_module(name) or name.split(".")[0] in sys.stdlib_module_names
+
+
 def _user_stacklevel() -> int:
     """
     Return the `stacklevel` for `warnings.warn()` in the function that calls this, which names the first frame outside
-    AeroSandbox's own modules, however many of its frames lie between: the user's code, a script, or a test.
+    AeroSandbox's own modules and the standard library, however many of their frames lie between: the user's code, a
+    script, or a test.
     """
     frame, level = sys._getframe(1), 1
-    while frame.f_back is not None and _is_own_module(
+    while frame.f_back is not None and _between_user_and_aerosandbox(
         frame.f_globals.get("__name__", "")
     ):
         frame, level = frame.f_back, level + 1

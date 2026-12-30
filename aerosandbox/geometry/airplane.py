@@ -24,7 +24,7 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _make, _ReadOnlyList
+from aerosandbox.common import _between_user_and_aerosandbox, _make, _ReadOnlyList
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 import copy
 from pathlib import Path
@@ -368,8 +368,8 @@ class Airplane(AeroSandboxObject):
             import warnings
 
             frame, stacklevel = sys._getframe(), 1
-            while frame.f_back and frame.f_globals.get("__name__", "").startswith(
-                "aerosandbox."
+            while frame.f_back and _between_user_and_aerosandbox(
+                frame.f_globals.get("__name__", "")
             ):
                 frame, stacklevel = frame.f_back, stacklevel + 1
             warnings.warn(
