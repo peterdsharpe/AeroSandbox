@@ -251,24 +251,29 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     )
 
 
-def _between(weights: Array) -> onp.ndarray:
+def _between(weights: Array, varies: onp.ndarray) -> onp.ndarray:
     """
-    Which of the weights (of the narrow panels' own equations, `_Wake`) lie strictly between 0 and 1: at the values, held
-    as `_is_zero_here`'s choices are; all, where nothing tells (a bare symbol of CasADi).
+    Which of the weights (of the narrow panels' own equations, `_Wake`) may lie strictly between 0 and 1: of arrays that no
+    solve or call moves (numbers, tensors), those that do; where one may (the unknowns of an `Opti`, a call of
+    `jax.jit(np.hold_at(f, *reference))`), also all that `varies` marks (those that depend on the unknowns), wherever they
+    lie at the initial guess or the reference, held as `_is_zero_here`'s choices are; all that `varies` marks, where
+    nothing tells (a bare symbol of CasADi). (Held as "between at the initial guess", a panel outside the band there kept
+    the blended row, which passed through a singular system as the solve moved it into the band: CD 2.5e9 at a height of
+    1.8e-3 chords of the C-wing's top part, from an initial guess of 0.1, int42.)
     """
     w = weights * (1 - weights)
-    n = np.shape(w)[0]
-    if np.library_of(w) is None:
-        return onp.asarray(w, dtype=float) != 0.0
-    if np.library_of(w) == "unsolved" and not _has_values(w):
-        return onp.ones(n, dtype=bool)
+    moves = np.library_of(w) == "unsolved" or is_at_reference()
 
     def decide(v: ArrayLike) -> tuple[bool, ...]:
         if np.library_of(v) is not None:
-            return (True,) * n
-        return tuple(bool(x) for x in onp.asarray(v, dtype=float).reshape(-1) != 0.0)
+            return tuple(bool(x) for x in varies)
+        return tuple(bool(x) for x in (onp.asarray(v, dtype=float).reshape(-1) != 0.0) | (varies & moves))
 
-    return onp.array(hold(decide, w, message="which narrow panels of AeroBuildup's wake lie between their own equation and its interpolation"))
+    if np.library_of(w) is None:
+        return onp.array(decide(w))
+    if np.library_of(w) == "unsolved" and not _has_values(w):
+        return onp.array(decide(w))
+    return onp.array(hold(decide, w, message="which narrow panels of AeroBuildup's wake may lie between their own equation and its interpolation"))
 
 
 def _has_values(weight: ArrayLike) -> bool:
@@ -3626,14 +3631,18 @@ class _Wake:
                 from_neighbours = assemble(
                     [[(panels[i].from_neighbours if panels[i].n_splits else np.eye(panels[i].n)) if i == j else onp.zeros((panels[i].n, panels[j].n)) for j in members] for i in members]
                 )
+                # Those whose weight may move (not a bridge, whose row is replaced below): of a wing whose weights depend on
+                # the unknowns
+                varies = onp.concatenate([onp.full(panels[i].n, np.library_of(panels[i].own_equation) is not None) for i in members])
+                varies = varies & (onp.asarray(joined("is_bridge", members)) == 0)
                 if symmetric:
-                    own, from_neighbours = S_R @ own, S_R @ from_neighbours
+                    own, from_neighbours, varies = S_R @ own, S_R @ from_neighbours, S_R @ varies > 0
                 # A panel between both (0 < own < 1) keeps both equations as two rows, its own times own and the
                 # interpolation times 1 - own, solved together in least squares, each row the more exactly the nearer its
                 # weight is to 1 (`_least_squares`). Blended into one row, they passed through a singular system at some
                 # weights, once per change of sign of the determinant's terms (the C-wing's CD had poles at heights of its
-                # top part of 2e-4 to 2e-3 chords, spikes42). (Which panels are between: held.)
-                partial = _between(own)
+                # top part of 2e-4 to 2e-3 chords, spikes42). (Which panels may be between: held, `_between`.)
+                partial = _between(own, varies)
                 if onp.any(partial):
                     pick = _placement(onp.flatnonzero(partial), len(partial)).T
                     Q, own_between = pick @ (tall(own) * N), pick @ own

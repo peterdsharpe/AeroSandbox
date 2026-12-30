@@ -2671,6 +2671,23 @@ def test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles
         assert CL_h == pytest.approx(CL, rel=1e-3), (h, split)
 
 
+def test_c_wing_in_an_optimization_started_above_the_narrow_band_has_no_poles():
+    """
+    The C-wing of `test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles` in an `Opti` whose
+    initial guess puts its upper part at 0.1 of the chord, where no panel is narrow, evaluated where the optimizer may take
+    it, at heights where CD had poles: the same CD and CL as with numbers there. Held as "between at the initial guess",
+    the narrow panels kept the blended row there (CD 2.5e9 at 1.79782974e-3; int42).
+    """
+    opti = asb.Opti()
+    h = opti.variable(init_guess=0.1)
+    aero = _folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)
+    for target in (5.4013e-4, 1.79782974e-3):
+        opti.set_initial(h, target)
+        with_numbers = _folded([[0, 0, 0], [0, 4, 0], [0, 4, target], [0, 2, target]], split=False)
+        for key in ("CL", "CD"):
+            assert float(opti.initial()(aero[key])) == pytest.approx(float(with_numbers[key]), rel=1e-6), (target, key)
+
+
 _BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
