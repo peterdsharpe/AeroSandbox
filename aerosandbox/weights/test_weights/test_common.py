@@ -1879,7 +1879,7 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
     assert deprecations[0].filename == __file__
 
 
-@pytest.mark.filterwarnings("ignore:This function is deprecated")
+@pytest.mark.filterwarnings(r"ignore:`x.substitute_solution\(sol\)` is deprecated:DeprecationWarning")
 def test_substitute_solution():
     """The older way to write `sol(wing)` changes the object itself, unless `inplace=False`."""
     opti = asb.Opti()

@@ -275,6 +275,8 @@ def test_a_batch_of_load_cases():
     assert [float(g) for g in jax_gradient] == pytest.approx(differences, rel=1e-9)
 
 
+# `torch.tensor(100.0) * np.ones((1, 5))` warns in NumPy 2, through PyTorch's `Tensor.__array_wrap__()`, not AeroSandbox
+@pytest.mark.filterwarnings("ignore:__array_wrap__ must accept context:DeprecationWarning")
 def test_a_batch_of_one_keeps_its_axis():
     """In every library, and in an optimization, a batch of one keeps its axis."""
     y = np.linspace(0, L, 5)
