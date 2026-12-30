@@ -1155,7 +1155,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         Returns
         -------
         np.ndarray
-            A Nx3 array of the fuselage-induced velocity at those points. Given in geometry axes.
+            A Nx3 array of the fuselage-induced velocity at those points, after the batch axes of the operating point, if
+            any. Given in geometry axes.
         """
         centers, area_changes = [], []
         for fuselage in self.airplane.fuselages:
@@ -1166,9 +1167,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         centers = np.concatenate(centers, axis=0)
         freestream_x_component = (
-            self.op_point.compute_freestream_velocity_geometry_axes()[0]
+            self.op_point.compute_freestream_velocity_geometry_axes()[..., 0]
         )  # TODO add in rotation corrections, add in doublets for alpha
-        sigmas = freestream_x_component * np.concatenate(area_changes)
+        # (batch, source), with the sources a row: a vector would multiply a column of as many operating points as an
+        # ambiguous pair, which arrays of an optimization refuse
+        area_changes = np.concatenate(area_changes)
+        sigmas = np.expand_dims(freestream_x_component, -1) * np.reshape(
+            area_changes, (1,) * np.ndim(freestream_x_component) + (-1,)
+        )
 
         u_induced_fuse, v_induced_fuse, w_induced_fuse = (
             calculate_induced_velocity_point_source(
@@ -1178,7 +1184,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 x_source=wide(centers[:, 0]),
                 y_source=wide(centers[:, 1]),
                 z_source=wide(centers[:, 2]),
-                sigma=wide(sigmas),
+                sigma=np.expand_dims(sigmas, -2),
                 viscous_radius=0.01,
             )
         )
@@ -1192,13 +1198,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         # source_y = (dy[:, 1:] + dy[:, :-1]) / 2
         # source_z = (dz[:, 1:] + dz[:, :-1]) / 2
 
-        fuselage_influences_x = np.sum(u_induced_fuse, axis=1)
-        fuselage_influences_y = np.sum(v_induced_fuse, axis=1)
-        fuselage_influences_z = np.sum(w_induced_fuse, axis=1)
+        fuselage_influences_x = np.sum(u_induced_fuse, axis=-1)
+        fuselage_influences_y = np.sum(v_induced_fuse, axis=-1)
+        fuselage_influences_z = np.sum(w_induced_fuse, axis=-1)
 
         fuselage_influences = np.stack(
             [fuselage_influences_x, fuselage_influences_y, fuselage_influences_z],
-            axis=1,
+            axis=-1,
         )
 
         return fuselage_influences
