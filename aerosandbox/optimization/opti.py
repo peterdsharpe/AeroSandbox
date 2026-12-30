@@ -6678,8 +6678,9 @@ class OptiSol:
                 if stationarity is None
                 else textwrap.wrap(
                     f"Not a converged optimum ({'no solve' if stats is None else stats['return_status']}): the "
-                    "multipliers are fitted to the optimality condition by least squares, which holds there to "
-                    f"{stationarity:.2g} of the objective's gradient (by the held variables, the states following), "
+                    f"multipliers' best fit leaves {stationarity:.2g} of the objective's gradient unexplained (0: "
+                    "none, 1: all of it), so the pushes below are only as credible as that. The multipliers are fitted "
+                    "to the optimality condition by least squares (by the held variables, the states following), "
                     f"and the point violates a constraint by up to {self.violation['scaled']:.2g} (in units of its "
                     "scale). The sum below is what is left of the condition for this variable; the pushes also move "
                     "with the point's distance from an optimum.",
