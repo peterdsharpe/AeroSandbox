@@ -6,14 +6,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Array
 from aerosandbox.geometry.airfoil.airfoil_families import get_UIUC_coordinates
-
-
-def coordinates_of(airfoil: asb.Airfoil) -> Array:
-    """The coordinates of an airfoil that has them."""
-    assert airfoil.coordinates is not None
-    return airfoil.coordinates
 
 
 def find_problems(af: asb.Airfoil) -> list[str]:
@@ -50,7 +43,7 @@ def test_airfoil_database_validity():
         coordinates = get_UIUC_coordinates(name)
         airfoil = asb.Airfoil(name, coordinates=coordinates)
         problems[name] = find_problems(airfoil)
-        if not np.array_equal(coordinates_of(airfoil), coordinates):  # Turned around
+        if not np.array_equal(airfoil._known_coordinates(), coordinates):  # Turned around
             problems[name].append("has points in the opposite order")
     assert len(problems) > 2000
     assert {"sd7037", "ag24", "clarky"} <= set(problems)
@@ -75,8 +68,8 @@ def test_repanel(name):
     af = asb.Airfoil(name)
     new = af.repanel(n_points_per_side=100)
     assert new.n_points() == 199
-    assert coordinates_of(new)[[0, 99, -1]] == pytest.approx(
-        coordinates_of(af)[[0, af.LE_index(), -1]], abs=1e-9
+    assert new._known_coordinates()[[0, 99, -1]] == pytest.approx(
+        af._known_coordinates()[[0, af.LE_index(), -1]], abs=1e-9
     )
     assert af.jaccard_similarity(new) > 1 - 3 / af.n_points()
 
@@ -88,7 +81,7 @@ def test_repanel(name):
 def test_repanel_with_a_duplicate_point():
     af = asb.Airfoil("naca2412")
     af = asb.Airfoil(
-        "Duplicate", np.concatenate([coordinates_of(af)[:50], coordinates_of(af)[49:]])
+        "Duplicate", np.concatenate([af._known_coordinates()[:50], af._known_coordinates()[49:]])
     )
     with pytest.raises(ValueError, match="duplicate point"):
         af.repanel()

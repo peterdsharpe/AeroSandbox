@@ -11,7 +11,6 @@ from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Array
 import casadi as cas
 import pytest
 
@@ -36,12 +35,6 @@ SECTION
 SECTION
 0 1 0 1 0
 """
-
-
-def coordinates_of(airfoil: asb.Airfoil) -> Array:
-    """The coordinates of an airfoil that has them."""
-    assert airfoil.coordinates is not None
-    return airfoil.coordinates
 
 
 def read_AVL_text(folder: Path, text: str) -> asb.Airplane:
@@ -885,8 +878,8 @@ def test_XFLR5_missing_airfoil(tmp_path):
     with pytest.warns(UserWarning, match="frames of the body"):
         airplane = asb.Airplane.from_XFLR5(path, airfoils={"Trainer Foil 10%": foil})
     assert np.array_equal(
-        coordinates_of(airplane.wings[0].xsecs[0].airfoil),
-        coordinates_of(asb.Airfoil("goe383")),
+        airplane.wings[0].xsecs[0].airfoil._known_coordinates(),
+        asb.Airfoil("goe383")._known_coordinates(),
     )
 
 

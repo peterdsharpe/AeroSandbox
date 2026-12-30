@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 import re
 import os
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from aerosandbox.numpy.typing import Array, Scalar, Vector
 
@@ -389,7 +389,7 @@ def get_kulfan_parameters(
     normalize_coordinates: bool = True,
     use_leading_edge_modification: bool = True,
     method: Literal["least_squares", "opti"] = "least_squares",
-) -> dict[str, Any]:
+) -> dict[str, Vector | Scalar]:
     """
     Given a set of airfoil coordinates, reconstruct the Kulfan parameters for that airfoil.
 
@@ -847,7 +847,7 @@ if __name__ == "__main__":
     af.draw(backend="plotly")
 
     kulfan_params = get_kulfan_parameters(
-        coordinates=af._known_coordinates(),
+        coordinates=af.coordinates,
         n_weights_per_side=8,
     )
 

@@ -5,16 +5,9 @@ import warnings
 from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Array
 import casadi as cas
 import matplotlib.pyplot as plt
 import pytest
-
-
-def coordinates_of(airfoil: Airfoil) -> Array:
-    """The coordinates of an airfoil that has them."""
-    assert airfoil.coordinates is not None
-    return airfoil.coordinates
 
 
 def test_import_aerosandbox_without_plotly():
@@ -97,8 +90,8 @@ def test_normalize():
         .scale(2, 2)
         .translate(translate_x=3, translate_y=-1)
     )
-    assert coordinates_of(moved)[airfoil.LE_index()] == pytest.approx([3, -1])
-    chord_line = np.mean(coordinates_of(moved)[[0, -1]], axis=0) - np.array([3, -1])
+    assert moved._known_coordinates()[airfoil.LE_index()] == pytest.approx([3, -1])
+    chord_line = np.mean(moved._known_coordinates()[[0, -1]], axis=0) - np.array([3, -1])
     assert chord_line == pytest.approx([2 * np.cosd(7), -2 * np.sind(7)])
 
     result = moved.normalize(return_dict=True)
@@ -121,7 +114,7 @@ def test_set_TE_thickness(thickness, rotation):
     changed = airfoil.set_TE_thickness(thickness)
     assert changed.TE_thickness == pytest.approx(thickness, abs=1e-12)
     # The gap keeps its direction
-    gap, old_gap = (coordinates_of(af)[0] - coordinates_of(af)[-1] for af in (changed, airfoil))
+    gap, old_gap = (af._known_coordinates()[0] - af._known_coordinates()[-1] for af in (changed, airfoil))
     assert gap == pytest.approx(old_gap * thickness / airfoil.TE_thickness, abs=1e-12)
     if rotation == 0:
         x = np.linspace(0, 0.99, 10)
@@ -148,7 +141,7 @@ def test_scale_by_a_negative_number(TE_thickness, scale_x, scale_y):
         airfoil.local_thickness(x), abs=1e-4
     )
     expected = airfoil.coordinates * np.array([scale_x, scale_y])
-    assert set(map(tuple, coordinates_of(mirrored))) == set(map(tuple, expected))
+    assert set(map(tuple, mirrored._known_coordinates())) == set(map(tuple, expected))
 
 
 def test_coordinates_as_2xN_array_or_list():
@@ -170,7 +163,7 @@ def test_coordinates_in_the_opposite_order(tmp_path):
         )
 
     upside_down = Airfoil("Upside down", coordinates=points * np.array([1, -1]))
-    np.testing.assert_allclose(coordinates_of(upside_down), coordinates_of(e216.scale(1, -1)))
+    np.testing.assert_allclose(upside_down._known_coordinates(), e216.scale(1, -1)._known_coordinates())
     assert upside_down.max_thickness() == pytest.approx(e216.max_thickness())
     assert upside_down.local_camber(0.5) == pytest.approx(-e216.local_camber(0.5))
 
@@ -282,7 +275,7 @@ def test_repanel_and_blend_airfoils_with_corners(upper_side):
         0.75 * polygon.area(), rel=5e-3
     )
 
-    coarse = Airfoil("coarse", coordinates_of(Airfoil("naca0012"))[::20])
+    coarse = Airfoil("coarse", Airfoil("naca0012")._known_coordinates()[::20])
     x, y = np.array([0.0125, 0.05, 0.2]), np.array([0.01894, 0.03555, 0.05738])
     assert np.allclose(coarse.repanel(100).local_thickness(x) / 2, y, atol=1e-3)
 
@@ -300,7 +293,7 @@ def test_add_control_surface(modify_polars):
             deflection_deg=10, hinge_point_x=0.7, modify_polars=modify_polars
         )
     half_thickness = airfoil.local_thickness(0.7) / 2
-    trailing_edge = np.mean(coordinates_of(deflected)[[0, -1]], axis=0)
+    trailing_edge = np.mean(deflected._known_coordinates()[[0, -1]], axis=0)
     assert trailing_edge == pytest.approx(
         [
             0.7 + 0.3 * np.cosd(10) + half_thickness * np.sind(10),
@@ -379,7 +372,7 @@ def test_optimize_through_control_surface_deflections():
 
     afd = af.add_control_surface(deflection_deg=d, hinge_point_x=0.75)
 
-    opti.minimize((coordinates_of(afd)[0, 1] - 0.2) ** 2)
+    opti.minimize((afd._known_coordinates()[0, 1] - 0.2) ** 2)
 
     sol = opti.solve(verbose=False)
     assert sol(d) == pytest.approx(np.arcsind(-0.2 / 0.25), abs=5)
@@ -387,7 +380,7 @@ def test_optimize_through_control_surface_deflections():
 
 def test_optimize_through_control_surface_deflections_for_CL():
     af = Airfoil("naca0012")
-    af.coordinates = coordinates_of(af)[::5, :]
+    af.coordinates = af._known_coordinates()[::5, :]
 
     opti = asb.Opti()
 
@@ -937,8 +930,8 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     assert get_CL(airfoil) == get_CL(asb.Airfoil("naca4411")) == CL
     assert len(n_fits) == 1
 
-    coordinates_of(airfoil)[:, 1] *= -1  # In place, and so also in the wrong order
-    airfoil.coordinates = coordinates_of(airfoil)[::-1]
+    airfoil._known_coordinates()[:, 1] *= -1  # In place, and so also in the wrong order
+    airfoil.coordinates = airfoil._known_coordinates()[::-1]
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
 
 
