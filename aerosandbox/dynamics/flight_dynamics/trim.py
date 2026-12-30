@@ -266,6 +266,7 @@ class Trim(ImplicitAnalysis):
                         scale=5,
                         lower_bound=lower_bound[name],
                         upper_bound=upper_bound[name],
+                        name=name,
                     )
                     for name in unknowns
                 }

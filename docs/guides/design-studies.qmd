@@ -19,10 +19,11 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 | How does the best design change with an input? | `opti.parameter()`, `opti.solve_sweep()` | [Design sweeps](design-sweeps.qmd) |
 | What does one more hour, or kilogram, cost? | a bound as a parameter, `sol.sensitivity()` | [Sensitivities](sensitivities.qmd) |
 | What holds a design variable where it is? | `sol.explain()` | [below](#sec-studies-sensitivities) |
-| Which configuration is best? | one function that builds each configuration | this page |
+| Which configuration is best? | one function that builds each configuration, `airplane.replace()` | [below](#sec-studies-variants) |
 | Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
 | Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
+| Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial_from_checkpoint()` | [below](#sec-studies-starts) |
 | What if a part is decided? | categories and `variable_categories_to_freeze` | [FAQ](faq.qmd#sec-faq-freeze) |
 | Why are the solves slow, or why do they fail? | starts, invalid numbers, the barrier | [below](#sec-studies-solver) |
 
@@ -30,7 +31,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 
 A glider carries 0.6 kg of fuselage, radio, and ballast. Its wing can be built in two ways: of balsa ribs and spars, which is light but takes 4 hours of work per meter of span, or of a foam core, which is heavier but quicker to make. Its tail is fixed. It should sink as slowly as possible, at a speed that the optimizer chooses, with a static margin of at least 5% from 9 to 16 m/s.
 
-Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary with the mass and the hours of each construction. `FOAM` is `BUILT_UP` with two values changed, so each new configuration is one line, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
+Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary of names, one for each *subsystem*, the construction of the wing and the tail. A name picks the numbers of a construction from `CONSTRUCTIONS`, or a function in `TAILS` that makes a whole part, so that no two configurations share one: a wing named "Tail" (a subsystem of several parts is a named `asb.Group`). `FOAM` is `BUILT_UP` with one name changed, so each new configuration is one line, its record says by name what ran, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
 
 ```{python}
 import aerosandbox as asb
@@ -39,12 +40,32 @@ import aerosandbox.numpy as np
 wing_airfoil = asb.KulfanAirfoil("sd7037")
 tail_airfoil = asb.KulfanAirfoil("naca0008")
 
-BUILT_UP = dict(wing_mass_per_area=0.25, hours_per_meter=4.0)  # kg/m², h/m
-FOAM = BUILT_UP | dict(wing_mass_per_area=0.6, hours_per_meter=1.5)  # A variant
+CONSTRUCTIONS = {  # Of the wing: kg/m², h/m
+    "built-up": dict(wing_mass_per_area=0.25, hours_per_meter=4.0),
+    "foam": dict(wing_mass_per_area=0.6, hours_per_meter=1.5),
+}
+
+
+def tail(size):
+    """A horizontal tail, `size` times the standard one, with its elevator."""
+    elevator = asb.ControlSurface("Elevator", symmetric=True)
+    return asb.Wing(name="Tail", symmetric=True, xsecs=[
+        asb.WingXSec([0.9, 0, 0], 0.11 * size, airfoil=tail_airfoil,
+                     control_surfaces=[elevator]),
+        asb.WingXSec([0.9 + 0.03 * size, 0.25 * size, 0], 0.07 * size,
+                     airfoil=tail_airfoil),
+    ])
+
+
+TAILS = {"standard": lambda: tail(1.0), "large": lambda: tail(1.2)}  # Each makes its own
+
+BUILT_UP = dict(construction="built-up", tail="standard")  # The base: names only
+FOAM = BUILT_UP | dict(construction="foam")  # A variant
 
 
 def build(config, freeze=()):
     """The problem of the glider, with the categories `freeze` held at their guesses."""
+    construction = CONSTRUCTIONS[config["construction"]]
     opti = asb.Opti(variable_categories_to_freeze=list(freeze))
     hours_allowed = opti.parameter(8, name="hours allowed")  # h of building
     payload = opti.parameter(0.6, name="payload")  # kg
@@ -53,27 +74,23 @@ def build(config, freeze=()):
     x_cg = opti.variable(init_guess=0.05)  # m, behind the wing's leading edge
     speed = opti.variable(init_guess=9, log_transform=True)  # m/s, of the glide
 
-    elevator = asb.ControlSurface("Elevator", symmetric=True)
     glider = asb.Airplane(wings=[
-        asb.Wing(symmetric=True, xsecs=[  # Tapered from the root chord to half of it
+        asb.Wing(name="Wing", symmetric=True, xsecs=[  # Tapered to half the root chord
             asb.WingXSec([0, 0, 0], chord, twist_deg=2, airfoil=wing_airfoil),
             asb.WingXSec([0.1 * chord, span / 2, 0.05 * span], 0.5 * chord,
                          airfoil=wing_airfoil),
         ]),
-        asb.Wing(symmetric=True, xsecs=[
-            asb.WingXSec([0.9, 0, 0], 0.11, airfoil=tail_airfoil,
-                         control_surfaces=[elevator]),
-            asb.WingXSec([0.93, 0.25, 0], 0.07, airfoil=tail_airfoil),
-        ]),
+        TAILS[config["tail"]](),
     ])
     spar_mass = 0.08 * span**3  # kg, a rough rule
-    mass = payload + config["wing_mass_per_area"] * glider.wings[0].area() + spar_mass
+    mass = (payload + construction["wing_mass_per_area"] * glider.wings[0].area()
+            + spar_mass)
     mass_props = asb.MassProperties(mass=mass, x_cg=x_cg, Iyy=0.05)
 
     glide = asb.Trim(glider, asb.OperatingPoint(velocity=speed), mass_props,
                      controls=["Elevator"], thrust=0)
     sink = -speed * np.sind(glide.flight_path_angle_deg)  # m/s
-    hours = config["hours_per_meter"] * span  # h
+    hours = construction["hours_per_meter"] * span  # h
     opti.subject_to(hours <= hours_allowed, name="hours")
     opti.subject_to(glide.op_point.alpha_deg <= 8, name="stall")
 
@@ -89,7 +106,7 @@ def build(config, freeze=()):
     opti.minimize(sink)
     quantities = dict(span=span, chord=chord, x_cg=x_cg, speed=speed, sink=sink,
                       mass=mass, hours=hours, hours_allowed=hours_allowed,
-                      payload=payload)
+                      payload=payload, glider=glider)
     return opti, quantities
 
 
@@ -186,11 +203,11 @@ import tempfile
 from pathlib import Path
 
 folder = Path(tempfile.mkdtemp())  # Or a folder of your own, such as "runs"
-for name, q in [("built-up", g), ("foam", f)]:
+for name, config, q in [("built-up", BUILT_UP, g), ("foam", FOAM, f)]:
     for hours, sol in zip(hours_allowed, sweeps[name]):
         sol.save(
             folder / f"{name}_{hours:.0f}h.npz",
-            inputs={"construction": name, "hours allowed": hours},
+            inputs={**config, "hours allowed": hours},  # The whole configuration
             outputs={"sink": q["sink"], "span": q["span"], "mass": q["mass"]},
         )
 
@@ -200,7 +217,55 @@ columns = [("inputs", "construction"), ("inputs", "hours allowed"),
 print(table[columns].sort_values(("outputs", "sink")).head(5).round(3).to_string())
 ```
 
-The columns have two levels: `table["inputs"]`, `table["outputs"]`, `table["stats"]` (status, iterations, times, objective, violation), `table["run"]` (when, which file, which versions), and `table["variables"]`, each named by the line where it was declared. Outputs by name are the columns to compare runs by, since they stay when the script changes. A record is also a start for a later solve, as the next section shows.
+The columns have two levels: `table["inputs"]`, `table["outputs"]`, `table["stats"]` (status, iterations, times, objective, violation), `table["run"]` (when, which file, which versions), and `table["variables"]`, each by its `name`, or else by the line where it was declared. Outputs by name are the columns to compare runs by, since they stay when the script changes. A record is also a start for a later solve, as a section below shows.
+
+## Variants of a subsystem {#sec-studies-variants}
+
+With a name for each subsystem, a variant is the base with the names that change, and a study of variants is one loop that builds each, sweeps it, and keeps a record of each run, whose inputs hold the whole configuration. Here, the built-up glider with the large tail:
+
+```{python}
+VARIANTS = {"large tail": BUILT_UP | dict(tail="large")}  # A line for each other one
+
+for name, config in VARIANTS.items():
+    opti, q = build(config)
+    sweep = opti.solve_sweep({q["hours_allowed"]: hours_allowed},
+                             update_initial_guesses_between_solves=True,
+                             check_neighbors=True, verbose=False)
+    for hours, sol in zip(hours_allowed, sweep):
+        sol.save(folder / f"{name}_{hours:.0f}h.npz",
+                 inputs={**config, "hours allowed": hours},
+                 outputs={"sink": q["sink"], "span": q["span"], "mass": q["mass"]})
+
+runs = asb.load_records(folder / "*.npz")
+at_8_hours = runs[runs["inputs", "hours allowed"] == 8]
+columns = [("inputs", "construction"), ("inputs", "tail"), ("outputs", "sink"),
+           ("outputs", "span")]
+print(at_8_hours[columns].sort_values(("outputs", "sink")).round(3).to_string())
+```
+
+```{python}
+#| include: false
+_built_up = at_8_hours[at_8_hours["inputs", "construction"] == "built-up"]
+_sink_by_tail = _built_up.set_index(("inputs", "tail"))["outputs", "sink"]
+_large_is_worse = _sink_by_tail["large"] > _sink_by_tail["standard"]
+```
+
+In an optimization, pick each part where the problem is built, as `build()` does: a part replaced afterwards would leave its variables in the problem, with no effect. For a base made elsewhere, such as an airplane from a file or from a function that you don't own, and for analyses of a fixed design, `airplane.replace(name, part)` returns a copy of the airplane with `part` in the place of the part of that name, and `airplane.find(name)` gives that part, from the whole tree of parts. Both need exactly one part of that name. The new part sits where the old one sat, unless it has a `frame` of its own, and the old part's children, such as parts attached `On` it, go with it. Here, the built-up design at 8 hours, as numbers, with each tail and nothing else changed:
+
+```{python}
+sol = sweeps["built-up"][2]  # At 8 hours
+design = sol(g["glider"])  # The airplane, with the solution's numbers
+x_cg = sol(g["x_cg"])  # m
+for name, make_tail in TAILS.items():
+    variant = design.replace("Tail", make_tail())  # A copy: `design` is as it was
+    aero = asb.AeroBuildup(variant, asb.OperatingPoint(velocity=12),
+                           xyz_ref=[x_cg, 0, 0]).run_with_stability_derivatives()
+    margin = (aero["x_np"] - x_cg) / variant.c_ref
+    print(f"{name:>8} tail: {variant.find('Tail').area():.4f} m², "
+          f"static margin {margin:.3f} at 12 m/s")
+```
+
+The large tail moves the neutral point aft, so the same center of gravity has more static margin. Whether that is worth its drag is what the optimization of the variant above answers, where the center of gravity moves too: `{python} "at 8 hours, the glider with the large tail sinks faster." if _large_is_worse else "at 8 hours, the glider with the large tail sinks more slowly."`
 
 ## Is it the best optimum? Start from other designs {#sec-studies-multistart}
 
@@ -222,6 +287,35 @@ print(optima)
 
 - **`processes=4`** solves four starts at once, each in its own process. On macOS and Windows, it needs `build=`, a function of a module that takes no argument and returns the problem's `Opti`: for this page, `def build_foam(): return build(FOAM)[0]`, in a file of its own. [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) says more, also on `within_bounds` and `spread`.
 - If all starts reach one optimum, that is a good sign, not a proof.
+
+## A start for a changed problem {#sec-studies-starts}
+
+A study changes its problem as it goes: more stations along the span, one more speed in the envelope. A record of the old problem is still a good start, if each variable has a `name`, its axes their coordinates (`axes=`), and what a loop declares is in a scope, `opti.named()`, with its coordinates. A scope names everything declared in it, the unknowns of `asb.Trim` and the other analyses too, as `"envelope[speed_ratio=1.7]/alpha_deg"`. Here, a twist along the span and an angle of attack at each speed of an envelope:
+
+```{python}
+def build_envelope(stations, speed_ratios):
+    opti = asb.Opti()
+    eta = np.linspace(0, 1, stations)  # Spanwise stations, 0 at the root
+    twist = opti.variable(init_guess=np.zeros(stations), scale=1, name="twist", axes={"station": eta})
+    cost = np.sum((twist - 3 * eta**2) ** 2)
+    for r in speed_ratios:
+        with opti.named("envelope", speed_ratio=r):
+            alpha = opti.variable(init_guess=0.0, scale=5, name="alpha_deg")
+            opti.subject_to(0.1 * (alpha + 2) * r**2 >= 1, name="lift")  # CL * (V / V0)^2 enough
+        cost += 0.01 * alpha**2
+    opti.minimize(cost)
+    return opti
+
+old = build_envelope(9, speed_ratios=[1.0, 1.4, 2.0])
+old.solve(verbose=False).save(folder / "envelope.npz")
+
+new = build_envelope(11, speed_ratios=[1.0, 1.4, 1.7, 2.0])  # More stations, one more speed
+new.set_initial_from_checkpoint(folder / "envelope.npz", initialize_duals=True, verbose=True)
+```
+
+Where the labels differ, the start is fitted to the new problem: each variable by its name, linearly along the numbers of its axes and scopes (in the logarithm, for a log-transformed variable), held at the ends, and by label along texts, such as `case="turn"`. What has no start keeps your guess, and so does a variable without a name or a scope, unless every label fits: a start is never fitted by a count or an order. The duals carry over only where a constraint with a name or a scope has the same label and size. Without `verbose=True`, it prints nothing.
+
+Before a long solve, `print(new.check())` also lists the five constraints that the start violates most, by name and amount, and `new.initial().show_infeasibilities()` all of them, the worst first.
 
 ## Does the requirement hold between the points? {#sec-studies-requirements}
 
@@ -293,7 +387,7 @@ In a large study, most of the time goes into iterations, and a few solves that w
 
 - After a sweep with `update_initial_guesses_between_solves=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
 - `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
-- A record from another configuration is a start if both problems have the same variables, in the same order and of the same shapes. If an edit of the script moved their lines, they are found by their order, with a warning.
+- A record from another configuration is a start: its variables are found by label, and else by name, as [above](#sec-studies-starts). If an edit of the script moved their lines, those without a `name` are found by their order, with a warning, if the problems have the same variables in the same order and of the same shapes.
 - For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).
 
 ## Related pages

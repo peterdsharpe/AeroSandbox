@@ -506,7 +506,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             # For `OptiSol.explain()`, they are states only with their equations: with `solve=False`, the user's
             # constraints on the residuals are those, and `states=` names them
             with self.opti._adding_states() if solve else contextlib.nullcontext():
-                vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
+                vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess(), name="vortex_strengths")
         # scale =self.op_point.velocity) )
         self.vortex_strengths = vortex_strengths
 
