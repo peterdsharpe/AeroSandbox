@@ -1,5 +1,6 @@
 import copy
 from aerosandbox.common import AeroSandboxObject, _user_stacklevel
+from aerosandbox.modeling.validity import declare_domain
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere._isa_atmo_functions import (
     altitude_from_density_isa,
@@ -57,7 +58,8 @@ class Atmosphere(AeroSandboxObject):
         altitude : Vectorizable
             Flight altitude, in meters. This is assumed to be a geopotential altitude above MSL.
             Valid from -5 to 80 km; you get a warning outside of this range (except for
-            optimization variables, which have no value yet). Far above it, the results are useless:
+            optimization variables, which have no value yet: for those, see
+            `OptiSol.validity_report()`). Far above it, the results are useless:
             at 150 km, the real density is more than 20 times higher.
         method : Literal["differentiable", "isa"]
             Method of atmosphere modeling to use. Either:
@@ -97,6 +99,12 @@ class Atmosphere(AeroSandboxObject):
                     "Outside of this range, the results are extrapolated.",
                     stacklevel=_user_stacklevel(),
                 )
+        else:
+            declare_domain(
+                "Atmosphere",
+                {"altitude": (altitude, *self._valid_altitude_range)},
+                source="Its docstring: valid from -5 to 80 km",
+            )
 
     def __repr__(self) -> str:
         try:

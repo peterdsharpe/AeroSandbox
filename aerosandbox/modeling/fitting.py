@@ -1,7 +1,10 @@
+import numpy as _onp
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Sequence
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
+from aerosandbox.modeling.validity import _called_by_user, declare_domain
 import copy
 
 
@@ -397,7 +400,76 @@ class FittedModel(SurrogateModel):
 
     def __call__(self, x):
         super().__call__(x)
+        if _called_by_user() and np.is_symbolic(x):  # The box of the data, as in `InterpolatedModel`
+            names, data = self._inputs_of_data()
+            inputs = [x[name] for name in names] if isinstance(x, dict) else [x]
+            ranges = [(_onp.min(d), _onp.max(d)) for d in data]
+            declare_domain(
+                "FittedModel",
+                {n: (i, *r) for n, i, r in zip(names, inputs, ranges) if r[0] < r[1]},
+                source="The box of its data",
+            )
         return self.model(x, self.parameters)
+
+    def _inputs_of_data(self) -> tuple[list[str], _onp.ndarray]:
+        """The names of the inputs ("x" for a model of one), and their data: an array with a row for each."""
+        if isinstance(self.x_data, dict):
+            names = list(self.x_data)
+            return names, _onp.array([self.x_data[n] for n in names], dtype=float)
+        return ["x"], _onp.array([self.x_data], dtype=float)
+
+    def distance_to_data(self, x: Vectorizable | dict[str, Vectorizable]) -> Vectorizable:
+        """
+        Return the squared Mahalanobis distance of a point from the data that this model was fitted to.
+
+        This is (x - m)^T C^+ (x - m), with the mean m and the covariance C of the inputs of the data, both weighted by
+        the fit's `weights`, and C^+ the inverse of C. So it is 1 at one standard deviation from the mean, along any
+        axis of the data's spread, and 9 at three. It is a quadratic function of x: C-infinity and convex, with exact
+        derivatives. So a constraint such as `opti.subject_to(model.distance_to_data(x) <= 9)` keeps an optimum near
+        the data. Directions in which the data do not vary at all (such as an input with only one value) do not count:
+        C^+ is the pseudo-inverse.
+
+        Parameters
+        ----------
+        x : Vectorizable | dict[str, Vectorizable]
+            A point, or several, as for calling the model: a dictionary of the inputs by their names, or for a model of
+            one input, its value.
+
+        Returns
+        -------
+        Vectorizable
+            The squared distance [-], for each point.
+
+        Examples
+        --------
+        >>> x_data = np.linspace(0, 10, 101)
+        >>> model = FittedModel(
+        ...     model=lambda x, p: p["a"] * x,
+        ...     x_data=x_data,
+        ...     y_data=2 * x_data,
+        ...     parameter_guesses={"a": 1},
+        ...     verbose=False,
+        ... )
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=5)
+        >>> opti.maximize(model(x))
+        >>> opti.subject_to(model.distance_to_data(x) <= 1)  # Within one standard deviation of the data's mean, 5
+        >>> round(opti.solve(verbose=False)(x), 2)  # The standard deviation is 2.9
+        7.92
+        """
+        names, data = self._inputs_of_data()
+        weights = _onp.asarray(self.weights, dtype=float)
+        mean = data @ weights
+        centered = data - mean[:, None]
+        inverse = _onp.linalg.pinv((centered * weights) @ centered.T, hermitian=True)
+        inputs = [x[name] for name in names] if isinstance(x, dict) else [x]
+        d = [i - float(m) for i, m in zip(inputs, mean)]
+        distance = 0.0
+        for i in range(len(d)):
+            distance = distance + float(inverse[i, i]) * d[i] ** 2
+            for j in range(i):
+                distance = distance + 2 * float(inverse[i, j]) * d[i] * d[j]
+        return distance
 
     def goodness_of_fit(
         self,

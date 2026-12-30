@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.modeling.validity import declare_domain
 
 
 def power_human(
@@ -60,6 +61,11 @@ def power_human(
     else:
         raise ValueError("Bad value of 'dataset'!")
 
+    declare_domain(
+        "power_human",
+        {"duration": (duration, 6, 60000)},
+        source="The data of its fit: Wilson, Bicycling Science, 2004, Figure 2.4",
+    )
     duration_mins = duration / 60
     log_duration_mins = np.log10(duration_mins)
 

@@ -5666,6 +5666,50 @@ class OptiSol:
             element=_get_index(element, shape) if len(shape) else None,
         )
 
+    def validity_report(self) -> _Report:
+        """
+        Say where this point uses a model outside of the domain that it was made for.
+
+        Models declare their domains with `asb.declare_domain()`: the range of each input, as their source gives it. So
+        do interpolators and fitted models, by their data, and some correlations of `aerosandbox.library`. NeuralFoil gives
+        its `analysis_confidence`. This report evaluates these at this point, and ranks them, with the line of your code
+        that called each model. It takes no additional solves, and changes nothing. It lists the models whose results the
+        constraints or the objective use. One that AeroSandbox calls inside its own models, such as NeuralFoil inside
+        `AeroBuildup`, has "via": the first constraint (or the objective) that its input feeds, and that line.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as a readable table, i.e., `print(sol.validity_report())`. For use in scripts, it
+            contains:
+
+            * "domains": A list with one dictionary for each input of a model and line of code, the worst first, with
+              the keys "model", "input", "value" (that of its worst element), "element" (its index, if the input is
+              an array), "lower" and "upper" (the range), "distance", "source", "location" and "via". "distance" is how far
+              the value lies outside of the range, in units of the range's width: positive outside, and inside, minus
+              the distance to the nearer end. So all are ranked, with no cut-off: those inside but near an end come
+              right after those outside.
+
+            * "neuralfoil": A list with one dictionary for each line of code that ran NeuralFoil, the lowest confidence
+              first, with the keys "confidence" (the lowest of its analyses), "airfoil", "alpha_deg", "Re" and "mach"
+              (those of that analysis, as you gave them), "location" and "via". The report finds NeuralFoil's steps in
+              the graph of the problem.
+
+        Examples
+        --------
+        >>> from aerosandbox.library.mass_structural import mass_wing_spar
+        >>> opti = asb.Opti()
+        >>> span = opti.variable(init_guess=30, lower_bound=1)
+        >>> mass = mass_wing_spar(span=span, mass_supported=100)
+        >>> opti.minimize(mass - 10 * span)  # A longer span is worth more here than the spar's mass
+        >>> opti.subject_to(span <= 150)
+        >>> sol = opti.solve(verbose=False)
+        >>> print(sol.validity_report())  # The span is 150 m: 26% of the range's width above its 3 to 120 m
+        """
+        from aerosandbox.modeling.validity import validity_report
+
+        return validity_report(self)
+
     def requirements(self, feasibility_tolerance: float | None = None) -> RequirementsReport:
         """
         Report each requirement of `Opti.require()`, met or missed, where it holds least, and its multiplier, and then
