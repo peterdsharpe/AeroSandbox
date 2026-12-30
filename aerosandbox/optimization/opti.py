@@ -6419,6 +6419,8 @@ class OptiSol:
               "unique" and "location". "unique" is False where tight constraints repeat each other (their derivatives,
               with the states following, are linearly dependent): then their multipliers, and so the split between
               them, are not unique. Only their sum is. The equations that determine the states are not listed.
+              Telling this is cheap where the tight constraints fall into small independent groups, as usual, but it
+              takes a dense decomposition of a group that repeats itself: about 40 s for one of 4,000 rows.
 
             * "residual": the sum of all pushes, for each element: zero at an exact optimum. "states": how many elements
               follow along, by as many equations.
