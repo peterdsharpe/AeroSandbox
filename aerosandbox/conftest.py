@@ -1,5 +1,6 @@
 """Settings for all tests of AeroSandbox."""
 
+import contextlib
 import os
 import sys
 
@@ -37,17 +38,34 @@ def close_figures():
         sys.modules["matplotlib.pyplot"].close("all")
 
 
-@pytest.fixture
-def jax_with_double_precision():
+@contextlib.contextmanager
+def jax_in_double_precision():
     """
-    JAX, in double precision until the test ends: its setting is global, so a test that left it on would change others.
-    `with jax.enable_x64(True)` is not always enough: JAX runs an `Opti` solver in another thread, which does not see that.
+    JAX, in double precision within the block. Tests switch it only so, not with `jax.config.update("jax_enable_x64")`
+    or `jax.enable_x64()`:
+    - the setting is global, so a test that left it on would change others; `with jax.enable_x64(True)` is not always
+      enough, either: JAX runs an `Opti` solver in another thread, which does not see that;
+    - JAX's caches are cleared when the setting goes back: JAX 0.12 keeps, from a `jax.jit()` traced in double
+      precision, the 64-bit integers of a NumPy index array such as NeuralFoil's `flip_features()` indices, and a later
+      single-precision `x[..., indices]` of the same function then fails ("lax.add requires arguments to have the same
+      dtypes").
     """
     jax = pytest.importorskip("jax")
     before = jax.config.jax_enable_x64
     jax.config.update("jax_enable_x64", True)
-    yield jax
-    jax.config.update("jax_enable_x64", before)
+    try:
+        yield jax
+    finally:
+        jax.config.update("jax_enable_x64", before)
+        if not before:
+            jax.clear_caches()
+
+
+@pytest.fixture
+def jax_with_double_precision():
+    """JAX, in double precision until the test ends (see `jax_in_double_precision()`)."""
+    with jax_in_double_precision() as jax:
+        yield jax
 
 
 @pytest.fixture(params=["numpy", "Opti", "torch", "jax"])

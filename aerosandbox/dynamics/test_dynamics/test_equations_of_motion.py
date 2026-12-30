@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 g = 9.81
 
@@ -488,7 +489,7 @@ def test_quaternion_with_jax():
         dyn.add_moment(1, 2, 3, axes="earth")
         return [*dyn.state_derivatives().values(), dyn.phi, dyn.theta, dyn.psi]
 
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         values = jax.jit(lambda x: jax.numpy.stack(f(x)))(jax.numpy.array(x0))
         jacobian = jax.jacfwd(lambda x: jax.numpy.stack(f(x)))(jax.numpy.array(x0))
     expected = [np.broadcast_to(v, ()) for v in f(onp.array(x0, dtype=float))]

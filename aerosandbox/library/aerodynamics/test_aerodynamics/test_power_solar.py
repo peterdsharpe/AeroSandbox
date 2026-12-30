@@ -420,9 +420,7 @@ def test_solar_energy_per_day_has_exact_derivatives(library, request):
         x = pytest.importorskip("torch").tensor(x0)
     else:
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         x = jax.numpy.asarray(x0)
 
     def energy(x):  # [MJ/m^2]
@@ -521,9 +519,7 @@ def test_flux_has_exact_derivatives_where_the_sun_crosses_a_horizon(library, req
         torch = pytest.importorskip("torch")
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
 
     for name, (place, elevation) in SWITCHES.items():
         x0 = onp.array([time_of_switch(place, elevation), place["latitude_deg"], place.get("altitude", 100.0)])
@@ -572,9 +568,7 @@ def test_flux_is_smooth_where_the_sun_passes_behind_the_panel(library, request):
         x = pytest.importorskip("torch").tensor(onp.array(t))
     else:
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         x = jax.numpy.asarray(t)
     gradient = float(onp.asarray(np.get_value(gradient_of(flux, x, like=like)), dtype=float))
     assert gradient == pytest.approx((flux(t + 1e-3) - flux(t - 1e-3)) / 2e-3, rel=1e-5)
@@ -645,9 +639,7 @@ def test_solar_energy_per_day_is_smooth_where_the_sun_first_sets(library, reques
         x = pytest.importorskip("torch").tensor(x0)
     else:
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         x = jax.numpy.asarray(x0)
     gradient = onp.asarray(np.get_value(gradient_of(energy, x, like=like)), dtype=float)
     from_below = (energy(x0) - energy(x0 - [0, 1e-3])) / 1e-3

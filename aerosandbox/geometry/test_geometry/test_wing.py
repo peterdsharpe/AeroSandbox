@@ -554,9 +554,7 @@ def test_effective_aspect_ratio_is_smooth_where_the_root_crosses_the_plane(libra
         like = torch.tensor(0.0, dtype=torch.float64)
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         like = jax.numpy.asarray(0.0)
     h = 1e-6
     slopes = []
@@ -1847,9 +1845,7 @@ def test_stack_attribute_joins_in_one_call_with_the_same_result(request):
     assert torch.equal(batch[0], batch[1]) and torch.equal(batch[2], batch[3])
 
     jax = pytest.importorskip("jax")
-    before = jax.config.jax_enable_x64
-    jax.config.update("jax_enable_x64", True)
-    request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+    request.getfixturevalue("jax_with_double_precision")
     jnp = jax.numpy
 
     def jax_equal(a, b):

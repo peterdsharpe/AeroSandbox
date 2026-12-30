@@ -2,6 +2,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.library.aerodynamics.unsteady import (
     added_mass_due_to_pitching,
     airplane_response_to_gust,
@@ -293,7 +294,7 @@ def test_airplane_response_to_gust_compiles_one_time_step():
     def peak(x):
         return jax.numpy.max(airplane_response_to_gust(*[x[i] for i in range(8)])["load_factor"])
 
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         program = jax.make_jaxpr(jax.value_and_grad(peak))(jax.numpy.array(x_0))
         assert len(str(program).splitlines()) < 2000  # 12,351 unrolled
         assert float(jax.jit(peak)(jax.numpy.array(x_0))) == pytest.approx(float(peak(np.array(x_0))), rel=1e-12)

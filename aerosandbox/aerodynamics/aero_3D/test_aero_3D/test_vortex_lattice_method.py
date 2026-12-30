@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 import casadi as cas
 import numpy as onp
 import pytest
@@ -203,7 +204,7 @@ def test_hinge_moves_without_a_kink():
         h = torch.tensor(h0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_CL(h), h)
         assert float(slope) == pytest.approx(expected, rel=1e-5)
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             slope = jax.jit(jax.grad(get_CL))(h0)
         assert float(slope) == pytest.approx(expected, rel=1e-5)
     assert slopes[0] == pytest.approx(slopes[2], rel=0.02)
@@ -250,7 +251,7 @@ def test_derivative_by_the_hinge_is_finite(airfoil):
     h = torch.tensor(0.75, dtype=torch.float64, requires_grad=True)
     (slope,) = torch.autograd.grad(get_Cm(h), h)
     assert float(slope) == pytest.approx(expected, rel=1e-9)
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         slope = jax.jacfwd(get_Cm)(0.75)
     assert float(slope) == pytest.approx(expected, rel=1e-9)
 

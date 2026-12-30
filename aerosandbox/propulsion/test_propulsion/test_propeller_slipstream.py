@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.propulsion.propeller_slipstream import _field, _field_of_profiles, _orthonormal, _recurrence
 import pytest
@@ -418,7 +419,7 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
         computed = computed.item()
     else:
         jax = pytest.importorskip("jax")
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             computed, gradients = jax.jit(jax.value_and_grad(objective, argnums=(0, 1)))(POINTS, thrust)
     assert computed == pytest.approx(value, rel=1e-9)
     assert np.asarray(gradients[0]) == pytest.approx(by_points, rel=1e-8, abs=1e-10)
@@ -433,7 +434,7 @@ def test_values_and_derivatives_in_pytorch_and_jax(propeller, library):
         tree = _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), slipstream)
         by_tree = torch.func.grad(lambda s: torch.as_tensor(np.sum(np.multiply(s(POINTS), WEIGHTS))))(tree)
     else:
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             by_tree = jax.grad(lambda s: jax.numpy.asarray(np.sum(np.multiply(s(POINTS), WEIGHTS))))(slipstream)
     assert np.asarray(by_tree.results["thrust_per_length"]) == pytest.approx(by_thrust, rel=1e-8, abs=1e-10)
 
@@ -454,7 +455,7 @@ def test_jax_compiles_each_recurrence_once():
         program = jax.make_jaxpr(jax.grad(lambda p: jax.numpy.sum(slipstream(p))))(POINTS[:1])
         return len(str(program).splitlines())
 
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         assert size(48) < 1.5 * size(4)
 
 

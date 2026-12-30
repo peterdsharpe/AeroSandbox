@@ -7,12 +7,18 @@ The tolerance is rounding. Each result is a sum over the strips or panels of the
 meshes, and the two halves add theirs in other orders. Two such sums differ by at most about n eps times the sum of
 the sizes of the terms (Higham, "Accuracy and Stability of Numerical Algorithms", 2002, section 4.2), and that is of the
 order of the largest coefficient that is not zero. So results that are zero by symmetry must be below 32 eps times it.
+An analysis that solves systems of equations (the vortex lattice for its vortex strengths, the lifting lines by Newton
+steps, AeroBuildup for the coupling of its strips and its Trefftz wake) amplifies that rounding by the condition number
+kappa of the system, as any backward-stable solve does (Higham, section 7.1): its tolerance is kappa times that, with
+kappa the largest one of the matrices that it solves in NumPy (about 6 to 7 for the vortex methods, 71 for AeroBuildup).
 A mirrored sign is of the order of one strip's part of a coefficient, about 1e-2 of it here.
 
 `test_mirrored_airplane()` in `test_vortex_methods.py` and in `test_aero_buildup/test_basic.py` check the same parity, in
 NumPy and to rel=1e-5, on an airplane and its mirror image. These tests add the other libraries, symmetric flight, the
 cross derivatives, the rounding-level tolerance and the airplane drawn as halves.
 """
+
+import functools
 
 import numpy as onp
 import pytest
@@ -141,8 +147,28 @@ def split(results) -> tuple[onp.ndarray, onp.ndarray]:
     return results[:n].reshape(6, -1), results[n:].reshape(6, 5)
 
 
+@functools.cache
+def get_condition(Analysis) -> float:
+    """
+    The largest condition number of the systems that `np.linalg.solve()` solves in `get_coefficients()` of an analysis, in
+    NumPy: 1 if it solves none.
+    """
+    conditions = [1.0]
+    solve = np.linalg.solve
+
+    def solve_and_record(a, b):
+        conditions.append(onp.max(onp.linalg.cond(np.get_value(a))))
+        return solve(a, b)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(np.linalg, "solve", solve_and_record)
+        get_coefficients(Analysis, make_airplane())(STATES)
+    return float(max(conditions))
+
+
 @pytest.mark.parametrize("Analysis", ANALYSES)
 def test_symmetric_airplane(Analysis, in_library):
+    rounding = ROUNDING * get_condition(Analysis)
     coefficients, derivatives = split(
         in_library(get_coefficients(Analysis, make_airplane()), STATES)
     )
@@ -151,21 +177,21 @@ def test_symmetric_airplane(Analysis, in_library):
     # In symmetric flight, there are no lateral loads, and no lateral derivatives by alpha and q, or longitudinal
     # derivatives by beta, p and r: such as Cla, Cna, CLb or Cmp.
     scale = onp.max(onp.abs(longitudinal[:, 0]))
-    assert lateral[:, 0] == pytest.approx(0, abs=ROUNDING * scale)
+    assert lateral[:, 0] == pytest.approx(0, abs=rounding * scale)
     cross = onp.concatenate(
         [derivatives[3:, [0, 3]].ravel(), derivatives[:3, [1, 2, 4]].ravel()]
     )
-    assert cross == pytest.approx(0, abs=ROUNDING * onp.max(onp.abs(derivatives)))
+    assert cross == pytest.approx(0, abs=rounding * onp.max(onp.abs(derivatives)))
 
     # In opposite sideslips, rolls or yaws, the lateral loads are opposite, and the others the same
     for plus, minus in [(1, 2), (3, 4), (5, 6)]:
         scale = onp.max(onp.abs(longitudinal[:, plus]))
-        assert onp.all(onp.abs(lateral[:, plus]) > 1e6 * ROUNDING * scale)
+        assert onp.all(onp.abs(lateral[:, plus]) > 1e6 * rounding * scale)
         assert lateral[:, minus] == pytest.approx(
-            -lateral[:, plus], rel=0, abs=ROUNDING * scale
+            -lateral[:, plus], rel=0, abs=rounding * scale
         )
         assert longitudinal[:, minus] == pytest.approx(
-            longitudinal[:, plus], rel=0, abs=ROUNDING * scale
+            longitudinal[:, plus], rel=0, abs=rounding * scale
         )
 
 

@@ -5,6 +5,7 @@ from scipy.spatial.transform import Rotation
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.structures import CantileverBeam
 from aerosandbox.structures.aeroelasticity import _get_rotation_matrix
 
@@ -939,7 +940,7 @@ def test_a_batch_of_operating_points():
         )
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         jax_gradient = jax.grad(lambda a: jax.numpy.sum(run(a, velocity)["CL"]))(
             jax.numpy.asarray(alpha)
         )
@@ -985,7 +986,7 @@ def test_a_batch_of_one_keeps_its_axis():
     assert get_shapes(run(torch.tensor(3.0))) == expected
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         alpha = jax.numpy.asarray(3.0)
         CL, _ = jax.jvp(lambda a: run(a)["CL"], (alpha,), (alpha,))
     assert np.shape(CL) == (1,)

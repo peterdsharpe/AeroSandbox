@@ -8,6 +8,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.geometry._superellipse import log_gamma
 
 SHAPES = [0.7, 1, 1.5, 2, 3, 10, 100]
@@ -268,7 +269,7 @@ def test_derivatives_through_a_variable_shape():
 
     from aerosandbox.numpy._dispatch import _module
 
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         of_jax = jax.jit(jax.jacfwd(measures))  # Traced once for both shapes
         for shape in (0.8, 3.0):
             h = 1e-5 * shape

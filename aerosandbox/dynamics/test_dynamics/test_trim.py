@@ -5,6 +5,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 
 def make_airplane():
@@ -973,7 +974,7 @@ def test_a_batch_of_any_shape():
     assert onp.all(onp.isfinite(gradient.numpy()))
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         jax_gradient = jax.grad(lambda v: jax.numpy.sum(glide(v)))(
             jax.numpy.asarray(velocity)
         )
@@ -1020,7 +1021,7 @@ def test_a_batch_of_one_keeps_its_axis():
     assert get_shapes(trim_at(torch.tensor([14.0]))) == expected
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         velocity = jax.numpy.asarray([14.0])
         angle, _ = jax.jvp(
             lambda v: trim_at(v).flight_path_angle_deg, (velocity,), (velocity,)

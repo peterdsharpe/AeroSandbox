@@ -104,9 +104,7 @@ def test_exact_derivatives(library, request):
         x = pytest.importorskip("torch").tensor(x)
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         x = jax.numpy.asarray(x)
     like = asb.Opti().variable(onp.zeros(5)) if library == "opti" else None
 
