@@ -341,8 +341,10 @@ def test_a_record_is_a_start(tmp_path):
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     with pytest.raises(ValueError, match="no duals"):
         other.set_initial_from_checkpoint(row, initialize_duals=True)
+    other.set_initial_from_checkpoint({"span (design.py:1)": 7.0})  # Of another line: by its name, "span"
+    assert other.initial()(other.x) == pytest.approx([7, *sol(opti.x)[1:]], rel=1e-15)  # The chord keeps its guess
     with pytest.raises(ValueError, match="does not fit"):
-        other.set_initial_from_checkpoint({"span (design.py:1)": 1.0})
+        other.set_initial_from_checkpoint({"wing (design.py:1)": 1.0})
 
 
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
