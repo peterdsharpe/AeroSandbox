@@ -3443,6 +3443,35 @@ def test_wing_given_as_two_halves(right_half):
         assert two[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
 
 
+@pytest.mark.parametrize("fins_y", [[0.35], [0.3, -0.3], [0.79]], ids=["one fin", "twin fins", "one fin at the tip"])
+def test_fin_on_a_tail_given_as_two_halves(fins_y):
+    """
+    Fins standing on a tail given as two halves from the plane of symmetry must give the same results as on the same tail
+    as one symmetric Wing: the halves are its two sides, so a T on one has its vertex on both, as on a symmetric wing,
+    and loads both. The halves gave no vertex at the T, and the other half no part of the fin's load: one fin at 0.35 of
+    the semispan had 2.4% less CL, 20% less CY and 31% less Cm (referee33 M2).
+    """
+    af = asb.Airfoil("naca0010")
+
+    def wing(points, chords, symmetric=False):
+        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)])
+
+    fins = [wing([[2, y, 0.2], [2.12, y, 0.68]], [0.4, 0.28]) for y in fins_y]
+    tails = (
+        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4], symmetric=True)],
+        [wing([[2, 0, 0.2], [2, 0.8, 0.2]], [0.4, 0.4]), wing([[2, 0, 0.2], [2, -0.8, 0.2]], [0.4, 0.4])],
+    )
+    symmetric, halves = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=[wing([[0, 0, 0], [0.1, 2, 0.1]], [0.6, 0.4], symmetric=True), *tail, *fins], xyz_ref=[0.3, 0, 0], s_ref=2.0, c_ref=0.5, b_ref=4.0),
+            asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3, p=0.1, q=0.02, r=0.05),
+        ).run()
+        for tail in tails
+    ]
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert halves[key] == pytest.approx(symmetric[key], rel=1e-9, abs=1e-10)
+
+
 @pytest.mark.parametrize("gap, vlm", [(0.1, 2.949), (1.0, 1.355)], ids=["10% of the chord", "one chord"])
 def test_two_panels_with_a_root_gap(gap, vlm):
     """
