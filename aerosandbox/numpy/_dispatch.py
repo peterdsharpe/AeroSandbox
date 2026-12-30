@@ -15,7 +15,7 @@ import functools
 import importlib
 import sys
 import types
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any, Callable
 
 import numpy as _numpy
@@ -345,7 +345,7 @@ _decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def decides_by_values(name: str) -> Iterator[None]:
+def decides_by_values(name: str) -> Generator[None, None, None]:
     """
     Within it (or a function that it decorates), `hold()` raises a `ValueError` that names `hold_at()` where JAX traces
     its arrays without values and without a reference, in place of the formula: for an analysis, `name`, whose
