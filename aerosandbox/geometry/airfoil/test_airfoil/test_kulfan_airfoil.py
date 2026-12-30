@@ -252,7 +252,13 @@ def test_slope_and_curvature_in_every_library(library, request):
         opti = asb.Opti()
         make = lambda v: opti.variable(init_guess=v)  # noqa: E731
         value = lambda v: np.ravel(opti.debug.value(v))  # noqa: E731
-    other = asb.KulfanAirfoil(**{k: make(v) for k, v in kulfan.kulfan_parameters.items()})
+    p = kulfan.kulfan_parameters
+    other = asb.KulfanAirfoil(
+        lower_weights=make(p["lower_weights"]),
+        upper_weights=make(p["upper_weights"]),
+        leading_edge_weight=make(p["leading_edge_weight"]),
+        TE_thickness=make(p["TE_thickness"]),
+    )
     for side in SIDES:
         for name in ("slope", "curvature"):
             expected = getattr(kulfan, name)(x, side=side)
