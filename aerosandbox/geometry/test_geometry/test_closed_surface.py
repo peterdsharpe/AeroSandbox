@@ -7,6 +7,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 pytest.importorskip("manifold3d")
 from scipy.spatial import cKDTree
@@ -180,7 +181,7 @@ def test_derivatives():
 
     # The same with JAX, and with the unknowns of an optimization
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         volume = jax.jit(  # Faster than one operation at a time
             jax.grad(lambda d: with_points_of(surface, make_airplane(*d)).volume())
         )
@@ -497,7 +498,7 @@ def test_wave_drag_series_compiles_its_loop_once():
 
         return len(str(jax.make_jaxpr(jax.grad(f))(points)).splitlines())
 
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         assert size(64) < 3 * size(8)
 
 
@@ -599,7 +600,7 @@ def test_wave_drag_derivatives():
         values = [s.wave_drag_area(1.5, **kwargs) for s in joined]
         differences.append((values[0] - values[1]) / (2 * h))
     assert gradient == pytest.approx(differences, rel=1e-4)
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         function = jax.jit(
             jax.grad(
                 lambda d: with_points_of(surface, make_airplane(*d)).wave_drag_area(

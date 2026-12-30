@@ -2,6 +2,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.structures import CantileverBeam
 
 L = 6.0  # [m]
@@ -267,7 +268,7 @@ def test_a_batch_of_load_cases():
     assert gradient.numpy() == pytest.approx(differences, rel=1e-9)
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         jax_gradient = jax.grad(lambda q: jax.numpy.sum(make(q).heave[:, -1]))(
             jax.numpy.asarray(q)
         )

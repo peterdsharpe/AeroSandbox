@@ -8,6 +8,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 NUMBERS = [
     5,
@@ -78,7 +79,7 @@ def test_scan(library):
     assert last == pytest.approx(onp.polynomial.legendre.legval(x, [0] * 60 + [1]), abs=1e-12)
     if library == "jax":
         jax = pytest.importorskip("jax")
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             jaxpr = str(jax.make_jaxpr(lambda x: legendre(x)[0])(x))
             assert "scan" in jaxpr and len(jaxpr.splitlines()) < 50  # One step, not 59
             computed = jax.jit(legendre)(x)

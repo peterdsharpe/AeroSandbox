@@ -7,6 +7,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 symmetric_airfoil = asb.KulfanAirfoil("naca0012")
 
@@ -751,14 +752,10 @@ def test_derivatives_torch():
 def test_derivatives_jax():
     """Of a fuselage only: JAX compiles for long. (It compiles each operation, so a first call without `jit` is slower.)"""
     jax = pytest.importorskip("jax")
-    before = jax.config.jax_enable_x64
-    jax.config.update("jax_enable_x64", True)
-    try:
+    with jax_in_double_precision():
         by_q, by_points = jax.jit(jax.grad(_total, (0, 1)), static_argnums=2)(
             Q, POINTS, "fuselages"
         )
-    finally:
-        jax.config.update("jax_enable_x64", before)
     expected_q, expected_points = _finite_differences("fuselages")
     assert onp.asarray(by_q) == pytest.approx(expected_q, abs=1e-5)
     assert onp.asarray(by_points) == pytest.approx(expected_points, abs=1e-5)
@@ -920,15 +917,11 @@ def test_smooth_loft_derivatives():
         assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
         assert hessian_opti == pytest.approx(hessian, abs=1e-10)
     jax = pytest.importorskip("jax")
-    before = jax.config.jax_enable_x64
-    jax.config.update("jax_enable_x64", True)
-    try:
+    with jax_in_double_precision():
         by_torch, points, weights = expected[_smooth_fuselage]
         by_jax = jax.jit(jax.grad(lambda q: np.sum(_smooth_fuselage(q).signed_distance(points) * weights)))(
             jax.numpy.array([1.0, 0.35])
         )
-    finally:
-        jax.config.update("jax_enable_x64", before)
     assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
 
 

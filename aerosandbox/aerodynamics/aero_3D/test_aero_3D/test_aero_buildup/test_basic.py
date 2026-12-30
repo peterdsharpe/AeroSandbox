@@ -4,6 +4,7 @@ from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
@@ -220,9 +221,7 @@ def test_no_fold_where_the_root_crosses_the_plane(library, request):
         slope = gradient_of(Cm, torch.tensor(0.0, dtype=torch.float64))
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         slope = gradient_of(Cm, jax.numpy.asarray(0.0))
     else:
         slope = np.get_value(gradient_of(Cm, asb.Opti().variable(init_guess=0.0)))
@@ -261,9 +260,7 @@ def test_box_of_three_wings_in_every_library(library, request):
         (slope,) = torch.autograd.grad(value, h)
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         value, slope = CL(jax.numpy.asarray(0.67)), gradient_of(CL, jax.numpy.asarray(0.67))
     else:
         opti = asb.Opti()
@@ -4644,7 +4641,7 @@ def test_derivatives_by_the_added_velocity(library):
         ).numpy()
     else:
         jax = pytest.importorskip("jax")
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             jacobian = np.asarray(
                 jax.jit(jax.jacfwd(lambda x: run(list(x))))(jax.numpy.array(x))
             )
@@ -4801,9 +4798,7 @@ def test_wing_from_tip_to_tip_in_every_library(library, request):
         results = tree.tree_map(lambda x: torch.tensor(x, dtype=torch.float64), analysis).run()
     else:
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         leaves, structure = jax.tree.flatten(analysis)
         results = jax.tree.unflatten(structure, [jax.numpy.asarray(x) for x in leaves]).run()
     for k in ("CL", "CY", "Cl", "Cm", "Cn", "CD"):

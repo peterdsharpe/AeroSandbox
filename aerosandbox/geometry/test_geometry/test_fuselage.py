@@ -492,9 +492,7 @@ def test_projected_area_is_smooth_where_the_largest_end_switches(library, reques
         like = torch.tensor(0.0, dtype=torch.float64)
     elif library == "jax":
         jax = pytest.importorskip("jax")
-        before = jax.config.jax_enable_x64
-        jax.config.update("jax_enable_x64", True)
-        request.addfinalizer(lambda: jax.config.update("jax_enable_x64", before))
+        request.getfixturevalue("jax_with_double_precision")
         like = jax.numpy.asarray(0.0)
     h = 1e-7
     slopes = []

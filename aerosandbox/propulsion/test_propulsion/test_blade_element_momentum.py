@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 import aerosandbox.tools.units as u
 import pytest
 import warnings
@@ -626,7 +627,7 @@ def test_a_grid_of_operating_points():
     assert np.all(np.isfinite(gradient.numpy())) and np.all(gradient.numpy() > 0)
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         get_thrust = jax.jit(
             jax.value_and_grad(lambda rpm: jax.numpy.sum(run(velocity, rpm)["thrust"]))
         )
@@ -667,7 +668,7 @@ def test_a_batch_of_one_keeps_its_axis():
     assert get_shapes(torch.tensor(6000.0))[1] == expected
 
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         assert get_shapes(jax.numpy.asarray(6000.0))[1] == expected
         thrust, CL = jax.jit(
             lambda rpm: [get_shapes(rpm)[0][k] for k in ("thrust", "CL")]

@@ -4,6 +4,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.airfoils import (
     AirfoilWithoutMoment,
 )
@@ -815,7 +816,7 @@ def test_derivatives_by_the_added_velocity_in_jax():
 
     x = np.array([1.5, 1.0, 0.8])
     xs = np.array([[1.5, 1.0, 0.8], [-0.5, 2.0, 0.5]])
-    with jax.enable_x64(True):
+    with jax_in_double_precision():
         gradient = jax.jit(jax.grad(roll))(jax.numpy.array(x))
         batch = jax.vmap(roll)(jax.numpy.array(xs))
     step = 1e-5

@@ -11,6 +11,7 @@ import numpy as onp
 import pytest
 
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 
 rng = onp.random.default_rng(0)
 V, A, C = [2 * rng.normal(size=shape) for shape in [(4,), (3, 4), (2, 3, 4)]]
@@ -446,7 +447,7 @@ def test_interp_beyond_a_vertical_end(make_array):
     assert onp.isfinite(expected).all()
     if make_array is _make_jax_array:
         jax = pytest.importorskip("jax")
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             assert onp.asarray(np.interp(make_array(x), make_array(xp), make_array(fp))).tolist() == expected.tolist()
             slopes = jax.grad(lambda p: np.sum(np.interp(make_array(x), p, make_array(fp))))(make_array(xp))
         assert onp.isfinite(slopes).all()

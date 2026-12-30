@@ -12,6 +12,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.structures import (
     BoxSection,
     Material,
@@ -39,7 +40,7 @@ def gradients_through_the_object(f, build, libraries=("jax", "torch")) -> list:
     gradients = []
     if "jax" in modules:
         jax = modules["jax"]
-        with jax.enable_x64(True):
+        with jax_in_double_precision():
             gradients.append(jax.grad(lambda o: jax.numpy.asarray(f(o)))(build()))
     if "torch" in modules:
         torch = modules["torch"]
