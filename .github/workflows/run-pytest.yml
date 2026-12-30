@@ -32,14 +32,15 @@ jobs:
         include:
           - python-version: '3.14'
             os: ubuntu-latest
-            tests: { name: "package with all extras, AVL and XFoil", options: --extra full --extra smf, arguments: aerosandbox docs/test_reference.py }
+            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
             programs: true
+            smf: true
             torch_and_jax: true
-          - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
+          # Without smf-solver, so with MUMPS, as on computers for which smf-solver has no wheel. All other jobs use smf-solver
+          - { python-version: '3.14', os: windows-latest, without_smf: true, tests: { name: package, options: --no-dev --no-sync, arguments: aerosandbox } }
           # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "package with all extras", here on Windows
           - { python-version: '3.14', os: windows-latest, tests: { name: CAD, options: --no-dev --extra cad, arguments: aerosandbox/geometry } }
-          # The jobs with `--extra smf` use smf-solver as IPOPT's linear solver, the others MUMPS.
-          - { python-version: '3.14', os: windows-latest, tests: { name: optimization with smf-solver, options: --no-dev --extra smf, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
+          - { python-version: '3.14', os: windows-latest, smf: true, tests: { name: optimization with smf-solver, options: --no-dev, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
 
     steps:
       - uses: actions/checkout@v5
@@ -70,8 +71,14 @@ jobs:
       - name: Let the tutorials load their data from this commit, without a server
         if: matrix.tests.name == 'tutorials'
         run: sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
+      - name: Install all but smf-solver, so that the tests use MUMPS
+        if: matrix.without_smf
+        shell: bash
+        run: |
+          uv sync --python ${{ matrix.python-version }} --extra test --no-dev --no-install-package smf-solver
+          uv run --no-sync python -c "from aerosandbox.optimization._casadi_engine import _load_smf; assert not _load_smf()"
       - name: Check that smf-solver is installed and loads, so that the tests use it
-        if: contains(matrix.tests.options, '--extra smf')
+        if: matrix.smf
         shell: bash
         run: uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} python -c "${{ env.CHECK_SMF }}"
       - name: Test the ${{ matrix.tests.name }}

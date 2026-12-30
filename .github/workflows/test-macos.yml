@@ -41,10 +41,10 @@ jobs:
           enable-cache: true
       - name: Check that smf-solver is installed and loads, so that the tests use it
         run: >-
-          uv run --python 3.14 --extra test --extra smf --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
+          uv run --python 3.14 --extra test --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
           import _load_smf; assert _load_smf(), 'smf-solver does not load'; print('smf-solver', smf_solver.version())"
       - name: Test with smf-solver
         run: >-
-          uv run --python 3.14 --extra test --extra smf --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures
+          uv run --python 3.14 --extra test --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures
           aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup
           aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py

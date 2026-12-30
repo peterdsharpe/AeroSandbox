@@ -1523,9 +1523,9 @@ class _AutoScale:
 
 
 def _load_smf() -> dict:
-    """IPOPT's options for the linear solver of smf-solver (the extra `smf`), or none if it isn't installed or doesn't work."""
+    """IPOPT's options for the linear solver of smf-solver, or none if it isn't installed (as where it has no wheel) or doesn't work."""
     try:
-        smf_solver = importlib.import_module("smf_solver")  # The extra `smf`
+        smf_solver = importlib.import_module("smf_solver")  # A dependency where it has wheels
     except ImportError:
         return {}
     # smf reads these once, when it first factors a matrix. With more threads, the number of iterations changes from run to run.
