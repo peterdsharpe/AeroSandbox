@@ -3,7 +3,7 @@
 This module provides numerical differentiation and integration functions.
 """
 
-from typing import Callable
+from typing import Callable, Literal
 
 from aerosandbox.numpy._dispatch import (
     gradient_of,
@@ -63,8 +63,8 @@ def gradient(
     f: ArrayLike,
     *varargs: Scalar | ArrayLike,
     axis: int | tuple[int, ...] | None = None,
-    edge_order: int = 1,
-    n: int = 1,
+    edge_order: Literal[1, 2] = 1,
+    n: Literal[1, 2] = 1,
     period: float | None = None,
 ) -> Array | list[Array]:
     """Return the gradient of an N-dimensional array.
