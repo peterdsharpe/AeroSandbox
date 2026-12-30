@@ -37,6 +37,9 @@ HighLiftDevice = Literal[
 ]
 _LEADING_EDGE_DEVICES = ("leading-edge flap", "slat")
 
+# Where the maximum lift of airfoils without flaps comes from (`Cl_max_airfoil()`)
+_ClMaxMethod = Literal["neuralfoil", "datcom"]
+
 ##### Charts for the maximum lift of airfoils without flaps
 
 # Figure 4.1.1.4-5: uncambered airfoils, at a Reynolds number of 9e6. (Here and below, the parts of the charts for
@@ -692,7 +695,7 @@ def _check_device(device: str) -> None:
 
 
 def _check_Cl_max_method(method: str) -> None:
-    if method not in ("neuralfoil", "datcom"):
+    if method not in get_args(_ClMaxMethod):
         raise ValueError(
             f'The method for the maximum lift must be "neuralfoil" or "datcom", but it is {method!r}.'
         )
@@ -1350,7 +1353,7 @@ def Cl_max_airfoil(
     airfoil: "Airfoil",
     Re: Vectorizable,
     mach: Vectorizable = 0.0,
-    method: Literal["neuralfoil", "datcom"] = "neuralfoil",
+    method: _ClMaxMethod = "neuralfoil",
 ) -> Vectorizable:
     """
     Compute the maximum lift coefficient of an airfoil without flaps.
@@ -1681,7 +1684,7 @@ def high_lift_wing(
     op_point: "OperatingPoint",
     devices: dict[str, HighLiftDevice] | None = None,
     chord_extensions: dict[str, Vectorizable] | None = None,
-    Cl_max_method: Literal["neuralfoil", "datcom"] = "neuralfoil",
+    Cl_max_method: _ClMaxMethod = "neuralfoil",
 ) -> dict[str, Vectorizable]:
     """
     Compute the maximum lift of a wing, with its flaps and slats as they are deflected now, and what
