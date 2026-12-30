@@ -210,7 +210,7 @@ for name, angles, results in [
     print(f"| {name} | {slope:.2f} | {slope / measured - 1:+.1%} |")
 ```
 
-`AeroBuildup` is as close as the others, although it uses formulas for the lift distribution and does not solve for it.
+`AeroBuildup` is as close as the others, with a quick lifting line for the load along the span instead of a solution over the whole surface.
 
 ```{python}
 #| include: false

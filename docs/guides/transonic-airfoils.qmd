@@ -168,7 +168,7 @@ for sweep in [0, 15, 30]:  # degrees, at the leading edge
 
 The wave drag depends on the neural network: with `model_size="xlarge"`, it is about a quarter lower here.
 
-**On a swept transonic wing, expect too little lift and drag.** We compared a well-known test case, the ONERA M6 wing with 30° of sweep at Mach 0.84, with [the results of three RANS codes](https://tmbwg.github.io/turbmodels/onerawingnumerics_val_sa.html). At the same angle of attack, `AeroBuildup` gives 28% less lift. At the same lift coefficient of 0.27, it gives 20 to 30% less drag, depending on the neural network. [`LiftingLine`](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) is closer: 6% less lift and about 20% less drag at the same angle. So use these methods to compare designs, and leave a margin to the drag rise.
+**On a swept transonic wing, expect too little lift and drag.** We compared a well-known test case, the ONERA M6 wing with 30° of sweep at Mach 0.84, with [the results of three RANS codes](https://tmbwg.github.io/turbmodels/onerawingnumerics_val_sa.html). At the same angle of attack, `AeroBuildup` gives 31% less lift. At the same lift coefficient of 0.27, it gives 22 to 30% less drag, depending on the neural network. [`LiftingLine`](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) is closer: 6% less lift and about 24% less drag at the same angle. So use these methods to compare designs, and leave a margin to the drag rise.
 
 ## Optimize an airfoil for Mach 0.8
 
