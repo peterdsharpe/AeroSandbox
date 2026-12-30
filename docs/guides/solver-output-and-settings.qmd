@@ -54,7 +54,7 @@ Then comes the table, with one row per iteration (on a phone, scroll sideways):
 | `objective` | The value that you minimize, here in watts. |
 | `inf_pr` | *Primal infeasibility*: the largest violation of a constraint, in the units of that constraint. |
 | `inf_du` | *Dual infeasibility*: how far the design is from an optimum. At an optimum, no small change improves the objective without violating a constraint. |
-| `lg(mu)` | The logarithm of the barrier parameter, which keeps the design away from the limits of inequalities. It becomes very negative toward the end of the solve. |
+| `lg(mu)` | The logarithm of the barrier parameter, which keeps the design away from the limits of inequalities. It becomes very negative toward the end of the solve. If it rises to about 0 early in a solve from a good start, see [Cap the barrier](when-a-solve-fails.qmd#cap-the-barrier). |
 | `||d||` | The size of the step, in scaled variables. |
 | `lg(rg)` | The logarithm of the regularization. A `-` means that none was needed: the problem looks convex here. |
 | `alpha_du`, `alpha_pr` | The part of the step that IPOPT took, from 0 to 1. The letter says which test accepted the step. |

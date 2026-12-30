@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-A design is rarely one solve. What if the climb requirement were stricter? What does one more hour of building buy? Which construction wins? Is this optimum the best one, and does the design meet its requirements between the points where they are held? Each answer is a solve, or many. In a large model, the solves take nearly all of the time, so a study is fast if it builds each problem once, starts each solve well, catches a worse optimum when one happens, and keeps a record of each run.
+A design is rarely one solve. What if the climb requirement were stricter? What does one more hour of building buy? Which construction wins? Is this optimum the best one, and does the design meet its requirements between the points where they are held? Each answer is a solve, or many. In a large model, building and solving take nearly all of the time, so a study is fast if it builds each problem once, starts each solve well, catches a worse optimum when one happens, and keeps a record of each run.
 
 This page shows the tools for each step, once, on a small glider. The guides linked from each section say more.
 
@@ -29,7 +29,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 
 A glider carries 0.6 kg of fuselage, radio, and ballast. Its wing can be built in two ways: of balsa ribs and spars, which is light but takes 4 hours of work per meter of span, or of a foam core, which is heavier but quicker to make. Its tail is fixed. It should sink as slowly as possible, at a speed that the optimizer chooses, with a static margin of at least 5% from 9 to 16 m/s.
 
-Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary with the mass and the hours of each construction. A variant is the base with changes, so each configuration is a line, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
+Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary with the mass and the hours of each construction. `FOAM` is `BUILT_UP` with two values changed, so each new configuration is one line, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
 
 ```{python}
 import aerosandbox as asb
@@ -117,9 +117,9 @@ sweeps = {
 print(f"{'Hours allowed [h]':24}" + "".join(f"{hours:7.0f}" for hours in hours_allowed))
 for name, q in [("built-up", g), ("foam", f)]:
     sinks = [sol(q["sink"]) for sol in sweeps[name]]
-    rates = [round(sol.sensitivity(q["hours_allowed"]), 3) + 0 for sol in sweeps[name]]
+    rates = [sol.sensitivity(q["hours_allowed"]) for sol in sweeps[name]]
     print(f"{name + ' sink [m/s]':24}" + "".join(f"{sink:7.3f}" for sink in sinks))
-    print(f"{'  rate [m/s per h]':24}" + "".join(f"{rate:7.3f}" for rate in rates))
+    print(f"{'  rate [m/s per h]':24}" + "".join(f"{round(rate, 3) + 0.0:7.3f}" for rate in rates))  # + 0.0: no "-0.000"
 ```
 
 ```{python}
@@ -140,7 +140,7 @@ A bound gives every point of the trade, also where the curve is not convex, and 
 Two settings of the sweep help in studies:
 
 - **`update_initial_guesses_between_solves=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
-- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. Here, it solved `{python} _resolved` points again.
+- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. `{python} f"Here, it solved {_resolved} points again." if _resolved else "Here, no point had a better neighbor."`
 
 ```{python}
 #| label: fig-trade
@@ -203,7 +203,7 @@ The columns have two levels: `table["inputs"]`, `table["outputs"]`, `table["stat
 
 ## Is it the best optimum? Start from other designs {#sec-studies-multistart}
 
-IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its own guess, from the records of the built-up wing at 10 hours and more, and from a generated start:
+IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its initial guess (after the sweep, its last solution), from the records of the built-up wing at 10 hours and more, and from a generated start:
 
 ```{python}
 foam.set_value(f["hours_allowed"], 8)
@@ -211,17 +211,15 @@ others = table[(table["inputs", "construction"] == "built-up")
                & (table["inputs", "hours allowed"] >= 10)]
 optima = foam.solve_multistart(
     starts=[others.loc[i] for i in others.index],
-    n_starts=2,  # Your initial guess, and one Sobol' point
+    n_starts=2,  # Your initial guess, and one Sobol' point (a quasi-random start)
     verbose=False,
 )
-print("\n".join(str(optima).splitlines()[:-len(optima.runs) - 2]))
-for run in optima.runs:
-    print(f"  {run['start']:14} {run['status']:28} {run['objective']:.4f} m/s")
+print(optima)
 ```
 
 `optima[0]` is the best design, and `optima.counts` says how many starts reached each optimum. The spread of the objectives says how much a single solve could have missed. A record's variables are found by their labels, the name and the line where each was declared, so the record of another configuration fits if the same function built both problems with the same variables.
 
-- **`processes=4`** solves four starts at once, each in its own process. On macOS and Windows, it needs `build=`, a function of a module that builds the problem. [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) says more, also on `within_bounds` and `spread`.
+- **`processes=4`** solves four starts at once, each in its own process. On macOS and Windows, it needs `build=`, a function of a module that takes no argument and returns the problem's `Opti`: for this page, `def build_foam(): return build(FOAM)[0]`, in a file of its own. [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) says more, also on `within_bounds` and `spread`.
 - If all starts reach one optimum, that is a good sign, not a proof.
 
 ## Does the requirement hold between the points? {#sec-studies-requirements}
@@ -234,7 +232,7 @@ report = sol.requirements()
 margin = report.rows[0]
 print(f"Static margin: {'met' if margin['met'] else 'MISSED'}, "
       f"least at {margin['worst_point']['velocity']:.2f} m/s, "
-      f"where it is {round(margin['margin'], 4) + 0:+.4f} from its limit of 0.05")
+      f"where it is {margin['margin']:+.4f} from its limit of 0.05")
 ```
 
 ```{python}
@@ -242,7 +240,7 @@ print(f"Static margin: {'met' if margin['met'] else 'MISSED'}, "
 _short = margin["margin"] < 0
 ```
 
-`{python} "Between the speeds held, the margin falls below its limit: hold it there too, or at all 29 speeds, and solve again." if _short else "It holds at every speed checked."` `print(report)` also shows the multiplier of each requirement, and every other constraint that binds, with its own. [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) reads such a report line by line.
+`{python} f"Between the speeds held, the margin falls below its limit, by {-margin['margin']:.3f}. Hold it at more speeds, or move the limits of the design, and solve again; then check the report once more. The sections below use this design as it is, so it misses this requirement too." if _short else "It holds at every speed checked."` `print(report)` also shows the multiplier of each requirement, and every other constraint that binds, with its own. [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) reads such a report line by line.
 
 ## What drives the design? {#sec-studies-sensitivities}
 
@@ -251,8 +249,8 @@ A solution also knows how its results would move. `sol.sensitivity(p, of=y)` giv
 ```{python}
 speed_per_kg = sol.sensitivity(g["payload"], of=g["speed"])  # m/s per kg
 sink_per_kg = sol.sensitivity_to(g["mass"], of=g["sink"])  # m/s per kg
-print(f"One more kilogram of payload: {speed_per_kg:+.2f} m/s of glide speed")
-print(f"Any added kilogram of mass:   {sink_per_kg:+.3f} m/s of sink")
+print(f"Per kilogram of payload:         {speed_per_kg:+.2f} m/s of glide speed")
+print(f"Per kilogram of any added mass:  {sink_per_kg:+.3f} m/s of sink")
 ```
 
 These cost one linear solve each, and hold while the same constraints bind. [Sensitivities](sensitivities.qmd) shows them all at once, with `sol.sensitivity_report()`.
@@ -268,17 +266,20 @@ fixed = held.solve({h["span"]: sol(g["span"]), h["chord"]: chord}, verbose=False
 change = fixed(h["sink"]) - sol(g["sink"])  # m/s
 print(f"Chord {chord:.2f} m instead of {sol(g['chord']):.4f} m: "
       f"{1000 * change:+.2f} mm/s of sink")
+held_margin = fixed.requirements().rows[0]  # A held design must still meet its requirements
+print(f"Static margin: {'met' if held_margin['met'] else 'MISSED'}, "
+      f"{held_margin['margin']:+.4f} at {held_margin['worst_point']['velocity']:.2f} m/s")
 ```
 
-A whole set of stock sizes is one `held.solve_sweep({h["chord"]: sizes})`. A held design must still meet its requirements: check `fixed.requirements()` too.
+`{python} "Like the free design, the held one misses its static margin between the speeds held." if held_margin["margin"] < 0 else "The held design meets its static margin at every speed checked."` A whole set of stock sizes is one `held.solve_sweep({h["span"]: sol(g["span"]), h["chord"]: sizes})`.
 
 ## When solves are slow, or fail {#sec-studies-solver}
 
 In a large study, most of the time goes into iterations, and a few solves that wander or fail cost more than all the others. What we learned from a larger glider problem, of 306 variables and 672 constraints:
 
 - **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial_from_checkpoint(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
-- **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region.
-- **Look at the barrier.** If the log shows `mu` jumping up within the first few iterations, the solver is pushing a good start away from its limits. On that problem, started from earlier designs, `options={"ipopt.mu_max": 1e-3}` let 3 of 4 starts reach a design within 5% of the best known one, against none without it. Try it for your warm starts; it is no default, since it is measured on one problem only. [Read the log](solver-output-and-settings.qmd#sec-solvers-output) says what `mu` is.
+- **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region, and [Invalid numbers](invalid-numbers.qmd) shows how to keep a model inside its domain.
+- **Look at the barrier.** If a good start drifts away, and the `lg(mu)` column of the log rises within the first few iterations, see [Cap the barrier](when-a-solve-fails.qmd#cap-the-barrier): when it helps, and when it hurts.
 - **Scale the problem.** Variables and constraints of very different sizes slow the solver down: see [Scaling](scaling.qmd), and for more, [Speed up a slow optimization](speed-up-a-solve.qmd).
 
 ## Good to know
