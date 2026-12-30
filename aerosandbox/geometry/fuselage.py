@@ -4,6 +4,7 @@ from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.mesh_utilities import _MeshMethod
 import copy
 from aerosandbox.geometry.common import (
     _as_points,
@@ -820,7 +821,7 @@ class Fuselage(AeroSandboxObject):
     @on_pieces
     def mesh_body(
         self,
-        method: Literal["quad", "tri"] = "quad",
+        method: _MeshMethod = "quad",
         tangential_resolution: int = 36,
     ) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -856,6 +857,9 @@ class Fuselage(AeroSandboxObject):
                 * Each row of `faces` is a list of indices into `points`, which specifies a
                   face.
         """
+
+        if method not in ("quad", "tri"):
+            raise ValueError(f'`method` must be "quad" or "tri", not {method!r}.')
 
         t = np.linspace(0, 2 * np.pi, tangential_resolution + 1)[:-1]
 

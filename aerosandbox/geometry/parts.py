@@ -14,7 +14,7 @@ it as one part, whose `_placed_volumes()` builds them when they are read (see `_
 """
 
 import weakref
-from typing import Any, NamedTuple, Sequence, TYPE_CHECKING
+from typing import Any, Literal, NamedTuple, Sequence, TYPE_CHECKING
 
 import numpy as onp
 
@@ -124,7 +124,7 @@ class On(AeroSandboxObject):
     `span` and `chord` may be optimization variables or tensors; for a batch, see `Frame`.
     """
 
-    def __init__(self, span: float, chord: float = 0.0, side: str = "chord"):
+    def __init__(self, span: float, chord: float = 0.0, side: Literal["chord", "camber", "upper", "lower"] = "chord"):
         if side not in ("chord", "camber", "upper", "lower"):
             raise ValueError(
                 f'`side` must be "chord", "camber", "upper" or "lower", not {side!r}.'

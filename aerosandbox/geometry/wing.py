@@ -12,6 +12,7 @@ from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.mesh_utilities import _MeshMethod
 from aerosandbox.geometry.common import (
     _as_points,
     nonzero,
@@ -1621,7 +1622,7 @@ class Wing(AeroSandboxObject):
     @on_pieces
     def mesh_body(
         self,
-        method: Literal["tri", "quad"] = "quad",
+        method: _MeshMethod = "quad",
         chordwise_resolution: int = 36,
         chordwise_spacing_function_per_side: Callable[
             [float, float, int], np.ndarray
@@ -1709,6 +1710,8 @@ class Wing(AeroSandboxObject):
                 * Each row of `faces` is a list of indices into `points`, which specifies a
                   face. The normal vectors of all faces point outward (by the right-hand rule).
         """
+        if method not in ("quad", "tri"):
+            raise ValueError(f'`method` must be "quad" or "tri", not {method!r}.')
 
         airfoil_nondim_coordinates = np.array(
             [
@@ -1794,7 +1797,7 @@ class Wing(AeroSandboxObject):
     @on_pieces
     def mesh_thin_surface(
         self,
-        method: Literal["tri", "quad"] = "tri",
+        method: _MeshMethod = "tri",
         chordwise_resolution: int = 36,
         chordwise_spacing_function: Callable[
             [float, float, int], np.ndarray
@@ -1870,6 +1873,8 @@ class Wing(AeroSandboxObject):
                 * Each row of `faces` is a list of indices into `points`, which specifies a
                   face.
         """
+        if method not in ("quad", "tri"):
+            raise ValueError(f'`method` must be "quad" or "tri", not {method!r}.')
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 

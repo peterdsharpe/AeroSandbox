@@ -7,6 +7,7 @@ from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.mesh_utilities import _MeshMethod
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
@@ -441,7 +442,7 @@ class Airplane(AeroSandboxObject):
 
     def mesh_body(
         self,
-        method="quad",
+        method: _MeshMethod = "quad",
         thin_wings=False,
         stack_meshes=True,
     ):
