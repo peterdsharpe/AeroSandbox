@@ -2604,21 +2604,21 @@ def test_c_wing_of_three_wings_has_no_pole():
         assert float(_folded(points, split=True)["CD"]) == pytest.approx(float(_folded(points, split=False)["CD"]), rel=0.1), h
 
 
-@pytest.mark.xfail(
+_BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="Known fault: a box or a C-wing drawn as three Wings differs from the same one drawn as one Wing (the box at a "
-    "height of 2: Cl -0.0026 against -0.0101; the C-wing folded by 1: Cm 0.0056 against 0.0025). Draw it as one Wing "
-    "(the guide AeroBuildup, 'Known limitations')",
+    reason="Known fault: a box drawn as three Wings differs from the same one drawn as one Wing (at a height of 2: Cl "
+    "-0.0026 against -0.0101). Draw it as one Wing (the guide AeroBuildup, 'Known limitations')",
 )
+
+
 @pytest.mark.parametrize(
     "points",
     [
-        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]],
-        [[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]],
-        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 3, 1]],
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]], marks=_BOX_OF_THREE_WINGS_FAULT, id="box 1"),
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]], marks=_BOX_OF_THREE_WINGS_FAULT, id="box 2"),
+        pytest.param([[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 3, 1]], id="C-wing folded by 1"),  # (Cm 0.0056 against 0.0025 before fold38)
     ],
-    ids=["box 1", "box 2", "C-wing folded by 1"],
 )
 def test_box_and_c_wing_of_three_wings_are_the_drawing_of_one(points):
     """
