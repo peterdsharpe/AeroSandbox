@@ -144,7 +144,7 @@ def solve_rocket(guesses, scales=(None, None, None, None), **settings):
     return sol.iterations, sol.status, sol(mass[-1])
 ```
 
-We compare guesses of zero (for all but the mass), the same with rough scales, and realistic guesses:
+We compare guesses of zero (for all but the mass), the same with rough scales, realistic guesses, and at last guesses of zero with another linear solver:
 
 ```{python}
 rough_scales = (1e5, 1e3, 5e5, 5e6)
@@ -152,18 +152,23 @@ from_zero = solve_rocket(guesses=(0, 0, 500e3, 0))
 with_scales = solve_rocket(guesses=(0, 0, 500e3, 0), scales=rough_scales)
 climb = np.linspace(0, 100e3, 100)  # m
 with_guesses = solve_rocket(guesses=(climb, 1e3, 500e3, 5e6))
+mumps = {"ipopt.linear_solver": "mumps"}
+with_mumps = solve_rocket(guesses=(0, 0, 500e3, 0), options=mumps)
 
 for name, (iterations, status, final_mass) in [
     ("Guesses of zero:", from_zero),
     ("Guesses of zero, with scales:", with_scales),
     ("Realistic guesses, no scales:", with_guesses),
+    ("Guesses of zero, with MUMPS:", with_mumps),
 ]:
     print(f"{name:30} {iterations:3} iterations, {final_mass:,.0f} kg left, {status}")
 
-propellant = 500e3 - from_zero[2], 500e3 - with_scales[2]  # kg
+propellant = 500e3 - with_mumps[2], 500e3 - with_scales[2]  # kg
 ```
 
-With scales, the solve finds the best flight in `{python} with_scales[0]` iterations, and with realistic guesses in `{python} with_guesses[0]`: these give a good start and good scales at once. From the same guesses of zero, but without scales, the solve stops early, at a worse flight that burns `{python} f"{propellant[0]:,.0f}"` kg of propellant, `{python} f"{propellant[0] / propellant[1] - 1:.0%}"` more than the `{python} f"{propellant[1]:,.0f}"` kg necessary. Only its status shows this: `{python} from_zero[1]` instead of `Solve_Succeeded`. This status raises no error, so check `sol.status` before you use a result. If you find it, improve the scaling and solve again.
+With scales, the solve finds the best flight in `{python} with_scales[0]` iterations, and with realistic guesses in `{python} with_guesses[0]`: these give a good start and good scales at once. From the same guesses of zero, but without scales, it takes `{python} from_zero[0]`.
+
+The last line shows that bad scaling can also stop a solve early. `Opti` lets IPOPT use the linear solver [smf-solver](speed-up-a-solve.qmd#smf-solver), and MUMPS on computers without it. With MUMPS, the solve from guesses of zero ends at a worse flight that burns `{python} f"{propellant[0]:,.0f}"` kg of propellant, `{python} f"{propellant[0] / propellant[1] - 1:.0%}"` more than the `{python} f"{propellant[1]:,.0f}"` kg necessary. Only its status shows this: `{python} with_mumps[1]` instead of `Solve_Succeeded`. This status raises no error, so check `sol.status` before you use a result. If you find it, improve the scaling and solve again.
 
 ## Let AeroSandbox scale the problem {#sec-auto-scale}
 

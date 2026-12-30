@@ -44,7 +44,9 @@ opti.minimize(power)
 sol = opti.solve()
 ```
 
-The first part counts the variables and the constraints. It is a quick check that the problem is the one that you wanted to write. "Nonzeros" are the entries of the derivative matrices that can differ from zero. The fewer there are, the faster each iteration is.
+The first line names the version of IPOPT and its linear solver: `ma97` is [smf-solver](speed-up-a-solve.qmd#smf-solver). If its steps fail, `Opti` solves again with another one, MUMPS, and the log starts a second time.
+
+The next part counts the variables and the constraints. It is a quick check that the problem is the one that you wanted to write. "Nonzeros" are the entries of the derivative matrices that can differ from zero. The fewer there are, the faster each iteration is.
 
 Then comes the table, with one row per iteration (on a phone, scroll sideways):
 
@@ -255,7 +257,7 @@ A checkpoint is first written to a temporary file, synced to the disk, which the
 - Turn the log off for sweeps, and leave it on while you develop a model.
 - A callback makes each iteration slower, because Python evaluates your expressions again. `on_failure="best"` and `checkpoint` cost almost nothing: they use the iterate that the solver has already computed.
 - `options` go to CasADi and IPOPT unchanged, and override the other arguments. The names of IPOPT's options begin with `ipopt.`, and its documentation [lists all of them](https://coin-or.github.io/Ipopt/OPTIONS.html). With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
-- AeroSandbox changes four of IPOPT's defaults. `mu_strategy` is `adaptive`, and `fast_step_computation` is `yes`. `linear_solver` is `ma97`, the name under which IPOPT loads [smf-solver](speed-up-a-solve.qmd#smf-solver), and `mumps` where smf-solver is not installed. For MUMPS, `mumps_permuting_scaling` is `0`, which lets large trajectories converge. You can change them back in `options`. We compared the two values of `mu_strategy` with MUMPS, on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
+- AeroSandbox changes four of IPOPT's defaults. `mu_strategy` is `adaptive`, and `fast_step_computation` is `yes`. `linear_solver` is `ma97` with the library of smf-solver, or `mumps` where smf-solver is not installed. For MUMPS, `mumps_permuting_scaling` is `0`, which lets large trajectories converge. You can change them back in `options`. We compared the two values of `mu_strategy` with MUMPS, on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
 
 ## Related pages
 
