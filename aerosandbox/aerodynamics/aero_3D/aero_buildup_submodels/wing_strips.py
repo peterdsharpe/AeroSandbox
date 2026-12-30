@@ -620,18 +620,19 @@ class WingStrips:
                 qc_i, qc_j = wing_properties[i]["quarter_chords"], pj["quarter_chords"]
                 folds = [_junction_fold(qc_i[-2], qc_i[-1], q) for q in (qc_j[1], qc_j[-2])]
                 end_j = pj["quarter_chords"][-1]
-                found.append((i, j, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False, folds[0]))
-                found.append((i, j, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True, folds[1]))
+                for at_root, touch, fold in (
+                    (True, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), folds[0]),
+                    (False, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), folds[1]),
+                ):
+                    found.append((i, j, _unless_folded_back(touch, wing_properties[i], pj, at_root), not at_root, fold))
         for i, j in tips_meet:  # j's tip on i's tip, both roots on the plane: the loop closes at both roots
             from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
 
             qc_i, pj = wing_properties[i]["quarter_chords"], wing_properties[j]
             touch = _touching(pj["quarter_chords"][-1], pj["chords"][-1], panels[i], at_its_ends="tips")
-            # Not where the roots meet too, by the same weight: there both lie on each other along their span (a biplane of
-            # no gap: one plate, by the stacked rule), and the loop, folded back onto itself, has no wing of all (NaN)
-            on_root = _touching(pj["quarter_chords"][0], pj["chords"][0], panels[i], at_its_ends="roots")
-            if not _is_zero_here(on_root):
-                touch = touch * (1 - on_root)
+            # Not where both lie on each other in the y-z plane (a biplane of no gap: one plate, by the stacked rule; a
+            # tandem in one plane): the loop, folded back onto itself, has no wing of all (NaN)
+            touch = _unless_folded_back(touch, wing_properties[i], pj, False)
             found.append((i, j, touch, True, _junction_fold(qc_i[-2], qc_i[-1], pj["quarter_chords"][-2])))
         # A link that is partial here is a state of its own (`pair_states`), at 0 and at 1: with its weight w in the
         # equations, the 3D factor of the chained wing was own + w (of all - own), a blend of a factor, not of results, and
@@ -1093,6 +1094,47 @@ def _tolerance(chords: Array) -> Scalar:
     if np.is_number(pointed) and float(pointed) == 0:
         return ends
     return ends + pointed * 0.01 * np.mean(chords)
+
+
+def _on_trace(points: list, width: Scalar, line: Array) -> Scalar:
+    """
+    How far all these points lie on a wing's quarter-chord line (its points, n x 3) in the y-z plane, whatever x: of each,
+    1 within `width` of the line, 0 beyond twice it, and C-infinity between (`_touching`'s step in
+    the y-z plane, from the squared distance to each segment, which is C1); over the line's segments by their union, as
+    `_touching`; over the points by their product.
+    """
+    a, d = line[:-1], line[1:] - line[:-1]
+    weight = 1.0
+    for p in points:
+        t = np.clip(((p[1] - a[:, 1]) * d[:, 1] + (p[2] - a[:, 2]) * d[:, 2]) / (d[:, 1] ** 2 + d[:, 2] ** 2 + 1e-30), 0, 1)
+        yz2 = (p[1] - a[:, 1] - t * d[:, 1]) ** 2 + (p[2] - a[:, 2] - t * d[:, 2]) ** 2
+        weight = weight * (1 - np.prod(1 - _smooth_step((4 - yz2 / width**2) / 3)))
+    return weight
+
+
+def _folded_back(p_i: dict, p_j: dict, j_at_root: bool) -> Scalar:
+    """
+    Whether a chain from i's tip to an end of j (its root, or with `j_at_root` False its tip) folds back onto itself: the
+    rest of j lies on i's quarter-chord line in the y-z plane, or the rest of i on j's (`_on_trace`, by their union),
+    whatever x. The wing of all then runs back along its own trace, and has no direction in the y-z plane at the junction
+    (NaN): two wings in one plane one behind the other whose tips meet (a tandem; referee36 B1), or a biplane of no gap.
+    Within twice the band in which ends touch (`_touching`: 2% of a chord, 0 beyond 4%), so that it is 1 wherever such
+    wings' ends can touch: with the same band, a tandem 1.5% of a chord apart took the folded chain by a quarter.
+    """
+    qc_i, qc_j = p_i["quarter_chords"], p_j["quarter_chords"]
+    rest_i = [qc_i[k] for k in range(len(qc_i) - 1)]
+    rest_j = [qc_j[k] for k in (range(1, len(qc_j)) if j_at_root else range(len(qc_j) - 1))]
+    on_i = _on_trace(rest_j, 2 * _tolerance(p_j["chords"]), qc_i)
+    on_j = _on_trace(rest_i, 2 * _tolerance(p_i["chords"]), qc_j)
+    return 1 - (1 - on_i) * (1 - on_j)
+
+
+def _unless_folded_back(touch: Scalar, p_i: dict, p_j: dict, j_at_root: bool) -> Scalar:
+    """A chain's weight from i's tip to an end of j, times 1 - `_folded_back` where both are above 0 at the values."""
+    if _is_zero_here(touch):
+        return touch
+    folded = _folded_back(p_i, p_j, j_at_root)
+    return touch if _is_zero_here(folded) else touch * (1 - folded)
 
 
 def _both_ends_pointed(chords: Array) -> Scalar | Array:

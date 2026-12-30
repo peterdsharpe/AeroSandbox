@@ -2471,6 +2471,48 @@ def test_diamond_of_two_wings_is_the_diamond_of_one(h):
         assert parts[k] == pytest.approx(one[k], rel=1e-9, abs=1e-12)
 
 
+@pytest.mark.parametrize(
+    "z, y_root",
+    [(0.0, 0.0), (0.001, 0.0), (0.015, 0.0), (0.0, 0.05), (0.0, 0.5)],
+    ids=["coplanar", "0.1% c apart", "1.5% c apart", "rooted at y 0.05", "rooted at y 0.5"],
+)
+def test_tandem_whose_tips_line_up(z, y_root):
+    """
+    Two rectangular wings (chord 1, semispan 4), one behind the other a gap of 0.02 to 0.16 chords, in one plane or up to
+    1.5% of a chord apart, the rear one's root on the plane or off it: their tips lie within the band in which wings chain
+    tip to tip. Chained, the wing of all ran back along its own trace in the y-z plane, with no direction there: NaN at
+    gaps below 0.1 (referee36 B1; with the root on the plane since loop33, off it before), and a bump in Cm with 0.1% of a
+    chord between the planes. No chain joins wings whose traces lie on each other: the results are finite, and with the
+    root on the plane as smooth over the gap as beyond the band (gaps of 0.1 and more, where no version chains them).
+    (With the root off the plane, the rear root, an end, lies on the front wing's line in the y-z plane: within the x band
+    of `_touching`, the wake takes it as a T, a smooth rise of CL by 5-8% toward a gap of 0.1, which this test leaves.)
+    """
+    import numpy as onp
+
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    af = asb.Airfoil("naca0010")
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+
+    def wing(x, z, y_root=0.0):
+        return asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[x, y, z], chord=1, airfoil=af) for y in (y_root, 4)])
+
+    def run(gap):
+        airplane = asb.Airplane(wings=[wing(0, 0), wing(1 + gap, z, y_root)], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
+        aero = asb.AeroBuildup(airplane, op_point).run()
+        return [float(aero[k]) for k in keys]
+
+    gaps = onp.arange(1, 9) * 0.02
+    values = onp.array([run(gap) for gap in gaps])
+    assert onp.all(onp.isfinite(values))
+    if y_root != 0:
+        return
+    for k, key in enumerate(keys):  # Each coefficient monotone over the gap, and within 2% of its range of a cubic
+        first = onp.diff(values[:, k])
+        assert onp.all(onp.sign(first) == onp.sign(first[0])), key
+        fit = onp.polyval(onp.polyfit(gaps, values[:, k], 3), gaps)
+        assert onp.max(onp.abs(fit - values[:, k])) < 0.02 * onp.ptp(values[:, k]), key
+
+
 def test_dihedral_in_optimization():
     """Finds the V-tail with the smallest area that has a given lift slope and side force slope."""
     opti = asb.Opti()
