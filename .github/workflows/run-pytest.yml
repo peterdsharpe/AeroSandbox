@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           uv sync --python ${{ matrix.python-version }} --extra test --no-dev --no-install-package smf-solver
-          uv run --no-sync python -c "from aerosandbox.optimization._casadi_engine import _load_smf; assert not _load_smf()"
+          uv run --python ${{ matrix.python-version }} --no-sync python -c "from aerosandbox.optimization._casadi_engine import _load_smf; assert not _load_smf()"
       - name: Check that smf-solver is installed and loads, so that the tests use it
         if: matrix.smf
         shell: bash
