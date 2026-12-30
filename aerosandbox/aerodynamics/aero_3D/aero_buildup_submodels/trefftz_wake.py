@@ -251,6 +251,31 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     )
 
 
+def _between(weights: Array, varies: onp.ndarray) -> onp.ndarray:
+    """
+    Which of the weights (of the narrow panels' own equations, `_Wake`) may lie strictly between 0 and 1: of arrays that no
+    solve or call moves (numbers, tensors), those that do; where one may (the unknowns of an `Opti`, a call of
+    `jax.jit(np.hold_at(f, *reference))`), also all that `varies` marks (those that depend on the unknowns), wherever they
+    lie at the initial guess or the reference, held as `_is_zero_here`'s choices are; all that `varies` marks, where
+    nothing tells (a bare symbol of CasADi). (Held as "between at the initial guess", a panel outside the band there kept
+    the blended row, which passed through a singular system as the solve moved it into the band: CD 2.5e9 at a height of
+    1.8e-3 chords of the C-wing's top part, from an initial guess of 0.1, int42.)
+    """
+    w = weights * (1 - weights)
+    moves = np.library_of(w) == "unsolved" or is_at_reference()
+
+    def decide(v: ArrayLike) -> tuple[bool, ...]:
+        if np.library_of(v) is not None:
+            return tuple(bool(x) for x in varies)
+        return tuple(bool(x) for x in (onp.asarray(v, dtype=float).reshape(-1) != 0.0) | (varies & moves))
+
+    if np.library_of(w) is None:
+        return onp.array(decide(w))
+    if np.library_of(w) == "unsolved" and not _has_values(w):
+        return onp.array(decide(w))
+    return onp.array(hold(decide, w, message="which narrow panels of AeroBuildup's wake may lie between their own equation and its interpolation"))
+
+
 def _has_values(weight: ArrayLike) -> bool:
     """
     Whether a weight of structure has values here: numbers, tensors, the unknowns of an `Opti` (at their initial guess);
@@ -1645,6 +1670,31 @@ def _regularized(M: Array, N: Array) -> Array:
     return M + 1e-9 * N * np.eye(np.shape(N)[0])
 
 
+def _least_squares(M: Array, Q: Array, e: Array, e_Q: Array, between: onp.ndarray, own: Array, scale: Scalar) -> Array:
+    """
+    The loads x of a system M x = e with narrow panels between their own equation and the interpolation from their
+    neighbours (`_Wake`): of each, M's row is the interpolation times 1 - own, and Q's (with e_Q) its own equation times
+    own. Both rows of each such panel are solved in least squares, with the other rows exact: by the augmented system
+
+        [[D, P], [P^T, 0]] [r; x] = [f; 0],  P = [M; Q], f = [e; e_Q],
+
+    D diagonal, 0 at the exact rows, own s at the interpolations and (1 - own) s at the own equations (s: the scale of
+    the interpolations' rows, 1 / the mean panel width). So each row weighs (its factor)^2 / D: its own equation (own^2
+    / ((1 - own) s)) is exact at own = 1 and absent at own = 0, the interpolation the other way, and between, the matrix
+    is regular wherever the rows of the panels interpolated and the other rows (the system at own = 0) are: those are
+    rows of P, and D > 0 at all rows of the panels between (a convex blend of both rows into one is not: it passed
+    through a singular system at some weights). Polynomial in own, so the loads are smooth in it up to own = 0 and 1,
+    where they are those of M's square system.
+    """
+    n = np.shape(M)[0]
+    on = _placement(onp.flatnonzero(between), n).T
+    P, f = np.concatenate([M, Q], axis=0), np.concatenate([e, e_Q], axis=0)
+    D = np.concatenate([on.T @ (own * scale), (1 - own) * scale], axis=0)
+    m = np.shape(P)[0]
+    K = np.concatenate([np.concatenate([tall(D) * np.eye(m), P], axis=1), np.concatenate([P.T, onp.zeros((n, n))], axis=1)], axis=0)
+    return np.linalg.solve(K, np.concatenate([f, 0 * e], axis=0))[m:]
+
+
 def _modes_and_totals(
     G: Array, of_strip: onp.ndarray, of_panel: onp.ndarray, strips: tuple, panels: tuple, T: Array | None = None, sizes: onp.ndarray | None = None
 ) -> tuple[Array, Array]:
@@ -2336,7 +2386,7 @@ def _joined_plain(
     if not segments:
         return None
     of_wings = lambda values: np.concatenate([values[m] * np.ones(n_s[m]) for m in range(n)])
-    extra_R, extra_TR, extra_owners, extra_folds = [], [], [], []
+    extra_R, extra_TR, extra_owners, extra_folds, extra_other = [], [], [], [], []
     TR, wash = plain.TR, plain.wash
     F_equal, F_opposite, F_lifting_line = plain.F_ratio_equal, plain.F_ratio_opposite, plain.F_lifting_line
     spread_equal, spread_ruled, cross = plain.spread_equal, plain.spread_ruled, plain.cross
@@ -2418,6 +2468,7 @@ def _joined_plain(
         extra_R.append(guard(J.R[rows_J][:, perm2] * wide(sign2)))
         extra_TR.append(guard(J.TR[rows_J][:, perm2] * wide(sign2)))
         extra_owners.append(guard(W * J.owners[rows_J][:, perm]))
+        extra_other.append(J.other_groups[rows_J][:, perm2])
         extra_folds += [folds[members[0]] * np.ones(J.panels[0].n)] + [folds[m] * np.ones(J.panels[new_of[m]].n) for m in blended if m not in members]
         if others:
             outside = onp.concatenate([panels_of(m) for m in others])
@@ -2456,6 +2507,7 @@ def _joined_plain(
         R=np.concatenate([plain.R] + extra_R, axis=0),
         TR=np.concatenate([TR] + extra_TR, axis=0),
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
+        other_groups=onp.concatenate([plain.other_groups] + extra_other, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
         wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
         cross=cross, pair_spread=pair_spread, response=plain.response, pair_response=pair_response,
@@ -2990,7 +3042,7 @@ def _tee_blend(
             F_lifting_line=x.F_lifting_line,
             spread_equal=x.spread_equal, spread_ruled=x.spread_ruled, cross=x.cross, pair_spread=x.pair_spread,
             panel_folds=np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, x.panels)]),
-            response=x.response, pair_response=x.pair_response,
+            response=x.response, pair_response=x.pair_response, other_groups=x.other_groups,
         ))
     if len(parts) == 1:  # (Its weight is 1)
         return parts[0]
@@ -3005,6 +3057,7 @@ def _tee_blend(
         R=np.concatenate([x.R for x in wakes], axis=0),
         TR=np.concatenate([x.TR for x in wakes], axis=0),
         owners=np.concatenate([weight * x.owners for weight, x in zip(weights, wakes)], axis=0),
+        other_groups=onp.concatenate([x.other_groups for x in wakes], axis=0),
         wash=mix([x.wash for x in wakes]),
         F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
         F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
@@ -3147,6 +3200,15 @@ class AirplaneWake:
         self.R = np.concatenate([P.R, split.R], axis=0)
         self.TR = np.concatenate([P.TR, split.TR], axis=0)
         self.owners = np.concatenate([tall(1 - of_plain) * P.owners, tall(of_split) * split.owners], axis=0)
+        # The induced drag of a pair of wings in different groups takes the split panels where either folds: the plain ones
+        # by (1 - f_a) (1 - f_b), with f_a the fold weight of the wing of the panel and f_b of the strip whose load induces
+        # it. Else a wing that does not fold (a tail) took the loads of a folding wing's plain panels, which cut across
+        # its folds (jump43: a C-wing's plain solve is singular at a height of 0.05 c, where its own terms take the split one)
+        to_split = wide(np.concatenate([of_strips, of_strips]))
+        if not _is_zero_here(split.other_groups * to_split):
+            self.R = np.concatenate([self.R, split.R], axis=0)
+            self.TR = np.concatenate([P.TR * (1 - P.other_groups * to_split), split.TR, split.TR * split.other_groups * to_split], axis=0)
+            self.owners = np.concatenate([self.owners, tall(1 - of_split) * split.owners], axis=0)
         inducing = tall(np.concatenate([of_strips, of_strips]))
         self.wash = (1 - inducing) * P.wash + inducing * split.wash
         self.F_ratio_equal = (1 - of_strips) * P.F_ratio_equal + of_strips * split.F_ratio_equal
@@ -3575,14 +3637,33 @@ class _Wake:
                 )
             D = assemble([[panels[i].D if i == j else onp.zeros((panels[i].D.shape[0], panels[j].n)) for j in members] for i in members])
             N = bound + trailing @ D
+            Q = Q_alone = None  # The own equations of panels between their own and the interpolation (below)
             if any(panels[i].n_splits for i in members):  # Narrow parts take the load interpolated from their neighbours
                 own = all_own = np.concatenate([panels[i].own_equation * np.ones(panels[i].n) for i in members])
                 from_neighbours = assemble(
                     [[(panels[i].from_neighbours if panels[i].n_splits else np.eye(panels[i].n)) if i == j else onp.zeros((panels[i].n, panels[j].n)) for j in members] for i in members]
                 )
+                # Those whose weight may move (not a bridge, whose row is replaced below): of a wing whose weights depend on
+                # the unknowns
+                varies = onp.concatenate([onp.full(panels[i].n, np.library_of(panels[i].own_equation) is not None) for i in members])
+                varies = varies & (onp.asarray(joined("is_bridge", members)) == 0)
                 if symmetric:
-                    own, from_neighbours = S_R @ own, S_R @ from_neighbours
-                N = tall(own) * N + tall(1 - own) * from_neighbours / mean_width
+                    own, from_neighbours, varies = S_R @ own, S_R @ from_neighbours, S_R @ varies > 0
+                # A panel between both (0 < own < 1) keeps both equations as two rows, its own times own and the
+                # interpolation times 1 - own, solved together in least squares, each row the more exactly the nearer its
+                # weight is to 1 (`_least_squares`). Blended into one row, they passed through a singular system at some
+                # weights, once per change of sign of the determinant's terms (the C-wing's CD had poles at heights of its
+                # top part of 2e-4 to 2e-3 chords, spikes42). (Which panels may be between: held, `_between`.)
+                partial = _between(own, varies)
+                if onp.any(partial):
+                    pick = _placement(onp.flatnonzero(partial), len(partial)).T
+                    # (With the 1e-9 of its influence on itself that `_regularized` gives an own row in the square
+                    # system, so that the result is that system's at a weight of exactly 1, held or not)
+                    on_self = S_R if symmetric else onp.eye(n_p)
+                    Q, own_between = pick @ (tall(own) * (N + 1e-9 * N * on_self)), pick @ own
+                    full = onp.flatnonzero(partial) if not symmetric else onp.concatenate([on_right[partial], on_left[partial]])
+                    pick_E, not_E = _placement(full, n_p).T, 1.0 - _placement(full, n_p) @ onp.ones(len(full))
+                N = tall(own * (1.0 - partial)) * N + tall(1 - own) * from_neighbours / mean_width
             # Each panel's influence on itself, for `_regularized` (not of the bridges, whose rows are replaced below)
             if not symmetric:
                 self_influence = N * np.eye(n_p) * tall(1 - joined("is_bridge", members))
@@ -3598,8 +3679,12 @@ class _Wake:
                 for (a, b), w in [((members.index(i), members.index(j)), w) for (i, j), w in half_pairs.items() if i in members and j in members]:
                     alone = alone + w * (((rows_of[:, None] == a) & (columns_of[None, :] == b)) | ((rows_of[:, None] == b) & (columns_of[None, :] == a)))
                 N_alone = N * alone
+                if Q is not None:
+                    Q_alone = Q * (pick @ alone)
             if seen is not None:  # Wings see each other in this solve only as far as they touch
                 N = N * seen
+                if Q is not None:
+                    Q = Q * (pick @ seen)
             n_s = sum(len(strips_list[i]["side"]) for i in members)
             E_rows, E_ruled_rows, offset_p, offset_s = [], [], 0, 0
             for i in members:
@@ -3651,19 +3736,35 @@ class _Wake:
             E_ruled = np.concatenate(E_ruled_rows, axis=0)
             if any(panels[i].n_splits for i in members):
                 E, E_ruled = E * tall(all_own), E_ruled * tall(all_own)
+            E_Q = None
+            if Q is not None:  # The own equations' right-hand sides, and none for the interpolations in their rows
+                E_Q, E_Q_ruled = pick_E @ E, pick_E @ E_ruled
+                E, E_ruled = E * tall(not_E), E_ruled * tall(not_E)
             E_group = E
 
-            def solve(N: Array, alone: bool = False, E: Array = E_group) -> Array:
+            def solve(N: Array, alone: bool = False, E: Array = E_group, Q: Array | None = Q, E_Q: Array | None = E_Q) -> Array:
                 """The loads of the panels of this group per g of its strips."""
+
+                def lin(M: Array, columns: Callable[[Array], Array], e: Array, rows: Callable[[Array], Array]) -> Array:
+                    # M x = e, or with the own equations Q of panels between (above), columns(Q) x = rows(E_Q) too
+                    if Q is None:
+                        return np.linalg.solve(M, e)
+                    return _least_squares(M, columns(Q), e, rows(E_Q), partial, own_between, 1 / mean_width)
+
                 if symmetric:
+                    p = 0 if Q is None else np.shape(Q)[0]
+                    sym_rows, anti_rows = (lambda X: (X[:p] + X[p:]) / 2), (lambda X: (X[:p] - X[p:]) / 2)
                     # Loads s + a on the right and s - a on the left; the bridge carries share * s at the root
                     if len(members) == 1:
                         k = k_of[0]
                         N_RR, N_RL, N_RB = N[:, :k], N[:, k : 2 * k], N[:, 2 * k :]
                         share = panels[members[0]].bridge_share
                         e_s, e_a = (E[:k] + E[k : 2 * k]) / 2, (E[:k] - E[k : 2 * k]) / 2
-                        sym = np.linalg.solve(_regularized(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), N_RR), e_s)
-                        anti = np.linalg.solve(_regularized(N_RR - N_RL, N_RR), e_a)
+                        sym = lin(
+                            _regularized(N_RR + N_RL + share * N_RB @ wide(np.eye(k)[0]), N_RR),
+                            lambda X: X[:, :k] + X[:, k : 2 * k] + share * X[:, 2 * k :] @ wide(np.eye(k)[0]), e_s, sym_rows,
+                        )
+                        anti = lin(_regularized(N_RR - N_RL, N_RR), lambda X: X[:, :k] - X[:, k : 2 * k], e_a, anti_rows)
                         G = np.concatenate([sym + anti, sym - anti, share * sym[:1]], axis=0)
                     else:
                         roots = onp.cumsum([0] + k_of[:-1])  # Of each wing, among the rows
@@ -3672,16 +3773,19 @@ class _Wake:
                         of_roots = tall(share) * _placement(roots, len(on_right)).T
                         N_RR, N_RL, N_RB = N @ S_R.T, N @ S_L.T, N @ S_B.T
                         E_R, E_L = S_R @ E, S_L @ E
-                        sym = np.linalg.solve(_regularized(N_RR + N_RL + N_RB @ of_roots, N_RR), (E_R + E_L) / 2)
-                        anti = np.linalg.solve(_regularized(N_RR - N_RL, N_RR), (E_R - E_L) / 2)
+                        sym = lin(
+                            _regularized(N_RR + N_RL + N_RB @ of_roots, N_RR),
+                            lambda X: X @ S_R.T + X @ S_L.T + X @ S_B.T @ of_roots, (E_R + E_L) / 2, sym_rows,
+                        )
+                        anti = lin(_regularized(N_RR - N_RL, N_RR), lambda X: X @ S_R.T - X @ S_L.T, (E_R - E_L) / 2, anti_rows)
                         G = S_R.T @ (sym + anti) + S_L.T @ (sym - anti) + S_B.T @ (of_roots @ sym)
                 else:
-                    G = np.linalg.solve(_regularized(N, self_influence), E)  # Panels x strips of this group
+                    G = lin(_regularized(N, self_influence), lambda X: X, E, lambda X: X)  # Panels x strips of this group
                 return G
 
             # One solve for both inputs: the strips' incidences interpolated linearly (as the wake takes them) and as
             # the ruled surface's
-            G_both = solve(N, E=np.concatenate([E, E_ruled], axis=1))
+            G_both = solve(N, E=np.concatenate([E, E_ruled], axis=1), E_Q=None if Q is None else np.concatenate([E_Q, E_Q_ruled], axis=1))
             G = G_both[:, :n_s]
             # The lifting line's response of each wing's strips to an incidence of its own strips (`_spread`): strips x
             # strips, alpha_eff = K alpha, for both inputs side by side.
@@ -3743,7 +3847,7 @@ class _Wake:
                 self.pair_spread.append((chain, w_entry, (both[:, :m], both[:, m:] - both[:, :m])))
                 self.pair_response.append((chain, w_entry, K[:, :m]))
             if len(members) > 1:  # The same wings, each alone: for the 3D factor of their strips below
-                G_alone = solve(N_alone, alone=True)
+                G_alone = solve(N_alone, alone=True, Q=Q_alone)
             # The lifting line's own 3D factor of each wing alone: the lift of a uniform incidence of its strips over that
             # of strip theory (the mean of K, `_spread`, for the wing alone; uniform as `_crossflow_mode` has it, -1 on a
             # part folded back over the root, and its lift that way); of the halves of a wing drawn as two and of chains
@@ -4127,6 +4231,12 @@ class _Wake:
             self.blocks = list(zip(panels_of, strips_of))
         else:
             self.TR = self.T @ self.R
+        # (Of TR: 1 where the panel and the strip are in different groups, for `AirplaneWake`)
+        group_of = onp.zeros(n_wings, dtype=int)
+        for k, members in enumerate(self.groups):
+            group_of[members] = k
+        apart = (tall(onp.repeat(group_of, [pn.n for pn in panels])) != wide(onp.repeat(group_of, n_s))) * 1.0
+        self.other_groups = onp.concatenate([apart, apart], axis=1)
 
         ### 3. Velocities on the strips of other groups. Bound legs: a continuous flat plate's (`_plate_wash`), and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).

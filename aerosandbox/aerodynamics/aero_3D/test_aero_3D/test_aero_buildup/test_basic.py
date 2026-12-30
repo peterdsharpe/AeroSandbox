@@ -2510,6 +2510,24 @@ def test_c_wing_drawn_as_one_wing_whose_top_part_lies_close_over_its_main_part()
         assert float(parts[k]) == pytest.approx(float(values[3][k]), rel=1e-5, abs=1e-7), k
 
 
+@pytest.mark.parametrize("fin", [False, True])
+def test_c_wing_whose_top_part_lies_close_over_its_main_part_with_a_tail(fin):
+    """
+    The C-wing above, drawn as one Wing, with a tail behind it (and a fin on the tail, off its vertices). The C-wing folds,
+    so its own terms take the split panels, which have no pole; but the tail, which does not fold, took its induced drag
+    from the C-wing's plain panels too, cut across its folds, whose solve is singular near h = 0.0502: CD 0.037 at 0.0505
+    and -0.005 at 0.05125 (jump43). The drag between them now takes the split panels where either folds: CD is flat in h,
+    as the tail's share of a vortex lattice's induced drag is (7.9e-4 at h 0.05 and at 0.3).
+    """
+    af = asb.Airfoil("naca0010")
+    others = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=q, chord=c, airfoil=af) for q, c in (([4, 0, 0.3], 0.5), ([4.2, 1.2, 0.3], 0.3))])]
+    if fin:
+        others.append(asb.Wing(xsecs=[asb.WingXSec(xyz_le=q, chord=c, airfoil=af) for q, c in (([4.05, 0.37, 0.3], 0.45), ([4.35, 0.37, 1.2], 0.3))]))
+    heights = (0.045, 0.05, 0.0502, 0.0505, 0.05075, 0.05125, 0.056)
+    CD = [float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False, others=others)["CD"]) for h in heights]
+    assert max(CD) - min(CD) < 1e-4, CD
+
+
 @pytest.mark.parametrize("h", [0.26, 0.2813, 0.2814, 0.4, 1.0])
 def test_diamond_of_two_wings_is_the_diamond_of_one(h):
     """
@@ -2653,23 +2671,39 @@ def test_c_wing_of_three_wings_at_small_heights_is_the_c_wing_of_one(h, fin):
         assert float(parts[k]) == pytest.approx(float(one[k]), rel=1e-9, abs=1e-12), k
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Known fault: a C-wing whose upper part lies 1e-4 to 2e-3 of its chord over its main part has poles in CD at "
-    "several heights (narrow: CD above 1 within about 1e-6 of a chord of each, 7.5e9 at 1.79782974e-3, against 0.012 "
-    "beside them), drawn as one Wing or as three (cwing41, int41: in the band where narrow panels of the split layout "
-    "blend their own equations with their neighbours' interpolation)",
-)
 def test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles():
     """
-    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing, at heights of its upper part 1.79e-3 to
-    1.81e-3 of the chord: CD within 1% of that at 1.7e-3.
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing and as three, at heights of its upper part
+    where CD had poles (1.8e-4 to 1.8e-3 of the chord; CD 7.5e9 at 1.79782974e-3): CD within 1% of that at 1e-5 and
+    CL within 0.1%. The narrow panels of the split layout, between their own equations and the interpolation from their
+    neighbours, blended both into one row, which passed through a singular system; both rows are now solved together
+    in least squares, every other row exactly (spikes42).
     """
-    CD = lambda h: float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)["CD"])
-    reference = CD(1.7e-3)
-    for h in (1.7980e-3, 1.7989e-3, 1.8030e-3):
-        assert CD(h) == pytest.approx(reference, rel=0.01), h
+    CL_CD = lambda h, split: [float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=split)[k]) for k in ("CL", "CD")]
+    CL, CD = CL_CD(1e-5, False)
+    for h, split in [(h, False) for h in (1.8197e-4, 3.9582e-4, 5.4013e-4, 8.0353e-4, 8.1283e-4, 1.7980e-3, 1.79782974e-3, 1.8030e-3)] + [
+        (1.79782974e-3, True)
+    ]:
+        CL_h, CD_h = CL_CD(h, split)
+        assert CD_h == pytest.approx(CD, rel=0.01), (h, split)
+        assert CL_h == pytest.approx(CL, rel=1e-3), (h, split)
+
+
+def test_c_wing_in_an_optimization_started_above_the_narrow_band_has_no_poles():
+    """
+    The C-wing of `test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles` in an `Opti` whose
+    initial guess puts its upper part at 0.1 of the chord, where no panel is narrow, evaluated where the optimizer may take
+    it, at heights where CD had poles: the same CD and CL as with numbers there. Held as "between at the initial guess",
+    the narrow panels kept the blended row there (CD 2.5e9 at 1.79782974e-3; int42).
+    """
+    opti = asb.Opti()
+    h = opti.variable(init_guess=0.1)
+    aero = _folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)
+    for target in (5.4013e-4, 1.79782974e-3):
+        opti.set_initial(h, target)
+        with_numbers = _folded([[0, 0, 0], [0, 4, 0], [0, 4, target], [0, 2, target]], split=False)
+        for key in ("CL", "CD"):
+            assert float(opti.initial()(aero[key])) == pytest.approx(float(with_numbers[key]), rel=1e-6), (target, key)
 
 
 _BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(

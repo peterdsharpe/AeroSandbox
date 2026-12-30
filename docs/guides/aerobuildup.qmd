@@ -296,7 +296,7 @@ Each section takes its lift from its airfoil, corrected by a quick lifting line 
 These faults of the model are known. Most of those that a test can state have one that fails until they are fixed; the drawing of the V-tail below has none yet. Where another drawing avoids a fault, its line says which.
 
 - **A C-wing whose upper part is low gets too little lift:** drawn as one `Wing` or as three, which are analyzed alike, below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
-- **A C-wing whose upper part lies very close over its main part** has poles in CD at several heights of about 1e-4 to 2e-3 of its chord, drawn as one `Wing` or as three: narrow ones, with CD above 1 within about 1e-6 of a chord of each, against 0.012 beside them.
+- **A C-wing whose main part has a cross-section within about 3% of a chord of its tip** differs, drawn as three `Wing`s against one: by up to 0.6% in CL at heights of its upper part of 2% to 4% of its chord.
 - **A box wing drawn as three `Wing`s** differs from the same one drawn as one `Wing`: its `Cl` in sideslip is -0.0026 against -0.0101. Draw it as one `Wing`.
 - **A V-tail with a notch differs too,** drawn with a cross-section added at the notch or without: by 2.7% in CD.
 - **Two exactly vertical fins whose roots are within 0.8% of a chord of each other** have a wrong value at exactly 0° of splay, and only there: CY and `Cl` 7% off, `Cn` of the other sign. Splay them by any angle, such as 0.001°. We accept this exception to the rule that results are smooth.
