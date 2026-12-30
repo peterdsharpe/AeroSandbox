@@ -5527,8 +5527,9 @@ class OptiSol:
         Models declare their domains with `asb.declare_domain()`: the range of each input, as their source gives it. So
         do interpolators and fitted models, by their data, and some correlations of `aerosandbox.library`. NeuralFoil gives
         its `analysis_confidence`. This report evaluates these at this point, and ranks them, with the line of your code
-        that called each model. It takes no additional solves, and changes nothing. A declaration goes with the array that
-        it is of: NeuralFoil's with its forces, the others with the inputs of their model.
+        that called each model. It takes no additional solves, and changes nothing. It lists the models whose results the
+        constraints or the objective use. One that AeroSandbox calls inside its own models, such as NeuralFoil inside
+        `AeroBuildup`, has "via": the first constraint (or the objective) that its input feeds, and that line.
 
         Returns
         -------
@@ -5538,14 +5539,14 @@ class OptiSol:
 
             * "domains": A list with one dictionary for each input of a model and line of code, the worst first, with
               the keys "model", "input", "value" (that of its worst element), "element" (its index, if the input is
-              an array), "lower" and "upper" (the range), "distance", "source" and "location". "distance" is how far
+              an array), "lower" and "upper" (the range), "distance", "source", "location" and "via". "distance" is how far
               the value lies outside of the range, in units of the range's width: positive outside, and inside, minus
               the distance to the nearer end. So all are ranked, with no cut-off: those inside but near an end come
               right after those outside.
 
             * "neuralfoil": A list with one dictionary for each line of code that ran NeuralFoil, the lowest confidence
               first, with the keys "confidence" (the lowest of its analyses), "airfoil", "alpha_deg", "Re" and
-              "mach" (those of that analysis), and "location".
+              "mach" (those of that analysis), "location" and "via".
 
         Examples
         --------

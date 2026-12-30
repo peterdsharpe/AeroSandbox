@@ -10,7 +10,7 @@ import sys
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as _onp
 
@@ -29,7 +29,8 @@ class _Domain:
     lower: float
     upper: float
     source: str
-    location: tuple[str, int]  # The user's line that called the model: (filename, lineno)
+    location: tuple[str, int]  # The line that called the model, or that of the constraint it feeds: (filename, lineno)
+    via: str | None = None  # That constraint, if the model was called inside AeroSandbox
 
 
 @dataclass(eq=False)
@@ -40,15 +41,18 @@ class _Confidence:
     airfoils: Any  # The name of the airfoil, or an array of names, one for each element
     operating_point: dict[str, Any]
     location: tuple[str, int]
+    via: str | None = None
 
 
-# The declarations, by the node of an unknown that they are of, so that they go with it: a model built again has new
-# ones. Only `validity_report()` finds which belong to its `Opti`, by one walk through the graph: a walk for each
-# declaration would make chained builds, such as of a trajectory, take a time quadratic in their steps. The values
-# refer to nothing that refers to their key (see `_declare_confidence()`).
-_records: "weakref.WeakKeyDictionary[Node, dict[tuple, _Domain | _Confidence]]" = (
-    weakref.WeakKeyDictionary()
-)
+# The declarations, as little as each needs: a weak reference to the node of the unknown that it is of, so that it goes
+# with it, the numbers that the model was given, and where the model was called (its caller's module, file and line,
+# from one frame at a fixed depth). All else, such as which `Opti` it belongs to, `validity_report()` finds, by one
+# walk through the problem's graph. Dead ones are dropped whenever the list has doubled.
+# Ranges: (reference, model, input, number or None, lower, upper, source, module, file, line)
+_domains: list[tuple] = []
+# NeuralFoil: (references to its CL, CD and CM, confidence, airfoil, name of `Airfoil`, operating point, module, file, line)
+_confidences: list[tuple] = []
+_sizes_to_prune_at = [1, 1]
 
 # The name of the airfoil that `Airfoil.get_aero_from_neuralfoil()` analyzes now, whose normalized form has none
 _airfoil_name: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -56,19 +60,11 @@ _airfoil_name: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
-def _user_line() -> tuple[str, int]:
-    """
-    Return the line that called the model which declares something: the first line outside of AeroSandbox's own modules
-    from the model's caller on. (A frame and its line number are all it takes, so this costs next to nothing.)
-    """
-    frame = sys._getframe(2)  # The model
-    if frame.f_back is not None:
-        frame = frame.f_back
-    while frame.f_back is not None and _is_own_module(
-        frame.f_globals.get("__name__", "")
-    ):
-        frame = frame.f_back
-    return frame.f_code.co_filename, frame.f_lineno
+def _prune(records: list, i: int, is_alive: Callable[[tuple], bool]) -> None:
+    """Drop the declarations whose arrays are gone, once the list has doubled since the last time: O(1) per declaration."""
+    if len(records) >= _sizes_to_prune_at[i]:
+        records[:] = filter(is_alive, records)
+        _sizes_to_prune_at[i] = 2 * len(records) + 1
 
 
 def _called_by_user() -> bool:
@@ -85,7 +81,7 @@ def declare_domain(
     Declare the domain that a model was made for: the range of each of its inputs, as its source gives it.
 
     Call it in the model, with the model's inputs. With numbers, this does nothing. With the variables or parameters of an
-    `Opti`, the problem keeps the declaration, with the line of your code that called the model, and after a solve,
+    `Opti`, the problem keeps the declaration, with the line that called the model, and after a solve,
     `OptiSol.validity_report()` says how far outside of these ranges the solution uses the model. This changes no result,
     and adds nothing to what the solver sees.
 
@@ -123,13 +119,15 @@ def declare_domain(
                 f"The range of {name!r} of {model!r} is from {lower} to {upper}, but it must be from a finite number to a "
                 "larger one."
             )
-    location = _user_line()
-    first = x.node  # The first unknown, which also keeps the numbers
+    caller = sys._getframe(2)  # (This function, the model, its caller)
+    where = caller.f_globals.get("__name__"), caller.f_code.co_filename, caller.f_lineno
+    first = weakref.ref(x.node)  # The first unknown, which also keeps the numbers
     for name, (x, lower, upper) in inputs.items():
-        is_unknown = type(x) is Unsolved
-        _records.setdefault(x.node if is_unknown else first, {})[(model, name, location)] = _Domain(
-            model, name, None if is_unknown else x, float(lower), float(upper), source, location
-        )
+        if type(x) is Unsolved:
+            _domains.append((weakref.ref(x.node), model, name, None, lower, upper, source, *where))
+        else:
+            _domains.append((first, model, name, x, lower, upper, source, *where))
+    _prune(_domains, 0, _domain_is_alive)
 
 
 def _declare_confidence(
@@ -144,14 +142,21 @@ def _declare_confidence(
     """
     if type(confidence) is not Unsolved:
         return
-    names = getattr(airfoil, "_names", None)
-    if names is None:
-        names = _airfoil_name.get() or airfoil.name
-    location = _user_line()
-    record = _Confidence(confidence, names, operating_point, location)
-    for x in results:
-        if type(x) is Unsolved:
-            _records.setdefault(x.node, {})[("NeuralFoil", location)] = record
+    caller = sys._getframe(4)  # (This, `KulfanAirfoil.get_aero_from_neuralfoil()`, its two decorators, its caller)
+    references = tuple(weakref.ref(x.node) for x in results if type(x) is Unsolved)
+    _confidences.append(
+        (references, confidence, airfoil, _airfoil_name.get(), operating_point,
+         caller.f_globals.get("__name__"), caller.f_code.co_filename, caller.f_lineno)  # fmt: skip
+    )
+    _prune(_confidences, 1, _confidence_is_alive)
+
+
+def _domain_is_alive(record: tuple) -> bool:
+    return record[0]() is not None
+
+
+def _confidence_is_alive(record: tuple) -> bool:
+    return any(reference() is not None for reference in record[0])
 
 
 # What evaluating at a point raises for an array that has no value there, such as of a variable declared after the solve
@@ -159,7 +164,12 @@ _ERRORS = (RuntimeError, NotImplementedError, ValueError, TypeError)
 
 
 def _where(location: tuple[str, int]) -> str:
-    return f"{Path(location[0]).name}:{location[1]}"
+    return f"{Path(location[0]).name}:{location[1]}" if location[0] else ""
+
+
+def _place(row: dict) -> str:
+    """Where a row comes from: the line that called the model, or the constraint (or objective) that its input feeds."""
+    return row["location"] if row["via"] is None else " ".join(filter(None, ["via", row["via"], row["location"]]))
 
 
 def _percent(x: float) -> str:
@@ -167,28 +177,45 @@ def _percent(x: float) -> str:
 
 
 def _of_problem(sol: OptiSol) -> list[tuple[Node, _Domain | _Confidence]]:
-    """The declarations that depend on the variables or parameters of the problem of `sol`, found by one walk."""
-    inputs = {i.symbol.node for i in (*sol.opti._variables, *sol.opti._parameters)}
-    reaches: dict[Node, bool] = {}  # Whether a node depends on one of these
-    found, seen = [], set()
-    for key, records in list(_records.items()):
-        stack = [(key, False)]
-        while stack:  # Depth first, each node once: after its inputs
-            node, inputs_done = stack.pop()
-            if node in reaches:
-                continue
-            if node in inputs:
-                reaches[node] = True
-            elif inputs_done:
-                reaches[node] = any(reaches.get(i, False) for i in node.inputs)
-            else:
-                stack.append((node, True))
-                stack.extend((i, False) for i in node.inputs if i not in reaches)
-        if reaches[key]:
-            for record in records.values():
-                if id(record) not in seen:  # NeuralFoil's are kept by several nodes
-                    seen.add(id(record))
-                    found.append((key, record))
+    """
+    The declarations of models whose results the constraints or the objective of `sol`'s problem use, found by one walk
+    from these, which also gives each the first of them that it feeds. A model called from your code is located by your
+    line; one called inside AeroSandbox (as NeuralFoil by `AeroBuildup`), by the constraint or objective it feeds.
+    """
+    opti = sol.opti
+    roots = [c.g for c in opti._constraints] + [opti._objective]
+    feeds: dict[Node, int] = {}  # The first root that uses each node
+    for k, root in enumerate(roots):
+        stack = [root.node] if type(root) is Unsolved else []
+        while stack:
+            node = stack.pop()
+            if node not in feeds:
+                feeds[node] = k
+                stack.extend(node.inputs)
+
+    def locate(node: Node, module: str | None, filename: str, line: int) -> tuple[tuple[str, int], str | None]:
+        if not _is_own_module(module or ""):
+            return (filename, line), None
+        k = feeds[node]
+        if k == len(opti._constraints):
+            return ("", 0), "the objective"
+        description, location = opti._describe_constraint(opti._constraints[k])
+        file, _, number = location.rpartition(":")
+        return (file, int(number) if number.isdigit() else 0), f"`{description}`"
+
+    found: list[tuple[Node, _Domain | _Confidence]] = []
+    for reference, model, name, x, lower, upper, source, *where in list(_domains):
+        node = reference()
+        if node is not None and node in feeds:
+            location, via = locate(node, *where)
+            found.append((node, _Domain(model, name, x, float(lower), float(upper), source, location, via)))
+    for references, confidence, airfoil, airfoil_name, operating_point, *where in list(_confidences):
+        node = next((n for n in (ref() for ref in references) if n is not None and n in feeds), None)
+        if node is not None:
+            names = getattr(airfoil, "_names", None)
+            names = (airfoil_name or airfoil.name) if names is None else names
+            location, via = locate(node, *where)
+            found.append((node, _Confidence(confidence, names, operating_point, location, via)))
     return found
 
 
@@ -242,15 +269,16 @@ def validity_report(sol: OptiSol) -> _Report:
             "distance": float(flat[i]),
             "source": r.source,
             "location": _where(r.location),
+            "via": r.via,
         }
         # One row for each input of a model and line of code, such as of a loop: the worst
-        key = (r.model, r.name, row["location"])
+        key = (r.model, r.name, row["location"], row["via"])
         if key not in rows or not _ranks_below(row, rows[key]):
             rows[key] = row
     ranked = sorted(rows.values(), key=_badness, reverse=True)
 
     ### NeuralFoil's confidence, at the lowest element of each call
-    lows: dict[str, dict[str, Any]] = {}
+    lows: dict[tuple, dict[str, Any]] = {}
     arrays = [[r.confidence, *r.operating_point.values()] for r in confidences]
     for r, values in zip(confidences, values_of(arrays)):
         if values is None:
@@ -274,8 +302,9 @@ def validity_report(sol: OptiSol) -> _Report:
                 for name, v in zip(r.operating_point, point_values)
             },
             "location": _where(r.location),
+            "via": r.via,
         }
-        key = row["location"]
+        key = (row["location"], row["via"])
         if key not in lows or not row["confidence"] >= lows[key]["confidence"]:
             lows[key] = row
     lowest = sorted(
@@ -301,7 +330,7 @@ def validity_report(sol: OptiSol) -> _Report:
             f"{row['input']} = {row['value']:.4g}",
             how,
             f"range {row['lower']:.4g} to {row['upper']:.4g}",
-            row["location"],
+            _place(row),
         )
 
     outside = [row for row in ranked if not row["distance"] <= 0]
@@ -324,7 +353,7 @@ def validity_report(sol: OptiSol) -> _Report:
                     f"  {row['confidence']:.3f}",
                     row["airfoil"],
                     f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}, Mach {row['mach']:.3g}",
-                    row["location"],
+                    _place(row),
                 )
             )
         lines += [*_format_table(table, "<<<<"), *_more(lowest, max_rows), ""]

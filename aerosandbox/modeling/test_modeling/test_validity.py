@@ -49,11 +49,12 @@ def test_ranking_and_merging():
     duration = opti.variable(init_guess=[10.0, 1e5, 100.0])  # The second is 67% of the range above 60000 s
     altitude = opti.variable(init_guess=79e3)  # Inside, 1.2% of the range from the upper end
     span = opti.variable(init_guess=2.0)  # 8.5% below 3 m
-    # Models whose results the problem would use: declarations go with the arrays that they are of
+    # Models whose results the problem uses
     # (One line, called twice: one row, the worst)
     results = [power_human(duration=duration + k) for k in (0.0, 1.0)]  # ty: ignore[invalid-argument-type]
     results.append(asb.Atmosphere(altitude=altitude).density())
     results.append(mass_wing_spar(span=span, mass_supported=np.sqrt(span - 10)))  # NaN
+    opti.minimize(sum(np.sum(r) for r in results))  # The report lists the models whose results the problem uses
     report = opti.initial().validity_report()  # At the initial guess, with no solve
 
     rows = [(r["model"], r["input"]) for r in report["domains"]]
@@ -87,13 +88,13 @@ def test_interpolators_declare_the_box_of_their_data():
     model = asb.InterpolatedModel(x_data, x_data**2, fill_value=None)
     opti = asb.Opti()
     x = opti.variable(init_guess=3.0)
-    model(x)
+    opti.minimize(model(x))  # The report lists the models whose results the problem uses
     [row] = opti.initial().validity_report()["domains"]
     assert (row["model"], row["lower"], row["upper"]) == ("InterpolatedModel", 0, 2)
     assert row["distance"] == pytest.approx(0.5)
 
     fit = _fit()
-    fit({"a": x, "b": 0.5})
+    opti.subject_to(fit({"a": x, "b": 0.5}) <= 10)
     rows = opti.initial().validity_report()["domains"]
     assert [(r["model"], r["input"]) for r in rows[:2]] == [
         ("FittedModel", "a"),
@@ -142,6 +143,7 @@ def test_neuralfoil_confidence():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=[2.0, 25.0])
     aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5, mach=0.1)
+    opti.minimize(np.sum(aero["CD"]))  # The report lists the models whose results the problem uses
     [row] = opti.initial().validity_report()["neuralfoil"]
     expected = airfoil.get_aero_from_neuralfoil(alpha_deg=onp.array([2.0, 25.0]), Re=2e5, mach=0.1)
     i = int(onp.argmin(expected["analysis_confidence"]))
@@ -153,6 +155,7 @@ def test_neuralfoil_confidence():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=3.0)
     aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5)
+    opti.minimize(aero["CD"])
     assert opti.initial().validity_report()["neuralfoil"][0]["airfoil"] == "naca2412"
 
     # In AeroBuildup, with the name of the airfoil of each strip
@@ -167,8 +170,10 @@ def test_neuralfoil_confidence():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=4.0)
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()
+    opti.minimize(aero["D"])
     rows = opti.initial().validity_report()["neuralfoil"]
     assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
+    assert rows[0]["via"] == "the objective"  # NeuralFoil runs inside AeroBuildup: named by what it feeds
     assert 0 < rows[0]["confidence"] < 1
 
 
