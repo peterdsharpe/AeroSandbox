@@ -32,11 +32,11 @@ This table collects the validation of AeroSandbox: comparisons with measurements
 | Airfoil: lift and drag before the stall | XFoil | 0.005 in the lift coefficient, 1.6% in drag (`"medium"` [network](neuralfoil.qmd)) |
 | Airfoil: maximum lift coefficient | wind tunnel, 55 NACA airfoils | 20% (RMS), mostly too high; 4.5% with [`"datcom"`](../guides/high-lift-and-post-stall.qmd) |
 | Wing: slope of the lift | [wind tunnel, one swept wing](wind-tunnel-comparison.qmd) | within 2% |
-| Wing: drag before the stall | the same wing | 10 to 18% too low (`AeroBuildup`) |
-| Wing at Mach 0.84 | [three RANS codes, ONERA M6](../guides/transonic-airfoils.qmd#a-whole-wing) | 28% too little lift at the same angle, 20 to 30% too little drag at the same lift (`AeroBuildup`) |
+| Wing: drag before the stall | the same wing | 11 to 19% too low (`AeroBuildup`) |
+| Wing at Mach 0.84 | [three RANS codes, ONERA M6](../guides/transonic-airfoils.qmd#a-whole-wing) | 31% too little lift at the same angle, 22 to 30% too little drag at the same lift (`AeroBuildup`) |
 | Maximum lift with flaps | [four light airplanes at full scale](../guides/high-lift-and-post-stall.qmd) | 13% (RMS) |
-| Static margin, without fuselages | [AVL, 36 airplanes](../guides/stability-derivatives.qmd#good-to-know) | 2% of the chord (median), 9% (largest) |
-| Yaw stability `Cnb`, with a fuselage | [measurements of four airplanes](../guides/stability-derivatives.qmd#good-to-know) | 38 to 73% too low |
+| Static margin, without fuselages | [AVL, 36 airplanes](../guides/stability-derivatives.qmd#good-to-know) | 3% of the chord (median), 10% (largest) |
+| Yaw stability `Cnb`, with a fuselage | [measurements of four airplanes](../guides/stability-derivatives.qmd#good-to-know) | 53% too low to 28% too high |
 | **Drag of a whole airplane** | **nothing** | **not known, see below** |
 | Empty mass | [four airliners, and a light airplane](../guides/weights-and-mass-properties.qmd) | 22% too low to 13% too high |
 | Propeller: thrust and power | [wind tunnel, up to 77 propellers](../guides/propellers-and-motors.qmd) | 4 to 20% (median), better if you know the blade |
@@ -225,7 +225,7 @@ _common.card(top, (11, 1.75, "vortex lattice", "C1"), (19, 0.95, "AeroBuildup", 
 ## Good to know
 
 - **Propellers and jets** are in none of the methods.
-- **A fuselage changes the flow over the wing.** Only AVL includes this, but don't trust it where a wing runs through the fuselage ([why](../guides/avl.qmd)). `asb.AeroBuildup` includes one such effect: a fuselage acts as an end plate for a fin that stands on it.
+- **A fuselage changes the flow over the wing.** Only AVL includes this, but don't trust it where a wing runs through the fuselage ([why](../guides/avl.qmd)). `asb.AeroBuildup` includes two such effects: a fuselage acts as an end plate for a fin that stands on it, and in sideslip, the flow around the fuselage changes the flow at the wings.
 - **Short, wide wings:** at small angles, `asb.LiftingLine` gives up to 15% more lift than the vortex lattice for an unswept wing with an aspect ratio of 4, and up to 30% more at 2.
 - **Friction in a vortex lattice:** set `include_profile_drag=True` to add the drag of the airfoils.
 - **Geometry for `asb.AeroBuildup`:** draw wings through the fuselage to the middle of the airplane. Give a wing a few sections if it has twist, taper, or flaps on a part of its span.

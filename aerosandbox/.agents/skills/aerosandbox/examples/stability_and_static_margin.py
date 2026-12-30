@@ -8,8 +8,9 @@ not included. The neutral point moves with the angle of attack and the speed, so
 script also looks for its most forward position, which sets the limit for the center of
 gravity. Expect the static margin to be right within a few percent of the chord.
 For small airplanes, with a tail at a Reynolds number around 100,000 or below, it can be
-wrong by 10%: see the check at the end. The yaw stability (Cnb) usually comes out too
-low, because the wing and the fuselage affect each other in ways that are not modeled.
+wrong by 10%: see the check at the end. The yaw stability (Cnb) can be far off, mostly
+too low, because the wing and the fuselage affect each other in ways that are modeled
+only in part.
 """
 
 import aerosandbox as asb

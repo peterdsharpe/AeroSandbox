@@ -61,7 +61,17 @@ If your script needs more packages, add them, as in `--with pandas`. Without uv,
 | A different number of constraints, or a different objective at the start | The problem has changed: see [the next section](#sec-v5-silent). One difference is harmless: version 5 also counts constraints without a variable in them, such as `0 * x <= 1`. |
 | Only the objective at the end differs | If a matrix or vector starts with equal elements, the problem can still have changed: see [the next section](#sec-v5-silent). Otherwise, it probably has several local optima. Compare them with [`opti.solve_multistart()`](design-sweeps.qmd#sec-solvers-multistart). |
 
-If your script doesn't optimize anything, only its printed results count. They change in few cases, which are in the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md).
+If your script doesn't optimize anything, only its printed results count. They change in few cases, which are in the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md), but every result of [`AeroBuildup`](#sec-v5-aerobuildup) changes.
+
+## A new model in `AeroBuildup` {#sec-v5-aerobuildup}
+
+`AeroBuildup` now sets the load along the span of each wing by a lifting line, with each airfoil's own lift slope, and takes the induced drag from the wake of that load. So all of its results change. Twist and the shape of the chords now change the induced drag, as in a vortex lattice. Three changes matter most:
+
+- **Neutral points move,** mostly forward: by 1.3% to 1.9% of the chord on the airplanes of our examples. Check the static margin of your design again. A design that was just stable may now be unstable at the initial guess of an optimization; then the damping ratio of its short period is NaN, and the solver stops at once.
+- **It takes longer:** about 1.4 times as long as version 4.5 for one run of a glider, and 0.8 to 1.5 times as long per iteration of an optimization in our tests; 3 times for a large design with several surfaces near each other.
+- **Under `jax.jit()`,** it raises a `ValueError`, since the traced geometry has no values: it can't tell which wings join. Compile `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design. Eager JAX, `jax.grad()` and `jax.vmap()` need nothing.
+
+For C-wings and box wings, draw one `Wing`, not one per part: [the known limitations](aerobuildup.qmd#sec-aerobuildup-limitations) say why.
 
 ## Changes without an error {#sec-v5-silent}
 
@@ -231,6 +241,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
 | `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
+| `can't decide ... JAX traces the arrays without values, as in jax.jit()` | `AeroBuildup` decides at the values of the geometry which wings join or pair, and `jax.jit()` traces them without values. | `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial_from_sol(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |

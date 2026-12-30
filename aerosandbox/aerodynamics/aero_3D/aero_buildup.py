@@ -609,7 +609,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       elevons on the inner half of the span change `Cm` 26% more than in AVL. To trim flying wings, use
       `VortexLatticeMethod(include_profile_drag=True)`.
     - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
-      53% too low to 27% too high.
+      53% too low to 28% too high.
     - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
       far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
       Check them with `LiftingLine`.
@@ -617,9 +617,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
       gap of 10% to 40% of the chord, the neutral point comes out 12% to 20% of the chord too far forward; draw each
       side as its own `Wing`.
-    - A wing that folds back almost onto itself loses lift if drawn as one `Wing`: a diamond whose two parts meet at 14
-      degrees gets 10% too little, and at 4 degrees, 61%. Draw each part as its own `Wing`. C-wings, box wings and
-      rings are within 5% of a vortex lattice.
+    - A wing that folds back almost onto itself loses lift: a diamond whose two parts meet at 4 to 14 degrees gets 5% to
+      10% too little, drawn as one `Wing` or as two. C-wings, box wings and rings drawn as one `Wing` are within 5% of a
+      vortex lattice.
     - Surfaces within a few percent of a chord of each other (two fins side by side, a fin whose root lifts off a tail)
       act as one plate when they touch, and as separate surfaces coupled by their wakes beyond about 2% of a chord. In
       between, the results change steeply: a fin whose root lifts from 1.2% to 1.8% of the tail's chord off the tail
@@ -638,6 +638,35 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       `reference` of one design.
 
     `VortexLatticeMethod`, `LiftingLine` and `AVL` solve for the distribution of lift.
+
+    Notes
+    -----
+    Known faults (the guide "AeroBuildup", section "Known limitations"):
+
+    - A C-wing drawn as three `Wing`s has a pole over a range of heights of its upper part (CD about 1e8). Draw it as
+      one `Wing`.
+    - A C-wing or a box wing drawn as three `Wing`s differs from one drawn as one `Wing` (a box's `Cl` -0.0026 against
+      -0.0101). Draw it as one `Wing`.
+    - A winglet on a wing that starts on a fuselage's side differs by 0.45% in CD drawn as a part of the wing or as its
+      own `Wing`; a notched V-tail by 2.7%, drawn with a cross-section added at the notch or without.
+    - Two exactly vertical fins whose roots are within 0.8% of a chord of each other have one wrong value at exactly 0
+      degrees of splay (CY and `Cl` 7% off, `Cn` of the other sign). An accepted exception to smoothness.
+    - A biplane at exactly zero gap has a kink, as thin plates have: CL rises by 0.19% per 0.1% of a chord of gap,
+      either way. An accepted exception to smoothness.
+    - A fin on a tail drawn as two halves is off within 2% of its chord of the joint (`Cn` up to 10%) and just beyond
+      the tip (`Cl` 2.7%). Draw the tail as one symmetric `Wing`.
+    - Two halves with a gap at the root have a bump in `Cm` as the gap closes, 1.27 times the change of `Cm` between
+      the ends of a scan of the gap.
+    - Where a fin lifts off its tail, or a winglet moves off a tip, CD has smooth bumps (up to 0.8% of CD), unchecked.
+    - Close fins on a tail stop sharing a vertex between 2% and 4% of a chord apart: twin fins' CL up to 0.8% further
+      from a vortex lattice's.
+    - A tandem whose rear root is off the plane of symmetry gets 5% to 8% less CL at a gap of 2% of a chord than at
+      10% and beyond, unchecked against a vortex lattice.
+    - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
+      line puts it behind.
+    - Choices held in an optimization are exact within their margins, with a warning after a solve that ends beyond
+      them, but can be far off between the initial guess and the solution. Under `jax.jit(np.hold_at(...))`, nothing
+      warns beyond them: one case just beyond was 1.8e-8 off, and further beyond, a held choice can be far off.
 
     Examples
     --------

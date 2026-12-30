@@ -2557,6 +2557,88 @@ def test_tandem_whose_tips_line_up(z, y_root):
         assert onp.max(onp.abs(fit - values[:, k])) < 0.02 * onp.ptp(values[:, k]), key
 
 
+def _folded(points, split):
+    """A wing of chord 1 through `points` (half span 4), as one symmetric Wing, or as one per part (`split`)."""
+    af = asb.Airfoil("naca0010")
+    parts = list(zip(points[:-1], points[1:])) if split else [points]
+    wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=list(q), chord=1, airfoil=af) for q in part]) for part in parts]
+    airplane = asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
+    return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)).run()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault: a C-wing of three Wings has a pole (the coupling of its groups has a loop gain up to 1.65 over "
+    "heights of 0.05 to 0.45 of its upper part; CD 2.2 at 0.461). Drawn as one Wing, it has none (the guide AeroBuildup, "
+    "'Known limitations')",
+)
+def test_c_wing_of_three_wings_has_no_pole():
+    """
+    A C-wing (chord 1, half span 4) whose upper part, at a height h, folds inward to y = 2, drawn as three symmetric
+    Wings: over the heights near the end of its pole, CD stays within 10% of the same C-wing drawn as one Wing (0.0134 to
+    0.0136 there), as it is at h = 0.3.
+    """
+    for h in (0.44, 0.45, 0.455, 0.46, 0.465, 0.47):
+        points = [[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]]
+        assert float(_folded(points, split=True)["CD"]) == pytest.approx(float(_folded(points, split=False)["CD"]), rel=0.1), h
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault: a box or a C-wing drawn as three Wings differs from the same one drawn as one Wing (the box at a "
+    "height of 2: Cl -0.0026 against -0.0101; the C-wing folded by 1: Cm 0.0056 against 0.0025). Draw it as one Wing "
+    "(the guide AeroBuildup, 'Known limitations')",
+)
+@pytest.mark.parametrize(
+    "points",
+    [
+        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]],
+        [[0, 0, 0], [0, 4, 0], [0, 4, 2], [0, 0, 2]],
+        [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 3, 1]],
+    ],
+    ids=["box 1", "box 2", "C-wing folded by 1"],
+)
+def test_box_and_c_wing_of_three_wings_are_the_drawing_of_one(points):
+    """
+    A box and a C-wing (chord 1, half span 4) drawn as three symmetric Wings, one per part, and as one: the same surface,
+    so the same results, as for the diamond (`test_diamond_of_two_wings_is_the_diamond_of_one`).
+    """
+    one, parts = _folded(points, split=False), _folded(points, split=True)
+    for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert float(parts[k]) == pytest.approx(float(one[k]), rel=0.02, abs=2e-4), k
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault: the rear root of a tandem rooted off the plane of symmetry lies on the front wing's line in the "
+    "y-z plane, so the wake takes it as a T on the front wing: at a gap of 0.02 chords, CL 5.7% below that of the rear "
+    "root on the plane and Cm 19% (beyond the gap of 0.1, 0.4 to 0.6% and 1.5% at most; int37 section 2)",
+)
+def test_tandem_rooted_off_the_plane_is_the_tandem_rooted_on_it():
+    """
+    The tandem of `test_tandem_whose_tips_line_up` (chord 1, semispan 4, in one plane), its rear wing rooted on the plane
+    of symmetry and 5% of a chord off it, which a symmetric Wing bridges: at gaps from 0.02 to 0.16 chords, CL within
+    1.5% and Cm within 3% of each other, as beyond a gap of 0.1, where the two differ by 0.6% in CL at most.
+    """
+    af = asb.Airfoil("naca0010")
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+
+    def run(gap, y_root):
+        wings = [
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[x, y, 0], chord=1, airfoil=af) for y in (y0, 4)])
+            for x, y0 in ((0, 0.0), (1 + gap, y_root))
+        ]
+        return asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8), op_point).run()
+
+    for gap in (0.02, 0.04, 0.06, 0.08, 0.1, 0.16):
+        on, off = run(gap, 0.0), run(gap, 0.05)
+        assert float(off["CL"]) == pytest.approx(float(on["CL"]), rel=0.015), gap
+        assert float(off["Cm"]) == pytest.approx(float(on["Cm"]), rel=0.03), gap
+
+
 def test_dihedral_in_optimization():
     """Finds the V-tail with the smallest area that has a given lift slope and side force slope."""
     opti = asb.Opti()
@@ -4851,6 +4933,35 @@ def test_fins_side_by_side_through_the_edge_of_their_junction():
     D = [float(asb.AeroBuildup(_side_by_side_fins(0.0096 + 5e-5 * k), op).run()["D"]) for k in range(13)]  # Steps of 1e-4 c
     assert all(d == d for d in D)
     assert max(abs(b - a) for a, b in zip(D, D[1:])) < 0.01 * D[0]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Known fault, an accepted exception (Peter, 2026-12-30): two exactly vertical fins whose roots are within 0.8% "
+    "of a chord of each other don't pair at exactly 0 degrees of splay, where `Wing._span_sign()` breaks a tie (rootgap32 "
+    "section 1): CY and Cl 7% off, Cn -0.0025 against +2.2e-5 at 1e-9 degrees, whose limits from both sides agree",
+)
+def test_fins_side_by_side_at_exactly_zero_splay():
+    """
+    Two fins (chord 0.5, height 1) whose roots are 0.8% of a chord apart, splayed by 0 and by 1e-9 degrees either way:
+    the same results, as for fins 4% of a chord apart.
+    """
+    af = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=40, alpha_deg=4, beta_deg=3)
+
+    def run(splay_deg):
+        t = np.tan(np.radians(splay_deg))
+        fins = [
+            asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, s * 0.002, 0], chord=0.5, airfoil=af), asb.WingXSec(xyz_le=[0, s * (0.002 + t), 1], chord=0.5, airfoil=af)])
+            for s in (1, -1)
+        ]
+        return asb.AeroBuildup(asb.Airplane(wings=fins, xyz_ref=[0.125, 0, 0], s_ref=1, c_ref=0.5, b_ref=1), op).run()
+
+    exact, (right, left) = run(0.0), (run(1e-9), run(-1e-9))
+    for k in ("CY", "Cl", "Cn"):
+        assert float(right[k]) == pytest.approx(float(left[k]), rel=1e-6, abs=1e-9), k
+        assert float(exact[k]) == pytest.approx(float(right[k]), rel=1e-6, abs=1e-9), k
 
 
 def test_staggered_close_sheets_against_a_converged_vortex_lattice():
