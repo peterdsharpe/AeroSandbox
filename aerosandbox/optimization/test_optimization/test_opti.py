@@ -1333,11 +1333,12 @@ def test_smf_solver(monkeypatch):
 
 @pytest.fixture
 def new_solvers(monkeypatch):
-    """The names of the solvers that CasADi set up, one entry for each time."""
+    """The names of the solvers that CasADi set up for problems, one entry for each time."""
     names, solver = [], cas.nlpsol
 
     def count(name, *args):
-        names.append(name)
+        if name != "smf_trial":  # Once per process, for the first problem
+            names.append(name)
         return solver(name, *args)
 
     monkeypatch.setattr(cas, "nlpsol", count)
