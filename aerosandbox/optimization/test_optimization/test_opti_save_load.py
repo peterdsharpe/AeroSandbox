@@ -306,7 +306,7 @@ def test_records(tmp_path):
     assert stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
     assert stats["iterations"].tolist() == [sol.stats()["iter_count"] for sol in sols]
     assert stats["best_iteration"].isna().all()
-    assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] > 0).all()
+    assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] >= 0).all()  # Windows counts it in 15.6 ms steps
     assert stats["wall_time"].tolist() == [sol.stats()["wall_time"] for sol in sols]
     assert stats["objective"].tolist() == pytest.approx([1, 4], rel=1e-7)
     assert (stats["violation"] < 1e-7).all()

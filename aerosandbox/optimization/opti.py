@@ -3066,7 +3066,10 @@ class Opti:
         >>> sols[0](x)  # -2.03, the best optimum
         >>> sols[1](x)  # 1.97, another local optimum
         >>> print(sols)  # Each start, and how many reached each optimum
-        >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]], processes=8)  # Starts of your own, too
+        >>> sols = opti.solve_multistart(starts=[{x: -3}, sols[1]])  # Starts of your own, too
+
+        On Linux, `processes=8` runs them in 8 processes. Where new processes start anew (macOS, Windows), it also needs
+        `build=`, a function of a module that builds the problem.
         """
         from scipy.stats import qmc
 
