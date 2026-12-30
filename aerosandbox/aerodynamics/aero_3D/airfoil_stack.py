@@ -65,8 +65,10 @@ def _get_airfoil_between(
     ) and not _has_own_aerodynamics(airfoil):
         warnings.warn(
             "The `get_aero_from_neuralfoil()` that you wrote for an airfoil is ignored between two "
-            "cross-sections with different airfoils, since the blend of the two does not have it. Use "
-            "the same airfoil object, or a subclass of `Airfoil`, for both.",
+            "cross-sections with different airfoils, since the blend of the two does not have it, even "
+            "if both are of the same subclass of `Airfoil`. To set the transition everywhere, give "
+            "`n_crit`, `xtr_upper` and `xtr_lower` to the analysis. If the section has only one "
+            "airfoil, use the same airfoil object for both.",
             stacklevel=3,
         )
     return airfoil
