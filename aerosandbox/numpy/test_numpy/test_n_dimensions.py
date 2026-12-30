@@ -320,6 +320,14 @@ def test_errors_say_what_to_write():
     with pytest.raises(TypeError, match=r"x = np.where\(x > 1, 0, x\)"):
         x[x > 0] = 0
 
+    # Python's chained comparison needs `bool(0 <= y)`
+    opti = asb.Opti()
+    y = opti.variable(init_guess=0.5)
+    with pytest.raises(TypeError, match=r"write `opti.bounded\(0, x, 1\)`, or give the variable `lower_bound=` and"):
+        opti.subject_to(0 <= y <= 1)
+    with pytest.raises(TypeError, match=r"use `sol\(x\)`\.$"):  # Without that advice, if no comparison
+        bool(y + 1)
+
 
 def test_whole_axes_need_no_lists_of_numbers():
     """Lists would need as much memory as the arrays, again in each derivative."""
