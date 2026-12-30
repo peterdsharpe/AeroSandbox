@@ -110,7 +110,7 @@ requires-dist = [
     { name = "seaborn", specifier = ">=0.12.2" },
     { name = "shapely", marker = "extra == 'cad'", specifier = ">=2.1" },
     { name = "shapely", marker = "extra == 'test'", specifier = ">=2.1.2" },
-    { name = "smf-solver", marker = "platform_machine == 'arm64' and platform_release >= '23' and sys_platform == 'darwin' and extra == 'smf' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra == 'smf' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'smf'", specifier = "==0.3.5" },
+    { name = "smf-solver", marker = "platform_machine == 'arm64' and platform_release >= '23' and sys_platform == 'darwin' and extra == 'smf' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra == 'smf' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'smf'", specifier = "==0.3.6" },
     { name = "tqdm", specifier = ">=4.60.0" },
     { name = "trimesh", marker = "extra == 'cad'", specifier = ">=4.4.1" },
 ]
@@ -3036,13 +3036,13 @@ wheels = [
 
 [[package]]
 name = "smf-solver"
-version = "0.3.5"
+version = "0.3.6"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/6b/47df80b2ec51afd57b7d5b93b43ac7523d5da8d64ccf8969663b017c9f26/smf_solver-0.3.5-py3-none-macosx_14_0_arm64.whl", hash = "sha256:2a7f0f173910c7e75d803b4efb74c99df4247c16ba00d7eb076564a39d3be17c", size = 4460532, upload-time = "2026-12-26T11:18:36.541Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/d2/34a1113e48c27d6edcbb086de320d9af135272feb81f00fb001885cb658a/smf_solver-0.3.5-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b10578417af74576de52d321ebfe7511ba8e29a90ac8b8dc9a42a727983443a9", size = 8730985, upload-time = "2026-12-26T11:18:38.794Z" },
-    { url = "https://files.pythonhosted.org/packages/a7/1d/7c25d02fd3f1d184ad3ceb0b47050f8008dcdfcf7dc17b42f6f29f678089/smf_solver-0.3.5-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:869d613217a2a1edabf74f0adeffc8cec8bfaad0047ed7b5ec5bfaddeb57e68a", size = 17747618, upload-time = "2026-12-26T11:18:41.233Z" },
-    { url = "https://files.pythonhosted.org/packages/bd/ff/fa54e35585014c3294b364f1965830623d8b41557a288dbbefa9b4e25ba6/smf_solver-0.3.5-py3-none-win_amd64.whl", hash = "sha256:fd1c40208260561b32d2fdc4a45a1ca9a718c56b57a57e279f385d6cbfeee659", size = 10302144, upload-time = "2026-12-26T11:18:43.881Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/31/549fec9e9198c62680896cb4cc85cee4a1bf3c94e8300f54069dc8b0e1b0/smf_solver-0.3.6-py3-none-macosx_14_0_arm64.whl", hash = "sha256:c2adcc6adeadf387cafe24778941eeb0a3edab0a5ca2ed8dc0ab1a5a9d60d395", size = 4706343, upload-time = "2026-12-30T09:14:37.871Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/0a/c6e6e58fb00d28ffcc2e0a78d97fdcc336980bb22eef2966de425eafaa6a/smf_solver-0.3.6-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a2414f3374b47b38c1043aa446c1e3b37947249c5da60cd26821788e597f0b9b", size = 9005420, upload-time = "2026-12-30T09:14:39.38Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/72/756d684b62dbc03fe2c23f54fc536b3615456923448cb1456c3a6c740532/smf_solver-0.3.6-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c1ed0a4134ab6406a07a8186bacae86bca9a5030bace0da80d3c3d3866ba6fa9", size = 18091162, upload-time = "2026-12-30T09:14:41.494Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/5d/484bf7dbce4dd3107f8136ffcbfea77d1d91acceb1c7bd9f40ae1f8f0cf8/smf_solver-0.3.6-py3-none-win_amd64.whl", hash = "sha256:98cf692ac884c837649a5bafae0544b684557195a95bc5c04a90aaf257c03c48", size = 10417183, upload-time = "2026-12-30T09:14:43.794Z" },
 ]
 
 [[package]]
