@@ -1533,6 +1533,8 @@ def _load_smf() -> dict:
     # saved no time.
     os.environ.setdefault("SMF_NUM_THREADS", "1")
     os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
+    # Its search for better pivots (0.3.6) solved 7 to 11 fewer of 4,432 perturbed starts of our tests and pages, in 1-2% more time.
+    os.environ.setdefault("SMF_PIVOT_SEARCH", "off")
     # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`. (Without an options
     # file `ipopt.opt` of the working directory, which the problems' own solves don't read either.)
     x = cas.MX.sym("x")
