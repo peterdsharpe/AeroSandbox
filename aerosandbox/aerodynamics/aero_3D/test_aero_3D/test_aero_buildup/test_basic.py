@@ -4980,6 +4980,34 @@ def test_plate_field_on_a_side_edges_line_off_the_chord_in_its_plane():
         assert slope_change(x, 1e-6) < 0.1 * slope_change(x, 1e-4), x  # (At a kink it stays, at a cusp it grows)
 
 
+def test_plate_field_of_far_apart_wings_is_exact(monkeypatch):
+    """
+    A wing and a V-tail five wing chords behind it (Feather's layout): the plate field between them is exact to rounding
+    (`trefftz_wake._plate_wash_far`, the Gauss rule of Birnbaum's load), so AeroBuildup's coefficients stay the same when
+    the near form's rule (`_END_NODES` Lorentzians in ln l) is refined from 8 to 32 nodes. With that rule for these pairs
+    too, it spanned the side edges' whole lines, and Cm moved by 3.5e-5 of itself (Feather's start: 1.7e-5).
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    af = asb.Airfoil("naca0010")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=af), asb.WingXSec(xyz_le=[0.02, 1.25, 0.05], chord=0.12, airfoil=af)])
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[1, 0, 0.05], chord=0.1, airfoil=af), asb.WingXSec(xyz_le=[1.04, 0.25, 0.23], chord=0.07, airfoil=af)])
+    airplane = asb.Airplane(wings=[wing, tail], xyz_ref=[0.06, 0, 0], s_ref=0.4, c_ref=0.2, b_ref=2.5)
+    op = asb.OperatingPoint(velocity=10, alpha_deg=3, beta_deg=2)
+
+    def coefficients():
+        aero = asb.AeroBuildup(airplane, op).run()
+        return onp.array([float(aero[k]) for k in ("CL", "CY", "Cl", "Cm", "Cn")])
+
+    coarse = coefficients()
+    monkeypatch.setattr(tw, "_END_NODES", 32)
+    assert coefficients() == pytest.approx(coarse, rel=1e-7, abs=1e-9)
+
+
 def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
     """
     An outer panel drawn as its own symmetric `Wing` beyond an inner wing's tip, in its plane, with a gap between both:

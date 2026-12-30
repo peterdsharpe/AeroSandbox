@@ -820,7 +820,7 @@ def _put_pairs(values: Array, place: onp.ndarray) -> Array:
     return np.reshape(np.concatenate([values, onp.zeros(1)])[place.ravel()], place.shape)
 
 
-def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> Array:
+def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray, form: str = "held") -> Array:
     """
     Mean over both sheets a -> b of ln of the distance between their points, in the y-z plane, for the pairs of sheets
     `rows` and `columns`: the mutual potential of two uniform sheets, C1 also where one crosses the other (the mean from a
@@ -833,7 +833,19 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     line where it lies behind a (u_c < 0) or behind the column's end (u_c < L2): that adds
     -pi |ei| (u_c^2 [u_c < 0] - (u_c - L2)^2 [u_c < L2]), which is C1 in u_c. On the line (h = 0, both signs), arg is
     pi, as the crossing test takes it to lie on the side h > 0. |z|^2 is floored at floor2 (sheets that share an end).
+
+    Pairs far apart take the series below alone (`form` "series"; "both" blends it with the closed form, as all pairs
+    did before): a structure, held (`_far_sheets`), where the series is all of the value.
     """
+    if form == "held":
+        far = _far_sheets(a, b, floor2, rows, columns)
+        if not onp.any(far):
+            return _mean_ln_between_sheets(a, b, floor2, rows, columns, "both")
+        if onp.all(far):
+            return _mean_ln_between_sheets(a, b, floor2, rows, columns, "series")
+        f, n = onp.flatnonzero(far), onp.flatnonzero(~far)
+        values = [_mean_ln_between_sheets(a, b, floor2, rows[f], columns[f], "series"), _mean_ln_between_sheets(a, b, floor2, rows[n], columns[n], "both")]
+        return np.concatenate(values)[onp.argsort(onp.concatenate([f, n]))]
     ey, ez = b[:, 1] - a[:, 1], b[:, 2] - a[:, 2]
     length = (ey**2 + ez**2 + floor2) ** 0.5
     ey, ez = ey / length, ez / length
@@ -844,6 +856,9 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     er, ei = ey[rows] * ey2 + ez[rows] * ez2, ez[rows] * ey2 - ey[rows] * ez2
     dr, di = L1 * er, L1 * ei  # The row's sheet, from its start to its end
     u1, h1 = u0 + dr, h0 + di
+    Zr, Zi = 0.5 * (u0 + u1 - L2), 0.5 * (h0 + h1)  # The vector between the sheets' middles (below)
+    if form == "series":
+        return _ln_series(Zr, Zi, Zr**2 + Zi**2, dr, di, L2, len(rows))
 
     # The antiderivative at the four corners at once: the row's sheet's end and start, against the column's start and end
     n = len(rows)
@@ -870,12 +885,43 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     # rho = (L1 + L2) / (2 |Z|) <= 0.1. It is taken in full up to rho = 0.05 and blended into the closed form by
     # rho = 0.1, by a C-infinity step in 1 / rho^2 (`_flat_step`). The powers are products: the series is a polynomial in
     # the sheets' vectors, smooth also where one has no length.
-    Zr, Zi = 0.5 * (u0 + u1 - L2), 0.5 * (h0 + h1)
     Z2, span2 = Zr**2 + Zi**2, (L1 + L2) ** 2
     q = Z2 / span2  # 1 / (2 rho)^2
     far = _flat_step((q - 0.25 / _FAR[1] ** 2) / (0.25 / _FAR[0] ** 2 - 0.25 / _FAR[1] ** 2))
     near = q <= 0.25 / _FAR[1] ** 2  # Where far is 0 with all its derivatives: finite stand-ins for the series' inputs
     Zr, Zi, Z2 = np.where(near, L1 + L2, Zr), np.where(near, 0.0, Zi), np.where(near, span2, Z2)
+    return far * _ln_series(Zr, Zi, Z2, dr, di, L2, n) + (1 - far) * exact
+
+
+def _far_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> onp.ndarray:
+    """
+    Of the pairs of sheets of `_mean_ln_between_sheets`, those that take its series alone: a structure, held
+    (`np._dispatch.hold()`), where the blend is all series, rho = (L1 + L2) / (2 |Z|) <= `_FAR`[0]. Its terms reach
+    rounding up to `_FAR`[1], twice that, so a solve may bring such a pair twice as close; the `Opti` warns after a solve
+    where one lies beyond it. Without values (`jax.jit()` without `np.hold_at()`): none.
+    """
+
+    def rho(a, b, floor2) -> onp.ndarray:
+        length = onp.sqrt((b[:, 1] - a[:, 1]) ** 2 + (b[:, 2] - a[:, 2]) ** 2 + floor2)
+        middle = (a + b) / 2
+        Z = onp.hypot(middle[rows, 1] - middle[columns, 1], middle[rows, 2] - middle[columns, 2])
+        with onp.errstate(divide="ignore"):
+            return (length[rows] + length[columns]) / (2 * Z)
+
+    def decide(a, b, floor2) -> onp.ndarray:
+        if np.library_of(a) is not None or np.library_of(b) is not None or np.library_of(floor2) is not None:
+            return onp.zeros(len(rows), dtype=bool)
+        return rho(a, b, floor2) <= _FAR[0]
+
+    def same(held: onp.ndarray, new: onp.ndarray, a, b, floor2) -> bool:
+        return bool(onp.all(~held | (rho(a, b, floor2) <= _FAR[1])))
+
+    return hold(decide, a, b, floor2, same=same, message="which pairs of sheets in AeroBuildup's wake are far apart, for their series alone")
+
+
+def _ln_series(Zr: Array, Zi: Array, Z2: Array, dr: Array, di: Array, L2: Array, n: int) -> Array:
+    """`_mean_ln_between_sheets`' series in w about Z, the vector between the sheets' middles (Zr + i Zi, |Z|^2 = Z2), with
+    the row's sheet dr + i di and the column's length L2 in the column's frame, of n pairs."""
     # 1 / (4 Z^2) = conj(Z)^2 / (4 |Z|^4); x1 and then x2, of all pairs
     wr, wi = (Zr**2 - Zi**2) / (4 * Z2**2), -Zr * Zi / (2 * Z2**2)
     sr, si = np.concatenate([dr**2 - di**2, L2**2]), np.concatenate([2 * dr * di, 0 * L2])
@@ -888,8 +934,7 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     Pr, Pi = [np.reshape(np.concatenate(p), (len(p), 2 * n)) for p in (powers_r, powers_i)]
     # Re[x1^j x2^k] for all (j, k) at once, with their weights
     terms = Pr[:, :n][_SERIES_J] * Pr[:, n:][_SERIES_K] - Pi[:, :n][_SERIES_J] * Pi[:, n:][_SERIES_K]
-    series = 0.5 * np.log(Z2) + _SERIES_WEIGHTS[_SERIES_J, _SERIES_K] @ terms
-    return far * series + (1 - far) * exact
+    return 0.5 * np.log(Z2) + _SERIES_WEIGHTS[_SERIES_J, _SERIES_K] @ terms
 
 
 _FAR = (0.05, 0.1)  # rho = (L1 + L2) / (2 |Z|) up to which `_mean_ln_between_sheets` takes its series in full, and in part
@@ -1046,19 +1091,7 @@ def _plate_wash(
     Where F is 1 (a point within the span, near the plate) this is the continuous plate exactly, with no core: a plate
     that lies on another sees the other's 2D wash, -1 / (pi c) per unit circulation, as its own.
     """
-    d, s, e1, e2, c_n = frames[0:3], frames[3:6], frames[6:9], frames[9:12], frames[12]  # (`_plate_frames`, per pair)
-    r = [p - l for p, l in zip(points, left)]  # From the leg's left end
-    r_le = r[0] + 0.25 * chord  # (And along x from the leading edge)
-    X = (r_le * e1[0] + r[1] * e1[1] + r[2] * e1[2]) / c_n
-    Y = (r_le * e2[0] + r[1] * e2[1] + r[2] * e2[2]) / c_n
-    n1 = normals[0] * e1[0] + normals[1] * e1[1] + normals[2] * e1[2]
-    n2 = normals[0] * e2[0] + normals[1] * e2[1] + normals[2] * e2[2]
-    length = d[0] * s[0] + d[1] * s[1] + d[2] * s[2]
-    # Along the leg, from its left and right ends: of the point at the line of station X
-    along = (r_le - chord * X) * s[0] + r[1] * s[1] + r[2] * s[2]
-    B = (c_n * Y) ** 2  # The squared distance from the line of station X
-    kappa = chord * s[0]
-    chord2 = c_n**2 + kappa**2
+    X, Y, n1, n2, length, along, B, kappa, chord2, e2, c_n = _plate_coordinates(points, left, chord, frames, normals)
     I0, P, Q, q2, yq = _plate_kernels(X, Y)
     inv_r2 = 1 / (X**2 + Y**2 + 1e-30)
     E = (-1 - Y**2 * I0[1] - yq * I0[2], Y * I0[0])  # int g (x - X) / (zeta - x) = -1 + i Y I_0
@@ -1158,29 +1191,196 @@ def _plate_wash(
     Lr = np.sum(half * (c0 * mu[0] + c1 * lam[0] + tl * (u * I0[0] - kappa * E[0])), axis=0)
     Li = np.sum(half * (c0 * mu[1] + c1 * lam[1] + tl * (u * (Y * I0[1] + Q * I0[2]) - kappa * E[1])), axis=0)
     # The sheet's chordwise jump, by the strip's fraction on each side of the plate's plane
-    Q_jump = Q
-    if ends is not None:
-        y1, y2 = [Y + (o[0] * e2[0] + o[1] * e2[1] + o[2] * e2[2]) / c_n for o in ends]
-        across = y1 * y2 < 0
-        dy = np.where(across, y2 - y1, 1.0)
-        mean_side = dy / np.abs(dy) * (1 - 2 * _flat_step(-y1 / dy))
-        # Q's jump at the plate is +-sqrt((1 - X) / X) (pi g / 2), within the chord only: it becomes the strip's mean side.
-        # Its size is Q's from above at the height t = Y^2 / |dy| over the plate, the strip's own scale: the jump itself
-        # where the point lies on the plate (so that its side's flip cancels Q's), with no slope across it (dt / dY = 0), and
-        # C-infinity in X off it (the jump itself, as sqrt(1 - X) at the trailing edge, kinked where a point crossed its
-        # station). Q from above as in `_plate_kernels`, each form where it is free of cancellation
-        t = Y**2 / np.abs(dy)
-        r1t = np.sqrt(X**2 + t**2 + 1e-30)
-        r12t, re_t = r1t * np.sqrt((X - 1) ** 2 + t**2), X * (X - 1) + t**2
-        ahead = re_t >= 0
-        N_t, M_t = np.where(ahead, r12t + re_t, 1.0), np.where(ahead, 1.0, r12t - re_t)
-        jump = np.where(ahead, t / (r1t * np.sqrt(2 * N_t + 1e-30)), np.sqrt(M_t / 2) / r1t)
-        side = np.where(Y == 0, 0.0, Y / np.where(Y == 0, 1.0, np.abs(Y)))
-        Q_jump = np.where(across, Q + jump * (mean_side - side), Q)
+    Q_jump = Q if ends is None else _sheet_jump(X, Y, Q, e2, c_n, ends)
     # K = F_X I_0 + the slope's part + the Lorentzians' rest; u - i v = -i K / (2 pi c): u = Im K / (2 pi c),
     # v = Re K / (2 pi c)
     re = Lr + Kr
     im = F_X * (Q_jump - Q) * I0[2] + Li + Ki
+    return (n2 * re + n1 * im) / (2 * onp.pi * c_n)
+
+
+def _plate_coordinates(points: list[Array], left: list[Array], chord: Array, frames: list[Array], normals: list[Array]) -> tuple:
+    """
+    Of each pair of a point and a plate, for `_plate_wash` and `_plate_wash_far`: the point's station X and height Y in
+    the plate's chords, the normal's components n1, n2 along the chord and normal to the plate, the leg's length, the
+    point's distance along the leg from its left end at station X's line, B = (c Y)^2, kappa = chord s_x, chord^2, and
+    the plate's normal e2 and chord c_n (`_plate_frames`).
+    """
+    d, s, e1, e2, c_n = frames[0:3], frames[3:6], frames[6:9], frames[9:12], frames[12]  # (`_plate_frames`, per pair)
+    r = [p - l for p, l in zip(points, left)]  # From the leg's left end
+    r_le = r[0] + 0.25 * chord  # (And along x from the leading edge)
+    X = (r_le * e1[0] + r[1] * e1[1] + r[2] * e1[2]) / c_n
+    Y = (r_le * e2[0] + r[1] * e2[1] + r[2] * e2[2]) / c_n
+    n1 = normals[0] * e1[0] + normals[1] * e1[1] + normals[2] * e1[2]
+    n2 = normals[0] * e2[0] + normals[1] * e2[1] + normals[2] * e2[2]
+    length = d[0] * s[0] + d[1] * s[1] + d[2] * s[2]
+    # Along the leg, from its left and right ends: of the point at the line of station X
+    along = (r_le - chord * X) * s[0] + r[1] * s[1] + r[2] * s[2]
+    B = (c_n * Y) ** 2  # The squared distance from the line of station X
+    kappa = chord * s[0]
+    chord2 = c_n**2 + kappa**2
+    return X, Y, n1, n2, length, along, B, kappa, chord2, e2, c_n
+
+
+def _sheet_jump(X: Array, Y: Array, Q: Array, e2: list[Array], c_n: Array, ends: list[list[Array]]) -> Array:
+    """
+    Q of `_plate_kernels` with the sheet's chordwise jump taken by the strip's fraction on each side of the plate's plane
+    (`_plate_wash`), for points whose strips' ends are `ends` (the vectors from each point to them).
+    """
+    y1, y2 = [Y + (o[0] * e2[0] + o[1] * e2[1] + o[2] * e2[2]) / c_n for o in ends]
+    across = y1 * y2 < 0
+    dy = np.where(across, y2 - y1, 1.0)
+    mean_side = dy / np.abs(dy) * (1 - 2 * _flat_step(-y1 / dy))
+    # Q's jump at the plate is +-sqrt((1 - X) / X) (pi g / 2), within the chord only: it becomes the strip's mean side.
+    # Its size is Q's from above at the height t = Y^2 / |dy| over the plate, the strip's own scale: the jump itself
+    # where the point lies on the plate (so that its side's flip cancels Q's), with no slope across it (dt / dY = 0), and
+    # C-infinity in X off it (the jump itself, as sqrt(1 - X) at the trailing edge, kinked where a point crossed its
+    # station). Q from above as in `_plate_kernels`, each form where it is free of cancellation
+    t = Y**2 / np.abs(dy)
+    r1t = np.sqrt(X**2 + t**2 + 1e-30)
+    r12t, re_t = r1t * np.sqrt((X - 1) ** 2 + t**2), X * (X - 1) + t**2
+    ahead = re_t >= 0
+    N_t, M_t = np.where(ahead, r12t + re_t, 1.0), np.where(ahead, 1.0, r12t - re_t)
+    jump = np.where(ahead, t / (r1t * np.sqrt(2 * N_t + 1e-30)), np.sqrt(M_t / 2) / r1t)
+    side = np.where(Y == 0, 0.0, Y / np.where(Y == 0, 1.0, np.abs(Y)))
+    return np.where(across, Q + jump * (mean_side - side), Q)
+
+
+def _gauss_rule(K: int) -> tuple[onp.ndarray, onp.ndarray]:
+    """
+    Nodes x and weights w (adding up to 1) of the K-point Gauss rule of Birnbaum's load g(x) = (2 / pi) sqrt((1 - x) / x)
+    on the chord, 0 to 1: with t = 2 x - 1, the weight sqrt((1 - t) / (1 + t)) of Chebyshev's polynomials of the fourth
+    kind, whose zeros are cos(2 j pi / (2 K + 1)). Exact for polynomials of degree 2 K - 1; K = 1 is the quarter chord.
+    """
+    theta = 2 * onp.arange(1, K + 1) * onp.pi / (2 * K + 1)
+    return onp.cos(theta / 2) ** 2, 4 / (2 * K + 1) * onp.sin(theta / 2) ** 2
+
+
+_FAR_NODES = 2 * (_END_NODES + 1)  # The most nodes of `_plate_wash_far`'s rule: as many as `_plate_wash`'s Lorentzians
+_RHO_FAR = onp.finfo(float).eps ** (-1 / (2 * _FAR_NODES))  # The ellipse beyond which that rule reaches rounding
+
+
+def _singularities(X: Array, Y: Array, along: Array, length: Array, B: Array, kappa: Array, chord2: Array, c_n: Array) -> list[tuple[Array, Array]]:
+    """
+    Of pairs of a point and a plate (`_plate_coordinates`), the singularities of `_plate_wash_far`'s integrand along the
+    chord, as (real, imaginary) parts of x: the pole at X + i Y, and a branch point of each end's sqrt(Q) (Q, a quadratic
+    in x, is 0 there; the other is its conjugate).
+    """
+    out = [(X, Y)]
+    for e in (0.0, 1.0):
+        u = along - e * length
+        out.append((X + u * kappa / chord2, np.sqrt(c_n**2 * u**2 + chord2 * B + 1e-30) / chord2))
+    return out
+
+
+def _bernstein(sr: ArrayLike, si: ArrayLike, scale: float = 1.0) -> Array:
+    """
+    The parameter rho of the ellipse with foci 0 and 1 (the chord's ends) through sr + i si, moved to `scale` times its
+    distance from the chord's middle: a + sqrt(a^2 - 1), a the sum of the distances from both foci (with floors, so that
+    its derivatives stay finite on the chord). The K-point Gauss rule's error for a function analytic within it falls as
+    rho^(-2 K).
+    """
+    sr, si = 0.5 + scale * (sr - 0.5), scale * si
+    a = np.sqrt(sr**2 + si**2 + 1e-30) + np.sqrt((sr - 1) ** 2 + si**2 + 1e-30)
+    return a + np.sqrt(a**2 - 1 + 1e-30)
+
+
+def _far_weight(singularities: list[tuple[Array, Array]]) -> Array:
+    """
+    How far `_plate_wash_far` takes the field over from `_plate_wash`, from 0 to 1: 1 where every singularity lies beyond
+    the ellipse `_RHO_FAR` (where the rule of `_FAR_NODES` reaches rounding), 0 where one lies within half of it, and
+    C-infinity between (`_flat_step`, in ln rho, of each singularity, multiplied).
+    """
+    w = 1.0
+    for sr, si in singularities:
+        w = w * _flat_step(np.log(_bernstein(sr, si) / _RHO_FAR) / onp.log(2) + 1)
+    return w
+
+
+def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp.ndarray, columns: onp.ndarray, n_c: int) -> onp.ndarray:
+    """
+    Of each pair of a strip (its n_c points, `rows` of `points`, in turn) and a plate (`columns` of the plates' `left`,
+    `right` and `chord`), the form that its points take, a structure, held (`np._dispatch.hold()`): K >= 1, the K-point
+    rule of `_plate_wash_far` alone, where `_far_weight` is 1 at every point with each singularity at half its distance,
+    and K the least count whose rule reaches rounding there ((2 K) ln rho >= -ln(eps)); 0, `_plate_wash` alone, where
+    that weight is 0 at every point with each singularity at twice its distance; -1 elsewhere, both, by `_far_weight`.
+    So a solve may move each pair to half or twice its distance with the same result as the formula (the blend of both
+    forms by `_far_weight`, which every library computes); the `Opti` warns after a solve where a pair lies beyond. Of
+    arrays that no solve moves (numbers, tensors, `np.hold_at()`'s reference), at their own distance. Without values
+    (`jax.jit()` without `np.hold_at()`): the formula, -1.
+    """
+    near_scale, far_scale = (2.0, 0.5) if np.library_of((points, left, right, chord)) == "unsolved" else (1.0, 1.0)
+
+    def at(points, left, right, chord) -> list:
+        frames = _plate_frames(left, right, chord)
+        X, Y, _, _, length, along, B, kappa, chord2, _, c_n = _plate_coordinates(
+            [points[rows, c] for c in range(3)], [left[columns, c] for c in range(3)], chord[columns], [x[columns] for x in frames], [0.0] * 3
+        )
+        return _singularities(X, Y, along, length, B, kappa, chord2, c_n)
+
+    def per_pair(x: onp.ndarray) -> onp.ndarray:
+        return onp.reshape(x, (-1, n_c))
+
+    def far(s: list, scale: float) -> tuple[onp.ndarray, onp.ndarray]:  # Whether far, and the K, per pair
+        rho = onp.min([onp.asarray(_bernstein(sr, si, scale), dtype=float) for sr, si in s], axis=0)
+        K = onp.ceil(-onp.log(onp.finfo(float).eps) / (2 * onp.log(onp.fmax(rho, _RHO_FAR))))
+        return onp.all(per_pair(rho >= _RHO_FAR), axis=1), onp.max(per_pair(K), axis=1).astype(int)
+
+    def near(s: list, scale: float) -> onp.ndarray:
+        rho = onp.min([onp.asarray(_bernstein(sr, si, scale), dtype=float) for sr, si in s], axis=0)
+        return onp.all(per_pair(rho <= _RHO_FAR / 2), axis=1)
+
+    def decide(*values) -> onp.ndarray:
+        if any(np.library_of(v) is not None for v in values):
+            return onp.full(len(rows) // n_c, -1)
+        s = at(*values)
+        is_far, K = far(s, far_scale)
+        return onp.where(is_far, K, onp.where(near(s, near_scale), 0, -1))
+
+    def same(held: onp.ndarray, new: onp.ndarray, *values) -> bool:
+        s = at(*values)
+        is_far, K = far(s, 1.0)
+        return bool(onp.all(onp.where(held > 0, is_far & (K <= held), onp.where(held == 0, near(s, 1.0), True))))
+
+    return hold(
+        decide, points, left, right, chord, same=same,
+        message="which pairs of a strip and another wing's plate in AeroBuildup's wake are far apart, for a Gauss rule exact to rounding",
+    )
+
+
+def _plate_wash_far(
+    points: list[Array], left: list[Array], chord: Array, frames: list[Array], normals: list[Array], ends: list[list[Array]] | None, K: int,
+    used: Array | None = None,
+) -> Array:
+    """
+    `_plate_wash` of pairs far apart: the same integral, int g(x) F(x) / (zeta - x) dx along the chord (with the 2D line
+    field 1 / (zeta - x) and the end factor F), by the K-point Gauss rule of g (`_gauss_rule`), with the sheet's chordwise
+    jump as there. Its error falls as rho^(-2 K) with the ellipse rho of the integrand's nearest singularity
+    (`_bernstein`), so it is exact to rounding where (2 K) ln rho >= -ln(eps) (`_far_pairs`), and C-infinity everywhere.
+    Where `used` is False, a point far above the plate stands in for the pair (finite, with its derivatives), whose value
+    a weight of 0 then takes away.
+    """
+    X, Y, n1, n2, length, along, B, kappa, _, e2, c_n = _plate_coordinates(points, left, chord, frames, normals)
+    if used is not None:
+        Y = np.where(used, Y, 1e3)
+        B = (c_n * Y) ** 2
+    x, w = _gauss_rule(K)
+    # Along an axis of the nodes (and one of both ends before it, for F)
+    xi = tall(x) - wide(X)
+    u = onp.reshape([0.0, 1.0], (2, 1, 1)) * np.reshape(length, (1, 1, -1))
+    u = np.reshape(along, (1, 1, -1)) - u
+    a = u - kappa * xi
+    t = a / np.sqrt(a**2 + (c_n * xi) ** 2 + B + 1e-30)  # Q = chord^2 xi^2 - 2 u kappa xi + u^2 + B, as a sum of squares
+    F = np.sum(onp.reshape([0.5, -0.5], (2, 1, 1)) * t, axis=0)
+    dx = -xi
+    wF = tall(w) * F / (dx**2 + wide(Y) ** 2 + 1e-30)
+    re = np.sum(wF * dx, axis=0)
+    im = -Y * np.sum(wF, axis=0)
+    if ends is not None:  # F_X (Q_jump - Q) times I_0's part in Q, as in `_plate_wash`
+        I0, _, Q, _, _ = _plate_kernels(X, Y)
+        u = along - onp.array([[0.0], [1.0]]) * length
+        F_X = np.sum(onp.array([[0.5], [-0.5]]) * u / np.sqrt(u**2 + B + 1e-30), axis=0)
+        im = im + F_X * (_sheet_jump(X, Y, Q, e2, c_n, ends) - Q) * I0[2]
     return (n2 * re + n1 * im) / (2 * onp.pi * c_n)
 
 
@@ -3881,16 +4081,36 @@ class _Wake:
         rows = (n_c * strips_of[:, None] + onp.arange(n_c)).ravel()
         columns = onp.repeat(panels_of, n_c)
         if len(strips_of):
-            # (Each point with its strip's ends in the y-z plane, from the strip's point: where another plate's sheet crosses
-            # the strip, its chordwise jump is taken by the strip's fraction on each side)
-            per_point = _plate_wash(
-                [q[rows, c] for c in range(3)], [ap.left[columns, c] for c in range(3)], ap.chord[columns],
-                [x[columns] for x in _plate_frames(ap.left, ap.right, ap.chord)], [st["zg"][rows // n_c, c] for c in range(3)],
-                [[(end - center)[rows // n_c, c] for c in range(3)] for end in (q1, q2)],
-            )
-            # Thin-airfoil weights of the points, summed per pair of strip and panel, and put in place (or 0, the last
-            # element, for the others)
-            of_pairs = np.concatenate([np.reshape(per_point, (-1, n_c)) @ wash_weight, onp.zeros(1)])
+            frames = _plate_frames(ap.left, ap.right, ap.chord)
+            # Pairs far apart take the Gauss rule (`_plate_wash_far`), near ones `_plate_wash`, and those between both, by
+            # `_far_weight`: a structure, held (`_far_pairs`)
+            K_of_pair = _far_pairs(q, ap.left, ap.right, ap.chord, rows, columns, n_c)
+            values, order = [], []
+            for K in onp.unique(K_of_pair):
+                chosen = onp.flatnonzero(K_of_pair == K)
+                r = (n_c * strips_of[chosen, None] + onp.arange(n_c)).ravel()
+                c_ = onp.repeat(panels_of[chosen], n_c)
+                # (Each point with its strip's ends in the y-z plane, from the strip's point: where another plate's sheet
+                # crosses the strip, its chordwise jump is taken by the strip's fraction on each side)
+                args = (
+                    [q[r, c] for c in range(3)], [ap.left[c_, c] for c in range(3)], ap.chord[c_], [x[c_] for x in frames],
+                    [st["zg"][r // n_c, c] for c in range(3)], [[(end - center)[r // n_c, c] for c in range(3)] for end in (q1, q2)],
+                )
+                if K > 0:
+                    per_point = _plate_wash_far(*args, K=int(K))
+                elif K == 0:
+                    per_point = _plate_wash(*args)
+                else:
+                    co = _plate_coordinates(*args[:5])  # (X, Y, n1, n2, length, along, B, kappa, chord2, e2, c_n)
+                    weight = _far_weight(_singularities(co[0], co[1], co[5], co[4], co[6], co[7], co[8], co[10]))
+                    far = _plate_wash_far(*args, K=_FAR_NODES, used=weight > 0)
+                    per_point = weight * far + (1 - weight) * _plate_wash(*args)
+                # Thin-airfoil weights of the points, summed per pair of strip and panel
+                values.append(np.reshape(per_point, (-1, n_c)) @ wash_weight)
+                order.append(chosen)
+            of_pairs = values[0] if len(values) == 1 else np.concatenate(values)[onp.argsort(onp.concatenate(order))]
+            # Put in place (or 0, the last element, for the others)
+            of_pairs = np.concatenate([of_pairs, onp.zeros(1)])
             bound_wash = np.reshape(of_pairs[place.ravel()], (n_r, ap.n))
         else:
             bound_wash = onp.zeros((n_r, ap.n))
