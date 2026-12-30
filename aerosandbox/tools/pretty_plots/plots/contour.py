@@ -340,16 +340,12 @@ def contour(
             else:
                 if Z_ratio >= 10**2.05:
                     cbar_ax.set_major_locator(mpl.ticker.LogLocator())
-                    cbar_ax.set_minor_locator(
-                        mpl.ticker.LogLocator(subs=range(1, 10))
-                    )
+                    cbar_ax.set_minor_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_major_formatter(mpl.ticker.LogFormatterSciNotation())
                     cbar_ax.set_minor_formatter(mpl.ticker.NullFormatter())
                 elif Z_ratio >= 10**1.5:
                     cbar_ax.set_major_locator(mpl.ticker.LogLocator())
-                    cbar_ax.set_minor_locator(
-                        mpl.ticker.LogLocator(subs=range(1, 10))
-                    )
+                    cbar_ax.set_minor_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_major_formatter(mpl.ticker.LogFormatterSciNotation())
                     cbar_ax.set_minor_formatter(
                         mpl.ticker.LogFormatterSciNotation(
@@ -357,9 +353,7 @@ def contour(
                         )
                     )
                 else:
-                    cbar_ax.set_major_locator(
-                        mpl.ticker.LogLocator(subs=range(1, 10))
-                    )
+                    cbar_ax.set_major_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_minor_locator(
                         mpl.ticker.LogLocator(subs=(np.arange(10, 100) / 10).tolist())
                     )
