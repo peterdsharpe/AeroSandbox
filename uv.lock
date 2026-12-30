@@ -59,6 +59,7 @@ smf = [
     { name = "smf-solver", marker = "platform_machine == 'arm64' and platform_release >= '23' and sys_platform == 'darwin' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'" },
 ]
 test = [
+    { name = "array-api-compat" },
     { name = "ezdxf" },
     { name = "nbval" },
     { name = "pytest" },
@@ -70,6 +71,7 @@ test = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "array-api-compat" },
     { name = "cadquery" },
     { name = "ipykernel" },
     { name = "ipython" },
@@ -88,6 +90,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aerosandbox", extras = ["cad"], marker = "extra == 'full'" },
+    { name = "array-api-compat", marker = "extra == 'test'", specifier = ">=1.16.0" },
     { name = "cadquery", marker = "extra == 'cad'", specifier = ">=2.6.0" },
     { name = "casadi", specifier = ">=3.8.1" },
     { name = "dill", specifier = ">=0.3.6" },
@@ -118,6 +121,7 @@ provides-extras = ["full", "cad", "smf", "test"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "array-api-compat", specifier = ">=1.16.0" },
     { name = "cadquery", specifier = ">=2.6.1" },
     { name = "ipykernel", specifier = ">=7.1.0" },
     { name = "ipython", specifier = ">=8.37.0" },
@@ -322,6 +326,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/35/5d/752690df9ef5b76e169e68d6a129fa6d08a7100ca7f754c89495db3c6019/appnope-0.1.4.tar.gz", hash = "sha256:1de3860566df9caf38f01f86f65e0e13e379af54f9e4bee1e66b48f2efffd1ee", size = 4170, upload-time = "2024-02-06T09:43:11.258Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/29/5ecc3a15d5a33e31b26c11426c45c501e439cb865d0bff96315d86443b78/appnope-0.1.4-py2.py3-none-any.whl", hash = "sha256:502575ee11cd7a28c0205f379b525beefebab9d161b7c964670864014ed7213c", size = 4321, upload-time = "2024-02-06T09:43:09.663Z" },
+]
+
+[[package]]
+name = "array-api-compat"
+version = "1.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/da/88/d7b0f89b1ad0f42ef94b8440fff87b7c0b69701b3c30a5b160fdbc850f25/array_api_compat-1.16.0.tar.gz", hash = "sha256:c8117cb4d6c7aacaec38c2705f72509e342c20b1a716a04cb5397a611f122d51", size = 134991, upload-time = "2026-10-25T18:37:17.582Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d0/09/cab56a48b7e83609831c96f36658f9e30421877875071f2413eb591cf756/array_api_compat-1.16.0-py3-none-any.whl", hash = "sha256:0464934d7d5f1e9b728b2e248da52400630b1fcb46b70073eab3c7ae084290aa", size = 81744, upload-time = "2026-10-25T18:37:15.934Z" },
 ]
 
 [[package]]

@@ -7,6 +7,8 @@ here, and all others raise an error. (`test_matches_numpy.py` checks derivatives
 
 from typing import Any
 
+import importlib
+
 import numpy as onp
 import pytest
 
@@ -22,7 +24,7 @@ SPECIAL = onp.array([-onp.inf, -1.5, -0.5, 0, 0.5, 2.5, onp.inf, onp.nan])
 AXES = [None, 0, -1]
 # PyTorch has none that does the same. (Nobody needed a formula of our own yet.)
 NOT_WITH_PYTORCH = (
-    "correlate cumulative_prod cumulative_sum extract matvec select unwrap vecmat linalg.diagonal linalg.matmul linalg.matrix_norm linalg.multi_dot linalg.trace linalg.vecdot"
+    "correlate cumulative_prod extract matvec select unwrap vecmat linalg.diagonal linalg.matmul linalg.multi_dot"
 ).split()
 
 OF_ONE = (
@@ -228,7 +230,10 @@ CASES = {
     # Sums along an axis, and interpolation
     "cumsum": lambda np, v, a, c, q: [np.cumsum(a, axis=axis) for axis in AXES],
     "cumprod": lambda np, v, a, c, q: [np.cumprod(a, axis=axis) for axis in AXES],
-    "cumulative_sum": lambda np, v, a, c, q: np.cumulative_sum(a, axis=1),
+    "cumulative_sum": lambda np, v, a, c, q: [
+        np.cumulative_sum(a, axis=1),
+        np.cumulative_sum(v, include_initial=True),
+    ],
     "cumulative_prod": lambda np, v, a, c, q: np.cumulative_prod(a, axis=1),
     "diff": lambda np, v, a, c, q: [np.diff(a), np.diff(c, n=2, axis=1)],
     "ediff1d": lambda np, v, a, c, q: np.ediff1d(a),
@@ -291,6 +296,8 @@ CASES = {
         np.cross(q[0], q[1], axis=0),
     ],
     "trace": lambda np, v, a, c, q: [np.trace(a), np.trace(c, 1, 1, 2)],
+    "astype": lambda np, v, a, c, q: [np.astype(a, np.float32), np.astype(a > 0, np.float64)],
+    "imag": lambda np, v, a, c, q: np.imag(a),
     # Linear algebra
     "linalg.solve": lambda np, v, a, c, q: [
         np.linalg.solve(q, a),
@@ -313,7 +320,12 @@ CASES = {
         np.linalg.vector_norm(c),
         np.linalg.vector_norm(c, axis=(0, 1), ord=1),
     ],
-    "linalg.matrix_norm": lambda np, v, a, c, q: np.linalg.matrix_norm(c),
+    "linalg.matrix_norm": lambda np, v, a, c, q: [
+        np.linalg.matrix_norm(c),
+        np.linalg.matrix_norm(c, ord=1, keepdims=True),
+        np.linalg.matrix_norm(q, ord=-np.inf),
+    ],
+    "linalg.trace": lambda np, v, a, c, q: [np.linalg.trace(c), np.linalg.trace(c, offset=1)],
     "linalg.svd": lambda np, v, a, c, q: np.linalg.svd(a, compute_uv=False),
     "linalg.eigh": lambda np, v, a, c, q: np.linalg.eigh(q)[0],
     "linalg.eigvals": lambda np, v, a, c, q: np.sort(np.linalg.eigvals(q[0]).real),
@@ -475,3 +487,58 @@ def test_plain_numpy_and_scipy():
         onp.histogram(x.requires_grad_())
     with pytest.raises(NotImplementedError, match="erf.*does not take tensors"):
         special.erf(x)
+
+
+def _array_namespace(x):
+    """The functions for `x`, as the array API standard gives them (PyTorch's tensors need array-api-compat for that)."""
+    try:
+        array_namespace = importlib.import_module("array_api_compat").array_namespace
+    except ImportError:  # JAX's arrays and the unknowns of an `Opti` have it. NumPy's lacks `sort(descending=)`.
+        return np if isinstance(x, onp.ndarray) else x.__array_namespace__()
+    return array_namespace(x)
+
+
+def _written_for_the_array_api(x):
+    xp = _array_namespace(x)
+    s = xp.where(x > 0.4, xp.sin(x) * xp.exp(-x), xp.pow(x, 2.0))
+    ends = xp.cumulative_sum(xp.sort(x, descending=True), include_initial=True)
+    return (
+        xp.sum(s * s)
+        + xp.linalg.vector_norm(xp.concat([x, xp.flip(x)]))
+        + xp.linalg.vecdot(x, x)
+        + xp.std(x, correction=1)
+        + xp.max(ends * ends)
+    )
+
+
+@pytest.mark.parametrize("library", ["numpy", "torch", "jax", "opti"])
+def test_a_function_written_for_the_array_api(library):
+    """It gives the same results and derivatives with NumPy, PyTorch, JAX, and in an optimization."""
+    x0 = onp.array([0.3, 0.5, 0.7])
+    expected = _written_for_the_array_api(x0)
+    h = 1e-6
+    slopes = [(_written_for_the_array_api(x0 + h * e) - _written_for_the_array_api(x0 - h * e)) / (2 * h) for e in onp.eye(3)]
+    if library == "numpy":
+        result, gradient = expected, onp.array(slopes)
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        pytest.importorskip("array_api_compat")
+        x = torch.tensor(x0, requires_grad=True)
+        y = _written_for_the_array_api(x)
+        result, gradient = y.item(), torch.autograd.grad(y, x)[0].numpy()
+    elif library == "jax":
+        with jax_in_double_precision():
+            jax = pytest.importorskip("jax")
+            x = jax.numpy.asarray(x0)
+            result, gradient = float(_written_for_the_array_api(x)), onp.asarray(jax.grad(_written_for_the_array_api)(x))
+    else:
+        import aerosandbox as asb
+
+        opti = asb.Opti()
+        x = opti.variable(init_guess=x0 + 0.1)
+        y = _written_for_the_array_api(x)
+        opti.minimize(np.sum((x - x0) ** 2))
+        sol = opti.solve(verbose=False)
+        result, gradient = sol(y), sol(np.gradient_of(_written_for_the_array_api, x))
+    assert result == pytest.approx(expected, rel=1e-12)
+    assert gradient == pytest.approx(slopes, rel=1e-6)

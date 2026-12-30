@@ -748,12 +748,17 @@ reference:
           path: numpy.products
           summary: {name: Products of vectors, desc: "For vectors whose components are arrays, in lists such as `[x, y, z]`."}
           contents: [cross, dot, inner, outer]
+        - kind: page
+          path: numpy.sort
+          summary: {name: Sorting, desc: "`descending=True` sorts from the largest element, as in the array API standard."}
+          contents: [sort]
     - subtitle: The rest of NumPy
       desc: |
         All others are NumPy's own functions: see [its documentation](https://numpy.org/doc/stable/reference/).
         They also take the variables of an optimization, with these exceptions:
 
         - Functions that return positions, such as `argmax`, `argsort`, `nonzero`, and `unique`, raise a `TypeError`.
+        - Decompositions, such as `linalg.eigvalsh`, `linalg.svd`, and `linalg.qr`, raise a `NotImplementedError` at once.
         - A few others, such as `polyfit`, `lstsq`, `histogram`, and `fft`, raise a `NotImplementedError` when you solve.
 
     - title: Tools
