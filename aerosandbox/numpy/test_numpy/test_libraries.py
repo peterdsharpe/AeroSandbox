@@ -7,6 +7,8 @@ here, and all others raise an error. (`test_matches_numpy.py` checks derivatives
 
 from typing import Any
 
+import importlib
+
 import numpy as onp
 import pytest
 
@@ -490,7 +492,7 @@ def test_plain_numpy_and_scipy():
 def _array_namespace(x):
     """The functions for `x`, as the array API standard gives them (PyTorch's tensors need array-api-compat for that)."""
     try:
-        from array_api_compat import array_namespace
+        array_namespace = importlib.import_module("array_api_compat").array_namespace
     except ImportError:  # JAX's arrays and the unknowns of an `Opti` have it. NumPy's lacks `sort(descending=)`.
         return np if isinstance(x, onp.ndarray) else x.__array_namespace__()
     return array_namespace(x)

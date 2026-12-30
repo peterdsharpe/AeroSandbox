@@ -80,9 +80,9 @@ for name, library in [("numpy", plain_numpy), ("aerosandbox.numpy", np)]:
 - **Code for the [array API standard](https://data-apis.org/array-api/2023.12/)**, which takes its functions from `xp = array_namespace(x)` of the package `array-api-compat`, works when you pass only variables to `array_namespace()`: for a variable, it gives `aerosandbox.numpy`. With a NumPy array, too, as in `array_namespace(x, weights)`, it raises a `TypeError`, since it does not mix libraries.
 - **Code written with the functions of PyTorch or JAX**, such as `torch.sin()`, cannot record a variable. [`asb.black_box(f, n_in=[3], library="torch")`](black-box-functions.qmd) (or `library="jax"`) puts it into an optimization, with exact derivatives from that library.
 
-This function is written for the array API. An optimization finds its minimum, and PyTorch gives its gradient there, which is zero:
+This function is written for the array API (after `pip install array-api-compat`). An optimization finds its minimum, and PyTorch then gives its gradient there, which is zero to the solver's tolerance:
 
-```{python}
+```python
 import torch
 from array_api_compat import array_namespace
 

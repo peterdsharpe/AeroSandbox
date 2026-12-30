@@ -1383,6 +1383,6 @@ def test_array_api_attributes():
     assert np.__array_api_version__ == "2023.12"
     assert x.__array_namespace__(api_version="2023.12") is np
     assert x.device == "cpu" and x.to_device("cpu") is x
-    y = np.astype(x > 0.5, np.float64) + onp.astype(x, onp.float32, copy=False)
+    y = np.astype(x > 0.5, np.float64) + np.astype(x, np.float32, copy=False)
     symbols = cas.symvar(to_casadi(x))
     assert cas.Function("f", symbols, [to_casadi(y)])([0, 1, 2]).full()[:, 0] == pytest.approx([0, 2, 3])
