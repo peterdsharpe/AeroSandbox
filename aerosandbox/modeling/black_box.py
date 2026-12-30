@@ -82,7 +82,9 @@ def black_box(
           `abs()`, `numpy.real()`, `float()`, `numpy.sign()`, or a compiled library that takes
           real numbers only. So at the first call, the derivatives are compared with central
           differences, and an error is raised if they disagree by more than the error of these.
-          A function that drops it only on some branches can still pass this check.
+          Where these are not finite, such as at the edge of the domain of the function, a
+          warning says so, and the next calls check again. A function that drops it only on some
+          branches can still pass this check.
 
         `asb.Opti` also uses second derivatives by default, and those are only accurate with
         "central", "smoothing" and "complex". Use "forward" and "backward" only together with
@@ -303,7 +305,11 @@ def black_box(
     has_jacobian = jacobian is not None or is_complex
     is_hessian_exact = hessian is not None or (is_complex and jacobian is not None)
     n = starts[-1]  # The total length of the inputs
-    is_checked = set()  # The functions whose complex step has been compared with central differences
+    is_checked = set()  # Whether the symmetry of `hessian` has been checked
+    # For `function` and `jacobian`, the inputs whose complex step is not yet compared with central differences, and the
+    # names of those for which a warning said that it could not be
+    unchecked: dict[str, set[int]] = {}
+    is_warned = set()
 
     def split(x: np.ndarray) -> list:
         """The arguments of the function, from all inputs in one vector, real or complex."""
@@ -333,17 +339,28 @@ def black_box(
         return vector
 
     def by_complex_step(g: Callable, name: str, x: np.ndarray, rows: np.ndarray | None, groups: list) -> np.ndarray:
-        """The derivatives [output, input] of g, as `as_vector()` gives it, at x, checked against central differences
-        at the first call."""
+        """The derivatives [output, input] of g, as `as_vector()` gives it, at x. They are checked against central
+        differences at the first call, and for inputs where these are not finite there, at the next calls."""
         vector = as_vector(g, name)
         D = _complex_step(vector, x, rows, groups)
-        if name not in is_checked:
+        todo = unchecked.setdefault(name, set(range(n)))
+        if todo:
             steps = _numpy.full(n, fd_step) if fd_step is not None else None
-            _check_complex_step(vector, x, D, groups, steps, name)
-            is_checked.add(name)
+            to_check = [group for group in groups if todo.intersection(group.tolist())]
+            failed = _check_complex_step(vector, x, D, to_check, steps, name)
+            todo.difference_update(j for group in to_check for j in group.tolist())
+            todo.update(failed)
+            if todo and name not in is_warned:
+                is_warned.add(name)
+                warnings.warn(
+                    f'With `fd_method="complex"`, the complex step of `{name}` could not be checked for the inputs '
+                    f"{', '.join(names[j] for j in sorted(todo))}, since central differences are not finite there (such "
+                    "as outside of the domain of the code). It is checked at the next calls at which they are.",
+                    stacklevel=2,
+                )
         return D
 
-    def hessians(x: np.ndarray, pattern: np.ndarray | None, groups: list) -> np.ndarray:
+    def hessians(x: np.ndarray, pattern: np.ndarray | None, groups: list, checked: np.ndarray) -> np.ndarray:
         """The Hessian [output, input, input] of each output at x, from `hessian`, or by the complex step of `jacobian`."""
         if hessian is None:
             assert jacobian is not None  # Else the Hessian is not exact, and comes from finite differences
@@ -367,6 +384,16 @@ def black_box(
                     f"and {H[i, k, j]} at {(k, j)}. If this is the error of a solver, give the mean of H and its transpose."
                 )
             is_checked.add("hessian")
+        if pattern is not None:  # Output i has second derivatives only by inputs that it depends on
+            allowed = pattern[:, :, None] & pattern[:, None, :]
+            outside = _numpy.argwhere((H != 0) & ~allowed & checked[:, None] & checked[None, :])
+            if len(outside) > 0:
+                i, j, k = outside[0]
+                raise ValueError(
+                    f"`hessian` gave a second derivative of output {i} by inputs {names[j]} and {names[k]} of "
+                    f"{H[i, j, k]}, but `sparsity` says that output {i} does not depend on both. Correct `sparsity`, or "
+                    "leave it out."
+                )
         return H
 
     def to_numpy(args) -> list[float | np.ndarray]:
@@ -498,7 +525,7 @@ def black_box(
 
         def eval(self, args):
             x = _numpy.concatenate([a.full().reshape(-1) for a in args[: len(lengths)]])
-            H = hessians(x, self.of.pattern, self.of.groups)
+            H = hessians(x, self.of.pattern, self.of.groups, self.of.checked)
             results = []
             for i in range(self.get_n_out()):
                 a, b = divmod(i, len(lengths) + 1)
@@ -776,9 +803,10 @@ def _check_complex_step(
     groups: list[np.ndarray],
     steps: np.ndarray | None,
     name: str,
-) -> None:
+) -> list[int]:
     """
     Raise an error if the derivatives D [output, input] of g at x, by the complex step, disagree with central differences.
+    Return the inputs that could not be checked, in groups where central differences or their accuracy are not finite.
 
     For each group of inputs, it moves them by steps d and 2d. Central differences over these have the truncation errors T
     and 4T, so the difference of the two holds 3 T (Richardson). The fourth difference of the same five calls holds the
@@ -793,6 +821,7 @@ def _check_complex_step(
     if steps is None:
         steps = 2.0 ** _numpy.round(_numpy.log2(_numpy.cbrt(eps) * _numpy.maximum(1, _numpy.abs(x))))
     middle = g(x).real
+    failed = []
     for group in groups:
         d = _numpy.zeros_like(x)
         d[group] = steps[group]
@@ -804,6 +833,8 @@ def _check_complex_step(
             + eps * _numpy.maximum(_numpy.abs(plus), _numpy.abs(minus))
             + _COMPLEX_STEP * _numpy.sum(d)  # The smallest normal number, over the imaginary step, by the steps
         )
+        if not _numpy.all(_numpy.isfinite(tolerance)):  # Such as outside of the domain of g: no check of these entries
+            failed.extend(group.tolist())
         wrong = _numpy.flatnonzero(_numpy.abs(D @ d - central) > tolerance)
         if len(wrong) > 0:
             i, h = wrong[0], _numpy.max(d)
@@ -812,8 +843,10 @@ def _check_complex_step(
                 f"{group.tolist()} (all inputs in one vector) is {(D @ d)[i] / h} by the complex step, but "
                 f"{central[i] / h} by central differences, which are accurate to {tolerance[i] / h}. So `{name}` "
                 "drops the imaginary part of its inputs somewhere, such as with `abs()`, `numpy.real()`, `float()`, "
-                "`numpy.sign()`, or a compiled library. Correct that, or use another `fd_method`."
+                "`numpy.sign()`, or a compiled library; or it varies on the scale of the steps of this check (then give "
+                "`fd_step=`). Correct that, or use another `fd_method`."
             )
+    return failed
 
 
 def _differentiable_operation(function, lengths, n_out, library) -> _Operation:

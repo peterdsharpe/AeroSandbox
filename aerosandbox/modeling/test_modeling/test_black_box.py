@@ -4,6 +4,7 @@ from aerosandbox.modeling.black_box import black_box
 import casadi as cas
 import pytest
 import math
+import warnings
 from typing import Any
 
 
@@ -725,7 +726,45 @@ def test_black_box_hessian_errors():
         y = black_box(lambda x: x[0] * x[1], n_in=[2], jacobian=lambda x: x[::-1], hessian=hessian)(x)
         with pytest.raises(RuntimeError, match=message):
             cas.Function("H", [x], [cas.hessian(y, x)[0]])([1.0, 2.0])
+    # With `sparsity`, second derivatives outside of it are errors, as first ones are
+    for extra, message in [(0.0, None), (1.0, r"output 0 by inputs x\[0\] and x\[1\] of 1.0, but `sparsity` says")]:
+        H = np.array([[[2.0, extra], [extra, 0.0]], [[0.0, 0.0], [0.0, 2.0]]])
+        y = black_box(
+            lambda x: x**2, n_in=[2], n_out=2, jacobian=lambda x: np.diag(2 * x), hessian=lambda x: H, sparsity=np.eye(2)
+        )(x)
+        hessian = cas.Function("H", [x], [cas.hessian(cas.sum1(y), x)[0]])
+        if message is None:
+            np.testing.assert_array_equal(hessian([1.0, 2.0]), 2 * np.eye(2))
+        else:
+            with pytest.raises(RuntimeError, match=message):
+                hessian([1.0, 2.0])
     with pytest.raises(ValueError, match="needs first derivatives"):
         black_box(lambda x: x**2, hessian=lambda x: 2.0)
     with pytest.raises(ValueError, match="without `library`"):
         black_box(lambda x: x**2, fd_method="complex", library="torch")
+
+
+def test_black_box_complex_step_where_it_cannot_be_checked():
+    """
+    Where central differences are not finite, the check of the complex step warns once, and checks at the next call where
+    they are. A code that varies on the scale of the steps of the check passes with a smaller `fd_step`.
+    """
+    x = cas.MX.sym("x")
+    spoiled = black_box(lambda x: np.sqrt(x) * np.abs(x), fd_method="complex")
+    J = cas.Function("J", [x], [cas.jacobian(spoiled(x), x)])
+    with pytest.warns(UserWarning, match="could not be checked for the inputs x, since central differences"):
+        J(1e-7)  # The step of the check is 2^-17, so sqrt() is NaN at x - step
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        J(2e-7)  # No second warning
+    with pytest.raises(RuntimeError, match="drops the imaginary part"):
+        J(1.5)
+
+    for fd_step in [None, 1e-9]:
+        fast = black_box(lambda x: np.sin(4.1e5 * x), fd_method="complex", fd_step=fd_step)
+        J = cas.Function("J", [x], [cas.jacobian(fast(x), x)])
+        if fd_step is None:
+            with pytest.raises(RuntimeError, match=r"varies on the scale of the steps .*give.*`fd_step=`"):
+                J(0.0)
+        else:
+            assert float(J(0.0)) == pytest.approx(4.1e5, rel=1e-15)
