@@ -7,6 +7,7 @@ Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_o
 import _thread
 import copy
 import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -1397,7 +1398,7 @@ def test_checkpoints(tmp_path):
         third.set_initial_from_checkpoint(path)
     with pytest.raises(ValueError, match="does not fit"):
         asb.Opti().set_initial_from_checkpoint(path)
-    with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product \(test_opti.py:\d+\)`"):
+    with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product`"):
         edited.set_initial_from_checkpoint(path, initialize_primals=False, initialize_duals=True)
     assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])
 
@@ -1407,6 +1408,156 @@ def test_checkpoints(tmp_path):
         warnings.simplefilter("ignore")  # Of the variables, which fit by their order
         unconstrained.set_initial_from_checkpoint(path, initialize_duals=True)
     assert get_initial_guess(unconstrained, x_unconstrained) == pytest.approx([2, 3])
+
+
+def test_a_start_across_changed_problems(tmp_path, capsys):
+    """
+    From 9 stations to 11, from the cases cruise and turn to turn and climb, from 3 speed ratios to 4: by name, along
+    the named axes and the numbers of scopes, linearly (in the logarithm, if log-transformed) and held at the ends, with
+    texts by label. Before, this raised an error. The duals carry over where a constraint fits exactly.
+    """
+    targets = {"cruise": 1.0, "turn": 2.0, "climb": 3.0}
+
+    def make_problem(stations, cases, ratios):
+        opti = asb.Opti()
+        eta = np.linspace(0, 1, stations)
+        twist = opti.variable(init_guess=np.zeros(stations), scale=1, name="twist", axes={"station": eta})
+        load = opti.variable(init_guess=np.ones(len(cases)), log_transform=True, name="load", axes={"case": cases})
+        objective = np.sum((twist - 4 * eta**2) ** 2) + np.sum((np.log(load) - [targets[c] for c in cases]) ** 2)
+        for case in cases:
+            with opti.named("point", case=case):
+                bank = opti.variable(init_guess=0.0, scale=1, name="bank")
+            objective += (bank - targets[case]) ** 2
+        alphas = {}
+        for r in ratios:
+            with opti.named("envelope", speed_ratio=r):
+                alphas[r] = opti.variable(init_guess=1.0, name="alpha_deg")
+                opti.subject_to(alphas[r] >= 2 * r, name="stall")
+            objective += (alphas[r] - r**2) ** 2
+        span = opti.variable(init_guess=1.0)  # Without a name: by its code and line
+        opti.minimize(objective + (span - 3) ** 2)
+        return opti, twist, load, alphas, span
+
+    base, twist, load, alphas, span = make_problem(9, ["cruise", "turn"], [1.0, 1.5, 3.0])
+    sol = base.solve(verbose=False)
+    path = tmp_path / "base.npz"
+    sol.save(path)
+    with onp.load(path) as file:
+        labels = file["variables"].tolist()
+        assert json.loads(str(file["axes"])) == {"twist": {"station": onp.linspace(0, 1, 9).tolist()}, "load": {"case": ["cruise", "turn"]}}  # fmt: skip
+        assert file["constraints"].tolist()[0] == "envelope[speed_ratio=1.0]/stall"
+    assert labels[:6] == ["twist", "load", "point[case='cruise']/bank", "point[case='turn']/bank", "envelope[speed_ratio=1.0]/alpha_deg", "envelope[speed_ratio=1.5]/alpha_deg"]  # fmt: skip
+    assert labels[-1].startswith("span (test_opti.py:")
+
+    new, new_twist, new_load, new_alphas, new_span = make_problem(11, ["turn", "climb"], [1.0, 1.5, 2.5, 3.0])
+    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    start = new.initial()
+    eta = onp.linspace(0, 1, 11)
+    assert start(new_twist) == pytest.approx(onp.interp(eta, onp.linspace(0, 1, 9), sol(twist)), rel=1e-12)
+    assert start(new_load) == pytest.approx([sol(load)[1], 1], rel=1e-12)  # A new case keeps its guess
+    for r in (1.0, 1.5, 3.0):
+        assert start(new_alphas[r]) == sol(alphas[r])
+        assert start(new.dual(f"envelope[speed_ratio={r}]/stall")) == sol(base.dual(f"envelope[speed_ratio={r}]/stall"))
+    assert start(new_alphas[2.5]) == pytest.approx(sol(alphas[1.5]) + (sol(alphas[3.0]) - sol(alphas[1.5])) * 2 / 3, rel=1e-12)
+    assert start(new.dual("envelope[speed_ratio=2.5]/stall")) == 0
+    assert start(new_span) == 1  # Without a name: only if every label fits, so it keeps its guess
+    text = " ".join(capsys.readouterr().out.split())
+    assert "copied 4; interpolated 3: twist along station (9 -> 11 points), load along case by label, " in text
+    assert "envelope[speed_ratio=2.5]/alpha_deg along speed_ratio; kept your guess: 2 (point[case='climb']/bank, span (test_opti.py:" in text
+    assert "not in this problem: 2 (point[case='cruise']/bank, span (test_opti.py:" in text
+    assert "duals of 3 of 4 constraints, those with a name and the same label and size" in text
+    new_sol = new.solve(verbose=False)
+    assert new_sol(new_twist) == pytest.approx(4 * eta**2, abs=1e-6)
+    assert new_sol(new_alphas[2.5]) == pytest.approx(2.5**2, rel=1e-6)
+    new.set_initial_from_checkpoint(path)  # Without `verbose`, it prints nothing
+    assert capsys.readouterr().out == ""
+
+    ### A label of a dictionary of guesses or of a row of `asb.load_records()` is read in the same way, without axes
+    other, other_twist, _, other_alphas, _ = make_problem(11, ["turn"], [2.0])
+    other.set_initial_from_checkpoint({"envelope[speed_ratio=1.5]/alpha_deg": 3.0, "twist": onp.ones(9)})
+    assert other.initial()(other_twist) == pytest.approx(onp.zeros(11))  # Of other stations, without their coordinates
+    assert other.initial()(other_alphas[2.0]) == 3  # Held at the end
+
+    ### Scopes and their coordinates are names and numbers or texts
+    with pytest.raises(ValueError, match="no '/'"), base.named("a/b"):
+        pass
+    with pytest.raises(TypeError, match="number or a text"), base.named("a", x=onp.ones(2)):
+        pass
+    with pytest.raises(ValueError, match="lengths are"):
+        base.variable(init_guess=onp.zeros(3), axes={"station": [0, 1]})
+    with pytest.raises(ValueError, match="looks like one in a scope"):
+        base.variable(init_guess=1.0, name="envelope[speed_ratio=1.0]/alpha_deg")
+    with pytest.raises(ValueError, match=r"\['r'\] already"), base.named("a", r=1.0), base.named("b", r=2.0):
+        pass
+
+
+def test_a_start_fits_nothing_by_a_count(tmp_path, capsys):
+    """
+    Variables that one helper makes, without names, are labelled "... #2" and so on: a start never fits them by that
+    count, which would give the chord the span's value. As before names, it then raises; with names, it fits those.
+    """
+    targets = {"span": 30.0, "chord": 2.0, "mass": 500.0}
+
+    def make_problem(names, named=False):
+        opti = asb.Opti()
+
+        def helper(name):
+            return opti.variable(init_guess=1.0, name=name if named else None)
+
+        variables = {name: helper(name) for name in names}
+        opti.minimize(sum((v - targets[k]) ** 2 for k, v in variables.items()))
+        return opti, variables
+
+    for named in (False, True):
+        opti, _ = make_problem(["span", "chord", "mass"], named)
+        path = tmp_path / f"helper_{named}.npz"
+        opti.solve(verbose=False).save(path)
+        new, variables = make_problem(["chord", "mass"], named)
+        if not named:
+            with pytest.raises(ValueError, match="does not fit"):
+                new.set_initial_from_checkpoint(path, verbose=True)
+            assert new.initial()(variables["chord"]) == 1
+            continue
+        new.set_initial_from_checkpoint(path, verbose=True)
+        assert new.initial()([variables["chord"], variables["mass"]]) == pytest.approx([2, 500])
+        assert "copied 2; not in this problem: 1 (span)" in capsys.readouterr().out
+
+    ### A name given twice fits nothing, here or there; nor does a variable without a name, as the third one
+    opti = asb.Opti()
+    a, b = opti.variable(init_guess=3.0, name="twice"), opti.variable(init_guess=4.0, name="twice")
+    once = opti.variable(init_guess=5.0, name="once")
+    opti.minimize((a - 3) ** 2 + (b - 4) ** 2 + (once - 5) ** 2)
+    opti.solve(verbose=False).save(tmp_path / "twice.npz")
+    new = asb.Opti()
+    a = new.variable(init_guess=0.0, name="twice")
+    once = new.variable(init_guess=0.0, name="once")
+    plain = new.variable(init_guess=0.0)
+    new.set_initial_from_checkpoint(tmp_path / "twice.npz", verbose=True)
+    assert new.initial()([a, once, plain]) == pytest.approx([0, 5, 0])
+    assert "copied 1; kept your guess: 2 (twice, plain (test_opti.py:" in " ".join(capsys.readouterr().out.split())
+
+    ### Of a value of 0 or less, a log-transformed variable keeps its guess there
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.array([1.0, 2.0]), scale=1, name="x", axes={"i": [0.0, 1.0]})
+    opti.minimize(np.sum(x**2))
+    opti.solve(verbose=False).save(tmp_path / "plain.npz")
+    record: dict[str, Any] = dict(onp.load(tmp_path / "plain.npz"))
+    record["x"] = onp.array([0.0, 2.0])  # A value of 0, which has no logarithm
+    onp.savez(tmp_path / "plain.npz", **record)
+    new = asb.Opti()
+    x = new.variable(init_guess=onp.full(3, 7.0), log_transform=True, name="x", axes={"i": [0.0, 0.5, 1.0]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        new.set_initial_from_checkpoint(tmp_path / "plain.npz")
+    assert new.initial()(x) == pytest.approx([7, 7, 2])
+
+    ### Parameters, and frozen variables, are named in their scope too
+    opti = asb.Opti()
+    for r in (1, 2):
+        with opti.named("e", r=r):
+            opti.parameter(1.0, name="p")
+            opti.variable(init_guess=1.0, name="q", freeze=True)
+    assert [p.name for p in opti._parameters] == ["e[r=1]/p", "e[r=1]/q", "e[r=2]/p", "e[r=2]/q"]
 
 
 def test_jacobian():
