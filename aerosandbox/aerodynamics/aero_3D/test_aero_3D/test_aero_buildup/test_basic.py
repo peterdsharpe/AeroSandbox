@@ -4913,6 +4913,44 @@ def test_plate_field_in_a_strip_across_the_plate_smooth_through_its_trailing_edg
     assert slope_change(1e-6) < 0.1 * slope_change(1e-4)  # (At a kink it stays, at a cusp it grows)
 
 
+def test_plate_field_on_a_side_edges_line_off_the_chord_in_its_plane():
+    """
+    Points in a swept plate's plane on its tip's side edge line, ahead of its leading edge and behind its trailing edge (as
+    a coplanar canard's tip chord line passes a wing's strip point): the plate field (`trefftz_wake._plate_wash`) against
+    20,000 exact finite legs along the chord, within 0.5%, and C1 across the line. With the rule along the chord spanning
+    down to the edge's line itself (where Q on the chord stays at least the squared distance from it), it was 10-22% off
+    there, and its one-sided slopes across the line were +-30 to +-1.6e6 per unit b / c, against 0.03 to 3.3.
+    """
+    import numpy as onp
+
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels import (
+        trefftz_wake as tw,
+    )
+
+    left, right, chord = onp.zeros(3), onp.array([2 * 3**-0.5, 2.0, 0.0]), 0.5  # Swept 30 degrees
+    normal = onp.array([0.0, 0.0, 1.0])
+    frames = tw._plate_frames(left[None], right[None], onp.array([chord]))
+    M = 20000
+    theta = (onp.arange(M) + 0.5) * onp.pi / M
+    stations = ((1 - onp.cos(theta)) / 2 - 0.25)[:, None] * chord * onp.array([1.0, 0, 0])
+
+    def point(x, b):  # At the tip's chord station x, b chords outboard of the tip
+        return right + (x - 0.25) * chord * onp.array([1.0, 0, 0]) + b * chord * onp.array([0, 1.0, 0])
+
+    def field(x, b):
+        p = point(x, b)
+        return float(tw._plate_wash([onp.array([c]) for c in p], [onp.array([c]) for c in left], onp.array([chord]), frames, [onp.array([c]) for c in normal])[0])
+
+    def slope_change(x, h):
+        return abs((field(x, h) - field(x, 0.0)) - (field(x, 0.0) - field(x, -h))) / h
+
+    for x in (-0.2, 1.05, 2.0):
+        legs = tw._bound_velocity(point(x, 0.0)[None], left[None] + stations, right[None] + stations, 0.0, normal[None])
+        dense = float(onp.asarray(legs)[0] @ ((1 + onp.cos(theta)) / M))
+        assert field(x, 0.0) == pytest.approx(dense, rel=5e-3), x
+        assert slope_change(x, 1e-6) < 0.1 * slope_change(x, 1e-4), x  # (At a kink it stays, at a cusp it grows)
+
+
 def test_outer_panel_beyond_an_inner_wings_tip_against_a_vortex_lattice():
     """
     An outer panel drawn as its own symmetric `Wing` beyond an inner wing's tip, in its plane, with a gap between both:
