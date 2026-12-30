@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Sequence
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
@@ -26,7 +26,7 @@ def reflect_over_XZ_plane(input_vector):
     return input_vector * np.array([1, -1, 1])
 
 
-def stack_attribute(xsecs: list, name: str) -> np.ndarray:
+def stack_attribute(xsecs: Sequence | np.ndarray, name: str) -> np.ndarray:
     """Return an attribute of all cross-sections, such as "chord", as an array with a value or a row for each."""
     shape = (3,) if name.startswith("xyz") else ()
     # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
@@ -40,7 +40,7 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
     return _stack_attribute_one_by_one(xsecs, name)
 
 
-def _stack_attribute_one_by_one(xsecs: list, name: str) -> np.ndarray:
+def _stack_attribute_one_by_one(xsecs: Sequence | np.ndarray, name: str) -> np.ndarray:
     """`stack_attribute()`, with the shape of each cross-section's value checked on its own."""
     shape = (3,) if name.startswith("xyz") else ()
     values = [getattr(xsec, name) for xsec in xsecs]

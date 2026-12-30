@@ -7,6 +7,7 @@ import aerosandbox as asb
 cq = pytest.importorskip("cadquery")
 
 from aerosandbox.geometry._cad import adaptive_volume, wing_surface  # noqa: E402
+from cadquery import Shape  # noqa: E402
 
 
 def make_airplane() -> asb.Airplane:
@@ -87,7 +88,10 @@ def test_spline_reports_its_tolerance_and_thickening():
 def test_generate_cadquery_geometry_unchanged():
     """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a)."""
     assembly = make_airplane().generate_cadquery_geometry()
-    volumes = {child.name: adaptive_volume(child.obj) for child in assembly.children}  # ty: ignore[missing-attribute]
+    volumes = {}
+    for child in assembly.children:
+        assert isinstance(child.obj, Shape)  # Each part is a solid
+        volumes[child.name] = adaptive_volume(child.obj)
     assert volumes == pytest.approx(
         {
             "Main": 126991157.88082287,

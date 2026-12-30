@@ -2,10 +2,23 @@
 Tests of the CAD export. The first one of these in each process takes some seconds, to import CadQuery.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    import cadquery
+
+
+def shape_of(part) -> "cadquery.Shape":
+    """The solid of a part of `Airplane.generate_cadquery_geometry()`."""
+    from cadquery import Shape
+
+    assert isinstance(part.obj, Shape)
+    return part.obj
 
 
 def test_cadquery_kulfan_airfoil() -> None:
@@ -22,7 +35,7 @@ def test_cadquery_kulfan_airfoil() -> None:
             ]
         )
         assembly = asb.Airplane(wings=[wing]).generate_cadquery_geometry()
-        return assembly.children[0].obj.Volume()
+        return shape_of(assembly.children[0]).Volume()
 
     sharp = asb.KulfanAirfoil("naca2412").set_TE_thickness(0)
     assert volume(sharp) == pytest.approx(volume(sharp.to_airfoil()), rel=1e-6)
@@ -107,10 +120,10 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing, tmp_path) -> Non
     points, faces = wing.mesh_body(method="tri", mesh_symmetric=False)
     mesh = trimesh.Trimesh(1000 * points, faces)
     for part in parts:
-        assert part.obj.ShapeType() == "Solid"
-        assert part.obj.isValid()
-        assert part.obj.Volume() == pytest.approx(abs(mesh.volume), rel=0.015)
-        assert count_open_edges(part.obj, tmp_path) == 0
+        assert shape_of(part).ShapeType() == "Solid"
+        assert shape_of(part).isValid()
+        assert shape_of(part).Volume() == pytest.approx(abs(mesh.volume), rel=0.015)
+        assert count_open_edges(shape_of(part), tmp_path) == 0
 
 
 def test_cadquery_corners() -> None:
@@ -140,7 +153,7 @@ def test_cadquery_corners() -> None:
             for shape in (1, 100)
         ],
     )
-    parts = [part.obj for part in airplane.generate_cadquery_geometry().children]
+    parts = [shape_of(part) for part in airplane.generate_cadquery_geometry().children]
     assert all(part.isValid() for part in parts)
     assert [part.Volume() / 1e9 for part in parts] == pytest.approx(
         [
@@ -172,10 +185,10 @@ def test_cadquery_deflected_control_surfaces() -> None:
 
     z_limits = []
     for part, y in [(right, 1.5), (left, -1.5)]:
-        assert part.obj.isValid()
-        assert len(part.obj.Solids()) == 2
-        assert part.obj.Volume() / 1e9 == pytest.approx(wing.volume() / 2, rel=0.03)
-        for solid in part.obj.Solids():
+        assert shape_of(part).isValid()
+        assert len(shape_of(part).Solids()) == 2
+        assert shape_of(part).Volume() / 1e9 == pytest.approx(wing.volume() / 2, rel=0.03)
+        for solid in shape_of(part).Solids():
             assert solid.isValid()
             if np.abs(solid.Center().y / 1000 - y) < 0.1:
                 trailing_edge = max(solid.Vertices(), key=lambda v: v.X)
@@ -197,8 +210,8 @@ def test_cadquery_control_surface_that_points_forward() -> None:
         ]
     )
     (part,) = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
-    assert part.obj.isValid()
-    assert part.obj.Volume() / 1e9 == pytest.approx(wing.volume(), rel=0.1)
+    assert shape_of(part).isValid()
+    assert shape_of(part).Volume() / 1e9 == pytest.approx(wing.volume(), rel=0.1)
 
 
 @pytest.mark.parametrize(
@@ -230,9 +243,9 @@ def test_cadquery_tilted_cylinders(normal: list[float]) -> None:
         2 * np.pi * radius * length, rel=0.002
     )
     for part in airplane.generate_cadquery_geometry().children:
-        assert part.obj.isValid()
-        assert part.obj.Volume() / 1e9 == pytest.approx(volume, rel=0.001)
-        assert np.array(part.obj.Center().toTuple()) / 1e3 == pytest.approx(
+        assert shape_of(part).isValid()
+        assert shape_of(part).Volume() / 1e9 == pytest.approx(volume, rel=0.001)
+        assert np.array(shape_of(part).Center().toTuple()) / 1e3 == pytest.approx(
             length / 2 * normal, abs=1e-3
         )
 
@@ -250,8 +263,8 @@ def test_cadquery_propulsor_disks() -> None:
     parts = airplane.generate_cadquery_geometry().children
     assert [part.name for part in parts] == ["Rotor", "Rotor_1"]
     for propulsor, part in zip(propulsors, parts):
-        assert part.obj.Area() / 1e6 == pytest.approx(propulsor.xsec_area())
-        assert np.array(part.obj.Center().toTuple()) / 1e3 == pytest.approx(
+        assert shape_of(part).Area() / 1e6 == pytest.approx(propulsor.xsec_area())
+        assert np.array(shape_of(part).Center().toTuple()) / 1e3 == pytest.approx(
             propulsor.xyz_c
         )
 

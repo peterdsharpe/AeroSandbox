@@ -164,7 +164,7 @@ class Fuselage(AeroSandboxObject):
         self.color = color
         self.analysis_specific_options = analysis_specific_options
         self.frame = frame
-        self.parts = list(parts or [])
+        self.parts: list = list(parts or [])
         self.symmetric = symmetric
         if loft not in ("straight", "smooth"):
             raise ValueError(f'`loft` must be "straight" or "smooth", not {loft!r}.')
@@ -305,9 +305,12 @@ class Fuselage(AeroSandboxObject):
 
     def _stack_xsecs(self) -> "FuselageXSec":
         """Return all cross-sections as a single one, whose attributes are arrays with a value or a row for each."""
-        names = ("xyz_c", "xyz_normal", "width", "height", "shape")
         stacked = FuselageXSec(
-            **{name: stack_attribute(self.xsecs, name) for name in names}
+            xyz_c=stack_attribute(self.xsecs, "xyz_c"),
+            xyz_normal=stack_attribute(self.xsecs, "xyz_normal"),
+            width=stack_attribute(self.xsecs, "width"),
+            height=stack_attribute(self.xsecs, "height"),
+            shape=stack_attribute(self.xsecs, "shape"),
         )
         if any(xsec.xyz_up is not None for xsec in self.xsecs):
             # Those without an up direction get the one that they have without it
@@ -1418,6 +1421,9 @@ class FuselageXSec(AeroSandboxObject):
     A cross-section ("X-section") of a fuselage: its position, size and shape.
     """
 
+    width: Scalar
+    height: Scalar
+
     def __init__(
         self,
         xyz_c: ArrayLike | None = None,
@@ -1425,7 +1431,7 @@ class FuselageXSec(AeroSandboxObject):
         radius: Scalar | None = None,
         width: Scalar | None = None,
         height: Scalar | None = None,
-        shape: float = 2.0,
+        shape: Scalar = 2.0,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
         xyz_up: np.ndarray | Sequence[float] | None = None,
         crease: bool = False,
@@ -1475,7 +1481,7 @@ class FuselageXSec(AeroSandboxObject):
             Width of the fuselage cross-section.
         height : Scalar | None
             Height of the fuselage cross-section.
-        shape : float
+        shape : Scalar
             A parameter that determines what shape the cross-section is. Should be in the
             range 1 < shape < infinity.
 

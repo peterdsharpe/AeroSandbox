@@ -1,5 +1,6 @@
 import sys
 import warnings
+from typing import Any
 import xml.etree.ElementTree as ET
 
 import matplotlib.pyplot as plt
@@ -58,7 +59,7 @@ def test_reference_values():
         (2 * 6.5 * 1.5, 14 / 9, 2 * (6.5 + 0.5))
     )
     assert get_references(fuselages=[fuselage]) == pytest.approx((8, 8, 1))
-    given = dict(s_ref=3, c_ref=2, b_ref=1)
+    given: dict[str, Any] = dict(s_ref=3, c_ref=2, b_ref=1)
     assert get_references(wings=[wing], **given) == (3, 2, 1)
     assert get_references(**given) == (3, 2, 1)
     for name in given:  # Any that is missing
@@ -315,9 +316,10 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
         tmp_path / "airplane.xml", mainwing=mainwing, elevator=elevator, fin=fin
     )
     plane = ET.fromstring(xml).find("Plane")
-    assert plane.find("Name").text == "Fish & <Chips>"
+    assert plane is not None
+    assert plane.findtext("Name") == "Fish & <Chips>"
     wing_xmls = plane.findall("wing")
-    assert (wing_xmls[2].find("isDoubleFin").text == "true") == twin_fins
+    assert (wing_xmls[2].findtext("isDoubleFin") == "true") == twin_fins
 
     for wing, wing_xml in zip([mainwing, elevator, fin], wing_xmls):
         expected = [
@@ -365,11 +367,12 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
         text = airplane.export_XFLR5_xml(path, **kwargs)
         assert path.read_text() == text
         plane = ET.fromstring(text).find("Plane")
+        assert plane is not None
         # Without mass properties, there is 1 kg at the origin
-        masses = plane.find("Inertia").findall("Point_Mass")
-        assert sum(float(mass.find("Mass").text) for mass in masses) == 1
+        masses = plane.findall("Inertia/Point_Mass")
+        assert sum(float(mass.findtext("Mass", "")) for mass in masses) == 1
         return {
-            wing.find("Type").text: wing.find("Name").text
+            wing.findtext("Type"): wing.findtext("Name")
             for wing in plane.findall("wing")
         }
 
