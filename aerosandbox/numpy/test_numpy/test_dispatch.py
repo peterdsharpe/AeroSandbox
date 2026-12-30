@@ -191,6 +191,26 @@ def test_known_value_looks_at_the_last_steps_only(monkeypatch):
     assert 0 < len(n_steps) <= 400
 
 
+def test_hold_at_makes_the_choices_of_a_trace_at_its_reference(jax_with_double_precision):
+    """Under `jax.jit()`, `hold()` has no values: with `np.hold_at()`, it chooses at the reference, and holds it."""
+    from aerosandbox.numpy._dispatch import hold
+
+    jax = jax_with_double_precision
+
+    def f(x):
+        sign = hold(lambda x: np.where(x < 0, -1.0, 1.0), x, message="the sign")
+        root_is_last = hold(lambda x: np.where(x < 0, 1.0, 0.0), x, message="the root")
+        # A structure from a value, which a formula (traced) can't decide: another result, to see which path it took
+        return sign * x**2 + root_is_last if np.library_of(sign) is None else 0 * x
+
+    x = jax.numpy.asarray(-2.0)
+    assert float(jax.jit(f)(x)) == 0  # Without a reference: the formula
+    assert float(jax.jit(np.hold_at(f, -3.0))(x)) == float(f(-2.0)) == -3  # As with numbers
+    assert float(jax.jit(np.hold_at(f, 3.0))(x)) == 4  # Held at the reference, as an `Opti` at its initial guess
+    assert float(np.hold_at(f, 3.0)(x)) == -3  # With values, by them
+    assert float(jax.jit(jax.grad(np.hold_at(f, -3.0)))(x)) == 4
+
+
 def test_old_name():
     x = asb.Opti().variable(init_guess=1)
     with pytest.warns(DeprecationWarning, match="is_symbolic"):

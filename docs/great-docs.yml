@@ -712,6 +712,7 @@ reference:
             - library_of
             - get_value
             - known_value
+            - hold_at
             - stop_derivatives
             - differentiate_root
             - needs_derivatives

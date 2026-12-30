@@ -1085,6 +1085,50 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
 
 
 @pytest.mark.parametrize(
+    "case", ["step in chord", "step at a winglet", "pointed tips, drawn tip to tip", "V of two wings"]
+)
+@pytest.mark.filterwarnings("ignore")
+def test_aerobuildup_gradients_at_a_step_in_chord(case):
+    """
+    A step in chord (two cross-sections at one station, a section without span) has no width, a wing drawn tip to tip
+    with both tips pointed has no end chord, and the bridge between the roots of a V drawn as two wings has no width:
+    the derivatives of AeroBuildup by the geometry there are finite, and those of CasADi.
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    def run(x):
+        if case == "V of two wings":  # x: the tips' y and chord; two fins that meet at their roots
+            wings = [
+                asb.Wing(xsecs=[asb.WingXSec([0, 0, 0], 0.5, airfoil=NACA2412), asb.WingXSec([0, side * x[0], 1], x[1], airfoil=NACA2412)])
+                for side in (1, -1)
+            ]
+            op_point = asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
+            aero = asb.AeroBuildup(asb.Airplane(wings=wings, s_ref=1, c_ref=0.5, b_ref=1), op_point).run()
+            return np.stack([aero[k] * 1.0 for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
+        if case == "pointed tips, drawn tip to tip":  # x: the tips' y and chord
+            xsecs = [([0.2, -x[0], 0], x[1]), ([0, 0, 0], 1.0), ([0.2, x[0], 0], x[1])]
+        else:
+            step = 3 if case == "step at a winglet" else 1
+            tip = [0.4, 3, x[0]] if step == 3 else [0.2, x[0], 0]  # A winglet folds up from the step
+            xsecs = [([0, 0, 0], 1.0), ([0, step, 0], 1.0), ([0, step, 0], x[1]), (tip, 0.4)]
+        wing = asb.Wing(
+            symmetric=case != "pointed tips, drawn tip to tip",
+            xsecs=[asb.WingXSec(xyz, chord, airfoil=NACA2412) for xyz, chord in xsecs],
+        )
+        op_point = asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3, p=0.05)
+        aero = asb.AeroBuildup(asb.Airplane(wings=[wing], s_ref=3, c_ref=1, b_ref=6), op_point).run()
+        return np.stack([aero[k] * 1.0 for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
+
+    x0 = {"step in chord": [3.0, 0.7], "step at a winglet": [0.5, 0.7], "V of two wings": [0.05, 0.5]}.get(case, [3.0, 0.0])
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.array(x0))
+    expected = onp.asarray(np.get_value(jacobian_of(lambda x: run([x[0], x[1]]), x)), dtype=float).reshape(6, 2)
+    jacobian = torch.autograd.functional.jacobian(lambda x: run(list(x)), torch.tensor(x0, dtype=torch.float64))
+    assert jacobian.numpy() == pytest.approx(expected, rel=1e-10, abs=1e-12)
+    assert onp.any(expected != 0, axis=0).all()
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "AeroBuildup, geometry",
