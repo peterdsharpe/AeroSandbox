@@ -170,7 +170,7 @@ The first three are the limits that Drela used for the Daedalus. To ask only for
 The airplane flies at a lift coefficient of 1.25 and a Reynolds number of 500,000. Its weight and wing area are fixed, so if it flies slower, the lift coefficient grows and the Reynolds number falls. `design_airfoil()` finds the shape with the least drag for one or several lift coefficients:
 
 ```{python}
-def design_airfoil(CL, importance=1):
+def design_airfoil(CL, importance=1, film=False):
     opti = asb.Opti()
     airfoil = make_airfoil(opti)
     alpha = opti.variable(  # One angle of attack for each point [degrees]
@@ -182,6 +182,9 @@ def design_airfoil(CL, importance=1):
         alpha_deg=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03
     )
     opti.subject_to(limits(airfoil))
+    if film:  # A lower side without hollows, for a film covering (see below)
+        x = np.linspace(0.01, 0.99, 99)
+        opti.subject_to(airfoil.curvature(x, side="lower") >= 0)
     opti.subject_to([
         aero["CL"] == CL,
         aero["CM"] >= -0.133,  # The tail and its boom must balance this
@@ -288,6 +291,24 @@ difference = abs(drag(six_points, 1.25) / drag(dae11, 1.25) - 1)
 ```
 
 From a symmetric airfoil, the optimizer arrives at an airfoil as good as the DAE-11: at a lift coefficient of 1.25, their drags differ by `{python} f"{difference:.1%}"`. The low drag now covers the whole range, for a few seconds more of computing.
+
+## A lower side for a film covering {#sec-airfoil-film}
+
+The lower side of the six-point airfoil is hollow toward the trailing edge, as were those of Drela's optimizations. Model airplanes and human-powered ones are often covered with a film, shrunk tight over the ribs. The film bridges a hollow, so the airplane flies another airfoil than the one designed. This is why the DAE-11, drawn by hand, has a flatter lower side.
+
+`airfoil.curvature(x, side="lower")` is the second derivative of the lower side's height, exact from the weights. With the height up, it is negative where the lower side is hollow (and on the upper side, positive where that is hollow). So `design_airfoil(..., film=True)` keeps it at least 0 at 99 points:
+
+```{python}
+covered, aero_covered = design_airfoil(CL_points, importance, film=True)
+
+x = np.linspace(0.001, 0.999, 999)  # Many more points than in the limit
+for name, airfoil, result in [("six points", six_points, aero), ("film", covered, aero_covered)]:
+    lowest = np.min(airfoil.curvature(x, side="lower"))
+    print(f"{name:>10}: lowest curvature of the lower side {lowest:7.3f}, "
+          f"mean CD {np.mean(importance * result['CD']) / np.mean(importance):.5f}")
+```
+
+The lower side now has no hollow, and the drag is higher: in the model, the hollow was worth something. Between the 99 points, the curvature could still dip below 0, by a little. Check the solution with many more points, as above. On a wing with a `mfg.Film`, `mfg.check()` gives the depth of each hollow that the film bridges, at each rib ([Check that the parts fit](design-to-parts.qmd#sec-mfg-check)). The slope of a side, `airfoil.slope(x, side=...)`, is exact in the same way. Both grow without bound toward the round nose, so give x/c between 0 and 1, not at the edges.
 
 ## Good to know
 

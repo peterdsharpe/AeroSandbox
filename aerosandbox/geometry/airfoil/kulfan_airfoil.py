@@ -18,7 +18,7 @@ from aerosandbox.modeling.splines.hermite import (
 import warnings
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar, Vector
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -283,6 +283,13 @@ def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     a, b = _exponents(orders, N1, N2)
     x = np.reshape(np.array(x), (-1, 1))
     return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
+
+
+def _relative_derivatives(x: Vectorizable, a: Vectorizable, b: Vectorizable) -> tuple:
+    """The first and second derivatives of x^a * (1 - x)^b by x, each over x^a * (1 - x)^b; for x in (0, 1)."""
+    y = 1 - x
+    p, q = a / x, b / y
+    return p - q, (p - q) ** 2 - p / x - q / y
 
 
 @functools.cache
@@ -1461,6 +1468,97 @@ class KulfanAirfoil(Airfoil):
         edges = [upper[0] - lower[0], upper[-1] - lower[-1] + TE_factor * self.TE_thickness]
         return np.concatenate([self.local_thickness(np.linspace(0.01, 0.99, 99)), np.stack(edges)])
 
+    def slope(self, x_over_c: Vectorizable, side: Literal["upper", "lower"]) -> Vectorizable:
+        """
+        Return the slope dy/dx of a side of the airfoil, exactly, from the Kulfan parameters: with y up, positive where
+        the side rises toward the trailing edge.
+
+        It is smooth (C-infinity) for x/c between 0 and 1, and not defined at the edges themselves: give x/c inside, such
+        as `np.linspace(0.01, 0.99, 99)`. At the nose, the slope grows without bound, as `1 / sqrt(x/c)` for the round
+        nose of `N1 = 0.5`.
+
+        Parameters
+        ----------
+        x_over_c : Vectorizable
+            The x/c locations, between 0 and 1.
+        side : Literal["upper", "lower"]
+            The side.
+
+        Returns
+        -------
+        Vectorizable
+            The slope dy/dx at each x/c.
+
+        Examples
+        --------
+        >>> import aerosandbox as asb
+        >>> airfoil = asb.KulfanAirfoil("naca0012")
+        >>> bool(airfoil.slope(0.1, side="upper") > 0 > airfoil.slope(0.9, side="upper"))  # Up, then down again
+        True
+        """
+        return self._derivatives(x_over_c, side)[0]
+
+    def curvature(self, x_over_c: Vectorizable, side: Literal["upper", "lower"]) -> Vectorizable:
+        """
+        Return the second derivative d^2y/dx^2 of a side of the airfoil, exactly, from the Kulfan parameters: with y up,
+        negative where the side bends down, positive where it bends up. It has the sign of the side's curvature, though
+        not its size, which is `curvature / (1 + slope ** 2) ** 1.5`.
+
+        So a convex airfoil, which bulges outward on both sides, has a negative curvature on its upper side and a
+        positive one on its lower side. A lower side is concave (hollow) where its curvature is negative, and an upper
+        side where its curvature is positive.
+
+        It is smooth (C-infinity) for x/c between 0 and 1, and not defined at the edges themselves: give x/c inside, such
+        as `np.linspace(0.01, 0.99, 99)`. Toward the nose, it grows without bound, as `(x/c) ** -1.5` for the round nose
+        of `N1 = 0.5`.
+
+        A covering film or shrink film bridges a hollow, so that the airfoil it flies is not the one designed. To keep
+        the lower side convex in an optimization, constrain it at points: `opti.subject_to(airfoil.curvature(x,
+        side="lower") >= 0)`, with x such as `np.linspace(0.01, 0.99, 99)`. Between two points, the side can still be
+        hollow, by a little: in the six-point optimization of the airfoil guide, 99 points left a hollow 1e-8 of the
+        chord deep, and 25 points one of 4e-6. Choose the points closer where the curvature changes fast, and check the
+        solution with many more points, or on a wing with `mfg.check()`, which gives the depth of each hollow under the
+        film.
+
+        Parameters
+        ----------
+        x_over_c : Vectorizable
+            The x/c locations, between 0 and 1.
+        side : Literal["upper", "lower"]
+            The side.
+
+        Returns
+        -------
+        Vectorizable
+            The second derivative d^2y/dx^2 at each x/c [1/chord].
+
+        Examples
+        --------
+        >>> import aerosandbox as asb
+        >>> import aerosandbox.numpy as np
+        >>> x = np.linspace(0.01, 0.99, 99)
+        >>> convex = asb.KulfanAirfoil("naca0012")
+        >>> bool(np.all(convex.curvature(x, side="upper") < 0) and np.all(convex.curvature(x, side="lower") > 0))
+        True
+        >>> aft_loaded = asb.KulfanAirfoil("e387")  # Its lower side is hollow toward the trailing edge
+        >>> bool(np.any(aft_loaded.curvature(x, side="lower") < 0))
+        True
+        """
+        return self._derivatives(x_over_c, side)[1]
+
+    def _derivatives(self, x_over_c: Vectorizable, side: str) -> tuple:
+        """`slope()` and `curvature()` of a side: the derivatives of each term of `_power_terms()`."""
+        if side not in ("upper", "lower"):
+            raise ValueError(f'`side` must be "upper" or "lower", not {side!r}.')
+        c, a, b, constant_slope, powers = self._power_terms((1, 0) if side == "upper" else (0, 1), x_over_c)
+        x = np.reshape(np.array(x_over_c), (-1, 1))
+        first, second = _relative_derivatives(x, np.reshape(a, (1, -1)), np.reshape(b, (1, -1)))
+        slope = (powers * first) @ c + constant_slope
+        curvature = (powers * second) @ c
+        if np.isscalar(x_over_c):
+            return slope[0], curvature[0]
+        return slope, curvature
+
     def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
         """
         Return the maximum camber of the airfoil, as a fraction of chord.
@@ -1570,11 +1668,10 @@ class KulfanAirfoil(Airfoil):
         low, high = x / 2, (1 + x) / 2  # Only to keep the steps inside the airfoil
 
         def slopes(x, c, constant_slope):
-            y = 1 - x
-            terms = c * x**a * y**b
-            p, q = a / x, b / y
-            slope = terms @ (p - q) + constant_slope
-            curvature = terms @ ((p - q) ** 2 - p / x - q / y)
+            terms = c * x**a * (1 - x) ** b
+            first, second = _relative_derivatives(x, a, b)
+            slope = terms @ first + constant_slope
+            curvature = terms @ second
             # No step where the curve is not a crest: there, the slope is divided by an infinite curvature
             return slope, np.where(curvature < 0, curvature, -np.inf)
 
@@ -1595,7 +1692,7 @@ class KulfanAirfoil(Airfoil):
         x = x/c: the class function times the Bernstein polynomials, Kulfan's leading-edge modification, and the
         trailing-edge thickness. Return c, a, b, constant_slope, and the matrix of `x^a * (1 - x)^b` at `x_over_c`.
         """
-        sides = list(zip(factors, (self.upper_weights, self.lower_weights)))
+        sides = [(f, w) for f, w in zip(factors, (self.upper_weights, self.lower_weights)) if f != 0]
         orders = tuple(np.length(weights) - 1 for _, weights in sides)
         c = np.concatenate(
             [
