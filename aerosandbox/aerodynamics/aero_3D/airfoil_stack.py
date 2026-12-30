@@ -93,7 +93,7 @@ class _KulfanAirfoilStack(KulfanAirfoil):
 
     _only_forces = True
 
-    def __init__(self, airfoils: list[KulfanAirfoil], names: list[str]):
+    def __init__(self, airfoils: list[KulfanAirfoil]):
         super().__init__(
             name="Airfoil stack",
             lower_weights=[
@@ -126,7 +126,6 @@ class _KulfanAirfoilStack(KulfanAirfoil):
                 [np.array([start[i] for _, start, _ in blends]) for i in range(18)],
                 [np.array([change[i] for _, _, change in blends]) for i in range(18)],
             )
-        self._names = np.array(names, dtype=object)  # Those of the airfoils before normalizing, see `_AirfoilStack`
         distinct_airfoils = {id(af): af for af in airfoils}
         max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
         self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
@@ -145,7 +144,6 @@ class _KulfanAirfoilStack(KulfanAirfoil):
         new.leading_edge_weight = self.leading_edge_weight[indices]
         new.TE_thickness = self.TE_thickness[indices]
         new._max_thickness = self._max_thickness[indices]
-        new._names = self._names[indices]
         if self._blend is not None:
             fraction, start, change = self._blend
             new._blend = (
@@ -180,10 +178,6 @@ class _AirfoilStack(Airfoil):
             The N airfoils.
         """
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
-        names = [  # For `OptiSol.validity_report()`
-            f"{af.name}: a stand-in, whose results are not used" if _has_own_aerodynamics(af) else af.name
-            for af in airfoils
-        ]
         self._own_aerodynamics = {
             i: af for i, af in enumerate(airfoils) if _has_own_aerodynamics(af)
         }
@@ -208,7 +202,7 @@ class _AirfoilStack(Airfoil):
 
         self.name = "Airfoil stack"
         self._normalization = {
-            "airfoil": _KulfanAirfoilStack([n["airfoil"] for n in normalizations], names),
+            "airfoil": _KulfanAirfoilStack([n["airfoil"] for n in normalizations]),
             "x_translation": stack("x_translation"),
             "y_translation": stack("y_translation"),
             "scale_factor": stack("scale_factor"),

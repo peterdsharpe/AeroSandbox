@@ -9,7 +9,6 @@ from aerosandbox.common import (
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
-from aerosandbox.modeling.validity import _airfoil_name
 from aerosandbox.geometry.airfoil.airfoil_families import (
     _add_leading_edge,
     get_NACA_coordinates,
@@ -928,21 +927,17 @@ class Airfoil(Polygon):
             1 / scale * np.sind(-delta_alpha)
         )
 
-        named = _airfoil_name.set(self.name)  # The normalized airfoil has no name, for `OptiSol.validity_report()`
-        try:
-            raw_aero = normalized_airfoil.get_aero_from_neuralfoil(
-                alpha_deg=alpha_deg + delta_alpha,
-                Re=Re / scale,
-                mach=mach,
-                n_crit=n_crit,
-                xtr_upper=xtr_upper,
-                xtr_lower=xtr_lower,
-                model_size=model_size,
-                control_surfaces=control_surfaces,
-                include_360_deg_effects=include_360_deg_effects,
-            )
-        finally:
-            _airfoil_name.reset(named)
+        raw_aero = normalized_airfoil.get_aero_from_neuralfoil(
+            alpha_deg=alpha_deg + delta_alpha,
+            Re=Re / scale,
+            mach=mach,
+            n_crit=n_crit,
+            xtr_upper=xtr_upper,
+            xtr_lower=xtr_lower,
+            model_size=model_size,
+            control_surfaces=control_surfaces,
+            include_360_deg_effects=include_360_deg_effects,
+        )
 
         ### Move the moment reference from the airfoil's quarter-chord point to (0.25, 0)
         # Lift and drag act along the wind axes, so first convert them to this airfoil's axes

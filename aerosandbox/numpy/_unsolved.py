@@ -63,8 +63,8 @@ class Node:
     """
 
     __slots__ = (
-        "__weakref__", "args", "fn", "inputs", "is_variable", "kwargs", "library", "matrix", "name", "translation",
-        "value",
+        "__weakref__", "_domains", "args", "fn", "inputs", "is_variable", "kwargs", "library", "matrix", "name",
+        "translation", "value",
     )  # fmt: skip
 
     def __init__(

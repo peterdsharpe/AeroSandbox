@@ -5544,9 +5544,11 @@ class OptiSol:
               the distance to the nearer end. So all are ranked, with no cut-off: those inside but near an end come
               right after those outside.
 
-            * "neuralfoil": A list with one dictionary for each line of code that ran NeuralFoil, the lowest confidence
-              first, with the keys "confidence" (the lowest of its analyses), "airfoil", "alpha_deg", "Re" and
-              "mach" (those of that analysis), "location" and "via".
+            * "neuralfoil": A list with one dictionary for each constraint (or the objective) that NeuralFoil feeds first,
+              the lowest confidence first, with the keys "confidence" (the lowest of its analyses), "alpha_deg" and "Re"
+              (those of that analysis, for the normalized airfoil), "kulfan_0" to "kulfan_17" (its Kulfan parameters),
+              "airfoil" (None: NeuralFoil's step holds no name), "location" and "via". These need no declaration: the
+              report finds NeuralFoil's steps in the graph.
 
         Examples
         --------

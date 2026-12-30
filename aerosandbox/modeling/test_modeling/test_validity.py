@@ -148,17 +148,12 @@ def test_neuralfoil_confidence():
     expected = airfoil.get_aero_from_neuralfoil(alpha_deg=onp.array([2.0, 25.0]), Re=2e5, mach=0.1)
     i = int(onp.argmin(expected["analysis_confidence"]))
     assert row["confidence"] == pytest.approx(expected["analysis_confidence"][i], rel=1e-6)
-    assert (row["airfoil"], row["alpha_deg"], row["Re"], row["mach"]) == ("naca4412", [2, 25][i], 2e5, 0.1)
-    assert row["location"].startswith("test_validity.py:")
+    # NeuralFoil's step holds the Kulfan parameters, the angle and the Reynolds number, but no name
+    assert (row["airfoil"], row["alpha_deg"], row["Re"]) == (None, [2, 25][i], 2e5)
+    assert row["kulfan_16"] == pytest.approx(airfoil.leading_edge_weight)
+    assert (row["via"], row["location"]) == ("the objective", "")  # Found in the graph: named by what it feeds
 
-    # A plain `Airfoil`, by its own name: its normalized form has none
-    opti = asb.Opti()
-    alpha = opti.variable(init_guess=3.0)
-    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5)
-    opti.minimize(aero["CD"])
-    assert opti.initial().validity_report()["neuralfoil"][0]["airfoil"] == "naca2412"
-
-    # In AeroBuildup, with the name of the airfoil of each strip
+    # In AeroBuildup
     sd7037 = asb.Airfoil("sd7037")
     wing = asb.Wing(
         symmetric=True,
@@ -170,10 +165,11 @@ def test_neuralfoil_confidence():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=4.0)
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()
+    opti.subject_to(aero["L"] >= 50)
     opti.minimize(aero["D"])
     rows = opti.initial().validity_report()["neuralfoil"]
-    assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
-    assert rows[0]["via"] == "the objective"  # NeuralFoil runs inside AeroBuildup: named by what it feeds
+    assert len(rows) == 1 and rows[0]["via"] == "`aero['L'] >= 50`"  # The first that it feeds
+    assert rows[0]["location"].startswith("test_validity.py:")
     assert 0 < rows[0]["confidence"] < 1
 
 

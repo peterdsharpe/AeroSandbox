@@ -196,7 +196,7 @@ print(sol.validity_report())
 
 The span of 150 m is outside of the fit's data, by a quarter of its range. The supported mass and the altitude are inside. The report ranks all inputs with no cut-off: by how far each is outside of its range, or inside it, from the nearer end, in percent of the range's width. It names the line of code that called each model, and its source. As a dictionary, `sol.validity_report()["domains"]` has the same, for scripts.
 
-Where the solution uses NeuralFoil, as in `AeroBuildup` or `KulfanAirfoil.get_aero_from_neuralfoil()`, the report also gives its lowest `analysis_confidence`, with the airfoil, the angle of attack, the Reynolds number and the Mach number. Interpolators and fitted models declare the box of their data. Your own models declare their ranges once, with `asb.declare_domain()`:
+Where the solution uses NeuralFoil, as in `AeroBuildup` or `KulfanAirfoil.get_aero_from_neuralfoil()`, the report also gives its lowest `analysis_confidence`, with the angle of attack, the Reynolds number and the Kulfan parameters of that analysis, and the constraint it feeds. It finds NeuralFoil in the graph of the problem, which holds no names of airfoils. Interpolators and fitted models declare the box of their data. Your own models declare their ranges once, with `asb.declare_domain()`:
 
 ```{python}
 def skin_friction(Re):
