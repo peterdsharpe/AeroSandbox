@@ -542,3 +542,189 @@ def test_black_box_sparsity_traced_by_nan():
         black_box(function, n_in=[3, 1], n_out=2, sparsity=np.ones((2, 3)))
     with pytest.raises(ValueError, match="with `library`"):
         black_box(function, n_in=[3, 1], n_out=2, sparsity="nan", library="torch")
+
+
+def _polynomial(x):
+    return x**5 - 3 * x**3 + 2 * x - 7
+
+
+def _exp_sin(x):
+    return np.array([np.exp(x[0]) * np.sin(x[1]), np.exp(x[0] * x[1])])
+
+
+@pytest.mark.parametrize(
+    "function, n_in, n_out, x0, jacobian, pattern",
+    [
+        (_polynomial, 1, 1, 1.3, lambda x: 5 * x**4 - 9 * x**2 + 2, None),
+        (
+            _exp_sin,
+            [2],
+            2,
+            np.array([0.4, 1.1]),
+            lambda x: np.array(
+                [[np.exp(x[0]) * np.sin(x[1]), np.exp(x[0]) * np.cos(x[1])], np.array([x[1], x[0]]) * np.exp(x[0] * x[1])]
+            ),
+            None,
+        ),
+        (
+            _banded,
+            [30],
+            30,
+            np.linspace(0.3, 1.2, 30),
+            lambda x: np.diag(2 * x * np.roll(x, -1))
+            + np.roll(np.diag(x**2), 1, axis=1)
+            + np.roll(np.diag(np.cos(np.roll(x, 1))), -1, axis=1),
+            np.eye(30, dtype=bool) | np.roll(np.eye(30, dtype=bool), 1, axis=1) | np.roll(np.eye(30, dtype=bool), -1, axis=1),
+        ),
+    ],
+)
+def test_black_box_complex_step(function, n_in, n_out, x0, jacobian, pattern):
+    """
+    The complex step gives first derivatives equal to the exact ones to rounding, with one call for each colour of the
+    pattern, as finite differences colour it. Its second derivatives, by central differences of these, are more accurate
+    than central differences of central differences.
+    """
+    calls = []
+
+    def counted(x):
+        calls.append(1)
+        return function(x)
+
+    n = np.size(x0)
+    x, lam = cas.MX.sym("x", n), cas.DM(np.linspace(1, 2, n_out))
+    results = {}
+    for name, options in [
+        ("complex", {"fd_method": "complex"}),
+        ("central", {"fd_method": "central"}),
+        ("of jacobian", {"fd_method": "complex", "jacobian": jacobian}),  # The Hessian by the complex step
+    ]:
+        y = black_box(counted, n_in=n_in, n_out=n_out, sparsity=pattern, fd_step_iter=False, **options)(x)
+        derivatives = cas.Function("D", [x], [cas.jacobian(y, x), cas.hessian(cas.dot(lam, y), x)[0]])
+        derivatives(x0)  # The first call also checks the complex step
+        calls.clear()
+        J = cas.Function("J", [x], [cas.jacobian(y, x)])(x0).full()
+        results[name] = J, len(calls), derivatives(x0)[1].full()
+
+    J_exact = np.reshape(jacobian(x0), (n_out, n))
+    h = 1e-100  # The exact Hessian, to rounding, by the complex step of the exact Jacobian
+    H_exact = np.stack(
+        [lam.full()[:, 0] @ np.reshape(jacobian(x0 + 1j * h * e), (n_out, n)).imag / h for e in np.eye(n)], axis=1
+    )
+    (J, calls_complex, H), (J_central, calls_central, H_central) = results["complex"], results["central"]
+    np.testing.assert_allclose(J, J_exact, rtol=4 * np.finfo(float).eps, atol=0)
+    assert np.max(np.abs(J_central - J_exact)) > 1e3 * np.max(np.abs(J - J_exact))
+    colours = n if pattern is None else cas.sparsify(cas.DM(pattern.astype(float))).sparsity().uni_coloring().size2()
+    assert calls_complex == colours and calls_central == 1 + 2 * colours
+    assert np.max(np.abs(H - H_exact)) < np.max(np.abs(H_central - H_exact)) / 100
+    np.testing.assert_allclose(results["of jacobian"][2], H_exact, rtol=0, atol=1e-14 * np.max(np.abs(H_exact)))
+
+
+def _real_only(x):
+    if np.iscomplexobj(x):
+        raise TypeError("real numbers only")
+    return x**2
+
+
+@pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
+@pytest.mark.parametrize(
+    "function, message",
+    [
+        (lambda x: x * np.abs(x), "drops the imaginary part"),  # The modulus of a complex number
+        (lambda x: np.real(x) ** 3, "drops the imaginary part"),
+        (lambda x: np.real_if_close(x) ** 3, "drops the imaginary part"),  # A comparison of the imaginary part
+        (lambda x: np.sign(x) * x**2, "drops the imaginary part"),  # A branch, which is z / |z| for complex z
+        (lambda x: math.sin(x), "drops the imaginary part"),  # A compiled library: float(z), with a warning
+        (_real_only, "gets complex numbers, but raised TypeError"),
+    ],
+)
+def test_black_box_complex_step_spoiled(function, message):
+    """A function that spoils the complex step is caught at the first call, by central differences."""
+    x = cas.MX.sym("x")
+    y = black_box(function, fd_method="complex")(x)
+    with pytest.raises(RuntimeError, match=message):
+        cas.Function("J", [x], [cas.jacobian(y, x)])(1.5)
+
+
+def _rosenbrock(x, a):
+    return np.array([(a - x[0]) ** 2 + 100 * (x[1] - x[0] ** 2) ** 2, x[0] * x[1]])
+
+
+def _rosenbrock_jacobian(x, a):
+    J_x = np.array([[-2 * (a - x[0]) - 400 * x[0] * (x[1] - x[0] ** 2), 200 * (x[1] - x[0] ** 2)], [x[1], x[0]]])
+    return J_x, np.array([2 * (a - x[0]), 0.0])
+
+
+def _rosenbrock_hessian(x, a):
+    return np.array(
+        [
+            [[2 - 400 * x[1] + 1200 * x[0] ** 2, -400 * x[0], -2], [-400 * x[0], 200, 0], [-2, 0, 2]],
+            [[0, 1, 0], [1, 0, 0], [0, 0, 0]],
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"jacobian": _rosenbrock_jacobian, "hessian": _rosenbrock_hessian},
+        {"fd_method": "complex", "hessian": _rosenbrock_hessian},
+        {"fd_method": "complex", "jacobian": _rosenbrock_jacobian},  # The Hessian by the complex step of `jacobian`
+    ],
+)
+def test_black_box_exact_second_derivatives(options):
+    """
+    With `hessian`, or the complex step of `jacobian`, second derivatives are exact, and nothing is called away from the
+    point. An optimization takes the same steps as one written in AeroSandbox.
+    """
+    points = []
+
+    def recorded(f):
+        def g(x, a):
+            points.append(np.append(np.real(x), np.real(a)))
+            return f(x, a)
+
+        return g
+
+    options = {k: v if isinstance(v, str) else recorded(v) for k, v in options.items()}
+    wrapped = black_box(recorded(_rosenbrock), n_in=[2, 1], n_out=2, **options)
+    x, a, lam = cas.MX.sym("x", 2), cas.MX.sym("a"), cas.DM([1.0, 3.0])
+    y = wrapped(x, a)
+    xa = cas.vertcat(x, a)
+    H = cas.Function("H", [x, a], [cas.hessian(cas.dot(lam, y), xa)[0]])
+    H([-1.2, 1.0], 1.0)  # The first call checks
+    points.clear()
+    H_value = H([-1.2, 1.0], 1.0).full()
+    np.testing.assert_allclose(H_value, np.tensordot(lam.full()[:, 0], _rosenbrock_hessian([-1.2, 1.0], 1.0), 1), rtol=1e-14)
+    np.testing.assert_array_equal(points, [[-1.2, 1.0, 1.0]] * len(points))
+    by_differences = black_box(_rosenbrock, n_in=[2, 1], n_out=2, jacobian=_rosenbrock_jacobian)(x, a)
+    H_differences = cas.Function("H", [x, a], [cas.hessian(cas.dot(lam, by_differences), xa)[0]])([-1.2, 1.0], 1.0)
+    np.testing.assert_allclose(H_value, H_differences, rtol=1e-6, atol=1e-6 * np.max(np.abs(H_value)))
+
+    def solve(f):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=np.array([-1.2, 1.0]))
+        a = opti.parameter(1.0)
+        y = f(x, a)
+        opti.minimize(y[0])
+        opti.subject_to(y[1] >= -2)
+        sol = opti.solve(verbose=False)
+        return sol(x), sol.stats()["iter_count"]
+
+    (x_box, iterations_box), (x_exact, iterations_exact) = solve(wrapped), solve(_rosenbrock)
+    np.testing.assert_allclose(x_box, x_exact, atol=1e-9)
+    assert iterations_box == iterations_exact
+
+
+def test_black_box_hessian_errors():
+    x = cas.MX.sym("x", 2)
+    for hessian, message in [
+        (lambda x: np.ones((2, 3)), r"shape \(1, 2, 2\), the Hessian of each output"),
+        (lambda x: np.array([[1.0, 2.0], [2.0 + 1e-9, 1.0]]), "must return symmetric matrices"),
+    ]:
+        y = black_box(lambda x: x[0] * x[1], n_in=[2], jacobian=lambda x: x[::-1], hessian=hessian)(x)
+        with pytest.raises(RuntimeError, match=message):
+            cas.Function("H", [x], [cas.hessian(y, x)[0]])([1.0, 2.0])
+    with pytest.raises(ValueError, match="needs first derivatives"):
+        black_box(lambda x: x**2, hessian=lambda x: 2.0)
+    with pytest.raises(ValueError, match="without `library`"):
+        black_box(lambda x: x**2, fd_method="complex", library="torch")

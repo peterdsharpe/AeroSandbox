@@ -19,12 +19,13 @@ def black_box(
     function: Callable[..., Vectorizable],
     n_in: int | Sequence[int] | None = None,
     n_out: int = 1,
-    fd_method: Literal["forward", "backward", "central", "smoothing"] = "central",
+    fd_method: Literal["forward", "backward", "central", "smoothing", "complex"] = "central",
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
     jacobian: Callable | None = None,
     library: Literal["torch", "jax"] | None = None,
     sparsity: ArrayLike | Literal["nan"] | None = None,
+    hessian: Callable | None = None,
 ) -> Callable[..., Vectorizable]:
     """
     Wrap an outside function, allowing it to be used in AeroSandbox / CasADi optimization
@@ -37,7 +38,9 @@ def black_box(
       and second derivatives are exact. Such as a neural network, or a function written with
       `aerosandbox.numpy` (with `library="torch"`).
     - `jacobian`, if the function has its own first derivatives (such as a CFD code with an adjoint
-      solver). Second derivatives then come from finite differences of these.
+      solver). Second derivatives then come from `hessian`, or else from finite differences of these.
+    - The complex step, with `fd_method="complex"`, for a function that takes complex numbers: first
+      derivatives are exact to rounding.
     - Finite differences otherwise. These are only for a true black box, such as another program,
       whose derivatives no library can compute.
 
@@ -68,9 +71,21 @@ def black_box(
           functions.
         - "forward"
         - "backward"
+        - "complex": the complex step. The function gets complex numbers, with a tiny imaginary
+          part in some inputs, and the imaginary part of its outputs gives the derivatives. These
+          are exact to rounding, without a trade-off in the step, and take one call for each input
+          (or each group of inputs, with `sparsity`). Second derivatives then come from central
+          differences of these, with the settings below. With `jacobian`, the complex step is taken
+          of `jacobian` instead, so that second derivatives are exact, too.
+
+          A function that drops the imaginary part gives wrong derivatives, without an error:
+          `abs()`, `numpy.real()`, `float()`, `numpy.sign()`, or a compiled library that takes
+          real numbers only. So at the first call, the derivatives are compared with central
+          differences, and an error is raised if they disagree by more than the error of these.
+          A function that drops it only on some branches can still pass this check.
 
         `asb.Opti` also uses second derivatives by default, and those are only accurate with
-        "central" and "smoothing". Use "forward" and "backward" only together with
+        "central", "smoothing" and "complex". Use "forward" and "backward" only together with
         `opti.solve(exact_hessian=False)`.
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
@@ -89,9 +104,9 @@ def black_box(
         `(n_out, length of the argument)`. Dimensions of length 1 can be left out: the derivative
         of a scalar by a vector can be a 1D array, and by a scalar a float.
 
-        `asb.Opti` gets second derivatives from finite differences of this function, with the
-        settings above. If your derivatives are noisy or slow, avoid these with
-        `opti.solve(exact_hessian=False)`.
+        `asb.Opti` gets second derivatives from `hessian`, or else from finite differences of this
+        function, with the settings above (with "complex", from its complex step). If your
+        derivatives are noisy or slow, avoid these with `opti.solve(exact_hessian=False)`.
 
         With wrong derivatives, an optimization fails, or converges to a wrong optimum. To compare
         yours with finite differences, use `opti.solve(options={"ipopt.derivative_test":
@@ -145,6 +160,15 @@ def black_box(
 
         The wrapped function has the pattern as `wrapped.sparsity`: with "nan", that of all
         calls so far, or None before the first one.
+    hessian : Callable | None, optional
+        A function that takes the same arguments as `function`, and returns its second
+        derivatives: the Hessian of each output by all inputs, in their order, as one array of
+        shape `(n_out, total length of the inputs, total length of the inputs)`. For one output,
+        it can be of shape `(total length, total length)`. Then no finite differences are used.
+        Needs first derivatives from `jacobian` or `fd_method="complex"`.
+
+        Each Hessian must be symmetric, which is checked at the first call. To compare yours with
+        finite differences, use `opti.solve(options={"ipopt.derivative_test": "second-order"})`.
 
     Returns
     -------
@@ -195,6 +219,21 @@ def black_box(
     array([[ True,  True, False, False, False],
            [ True,  True,  True, False, False],
            [False,  True,  True,  True, False]])
+
+    A code that takes complex numbers, with first derivatives exact to rounding by the complex step,
+    and its own Hessian, so that no derivatives come from finite differences:
+
+    >>> def code(x):
+    ...     return numpy.exp(x[0]) * numpy.sin(x[1])
+    >>> def code_hessian(x):
+    ...     e, s, c = numpy.exp(x[0]), numpy.sin(x[1]), numpy.cos(x[1])
+    ...     return numpy.array([[e * s, e * c], [e * c, -e * s]])
+    >>> given = asb.black_box(code, n_in=[2], fd_method="complex", hessian=code_hessian)
+    >>> opti = asb.Opti()
+    >>> x = opti.variable(init_guess=[0.5, 1], lower_bound=[0, -2], upper_bound=[1, 2])
+    >>> opti.minimize(given(x))
+    >>> print(opti.solve(verbose=False)(x).round(4))
+    [ 1.     -1.5708]
     """
     ### Grab the signature of the function to be wrapped - we'll need it. A network of PyTorch takes that of `forward()`.
     signature = inspect.signature(getattr(function, "forward", function))
@@ -224,6 +263,11 @@ def black_box(
             )
     if library is not None and sparsity is not None:
         raise ValueError("`sparsity` is for finite differences and `jacobian`: with `library`, derivatives are exact.")
+    is_complex = fd_method == "complex"
+    if library is not None and (is_complex or hessian is not None):
+        raise ValueError('`fd_method="complex"` and `hessian` are for functions without `library`, whose derivatives are exact.')
+    if hessian is not None and jacobian is None and not is_complex:
+        raise ValueError('`hessian` needs first derivatives: give `jacobian`, or use `fd_method="complex"`.')
     if library is not None:
         operation = _differentiable_operation(function, lengths, n_out, library)
 
@@ -254,7 +298,76 @@ def black_box(
 
     import casadi as cas
 
-    options = {"enable_fd": True, "fd_method": fd_method, "fd_options": fd_options}
+    # With the complex step, the second derivatives that are not exact come from central differences
+    options = {"enable_fd": True, "fd_method": "central" if is_complex else fd_method, "fd_options": fd_options}
+    has_jacobian = jacobian is not None or is_complex
+    is_hessian_exact = hessian is not None or (is_complex and jacobian is not None)
+    n = starts[-1]  # The total length of the inputs
+    is_checked = set()  # The functions whose complex step has been compared with central differences
+
+    def split(x: np.ndarray) -> list:
+        """The arguments of the function, from all inputs in one vector, real or complex."""
+        return [x[a] if b == a + 1 else x[a:b] for a, b in zip(starts, starts[1:])]
+
+    def as_vector(g: Callable, name: str) -> Callable[[np.ndarray], np.ndarray]:
+        """`function` or `jacobian` as a function of all inputs in one vector, to one vector: the outputs, or the
+        derivatives [output, input] by rows."""
+
+        def vector(x: np.ndarray) -> np.ndarray:
+            try:
+                y = g(*split(x))
+            except Exception as error:
+                if not _numpy.iscomplexobj(x):
+                    raise
+                raise TypeError(
+                    f'With `fd_method="complex"`, `{name}` gets complex numbers, but raised {error!r} for them. Make '
+                    "it accept them, or use another `fd_method`."
+                ) from error
+            if g is jacobian:
+                y = _numpy.hstack([
+                    _numpy.reshape(_numpy.asarray(d, complex), (n_out, length))
+                    for d, length in zip([y] if len(lengths) == 1 else y, lengths)
+                ])
+            return _numpy.reshape(_numpy.asarray(y, complex), -1)
+
+        return vector
+
+    def by_complex_step(g: Callable, name: str, x: np.ndarray, rows: np.ndarray | None, groups: list) -> np.ndarray:
+        """The derivatives [output, input] of g, as `as_vector()` gives it, at x, checked against central differences
+        at the first call."""
+        vector = as_vector(g, name)
+        D = _complex_step(vector, x, rows, groups)
+        if name not in is_checked:
+            steps = _numpy.full(n, fd_step) if fd_step is not None else None
+            _check_complex_step(vector, x, D, groups, steps, name)
+            is_checked.add(name)
+        return D
+
+    def hessians(x: np.ndarray, pattern: np.ndarray | None, groups: list) -> np.ndarray:
+        """The Hessian [output, input, input] of each output at x, from `hessian`, or by the complex step of `jacobian`."""
+        if hessian is None:
+            assert jacobian is not None  # Else the Hessian is not exact, and comes from finite differences
+            rows = None if pattern is None else _numpy.repeat(pattern, n, axis=0)  # Entry (i, j) depends on what i does
+            return by_complex_step(jacobian, "jacobian", x, rows, groups).reshape(n_out, n, n)
+        H = to_array(hessian(*split(x)), "hessian")
+        if np.squeeze(H).shape != np.squeeze(np.ones((n_out, n, n))).shape:
+            raise ValueError(
+                f"`hessian` must return an array of shape {(n_out, n, n)}, the Hessian of each output by all inputs in "
+                f"their order, but returned one of shape {H.shape}."
+            )
+        H = np.reshape(H, (n_out, n, n))
+        if "hessian" not in is_checked:
+            # Rounding in sums of n terms: n * eps of the largest entry (Higham, Accuracy and Stability, section 3.1)
+            tolerance = n * _numpy.finfo(float).eps * _numpy.max(_numpy.abs(H), axis=(1, 2), keepdims=True)
+            asymmetric = _numpy.argwhere(_numpy.abs(H - H.transpose(0, 2, 1)) > tolerance)
+            if len(asymmetric) > 0:
+                i, j, k = asymmetric[0]
+                raise ValueError(
+                    f"`hessian` must return symmetric matrices, but the one of output {i} has {H[i, j, k]} at {(j, k)} "
+                    f"and {H[i, k, j]} at {(k, j)}. If this is the error of a solver, give the mean of H and its transpose."
+                )
+            is_checked.add("hessian")
+        return H
 
     def to_numpy(args) -> list[float | np.ndarray]:
         return [float(x) if x.numel() == 1 else x.toarray().flatten() for x in args]
@@ -282,7 +395,8 @@ def black_box(
             cas.Callback.__init__(self)
             self.pattern = pattern
             self.checked = _numpy.ones(starts[-1], bool) if checked is None else checked  # The inputs to check
-            self.construct(name, options)
+            self.groups = _colours(pattern, n) if is_complex else []  # Of inputs, for the complex step
+            self.construct(name, {} if is_hessian_exact else options)
 
         def get_n_in(self):
             return len(lengths) + 1  # CasADi also gives the output of the function
@@ -312,7 +426,21 @@ def black_box(
                 return cas.Sparsity(len(outputs), 0)
             return to_sparsity(self.pattern[outputs, starts[iind] : starts[iind + 1]])
 
+        def has_jacobian(self):
+            return is_hessian_exact
+
+        def get_jacobian(self, name, inames, onames, opts):
+            _callbacks.append(_Hessian(name, self))
+            return _callbacks[-1]
+
         def eval(self, args):
+            if jacobian is None:  # By the complex step of the function
+                x = _numpy.concatenate([a.full().reshape(-1) for a in args[:-1]])
+                J = by_complex_step(function, "function", x, self.pattern, self.groups)
+                return [
+                    cas.project(cas.DM(J[:, a:b]), self.get_sparsity_out(i))
+                    for i, (a, b) in enumerate(zip(starts, starts[1:]))
+                ]
             derivatives = jacobian(*to_numpy(args[:-1]))
             if len(lengths) == 1:
                 derivatives = [derivatives]
@@ -346,13 +474,49 @@ def black_box(
                 )
             return [cas.project(r, self.get_sparsity_out(i)) for i, r in enumerate(results)]
 
+    class _Hessian(cas.Callback):
+        """The derivatives of a `_Jacobian`, from the Hessian of each output, in the form that CasADi asks for."""
+
+        def __init__(self, name, of: "_Jacobian"):
+            cas.Callback.__init__(self)
+            self.of = of
+            self.construct(name, {})
+
+        def get_n_in(self):
+            return 2 * len(lengths) + 1  # The inputs of the `_Jacobian`, and its outputs
+
+        def get_n_out(self):
+            return len(lengths) * (len(lengths) + 1)  # Each output of the `_Jacobian`, by each of its inputs
+
+        def get_sparsity_in(self, i):
+            if i <= len(lengths):
+                return self.of.sparsity_in(i)
+            return self.of.sparsity_out(i - len(lengths) - 1)
+
+        def get_sparsity_out(self, i):
+            return self.of.jac_sparsity(*divmod(i, len(lengths) + 1), False)
+
+        def eval(self, args):
+            x = _numpy.concatenate([a.full().reshape(-1) for a in args[: len(lengths)]])
+            H = hessians(x, self.of.pattern, self.of.groups)
+            results = []
+            for i in range(self.get_n_out()):
+                a, b = divmod(i, len(lengths) + 1)
+                block = _numpy.zeros(self.get_sparsity_out(i).size())  # By the entries of output a, by columns
+                if b < len(lengths):
+                    block[:] = H[:, starts[a] : starts[a + 1], starts[b] : starts[b + 1]].transpose(1, 0, 2).reshape(
+                        -1, lengths[b]
+                    )
+                results.append(cas.project(cas.DM(block), self.get_sparsity_out(i)))
+            return results
+
     class BlackBox(cas.Callback):
         def __init__(self, pattern: np.ndarray | None = None, checked: np.ndarray | None = None):
             cas.Callback.__init__(self)
             # Which outputs depend on which inputs, if not all on all. CasADi's finite differences then move the inputs
             # of each colour together. `jacobian` is checked against it for the inputs that are `checked` (all by default).
             self.pattern, self.checked = pattern, checked
-            self.construct(self.__class__.__name__, options if jacobian is None else {})
+            self.construct(self.__class__.__name__, {} if has_jacobian else options)
 
         # Number of inputs and outputs
         def get_n_in(self):
@@ -387,7 +551,7 @@ def black_box(
             return to_sparsity(self.pattern[:, starts[iind] : starts[iind + 1]])
 
         def has_jacobian(self):
-            return jacobian is not None
+            return has_jacobian
 
         def get_jacobian(self, name, inames, onames, opts):
             _callbacks.append(_Jacobian(name, self.pattern, self.checked))
@@ -565,6 +729,91 @@ def _with_signature(function, signature, lengths, call, is_elementwise=False, is
         return call(inputs)
 
     return wrapped_function_with_kwargs_support
+
+
+_COMPLEX_STEP = float(_numpy.sqrt(_numpy.finfo(float).tiny))
+"""
+The imaginary step h of the complex step, about 1.5e-154. The derivative Im f(x + ih) / h has the error h^2 f''' / (6 f')
+(Martins, Sturdza and Alonso, ACM TOMS 29(3), 2003, eq. 6), and no cancellation, so h can be tiny. It must not be so tiny
+that h f' underflows. The square root of the smallest normal number is the middle of both limits: the error stays below
+rounding for any function that varies on a scale above about 1e-146, and h f' stays normal for |f'| above 1.5e-154.
+"""
+
+
+def _colours(pattern: np.ndarray | None, n: int) -> list[np.ndarray]:
+    """Groups of inputs that no output shares, by CasADi's colouring of the pattern [output, input], as its finite
+    differences use. Each input alone if there is no pattern."""
+    if pattern is None:
+        return [_numpy.array([j]) for j in range(n)]
+    import casadi as cas
+
+    rows, columns = _numpy.nonzero(pattern)
+    colouring = cas.Sparsity.triplet(*pattern.shape, rows.tolist(), columns.tolist()).uni_coloring()
+    inputs, colours = map(_numpy.array, colouring.get_triplet())
+    return [inputs[colours == c] for c in range(colouring.size2())]
+
+
+def _complex_step(
+    g: Callable[[np.ndarray], np.ndarray], x: np.ndarray, pattern: np.ndarray | None, groups: list[np.ndarray]
+) -> np.ndarray:
+    """The derivatives [output, input] of g at the real point x by the complex step, one call for each group of inputs."""
+    D = None
+    for group in groups:
+        z = x.astype(complex)
+        z[group] += 1j * _COMPLEX_STEP
+        slopes = g(z).imag / _COMPLEX_STEP
+        if D is None:
+            D = _numpy.zeros((len(slopes), len(x)))
+        D[:, group] = slopes[:, None] if pattern is None else _numpy.where(pattern[:, group], slopes[:, None], 0)
+    assert D is not None
+    return D
+
+
+def _check_complex_step(
+    g: Callable[[np.ndarray], np.ndarray],
+    x: np.ndarray,
+    D: np.ndarray,
+    groups: list[np.ndarray],
+    steps: np.ndarray | None,
+    name: str,
+) -> None:
+    """
+    Raise an error if the derivatives D [output, input] of g at x, by the complex step, disagree with central differences.
+
+    For each group of inputs, it moves them by steps d and 2d. Central differences over these have the truncation errors T
+    and 4T, so the difference of the two holds 3 T (Richardson). The fourth difference of the same five calls holds the
+    noise of g, at about 8 times its size, more than central differences have. And eps |g| bounds their rounding. A
+    derivative by the complex step is exact to rounding, or to its underflow, sqrt(tiny) by `_COMPLEX_STEP`, so it lies
+    within the sum of these, and the check needs no tolerance of its own. One that does not was spoiled.
+
+    The steps are those of Dennis and Schnabel (Numerical Methods for Unconstrained Optimization, 1983, section 5.6) for
+    central differences, eps^(1/3) max(1, |x|), as powers of 2, so that the points are exact; or `steps`, if given.
+    """
+    eps = _numpy.finfo(float).eps
+    if steps is None:
+        steps = 2.0 ** _numpy.round(_numpy.log2(_numpy.cbrt(eps) * _numpy.maximum(1, _numpy.abs(x))))
+    middle = g(x).real
+    for group in groups:
+        d = _numpy.zeros_like(x)
+        d[group] = steps[group]
+        plus, minus, plus2, minus2 = [g(x + s * d).real for s in (1, -1, 2, -2)]
+        central = (plus - minus) / 2
+        tolerance = (
+            _numpy.abs(central - (plus2 - minus2) / 4)
+            + _numpy.abs(plus2 - 4 * plus + 6 * middle - 4 * minus + minus2)
+            + eps * _numpy.maximum(_numpy.abs(plus), _numpy.abs(minus))
+            + _COMPLEX_STEP * _numpy.sum(d)  # The smallest normal number, over the imaginary step, by the steps
+        )
+        wrong = _numpy.flatnonzero(_numpy.abs(D @ d - central) > tolerance)
+        if len(wrong) > 0:
+            i, h = wrong[0], _numpy.max(d)
+            raise ValueError(
+                f'With `fd_method="complex"`, entry {i} of the derivatives of the outputs of `{name}` by its inputs '
+                f"{group.tolist()} (all inputs in one vector) is {(D @ d)[i] / h} by the complex step, but "
+                f"{central[i] / h} by central differences, which are accurate to {tolerance[i] / h}. So `{name}` "
+                "drops the imaginary part of its inputs somewhere, such as with `abs()`, `numpy.real()`, `float()`, "
+                "`numpy.sign()`, or a compiled library. Correct that, or use another `fd_method`."
+            )
 
 
 def _differentiable_operation(function, lengths, n_out, library) -> _Operation:

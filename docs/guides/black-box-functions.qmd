@@ -210,6 +210,89 @@ You can also give the pattern as a boolean array of shape `(n_out, total length 
 - **A code that raises an error for NaN** gets a dense column for that input. A program that may hang on NaN needs a time limit of its own, such as `timeout=` of `subprocess.run()`.
 - Finding the pattern costs about five calls for each input, once.
 
+## Exact derivatives by the complex step {#sec-black-box-complex-step}
+
+Finite differences subtract two values that are almost the same, and so lose about half of the digits. If your code takes complex numbers, `fd_method="complex"` loses none. It calls the code with a tiny imaginary part, about 1.5e-154, in one input. The imaginary part of the output, divided by it, is the derivative. Nothing is subtracted, so the step can be that small. Many codes in NumPy can do this, and so can codes in Fortran or C that are compiled for complex numbers.
+
+Our pod's function uses SciPy's `brentq()`, which takes real numbers only. So here it finds the friction coefficient by Newton's method, in NumPy:
+
+```{python}
+def pod_drag_newton(length, diameter):  # m
+    """As `pod_drag()`, but with Newton's method, which works for complex numbers, too."""
+    reynolds = 1.225 * 30 * length / 1.81e-5
+    cf = 0.003
+    for _ in range(20):
+        residual = 0.242 / np.sqrt(cf) - np.log10(reynolds * cf)
+        slope = -0.121 / cf**1.5 - 1 / (np.log(10) * cf)
+        cf = cf - residual / slope
+    ratio = diameter / length
+    form_factor = 1 + 1.5 * ratio**1.5 + 7 * ratio**3
+    wetted_area = np.pi**2 / 4 * diameter * length  # m²
+    return 0.5 * 1.225 * 30**2 * wetted_area * cf * form_factor  # N
+```
+
+AeroSandbox can look into this function, so we know its exact derivative, and compare:
+
+```{python}
+def slope(drag):  # N/m, by the length, at 1 m long and 0.31 m thick
+    return np.gradient_of(lambda length: drag(length, 0.31), 1.0)
+
+
+exact = slope(pod_drag_newton)
+for fd_method in ["central", "complex"]:
+    result = slope(asb.black_box(pod_drag_newton, fd_method=fd_method))
+    print(f"{fd_method:7}: {result:.16f} N/m, error {abs(result / exact - 1):.0e}")
+```
+
+The complex step also needs one call for each input, where central differences need two. With [`sparsity=`](#sec-black-box-sparsity), it moves the same groups of inputs together. Second derivatives come from central differences of these exact first ones. With `jacobian=` as well, they come from the complex step of `jacobian`, and are exact, too.
+
+A code that drops the imaginary part gives wrong derivatives, without an error. This happens with `abs()`, which gives the size of a complex number, with `np.real()`, `float()` and `np.sign()`, and in a library that takes real numbers only. So at the first call, the wrapper compares the complex step with central differences over two steps. How much these two differ tells how accurate they are, and the complex step must agree with them that well. For example, `lambda x: x * np.abs(x)` has the slope 3 at 1.5. The complex step gives 1.5, and central differences 3.0, accurate to 7e-11, so the wrapper raises an error that says so. A code that drops the imaginary part only on some branches can still pass this check.
+
+## Give second derivatives, too {#sec-black-box-hessian}
+
+Some adjoint codes also compute second derivatives. Pass them as `hessian=`: a function with the same inputs, which returns the Hessian of each output by all inputs, in their order, as one array of shape `(n_out, total length of the inputs, total length of the inputs)`. For one output, `(total length, total length)` will do. Then no finite differences are left. The first derivatives come from `jacobian=`, or from `fd_method="complex"`.
+
+Here, Rosenbrock's function stands in for such a code. We count the calls of the code and of its derivatives:
+
+```{python}
+def code(x):
+    return (1 - x[0]) ** 2 + 100 * (x[1] - x[0] ** 2) ** 2
+
+
+def code_jacobian(x):
+    return np.array([-2 * (1 - x[0]) - 400 * x[0] * (x[1] - x[0] ** 2), 200 * (x[1] - x[0] ** 2)])
+
+
+def code_hessian(x):
+    return np.array([[2 - 400 * x[1] + 1200 * x[0] ** 2, -400 * x[0]], [-400 * x[0], 200]])
+
+
+def counted(function):
+    def run(x):
+        global calls
+        calls += 1
+        return function(x)
+
+    return run
+
+
+for name, function in [
+    ("Written for AeroSandbox", lambda: code),
+    ("jacobian", lambda: asb.black_box(counted(code), n_in=[2], jacobian=counted(code_jacobian))),
+    ("jacobian and hessian", lambda: asb.black_box(
+        counted(code), n_in=[2], jacobian=counted(code_jacobian), hessian=counted(code_hessian)
+    )),
+]:
+    calls = 0
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([-1.2, 1.0]))
+    opti.minimize(function()(x))
+    sol = opti.solve(verbose=False)
+    print(f"{name:23}: {sol.stats()['iter_count']} iterations, {calls:3} calls, x = {sol(x).round(8)}")
+```
+
+With `hessian=`, the solver takes the same steps as with the function written for AeroSandbox. Each Hessian must be symmetric, which the wrapper checks at the first call. To compare yours with finite differences once, use `opti.solve(options={"ipopt.derivative_test": "second-order"})`.
+
 ## A function of PyTorch or JAX {#sec-black-box-torch}
 
 A function written with PyTorch or JAX, such as a neural network, has exact derivatives: `asb.black_box(network, n_in=[8], library="torch")` gets them from PyTorch, up to the third ones, without finite differences. (The third ones are for a limit on a slope of the network.) It also takes many points at once. See [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd#sec-gradients-network) for an example.
@@ -268,7 +351,7 @@ Programs of this kind have three common problems:
 - **Give a black box inputs near 1.** The steps of the finite differences can be too small for large numbers, and then rounding errors spoil the derivatives. In our tests, solves with the altitude in meters often needed three times as many iterations as with kilometers. If you can't change the units, set the step with `fd_step=`. It counts for all inputs.
 - **Your function must be smooth.** Finite differences make noise larger, for example from a solver that stops early. For a little noise, try `fd_method="smoothing"`.
 - **Your function must work outside of the bounds, too.** The steps can go a little beyond them. If the function raises an error there, the solve can fail.
-- **The cost grows with the number of inputs.** For $n$ inputs, a gradient takes about $4n$ calls, and the second derivatives take about $16n^2$, in each iteration. With your own derivatives, only the second ones need finite differences.
+- **The cost grows with the number of inputs.** For $n$ inputs, a gradient takes about $4n$ calls, and the second derivatives take about $16n^2$, in each iteration. With your own derivatives, only the second ones need finite differences, and with `hessian=`, none do.
 - A black box assumes that each output depends on each input, unless you give [`sparsity=`](#sec-black-box-sparsity). In large problems, this also makes the solver slower.
 
 ## Related pages
