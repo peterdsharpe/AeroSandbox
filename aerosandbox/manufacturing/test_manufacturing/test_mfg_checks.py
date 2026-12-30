@@ -647,25 +647,33 @@ def test_check_structure_built_for_a_replaced_wing():
 
 def test_check_film_bridges_hollows():
     """
-    A film bridges the hollow aft lower side of the E387, and a little of its upper side at the trailing edge, at each
-    rib, deepest first: as deep as the section is from its convex hull. Without ribs, at the wing's cross-sections;
-    only where the film covers. The convex airfoils of the clean gliders have no such findings.
+    A film bridges the hollow aft lower side of the E387, and a little of its upper side at the trailing edge (0.055 mm),
+    at each rib, deepest first: as deep as the section is from its convex hull, on the rib's piece there, where deeper
+    than `tolerance_mm`. Without ribs, at the wing's cross-sections; only where the film covers. The convex airfoils of
+    the clean gliders have no such findings.
     """
     e387 = asb.Airfoil("e387")
-    airplane = _glider(airfoil=e387, items=[mfg.Ribs(onp.linspace(0, 1, 3), BALSA), mfg.Film(FILM)])
+    airplane = _glider(airfoil=e387)  # Its ribs split by the web and at the aileron's hinge
     found = _of(mfg.check(airplane), "film bridges")
     assert [f.amount for f in found] == sorted((f.amount for f in found), reverse=True)
-    assert {(f.part, f.what.split(" its ")[1].split()[0]) for f in found} == {
-        (f"rib {r}", side) for r in (1, 2, 3) for side in ("upper", "lower")
+
+    def side(finding) -> str:
+        return finding.what.split(" bridges a hollow of the ")[1].split()[0]
+
+    assert {(f.part, side(f)) for f in found} == {(f"rib {r} tail", "lower") for r in range(1, 6)} | {
+        (f"Aileron rib {r}", "upper") for r in range(1, 6)
     }
+    assert all("the film of 'Wing structure'" in f.what and f.amount > 0.05 for f in found)
     section = shapely.Polygon(airplane.wings[0].section_at(0.5)[0].coordinates)
     depth = onp.max(shapely.distance(section.convex_hull.exterior, shapely.points(section.exterior.coords)))
     assert found[0].amount == pytest.approx(1e3 * depth, rel=1e-9) and found[0].unit == "mm"
     assert "lower side from x/c 0.155 to 1.000" in found[0].what
+    assert {side(f) for f in _of(mfg.check(airplane, tolerance_mm=0.06), "film bridges")} == {"lower"}
 
     airplane = _glider(airfoil=e387, items=[mfg.Film(FILM, chord=(0, 0.6), side="lower")])
     found = _of(mfg.check(airplane), "film bridges")
-    assert [f.part for f in found] == ["Wing cross-section 1", "Wing cross-section 2"]
+    assert [f.part for f in found] == ["Wing structure"] * 2
+    assert [f.what.split(", ")[0] for f in found] == [f"at cross-section {i} of the wing 'Wing'" for i in (1, 2)]
     assert float(found[0].what.split(" to ")[1].split(",")[0]) <= 0.6 and found[0].amount < 1e3 * depth
 
 

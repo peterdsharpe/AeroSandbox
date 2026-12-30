@@ -134,6 +134,8 @@ for finding in findings[:5]:
 print("Not checked:", findings.skipped or "none")
 ```
 
+All the findings here are of one kind. The SD7037 is hollow under its aft lower side, by almost 0.9 mm at the root rib of this wing, and a little on top near the trailing edge. The film, shrunk tight over the ribs, bridges these hollows, so the glider flies a slightly different airfoil than the one that was analyzed. You can accept that, or design an airfoil without hollows (see [A lower side for a film covering](airfoil-design-variables.qmd#sec-airfoil-film)).
+
 It checks that:
 
 - the parts are valid shapes;
@@ -142,7 +144,7 @@ It checks that:
 - each part's thickness is its stock's;
 - each rib's split, and the spars there, lie at the aileron's hinge;
 - the CAD of each wing has the model's cross-sections and volume;
-- where a film covers a hollow in a side, it says where and how deep the film bridges it, at each rib, deepest first. The SD7037 here is hollow under its aft lower side. To design an airfoil without such hollows, see [A lower side for a film covering](airfoil-design-variables.qmd#sec-airfoil-film).
+- a film bridges no hollow deeper than `tolerance_mm` (0.05 mm by default); each one it bridges is listed at each rib, deepest first.
 
 A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
 

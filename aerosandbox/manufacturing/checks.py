@@ -32,8 +32,8 @@ The checks, each a `Finding.check`:
 - "film bridges": where a `mfg.Film` covers a hollow (concave) stretch of a side, at each rib (at each cross-section
   of the wing, if the structure has no ribs), the film bridges it, so that the wing flies a shape other than the
   design's: each such stretch, from where the film leaves the surface to where it meets it again, with the depth of
-  the gap under the straight film, deepest first. They are listed whatever their depth; to design them away, see
-  `KulfanAirfoil.curvature()`.
+  the gap under the straight film, deepest first, where it is deeper than `tolerance_mm`. Each is found on the rib's
+  piece nearest its deepest point. To design them away, see `KulfanAirfoil.curvature()`.
 
 Sizes in the messages and in `Finding.amount` are in mm (areas in mm^2, volumes in mm^3); the design is in m. A check
 never changes the design.
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
     from aerosandbox.geometry.parts import Volume
     from aerosandbox.geometry.wing import Wing
+    from aerosandbox.manufacturing.wing_structure import WingStructure
 
 _SAME = 1e-6  # Sizes closer than this [m] (0.001 mm) are the same (judged: rounding of the B-rep and the cuts)
 _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged: OCC's adaptive integration)
@@ -145,12 +146,13 @@ def check(
         "spline" is measured against it, and its thickened trailing edges are listed.
     tolerance_mm : float
         The limit of a surface's distance from AeroSandbox's own [mm]: a spline surface's, or a smooth loft's straight
-        pieces' from its curves.
+        pieces' from its curves; and the depth of a hollow that a film bridges.
 
     Returns
     -------
     Findings
-        A list of `Finding`s, empty if all is well; `raise_if_any()` raises an error that lists them.
+        A list of `Finding`s, empty if all is well; `raise_if_any()` raises an error that lists them. A film over a
+        hollow deeper than `tolerance_mm` is a finding: the wing would fly another shape than the design's.
 
     Examples
     --------
@@ -187,8 +189,8 @@ def check(
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
-            bridges += _film_bridges(structure)
             own = list(structure._placed_volumes())
+            bridges += _film_bridges(structure, wing, own, _names(own), tolerance_mm)
             tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
             outlines = [_tab_outlines(v, wing, tabs) if tabs and v.group == "rib" else [] for v in own]  # Once each
             judged += [(v, n, wing, o) for v, n, o in zip(own, _names(own), outlines) if n not in broken]
@@ -1061,27 +1063,38 @@ def _structure_wing(structure, wings: list, out: list) -> "Wing | None":
 ##### Hollows that a film bridges
 
 
-def _film_bridges(structure) -> list[Finding]:
+def _film_bridges(structure: "WingStructure", wing: "Wing", own: list, names: list[str], tolerance_mm: float) -> list[Finding]:
     """
-    Where a structure's films bridge a hollow of the wing's surface, at each rib (at each cross-section of the wing, if
-    the structure has no ribs): a film stretched over a side follows the convex hull of the side's points that it
-    covers, and leaves a gap under each straight stretch of the hull that skips points. Each gap, by its depth (the
-    farthest point's distance from that stretch), its x/c from end to end, and that of its deepest point. A gap less
-    deep than `_SAME` is none: rounding, as of points on a straight line. One half of a symmetric wing.
+    Where a structure's films bridge a hollow of the wing's surface deeper than `tolerance_mm`, at each rib (at each
+    cross-section of the wing, if the structure has no ribs): a film stretched over a side follows the convex hull of
+    the side's points that it covers, and leaves a gap under each straight stretch of the hull that skips points. Each
+    gap, by its depth (the farthest point's distance from that stretch), its x/c from end to end, and that of its
+    deepest point; on the rib's piece nearest that point, by its unique name in `names` (of the placed volumes `own`),
+    else on the structure. One half of a symmetric wing.
     """
+    import shapely
+
     from aerosandbox.manufacturing.wing_structure import Film, _Build, _covers_edge
 
     films = [item for item in structure.items if isinstance(item, Film)]
-    if not films or structure._wing is None:
+    if not films:
         return []
-    build = _Build(structure, structure._wing)
+    build = _Build(structure, wing)
     if build.ribs:
-        stations = [(f"rib {r + 1}", *build._rib_plane(item, f)) for item in build.ribs for r, f in enumerate(item.stations)]
+        stations = [(None, *build._rib_plane(item, f)) for item in build.ribs for f in item.stations]
     else:
-        wing = build.wing.name or "wing"
-        stations = [(f"{wing} cross-section {i + 1}", float(f), None) for i, f in enumerate(build.xsec_fractions)]
+        stations = [(f"at cross-section {i + 1} of the wing '{wing.name}', ", float(f), None) for i, f in enumerate(build.xsec_fractions)]
+    ribs = [(v, n, shapely.Polygon(v.shape.outline), v.shape.thickness) for v, n in zip(own, names) if v.group == "rib"]
+
+    def part_at(point: onp.ndarray) -> str:  # The rib's piece nearest a point of the surface, by its distance in 3D
+        def distance(rib) -> float:
+            local = onp.asarray(rib[0]._to_own_axes(point), dtype=float)
+            return shapely.distance(rib[2], shapely.Point(local[:2])) + max(abs(local[2]) - rib[3] / 2, 0.0)
+
+        return min(ribs, key=distance)[1] if ribs else structure.name
+
     out = []
-    for part, f, plane in stations:
+    for where, f, plane in stations:
         st = build.station(f, plane)
         for c, film in enumerate(films):
             label = "the film" if len(films) == 1 else f"film {c + 1}"
@@ -1100,11 +1113,13 @@ def _film_bridges(structure) -> list[Finding]:
                     along = (points[j] - points[i]) / onp.linalg.norm(points[j] - points[i])
                     depths = onp.abs(_cross(along, points[i + 1 : j] - points[i]))
                     deepest = int(onp.argmax(depths))
-                    depth = float(depths[deepest])
-                    if depth > _SAME:
-                        out.append(Finding(part, "film bridges",
-                                           f"{label} bridges a hollow of its {side} side from x/c {xc[i]:.3f} to {xc[j]:.3f}, "
-                                           f"{1e3 * depth:.3f} mm deep at x/c {xc[i + 1 + deepest]:.3f}", 1e3 * depth, "mm"))  # fmt: skip
+                    depth = 1e3 * float(depths[deepest])
+                    if depth > tolerance_mm:
+                        point = points[i + 1 + deepest]
+                        out.append(Finding(structure.name if where else part_at(st.to_3d(point)), "film bridges",
+                                           f"{where or ''}{label} of '{structure.name}' bridges a hollow of the {side} side "
+                                           f"from x/c {xc[i]:.3f} to {xc[j]:.3f}, {depth:.3f} mm deep at x/c "
+                                           f"{xc[i + 1 + deepest]:.3f} (limit {tolerance_mm:.3f} mm)", depth, "mm"))  # fmt: skip
     return out
 
 

@@ -285,7 +285,7 @@ def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
 
 
-def _relative_derivatives(x, a, b) -> tuple:
+def _relative_derivatives(x: Vectorizable, a: Vectorizable, b: Vectorizable) -> tuple:
     """The first and second derivatives of x^a * (1 - x)^b by x, each over x^a * (1 - x)^b; for x in (0, 1)."""
     y = 1 - x
     p, q = a / x, b / y
