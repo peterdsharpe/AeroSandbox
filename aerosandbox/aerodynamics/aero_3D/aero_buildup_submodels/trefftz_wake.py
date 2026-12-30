@@ -2964,7 +2964,8 @@ def _tee_blend(
     everything else blended. With `panel_folds`, the fold weight of each of these panels, for `AirplaneWake`. With chains,
     each layout's wake with the wings of all of their segments blended in (`_joined_plain`; whose own panels have today's
     layout), so that where their weights are 0, as the values of variables may give, the results are those without.
-    With `split`, the same of the split panels (a vertex at every cross-section), with their lifting line's responses.
+    With `split`, the same of the split panels (a vertex at every cross-section), with their lifting line's responses,
+    and the wings of all's split panels (int41: as `AirplaneWake` without T's, cwing41).
     """
     parts = []
     for moves, vortices, _ in combinations:
@@ -2973,8 +2974,8 @@ def _tee_blend(
             chains=chains, tees=moves or None, tee_vortices=vortices or None,
         )
         joined = None
-        if chains is not None and chains[0] and not split:
-            joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds)
+        if chains is not None and chains[0]:
+            joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds, split=split)
         parts.append(joined or SimpleNamespace(
             R=x.R, TR=x.TR, owners=x.owners, wash=x.wash, F_ratio_equal=x.F_ratio_equal, F_ratio_opposite=x.F_ratio_opposite,
             F_lifting_line=x.F_lifting_line,

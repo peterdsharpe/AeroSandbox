@@ -1114,23 +1114,26 @@ def _tolerance(chords: Array) -> Scalar:
 def _on_trace(points: list, width: Scalar, line: Array, junction_first: bool) -> Scalar:
     """
     How far all these points lie on a wing's quarter-chord line (its points, n x 3) in the y-z plane, whatever x, other
-    than at its end where the junction is (its first point, or with `junction_first` False its last): of each, 1 within
-    `width` of the line, 0 beyond twice it, and C-infinity between (`_touching`'s step in the y-z plane, from the squared
-    distance to each segment, which is C1); over the line's segments by their union, as `_touching`, less the same step
-    of the distance to that end, which is part of the line; over the points by their product. A point whose nearest point
-    of the line is that end (a part shorter than the band, as a C-wing's vertical part at a small height) does not lie
-    on it, exactly: the end's term is its segment's own, clipped there (cwing41).
+    than all at its end where the junction is (its first point, or with `junction_first` False its last): of each, 1
+    within `width` of the line, 0 beyond twice it, and C-infinity between (`_touching`'s step in the y-z plane, from the
+    squared distance to each segment, which is C1); over the line's segments by their union, as `_touching`; over the
+    points by their product; less the product over the points of the same step of the distance to that end, which is
+    part of the line, so that the result is >= 0. Where the nearest point of the line to each point is that end (a part
+    shorter than the band, as a C-wing's vertical part at a small height), it is exactly 0: the end's term is its
+    segment's own, clipped there (cwing41). Where any point lies beyond twice `width` of that end, it is the product
+    alone, exactly: a point near the end that lies along the line (a cross-section near a tandem's tips) still counts
+    as on it (int41; referee36 B1).
     """
     a, d = line[:-1], line[1:] - line[:-1]
     end, at = (0, 0.0) if junction_first else (-1, 1.0)
-    weight = 1.0
+    on, at_end = 1.0, 1.0
     for p in points:
         t = np.clip(((p[1] - a[:, 1]) * d[:, 1] + (p[2] - a[:, 2]) * d[:, 2]) / (d[:, 1] ** 2 + d[:, 2] ** 2 + 1e-30), 0, 1)
         yz2 = (p[1] - a[:, 1] - t * d[:, 1]) ** 2 + (p[2] - a[:, 2] - t * d[:, 2]) ** 2
         yz2_end = (p[1] - a[end, 1] - at * d[end, 1]) ** 2 + (p[2] - a[end, 2] - at * d[end, 2]) ** 2
         off = 1 - _smooth_step((4 - np.concatenate([yz2, np.reshape(yz2_end, (1,))]) / width**2) / 3)  # (In one call)
-        weight = weight * (off[-1] - np.prod(off[:-1]))
-    return weight
+        on, at_end = on * (1 - np.prod(off[:-1])), at_end * (1 - off[-1])
+    return on - at_end
 
 
 def _folded_back(p_i: dict, p_j: dict, j_at_root: bool) -> Scalar:
