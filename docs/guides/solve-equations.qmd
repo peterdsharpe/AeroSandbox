@@ -25,7 +25,7 @@ import aerosandbox.numpy as np
 opti = asb.Opti()
 thrust = opti.parameter(4100)  # N
 
-airspeed = opti.variable(init_guess=100)  # m/s
+airspeed = opti.variable(init_guess=100, log_transform=True)  # m/s, positive
 CL = opti.variable(init_guess=0.5)  # lift coefficient
 
 pressure = 0.5 * 1.225 * airspeed**2  # Pa
@@ -40,6 +40,8 @@ print(f"Airspeed: {sol(airspeed):.1f} m/s, lift coefficient: {sol(CL):.2f}")
 ```
 
 There is no `opti.minimize()`, so the solver only looks for values that meet the constraints. Such a problem is called a *feasibility problem*.
+
+The equations hold for a negative airspeed too, since only its square appears. `log_transform=True` keeps the airspeed positive, so the solver finds only the airspeeds of flight.
 
 ## Find the other solutions
 
