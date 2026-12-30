@@ -49,6 +49,7 @@ class _Confidence:
 # NeuralFoil's steps there too, with no declaration at all.
 
 _ROOT = Path(aerosandbox.__file__).parent
+_INF = float("inf")
 
 
 def _called_by_user() -> bool:
@@ -98,7 +99,7 @@ def declare_domain(
     else:
         return  # Numbers: nothing to do
     for name, (_, lower, upper) in inputs.items():
-        if not -_onp.inf < lower < upper < _onp.inf:
+        if not -_INF < lower < upper < _INF:
             raise ValueError(
                 f"The range of {name!r} of {model!r} is from {lower} to {upper}, but it must be from a finite number to a "
                 "larger one."
@@ -110,12 +111,10 @@ def declare_domain(
         is_unknown = type(x) is Unsolved
         node = x.node if is_unknown else first
         record = (model, name, None if is_unknown else x, lower, upper, source, code, line)
-        try:
-            records = node._domains
-        except AttributeError:
+        records = getattr(node, "_domains", None)  # (Without raising, which takes longer)
+        if records is None:
             node._domains = [record]
-            continue
-        if records[-1] != record:  # (The same call again, as of a loop, adds nothing)
+        elif records[-1] != record:  # (The same call again, as of a loop, adds nothing)
             records.append(record)
 
 
