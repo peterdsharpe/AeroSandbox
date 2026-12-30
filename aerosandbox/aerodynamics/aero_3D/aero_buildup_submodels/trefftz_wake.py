@@ -2296,6 +2296,7 @@ def _spread_of_one_side(K: Array, uniform: Array, weights: Array, two_halves: bo
 def _joined_plain(
     wings: list[Wing], wing_properties: list[dict], strips_list: list[dict], n_per_side: int, ends_outside: list | None,
     halves: list | None, pairs: dict | None, chains: tuple, plain: "_Wake", folds: list, split: bool = False,
+    tees: dict | None = None, tee_vortices: tuple | None = None,
 ) -> SimpleNamespace | None:
     """
     The plain panels (today's, cosine spaced over the whole wing) of the wing of all members of each segment of a chain
@@ -2308,6 +2309,7 @@ def _joined_plain(
     With `split`, the same of the split panels (a vertex at every cross-section), in place of the pieces' own (`plain`
     is then the pieces' split wake): a member's panels narrower than the wing of all's take the load interpolated from
     their neighbours across the junctions, as drawn as one `Wing` (cwing41: a C-wing's vertical part at a small height).
+    With `tees` and `tee_vortices`, `plain`'s T layout (`_tee_blend`), which J takes on the wings outside the segment.
 
     Of each segment, one more `_Wake` (split=False, or `split`): the wings with the segment's members replaced by the
     wing of all, and without the links that reach them. A member that 5.0's rule gives from its tip (`flipped`) is in
@@ -2377,6 +2379,10 @@ def _joined_plain(
                 [(remap(i), remap(j)) for i, j in (chains[3] if len(chains) > 3 else []) if i not in members and j not in members],
                 {(remap(i), 0 if j in members else remap(j), m): v for (i, j, m), v in (chains[4] if len(chains) > 4 else {}).items() if i not in members},
             ),
+            # The T layout of `plain` (`_tee_blend`) on the other wings, as there (int41: else a tail's vertices at a fin
+            # off them were unmoved in J alone)
+            tees={remap(m): v for m, v in (tees or {}).items() if m not in members} or None,
+            tee_vortices=tuple((remap(i), remap(j), m, s) for i, j, m, s in (tee_vortices or ()) if i not in members and j not in members) or None,
         )
         ### Where each strip and panel of the pieces is in J. A member's strips: by section (after the sections of the
         # members before it; a flipped member's in the opposite order), inner or outer (swapped if flipped), and side
@@ -2975,7 +2981,10 @@ def _tee_blend(
         )
         joined = None
         if chains is not None and chains[0]:
-            joined = _joined_plain(wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds, split=split)
+            joined = _joined_plain(
+                wings, wing_properties, strips_list, n_per_side, ends_outside, halves, pairs, chains, x, folds, split=split,
+                tees=moves or None, tee_vortices=vortices or None,
+            )
         parts.append(joined or SimpleNamespace(
             R=x.R, TR=x.TR, owners=x.owners, wash=x.wash, F_ratio_equal=x.F_ratio_equal, F_ratio_opposite=x.F_ratio_opposite,
             F_lifting_line=x.F_lifting_line,
