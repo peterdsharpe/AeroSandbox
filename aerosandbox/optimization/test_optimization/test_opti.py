@@ -1012,6 +1012,28 @@ def test_value_is_where_the_solver_is(capsys):
     assert opti.initial()(p) == 3
     assert opti.violation["value"] == pytest.approx(sol(span) - 2)  # Of the constraint added since
 
+    # In a callback of a later solve, too, the statistics are of the solve so far, so the multipliers are fitted
+    running = []
+
+    def look(iteration):
+        running.append(opti.stats())
+        if iteration == 1:
+            assert opti.explain(span)["multipliers"] == "fitted"
+
+    again = opti.solve(verbose=False, callback=look)
+    assert [s["iter_count"] for s in running] == list(range(again.stats()["iter_count"] + 1))
+    assert {(s["success"], s["return_status"]) for s in running} == {(False, "Running")}
+    assert running[-1]["iterations"]["obj"] == pytest.approx(again.stats()["iterations"]["obj"], rel=1e-9)
+    assert running[-1]["violation"] == pytest.approx(again.stats()["violation"], abs=1e-12)
+
+    # Stopped by an error of the callback: the newest iterate, with the statistics up to it
+    with pytest.raises(ZeroDivisionError):
+        opti.solve(verbose=False, callback=lambda i: 1 / 0 if i == 2 else None)
+    stats = opti.stats()
+    assert (stats["return_status"], stats["iter_count"], stats["success"]) == ("Interrupted", 2, False)
+    assert opti.value(opti.f) == pytest.approx(stats["iterations"]["obj"][-1], rel=1e-9)
+    assert opti.explain(span)["multipliers"] == "fitted"
+
     # After a failed solve: where it stopped
     opti.subject_to(span >= 2.5)
     last = []

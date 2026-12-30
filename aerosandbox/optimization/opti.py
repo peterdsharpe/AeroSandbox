@@ -933,6 +933,7 @@ class Opti:
         # `Opti`, so both would stay in memory until Python's garbage collector runs.)
         self._newest_values, self._newest_stats = {}, None
         self._is_solved = False
+        self._solve_is_traced = False  # Whether JAX traces the newest solve, which so has no values yet
         # The choices that the model made from the initial guess and holds (see `_hold()`): [how to choose, from what, the
         # choice, how to compare two, `_changes_of_start` when it was checked last], by what is chosen and from what
         self._held: dict[tuple, list] = {}
@@ -2029,8 +2030,14 @@ class Opti:
         The point is, by one rule, the newest one of the solver:
 
         * during `opti.solve()`, as in its `callback`: the newest iterate;
-        * after a solve: where it ended, whether it converged or failed;
+        * after a solve: where it ended, whether it converged or failed (or the newest iterate, if the callback raised
+          an error or Ctrl-C stopped it);
+        * after `opti.solve_multistart()`: the best optimum that it found, with one process or several;
         * before any solve: the initial guess, `opti.initial()`.
+
+        The statistics, `opti.stats()`, are those of the same point: during a solve, of the solve so far.
+
+        Inside `jax.jit()`, where JAX traces a solve, there are no values yet: this raises, and `sol(x)` gives them.
 
         Parameters have the values that the solver used for that point: after a solve, those of that solve, also if
         `opti.set_value()` changed them since (`opti.initial()` has the new ones). The point stays where the solver was
@@ -2042,6 +2049,13 @@ class Opti:
 
     def _point(self) -> "OptiSol":
         """The point where the solver is or was last, with its statistics, if any: see `value()`."""
+        if self._solve_is_traced or any(
+            v.traced_value is not None and v.symbol.node not in self._newest_values for v in self._variables
+        ):
+            raise _unsolved.NoValueYet(
+                "JAX traces this, as in `jax.jit()`, so the solver has no values yet: use `sol(x)`, where `sol` is what "
+                "`opti.solve()` returned."
+            )
         return OptiSol(self, {**self.initial().values, **self._newest_values}, self._newest_stats)
 
     def stats(self) -> dict[str, Any]:
@@ -2224,7 +2238,7 @@ class Opti:
             "np": "Use `opti.p.size`.",
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
-            "value_parameters": "Use `opti.value(p)`.",
+            "value_parameters": "Use `opti.initial()(p)` for the present value of a parameter `p`.",
             "return_status": "Use `opti.stats()['return_status']`, at the point where the solver ended.",
             "solve_limited": "Use `opti.solve(behavior_on_failure='return_last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
@@ -2400,7 +2414,11 @@ class Opti:
             where `iteration_number` is an integer corresponding to the current iteration
             number. In order to access intermediate quantities of optimization variables
             (e.g., for plotting), use `opti.value(x)`: in a callback, it gives the value of `x`
-            at the newest iterate.
+            at the newest iterate. There, `opti.stats()` describes the solve so far: its
+            "iter_count", the objective of each iteration (`["iterations"]["obj"]`), the largest
+            violation ("violation"), and "return_status" "Running". If the callback raises an
+            error, or Ctrl-C stops the solve, the newest iterate stays, with "return_status"
+            "Interrupted".
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
             the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
@@ -2616,8 +2634,8 @@ class Opti:
         unsaved: list = []  # The last iterate, if it is not in the checkpoint yet: (iteration, values)
         if callback is not None or checkpoint is not None:
 
-            def on_iteration(iteration: int, values: Values) -> None:
-                self._newest_values = {**start, **values}
+            def on_iteration(iteration: int, values: Values, stats: dict) -> None:
+                self._newest_values, self._newest_stats = {**start, **values}, stats
                 if checkpoint is not None:
                     unsaved[:] = [(iteration, self._newest_values)]
                     if iteration % checkpoint_every == 0:
@@ -2652,6 +2670,7 @@ class Opti:
         if traced or _is_traced(self._problem.parameters):
             # `jax.jit()` or `jax.vmap()` traces a function now. This solves when that function runs.
             run = functools.partial(run, has_derivatives=False)
+            self._solve_is_traced = True
             return OptiSol(
                 self, {**start, **traced}, has_derivatives=True, run_later=run
             )
@@ -2704,16 +2723,21 @@ class Opti:
         behavior_on_failure: Literal["raise", "return_last", "return_best"],
         start: Values,
         has_derivatives: bool = True,
-        callback: Callable[[int, Values], Any] | None = None,
+        callback: Callable[[int, Values, dict], Any] | None = None,
         on_end: Callable[[], None] | None = None,
     ) -> "OptiSol":
         """Solve the problem from a point. `on_end()` runs when the engine stops, also with an error."""
         import time
 
-        self._is_solved = False
+        self._is_solved, self._solve_is_traced = False, False
         wall_time, cpu_time = time.perf_counter(), time.process_time()
         try:
             values, stats = engine.solve(start, callback)
+        except BaseException:
+            if self._newest_stats is not None and self._newest_stats["return_status"] == "Running":
+                # The callback raised an error, or Ctrl-C: the newest iterate stays the point
+                self._newest_stats = {**self._newest_stats, "return_status": "Interrupted"}
+            raise
         finally:
             if on_end is not None:
                 on_end()
@@ -3205,7 +3229,8 @@ class Opti:
             a constraint (in the units of `opti.g`, as `sol.violation["scaled"]`), the
             "iterations", and the "optimum" that it reached (its index in the list), or None.
             `counts` has how many starts reached each optimum. Printed, it shows these, and the
-            best, median and worst objective of the starts that converged.
+            best, median and worst objective of the starts that converged. Afterwards,
+            `opti.value(x)` and `opti.stats()` are those of the best one.
 
             Two solutions count as the same optimum if each element of the variables agrees within
             √ε times its own size: the larger of its two values and of the variable's `scale` (by
@@ -3339,6 +3364,8 @@ class Opti:
             raise RuntimeError(
                 f"The solve failed from each of the {len(points)} initial guesses."
             ) from (errors[-1] if errors else None)
+        best = cast(OptiSol, solved[converged[0]][0])
+        self._newest_values, self._newest_stats = best.values, best._stats  # The point of `opti.value()`
 
         ### Merge the solutions that agree, starting with the best one
         optima: list[tuple] = []  # (run, values of the variables, radius)

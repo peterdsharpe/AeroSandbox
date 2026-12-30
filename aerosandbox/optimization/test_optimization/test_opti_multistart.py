@@ -246,7 +246,9 @@ def test_multistart_in_processes():
     y = opti.variable(init_guess=0.5)
     opti.minimize((4 - 2.1 * x**2 + x**4 / 3) * x**2 + x * y + (-4 + 4 * y**2) * y**2)
     serial = opti.solve_multistart(spread=3, verbose=False)
+    assert opti.value([x, y]) == serial[0]([x, y]) and opti.stats() is serial[0].stats()  # The point is the best
     parallel = opti.solve_multistart(spread=3, verbose=False, processes=3)
+    assert opti.value([x, y]) == parallel[0]([x, y]) and opti.stats() is parallel[0].stats()
     assert len(parallel) == len(serial) == 6
     assert parallel.counts == serial.counts
     for one, other in zip(parallel, serial):

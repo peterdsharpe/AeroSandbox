@@ -12,6 +12,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 
 P = [1.3, 2.1, 0.7]
@@ -212,6 +213,43 @@ def test_initial_guess_that_jax_traces():
     guesses = jax.numpy.array([0.8, -0.8])
     results = jax.jit(jax.vmap(solve))(guesses)
     assert results == pytest.approx(onp.array([0.987, -1.012]), abs=1e-3)
+
+
+def test_opti_value_where_jax_traces():
+    """Inside `jax.jit()`, the solver has no values yet, so `opti.value()` says to use `sol(x)`; afterwards, it has them."""
+    jax = pytest.importorskip("jax")
+    found = []
+
+    def solve(guess):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=guess)
+        opti.minimize((x**2 - 1) ** 2 + 0.1 * x)
+        found.append((opti, x))
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)  # Before the solve
+        sol = opti.solve(verbose=False)
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)
+        return sol(x)
+
+    assert jax.jit(solve)(jax.numpy.array(0.8)) == pytest.approx(0.987, abs=1e-3)
+    [(opti, x)] = found
+    assert opti.value(x) == pytest.approx(0.987, abs=1e-3)
+
+    # Also when JAX traces only an array in the formulas, with the initial guess a number
+    def solve_for(target):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0)
+        opti.minimize((x - target) ** 2)
+        found.append((opti, x))
+        sol = opti.solve(verbose=False)
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)
+        return sol(x)
+
+    assert jax.jit(solve_for)(jax.numpy.array(3.0)) == pytest.approx(3)
+    opti, x = found[-1]
+    assert opti.value(x) == pytest.approx(3)
 
 
 def test_integers_and_a_bound_of_zero():
