@@ -135,7 +135,7 @@ def test_black_box_of_a_large_variable():
     opti.minimize(black_box(lambda p: math.log(p / 1e5) ** 2)(pressure))
     sol = opti.solve(verbose=False)
     assert sol(pressure) == pytest.approx(1e5, rel=1e-3)
-    assert sol.stats()["iter_count"] < 15
+    assert sol.iterations < 15
 
 
 def test_black_box_without_reference_to_wrapper():
@@ -331,7 +331,7 @@ def test_black_box_of_a_pytorch_network():
     opti.minimize(np.sum(error))
     opti.subject_to(x[:, 0] + x[:, 1] == 1)
     sol = opti.solve(verbose=False)
-    assert sol.stats()["iter_count"] <= 2  # Exact second derivatives of a quadratic
+    assert sol.iterations <= 2  # Exact second derivatives of a quadratic
     np.testing.assert_allclose(sol(x[:, 0]), (2 - sol(p)) / 3, atol=1e-6)
     np.testing.assert_allclose(sol(x[:, 1]), (1 + sol(p)) / 3, atol=1e-6)
 
@@ -403,7 +403,7 @@ def test_black_box_of_jax():
     x = opti.variable(init_guess=np.zeros(2))
     opti.minimize(wrapped(x))
     sol = opti.solve(verbose=False)
-    assert sol.stats()["iter_count"] < 20
+    assert sol.iterations < 20
     np.testing.assert_allclose(4 * (sol(x) - 1) ** 3 + sol(x)[::-1], 0, atol=1e-8)
 
 
@@ -710,7 +710,7 @@ def test_black_box_exact_second_derivatives(options):
         opti.minimize(y[0])
         opti.subject_to(y[1] >= -2)
         sol = opti.solve(verbose=False)
-        return sol(x), sol.stats()["iter_count"]
+        return sol(x), sol.iterations
 
     (x_box, iterations_box), (x_exact, iterations_exact) = solve(wrapped), solve(_rosenbrock)
     np.testing.assert_allclose(x_box, x_exact, atol=1e-9)

@@ -124,7 +124,7 @@ weak = opti.solve(
     verbose=False,
 )
 
-print(weak.stats()["return_status"])
+print(weak.status)
 print(f"Airspeed: {weak(airspeed):.1f} m/s")
 print(f"Lift: {weak(lift):.0f} N, drag: {weak(drag):.0f} N")
 ```
@@ -137,7 +137,7 @@ But the same message can appear although a solution exists. Here is the original
 opti.set_initial(airspeed, 10)  # m/s
 lost = opti.solve(behavior_on_failure="return_last", verbose=False)
 
-print(lost.stats()["return_status"])
+print(lost.status)
 print(f"Airspeed: {lost(airspeed):.3f} m/s, lift coefficient: {lost(CL):,.0f}")
 ```
 

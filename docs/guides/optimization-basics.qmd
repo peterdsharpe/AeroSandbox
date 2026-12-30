@@ -75,7 +75,7 @@ print(f"y = {sol(y):.6f}")
 print(f"f = {sol(rosenbrock(x, y)):.1e}")
 ```
 
-The solver finds the known answer in `{python} f"{sol.stats()['iter_count']}"` iterations, which takes milliseconds. Two things in this code are useful in every problem:
+The solver finds the known answer in `{python} f"{sol.iterations}"` iterations, which takes milliseconds. Two things in this code are useful in every problem:
 
 - **Your model is ordinary Python.** `rosenbrock()` knows nothing about the optimizer. You can write models with functions and classes as usual, and put variables into them.
 - **`sol(...)` gives the value of any expression** at the optimum, whether it is a variable or a result that you compute from variables.

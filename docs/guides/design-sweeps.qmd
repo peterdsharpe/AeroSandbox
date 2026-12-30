@@ -119,7 +119,7 @@ By default, every solve of a sweep starts from your initial guesses. With `updat
 
 ```{python}
 def count_iterations(solutions):
-    return sum(sol.stats()["iter_count"] for sol in solutions if sol is not None)
+    return sum(sol.iterations for sol in solutions if sol is not None)
 
 
 weights = np.linspace(5000, 12000, 15)  # N

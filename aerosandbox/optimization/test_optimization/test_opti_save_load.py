@@ -285,7 +285,7 @@ def test_records(tmp_path):
 
     with onp.load(paths[0]) as file:  # A checkpoint, and the record
         assert file["variables"].tolist() == [span_key, chord_key]
-        assert int(file["iteration"]) == sols[0].stats()["iter_count"]
+        assert int(file["iteration"]) == sols[0].iterations
         record = json.loads(str(file["record"]))
     assert record["categories"] == {span_key: "Wing"}
     assert record["outputs"] == ["area", "chord"]
@@ -303,8 +303,8 @@ def test_records(tmp_path):
     assert table.loc[0, ("inputs", "settings.seeds")] == [1, 2]
     stats = table["stats"]
     assert stats["success"].tolist() == [True, True]
-    assert stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
-    assert stats["iterations"].tolist() == [sol.stats()["iter_count"] for sol in sols]
+    assert stats["status"].tolist() == ["Solve_Succeeded"] * 2
+    assert stats["iterations"].tolist() == [sol.iterations for sol in sols]
     assert stats["best_iteration"].isna().all()
     assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] >= 0).all()  # Windows counts it in 15.6 ms steps
     assert stats["wall_time"].tolist() == [sol.stats()["wall_time"] for sol in sols]
@@ -374,9 +374,9 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
     groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
     assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
-    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "return_status", "iterations"]].isna().all()
+    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
-    assert table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
+    assert table["stats", "status"][0] == "Maximum_Iterations_Exceeded"
     assert table["stats", "objective"].tolist() == pytest.approx([failed(opti.f), 1 + 1 + 0 + 4])
     assert table["stats", "violation"][1] == pytest.approx(2)  # span = 1 against 3
     assert table["outputs"].isna().values.tolist() == [[False, True], [True, False]]

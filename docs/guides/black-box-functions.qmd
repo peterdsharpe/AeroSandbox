@@ -288,7 +288,7 @@ for name, function in [
     x = opti.variable(init_guess=np.array([-1.2, 1.0]))
     opti.minimize(function()(x))
     sol = opti.solve(verbose=False)
-    print(f"{name:23}: {sol.stats()['iter_count']} iterations, {calls:3} calls, x = {sol(x).round(8)}")
+    print(f"{name:23}: {sol.iterations} iterations, {calls:3} calls, x = {sol(x).round(8)}")
 ```
 
 With `hessian=`, the solver takes the same steps as with the function written for AeroSandbox. Each Hessian must be symmetric, which the wrapper checks at the first call. To compare yours with finite differences once, use `opti.solve(options={"ipopt.derivative_test": "second-order"})`.

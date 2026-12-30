@@ -34,7 +34,24 @@ def test_values(solved):
     assert isinstance(sol(y), float) and sol(y) == pytest.approx(3)
     assert sol(np.sum(x) + y**2) == pytest.approx(15, abs=1e-3)
     assert sol.value(y) == sol(y)  # The older name
-    assert sol.stats()["success"]
+    assert sol.success
+
+
+def test_outcome_of_a_solve_as_attributes():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.maximize(3 - (x - 2) ** 2)
+    sol = opti.solve(verbose=False)
+    stats = sol.stats()  # Still with all keys
+    assert (sol.success, sol.status, sol.iterations) == (stats["success"], stats["return_status"], stats["iter_count"])
+    assert sol.success is True and sol.status == "Solve_Succeeded" and type(sol.iterations) is int
+    assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 2)  # As given to maximize()
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        failed = opti.solve(max_iter=1, behavior_on_failure="return_last", verbose=False)
+    assert (failed.success, failed.status, failed.iterations) == (False, "Maximum_Iterations_Exceeded", 1)
+    assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 2))  # Also where the solve stopped
+    with pytest.raises(RuntimeError, match="did not run yet"):
+        opti.initial().success
 
 
 def test_values_in_a_structure_are_the_same_as_one_by_one(solved):

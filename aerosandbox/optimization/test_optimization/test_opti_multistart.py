@@ -251,7 +251,7 @@ def test_multistart_in_processes():
     assert parallel.counts == serial.counts
     for one, other in zip(parallel, serial):
         assert one([x, y]) == pytest.approx(other([x, y]), abs=1e-10)
-        assert one.stats()["iter_count"] == other.stats()["iter_count"]
+        assert one.iterations == other.iterations
         assert one(opti.f) == pytest.approx(other(opti.f), abs=1e-12)
     assert [run["iterations"] for run in parallel.runs] == [run["iterations"] for run in serial.runs]
     assert opti.initial()([x, y]) == [1, 0.5]

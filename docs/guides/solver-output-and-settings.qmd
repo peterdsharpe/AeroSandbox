@@ -73,12 +73,12 @@ These are signs of trouble:
 
 ### The same information in Python
 
-`sol.stats()` returns a dictionary with the status, the number of iterations, and their history:
+`sol.success`, `sol.status` and `sol.iterations` say how the solve ended, and `sol.stats()` returns a dictionary with these and more, such as the history of the iterations:
 
 ```{python}
 stats = sol.stats()
 
-print(stats["success"], stats["return_status"], stats["iter_count"], sep=", ")
+print(sol.success, sol.status, sol.iterations, sep=", ")
 print("Power [kW]:", np.round(np.array(stats["iterations"]["obj"]) / 1000, 1))
 ```
 
@@ -107,18 +107,18 @@ Here, we allow three iterations only:
 unfinished = opti.solve(
     max_iter=3, behavior_on_failure="return_last", verbose=False
 )
-print(unfinished.stats()["return_status"])
+print(unfinished.status)
 print(f"Airspeed: {unfinished(airspeed):.1f} m/s, not {sol(airspeed):.1f} m/s")
 ```
 
-With `"return_last"`, always look at `stats()["success"]` before you use the numbers. They are neither optimal nor sure to meet the constraints.
+With `"return_last"`, always look at `sol.success` before you use the numbers. They are neither optimal nor sure to meet the constraints.
 
 For example, this makes the tolerance much tighter than its default of 10⁻⁸:
 
 ```{python}
 precise = opti.solve(tolerance=1e-12, verbose=False)
 
-print(precise.stats()["iter_count"], "iterations instead of", stats["iter_count"])
+print(precise.iterations, "iterations instead of", sol.iterations)
 ```
 
 ### Let AeroSandbox scale the problem {#sec-solvers-auto-scale}
@@ -213,7 +213,7 @@ rough = opti.solve(
     checkpoint_every=5,
     verbose=False,
 )
-print(rough.stats()["return_status"], "after", rough.stats()["iter_count"], "iterations")
+print(rough.status, "after", rough.iterations, "iterations")
 print(rough.violation)
 ```
 
@@ -225,12 +225,12 @@ Then we polish with exact second derivatives, from there. A polish that converge
 polished = opti.solve(
     warm_start=rough, max_iter=50, behavior_on_failure="return_best", verbose=False
 )
-is_better = polished.stats()["success"] or (
+is_better = polished.success or (
     polished(opti.f) < rough(opti.f) and polished.violation["scaled"] <= 1e-4
 )
 best = polished if is_better else rough
 
-print(polished.stats()["iter_count"], "more iterations")
+print(polished.iterations, "more iterations")
 print(f"Power: {best(power) / 1000:.3f} kW at {best(airspeed):.2f} m/s")
 ```
 

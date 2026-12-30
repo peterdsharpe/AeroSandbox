@@ -748,7 +748,7 @@ def test_a_callback_reuses_its_function_and_the_runs():
         n_runs.append(len(_block.newest_runs.inputs))
 
     sol = opti.solve(verbose=False, exact_hessian=False, callback=callback)
-    assert len(values) == sol.stats()["iter_count"] + 1 > 3
+    assert len(values) == sol.iterations + 1 > 3
     assert all(len(made) == 1 and made[0] is functions[0][0] for made in functions)
     assert min(n_runs) > 0
     assert len(_block.newest_runs.inputs) == len(_casadi_engine._evaluators) == 0

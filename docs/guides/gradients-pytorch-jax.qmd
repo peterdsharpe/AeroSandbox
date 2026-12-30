@@ -289,7 +289,7 @@ inputs = np.stack([first, second], axis=1)  # 100 points of 2 inputs
 opti.minimize(np.sum(surrogate(inputs)))
 sol = opti.solve(verbose=False)
 
-print(f"{sol.stats()['iter_count']} iterations")
+print(f"{sol.iterations} iterations")
 print("First input: ", first[[0, 50, 99]].round(3))
 print("Best second: ", sol(second)[[0, 50, 99]].round(3))
 ```

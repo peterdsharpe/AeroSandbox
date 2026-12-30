@@ -114,7 +114,7 @@ def test_variable_equal_to_an_expression():
             np.mean(thickness) - 2 * np.mean(np.cos(np.linspace(0, 1, 50) * tip))
         )
         sol = opti.solve(verbose=False)
-        return sol(tip), sol.stats()["iter_count"]
+        return sol(tip), sol.iterations
 
     assert stiffen_spar(by_hand=False) == stiffen_spar(by_hand=True)
 
@@ -365,7 +365,7 @@ def test_constraints_whose_last_step_moves_their_elements():
         element = "(element [1, 1, 1] of 12" if moved else "limits[..., 1]` (element [1, 1] of 6"
         scale = [entry["size"] for entry in opti.check()["scales"]["constraints"] if element in entry["name"]]
         assert scale == [0.25]
-        results.append(([by_element(s, duals, moved) for s in (sol, warm, *sweep)], warm.stats()["iter_count"]))
+        results.append(([by_element(s, duals, moved) for s in (sol, warm, *sweep)], warm.iterations))
     (expected, n_warm), (duals, n_moved) = results
     assert onp.unique(expected[0]).size == 15
     for result, reference in zip(duals, expected, strict=True):
@@ -419,7 +419,7 @@ def test_constraint_scale():
         duals = opti.subject_to([x >= [[0, 1, 2], [3, 4, 5]], x[0] == 4], scale=scale)
         opti.minimize(np.sum(x**2))
         sol = opti.solve(verbose=False, tolerance=1e-10)
-        return [sol(x), *sol(duals)], sol.stats()["iter_count"]
+        return [sol(x), *sol(duals)], sol.iterations
 
     (unscaled, n_unscaled), (scaled, n_scaled) = solve(None), solve([10, 1, 0.1])
     for a, b in zip(unscaled, scaled):
@@ -450,7 +450,7 @@ def test_auto_scale_rocket_from_zero():
     ])  # fmt: skip
     opti.minimize(-mass[-1])
     sol = opti.solve(verbose=False, auto_scale=True)
-    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol.status == "Solve_Succeeded"
     assert sol(mass[-1]) == pytest.approx(290_050, rel=1e-4)
 
 
@@ -482,7 +482,7 @@ def test_auto_scale_wing_starts(seed, with_runway, drag):
         opti.subject_to((2 * weight / (density * area * 1.5)) ** 0.5 <= 22)
     opti.minimize(drag_now)
     sol = opti.solve(verbose=False, auto_scale=True)
-    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol.status == "Solve_Succeeded"
     assert sol(drag_now) == pytest.approx(drag, rel=1e-6)
 
 
@@ -546,13 +546,13 @@ def test_auto_scale_keeps_your_units(settings):
     opti, variables, duals, _ = _problem_of_many_sizes()
     seen = []
     sol = opti.solve(verbose=False, auto_scale=True, callback=lambda i: seen.append(opti.debug(variables[2])), **settings)
-    assert sol.stats()["success"]
+    assert sol.success
     for a, b in zip(sol([*variables, *duals]), expected):
         assert a == pytest.approx(b, rel=1e-6)
     assert sol(duals[1]) == pytest.approx(2e6, rel=1e-6)  # -d(f) / d(limit), with x[2] = limit / 1e-6
     assert seen[-1] == pytest.approx(sol(variables[2]))
     again = opti.solve(verbose=False, auto_scale=True, warm_start=sol, **settings)
-    assert again.stats()["iter_count"] <= 2
+    assert again.iterations <= 2
     assert again(variables[2]) == pytest.approx(1e3, rel=1e-8)
 
 
@@ -833,7 +833,7 @@ def test_failed_solves():
     assert "explain_infeasibility" in error.value.__notes__[0]
     with pytest.warns(UserWarning, match="Optimization failed"):
         sol = opti.solve(verbose=False, behavior_on_failure="return_last")
-    assert not sol.stats()["success"]
+    assert not sol.success
     assert np.isfinite(sol(x))
 
     with pytest.raises(
@@ -872,7 +872,7 @@ def test_solver_limits_and_options():
         for s in ("adaptive", "monotone")
     ]
     assert adaptive(x) == pytest.approx(monotone(x)) == pytest.approx(2)
-    assert adaptive.stats()["iter_count"] != monotone.stats()["iter_count"]
+    assert adaptive.iterations != monotone.iterations
 
 
 def test_simple_bounds_of_functions_with_jumps():
@@ -944,7 +944,7 @@ def test_callback(new_solvers):
     sol = opti.solve(
         verbose=False, callback=lambda i: calls.append((i, opti.debug.value(x)))
     )
-    n = sol.stats()["iter_count"]
+    n = sol.iterations
     assert [i for i, _ in calls] == list(range(n + 1))
     assert (calls[0][1], calls[-1][1]) == (5, pytest.approx(sol(x)))
 
@@ -1006,7 +1006,7 @@ def test_linear_solver(monkeypatch):
     assert opti.solve(verbose=False).stats()["linear_solver"] == default
     sol = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
     assert sol.stats()["linear_solver"] == "mumps"
-    assert sol.stats()["success"]
+    assert sol.success
 
     monkeypatch.setitem(sys.modules, "smf_solver", None)  # As if it were not installed
     assert _load_smf() == {}
@@ -1071,17 +1071,17 @@ def test_smf_solver(monkeypatch):
         first, again = opti.solve(verbose=False), other.solve(verbose=False)
         mumps = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
         assert first.stats()["linear_solver"] == again.stats()["linear_solver"] == "smf"
-        assert first.stats()["iter_count"] == again.stats()["iter_count"]
+        assert first.iterations == again.iterations
         assert onp.array_equal(first(x), again(y))
         optimum = mumps(x)
         assert first(x) == pytest.approx(optimum, abs=1e-6)
-    n_smf = first.stats()["iter_count"]
+    n_smf = first.iterations
 
     opti, x = make_trajectory()
     opti.subject_to(x[50] >= 2)  # Infeasible: MUMPS doesn't try again.
     with pytest.warns(UserWarning, match="Optimization failed"):
         sol = opti.solve(verbose=False, behavior_on_failure="return_last")
-    assert sol.stats()["return_status"] == "Infeasible_Problem_Detected"
+    assert sol.status == "Infeasible_Problem_Detected"
     assert sol.stats()["linear_solver"] == "smf"
 
     monkeypatch.setattr(_casadi_engine, "_FOR_MUMPS", {"Solve_Succeeded"})  # As if smf failed
@@ -1094,7 +1094,7 @@ def test_smf_solver(monkeypatch):
     with pytest.warns(UserWarning, match="Optimization failed"):
         sol = opti.solve(verbose=False, max_iter=n_smf + 3, callback=iterations.append, behavior_on_failure="return_last")
     assert sol.stats()["linear_solver"] == "mumps"
-    assert sol.stats()["iter_count"] == 3
+    assert sol.iterations == 3
     assert iterations == list(range(n_smf + 5))
     sol = opti.solve(verbose=False, max_iter=n_smf)  # Nothing left
     assert sol.stats()["linear_solver"] == "smf"
@@ -1177,13 +1177,13 @@ def test_warm_start(initialize_duals):
     opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
     opti.minimize(np.mean(a**2))
     sol = opti.solve(verbose=False)
-    n_cold = sol.stats()["iter_count"]
+    n_cold = sol.iterations
 
     opti.set_initial_from_sol(sol, initialize_duals=initialize_duals)
     assert get_initial_guess(opti, a) == pytest.approx(sol(a))
     sol = opti.solve({distance: 1.001}, verbose=False)
     assert sol(x[-1]) == pytest.approx(1.001)
-    n_warm = sol.stats()["iter_count"]
+    n_warm = sol.iterations
     assert n_warm < (n_cold / 2 if initialize_duals else n_cold)
 
 
@@ -1243,7 +1243,7 @@ def test_return_best(n, max_iter, tolerance):
 
     # A solve that succeeds returns its solution, also with "return_best"
     sol = opti.solve(verbose=False, behavior_on_failure="return_best")
-    assert sol.stats()["success"] and "best_iteration" not in sol.stats()
+    assert sol.success and "best_iteration" not in sol.stats()
 
 
 def test_return_best_without_a_feasible_iterate():
@@ -1261,12 +1261,12 @@ def test_return_best_without_a_feasible_iterate():
 def test_acceptable():
     """IPOPT's acceptable stop, in AeroSandbox's terms; `options` overrides it."""
     opti, x = make_rosenbrock(2)
-    n = opti.solve(verbose=False).stats()["iter_count"]
+    n = opti.solve(verbose=False).iterations
     stats = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1)).stats()
     assert stats["return_status"] == "Solved_To_Acceptable_Level" and stats["success"]
     assert stats["iter_count"] < n
     sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1), options={"ipopt.acceptable_iter": 0})
-    assert sol.stats()["return_status"] == "Solve_Succeeded"
+    assert sol.status == "Solve_Succeeded"
     with pytest.raises(ValueError, match="iterations"):
         opti.solve(verbose=False, acceptable=dict(iteration=1))
 
@@ -1285,15 +1285,15 @@ def test_warm_start_from_a_solution():
     opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
     opti.minimize(np.mean(a**2))
     sol = opti.solve(verbose=False)
-    n_cold = sol.stats()["iter_count"]
+    n_cold = sol.iterations
 
-    assert opti.solve(verbose=False, warm_start=sol).stats()["iter_count"] <= 1
+    assert opti.solve(verbose=False, warm_start=sol).iterations <= 1
     opti.set_initial_from_sol(sol, initialize_duals=True)
-    n_duals = opti.solve({distance: 1.001}, verbose=False).stats()["iter_count"]
+    n_duals = opti.solve({distance: 1.001}, verbose=False).iterations
     opti.set_initial_from_sol(sol)
     warm = opti.solve({distance: 1.001}, verbose=False, warm_start=sol)
     assert warm(x[-1]) == pytest.approx(1.001)
-    assert warm.stats()["iter_count"] <= n_duals < n_cold
+    assert warm.iterations <= n_duals < n_cold
     assert not opti._warm_start_duals  # As before this solve
 
 
@@ -1307,7 +1307,7 @@ def test_warm_starts_keep_the_solver(new_solvers):
     n_solvers = len(new_solvers)
     polished = [opti.solve(verbose=False, warm_start=rough) for rough in roughs]
     assert len(new_solvers) == n_solvers + 1
-    assert all(sol.stats()["success"] for sol in polished)
+    assert all(sol.success for sol in polished)
 
 
 def test_a_checkpoint_that_cannot_be_saved_does_not_stop_the_solve(tmp_path, monkeypatch):
@@ -1345,7 +1345,7 @@ def test_checkpoints(tmp_path):
         iterates[i] = opti.debug([opti.x, x, y, opti.lam_g]) + [int(onp.load(path)["iteration"])]
 
     sol = opti.solve(verbose=False, checkpoint=path, checkpoint_every=3, callback=record)
-    n = sol.stats()["iter_count"]
+    n = sol.iterations
     assert [iterates[i][4] for i in range(n + 1)] == [3 * (i // 3) for i in range(n + 1)]
     with onp.load(path) as file:  # Closed again, as Windows replaces no file that is open
         saved = {name: file[name] for name in file.files}
@@ -1623,7 +1623,7 @@ def test_solve_sweep_with_options():
 
     def count_iterations(**kwargs):
         sols = opti.solve_sweep({p: np.linspace(1, 1.1, 3)}, verbose=False, **kwargs)
-        return [None if sol is None else sol.stats()["iter_count"] for sol in sols]
+        return [None if sol is None else sol.iterations for sol in sols]
 
     n = count_iterations(garbage_collect_between_runs=True)
     assert min(n) > 5
@@ -1641,7 +1641,7 @@ def test_solve_sweep_continues_with_the_duals():
     opti.minimize(np.sum(x**2 * np.arange(1, 6)))
     values = np.linspace(1, 2, 8)
     sols = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
-    warm = [sol.stats()["iter_count"] for sol in sols]
+    warm = [sol.iterations for sol in sols]
     assert opti.initial()(x) == pytest.approx(sols[-1](x), abs=1e-12)  # Afterwards, the last solution, as in 4.x
     # A warm start of one's own goes to each run
     given = opti.solve_sweep({p: values}, verbose=False, solve_kwargs={"warm_start": sols[0]})
@@ -1652,7 +1652,7 @@ def test_solve_sweep_continues_with_the_duals():
     for value in values:
         sol = opti.solve({p: value}, verbose=False)
         opti.set_initial_from_sol(sol)
-        primal.append(sol.stats()["iter_count"])
+        primal.append(sol.iterations)
         # (Where `x[0] <= 2 * x[1]` is only just active, the solutions differ by up to the square root of the tolerance.)
         assert sol(opti.f) == pytest.approx(sols[len(primal) - 1](opti.f), rel=1e-7)
     assert warm[0] == primal[0]
@@ -1847,7 +1847,7 @@ def test_error_of_a_black_box_of_the_parameters_alone(capfd):
         with pytest.raises(RuntimeError) as failed:
             opti.solve_multistart(n_starts=2, verbose=False)
         assert "The box failed." in capfd.readouterr().err
-        results.append((type(error.value), str(error.value), sol.stats()["return_status"], sol(x), str(failed.value)))
+        results.append((type(error.value), str(error.value), sol.status, sol(x), str(failed.value)))
     assert results[0] == results[1]
 
 
@@ -2052,12 +2052,12 @@ def test_simple_bounds_in_a_callback_and_a_warm_start():
     opti, x, y, constraints, duals = make_problem_with_bounds()
     values = []
     sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.debug(duals[2])))
-    assert len(values) == sol.stats()["iter_count"] + 1
+    assert len(values) == sol.iterations + 1
     assert values[-1] == sol(duals[2]) == pytest.approx(1, abs=1e-7)
     opti.set_initial_from_sol(sol, initialize_duals=True)
     again = opti.solve(verbose=False, detect_simple_bounds=True)
     assert again(duals[2]) == pytest.approx(1, abs=1e-7)
-    assert again.stats()["iter_count"] < sol.stats()["iter_count"]
+    assert again.iterations < sol.iterations
 
 
 @pytest.mark.parametrize("upper", [1, 0.5])

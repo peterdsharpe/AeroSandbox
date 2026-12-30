@@ -129,7 +129,7 @@ sol = opti.solve(verbose=False)
 
 print(f"Wing area:    {sol(wing_area):.2f} m²")
 print(f"Engine power: {sol(engine_power):.2f} kW")
-print(f"Iterations:   {sol.stats()['iter_count']}")
+print(f"Iterations:   {sol.iterations}")
 ```
 
 This is the same problem without a kink, and the result is exact. The minimization pulls `engine_power` down until it touches the larger of the two. In mathematics, this is called an *epigraph formulation*.

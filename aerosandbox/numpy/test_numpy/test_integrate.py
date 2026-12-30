@@ -289,7 +289,7 @@ def test_optimization_of_an_integral(function):
     sol = opti.solve(verbose=False)
     assert sol([a, b]) == pytest.approx([-1 / 6, 1], abs=1e-4)
     if function == "quad":  # Its derivatives are exact, and the problem is quadratic.
-        assert sol.stats()["iter_count"] == 1
+        assert sol.iterations == 1
 
 
 def test_quad_with_unknown_limits():

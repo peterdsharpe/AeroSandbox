@@ -2163,7 +2163,7 @@ class Opti:
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.value(p)`.",
-            "return_status": "Use `sol.stats()['return_status']`, or `opti.debug.stats()` after a failed solve.",
+            "return_status": "Use `sol.status`, or `opti.debug.stats()` after a failed solve.",
             "solve_limited": "Use `opti.solve(behavior_on_failure='return_last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
             "copy": "Make the problem again, for example in a function that returns it.",
@@ -2426,7 +2426,7 @@ class Opti:
             >>>                    behavior_on_failure="return_best", feasibility_tolerance=1e-3)
             >>> polished = opti.solve(warm_start=rough, max_iter=200, behavior_on_failure="return_best",
             >>>                       feasibility_tolerance=1e-3)
-            >>> is_better = polished.stats()["success"] or (
+            >>> is_better = polished.success or (
             >>>     polished(opti.f) < rough(opti.f) and polished.violation["scaled"] <= 1e-3
             >>> )
             >>> sol = polished if is_better else rough
@@ -2627,7 +2627,7 @@ class Opti:
 
     def _score_of(self, sol: "OptiSol | None") -> float:
         """The objective that the solver minimizes at a solution, or infinity if the solve failed."""
-        return self._score_of_sol(sol)[0] if sol is not None and sol.stats()["success"] else _onp.inf
+        return self._score_of_sol(sol)[0] if sol is not None and sol.success else _onp.inf
 
     def _free_variables(self) -> tuple[bool, ...]:
         """Of each variable of the problem, whether it is free (see `_Input.is_free`)."""
@@ -2939,7 +2939,7 @@ class Opti:
 
             try:
                 sol = solve(given_start if warm_start is None else warm_start)
-                if warm_start is not None and (sol is None or not sol.stats()["success"]):
+                if warm_start is not None and (sol is None or not sol.success):
                     # After a large change of the parameters, the duals of the solution before can mislead: again from its
                     # variables alone
                     warm_start_duals = self._warm_start_duals
@@ -3262,11 +3262,10 @@ class Opti:
             if sol is None:
                 run["status"] = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
             else:
-                stats = sol.stats()
                 f, violation = self._score_of_sol(sol)
-                run |= {"status": stats["return_status"], "success": bool(stats["success"])}
+                run |= {"status": sol.status, "success": sol.success}
                 run |= {"objective": -f if self._maximize else f, "violation": violation}
-                run["iterations"] = stats["iter_count"]
+                run["iterations"] = sol.iterations
             runs.append(run)
             scores.append(f)
         converged = sorted((i for i, run in enumerate(runs) if run["success"]), key=lambda i: scores[i])
@@ -5504,12 +5503,34 @@ class OptiSol:
             A dictionary of solver statistics (e.g., iteration count), as given by the
             engine: at least "success", "return_status", and "iter_count", and the time
             that the solve took, "wall_time" and "cpu_time" (of this process), in seconds.
+            `sol.success`, `sol.status` and `sol.iterations` give the first three.
         """
         if self._stats is None:
             raise RuntimeError(
                 "There are no statistics, since the solver did not run yet."
             )
         return self._stats
+
+    @property
+    def success(self) -> bool:
+        """Whether the solve converged: `True` also for the status "Solved_To_Acceptable_Level"."""
+        return bool(self.success)
+
+    @property
+    def status(self) -> str:
+        """How the solve ended, in the solver's words, such as "Solve_Succeeded" or "Maximum_Iterations_Exceeded"."""
+        return self.status
+
+    @property
+    def iterations(self) -> int:
+        """How many iterations the solve took."""
+        return int(self.iterations)
+
+    @property
+    def objective(self) -> Any:
+        """The value of the objective here, as you gave it to `Opti.minimize()` or `Opti.maximize()`: `sol(f)`."""
+        f = self.value(self.problem.f)
+        return -f if self._maximize else f
 
     def save(
         self,
@@ -5525,7 +5546,7 @@ class OptiSol:
 
         * The value of each output, under `"<name> [output]"`.
         * `"record"`: a JSON text, with the keys "format" (1); "inputs"; "outputs", their names; "categories", the
-          category of each variable that has one other than "Uncategorized", by its label; "stats": "return_status", "success",
+          category of each variable that has one other than "Uncategorized", by its label; "stats": "status", "success",
           "iterations", "best_iteration" (or None), "wall_time" and "cpu_time" (in seconds) if the solver ran,
           and "objective", "violation" and "violated_constraint", as `sol.violation` gives them; and "run": "time"
           (UTC, in ISO 8601), "aerosandbox" (its version), "aerosandbox_commit", and "commit" and
@@ -5598,9 +5619,9 @@ class OptiSol:
                     {}
                     if stats is None
                     else {
-                        "return_status": stats["return_status"],
-                        "success": bool(stats["success"]),
-                        "iterations": int(stats["iter_count"]),
+                        "status": self.status,
+                        "success": self.success,
+                        "iterations": self.iterations,
                         "best_iteration": stats.get("best_iteration"),
                         "wall_time": stats.get("wall_time"),
                         "cpu_time": stats.get("cpu_time"),
@@ -5671,7 +5692,7 @@ class OptiSol:
             solution, entries_there = _get_engine().evaluate(
                 [_flatten(unknowns), entries], sol.values
             )
-            if not sol.stats()["success"]:  # There are no derivatives
+            if not sol.success:  # There are no derivatives
                 entries_there = entries_there * np.nan
             return solution, entries_there
 
@@ -5767,10 +5788,10 @@ class OptiSol:
 
     @functools.cached_property
     def _solved_problem(self) -> Problem[_Constraint]:
-        if not self.stats()["success"]:
+        if not self.success:
             raise RuntimeError(
                 "Sensitivities exist only at an optimum, but this solve did not converge "
-                f"(its status is '{self.stats()['return_status']}')."
+                f"(its status is '{self.status}')."
             )
         return self.problem
 

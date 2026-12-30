@@ -51,7 +51,7 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 
 : {tbl-colwidths="[36,36,28]"}
 
-These statuses count as success, so you get a solution and no error. You find them in `sol.stats()["return_status"]`:
+These statuses count as success, so you get a solution and no error. You find them in `sol.status`:
 
 | Status | What it means | First step |
 |:-----------|:-----------|:-----------|
@@ -120,7 +120,7 @@ except RuntimeError:
 
 The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.debug.value(span) - 12:.1f}"` m larger than the hangar allows.
 
-In a script that must go on after a failure, use `opti.solve(behavior_on_failure="return_last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.stats()["success"]` before you use it.
+In a script that must go on after a failure, use `opti.solve(behavior_on_failure="return_last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.success` before you use it.
 
 ## Find invalid numbers {#sec-faq-nan-forensics}
 
