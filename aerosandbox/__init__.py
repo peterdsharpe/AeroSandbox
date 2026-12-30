@@ -8,7 +8,7 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     load,
 )
-from aerosandbox.optimization import Opti, OptiSol
+from aerosandbox.optimization import Opti, OptiSol, load_records
 from aerosandbox.modeling import (
     FittedModel,
     InterpolatedModel,
@@ -70,6 +70,7 @@ from aerosandbox.dynamics import (
     DynamicsPointMass3DSpeedGammaTrack,
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
+    DynamicsRigidBody3DBodyQuaternion,
     get_characteristic_polynomials,
     get_linearized_dynamics,
     get_modes,

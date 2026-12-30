@@ -177,24 +177,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         p = self.p
         q = self.q
         r = self.r
-        X = self.Fx_b
-        Y = self.Fy_b
-        Z = self.Fz_b
-        L = self.Mx_b
-        M = self.My_b
-        N = self.Mz_b
-        self.mass_props._check_that_it_has_inertia()
-        mass = self.mass_props.mass
-        # From geometry axes to body axes, x and z change their signs.
-        Ixx = self.mass_props.Ixx
-        Iyy = self.mass_props.Iyy
-        Izz = self.mass_props.Izz
-        Ixy = -self.mass_props.Ixy
-        Iyz = -self.mass_props.Iyz
-        Ixz = self.mass_props.Ixz
-        hx = self.hx_b
-        hy = self.hy_b
-        hz = self.hz_b
+        d_u, d_v, d_w, d_p, d_q, d_r = self._velocity_and_rate_derivatives()
 
         # Do the trig
         sphi, cphi = _sincos(phi)
@@ -215,10 +198,6 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             + (cphi * sthe * spsi - sphi * cpsi) * w
         )
         d_ze = (-sthe) * u + (sphi * cthe) * v + (cphi * cthe) * w
-        ### Velocity derivatives
-        d_u = (X / mass) - q * w + r * v
-        d_v = (Y / mass) - r * u + p * w
-        d_w = (Z / mass) - p * v + q * u
         ### Angle derivatives
         if np.is_number(cthe) and np.all(cthe == 0):
             d_phi = 0
@@ -231,6 +210,56 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             d_psi = 0
         else:
             d_psi = q * sphi / cthe + r * cphi / cthe
+
+        return {
+            "x_e": d_xe,
+            "y_e": d_ye,
+            "z_e": d_ze,
+            "u_b": d_u,
+            "v_b": d_v,
+            "w_b": d_w,
+            "phi": d_phi,
+            "theta": d_theta,
+            "psi": d_psi,
+            "p": d_p,
+            "q": d_q,
+            "r": d_r,
+        }
+
+    def _velocity_and_rate_derivatives(self) -> tuple[Vectorizable, ...]:
+        """
+        Give the derivatives of `u_b`, `v_b`, `w_b`, `p`, `q`, and `r`, which do not depend on how the attitude is
+        described.
+        """
+        u = self.u_b
+        v = self.v_b
+        w = self.w_b
+        p = self.p
+        q = self.q
+        r = self.r
+        X = self.Fx_b
+        Y = self.Fy_b
+        Z = self.Fz_b
+        L = self.Mx_b
+        M = self.My_b
+        N = self.Mz_b
+        self.mass_props._check_that_it_has_inertia()
+        mass = self.mass_props.mass
+        # From geometry axes to body axes, x and z change their signs.
+        Ixx = self.mass_props.Ixx
+        Iyy = self.mass_props.Iyy
+        Izz = self.mass_props.Izz
+        Ixy = -self.mass_props.Ixy
+        Iyz = -self.mass_props.Iyz
+        Ixz = self.mass_props.Ixz
+        hx = self.hx_b
+        hy = self.hy_b
+        hz = self.hz_b
+
+        ### Velocity derivatives
+        d_u = (X / mass) - q * w + r * v
+        d_v = (Y / mass) - r * u + p * w
+        d_w = (Z / mass) - p * v + q * u
 
         ### Angular velocity derivatives
         RHS_L = (
@@ -268,20 +297,26 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         d_q = i12 * RHS_L + i22 * RHS_M + i23 * RHS_N
         d_r = i13 * RHS_L + i23 * RHS_M + i33 * RHS_N
 
-        return {
-            "x_e": d_xe,
-            "y_e": d_ye,
-            "z_e": d_ze,
-            "u_b": d_u,
-            "v_b": d_v,
-            "w_b": d_w,
-            "phi": d_phi,
-            "theta": d_theta,
-            "psi": d_psi,
-            "p": d_p,
-            "q": d_q,
-            "r": d_r,
-        }
+        return d_u, d_v, d_w, d_p, d_q, d_r
+
+    def _body_to_earth(self) -> list[list[Vectorizable]]:
+        """Give the rotation matrix from body axes to Earth axes, as a list of its rows."""
+        sphi, cphi = _sincos(self.phi)
+        sthe, cthe = _sincos(self.theta)
+        spsi, cpsi = _sincos(self.psi)
+        return [
+            [
+                cthe * cpsi,
+                sphi * sthe * cpsi - cphi * spsi,
+                cphi * sthe * cpsi + sphi * spsi,
+            ],
+            [
+                cthe * spsi,
+                sphi * sthe * spsi + cphi * cpsi,
+                cphi * sthe * spsi - sphi * cpsi,
+            ],
+            [-sthe, sphi * cthe, cphi * cthe],
+        ]
 
     def convert_axes(
         self,
@@ -330,22 +365,12 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             return x_from, y_from, z_from
 
         if from_axes == "earth" or to_axes == "earth":
-            # Do the trig
-            sphi, cphi = _sincos(self.phi)
-            sthe, cthe = _sincos(self.theta)
-            spsi, cpsi = _sincos(self.psi)
+            rot = self._body_to_earth()
 
         if from_axes == "earth":
-            x_b = (cthe * cpsi) * x_from + (cthe * spsi) * y_from + (-sthe) * z_from
-            y_b = (
-                (sphi * sthe * cpsi - cphi * spsi) * x_from
-                + (sphi * sthe * spsi + cphi * cpsi) * y_from
-                + (sphi * cthe) * z_from
-            )
-            z_b = (
-                (cphi * sthe * cpsi + sphi * spsi) * x_from
-                + (cphi * sthe * spsi - sphi * cpsi) * y_from
-                + (cphi * cthe) * z_from
+            x_b, y_b, z_b = (
+                rot[0][i] * x_from + rot[1][i] * y_from + rot[2][i] * z_from
+                for i in range(3)
             )
         else:
             x_b, y_b, z_b = self.op_point.convert_axes(
@@ -353,17 +378,9 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             )
 
         if to_axes == "earth":
-            x_to = (
-                (cthe * cpsi) * x_b
-                + (sphi * sthe * cpsi - cphi * spsi) * y_b
-                + (cphi * sthe * cpsi + sphi * spsi) * z_b
+            x_to, y_to, z_to = (
+                row[0] * x_b + row[1] * y_b + row[2] * z_b for row in rot
             )
-            y_to = (
-                (cthe * spsi) * x_b
-                + (sphi * sthe * spsi + cphi * cpsi) * y_b
-                + (cphi * sthe * spsi - sphi * cpsi) * z_b
-            )
-            z_to = (-sthe) * x_b + (sphi * cthe) * y_b + (cphi * cthe) * z_b
         else:
             x_to, y_to, z_to = self.op_point.convert_axes(
                 x_b, y_b, z_b, from_axes="body", to_axes=to_axes

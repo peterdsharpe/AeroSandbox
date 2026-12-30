@@ -571,6 +571,11 @@ def test_fourth_derivatives():
     assert sol(alpha) == pytest.approx(expected(alpha), abs=1e-6)
 
 
+def build_problem() -> asb.Opti:
+    """`make_problem()` for `solve_multistart(build=...)`, which pickles it into new processes."""
+    return make_problem()[0]
+
+
 def test_optimization(monkeypatch):
     """All ways to solve a problem give the same optimum."""
     monkeypatch.setattr(_neuralfoil_block, "is_in_optimization", lambda inputs: False)
@@ -595,6 +600,12 @@ def test_optimization(monkeypatch):
     assert sweep[1](alpha) == pytest.approx(alpha_opt, rel=1e-7)
     for sol in opti.solve_multistart(n_starts=2, verbose=False):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+    # The block works in processes: copies of this one on Linux, or elsewhere new ones that build the problem again
+    opti, alpha, _, aero = make_problem()
+    build = None if sys.platform.startswith("linux") else build_problem
+    for sol in opti.solve_multistart(n_starts=3, spread=0.1, verbose=False, processes=2, build=build):
+        assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+        assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-6)
 
 
 @pytest.fixture

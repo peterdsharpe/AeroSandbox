@@ -104,6 +104,7 @@ names = [
     "PointMass3DSpeedGammaTrack",
     "RigidBody2DBody",
     "RigidBody3DBodyEuler",
+    "RigidBody3DBodyQuaternion",
 ]
 print("| Class | States | You also choose | Default axes of `add_force()` |")
 print("|:--|:--|:--|:--|")
@@ -114,7 +115,7 @@ for name in names:
     axes = inspect.signature(cls.add_force).parameters["axes"].default
     choices = " ".join(f"`{k}`" for k in choices) or "–"
     print(f"| `asb.Dynamics{name}` | {states} | {choices} | `{axes}` |")
-print("\n: The eight classes. {#tbl-dynamics-classes tbl-colwidths=\"[40,28,16,16]\"}")
+print("\n: The nine classes. {#tbl-dynamics-classes tbl-colwidths=\"[40,28,16,16]\"}")
 ```
 
 :::
@@ -131,6 +132,7 @@ The name says how the class describes the velocity: by its components along the 
 | `track` | Direction of flight: 0 is north, π/2 is east | **rad** |
 | `bank` | Bank angle, positive with the right wing down | **rad** |
 | `phi` `theta` `psi` | Roll, pitch, and yaw angle (Euler angles, in the order yaw, pitch, roll) | **rad** |
+| `q0` `q1` `q2` `q3` | The attitude as a quaternion: a turn by an angle about an axis has q0 = cos(angle / 2) and (q1, q2, q3) = sin(angle / 2) times the axis | – |
 | `p` `q` `r` | Rates of roll, pitch, and yaw, about the axes of the vehicle | rad/s |
 | `alpha_deg` `beta_deg` | Angle of attack and sideslip angle | **degrees** |
 
@@ -144,6 +146,7 @@ For a point mass, `alpha_deg`, `beta_deg`, and `bank` have no equation of motion
 
 - **Point mass**, for minutes to hours: climb, cruise, glide, range. An airplane settles in pitch, roll, and yaw within seconds, so you can leave out these motions. (You can [compute how fast they settle](trim-and-dynamic-modes.qmd#sec-dynamics-stack-modes).) For flight in a vertical plane, take `asb.DynamicsPointMass2DSpeedGamma`. For turns, take `asb.DynamicsPointMass3DSpeedGammaTrack`.
 - **Rigid body**, for seconds: when the rotation itself matters, as in the [flip of a quadcopter](../examples/quadcopter-flip.qmd), an abrupt pull-up, or a spin.
+- **Quaternion**, for a rigid body in 3D that may point straight up or down: loops, tail-sitters, flips, and tumbles. See [below](#sec-dynamics-stack-quaternion). Elsewhere, the Euler angles are simpler: they have one state less, and you can constrain them directly.
 - **Cartesian**, for a point mass that starts or ends at rest. The two "SpeedGamma" classes divide by the speed, so they need a speed above zero, also as initial guess.
 
 ## Axes {#sec-dynamics-stack-frames}
@@ -252,6 +255,60 @@ The moments are about `airplane.xyz_ref`, so set this to the center of gravity, 
 
 :::
 
+## Loops, flips, and tumbles {#sec-dynamics-stack-quaternion}
+
+The Euler angles have no unique value when the nose points straight up or down, and their rates are infinite there. `asb.DynamicsRigidBody3DBodyQuaternion` gives the attitude by a quaternion instead, which has no such point. Everything else is as for `asb.DynamicsRigidBody3DBodyEuler`: the forces, the moments, the axes, and `simulate()`. It computes `phi`, `theta`, and `psi` from the quaternion.
+
+A body with equal moments of inertia turns half a turn in pitch in 2 seconds, from rest to rest, with the least moment. On the way, its nose points straight up:
+
+```{python}
+n, duration = 41, 2.0
+time = np.linspace(0, duration, n)  # s
+guess = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+    theta=np.linspace(0, np.pi, n)  # rad
+)
+
+opti = asb.Opti()
+dyn = asb.DynamicsRigidBody3DBodyQuaternion(
+    mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1),
+    q0=opti.variable(init_guess=guess.q0),
+    q1=opti.variable(init_guess=0, n_vars=n),
+    q2=opti.variable(init_guess=guess.q2),
+    q3=opti.variable(init_guess=0, n_vars=n),
+    p=opti.variable(init_guess=0, n_vars=n),  # rad/s
+    q=opti.variable(init_guess=np.pi / duration, n_vars=n),
+    r=opti.variable(init_guess=0, n_vars=n),
+)
+moment = opti.variable(init_guess=0, n_vars=n)  # N m
+
+
+def add_forces(dyn, moment):
+    dyn.add_moment(My=moment, axes="body")
+
+
+add_forces(dyn, moment)
+dyn.constrain_derivatives(opti, time, which=["q0", "q1", "q2", "q3", "p", "q", "r"])
+opti.subject_to([dyn.q0[0] == 1, dyn.q1[0] == 0, dyn.q2[0] == 0, dyn.q3[0] == 0])
+opti.subject_to([dyn.q0[-1] == 0, dyn.q1[-1] == 0, dyn.q3[-1] == 0])  # Half a turn
+opti.subject_to([dyn.p[[0, -1]] == 0, dyn.q[[0, -1]] == 0, dyn.r[[0, -1]] == 0])
+opti.minimize(np.sum(np.integrate_discrete_intervals(moment**2, time)))
+sol = opti.solve(verbose=False)
+
+flip = sol(dyn)
+print(f"Largest pitch angle: {np.degrees(np.max(flip.theta)):.1f} degrees")
+simulated = flip.simulate(time, add_forces, {"moment": sol(moment)})
+nose = simulated[-1].convert_axes(1, 0, 0, from_axes="body", to_axes="earth")
+print(f"Nose at the end, simulated: {np.round(nose, 3)}")  # Backward
+```
+
+The quaternion needs some care:
+
+- **Start with a unit quaternion**, `q0**2 + q1**2 + q2**2 + q3**2 == 1`. `from_euler_angles()` and `from_rotation_matrix()` give one. The equations of motion keep its length, so there is nothing to constrain. (The attitude is that of the quaternion divided by its length.)
+- **A quaternion and its negative are the same attitude.** After a full turn, the quaternion is the negative of the one at the start. So fix all four components at the start, but at the end only three: the fourth follows from the length, and its sign says which way the body turned. Here, `q2[-1]` is +1 for a pitch up and −1 for a pitch down, and the initial guess decides which one the optimizer finds. All four would be one equation too many.
+- **Take the initial guess** from `from_euler_angles()` with angles that change continuously, or from `from_rotation_matrix()`. Neither jumps to the negative between points.
+- **The angles that it computes** have the limits of Euler angles: `phi` and `psi` jump by 2π at ±π, and `theta` has an infinite slope at ±π/2. Constrain them only away from these points. Elsewhere, constrain the quaternion, or axes from `convert_axes()`.
+- **`Trim` and `get_modes()`** take an operating point, not a dynamics object: `dyn.op_point` is the same as that of the Euler class.
+
 ## Simulate without an optimizer {#sec-dynamics-stack-scipy}
 
 At your birthday party, you let go of a helium balloon, 0.25 m in diameter. Where is it after five hours? There is nothing to optimize, so use an ODE solver. In every step, make an object with the current state, add the forces, and return the rates of change:
@@ -306,7 +363,7 @@ You can fill an object with measured data in the same way. Put the position, the
 - **Pass `axes=` always.** The default depends on the class, as @tbl-dynamics-classes shows.
 - **A rigid body needs `Ixx`, `Iyy`, and `Izz`**, even in 2D, where only `Iyy` has an effect. If you do not know them, estimate them with `asb.mass_properties_from_radius_of_gyration()`. See [Weights and mass properties](weights-and-mass-properties.qmd).
 - **`add_moment()` takes moments about the center of gravity.** A force that acts elsewhere also needs its moment.
-- **Two classes fail in vertical flight.** Near a pitch angle of ±90°, the rates of `phi` and `psi` in `asb.DynamicsRigidBody3DBodyEuler` grow without limit. At exactly ±90°, they can come out as zero, without a warning. In `asb.DynamicsPointMass3DSpeedGammaTrack`, the rate of `track` grows without limit near a flight path angle of ±90°. The 2D classes do not have this limit.
+- **Two classes fail in vertical flight.** Near a pitch angle of ±90°, the rates of `phi` and `psi` in `asb.DynamicsRigidBody3DBodyEuler` grow without limit. At exactly ±90°, they can come out as zero, without a warning. In `asb.DynamicsPointMass3DSpeedGammaTrack`, the rate of `track` grows without limit near a flight path angle of ±90°. The 2D classes and [`asb.DynamicsRigidBody3DBodyQuaternion`](#sec-dynamics-stack-quaternion) do not have this limit.
 - **The atmosphere model ends at 80 km.** Above, it extrapolates and warns you.
 - **Rotating parts:** for a rigid body in 3D, you can set the angular momentum of a propeller: `dyn.hx_b`, `dyn.hy_b`, and `dyn.hz_b` [kg m²/s].
 

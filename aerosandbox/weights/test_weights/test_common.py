@@ -408,6 +408,7 @@ _NOT_OBJECTS = {
     "Jigs",
     "LogAutoMinorLocator",
     "MassTable",
+    "MultistartResult",  # A result of `Opti.solve_multistart()`, made again by solving
     "NaturalUnivariateSpline",
     "NestedPart",  # A part on a sheet of `mfg.nest()`, made again from the airplane
     "NoValueYet",
@@ -420,6 +421,7 @@ _NOT_OBJECTS = {
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
     "PartsAtScale",
     "Problem",
+    "RequirementsReport",  # A result of `OptiSol.requirements()`, made again from the solution
     "Scene",  # What a drawing's view shows (manufacturing/outputs/_visibility.py), made again from the parts
     "SectionView",
     "Sheet",

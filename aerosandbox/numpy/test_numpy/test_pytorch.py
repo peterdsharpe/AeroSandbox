@@ -527,10 +527,20 @@ add_dynamics(
 )
 add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=1, theta=0.1, q=0.2)
 add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=1, w_b=2, phi=0.3, theta=0.1, p=0.2, q=0.1)  # fmt: skip
+add_dynamics("DynamicsRigidBody3DBodyQuaternion", u_b=10, v_b=1, w_b=2, q0=0.9, q1=0.3, q2=0.1, q3=0.2, p=0.2, q=0.1)  # fmt: skip
 add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0, alpha_deg=0, z_e=0)
 add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0, track=0, bank=0, alpha_deg=0)  # fmt: skip
 add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=0, theta=0, q=0)
 add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=0, w_b=0, phi=0, theta=0, psi=0, p=0, q=0, r=0)  # fmt: skip
+add_dynamics("DynamicsRigidBody3DBodyQuaternion", u_b=10, v_b=0, w_b=0, q0=1, q1=0, q2=0, q3=0, p=0, q=0, r=0)  # fmt: skip
+
+
+@case([0.3, 0.2, -0.4])
+def quaternion_from_and_to_euler_angles(x):
+    dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
+        phi=x[0], theta=x[1], psi=x[2]
+    )
+    return [dyn.q0, dyn.q1, dyn.q2, dyn.q3, dyn.phi, dyn.theta, dyn.psi]
 
 
 @case([10, 0.1])

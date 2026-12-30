@@ -573,7 +573,7 @@ class OperatingPoint(AeroSandboxObject):
             axis=-1,
         )
 
-    def _get_airspeed(self, wings: list) -> Vectorizable:
+    def _get_airspeed(self, wings: Sequence) -> Vectorizable:
         """
         Get the airspeed, or NaN where it is negative, or where a chord of one of these wings is negative.
 

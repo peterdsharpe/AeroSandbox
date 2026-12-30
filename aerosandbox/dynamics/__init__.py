@@ -9,6 +9,7 @@ from aerosandbox.dynamics.point_mass import (
 from aerosandbox.dynamics.rigid_body import (
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
+    DynamicsRigidBody3DBodyQuaternion,
 )
 from aerosandbox.dynamics.flight_dynamics import (
     get_characteristic_polynomials,
