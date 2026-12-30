@@ -13,7 +13,6 @@ from typing import Any
 
 import numpy as _onp
 
-import aerosandbox
 from aerosandbox.common import _is_own_module
 from aerosandbox.numpy._unsolved import Node, Operation, Unsolved
 from aerosandbox.optimization.opti import OptiSol, _format_table, _Report
@@ -49,7 +48,7 @@ class _Confidence:
 # unknowns is kept on the node of the first. `validity_report()` finds them by its walk through the problem's graph, and
 # NeuralFoil's steps there too, with no declaration at all.
 
-_ROOT = Path(aerosandbox.__file__).parent
+_ROOT = Path(__file__).parent.parent  # AeroSandbox's own folder
 _INF = float("inf")
 
 
@@ -238,7 +237,7 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
     return found
 
 
-def validity_report(sol: OptiSol) -> _Report:
+def _validity_report(sol: OptiSol) -> _Report:
     """See `OptiSol.validity_report()`."""
     found = _of_problem(sol)
     point = OptiSol(sol.opti, sol.values)  # Numbers, without derivatives by tensors

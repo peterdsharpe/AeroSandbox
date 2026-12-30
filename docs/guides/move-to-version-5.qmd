@@ -175,6 +175,16 @@ Fx = aero["F_g"][..., 0]
 
 To pass the components on, write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`: with `*aero["F_w"]`, a trajectory of three points would pass its three vectors as the components, without an error. (With any other number of points, this is an error.) [The table of results](results.qmd) has all names and shapes.
 
+**`BladeElementMomentum`'s results along the blade have the batch first.** For a vector of operating points, `aero["CL"]`, `aero["phi_deg"]`, `aero["thrust_per_length"]` and the others along the blade had one row per station; now they have one row per operating point, and their last axis goes along the blade, as for a batch of any shape, `(..., n_stations)`. A single operating point gives the same as before.
+
+```python
+# Version 4: the stations of operating point i. Version 5: station i of each point
+CL = aero["CL"][:, i]
+
+# The stations of operating point i in version 5
+CL = aero["CL"][i]
+```
+
 Five changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.

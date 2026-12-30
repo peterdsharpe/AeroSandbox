@@ -85,7 +85,7 @@ def match_thrusts(diameter, pitch):
         radial_resolution=1,
     ).run()
     outer_blade = aero["r"] > 0.4 * diameter * u.inch / 2
-    alpha = np.max(aero["alpha_deg"][outer_blade, :], axis=0)
+    alpha = np.max(aero["alpha_deg"][:, outer_blade], axis=1)
 
     matches = []
     for i, thrust in enumerate(thrusts):
