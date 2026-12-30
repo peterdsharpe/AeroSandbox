@@ -16,15 +16,18 @@ import importlib
 import sys
 import types
 from collections.abc import Generator
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import numpy as _numpy
+
+# What `library_of()` gives for the arrays of a library
+_Library = Literal["torch", "jax", "unsolved", "dual"]
 
 
 class _Libraries(dict):
     """The library that each type of array is from. It looks at a type once, so this costs NumPy almost no time."""
 
-    def __missing__(self, cls: type) -> str | None:
+    def __missing__(self, cls: type) -> _Library | None:
         packages = {base.__module__.partition(".")[0] for base in cls.__mro__}
         self[cls] = None
         if hasattr(cls, "shape"):
@@ -46,7 +49,7 @@ _libraries = _Libraries()
 _plain: set[type] = set()
 
 
-def library_of(x) -> str | None:
+def library_of(x) -> _Library | None:
     """
     Return "torch" or "jax" if `x` is, or contains, an array of that library, "unsolved" for unknowns of an `Opti`, and "dual"
     for numbers that carry their derivatives, inside AeroSandbox (see `_dual.py`).
@@ -73,10 +76,10 @@ def library_of(x) -> str | None:
     return found
 
 
-_modules: dict[str | None, types.ModuleType] = {}
+_modules: dict[_Library | None, types.ModuleType] = {}
 
 
-def _module(library: str | None) -> types.ModuleType:
+def _module(library: _Library | None) -> types.ModuleType:
     """Return what AeroSandbox knows about a library. The modules have the same functions, but `_unsolved` lacks a few."""
     # A plain dict, not `functools.cache`: `torch.compile` reads a dict, but it cannot trace `import_module()`. (Typed as
     # `library_of()` returns: callers pass what it gives for an array of a library, which is never None.)

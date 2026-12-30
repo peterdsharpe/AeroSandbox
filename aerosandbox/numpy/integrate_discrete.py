@@ -5,50 +5,59 @@ functions.
 """
 
 import warnings
-from typing import Literal
+from typing import Literal, cast
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 asarray, concatenate = _onp.asarray, _onp.concatenate
 
+IntegrationMethod = Literal[
+    # Primary method names
+    "forward_euler",
+    "backward_euler",
+    "trapezoidal",
+    "forward_simpson",
+    "backward_simpson",
+    "cubic",
+    "hermite_simpson",
+    # Aliases for forward_euler
+    "forward",
+    "euler_forward",
+    "left",
+    "left_riemann",
+    # Aliases for backward_euler
+    "backward",
+    "euler_backward",
+    "right",
+    "right_riemann",
+    # Aliases for trapezoidal
+    "trapezoid",
+    "trapz",
+    "midpoint",
+    # Aliases for forward_simpson
+    "simpson_forward",
+    "simpson",
+    # Aliases for backward_simpson
+    "simpson_backward",
+    # Aliases for cubic
+    "cubic_spline",
+    # With spaces for underscores, as `Opti.constrain_derivative()` writes them
+    "forward euler",
+    "backward euler",
+    "forward simpson",
+    "backward simpson",
+    "cubic spline",
+    "hermite simpson",
+]
+"""The methods of `integrate_discrete_intervals()` and `Opti.constrain_derivative()`, also accepted in any case."""
+
 
 def integrate_discrete_intervals(
     f: ArrayLike,
     x: ArrayLike | None = None,
     multiply_by_dx: bool = True,
-    method: Literal[
-        # Primary method names
-        "forward_euler",
-        "backward_euler",
-        "trapezoidal",
-        "forward_simpson",
-        "backward_simpson",
-        "cubic",
-        "hermite_simpson",
-        # Aliases for forward_euler
-        "forward",
-        "euler_forward",
-        "left",
-        "left_riemann",
-        # Aliases for backward_euler
-        "backward",
-        "euler_backward",
-        "right",
-        "right_riemann",
-        # Aliases for trapezoidal
-        "trapezoid",
-        "trapz",
-        "midpoint",
-        # Aliases for forward_simpson
-        "simpson_forward",
-        "simpson",
-        # Aliases for backward_simpson
-        "simpson_backward",
-        # Aliases for cubic
-        "cubic_spline",
-    ]
-    | str = "trapezoidal",  # Also in any case, and with spaces for underscores
+    method: IntegrationMethod = "trapezoidal",
     method_endpoints: Literal["lower_order", "ignore", "periodic"] = "lower_order",
 ):
     """Integrate a discretely sampled function over each interval between points.
@@ -138,7 +147,8 @@ def integrate_discrete_intervals(
 
     dx = x[1:] - x[:-1]
 
-    method = str(method).lower().replace(" ", "_")  # Any case, spaces
+    # Any case, and spaces for underscores; an invalid name raises below
+    method = cast(IntegrationMethod, str(method).lower().replace(" ", "_"))
 
     if (
         method in ["cubic", "cubic_spline"]
@@ -410,7 +420,7 @@ def integrate_discrete_squared_curvature(
     f: ArrayLike,
     x: ArrayLike | None = None,
     method: Literal[
-        "cubic", "simpson", "hybrid_simpson_cubic"
+        "cubic", "cubic_spline", "simpson", "hybrid_simpson_cubic"
     ] = "hybrid_simpson_cubic",
 ):
     """Compute the integral of the squared curvature of a discretely sampled function.

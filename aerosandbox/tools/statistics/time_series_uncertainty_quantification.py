@@ -6,6 +6,7 @@ from tqdm import tqdm
 import aerosandbox.numpy as np
 from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import (
     NaturalUnivariateSpline as Spline,
+    _SplineDegree,
 )
 from scipy import signal
 
@@ -93,7 +94,7 @@ def bootstrap_fits(
     y_noise_stdev: None | float = None,
     n_bootstraps: int = 2000,
     fit_points: int | Iterable[float] | None = 300,
-    spline_degree: int = 3,
+    spline_degree: _SplineDegree = 3,
     normalize: bool | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | list[Spline]:
     """
@@ -126,7 +127,7 @@ def bootstrap_fits(
         - If None, the splines won't be evaluated, and instead the splines are returned
           directly.
     spline_degree : int
-        The degree of the splines to fit.
+        The degree of the splines to fit: 1 to 5.
     normalize : bool | None
         Whether or not to normalize the data before fitting. If True, the data will be
         normalized to the range [0, 1] before fitting, and the splines will be un-normalized

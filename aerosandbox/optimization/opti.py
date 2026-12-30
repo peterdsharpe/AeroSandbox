@@ -37,6 +37,7 @@ from aerosandbox.numpy._dispatch import (
     solve_sparse,
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
+from aerosandbox.numpy.integrate_discrete import IntegrationMethod
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 from aerosandbox.optimization import _graph_check
 from aerosandbox.optimization._engine import (
@@ -4802,7 +4803,7 @@ class Opti:
         with_respect_to: ArrayLike,
         derivative_init_guess: Vectorizable,  # TODO add default
         derivative_scale: Vectorizable | None = None,
-        method: str = "trapezoidal",
+        method: IntegrationMethod = "trapezoidal",
         explicit: bool = False,  # TODO implement explicit
         axis: int | None = None,
         _stacklevel: int = 1,
@@ -4922,7 +4923,7 @@ class Opti:
             )
 
         ### Clean inputs
-        method = method.lower()
+        method = cast(IntegrationMethod, method.lower())  # Any case, checked by `integrate_discrete_intervals()`
 
         ### Implement the derivative
         if not explicit:
@@ -4966,7 +4967,7 @@ class Opti:
         derivative: ArrayLike,
         variable: ArrayLike,
         with_respect_to: ArrayLike,
-        method: str = "trapezoidal",
+        method: IntegrationMethod = "trapezoidal",
         axis: int | None = None,
         _scale: Vectorizable = 1,
         _stacklevel: int = 1,

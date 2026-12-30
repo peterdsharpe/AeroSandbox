@@ -1,6 +1,6 @@
 import matplotlib.pyplot as plt
 import numpy as np
-from typing import Callable
+from typing import Callable, Literal
 from aerosandbox.tools.string_formatting import eng_string
 import seaborn as sns
 
@@ -12,7 +12,7 @@ def pie(
     label_format: Callable[[str, float, float], str] = lambda name,
     value,
     percentage: name,
-    sort_by: np.ndarray | list[float] | str | None = None,
+    sort_by: np.ndarray | list[float] | Literal["values", "names", "colors"] | None = None,
     startangle: float = 0.0,
     center_text: str | None = None,
     x_labels: float = 1.25,

@@ -7,6 +7,9 @@ from typing import Literal, overload
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
 
+# A principal axis, for `rotation_matrix_3D()`
+_Axis = Literal["x", "y", "z", "X", "Y", "Z"]
+
 
 @overload
 def rotation_matrix_2D(
@@ -52,7 +55,7 @@ def rotation_matrix_2D(
 @overload
 def rotation_matrix_3D(
     angle: Vectorizable,
-    axis: ArrayLike | str,
+    axis: ArrayLike | _Axis,
     as_array: Literal[True] = True,
     axis_already_normalized: bool = False,
 ) -> Array: ...
@@ -61,7 +64,7 @@ def rotation_matrix_3D(
 @overload
 def rotation_matrix_3D(
     angle: Vectorizable,
-    axis: ArrayLike | str,
+    axis: ArrayLike | _Axis,
     as_array: Literal[False],
     axis_already_normalized: bool = False,
 ) -> list[list[Vectorizable]]: ...
@@ -69,7 +72,7 @@ def rotation_matrix_3D(
 
 def rotation_matrix_3D(
     angle: Vectorizable,
-    axis: ArrayLike | str,
+    axis: ArrayLike | _Axis,
     as_array: bool = True,
     axis_already_normalized: bool = False,
 ) -> Array | list[list[Vectorizable]]:

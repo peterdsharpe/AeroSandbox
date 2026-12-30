@@ -1,9 +1,10 @@
 import contextlib
 from collections.abc import Generator
+from typing import Literal
 
 
 @contextlib.contextmanager
-def optional_package(extra: str = "full") -> Generator[None]:
+def optional_package(extra: Literal["full", "cad"] = "full") -> Generator[None]:
     """
     Say how to install AeroSandbox's optional packages if an import in this context fails.
 
