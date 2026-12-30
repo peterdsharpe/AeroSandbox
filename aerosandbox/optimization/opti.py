@@ -6524,13 +6524,16 @@ class OptiSol:
         pushes[1 + E] = 0  # (They are, but for the rounding.)
 
         ### Where the multipliers are not unique: tight constraints whose derivatives, with the states following, are
-        # linearly dependent. These are dependent exactly where the rows of the state equations and the tight
-        # constraints together are, by all variables (the states' own are independent), so the Gram matrix of these rows,
-        # normalized, is singular there. Its symmetric LU (sparse) has a zero pivot for each dependent row, and the null
-        # vector of that pivot says which rows depend on each other. A pivot is zero if it is within the factorization's
-        # backward error, k eps / (1 - k eps) times the norm of |L| |U| (Higham, Accuracy and Stability of Numerical
-        # Algorithms, Theorem 9.3), of the shift: the Gram matrix is factorized plus its norm times eps times the
-        # identity, so that no pivot is exactly zero.
+        # linearly dependent. A multiplier is unique iff no null vector of the transposed Jacobian of the tight rows (by
+        # the held variables, with the states following) involves it. These rows are dependent exactly where they are
+        # together with the states' equations, by all variables, since the states' own rows are independent; so this
+        # finds the null space of those rows, normalized. A null vector lives within one connected component of the
+        # graph of rows and columns, so each component is decided alone, by a dense SVD: its rank as in
+        # `numpy.linalg.matrix_rank()` (singular values above the largest times max(rows, columns) times eps), and a
+        # row involved where the null space's component along it exceeds that space's own error, the same tolerance
+        # divided by the smallest nonzero singular value (Wedin's bound). A component skips the SVD where its Gram
+        # matrix's sparse symmetric LU has no pivot within the LU's backward error, k eps / (1 - k eps) |||L| |U|||_1
+        # (Higham, Theorem 9.3): its rows are then farther from each other's span than the SVD's tolerance.
         g_values, lower, upper = self._get_constraints()
         with _onp.errstate(invalid="ignore"):
             slack = _onp.fmin(g_values - lower, upper - g_values)
@@ -6539,30 +6542,45 @@ class OptiSol:
         tight = _onp.flatnonzero(tight)
         dependent = _onp.zeros(m, dtype=bool)
         if tight.size:
-            rows = g[_onp.concatenate([E, tight])]
-            norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
-            rows = sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows
-            gram = (rows @ rows.T).tocsc()
-            k = gram.shape[0]
+            from scipy.sparse import csgraph
+
             eps = _onp.finfo(float).eps
-            shift = float(abs(gram).sum(axis=0).max()) * eps
-            factors_of_gram = linalg.splu(
-                gram + shift * sparse.identity(k, format="csc"),
-                permc_spec="MMD_AT_PLUS_A",
-                diag_pivot_thresh=0,
-                options={"SymmetricMode": True},
-            )
-            pivots = factors_of_gram.U.diagonal()
-            U = factors_of_gram.U.tocsr()
-            error = float(abs(abs(factors_of_gram.L) @ abs(U)).sum(axis=0).max()) * k * eps / (1 - k * eps)
-            for j in _onp.flatnonzero(_onp.abs(pivots - shift) <= error):
-                null = _onp.zeros(k)
-                null[j] = 1
-                if j:
-                    null[:j] = linalg.spsolve_triangular(U[:j, :j], -U[:j, [j]].toarray().ravel(), lower=False)
-                null = null[factors_of_gram.perm_c]  # Gram @ null = 0
-                involved = _onp.abs(null) > k * eps * _onp.abs(null).max()
-                dependent[tight[involved[E.size :]]] = True
+            rows_of_g = _onp.concatenate([E, tight])
+            rows = g[rows_of_g]
+            norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
+            rows = (sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows).tocsr()
+            k = rows.shape[0]
+            graph = sparse.bmat([[None, rows], [rows.T, None]], format="csr")
+            _, labels = csgraph.connected_components(graph != 0, directed=False)
+            for label in _onp.unique(labels[E.size : k]):  # The components with tight rows
+                members = _onp.flatnonzero(labels[:k] == label)
+                part = rows[members]
+                part = part[:, _onp.unique(part.indices)]
+                if csgraph.structural_rank(part) == members.size:  # Else certainly dependent
+                    gram = (part @ part.T).tocsc()
+                    shift = float(abs(gram).sum(axis=0).max()) * eps
+                    try:
+                        lu = linalg.splu(gram + shift * sparse.identity(members.size, format="csc"), permc_spec="MMD_AT_PLUS_A",
+                                         diag_pivot_thresh=0, options={"SymmetricMode": True})  # fmt: skip
+                        n = members.size
+                        error = float(abs(abs(lu.L) @ abs(lu.U)).sum(axis=0).max()) * n * eps / (1 - n * eps)
+                        if _onp.all(_onp.abs(lu.U.diagonal() - shift) > error):
+                            continue
+                    except RuntimeError:
+                        pass
+                dense = part.toarray()
+                if not dense.shape[1]:  # Rows without derivatives: any multiplier does
+                    dependent[rows_of_g[members[members >= E.size]]] = True
+                    continue
+                u, singular, _ = _onp.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
+                tolerance = singular.max() * max(dense.shape) * eps
+                rank = int(_onp.sum(singular > tolerance))
+                null = u[:, rank:]
+                if not null.shape[1]:
+                    continue
+                involved = _onp.linalg.norm(null, axis=1) > (tolerance / singular[rank - 1] if rank else 0)
+                involved &= members >= E.size
+                dependent[rows_of_g[members[involved]]] = True
 
         ### Merge the constraints of one line of code, as `sensitivity_report()` does
         required = {r.name for r in self._requirements}

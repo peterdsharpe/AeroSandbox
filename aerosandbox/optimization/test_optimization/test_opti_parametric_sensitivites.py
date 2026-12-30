@@ -625,17 +625,66 @@ def test_explain_beam(maximize):
     assert sum(held.values()) == pytest.approx([0, 0], abs=1e-8)
 
 
-def test_explain_tight_constraints_that_repeat_each_other():
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_explain_tight_constraints_that_repeat_each_other(repeats):
     opti, depth, share = _beam()
-    opti.subject_to(depth[1] >= 1.5, name="stress, again")
+    for i in range(repeats):
+        opti.subject_to(depth[1] >= 1.5, name=f"stress, again {i}")
     sol = opti.solve(verbose=False, tolerance=1e-12)
     report = sol.explain(depth, states=[share])
     terms = {t["term"]: t for t in report["terms"]}
-    assert not terms["stress"]["unique"] and not terms["stress, again"]["unique"]
-    assert terms["tip deflection"]["unique"]
+    repeated = ["stress", *(f"stress, again {i}" for i in range(repeats))]
+    assert not any(terms[name]["unique"] for name in repeated)
+    assert terms["tip deflection"]["unique"]  # The only tight row by depth[0]: in no null vector
     root = (8 / (2 - 1 / 1.5**3)) ** (1 / 3)
-    assert terms["stress"]["push"][1] + terms["stress, again"]["push"][1] == pytest.approx(1 - root**4 / (8 * 1.5**4))
+    assert sum(terms[name]["push"][1] for name in repeated) == pytest.approx(1 - root**4 / (8 * 1.5**4))
     assert "not unique" in str(report)
+
+
+def test_explain_which_splits_are_unique():
+    def unique(sol, x) -> dict:
+        return {t["term"]: t["unique"] for t in sol.explain(x)["terms"] if t["kind"] != "objective"}
+
+    ### Three tight rows in two dimensions: all repeat each other
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=2), opti.variable(init_guess=2)
+    opti.subject_to(x >= 1, name="c1")
+    opti.subject_to(y >= 1, name="c2")
+    opti.subject_to(x + 2 * y >= 3, name="c3")
+    opti.minimize(2 * x + 3 * y)
+    assert unique(opti.solve(verbose=False, tolerance=1e-12), x) == {"c1": False, "c2": False, "c3": False}
+
+    ### Nearly dependent rows, but independent: unique
+    opti = asb.Opti()
+    x, y, z = (opti.variable(init_guess=2) for _ in range(3))
+    opti.subject_to(x >= 1, name="c1")
+    opti.subject_to(y >= 1, name="c2")
+    opti.subject_to(x + y + 1e-3 * z >= 2, name="c3")
+    opti.minimize(2 * x + 2 * y + 1e-3 * z + z**2)
+    assert all(unique(opti.solve(verbose=False, tolerance=1e-12), x).values())
+
+    ### A tight bound of a state, repeated by a constraint of the user's
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    with opti._adding_states():
+        s = opti.variable(init_guess=1, upper_bound=3)
+        opti.subject_to(s == 2 * x)
+    opti.subject_to(s <= 3, name="user s max")
+    opti.maximize(x)
+    flags = unique(opti.solve(verbose=False), x)
+    assert not flags["user s max"] and not flags["s (upper bound)"]
+
+    ### A chain of 1000 equalities, one of them twice: only these two repeat each other
+    N = 1000
+    opti = asb.Opti()
+    x, u = opti.variable(init_guess=np.zeros(N)), opti.variable(init_guess=np.zeros(N - 1))
+    opti.subject_to(x[0] == 0, name="start")
+    opti.subject_to(x[1:] - x[:-1] == 0.01 * u, name="dynamics")
+    opti.subject_to(x[N // 2] - x[N // 2 - 1] == 0.01 * u[N // 2 - 1], name="dup")
+    opti.subject_to(u <= 1.5, name="u max")
+    opti.minimize(np.sum(u**2) + 100 * (x[-1] - 20) ** 2)
+    flags = unique(opti.solve(verbose=False), x[-1])
+    assert flags["start"] and not flags["dynamics"] and not flags["dup"]
 
 
 def test_explain_errors():
