@@ -636,7 +636,7 @@ def _problem_of_many_sizes(by_hand=False):
 def test_auto_scale_keeps_your_units(settings):
     """
     With `auto_scale`, the optimum, the dual variables and what a callback sees are those of the problem scaled by hand, in
-    your units, also with approximated second derivatives, simple bounds, and "return_best". (Without either, the solve
+    your units, also with approximated second derivatives, simple bounds, and `on_failure="best"`. (Without either, the solve
     meets `1e-6 * x[2] <= 4e-6` only to 1e-8, at x[2] = 4.01.) A warm start from the solution takes no step.
     """
     opti, variables, duals, _ = _problem_of_many_sizes(by_hand=True)
@@ -955,16 +955,14 @@ def test_solver_limits_and_options():
     x = opti.variable(init_guess=5)
     opti.minimize((x - 1) ** 4)
 
-    def get_stats(**kwargs):
+    def solve_failing(**kwargs):
         with pytest.warns(UserWarning, match="Optimization failed"):
-            sol = opti.solve(verbose=False, on_failure="last", **kwargs)
-        return sol.stats()
+            return opti.solve(verbose=False, on_failure="last", **kwargs)
 
-    stats = get_stats(max_iter=3)
-    assert stats["iter_count"] == 3
-    assert stats["return_status"] == "Maximum_Iterations_Exceeded"
-    assert get_stats(max_runtime=1e-9)["return_status"] == "Maximum_WallTime_Exceeded"
-    assert get_stats(options={"ipopt.max_iter": 2})["iter_count"] == 2
+    sol = solve_failing(max_iter=3)
+    assert (sol.iterations, sol.status) == (3, "Maximum_Iterations_Exceeded")
+    assert solve_failing(max_runtime=1e-9).status == "Maximum_WallTime_Exceeded"
+    assert solve_failing(options={"ipopt.max_iter": 2}).iterations == 2
 
     loose = opti.solve(verbose=False, tolerance=1e-2)
     tight = opti.solve(verbose=False, tolerance=1e-10)
@@ -1085,10 +1083,11 @@ def test_value_is_where_the_solver_is(capsys):
     """
     `opti.value()`, and the methods of `sol` that `Opti` has, are at one point: the initial guess before any solve, the
     newest iterate during one, and where it ended after one, also if it failed or the problem changed since, with the
-    parameters that the solver used. `opti.debug` is the same point, with a warning.
+    parameters that the solver used. So are `opti.success`, `opti.status`, `opti.iterations` and
+    `opti.objective`. `opti.debug` is the same point, with a warning.
     """
     opti = asb.Opti()
-    span = opti.variable(init_guess=4, lower_bound=1)
+    span = opti.variable(init_guess=4, lower=1)
     p = opti.parameter(2)
     wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1) for y in (0, span / 2)])
     airplane = asb.Airplane(wings=[wing])
@@ -1097,6 +1096,10 @@ def test_value_is_where_the_solver_is(capsys):
     # Before a solve: the initial guess, with the parameters as they are
     assert opti.value(span * p) == opti.initial()(span * p) == 8
     assert opti.value(airplane).wings[0].span() == pytest.approx(4)
+    assert opti.objective == opti.value(opti.f) == 16  # The statistics, as `opti.stats()`, don't exist yet
+    for name in ["success", "status", "iterations"]:
+        with pytest.raises(RuntimeError, match="no statistics"):
+            getattr(opti, name)
 
     # In a callback: each iterate, with the parameters that the solver uses
     seen = []
@@ -1120,25 +1123,25 @@ def test_value_is_where_the_solver_is(capsys):
     assert opti.violation["value"] == pytest.approx(sol(span) - 2)  # Of the constraint added since
 
     # In a callback of a later solve, too, the statistics are of the solve so far, so the multipliers are fitted
-    running = []
+    running, now = [], []
 
     def look(iteration):
         running.append(opti.stats())
+        now.append((opti.success, opti.status, opti.iterations, opti.objective))
         if iteration == 1:
             assert opti.explain(span)["multipliers"] == "fitted"
 
     again = opti.solve(verbose=False, callback=look)
-    assert [s["iter_count"] for s in running] == list(range(again.stats()["iter_count"] + 1))
-    assert {(s["success"], s["return_status"]) for s in running} == {(False, "Running")}
+    objectives = again.stats()["iterations"]["obj"]
+    assert now == [(False, "Running", i, pytest.approx(f, rel=1e-9)) for i, f in enumerate(objectives)]
     assert running[-1]["iterations"]["obj"] == pytest.approx(again.stats()["iterations"]["obj"], rel=1e-9)
     assert running[-1]["violation"] == pytest.approx(again.stats()["violation"], abs=1e-12)
 
     # Stopped by an error of the callback: the newest iterate, with the statistics up to it
     with pytest.raises(ZeroDivisionError):
         opti.solve(verbose=False, callback=lambda i: 1 / 0 if i == 2 else None)
-    stats = opti.stats()
-    assert (stats["return_status"], stats["iter_count"], stats["success"]) == ("Interrupted", 2, False)
-    assert opti.value(opti.f) == pytest.approx(stats["iterations"]["obj"][-1], rel=1e-9)
+    assert (opti.status, opti.iterations, opti.success) == ("Interrupted", 2, False)
+    assert opti.objective == opti.value(opti.f) == pytest.approx(opti.stats()["iterations"]["obj"][-1], rel=1e-9)
     assert opti.explain(span)["multipliers"] == "fitted"
 
     # After a failed solve: where it stopped
@@ -1146,11 +1149,11 @@ def test_value_is_where_the_solver_is(capsys):
     last = []
     with pytest.raises(RuntimeError, match="Solver failed"):
         opti.solve(verbose=False, max_iter=5, callback=lambda i: last.append(opti.value(span)))
-    assert opti.value(span) == last[-1] and not opti.stats()["success"]
+    assert opti.value(span) == last[-1] and not opti.success and opti.status == "Maximum_Iterations_Exceeded"
     with pytest.warns(UserWarning, match="Optimization failed"):
-        returned = opti.solve(verbose=False, max_iter=5, behavior_on_failure="return_last")
-    assert opti.value(span) == returned(span)
-    assert opti.stats() is returned.stats()
+        returned = opti.solve(verbose=False, max_iter=5, on_failure="last")
+    assert opti.value(span) == returned(span) and opti.objective == returned.objective
+    assert opti.stats() is returned.stats() and opti.iterations == returned.iterations == 5
 
     # `opti.debug` is the same point, with a warning at the user's line
     with pytest.warns(DeprecationWarning, match=r"`opti\.value\(x\)` is `opti\.debug\.value\(x\)`") as warned:
@@ -1215,8 +1218,8 @@ def test_smf_that_ipopt_cannot_use():
             opti = asb.Opti()
             x = opti.variable(init_guess=np.ones(3))
             opti.minimize(np.sum((x - 2) ** 2))
-            stats = opti.solve(verbose=False, options=options).stats()
-            print(stats["return_status"], stats["linear_solver"])
+            sol = opti.solve(verbose=False, options=options)
+            print(sol.status, sol.stats()["linear_solver"])
 
         solve(**{"ipopt.hsllib": "/no/such/library"})  # The user chose it, so no smf. MUMPS doesn't use it.
         def no_dll(native):
@@ -1408,7 +1411,7 @@ def make_rosenbrock(n=6):
 
 
 @pytest.mark.parametrize("n, max_iter, tolerance", [(6, 8, None), (2, 20, 1e-3)])
-def test_return_best(n, max_iter, tolerance):
+def test_on_failure_best(n, max_iter, tolerance):
     """A solve that wanders returns its feasible iterate of least objective, from IPOPT's own iterates."""
     opti, x = make_rosenbrock(n)
     iterates = []
@@ -1438,7 +1441,7 @@ def test_return_best(n, max_iter, tolerance):
     assert sol.success and "best_iteration" not in sol.stats()
 
 
-def test_return_best_without_a_feasible_iterate():
+def test_on_failure_best_without_a_feasible_iterate():
     opti = asb.Opti()
     x = opti.variable(init_guess=0)
     opti.subject_to([x >= 10, x <= 5])
@@ -1454,9 +1457,9 @@ def test_acceptable():
     """IPOPT's acceptable stop, in AeroSandbox's terms; `options` overrides it."""
     opti, x = make_rosenbrock(2)
     n = opti.solve(verbose=False).iterations
-    stats = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1)).stats()
-    assert stats["return_status"] == "Solved_To_Acceptable_Level" and stats["success"]
-    assert stats["iter_count"] < n
+    sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1))
+    assert sol.status == "Solved_To_Acceptable_Level" and sol.success
+    assert sol.iterations < n
     sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1), options={"ipopt.acceptable_iter": 0})
     assert sol.status == "Solve_Succeeded"
     with pytest.raises(ValueError, match="iterations"):
@@ -2059,7 +2062,7 @@ def test_ctrl_c_stops_a_sweep(where):
 def test_error_of_a_black_box_of_the_parameters_alone(capfd):
     """
     It is computed once per solve, outside IPOPT. If it fails, the solve fails as with a black box of the variables, with
-    the same status, `return_last`'s point, failed starts, and the error printed.
+    the same status, `on_failure="last"`'s point, failed starts, and the error printed.
     """
     results = []
     for of_parameter in (False, True):

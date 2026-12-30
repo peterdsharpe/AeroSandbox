@@ -143,8 +143,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         hint = ""
         if self.node.fn in (np.less, np.less_equal, np.greater, np.greater_equal):  # As Python's `0 <= x <= 1` needs
             hint = (
-                "\nFor `0 <= x <= 1`, write `opti.bounded(0, x, 1)`, or give the variable `lower_bound=` and "
-                "`upper_bound=`."
+                "\nFor `0 <= x <= 1`, write `opti.bounded(0, x, 1)`, or give the variable `lower=` and `upper=`."
             )
         self._no_value(hint=hint)
 

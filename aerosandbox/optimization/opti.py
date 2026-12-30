@@ -2281,6 +2281,29 @@ class Opti:
         return self._point().stats()
 
     @property
+    def success(self) -> bool:
+        """`sol.success` of the point where the solver is or was last (see `value()`): during a solve, False."""
+        return self._point().success
+
+    @property
+    def status(self) -> str:
+        """
+        `sol.status` of the point where the solver is or was last (see `value()`): during a solve, "Running"; after one
+        that a callback's error or Ctrl-C stopped, "Interrupted".
+        """
+        return self._point().status
+
+    @property
+    def iterations(self) -> int:
+        """`sol.iterations` of the point where the solver is or was last (see `value()`): during a solve, so far."""
+        return self._point().iterations
+
+    @property
+    def objective(self) -> Any:
+        """`sol.objective` of the point where the solver is or was last (see `value()`), as `opti.value(f)`."""
+        return self._point().objective
+
+    @property
     def violation(self) -> _Report:
         """`sol.violation` of the point where the solver is or was last (see `value()`): the largest violation."""
         return self._point().violation
@@ -2457,7 +2480,7 @@ class Opti:
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.initial()(p)` for the present value of a parameter `p`.",
-            "return_status": "Use `sol.status`, or `opti.stats()['return_status']` where the solver ended.",
+            "return_status": "Use `sol.status`, or `opti.status` where the solver is or ended.",
             "solve_limited": "Use `opti.solve(on_failure='last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
             "copy": "Make the problem again, for example in a function that returns it.",
@@ -2634,9 +2657,9 @@ class Opti:
             number. In order to access intermediate quantities of optimization variables
             (e.g., for plotting), use `opti.value(x)`: in a callback, it gives the value of `x`
             at the newest iterate. There, `opti.stats()` describes the solve so far: its
-            "iter_count", the objective of each iteration (`["iterations"]["obj"]`), the largest
-            violation ("violation"), and "return_status" "Running". If the callback raises an
-            error, or Ctrl-C stops the solve, the newest iterate stays, with "return_status"
+            `opti.iterations`, the objective of each iteration (`["iterations"]["obj"]`), the
+            largest violation ("violation"), and `opti.status`, "Running". If the callback raises
+            an error, or Ctrl-C stops the solve, the newest iterate stays, with `opti.status`
             "Interrupted".
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
@@ -2987,8 +3010,8 @@ class Opti:
             )
             if on_failure == "raise":
                 error = _SolveFailed(
-                    f"Solver failed: its return_status is '{stats['return_status']}'. `opti.value(x)` gives the values "
-                    "where it stopped."
+                    f"Solver failed: its status is '{stats['return_status']}'. `opti.value(x)` gives the values where it "
+                    "stopped."
                 )
                 error.add_note(advice)
                 raise error
@@ -3247,9 +3270,9 @@ class Opti:
                 return None
 
             if verbose:
-                stats = self.stats() if sol is None else sol.stats()
+                iterations = (self if sol is None else sol).iterations
                 print(
-                    f" {'Failed' if sol is None else 'Solved'} in {stats['iter_count']} iterations, "
+                    f" {'Failed' if sol is None else 'Solved'} in {iterations} iterations, "
                     f"{time.time() - start_time:.2f} sec."
                 )
             return sol

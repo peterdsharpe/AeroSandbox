@@ -323,7 +323,7 @@ def test_errors_say_what_to_write():
     # Python's chained comparison needs `bool(0 <= y)`
     opti = asb.Opti()
     y = opti.variable(init_guess=0.5)
-    with pytest.raises(TypeError, match=r"write `opti.bounded\(0, x, 1\)`, or give the variable `lower_bound=` and"):
+    with pytest.raises(TypeError, match=r"write `opti.bounded\(0, x, 1\)`, or give the variable `lower=` and `upper=`"):
         opti.subject_to(0 <= y <= 1)
     with pytest.raises(TypeError, match=r"use `sol\(x\)`\.$"):  # Without that advice, if no comparison
         bool(y + 1)

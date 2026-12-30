@@ -43,8 +43,8 @@ wing_area = opti.variable(init_guess=12)  # m²
 cruise, climb = cruise_power(wing_area), climb_power(wing_area)
 opti.minimize(np.maximum(cruise, climb))
 
-stopped = opti.solve(verbose=False, behavior_on_failure="return_last")  # Where the solver stopped
-print(opti.stats()["return_status"])
+stopped = opti.solve(verbose=False, on_failure="last")  # Where the solver stopped
+print(opti.status)
 print(f"Last wing area: {opti.value(wing_area):.2f} m²")
 ```
 
