@@ -7,6 +7,7 @@ Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_o
 import _thread
 import copy
 import importlib.util
+import inspect
 import json
 import os
 import signal
@@ -1676,6 +1677,12 @@ def test_solve_sweep_with_options():
         count_iterations(warm_start=True, update_initial_guesses_between_solves=True)
     with pytest.raises(TypeError, match="both directly and in `solve_kwargs`"), pytest.warns(DeprecationWarning):
         count_iterations(warm_start=True, solve_kwargs={"warm_start": None})
+
+    # They take each keyword of `solve()` but its first one and those of their own
+    from aerosandbox.optimization.opti import _SolveOptions
+
+    own = {"self", "parameter_mapping", "verbose", "warm_start"}
+    assert _SolveOptions.__optional_keys__ == inspect.signature(asb.Opti.solve).parameters.keys() - own
 
 
 def test_solve_sweep_continues_with_the_duals():

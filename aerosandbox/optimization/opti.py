@@ -78,8 +78,8 @@ _ACCEPTABLE = {
     "violation": "ipopt.acceptable_constr_viol_tol",
 }
 
-OnFailure = Literal["raise", "last", "best"]  # What `Opti.solve()` does if the solve fails: see its `on_failure`
-_OLD_ON_FAILURE: dict[str, OnFailure] = {"raise": "raise", "return_last": "last", "return_best": "best"}
+_OnFailure = Literal["raise", "last", "best"]  # What `Opti.solve()` does if the solve fails: see its `on_failure`
+_OLD_ON_FAILURE: dict[str, _OnFailure] = {"raise": "raise", "return_last": "last", "return_best": "best"}
 
 
 def _warn_renamed(old: str, new: str) -> None:
@@ -103,7 +103,7 @@ class _SolveOptions(TypedDict, total=False):
     detect_simple_bounds: bool
     expand: bool
     options: dict | None
-    on_failure: OnFailure
+    on_failure: _OnFailure
     feasibility_tolerance: float | None
     acceptable: dict[str, float] | None
     checkpoint: str | Path | None
@@ -2454,7 +2454,7 @@ class Opti:
         detect_simple_bounds: bool = False,
         expand: bool = False,
         options: dict | None = None,
-        on_failure: OnFailure = "raise",
+        on_failure: _OnFailure = "raise",
         feasibility_tolerance: float | None = None,
         acceptable: dict[str, float] | None = None,
         warm_start: "OptiSol | None" = None,
@@ -2821,7 +2821,7 @@ class Opti:
     def _run(
         self,
         engine: Engine,
-        on_failure: OnFailure,
+        on_failure: _OnFailure,
         start: Values,
         has_derivatives: bool = True,
         callback: Callable[[int, Values], Any] | None = None,
