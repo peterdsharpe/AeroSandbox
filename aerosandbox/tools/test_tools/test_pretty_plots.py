@@ -271,6 +271,8 @@ def test_pie_errors():
         p.pie(values=[3, 1], names=["a", "b"], sort_by="not_a_valid_option")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError):
         p.pie(values=[3, 1], names=["a", "b", "c"])
+    with pytest.raises(ValueError, match="needs `colors`"):
+        p.pie(values=[3, 1], names=["a", "b"], sort_by="colors")
 
 
 ### Lines

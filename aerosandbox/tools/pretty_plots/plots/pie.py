@@ -76,6 +76,8 @@ def pie(
         elif sort_by == "names":
             sort_key = names
         elif sort_by == "colors":
+            if colors is None:
+                raise ValueError('`sort_by="colors"` needs `colors`.')
             sort_key = colors  # this might not make sense, depending on
         else:
             raise sort_by_error
