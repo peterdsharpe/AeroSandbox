@@ -16,7 +16,7 @@ from scipy.integrate import BDF as BDF, DOP853 as DOP853, DenseOutput as DenseOu
 from aerosandbox.numpy.typing import Scalar as Scalar, Vector as Vector, Array as Array, Vectorizable as Vectorizable, ConcreteScalar as ConcreteScalar, ConcreteVector as ConcreteVector, ConcreteArray as ConcreteArray, ConcreteVectorizable as ConcreteVectorizable, VectorLike as VectorLike, ArrayLike as ArrayLike, PointLike as PointLike, ConcreteArrayLike as ConcreteArrayLike
 
 ### Add functions that NumPy does not have, or that take more arguments than NumPy's
-from aerosandbox.numpy._dispatch import adopt as adopt, change_precision as change_precision, get_value as get_value, gradient_of as gradient_of, is_casadi_type as is_casadi_type, is_number as is_number, is_symbolic as is_symbolic, known_value as known_value, library_of as library_of, needs_derivatives as needs_derivatives, stop_derivatives as stop_derivatives
+from aerosandbox.numpy._dispatch import adopt as adopt, change_precision as change_precision, get_value as get_value, gradient_of as gradient_of, hold_at as hold_at, is_casadi_type as is_casadi_type, is_number as is_number, is_symbolic as is_symbolic, known_value as known_value, library_of as library_of, needs_derivatives as needs_derivatives, stop_derivatives as stop_derivatives
 from aerosandbox.numpy.array import *
 from aerosandbox.numpy.calculus import *
 from aerosandbox.numpy.finite_difference_operators import *

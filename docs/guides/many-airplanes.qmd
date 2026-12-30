@@ -229,7 +229,7 @@ if __name__ == "__main__":
         alphas = list(executor.map(trim, p.numpy().astype(float), chunksize=50))
 ```
 
-With JAX, `jax.vmap()` also goes through the solvers: it solves for one airplane after the other, when the function runs. JAX needs `pip install jax`, and support for it is an experiment. Its first call takes long, since JAX compiles each step: in our tests, minutes for `AeroBuildup`. So it pays only with `jax.jit()`, for many calls of the same function. Within `jax.jit()`, AeroSandbox knows no values, so it cannot tell whether a wing with `symmetric=False`, such as a fin, crosses y = 0. `AeroBuildup` then uses formulas for both cases, as in an optimization, whose moments can differ by up to about 1% from those of a loop. Within `jax.jit()`, check a few airplanes against a loop.
+With JAX, `jax.vmap()` also goes through the solvers: it solves for one airplane after the other, when the function runs. JAX needs `pip install jax`, and support for it is an experiment. Its first call takes long, since JAX compiles each step: in our tests, minutes for `AeroBuildup`. So it pays only with `jax.jit()`, for many calls of the same function. Within `jax.jit()`, AeroSandbox knows no values, so it cannot tell, for example, whether a wing with `symmetric=False`, such as a fin, crosses y = 0, and `AeroBuildup` raises a `ValueError`. Compile `jax.jit(jax.vmap(np.hold_at(analyze, p0)))` instead, with `p0` one row of `p`: the answers are decided there and held, so they must be those of every airplane of the batch, as for `torch.vmap()`.
 
 ## Related pages
 

@@ -245,6 +245,9 @@ class Wing(AeroSandboxObject):
     _x_axis = None
     # The sign of `_span_sign()` of the wing that this one is a placed or deformed copy of; None: from its sections.
     _span_sign_given = None
+    # The answer of `_has_two_halves()` that an analysis gives a copy of the wing, for one state of its structure (as
+    # `AeroBuildup` blends those of a wing whose end is near the plane of symmetry); None: from its sections.
+    _has_two_halves_given: bool | None = None
     # Of a body of `_get_bodies()` from tip to tip: the index of the cross-section where its halves meet; else None.
     _seam: int | None = None
 
@@ -2565,7 +2568,12 @@ class Wing(AeroSandboxObject):
         faces = np.concatenate(faces)
         return faces[:, ::-1] if self._is_turned_over() else faces, get_points
 
-    def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
+    def _compute_points(
+        self,
+        x_nondim,
+        z_nondim=0,
+        frames: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    ) -> np.ndarray:
         """
         Compute points in the planes of the cross-sections.
 
@@ -2574,13 +2582,15 @@ class Wing(AeroSandboxObject):
         x_nondim, z_nondim
             Where the points are, as fractions of the chord: from the leading edge along the chord line, and normal to
             it. Each is a number, or an array whose last axis is the cross-sections, such as (n_points, n_xsecs).
+        frames
+            The result of `_compute_frames()`, if it is already known.
 
         Returns
         -------
         np.ndarray
             The points in geometry axes [m]. The last two axes are the cross-sections and [x, y, z].
         """
-        xg, _, zg = self._compute_frames()
+        xg, _, zg = self._compute_frames() if frames is None else frames
         chords = stack_attribute(self.xsecs, "chord")
         return stack_attribute(self.xsecs, "xyz_le") + (
             (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
@@ -2952,6 +2962,8 @@ class Wing(AeroSandboxObject):
         """
         if self.symmetric:
             return False
+        if self._has_two_halves_given is not None:
+            return self._has_two_halves_given
         # Below a small negative number, so that a fin with rounding errors in y has one half
         product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
         crosses = product < -1e-16
@@ -3143,7 +3155,9 @@ class Wing(AeroSandboxObject):
         return tuple(axis[index] for axis in self._compute_frames())
 
     def _compute_frames_of_sections(
-        self, indices: np.ndarray
+        self,
+        indices: np.ndarray,
+        frames: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute the local reference frames of some sections, which must have a span.
@@ -3152,6 +3166,8 @@ class Wing(AeroSandboxObject):
         ----------
         indices : np.ndarray
             Which sections. Section `i` lies between xsecs `i` and `i+1`.
+        frames
+            The result of `_compute_frames()`, if it is already known.
 
         Returns
         -------
@@ -3159,7 +3175,8 @@ class Wing(AeroSandboxObject):
             The axes xg_local, yg_local, and zg_local, which are unit vectors in geometry axes. Each is an array with
             a row for each of these sections.
         """
-        front, back = stack_attribute(self.xsecs, "xyz_le"), self._compute_points(1)
+        front = stack_attribute(self.xsecs, "xyz_le")
+        back = self._compute_points(1, frames=frames)
         zg = np.cross(
             back[indices + 1] - front[indices], front[indices + 1] - back[indices]
         )
