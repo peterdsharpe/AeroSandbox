@@ -282,7 +282,7 @@ Both solved the same problems: of 1,123 problems from the tests and pages of Aer
 sol = opti.solve(options={"ipopt.linear_solver": "mumps"})
 ```
 
-smf-solver works with one thread: with more, the number of iterations changed from one run to the next. The environment variable `SMF_NUM_THREADS`, set before the first solve, changes that. `Opti` also sets `SMF_PIVOT_SEARCH=off`, unless you set it yourself: with smf-solver's search for better pivots, a few more of our test problems failed, and most took slightly longer.
+smf-solver works with one thread: with more, the number of iterations changed from one run to the next. The environment variable `SMF_NUM_THREADS`, set before the first solve, changes that. `Opti` also sets `SMF_PIVOT_SEARCH=off`, unless you set it yourself: with smf-solver's search for better pivots, a few more starts of our test problems failed, and most took slightly longer.
 
 ## Use a cheaper model {#cheaper-model}
 
