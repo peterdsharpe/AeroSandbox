@@ -401,8 +401,8 @@ def test_transition_in_stability_derivatives(analysis, transition):
     if analysis is asb.NonlinearLiftingLine:  # Its equations go into the problem
         by_variable = get_derivatives(x, opti=opti)
         sol = opti.solve(verbose=False)
-        for k in keys:
-            assert sol(by_variable[k]) == pytest.approx(derivatives[k], rel=1e-9)
+        for k in keys:  # To IPOPT's tolerance (1e-8): the vortex strengths are variables there
+            assert sol(by_variable[k]) == pytest.approx(derivatives[k], rel=1e-8)
         return
     by_variable = {k: np.gradient_of(lambda x: get_derivatives(x)[k], x) for k in keys}
     sol = opti.solve(verbose=False)

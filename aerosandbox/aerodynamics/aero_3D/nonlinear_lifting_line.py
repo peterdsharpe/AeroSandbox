@@ -950,21 +950,27 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         Get an initial guess for the vortex strengths.
 
-        If everything is numeric, this is the solution of `LiftingLine`. From there, the solver needs
-        few steps, and also finds solutions near stall. Otherwise, it is zero.
+        This is the solution of `LiftingLine`, with numbers: in an optimization problem, at its initial guess (so it
+        follows the guesses of the user's variables, and `opti.set_initial()` of the vortex strengths overrides it).
+        From there, the solver needs few steps, and also finds solutions near stall and on the steep parts of
+        NeuralFoil's lift curves at low Reynolds numbers. Otherwise, as while JAX traces the inputs, it is zero.
         """
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
-        if self.solve and not np.is_symbolic([self.areas, self.freestream_velocities]):
-            airplane, op_point, n_crit, xtr_upper, xtr_lower = get_numbers(
-                (
-                    self.airplane,
-                    self.op_point,
-                    self.n_crit,
-                    self.xtr_upper,
-                    self.xtr_lower,
-                )
-            )
+        inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
+        added_velocity = _get_numbers_of_field(self.added_velocity)
+        has_numbers = self.solve and not np.is_symbolic([self.areas, self.freestream_velocities])
+        if self.opti_provided:  # Where the solver starts
+            start = self.opti.initial()
+            try:
+                inputs, has_numbers = start(inputs), True
+            except (RuntimeError, NotImplementedError, ValueError, TypeError):  # Such as of bare symbols of CasADi
+                pass
+            if self.added_velocity is not None:
+                field = self.added_velocity
+                added_velocity = lambda points: get_numbers(start(field(points)))  # noqa: E731
+        if has_numbers:
+            airplane, op_point, n_crit, xtr_upper, xtr_lower = get_numbers(inputs)
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,
@@ -976,7 +982,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 spanwise_spacing_function=self.spanwise_spacing_function,
                 vortex_core_radius=self.vortex_core_radius,
                 align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
-                added_velocity=_get_numbers_of_field(self.added_velocity),
+                added_velocity=added_velocity,
             )
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
