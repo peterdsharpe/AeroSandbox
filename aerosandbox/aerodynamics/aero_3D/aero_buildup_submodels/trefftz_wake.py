@@ -3645,7 +3645,10 @@ class _Wake:
                 partial = _between(own, varies)
                 if onp.any(partial):
                     pick = _placement(onp.flatnonzero(partial), len(partial)).T
-                    Q, own_between = pick @ (tall(own) * N), pick @ own
+                    # (With the 1e-9 of its influence on itself that `_regularized` gives an own row in the square
+                    # system, so that the result is that system's at a weight of exactly 1, held or not)
+                    on_self = S_R if symmetric else onp.eye(n_p)
+                    Q, own_between = pick @ (tall(own) * (N + 1e-9 * N * on_self)), pick @ own
                     full = onp.flatnonzero(partial) if not symmetric else onp.concatenate([on_right[partial], on_left[partial]])
                     pick_E, not_E = _placement(full, n_p).T, 1.0 - _placement(full, n_p) @ onp.ones(len(full))
                 N = tall(own * (1.0 - partial)) * N + tall(1 - own) * from_neighbours / mean_width
