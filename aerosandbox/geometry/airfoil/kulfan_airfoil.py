@@ -282,7 +282,7 @@ def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
     a, b = _exponents(orders, N1, N2)
     x = np.reshape(np.array(x), (-1, 1))
-    return a, b, x**a * (1 - x) ** b
+    return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
 
 
 @functools.cache
@@ -1615,7 +1615,9 @@ class KulfanAirfoil(Airfoil):
         except (AttributeError, TypeError):
             a, b = _exponents(orders, self.N1, self.N2)
             x = np.reshape(np.array(x_over_c), (-1, 1))
-            powers = x**a * (1 - x) ** b
+            # The exponents a row: a vector of the 18 terms would go with a column of 18 x as an ambiguous pair, which
+            # arrays of an optimization refuse
+            powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
     def LE_radius(self, relative_softness: float = 0.03):

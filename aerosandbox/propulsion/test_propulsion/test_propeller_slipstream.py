@@ -477,6 +477,22 @@ def test_values_and_derivatives_in_opti(propeller):
     assert -sol(opti.lam_g)[0] == pytest.approx(derivative, rel=1e-4)
 
 
+def test_three_points_in_opti(propeller):
+    """
+    In an `Opti`, at 3 points, the velocities are those of numbers: a column of the points' distances and a vector of x,
+    y, z would be an ambiguous pair, which arrays of an optimization refuse.
+    """
+    points = np.linspace(0.2, 1, 3)[:, None] * np.array([1.0, 0.3, 0.1])
+    slipstream, _ = _analyze(propeller, 10.0, alpha_deg=5)
+    opti = asb.Opti()
+    op_point = asb.OperatingPoint(velocity=opti.parameter(10.0), alpha_deg=5)
+    results = asb.BladeElementMomentum(propeller=propeller, op_point=op_point, rpm=6000, opti=opti).run()
+    velocities = asb.PropellerSlipstream(propeller, op_point, results)(points)
+    assert np.shape(velocities) == (3, 3)
+    sol = opti.solve(verbose=False, max_runtime=60)
+    assert sol(velocities) == pytest.approx(slipstream(points), rel=1e-6, abs=1e-9)
+
+
 @pytest.mark.parametrize(
     "AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
 )

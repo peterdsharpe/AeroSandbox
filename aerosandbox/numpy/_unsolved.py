@@ -1127,7 +1127,7 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.average: _average, np.convolve: _convolve, np.cov: _cov, np.corrcoef: _corrcoef, np.digitize: _digitize,
     np.vdot: lambda a, b: np.sum(np.ravel(a) * np.ravel(b)),
     np.count_nonzero: lambda a, axis=None, *, keepdims=False: np.sum(a != 0, axis=axis, keepdims=keepdims),
-    np.isin: lambda x, test: np.any(np.expand_dims(x, -1) == np.ravel(test), axis=-1),
+    np.isin: lambda x, test: np.any(np.equal(*_pairs(x, np.ravel(test))), axis=-1),
     np.ediff1d: lambda a, to_end=None, to_begin=None: np.concatenate([np.ravel(x) for x in (to_begin, _diff(np.ravel(a)), to_end) if x is not None]),
     np.vander: lambda x, N=None, increasing=False: x[:, None] ** (np.arange(np.size(x) if N is None else N)[None, :: 1 if increasing else -1]),
     **dict.fromkeys([np.trunc, np.fix], _trunc), np.modf: lambda x: (x - _trunc(x), _trunc(x)),

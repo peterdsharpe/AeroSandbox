@@ -545,3 +545,13 @@ def test_third_octave_bands():
     assert onp.mean(measured) == pytest.approx(1, abs=1e-3)
     level = 10 * onp.log10(measured)
     assert -0.64 < level.min() and level.max() < 0.2
+
+    # In an `Opti`, as many tones as bands: a column of the tones and a vector of the bands of the same length would be an
+    # ambiguous pair, which arrays of an optimization refuse
+    tones, centers = onp.array([700.0, 1000.0, 1300.0]), aa.third_octave_band_centers(800, 1250)
+    opti = asb.Opti()
+    weights = aa.third_octave_band_weights(opti.parameter(tones), centers)
+    assert onp.shape(weights) == (3, 3)
+    assert opti.value(weights) == pytest.approx(
+        aa.third_octave_band_weights(tones, centers), rel=1e-12
+    )

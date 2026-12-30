@@ -1188,5 +1188,9 @@ def third_octave_band_weights(
     quality = (
         quality * (np.pi / (2 * order)) / np.sin(np.pi / (2 * order))
     )  # Q_d: the effective bandwidth is the band's
-    ratio = np.expand_dims(np.adopt(frequency), -1) / np.adopt(band_centers)
+    # The bands a row: a vector would divide a column of as many frequencies as an ambiguous pair, which arrays of an
+    # optimization refuse
+    ratio = np.expand_dims(np.adopt(frequency), -1) / np.reshape(
+        np.adopt(band_centers), (1,) * np.ndim(frequency) + (-1,)
+    )
     return 1 / (1 + (quality * (ratio - 1 / ratio)) ** (2 * order))

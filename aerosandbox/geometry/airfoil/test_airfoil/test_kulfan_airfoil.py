@@ -107,6 +107,26 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
     assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
 
 
+@pytest.mark.parametrize("exponent", ["N1", "N2"])
+def test_maxima_at_as_many_samples_as_terms_in_an_optimization(exponent):
+    """
+    With N1 or N2 an unknown, at 18 samples, as many as the terms of the shape (8 weights and a leading-edge term per
+    side), the maxima are those of numbers: a column of the samples and a vector of the terms' exponents would be an
+    ambiguous pair, which arrays of an optimization refuse.
+    """
+    samples = np.linspace(0, 1, 18)
+    naca = asb.KulfanAirfoil("naca4412")
+
+    def maxima(value):
+        airfoil = asb.KulfanAirfoil(
+            upper_weights=naca.upper_weights, lower_weights=naca.lower_weights, **{exponent: value}
+        )
+        return np.stack([airfoil.max_thickness(samples), airfoil.max_camber(samples)])
+
+    opti = asb.Opti()
+    assert opti.value(maxima(opti.parameter(0.6))) == pytest.approx(maxima(0.6), rel=1e-12)
+
+
 def test_operations_agree_with_those_on_coordinates():
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
