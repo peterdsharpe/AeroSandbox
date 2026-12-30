@@ -260,7 +260,7 @@ def test_coarse_sweep_with_warm_starts():
     opti, W_f, parameters, _ = make_simpleac()
     sols = opti.solve_sweep(
         {parameters["W_0"]: np.linspace(1000, 20000, 6)},
-        update_initial_guesses_between_solves=True,
+        warm_start=True,
         verbose=False,
     )
     assert [sol(W_f) for sol in sols] == pytest.approx(
@@ -320,7 +320,7 @@ def test_sensitivity_errors():
 
     opti.subject_to(x <= 1)
     with pytest.warns(UserWarning):
-        sol = opti.solve(verbose=False, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, on_failure="last")
     with pytest.raises(RuntimeError, match="did not converge"):
         sol.sensitivity(x_min)
 

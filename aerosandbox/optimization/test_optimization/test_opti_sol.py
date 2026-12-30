@@ -34,7 +34,25 @@ def test_values(solved):
     assert isinstance(sol(y), float) and sol(y) == pytest.approx(3)
     assert sol(np.sum(x) + y**2) == pytest.approx(15, abs=1e-3)
     assert sol.value(y) == sol(y)  # The older name
-    assert sol.stats()["success"]
+    assert sol.success
+
+
+def test_outcome_of_a_solve_as_attributes():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.maximize(3 - (x - 2) ** 4)
+    sol = opti.solve(verbose=False)
+    stats = sol.stats()  # Still with all keys
+    assert (sol.success, sol.status, sol.iterations) == (stats["success"], stats["return_status"], stats["iter_count"])
+    assert sol.success is True and sol.status == "Solve_Succeeded" and type(sol.iterations) is int
+    assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 4)  # As given to maximize()
+    opti.set_initial(x, 1)
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        failed = opti.solve(max_iter=1, on_failure="last", verbose=False)
+    assert (failed.success, failed.status, failed.iterations) == (False, "Maximum_Iterations_Exceeded", 1)
+    assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
+    with pytest.raises(RuntimeError, match="did not run yet"):
+        opti.initial().success
 
 
 def test_values_in_a_structure_are_the_same_as_one_by_one(solved):
@@ -268,7 +286,7 @@ def test_show_infeasibilities(capsys):
             opti.subject_to(constraint(opti, x))
         with pytest.warns(UserWarning, match="failed"):
             sol = opti.solve(
-                verbose=False, max_iter=0, behavior_on_failure="return_last"
+                verbose=False, max_iter=0, on_failure="last"
             )
         sol.show_infeasibilities()
         return capsys.readouterr().out
@@ -302,7 +320,7 @@ def test_show_infeasibilities(capsys):
         opti.minimize(x)
         with pytest.warns(UserWarning, match="failed"):
             sol = opti.solve(
-                verbose=False, max_iter=0, behavior_on_failure="return_last"
+                verbose=False, max_iter=0, on_failure="last"
             )
         sol.show_infeasibilities()
         lines = capsys.readouterr().out.splitlines()
@@ -321,7 +339,7 @@ def test_violation():
     opti.subject_to(1e3 * x[0] >= 10, scale=1e3)  # Violated by 10 in its units, but by 0.01 for the solver
     opti.minimize(np.sum(x**2))
     with pytest.warns(UserWarning, match="failed"):
-        sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, max_iter=0, on_failure="last")
     violation = sol.violation
     assert violation["value"] == pytest.approx(3)
     assert (violation["constraint"], violation["element"]) == ("steps", 2)
@@ -330,7 +348,7 @@ def test_violation():
 
     opti.subject_to(x[1] <= -1000, scale=1e2)
     with pytest.warns(UserWarning, match="failed"):
-        sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+        sol = opti.solve(verbose=False, max_iter=0, on_failure="last")
     assert (sol.violation["value"], sol.violation["scaled"]) == pytest.approx((1000, 10))
     assert sol.violation["element"] is None  # A scalar constraint
 
@@ -535,7 +553,7 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     # so, and still checks the speeds with numbers
     opti = make_trimmed_glider(speeds)[0]
     with pytest.warns(UserWarning, match="failed"):
-        early = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+        early = opti.solve(verbose=False, max_iter=1, on_failure="last")
     for unconverged in (opti.initial(), early):
         row = unconverged.requirements().rows[0]
         assert row["name"] == "static margin" and row["kind"] == "requirement"

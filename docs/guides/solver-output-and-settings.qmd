@@ -73,12 +73,12 @@ These are signs of trouble:
 
 ### The same information in Python
 
-`sol.stats()` returns a dictionary with the status, the number of iterations, and their history:
+`sol.success`, `sol.status` and `sol.iterations` say how the solve ended, and `sol.stats()` returns a dictionary with these and more, such as the history of the iterations:
 
 ```{python}
 stats = sol.stats()
 
-print(stats["success"], stats["return_status"], stats["iter_count"], sep=", ")
+print(sol.success, sol.status, sol.iterations, sep=", ")
 print("Power [kW]:", np.round(np.array(stats["iterations"]["obj"]) / 1000, 1))
 ```
 
@@ -95,7 +95,7 @@ The most useful settings are arguments of `opti.solve()`:
 | `max_runtime` | `1e20` | Time limit in seconds, by the clock (before AeroSandbox 4.4, processor time). |
 | `tolerance` | `1e-8` | IPOPT's relative tolerance `tol`, for the optimality conditions of the scaled problem. Constraints can still be off by about 10⁻⁸ of their limits. |
 | `exact_hessian` | `True` | `False` approximates the second derivatives from the change of the first ones: more iterations, but each is faster. For black boxes with finite differences, and for solving equations. |
-| `behavior_on_failure` | `"raise"` | What a failed solve does: raise an error, or give a warning and return the last iteration (`"return_last"`) or the best one (`"return_best"`, see [below](#sec-solvers-long)). |
+| `on_failure` | `"raise"` | What a failed solve does: raise an error, or give a warning and return the last iteration (`"last"`) or the best one (`"best"`, see [below](#sec-solvers-long)). |
 | `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. They hold only for this solve. To change an input for good, use `opti.set_value()`. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
 | `callback` | `None` | A function that is called at each iteration (see below). |
 | `options` | `None` | Any other option of IPOPT or CasADi, passed to them unchanged: the escape hatch, for what the arguments here don't cover. |
@@ -105,20 +105,20 @@ Here, we allow three iterations only:
 
 ```{python}
 unfinished = opti.solve(
-    max_iter=3, behavior_on_failure="return_last", verbose=False
+    max_iter=3, on_failure="last", verbose=False
 )
-print(unfinished.stats()["return_status"])
+print(unfinished.status)
 print(f"Airspeed: {unfinished(airspeed):.1f} m/s, not {sol(airspeed):.1f} m/s")
 ```
 
-With `"return_last"`, always look at `stats()["success"]` before you use the numbers. They are neither optimal nor sure to meet the constraints.
+With `on_failure="last"`, always look at `sol.success` before you use the numbers. They are neither optimal nor sure to meet the constraints.
 
 For example, this makes the tolerance much tighter than its default of 10⁻⁸:
 
 ```{python}
 precise = opti.solve(tolerance=1e-12, verbose=False)
 
-print(precise.stats()["iter_count"], "iterations instead of", stats["iter_count"])
+print(precise.iterations, "iterations instead of", sol.iterations)
 ```
 
 ### Let AeroSandbox scale the problem {#sec-solvers-auto-scale}
@@ -192,8 +192,8 @@ With approximated second derivatives (`exact_hessian=False`), a large model ofte
 | Argument | What it does |
 |---|--------|
 | `acceptable` | Stop at an "acceptable" point: once a number of `iterations` in a row met looser tolerances. Its keys are `tolerance`, `iterations`, `objective_change` and `violation`. The status is then `Solved_To_Acceptable_Level`, which counts as a success. |
-| `behavior_on_failure="return_best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.stats()["best_iteration"]` says which iterate it is. |
-| `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th) and the last one, by variable and with the dual variables, to a file that `numpy.load()` reads. `opti.set_initial_from_checkpoint()` starts a later solve from it, for example after the computer ran out of memory. |
+| `on_failure="best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.stats()["best_iteration"]` says which iterate it is. |
+| `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th) and the last one, by variable and with the dual variables, to a file that `numpy.load()` reads. `opti.set_initial(path)` starts a later solve from it, for example after the computer ran out of memory. |
 | `warm_start` | Start from a solution, with its dual variables, and move the start off the limits by only 10⁻⁹, so that the solver stays near it instead of first moving away from them. |
 
 Here is the cruise again, with approximated second derivatives and an early stop. This solver finds what the exact one never came near: that flying backward, at a negative airspeed, makes the power negative. So we give the airspeed a lower limit first.
@@ -208,12 +208,12 @@ opti.subject_to(airspeed >= 10, name="min speed")
 rough = opti.solve(
     exact_hessian=False,
     acceptable=dict(tolerance=1e-2, iterations=1),
-    behavior_on_failure="return_best",
+    on_failure="best",
     checkpoint=folder / "cruise.npz",
     checkpoint_every=5,
     verbose=False,
 )
-print(rough.stats()["return_status"], "after", rough.stats()["iter_count"], "iterations")
+print(rough.status, "after", rough.iterations, "iterations")
 print(rough.violation)
 ```
 
@@ -223,14 +223,14 @@ Then we polish with exact second derivatives, from there. A polish that converge
 
 ```{python}
 polished = opti.solve(
-    warm_start=rough, max_iter=50, behavior_on_failure="return_best", verbose=False
+    warm_start=rough, max_iter=50, on_failure="best", verbose=False
 )
-is_better = polished.stats()["success"] or (
+is_better = polished.success or (
     polished(opti.f) < rough(opti.f) and polished.violation["scaled"] <= 1e-4
 )
 best = polished if is_better else rough
 
-print(polished.stats()["iter_count"], "more iterations")
+print(polished.iterations, "more iterations")
 print(f"Power: {best(power) / 1000:.3f} kW at {best(airspeed):.2f} m/s")
 ```
 
@@ -242,18 +242,18 @@ import numpy
 saved = numpy.load(folder / "cruise.npz")
 print(saved["variables"])
 
-opti.set_initial_from_checkpoint(folder / "cruise.npz", initialize_duals=True)
+opti.set_initial(folder / "cruise.npz", initialize_duals=True)
 resumed = opti.solve(verbose=False)
 print(f"From iteration {saved['iteration']}: {resumed(airspeed):.2f} m/s")
 ```
 
-A checkpoint is first written to a temporary file, synced to the disk, which then replaces the old one, so an interrupted write or a crash leaves the last complete one. A resume restores the variables and, with `initialize_duals=True`, the dual variables, but not the rest of the solver's state, such as its barrier parameter or the memory of L-BFGS: it takes other steps than a solve that was not interrupted. If you edit the script above a variable, or restart a notebook, the names of the variables change: if they were made in the same order with the same shapes, they are found by that order, with a warning; otherwise, `set_initial_from_checkpoint()` raises an error that says what differs.
+A checkpoint is first written to a temporary file, synced to the disk, which then replaces the old one, so an interrupted write or a crash leaves the last complete one. A resume restores the variables and, with `initialize_duals=True`, the dual variables, but not the rest of the solver's state, such as its barrier parameter or the memory of L-BFGS: it takes other steps than a solve that was not interrupted. If you edit the script above a variable, or restart a notebook, the names of the variables change: if they were made in the same order with the same shapes, they are found by that order, with a warning; otherwise, `set_initial(path)` raises an error that says what differs.
 
 ## Good to know
 
 - IPOPT often needs 10 to 100 iterations, even for large problems. If it reaches 1,000, a higher `max_iter` rarely helps: look for the cause in the model.
 - Turn the log off for sweeps, and leave it on while you develop a model.
-- A callback makes each iteration slower, because Python evaluates your expressions again. `"return_best"` and `checkpoint` cost almost nothing: they use the iterate that the solver has already computed.
+- A callback makes each iteration slower, because Python evaluates your expressions again. `on_failure="best"` and `checkpoint` cost almost nothing: they use the iterate that the solver has already computed.
 - `options` go to CasADi and IPOPT unchanged, and override the other arguments. The names of IPOPT's options begin with `ipopt.`, and its documentation [lists all of them](https://coin-or.github.io/Ipopt/OPTIONS.html). With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
 - AeroSandbox changes three of IPOPT's defaults: `mu_strategy` is `adaptive`, `fast_step_computation` is `yes`, and `mumps_permuting_scaling` is `0`, which lets large trajectories converge (since version 4.4.1). You can change them back in `options`. We compared the two strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
 

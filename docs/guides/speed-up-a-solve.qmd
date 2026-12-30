@@ -56,7 +56,7 @@ evaluating = sum(stats[key] for key in stats if key.startswith("t_wall_nlp"))
 print(f"Building:   {built - start:.3f} s")
 print(f"Solving:    {solved - built:.3f} s")
 print(f"Evaluating: {evaluating:.3f} s of the solving time")
-print(f"Iterations: {stats['iter_count']}")
+print(f"Iterations: {sol.iterations}")
 ```
 
 Evaluating the model and its derivatives is only a small part here. The rest of the solving time goes to the preparation of the derivatives, before the first iteration, and to the solver's own algebra.
@@ -173,7 +173,7 @@ A solve that needs hundreds of iterations usually has a badly scaled model. The 
 ```{python}
 for guess in [0, 150]:
     sol = plan_flight(1000, altitude_guess=guess)[0].solve(verbose=False)
-    print(f"Initial guess {guess:3} m: {sol.stats()['iter_count']} iterations")
+    print(f"Initial guess {guess:3} m: {sol.iterations} iterations")
 ```
 
 If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and look for [kinks](kinks-and-smoothing.qmd) near the solution. The [solver's log](solver-output-and-settings.qmd) shows whether the solver makes progress.
@@ -200,7 +200,7 @@ for as_variable in [False, True]:
     sol = stiffen_spar(600, as_variable).solve(verbose=False)
     print(
         f"Deflection as {'a variable  ' if as_variable else 'an expression'}: "
-        f"{time.perf_counter() - start:.2f} s, {sol.stats()['iter_count']} iterations"
+        f"{time.perf_counter() - start:.2f} s, {sol.iterations} iterations"
     )
 ```
 
@@ -216,7 +216,6 @@ limits = np.array([0.05, 0.10, 0.15, 0.20])
 solutions = opti.solve_sweep(
     {slope_limit: limits},
     verbose=False,
-    return_callable=True,
 )
 for limit, altitudes in zip(limits, solutions(altitude)):
     print(f"Slope limit {limit:.0%}: mean altitude {np.mean(altitudes):.0f} m")
@@ -295,7 +294,7 @@ A solve evaluates the model and its first and second derivatives in each iterati
 
 ## Good to know
 
-- `opti.solve(max_runtime=60)` stops after 60 seconds (before AeroSandbox 4.4, [only processor time counts](solver-output-and-settings.qmd#sec-solvers-options)), and `max_iter=100` after 100 iterations. Both then raise an error, and you have no solution. If you want the last iteration instead, add `behavior_on_failure="return_last"`.
+- `opti.solve(max_runtime=60)` stops after 60 seconds (before AeroSandbox 4.4, [only processor time counts](solver-output-and-settings.qmd#sec-solvers-options)), and `max_iter=100` after 100 iterations. Both then raise an error, and you have no solution. If you want the last iteration instead, add `on_failure="last"`.
 - IPOPT copes well with many variables. A thousand of them in vectors are no reason to simplify your problem.
 
 ## Related pages

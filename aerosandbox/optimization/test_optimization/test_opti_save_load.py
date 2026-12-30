@@ -169,7 +169,7 @@ def test_cache_only_has_solutions(tmp_path):
     opti.minimize(x)
     opti.solve(verbose=False)
     with pytest.warns(UserWarning, match="Optimization failed"):
-        opti.solve({x_min: 4}, verbose=False, behavior_on_failure="return_last")
+        opti.solve({x_min: 4}, verbose=False, on_failure="last")
     ((cached_x,),) = opti.get_solution_dict_from_cache().values()
     assert cached_x == pytest.approx(2)
 
@@ -285,7 +285,7 @@ def test_records(tmp_path):
 
     with onp.load(paths[0]) as file:  # A checkpoint, and the record
         assert file["variables"].tolist() == [span_key, chord_key]
-        assert int(file["iteration"]) == sols[0].stats()["iter_count"]
+        assert int(file["iteration"]) == sols[0].iterations
         record = json.loads(str(file["record"]))
     assert record["categories"] == {span_key: "Wing"}
     assert record["outputs"] == ["area", "chord"]
@@ -303,8 +303,8 @@ def test_records(tmp_path):
     assert table.loc[0, ("inputs", "settings.seeds")] == [1, 2]
     stats = table["stats"]
     assert stats["success"].tolist() == [True, True]
-    assert stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
-    assert stats["iterations"].tolist() == [sol.stats()["iter_count"] for sol in sols]
+    assert stats["status"].tolist() == ["Solve_Succeeded"] * 2
+    assert stats["iterations"].tolist() == [sol.iterations for sol in sols]
     assert stats["best_iteration"].isna().all()
     assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] >= 0).all()  # Windows counts it in 15.6 ms steps
     assert stats["wall_time"].tolist() == [sol.stats()["wall_time"] for sol in sols]
@@ -330,19 +330,19 @@ def test_a_record_is_a_start(tmp_path):
     assert table["variables"].isna().values.tolist() == [[False, False, True], [True, True, False]]
     row = table.loc[0, "variables"].dropna().to_dict()
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(table.loc[0])  # The row as it is
+    other.set_initial(table.loc[0])  # The row as it is
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
     assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(row)
+    other.set_initial(row)
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     with pytest.raises(ValueError, match="no duals"):
-        other.set_initial_from_checkpoint(row, initialize_duals=True)
+        other.set_initial(row, initialize_duals=True)
     with pytest.raises(ValueError, match="does not fit"):
-        other.set_initial_from_checkpoint({"span (design.py:1)": 1.0})
+        other.set_initial({"span (design.py:1)": 1.0})
 
 
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
@@ -368,15 +368,15 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     """A failed run has a record too; a value that a record has not is missing; what is no record is an error"""
     opti, span, chord = make_record_problem()
     with pytest.warns(UserWarning, match="Optimization failed"):
-        failed = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+        failed = opti.solve(verbose=False, max_iter=1, on_failure="last")
     failed.save(tmp_path / "a.npz", outputs={"area": span * np.mean(chord)})
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
     groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
     assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
-    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "return_status", "iterations"]].isna().all()
+    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
-    assert table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
+    assert table["stats", "status"][0] == "Maximum_Iterations_Exceeded"
     assert table["stats", "objective"].tolist() == pytest.approx([failed(opti.f), 1 + 1 + 0 + 4])
     assert table["stats", "violation"][1] == pytest.approx(2)  # span = 1 against 3
     assert table["outputs"].isna().values.tolist() == [[False, True], [True, False]]

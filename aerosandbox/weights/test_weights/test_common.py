@@ -428,6 +428,7 @@ _NOT_OBJECTS = {
     "Solid",  # A part's faces in a view, for `Scene`
     "SparSchedule",
     "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
+    "SweepResult",  # A result of `Opti.solve_sweep()`, made again by solving
     "Switch",  # A step of a problem that can switch, in the report of `opti.check()` (optimization/_graph_check.py)
     "ThickenedEdge",  # In an OuterSurface
     "ThreeView",

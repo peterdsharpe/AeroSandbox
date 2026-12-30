@@ -250,7 +250,7 @@ def test_solutions_without_derivatives():
         (lambda x: x[0] == p, {}, "no unique derivatives"),
         (
             lambda x: x**2 == p + 3,
-            {"max_iter": 1, "behavior_on_failure": "return_last"},
+            {"max_iter": 1, "on_failure": "last"},
             "the solver failed",
         ),
     ]

@@ -115,16 +115,16 @@ print("Opti:   ", ", ".join(f"{s(airspeed):.4f} m/s" for s in solutions))
 
 ## When the solver finds no solution
 
-With only 3,000 N of thrust, the jet cannot fly level at any speed. `behavior_on_failure="return_last"` returns the point at which the solver gave up:
+With only 3,000 N of thrust, the jet cannot fly level at any speed. `on_failure="last"` returns the point at which the solver gave up:
 
 ```{python}
 weak = opti.solve(
     parameter_mapping={thrust: 3000},
-    behavior_on_failure="return_last",
+    on_failure="last",
     verbose=False,
 )
 
-print(weak.stats()["return_status"])
+print(weak.status)
 print(f"Airspeed: {weak(airspeed):.1f} m/s")
 print(f"Lift: {weak(lift):.0f} N, drag: {weak(drag):.0f} N")
 ```
@@ -135,9 +135,9 @@ But the same message can appear although a solution exists. Here is the original
 
 ```{python}
 opti.set_initial(airspeed, 10)  # m/s
-lost = opti.solve(behavior_on_failure="return_last", verbose=False)
+lost = opti.solve(on_failure="last", verbose=False)
 
-print(lost.stats()["return_status"])
+print(lost.status)
 print(f"Airspeed: {lost(airspeed):.3f} m/s, lift coefficient: {lost(CL):,.0f}")
 ```
 

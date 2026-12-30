@@ -468,7 +468,7 @@ def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
     """The gradient and Hessian of the objective at the initial guess, in the variables of the solver (scaled)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+        opti.solve(verbose=False, max_iter=0, on_failure="last")
     engine = opti._engine
     assert isinstance(engine, _casadi_engine.CasadiEngine)
     f, z, p = (engine._nlp[key] for key in "fxp")
@@ -494,7 +494,7 @@ def test_overflow():
     gradient, hessian = derivatives_at_guess(opti)
     np.testing.assert_array_equal(gradient, 0.0)
     assert np.isfinite(hessian).all()
-    sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    sol = opti.solve(verbose=False, max_iter=0, on_failure="last")
     assert np.isfinite([sol(aero[key]) for key in ("CL", "CD", "CM")]).all()
 
     # The block's own outputs are NeuralFoil's
@@ -748,7 +748,7 @@ def test_a_callback_reuses_its_function_and_the_runs():
         n_runs.append(len(_block.newest_runs.inputs))
 
     sol = opti.solve(verbose=False, exact_hessian=False, callback=callback)
-    assert len(values) == sol.stats()["iter_count"] + 1 > 3
+    assert len(values) == sol.iterations + 1 > 3
     assert all(len(made) == 1 and made[0] is functions[0][0] for made in functions)
     assert min(n_runs) > 0
     assert len(_block.newest_runs.inputs) == len(_casadi_engine._evaluators) == 0

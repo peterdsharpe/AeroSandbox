@@ -65,7 +65,7 @@ def solve_with_aerosandbox(n, start):
         sol = opti.solve(verbose=False, max_iter=10**9, max_runtime=TIME_LIMIT)
     except RuntimeError:
         raise TimeIsUp from None
-    return sol(x), sol.stats()["iter_count"]
+    return sol(x), sol.iterations
 
 
 def sparse_hessian(x):
@@ -413,7 +413,7 @@ class WatchedOpti(asb.Opti):
         sol = super().solve(*args, **kwargs)
         end = time.process_time()
         raise Solved(
-            end - self.start, end - built, self.nx, self.ng, sol.stats()["iter_count"]
+            end - self.start, end - built, self.nx, self.ng, sol.iterations
         )
 
 

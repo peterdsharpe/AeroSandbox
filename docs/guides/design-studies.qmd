@@ -23,7 +23,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 | Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
 | Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
-| Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial_from_checkpoint()` | [below](#sec-studies-starts) |
+| Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial(path)` | [below](#sec-studies-starts) |
 | What if a part is decided? | categories and `variable_categories_to_freeze` | [FAQ](faq.qmd#sec-faq-freeze) |
 | Why are the solves slow, or why do they fail? | starts, invalid numbers, the barrier | [below](#sec-studies-solver) |
 
@@ -125,7 +125,7 @@ hours_allowed = np.array([4.0, 6, 8, 10, 12, 14])  # h
 sweeps = {
     name: opti.solve_sweep(
         {q["hours_allowed"]: hours_allowed},
-        update_initial_guesses_between_solves=True,
+        warm_start=True,
         check_neighbors=True,
         verbose=False,
     )
@@ -157,7 +157,7 @@ A bound gives every point of the trade, also where the curve is not convex, and 
 
 Two settings of the sweep help in studies:
 
-- **`update_initial_guesses_between_solves=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
+- **`warm_start=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
 - **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. `{python} f"Here, it solved {_resolved} points again." if _resolved else "Here, no point had a better neighbor."`
 
 ```{python}
@@ -229,7 +229,7 @@ VARIANTS = {"large tail": BUILT_UP | dict(tail="large")}  # A line for each othe
 for name, config in VARIANTS.items():
     opti, q = build(config)
     sweep = opti.solve_sweep({q["hours_allowed"]: hours_allowed},
-                             update_initial_guesses_between_solves=True,
+                             warm_start=True,
                              check_neighbors=True, verbose=False)
     for hours, sol in zip(hours_allowed, sweep):
         sol.save(folder / f"{name}_{hours:.0f}h.npz",
@@ -310,7 +310,7 @@ old = build_envelope(9, speed_ratios=[1.0, 1.4, 2.0])
 old.solve(verbose=False).save(folder / "envelope.npz")
 
 new = build_envelope(11, speed_ratios=[1.0, 1.4, 1.7, 2.0])  # More stations, one more speed
-new.set_initial_from_checkpoint(folder / "envelope.npz", initialize_duals=True, verbose=True)
+new.set_initial(folder / "envelope.npz", initialize_duals=True, verbose=True)
 ```
 
 Where the labels differ, the start is fitted to the new problem: each variable by its name, linearly along the numbers of its axes and scopes (in the logarithm, for a log-transformed variable), held at the ends, and by label along texts, such as `case="turn"`. What has no start keeps your guess, and so does a variable without a name or a scope, unless every label fits: a start is never fitted by a count or an order. The duals carry over only where a constraint with a name or a scope has the same label and size. Without `verbose=True`, it prints nothing.
@@ -378,14 +378,14 @@ print(f"Static margin: {'met' if held_margin['met'] else 'MISSED'}, "
 
 In a large study, most of the time goes into iterations, and a few solves that wander or fail cost more than all the others. What we learned from a larger glider problem, of 306 variables and 672 constraints:
 
-- **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial_from_checkpoint(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
+- **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
 - **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region, and [Invalid numbers](invalid-numbers.qmd) shows how to keep a model inside its domain.
 - **Look at the barrier.** If a good start drifts away, and the `lg(mu)` column of the log rises within the first few iterations, see [Cap the barrier](when-a-solve-fails.qmd#cap-the-barrier): when it helps, and when it hurts.
 - **Scale the problem.** Variables and constraints of very different sizes slow the solver down: see [Scaling](scaling.qmd), and for more, [Speed up a slow optimization](speed-up-a-solve.qmd).
 
 ## Good to know
 
-- After a sweep with `update_initial_guesses_between_solves=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
+- After a sweep with `warm_start=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
 - `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
 - A record from another configuration is a start: its variables are found by label, and else by name, as [above](#sec-studies-starts). If an edit of the script moved their lines, those without a `name` are found by their order, with a warning, if the problems have the same variables in the same order and of the same shapes.
 - For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).

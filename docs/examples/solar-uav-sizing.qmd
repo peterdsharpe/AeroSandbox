@@ -409,8 +409,8 @@ Two checks:
 Where can such an airplane fly? `solve_sweep()` designs a new one for each latitude, in June and in December:
 
 ```{python}
-opti.set_initial_from_sol(sol)
-settings = dict(return_callable=True, verbose=False)
+opti.set_initial(sol)
+settings = dict(verbose=False)
 north = np.arange(0, 61, 10)  # deg
 june = opti.solve_sweep({latitude: north, day_of_year: 172}, **settings)
 december = opti.solve_sweep(
