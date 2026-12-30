@@ -30,6 +30,7 @@ import itertools
 import math
 import operator
 import os
+import re
 import threading
 import time
 import traceback
@@ -1582,6 +1583,16 @@ def _raise_if_interrupted(error: Exception) -> None:
         cause = cause.__cause__
     if isinstance(cause, KeyboardInterrupt) or str(error).rstrip().endswith("KeyboardInterrupt"):
         raise KeyboardInterrupt from None
+
+
+def _error_text(error: Exception) -> str:
+    """The message of an error of the model in one line: for one of code of Python that CasADi called, its own."""
+    text = str(error).strip()
+    if not text.startswith("Error in Function::"):
+        return f"{type(error).__name__}: {(text.splitlines() or [''])[0]}"
+    # CasADi passes on only the message, after where its wrapper of Python caught it
+    found = re.search(r"\.cxx:\d+: ", text)
+    return " ".join((text[found.end() :] if found else text.splitlines()[-1]).split()) or "an error without a message"
 
 
 class CasadiEngine(Engine):

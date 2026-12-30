@@ -3625,9 +3625,10 @@ class Opti:
                 _onp.asarray(v, dtype=float)
                 for v in at([slopes, _flatten([c.lower for c in bounds]), _flatten([c.upper for c in bounds])])
             )
-            # Each row is the element times a positive number (1, but for rounding)
-            _onp.fmax.at(lower, columns, below[rows] / slopes)
-            _onp.fmin.at(upper, columns, above[rows] / slopes)
+            # Each row is the element times a positive number (1, but for rounding), but for a limit that has variables
+            alone = _onp.bincount(rows)[rows] == 1
+            _onp.fmax.at(lower, columns[alone], below[rows[alone]] / slopes[alone])
+            _onp.fmin.at(upper, columns[alone], above[rows[alone]] / slopes[alone])
         return lower, upper
 
     def _beyond_bounds(
@@ -3639,25 +3640,25 @@ class Opti:
         constraints (their values only, by one function kept until the problem changes). `start_values`, `lbg` and `ubg`
         are theirs at `start`, the objective in row 0.
 
-        A bound is the limit of an inequality that is a variable times a number plus a number, element by element: a
-        `lower` or `upper`, or a constraint such as `x >= 0` on a whole variable, in the coordinates of the solver (the
-        logarithm, for log-transformed variables). The tightest counts. Only these are exact: a tangent of another
+        A bound is a `lower` or `upper` (as `_bounds_of_elements()` finds them, with the values of the parameters), or the
+        limit of an inequality on a whole variable that is the variable times a number plus a number, element by element,
+        such as `x >= 0`, in the coordinates of the solver (the logarithm, for log-transformed variables). The tightest counts. Only these are exact: a tangent of another
         constraint is no bound. The step is IPOPT's relaxation of bounds by default (`bound_relax_factor`): 1e-8 times
         the bound, if over 1, in these coordinates, far above the rounding of numbers.
 
-        Returns one dictionary for each element and side where an output that is finite at `start` is not (or the model
-        raises an error), those whose start is nearest to the bound first; and the items of the two problems of `check()`
-        that list them by variable and side: those finite just inside, and those that are not.
+        Returns one dictionary for each element, side and kind where an output that is finite at `start` is not (or the
+        model raises an error): just beyond the bound only, or already just inside it; those whose start is nearest to the
+        bound first; and the items of the two problems of `check()` that list them by variable and side, of each kind.
         """
         problem = self._problem
         symbols = problem.variables
         ends = _onp.cumsum([v.size for v in symbols], dtype=int)
         starts_of = {v.node: (i, int(end) - v.size) for i, (v, end) in enumerate(zip(symbols, ends))}
-        bounds = {"lower": _onp.full(self.nx, -_onp.inf), "upper": _onp.full(self.nx, _onp.inf)}
+        bounds = dict(zip(("lower", "upper"), self._bounds_of_elements()))
         row = 1
         for c in problem.constraints:
             rows, row = slice(row, row + c.g.size), row + c.g.size
-            if type(c.g) is not Unsolved or c.lower is c.upper:
+            if type(c.g) is not Unsolved or c.lower is c.upper or c.role is not None:
                 continue
             base, factor, offset = _graph_check._affine(c.g.node)
             found = starts_of.get(base) if type(base) is _unsolved.Node else None
@@ -3690,8 +3691,10 @@ class Opti:
             """The rows, finite at the start, that are not finite at this point, or the error that the model raises there."""
             try:
                 [got] = _get_engine().evaluate([outputs], at(column, value)[0], self._evaluators)
-            except Exception as error:  # An error of the model there (but not Ctrl-C) is what this looks for
-                return _onp.array([], dtype=int), f"{type(error).__name__}: {(str(error).splitlines() or [''])[0]}"
+            except Exception as error:  # An error of the model there is what this looks for, but Ctrl-C stops it
+                engine = load_casadi_engine()
+                engine._raise_if_interrupted(error)
+                return _onp.array([], dtype=int), engine._error_text(error)
             return _onp.flatnonzero(~_onp.isfinite(_onp.ravel(got)) & is_finite), None
 
         def describe_rows(rows: _onp.ndarray) -> list[str]:
@@ -3707,9 +3710,10 @@ class Opti:
                     continue
                 inside = float(_onp.clip(bound - sign * step, bounds["lower"][column], bounds["upper"][column]))
                 inside_rows, inside_error = bad_at(column, inside)
-                is_inside = bool(inside_rows.size) or inside_error is not None
-                if is_inside:
-                    rows, error = inside_rows, inside_error
+                # What fails just inside, and apart, what fails only beyond (all, if an error there hides it)
+                kinds = [(True, inside_rows, inside_error)] * (bool(inside_rows.size) or inside_error is not None)
+                if inside_error is None and (error is not None or _onp.setdiff1d(rows, inside_rows).size):
+                    kinds.append((False, _onp.setdiff1d(rows, inside_rows), error))
                 i = int(_onp.searchsorted(ends, column, side="right"))
                 element = int(column - (ends[i] - symbols[i].size))
                 declaration = declarations[symbols[i].node]
@@ -3717,13 +3721,14 @@ class Opti:
                     float(_onp.ravel(OptiSol(self, point)(array))[element])
                     for point, array in (at(column, bound), at(column, bound + sign * step), (start.values, declaration.array))
                 ]
-                entry = {
-                    "variable": _describe_elements(*_describe_variable(declaration), [element], symbols[i].shape),
-                    "side": side, "bound": user[0], "at": user[1], "start": user[2], "inside": is_inside,
-                    "distance": float(abs(x[column] - bound)), "outputs": describe_rows(rows), "error": error,
-                }  # fmt: skip
-                entries.append(entry)
-                groups.setdefault((is_inside, i, side), []).append((entry, element))
+                for is_inside, kind_rows, kind_error in kinds:
+                    entry = {
+                        "variable": _describe_elements(*_describe_variable(declaration), [element], symbols[i].shape),
+                        "side": side, "bound": user[0], "at": user[1], "start": user[2], "inside": is_inside,
+                        "distance": float(abs(x[column] - bound)), "outputs": describe_rows(kind_rows), "error": kind_error,
+                    }  # fmt: skip
+                    entries.append(entry)
+                    groups.setdefault((is_inside, i, side), []).append((entry, element))
         entries.sort(key=lambda e: e["distance"])
 
         items: dict[bool, list[tuple[float, str]]] = {False: [], True: []}
@@ -4216,12 +4221,15 @@ class Opti:
             error), but not just inside: by variable and side, the nearest to its start first, with
             the outputs that fail. The step is IPOPT's relaxation of bounds (`bound_relax_factor`):
             1e-8 times the bound, if over 1, in the solver's units (those of the `scale`, or of the
-            logarithm of a log-transformed variable). Where the model fails just inside too, it lists
-            that apart, as "not finite". A bound is a `lower` or `upper`, or an inequality that is a
-            whole variable times a number plus a number, such as `opti.subject_to(x >= 0)`; a
-            constraint on an element, `x[0] >= 0`, or a nonlinear one is not. This evaluates the model
-            (its values only) at up to two points per bound, and two more where it fails: seconds for
-            a glider of 306 variables with NeuralFoil. Only along one element at a time: two
+            logarithm of a log-transformed variable). What fails already just inside, it lists apart,
+            as "inside bound". A bound is a `lower` or `upper` (also with a `scale` or limit that is a
+            parameter), or an inequality that is a whole variable times a number plus a number, such
+            as `opti.subject_to(x >= 0)`; a constraint on an element, `x[0] >= 0`, a limit that has
+            variables, or a nonlinear one is not. This evaluates the whole model (its values only)
+            once per bound of an element, and a few more times where it fails, so its cost grows with
+            the number of bounds times that of the model: about 1.3 s for 2000 elements with two
+            bounds each and a small model (5 s if each fails), seconds for a glider of 306 variables
+            with NeuralFoil. Only along one element at a time: two
             elements across their bounds together may fail where each alone does not.
 
         Returns
@@ -4244,12 +4252,13 @@ class Opti:
             guess violates, the worst first, each with the keys "constraint", "location", "violation" (as written),
             "scaled" (in the solver's units) and "text". The kinds of problems that this adds are
             "repeated", "implied", "dependent" and "kink". With `bounds=True`, it adds the kind
-            "beyond bound", and its key "bounds" lists one dictionary for each element and side found,
+            "beyond bound" and "inside bound", and its key "bounds" lists one dictionary for each
+            element, side and kind found,
             with the keys "variable" (its description, with the element), "side" ("lower" or
             "upper"), "bound", "at" (the value just beyond it) and "start" (in your units),
-            "distance" (of the start from the bound, in the solver's units), "inside" (True if the
-            model fails just inside, too), "outputs" (those that fail) and "error" (that of the
-            model, or None).
+            "distance" (of the start from the bound, in the solver's units), "inside" (True for what
+            fails just inside already, False for what fails only beyond), "outputs" (those that fail)
+            and "error" (the message of the model's error, or None).
 
         Examples
         --------
@@ -4409,16 +4418,16 @@ class Opti:
             add_problem(
                 "beyond bound",
                 "Just beyond these bounds, the model is NaN or infinite (or raises an error), but not just inside them. "
-                "The solver can go there: IPOPT relaxes each bound by 1e-8 (times the bound, if over 1, in the units of "
-                "the variable's `scale`), and its line search can try steps across a bound, which `Opti` holds as a "
+                "The solver can go there: IPOPT relaxes each bound by 1e-8 (times the bound, if over 1, in the solver's "
+                "units: those of the variable's `scale`, or of its logarithm if it is log-transformed), and its line search can try steps across a bound, which `Opti` holds as a "
                 "constraint. Start further inside, move the bound inward by a margin that you would build, give the "
                 "variable `log_transform=True`, or make the model finite there:",
                 beyond,
             )
         if inside:
             add_problem(
-                "not finite",
-                "At these bounds, the model is NaN or infinite (or raises an error) already inside them, though it is "
+                "inside bound",
+                "Already just inside these bounds, the model is NaN or infinite (or raises an error), though it is "
                 "finite at the initial guess, and the solver can go there:",
                 inside,
             )
