@@ -8,6 +8,7 @@ these objects.
 
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
+from aerosandbox.numpy._dispatch import call_later
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
 import contextvars
@@ -152,6 +153,26 @@ def get_numbers(x):
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 
     return _map_arrays(get_number, x, ("torch", "jax", "dual"))
+
+
+def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
+    """
+    Return `solve(get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
+    `jax.vmap()` traces now: JAX calls `solve` with the numbers when the traced function runs. A solve that raises a
+    ValueError or a RuntimeError, as for inputs that are not finite, gives NaN, since an error can't be raised there.
+    """
+    arrays = []
+    _map_arrays(lambda a: arrays.append(a) or a, x, ("jax",))
+
+    def solve_with_numbers(*values):
+        values = iter(values)
+        numbers = get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
+        try:
+            return solve(numbers)
+        except (ValueError, RuntimeError):
+            return tuple(np.full(shape, np.nan) for shape in shapes)
+
+    return call_later(solve_with_numbers, shapes, arrays)
 
 
 def find_in(x, f: Callable):
