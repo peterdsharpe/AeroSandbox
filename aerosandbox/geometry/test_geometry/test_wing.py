@@ -1669,7 +1669,7 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
 
     for ends in [(-1, 1), (0.5, 1)]:  # In the second case, all of it is on one side
         symbolic = get_values(*[span / 2 * end for end in ends])
-        assert opti.debug.value(symbolic, opti.initial()) == pytest.approx(
+        assert opti.value(symbolic, opti.initial()) == pytest.approx(
             np.array(get_values(*[2 * end for end in ends]), dtype=float), abs=1e-9
         )
 

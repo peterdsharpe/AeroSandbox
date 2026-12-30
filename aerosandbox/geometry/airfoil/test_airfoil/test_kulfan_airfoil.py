@@ -251,7 +251,7 @@ def test_slope_and_curvature_in_every_library(library, request):
     else:
         opti = asb.Opti()
         make = lambda v: opti.variable(init_guess=v)  # noqa: E731
-        value = lambda v: np.ravel(opti.debug.value(v))  # noqa: E731
+        value = lambda v: np.ravel(opti.value(v))  # noqa: E731
     p = kulfan.kulfan_parameters
     other = asb.KulfanAirfoil(
         lower_weights=make(p["lower_weights"]),

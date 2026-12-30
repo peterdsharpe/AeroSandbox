@@ -290,10 +290,10 @@ def test_gradients():
     opti = asb.Opti()
     x = opti.variable(init_guess=x0)
     outputs = run(x)
-    values = [opti.debug.value(y) for y in outputs]
+    values = [opti.value(y) for y in outputs]
     jacobian = np.array(
         [
-            opti.debug.value(np.gradient_of(lambda x, i=i: run(x)[i], x))
+            opti.value(np.gradient_of(lambda x, i=i: run(x)[i], x))
             for i in range(len(outputs))
         ]
     )

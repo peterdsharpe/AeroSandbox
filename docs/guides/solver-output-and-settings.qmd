@@ -82,7 +82,7 @@ print(sol.success, sol.status, sol.iterations, sep=", ")
 print("Power [kW]:", np.round(np.array(stats["iterations"]["obj"]) / 1000, 1))
 ```
 
-The history also has the other columns, such as `inf_pr` and `inf_du`. There, `inf_pr` is scaled by IPOPT, so its numbers differ from the log. If a solve raises an error, there is no `sol`, but `opti.debug.stats()` returns the same dictionary.
+The history also has the other columns, such as `inf_pr` and `inf_du`. There, `inf_pr` is scaled by IPOPT, so its numbers differ from the log. If a solve raises an error, there is no `sol`, but `opti.stats()` returns the same dictionary. In a `callback` of `opti.solve()`, `opti.stats()` has those of the solve so far: `"iter_count"`, the history of the objective `["iterations"]["obj"]`, the largest `"violation"`, and the `"return_status"` `"Running"`, or `"Interrupted"` after an error of the callback or Ctrl-C stopped the solve.
 
 ## Change the settings {#sec-solvers-options}
 
@@ -129,14 +129,14 @@ It changes what `tolerance` means for constraints: each is met within about 10‚Å
 
 ## Follow a solve with a callback
 
-A callback is a function that `opti.solve()` calls at each iteration, with the number of the iteration. Inside it, `opti.debug.value()` gives the present value of any expression. So you can print your own quantities, update a plot, or record the path of the optimizer:
+A callback is a function that `opti.solve()` calls at each iteration, with the number of the iteration. Inside it, `opti.value()` gives the present value of any expression. So you can print your own quantities, update a plot, or record the path of the optimizer:
 
 ```{python}
 path = []
 
 
 def record(iteration):
-    path.append([opti.debug.value(airspeed), opti.debug.value(CL)])
+    path.append([opti.value(airspeed), opti.value(CL)])
 
 
 opti.solve(callback=record, verbose=False)

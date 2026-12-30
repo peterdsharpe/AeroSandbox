@@ -28,7 +28,7 @@ def test_multistart_six_hump_camel():
     )
 
     # The initial guess should not change, and the starts should be reproducible.
-    assert opti.debug.value(opti.x, opti.initial()) == pytest.approx([1, 1])
+    assert opti.value(opti.x, opti.initial()) == pytest.approx([1, 1])
     sols_again = opti.solve_multistart(spread=3, verbose=False)
     assert [sol(x) for sol in sols_again] == [sol(x) for sol in sols]
 
@@ -135,7 +135,7 @@ def test_multistart_raises_if_all_solves_fail():
         opti.solve_multistart(
             n_starts=3, on_failure="last"
         )
-    assert opti.debug.value(x, opti.initial()) == 1
+    assert opti.value(x, opti.initial()) == 1
 
 
 def test_multistart_prints_nothing(capfd):
@@ -212,7 +212,7 @@ def test_multistart_starts_within_the_bounds():
             n_starts=64,
             spread=1,
             verbose=False,
-            callback=lambda i: i == 0 and starts.append(opti.debug([x, y, z])),
+            callback=lambda i: i == 0 and starts.append(opti.value([x, y, z])),
             **kwargs,
         )
         assert len(starts) == 64
@@ -255,7 +255,9 @@ def test_multistart_in_processes():
     y = opti.variable(init_guess=0.5)
     opti.minimize((4 - 2.1 * x**2 + x**4 / 3) * x**2 + x * y + (-4 + 4 * y**2) * y**2)
     serial = opti.solve_multistart(spread=3, verbose=False)
+    assert opti.value([x, y]) == serial[0]([x, y]) and opti.stats() is serial[0].stats()  # The point is the best
     parallel = opti.solve_multistart(spread=3, verbose=False, processes=3)
+    assert opti.value([x, y]) == parallel[0]([x, y]) and opti.stats() is parallel[0].stats()
     assert len(parallel) == len(serial) == 6
     assert parallel.counts == serial.counts
     for one, other in zip(parallel, serial):

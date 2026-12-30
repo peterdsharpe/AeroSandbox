@@ -19,7 +19,7 @@ plain_solve = asb.Opti.solve
 
 def recording_solve(opti, **_):
     def record(_):
-        value = opti.debug.value
+        value = opti.value
         history.append(
             {
                 "chord": np.array(value(page["chord"])),

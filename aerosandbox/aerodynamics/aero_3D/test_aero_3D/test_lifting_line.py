@@ -630,7 +630,7 @@ def test_geometry_as_optimization_variable(make_airplane, value):
     opti = asb.Opti()
     x = opti.parameter(value=value)
     CL = get_CL(x)
-    CL, gradient = opti.debug.value(cas.vertcat(CL, cas.jacobian(CL, x)))
+    CL, gradient = opti.value(cas.vertcat(CL, cas.jacobian(CL, x)))
     assert CL == pytest.approx(get_CL(value), rel=1e-6)
     h = 1e-3 * value
     difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
@@ -1191,7 +1191,7 @@ def test_strut_at_an_angle_between_a_strut_and_a_winglet():
         expected = (get_CL(y0 + step) - get_CL(y0 - step)) / (2 * step)
         opti = asb.Opti()
         y = opti.variable(init_guess=y0)
-        assert opti.debug.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
+        assert opti.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
         y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_CL(y), y)
         assert float(slope) == pytest.approx(expected, rel=1e-4)

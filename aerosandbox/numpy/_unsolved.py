@@ -132,12 +132,21 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     def __array_function__(self, func, types, args, kwargs):
         return record(func, *args, **kwargs)
 
-    def _no_value(self, *_, **__) -> NoReturn:
+    def _no_value(self, *_, hint: str = "", **__) -> NoReturn:
         raise NoValueYet(
             f"This needs a number, but {self!r} is known only after `opti.solve()`.\n"
             "In formulas, use `np.where()` instead of `if`, `np.maximum()` instead of `max()`, and `np.sin()` instead of "
-            "`math.sin()`; join arrays with `np.stack()`. To see a value of the solution, use `sol(x)`."
+            "`math.sin()`; join arrays with `np.stack()`. To see a value of the solution, use `sol(x)`." + hint
         )
+
+    def __bool__(self) -> NoReturn:
+        hint = ""
+        if self.node.fn in (np.less, np.less_equal, np.greater, np.greater_equal):  # As Python's `0 <= x <= 1` needs
+            hint = (
+                "\nFor `0 <= x <= 1`, write `opti.bounded(0, x, 1)`, or give the variable `lower_bound=` and "
+                "`upper_bound=`."
+            )
+        self._no_value(hint=hint)
 
     __hash__ = object.__hash__
 
@@ -148,7 +157,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             "`sol(x)`."
         )
 
-    __bool__ = __float__ = __int__ = __index__ = item = tolist = _no_value
+    __float__ = __int__ = __index__ = item = tolist = _no_value
     __format__ = lambda self, spec: self._no_value() if spec else str(self)
     __round__ = lambda self, ndigits=0: np.round(self, ndigits)
     __copy__ = copy = lambda self: record(np.copy, self)

@@ -734,7 +734,7 @@ def test_memory():
 
 def test_a_callback_reuses_its_function_and_the_runs():
     """
-    `opti.debug(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
+    `opti.value(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
     solver's runs at the iterate stay for it, and its last values are those of `sol(...)`. The solve is the same, and keeps
     no function afterwards. `opti.x` and `opti.g`, changed in place, change only themselves.
     """
@@ -743,7 +743,7 @@ def test_a_callback_reuses_its_function_and_the_runs():
     values, functions, n_runs = [], [], []
 
     def callback(i):
-        values.append(opti.debug([opti.x, opti.g, opti.f, aero["CD"]]))
+        values.append(opti.value([opti.x, opti.g, opti.f, aero["CD"]]))
         functions.append([kept[-1] for kept in _casadi_engine._evaluators.values()])
         n_runs.append(len(_block.newest_runs.inputs))
 

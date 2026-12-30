@@ -57,7 +57,7 @@ opti.minimize(radius)
 try:
     opti.solve(verbose=False)
 except RuntimeError:
-    print(opti.debug.stats()["return_status"])
+    print(opti.stats()["return_status"])
 ```
 
 ## Find the expression
@@ -73,7 +73,7 @@ The parentheses name the file and the line where you declared each variable. (In
 ```{python}
 steps = {"load_factor": load_factor, "root": root, "radius": radius}
 for name, step in steps.items():
-    print(f"{name:12} {opti.debug.value(step, opti.initial()):.3f}")
+    print(f"{name:12} {opti.value(step, opti.initial()):.3f}")
 ```
 
 At 20 m/s, the wing carries only a part of the weight. The load factor is below 1, so the root of a negative number appears. This is not a numerical problem: at this speed, the airplane cannot fly level.
@@ -118,7 +118,7 @@ opti.maximize(1e4 * curvature_squared)  # The factor brings it close to 1
 history = []
 sol = opti.solve(
     verbose=False,
-    callback=lambda i: history.append(opti.debug.value(load_factor)),
+    callback=lambda i: history.append(opti.value(load_factor)),
 )
 print(f"Radius:      {sol(curvature_squared) ** -0.5:.1f} m")
 print(f"Airspeed:    {sol(airspeed):.1f} m/s")
@@ -168,7 +168,7 @@ for smallest_chord in [0, 0.01]:  # m
         sol = opti.solve(verbose=False)
         print(f"Limit {smallest_chord} m: chord = {sol(chord):.3f} m")
     except RuntimeError:
-        status = opti.debug.stats()["return_status"]
+        status = opti.stats()["return_status"]
         print(f"Limit {smallest_chord} m: {status}")
 ```
 
@@ -236,7 +236,7 @@ The initial guess must be positive. A problem that is convex (it has only one op
 
 ## Good to know
 
-- **`Invalid_Number_Detected` at iteration 0** comes from the initial guess: use `opti.check()`. If the solve stops later, the solver found the bad point on its way. Then `opti.debug.value(x)` gives the last values.
+- **`Invalid_Number_Detected` at iteration 0** comes from the initial guess: use `opti.check()`. If the solve stops later, the solver found the bad point on its way. Then `opti.value(x)` gives the last values.
 - **A bad derivative is as bad as a bad value.** `opti.check()` looks at the first derivatives, too, and with `opti.check(second_derivatives=True)` at the second ones (which takes minutes for a large problem).
 - **Some analyses give NaN on purpose**, such as `asb.AeroBuildup` for a negative airspeed or chord. This keeps the solver away from airplanes that fly backwards. Set a lower limit for these variables and start above it, or use `log_transform=True`.
 
