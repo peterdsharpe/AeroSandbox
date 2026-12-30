@@ -85,7 +85,7 @@ def test_power_human(dataset, tolerance, data):
 
 def test_power_human_bad_dataset_raises():
     with pytest.raises(ValueError, match="dataset"):
-        power_human(60, "Cyclists")
+        power_human(60, "Cyclists")  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_mass_gas_engine():

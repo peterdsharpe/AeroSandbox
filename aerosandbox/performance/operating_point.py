@@ -7,6 +7,9 @@ from aerosandbox.tools.string_formatting import trim_string
 import inspect
 from aerosandbox.numpy.typing import Vectorizable
 
+# The axes of `OperatingPoint.convert_axes()`
+_Axes = Literal["geometry", "body", "wind", "stability"]
+
 
 class OperatingPoint(AeroSandboxObject):
     """
@@ -433,8 +436,8 @@ class OperatingPoint(AeroSandboxObject):
         x_from: Vectorizable,
         y_from: Vectorizable,
         z_from: Vectorizable,
-        from_axes: Literal["geometry", "body", "wind", "stability"],
-        to_axes: Literal["geometry", "body", "wind", "stability"],
+        from_axes: _Axes,
+        to_axes: _Axes,
     ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """
         Convert a vector from one axis frame to another.

@@ -1,5 +1,7 @@
 """Mass models of structures, and typical densities of materials."""
 
+from typing import Literal
+
 from aerosandbox.modeling.validity import declare_domain
 
 material_densities = {  # [kg/m^3]
@@ -64,7 +66,7 @@ def mass_hpa_wing(
     n_ribs,  # You should optimize on this, there's a trade between rib weight and LE sheeting weight!
     n_wing_sections=1,  # defaults to a single-section wing (be careful: can you disassemble/transport this?)
     ultimate_load_factor=1.75,  # default taken from Daedalus design
-    type="cantilevered",  # "cantilevered", "one-wire", "multi-wire"
+    type: Literal["cantilevered", "one-wire", "multi-wire"] = "cantilevered",
     t_over_c=0.128,  # default from DAE11
     include_spar=True,
     # Should we include the mass of the spar? Useful if you want to do your own primary structure calculations.

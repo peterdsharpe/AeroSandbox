@@ -1,8 +1,13 @@
+from typing import Literal
+
 import aerosandbox.tools.units as u
 
 
 def tire_size(
-    mass_supported_by_each_tire: float, aircraft_type="general_aviation"
+    mass_supported_by_each_tire: float,
+    aircraft_type: Literal[
+        "general_aviation", "business_twin", "transport/bomber", "fighter/trainer"
+    ] = "general_aviation",
 ) -> tuple[float, float]:
     """
     Compute the required diameter and width of a tire for an airplane, from statistical

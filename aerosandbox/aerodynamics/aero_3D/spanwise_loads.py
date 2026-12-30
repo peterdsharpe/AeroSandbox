@@ -39,6 +39,7 @@ from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
+    _ClMaxMethod,
     _Cl_max_from_charts,
     _by_elements,
     _cap_gain,
@@ -1266,7 +1267,7 @@ class _SpanwiseLoads:
         return airfoils, control_surfaces, cos_sweeps
 
     def _compute_CL_max(
-        self, strips: range, method: Literal["neuralfoil", "datcom"] = "neuralfoil"
+        self, strips: range, method: _ClMaxMethod = "neuralfoil"
     ) -> tuple[np.ndarray, np.ndarray]:
         """
         Compute the maximum lift coefficient of the airfoil at each strip [-], and the angle of attack along the chord

@@ -4,7 +4,7 @@ from aerosandbox.dynamics.rigid_body.common_rigid_body import (
 import aerosandbox.numpy as np
 from aerosandbox.weights.mass_properties import MassProperties
 from aerosandbox.numpy.typing import Vectorizable
-from typing import Literal
+from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes
 
 
 def _sincos(x):
@@ -323,8 +323,8 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         x_from: Vectorizable,
         y_from: Vectorizable,
         z_from: Vectorizable,
-        from_axes: str,
-        to_axes: str,
+        from_axes: _DynamicsAxes,
+        to_axes: _DynamicsAxes,
     ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """
         Convert a vector from one axis frame to another.
@@ -393,7 +393,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
-        axes: Literal["geometry", "body", "wind", "stability", "earth"] = "body",
+        axes: _DynamicsAxes = "body",
     ):
         """
         Add a force (in whichever axis system you choose) to this Dynamics instance.
@@ -421,7 +421,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         Mx: Vectorizable = 0,
         My: Vectorizable = 0,
         Mz: Vectorizable = 0,
-        axes: Literal["geometry", "body", "wind", "stability", "earth"] = "body",
+        axes: _DynamicsAxes = "body",
     ):
         Mx_b, My_b, Mz_b = self.convert_axes(
             x_from=Mx, y_from=My, z_from=Mz, from_axes=axes, to_axes="body"

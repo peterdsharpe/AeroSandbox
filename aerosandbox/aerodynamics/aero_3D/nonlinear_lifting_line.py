@@ -20,6 +20,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _DrawBackend,
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
 )
@@ -1174,7 +1175,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         show_kwargs: dict | None = None,
         draw_streamlines=True,
         recalculate_streamlines=False,
-        backend: str = "pyvista",
+        backend: _DrawBackend = "pyvista",
     ):
         """
         Draw the solution.

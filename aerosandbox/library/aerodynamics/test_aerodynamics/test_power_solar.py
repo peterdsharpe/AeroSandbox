@@ -283,7 +283,7 @@ def test_airmass():
     """
     assert airmass(solar_elevation_angle_deg=90) == pytest.approx(1, rel=1e-3)
     with pytest.raises(ValueError, match="method"):
-        airmass(solar_elevation_angle_deg=90, method="Old")
+        airmass(solar_elevation_angle_deg=90, method="Old")  # ty: ignore[invalid-argument-type]  # On purpose
     assert airmass(solar_elevation_angle_deg=0) == pytest.approx(31.7, abs=0.1)
 
     def airmass_by_integration(solar_elevation, altitude):

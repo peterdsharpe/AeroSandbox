@@ -8,6 +8,9 @@ from aerosandbox.tools import units as u
 from itertools import pairwise
 from typing import Literal
 
+# The categories of airplanes of FAR Part 23
+_Category = Literal["normal", "utility", "acrobatic", "commuter"]
+
 
 ### See also:
 # https://www.risingup.com/fars/info/23-index.shtml
@@ -41,7 +44,7 @@ def _min_held(a, b, what: str):
 
 def limit_load_factors(
     design_mass_TOGW: Vectorizable,
-    category: Literal["normal", "utility", "acrobatic", "commuter"] = "normal",
+    category: _Category = "normal",
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Compute the required limit load factors for FAR Part 23 certification.
@@ -361,7 +364,7 @@ def flight_envelope(
     V_cruise_EAS: Vectorizable,
     V_dive_EAS: Vectorizable,
     altitude: Vectorizable = 0,
-    category: Literal["normal", "utility", "acrobatic", "commuter"] = "normal",
+    category: _Category = "normal",
     design_mass_TOGW: Vectorizable | None = None,
 ) -> dict[str, Vectorizable | tuple | dict]:
     """

@@ -1,10 +1,14 @@
 from collections.abc import Callable
+from typing import Literal
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_solid_core_factor,
 )
 from aerosandbox.performance import OperatingPoint
+
+# The backends of the draw() of the horseshoe analyses (VortexLatticeMethod, LiftingLine, NonlinearLiftingLine)
+_DrawBackend = Literal["plotly", "pyvista"]
 
 # In this file, a vector quantity at N points and K operating points is a list of its [x, y, z]
 # components, where each component is an N x K array.

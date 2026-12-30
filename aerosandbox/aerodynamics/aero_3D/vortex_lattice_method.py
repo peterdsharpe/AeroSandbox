@@ -11,6 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _DrawBackend,
     _add_velocities,
     _add_velocity_field,
     _components,
@@ -1518,7 +1519,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         show_kwargs: dict | None = None,
         draw_streamlines=True,
         recalculate_streamlines=False,
-        backend: str = "pyvista",
+        backend: _DrawBackend = "pyvista",
     ):
         """
         Draw the solution.

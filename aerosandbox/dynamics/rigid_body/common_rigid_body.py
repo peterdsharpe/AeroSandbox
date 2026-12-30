@@ -1,12 +1,12 @@
 import aerosandbox.numpy as np
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
+    _DynamicsAxes,
     _one_at_rest,
 )
 from abc import ABC, abstractmethod
 from aerosandbox import OperatingPoint, Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
-from typing import Literal
 
 
 class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
@@ -18,7 +18,7 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
         Mx: Vectorizable = 0,
         My: Vectorizable = 0,
         Mz: Vectorizable = 0,
-        axes: Literal["geometry", "body", "wind", "stability", "earth"] = "body",
+        axes: _DynamicsAxes = "body",
     ) -> None:
         """
         Add a moment (in whichever axis system you choose) to this Dynamics instance.

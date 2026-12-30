@@ -9,6 +9,7 @@ import tempfile
 import warnings
 import os
 import re
+from typing import Literal
 
 
 class XFoil(ExplicitAnalysis):
@@ -305,7 +306,7 @@ class XFoil(ExplicitAnalysis):
     def _run_xfoil(
         self,
         run_command: str,
-        read_bl_data_from: str | None = None,
+        read_bl_data_from: Literal["alpha", "cl"] | None = None,
     ) -> dict[str, ConcreteArray]:
         """
         Run XFoil. (Private function.)
