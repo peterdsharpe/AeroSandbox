@@ -427,6 +427,23 @@ def test_flow_around_a_fuselage(AnalysisClass):
     assert get_velocities([0, 0.5, 0.5, 0]) == pytest.approx(0, abs=1e-5)
 
 
+@pytest.mark.parametrize("speeds", [[10, 20, 30], [10, 20]], ids=["as many as the sources", "2"])
+def test_flow_around_a_fuselage_for_a_batch(speeds):
+    """
+    For a batch of speeds, the velocities are those of each speed alone, after the batch axis. With 3 speeds, as many as
+    the sources (the area changes), they were silently those of the first speed's (u, v, w), and an error otherwise.
+    """
+    points = np.array([[-80, 0, 0], [0, 60, 80]])
+    airplane = asb.Airplane(wings=make_single_wing().wings, fuselages=[make_fuselage([0, 1, 2, 3], 0, [0, 0.4, 0.5, 0.5])])
+    batch = analyze(asb.LiftingLine, airplane, velocity=np.array(speeds, dtype=float)).calculate_fuselage_influences(points)
+    one_at_a_time = [analyze(asb.LiftingLine, airplane, velocity=v).calculate_fuselage_influences(points) for v in speeds]
+    assert np.shape(batch) == (len(speeds), 2, 3)
+    assert batch == pytest.approx(np.stack(one_at_a_time), rel=1e-12, abs=1e-15)
+    opti = asb.Opti()  # Where a column of the speeds and a vector of as many sources would be an ambiguous pair
+    in_opti = analyze(asb.LiftingLine, airplane, velocity=opti.parameter(np.array(speeds, dtype=float)))
+    assert opti.value(in_opti.calculate_fuselage_influences(points)) == pytest.approx(batch, rel=1e-12, abs=1e-15)
+
+
 def test_flow_around_two_fuselages():
     """The velocities that they induce add up."""
     fuselages = [make_fuselage([0, 1, 4], y, [0, 0.5, 0.4]) for y in (-1, 1)]
