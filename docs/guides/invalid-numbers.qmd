@@ -68,7 +68,7 @@ except RuntimeError:
 print(opti.check())
 ```
 
-The parentheses name the file and the line where you declared each variable. (In a notebook, a number stands for the cell.) The bad formula is somewhere between these variables and the objective. To find it, evaluate one intermediate result after the other at the initial guess, and look for the first bad one:
+The parentheses name the file and the line where you declared each variable. (In a notebook, a number stands for the cell.) The check also names the step where the invalid number starts: the first one whose inputs are finite and whose result is not, and why. Every step after it is NaN, too, so that one is the place to fix. You can look at the values on the way, at the initial guess:
 
 ```{python}
 steps = {"load_factor": load_factor, "root": root, "radius": radius}

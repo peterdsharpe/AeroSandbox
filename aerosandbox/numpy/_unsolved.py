@@ -544,6 +544,8 @@ def _record_new(fn, args, kwargs):
         ):
             fn(*value_of(args), **value_of(kwargs))  # So NumPy checks the arguments
         result = COMPOSITES[fn](*args, **kwargs)
+        if fn in SWITCHING_COMPOSITES:
+            mark(result, [args, kwargs], f"np.{fn.__name__}", is_known=fn is np.sort)
         if result is not NotImplemented:
             return result
     inputs = []
@@ -566,6 +568,22 @@ def _record_new(fn, args, kwargs):
     if fn in ONLY_SHAPE:
         return value
     return Node(value, fn, args, kwargs, inputs=inputs)
+
+
+# The results of functions that `opti.check()` tests as a whole for kinks, as `mark()` notes them: by their node, their
+# name, their inputs, and whether their kinks are known and kept
+units: "weakref.WeakKeyDictionary[Node, tuple[str, tuple, bool]]" = weakref.WeakKeyDictionary()
+
+
+def mark(result, inputs, name: str, is_known: bool = False):
+    """
+    Note that `result` is that of a function of `inputs`, named `name`, which `opti.check()` tests as a whole where a step
+    in it can kink or jump (so that a smooth one, such as `np.softmax()`, passes), or, if `is_known`, lists apart as a
+    known kink of the library, such as its piecewise-linear geometry. Return `result`. This costs nothing for numbers.
+    """
+    if type(result) is Unsolved:
+        units[result.node] = name, tuple(nodes_of(inputs)), is_known
+    return result
 
 
 def make_input(value, name: str) -> Unsolved:
@@ -1124,6 +1142,20 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.append: lambda a, b, axis=None: np.concatenate([np.ravel(a), np.ravel(b)] if axis is None else [a, b], axis=axis or 0),
     np.logaddexp: _logaddexp, np.log2: lambda x: np.log(x) / np.log(2),
     np.full_like: lambda a, fill, **k: np.ones(np.shape(a)) * fill,
+}  # fmt: skip
+
+
+# The steps that can kink or jump where a variable moves them. (`np.where()` only if its condition is a comparison of
+# variables, which `opti.check()` finds.) Most other ones are written with these, see `COMPOSITES`: those of
+# `SWITCHING_COMPOSITES` are tested as a whole.
+SWITCHES = {
+    np.absolute, np.maximum, np.minimum, np.fmax, np.fmin, np.max, np.min, np.amax, np.amin, np.where, np.floor, np.ceil,
+    np.sign, np.mod, np.fmod, np.floor_divide, np.less, np.less_equal, np.greater, np.greater_equal, _interp_plain,
+}  # fmt: skip
+SWITCHING_COMPOSITES = {
+    np.clip, np.sort, np.quantile, np.median, np.round, np.around, np.rint, np.logaddexp, np.logaddexp2, np.interp,
+    np.linalg.norm, np.heaviside, np.copysign, np.trunc, np.fix, np.ptp, np.nanmax, np.nanmin, np.digitize,
+    np.searchsorted, np.isclose, np.allclose, np.signbit,
 }  # fmt: skip
 
 

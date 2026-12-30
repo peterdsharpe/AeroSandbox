@@ -143,7 +143,7 @@ opti.maximize(airspeed * sine)  # rate of climb, m/s
 print(opti.check())
 ```
 
-In a long model, several steps can lie between the variable and the constraint. To find the first bad one, evaluate them at the initial guess with `opti.initial()`:
+The check names the step where the invalid number starts: `np.arcsin`, of a number beyond -1 or 1, in the constraint on `climb_angle`. In a long model, many steps can lie between the variable and the constraint: to see why that one fails, evaluate the steps before it at the initial guess, with `opti.initial()`:
 
 ```{python}
 steps = {"drag": drag, "sine": sine, "climb_angle": climb_angle}
@@ -158,6 +158,26 @@ The sine is larger than 1, so there is no such angle. The physical reason: at 18
 - **Invalid numbers on the way.** Suppose that a takeoff run starts with `speed[0] == 0`, and that its duration is `np.sum(length / speed)`, with the length of each segment. The initial guess can be fine, but the constraint forces the solver to divide by zero. Use the average speed of each segment instead: it is not zero, and exact for constant acceleration.
 - **Variables without effect** on the objective or any other variable.
 - **More equations than variables.**
+- **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower_bound=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
+- **Equality constraints whose derivatives depend on those of others** at the initial guess, to machine precision: the same trouble, but maybe only there.
+- **Steps that kink or jump,** such as `np.maximum()`, by the constraint that each is in: untested, unless you ask with `opti.check(kinks=True)`. See [Kinks](kinks-and-smoothing.qmd#sec-find-kinks).
+
+It removes nothing. Here, the area of a wing is set twice:
+
+```{python}
+opti = asb.Opti()
+span = opti.variable(init_guess=10, lower_bound=1)  # m
+chord = opti.variable(init_guess=1, lower_bound=0.1)  # m
+area = span * chord
+opti.subject_to([
+    area == 12,
+    2 * area == 24,  # The same, in other units, from another module
+    span >= 0,  # The bound already says more
+    span <= 15,
+])
+opti.minimize(span / chord)
+print(opti.check())
+```
 
 Everything that it reports as a problem is a real mistake. But a model that passes can still be infeasible, unbounded, or badly scaled. For the scaling, it lists the variables and constraints furthest from unit scale: see [Scaling](scaling.qmd).
 
