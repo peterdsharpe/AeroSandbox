@@ -531,8 +531,8 @@ def test_constraint_scale():
 def test_auto_scale_rocket_from_zero():
     """
     The rocket of the scaling guide from guesses of zero: without `auto_scale`, thrust has a scale of 1 N but reaches 1.6e7 N,
-    and the solve stops at an acceptable level, short of the optimum. `auto_scale` gives altitude, velocity and thrust units
-    from their constraints, and reaches it.
+    and with MUMPS, the solve stops at an acceptable level, short of the optimum (with smf-solver, it reaches it). `auto_scale`
+    gives altitude, velocity and thrust units from their constraints, and reaches it with MUMPS, too.
     """
     opti = asb.Opti()
     n = 100
@@ -547,7 +547,7 @@ def test_auto_scale_rocket_from_zero():
         mass >= 0, thrust >= 0,
     ])  # fmt: skip
     opti.minimize(-mass[-1])
-    sol = opti.solve(verbose=False, auto_scale=True)
+    sol = opti.solve(verbose=False, auto_scale=True, options={"ipopt.linear_solver": "mumps"})
     assert sol.status == "Solve_Succeeded"
     assert sol(mass[-1]) == pytest.approx(290_050, rel=1e-4)
 
