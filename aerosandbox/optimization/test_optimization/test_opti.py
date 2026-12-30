@@ -1334,9 +1334,14 @@ def test_smf_solver(monkeypatch):
 def new_solvers(monkeypatch):
     """The names of the solvers that CasADi set up for problems, one entry for each time."""
     names, solver = [], cas.nlpsol
+    tried_smf = False
 
     def count(name, *args):
-        if name != "smf_trial":  # Once per process, for the first problem
+        nonlocal tried_smf
+        if name == "smf_trial":  # Once per process, for the first problem
+            assert not tried_smf
+            tried_smf = True
+        else:
             names.append(name)
         return solver(name, *args)
 
